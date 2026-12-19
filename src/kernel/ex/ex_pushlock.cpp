@@ -1,11 +1,10 @@
 #include "nt/common.h"
 #include "kernel/ex/ex_pushlock.h"
+#include "kernel/ke/ke_misc.h"
+#include "kernel/ke/ke_sync.h"
 
 #include <atomic>
 #include <immintrin.h>
-
-_ETHREAD* h_KeGetCurrentThread();
-void h_KeLeaveCriticalRegionThread(_KTHREAD* Thread);
 
 // A push lock's wait block starts with the KEVENT its waiter sleeps on; the next wait block is
 // at 0x18 and the flags at 0x34. Bit 1 of the flags is set while the waiter spins rather than

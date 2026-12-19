@@ -40,10 +40,10 @@ namespace fs = std::filesystem;
 using Clock = std::chrono::steady_clock;
 
 enum ExitCode {
-    KExitSuccess = 0,
-    KExitSetupFailed = 1,  // wrong arguments, unusable driver, ...
-    KExitDriverFailed = 2, // DriverEntry returned an error or did not return
-    KExitCrash = 3,        // bug in the emulator
+    kExitSuccess = 0,
+    kExitSetupFailed = 1,  // wrong arguments, unusable driver, ...
+    kExitDriverFailed = 2, // DriverEntry returned an error or did not return
+    kExitCrash = 3,        // bug in the emulator
 };
 
 static void OnCrash(int Signal) {
@@ -53,7 +53,7 @@ static void OnCrash(int Signal) {
     int Length =
         snprintf(Text, sizeof(Text), "\nkevlar crashed (signal %d)%s%s\n", Signal, Handler ? " in the handler of " : "", Handler ? Handler : "");
     (void)!write(STDERR_FILENO, Text, std::min<size_t>(Length, sizeof(Text) - 1));
-    _exit(KExitCrash);
+    _exit(kExitCrash);
 }
 
 static bool OpenLogs(const std::string& Directory, bool Json) {
@@ -238,7 +238,7 @@ static void WriteSummary(const Options& Options, const std::string& Path, const 
 
 static int Run(const Options& Options) {
     auto OutputDirectory = Options.GetOutputDirectory();
-    if (!OpenLogs(OutputDirectory, Options.Json)) return KExitSetupFailed;
+    if (!OpenLogs(OutputDirectory, Options.Json)) return kExitSetupFailed;
     ApplyEngineOptions(Options, OutputDirectory);
 
     std::vector<Scenario::Step> Scenario;
@@ -247,12 +247,12 @@ static int Run(const Options& Options) {
         auto Steps = Scenario::ParseFile(Options.ScenarioPath, Error);
         if (!Steps) {
             Logger::Log("{RED}%s{RESET}\nThe actions are:\n%s", Error.c_str(), Scenario::Help().c_str());
-            return KExitSetupFailed;
+            return kExitSetupFailed;
         }
         Scenario = std::move(*Steps);
     }
     auto Driver = PrepareGuest(Options, OutputDirectory);
-    if (!Driver) return KExitSetupFailed;
+    if (!Driver) return kExitSetupFailed;
 
     LoadTime = GuestClock::InterruptTime();
     Events::SetClock(GuestMicroseconds);
@@ -260,7 +260,7 @@ static int Run(const Options& Options) {
     RunDriver(Options, Driver, Result, std::move(Scenario));
     Callbacks::ReportUncalled();
     DeviceTracker::ReportUnused();
-    int ExitCode = Result->Succeeded ? KExitSuccess : KExitDriverFailed;
+    int ExitCode = Result->Succeeded ? kExitSuccess : kExitDriverFailed;
     WriteSummary(Options, OutputDirectory + "/summary.json", *Result, ExitCode); // while threads still exist
     Gaps::LogTable();
     UnicornThread::TerminateAll();
@@ -274,11 +274,11 @@ int main(int argc, char* argv[]) {
     auto Options = ParseOptions(std::vector<std::string>(argv + 1, argv + argc), Error);
     if (!Options) {
         fprintf(stderr, "%s: %s\nTry --help.\n", argv[0], Error.c_str());
-        return KExitSetupFailed;
+        return kExitSetupFailed;
     }
     if (Options->Help) {
         fputs(UsageText(argv[0]).c_str(), stdout);
-        return KExitSuccess;
+        return kExitSuccess;
     }
     for (int Signal : { SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGABRT }) std::signal(Signal, OnCrash);
     Exit(Run(*Options));

@@ -1,4 +1,5 @@
 #pragma once
+// Registers the handlers of ntoskrnl exports, and the kernel structures they share.
 #include <cstdint>
 #include <cstdio>
 

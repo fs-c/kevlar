@@ -1,4 +1,5 @@
 #pragma once
+// The object manager: references, handles, names and object callbacks.
 #include "nt/common.h"
 
 uint64_t h_ObfDereferenceObject(PVOID Obj);

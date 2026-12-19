@@ -1,4 +1,5 @@
 #pragma once
+// Memory descriptor lists: probing, locking and mapping them.
 #include "nt/common.h"
 
 PMDL NTAPI h_IoAllocateMdl(IN PVOID VirtualAddress, IN ULONG Length, IN BOOLEAN SecondaryBuffer, IN BOOLEAN ChargeQuota, IN _IRP* Irp);

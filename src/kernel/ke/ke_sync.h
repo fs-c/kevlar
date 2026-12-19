@@ -1,4 +1,5 @@
 #pragma once
+// Kernel spin locks, mutexes, semaphores and critical or guarded regions.
 #include "nt/common.h"
 
 UCHAR h_KeAcquireSpinLockRaiseToDpc(PKSPIN_LOCK SpinLock);
@@ -13,7 +14,7 @@ void h_KeEnterCriticalRegion();
 void h_KeLeaveCriticalRegion();
 void h_KeEnterGuardedRegion();
 void h_KeLeaveGuardedRegion();
-void h_KeLeaveCriticalRegionThread(_KTHREAD* A1);
+void h_KeLeaveCriticalRegionThread(_KTHREAD* Thread);
 void h_KeInitializeSemaphore(PVOID Semaphore, LONG Count, LONG Limit);
 LONG h_KeReleaseSemaphore(PVOID Semaphore, LONG Increment, LONG Adjustment, BOOLEAN Wait);
 void h_KeCapturePersistentThreadState(PVOID Thread, ULONG BugCheckCode, ULONG BugCheckParameter1, ULONG BugCheckParameter2, ULONG BugCheckParameter3,

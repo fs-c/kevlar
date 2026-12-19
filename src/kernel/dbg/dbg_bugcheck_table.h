@@ -1,4 +1,5 @@
 #pragma once
+// The names of bug check codes.
 
 typedef struct BugcheckEntry {
     unsigned int Code;

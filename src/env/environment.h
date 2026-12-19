@@ -1,4 +1,5 @@
 #pragma once
+// The system modules the guest sees (ntoskrnl.exe, hal.dll, ...) and their load order.
 #include "nt/ntoskrnl_struct.h"
 #include "win32/win32.h"
 

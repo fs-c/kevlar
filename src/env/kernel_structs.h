@@ -1,4 +1,5 @@
 #pragma once
+// The emulated driver's identity and the kernel structures that describe it.
 #include <cstdint>
 #include <string>
 

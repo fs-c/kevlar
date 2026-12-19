@@ -1,4 +1,5 @@
 #pragma once
+// Kernel timers and DPCs, run on the guest clock.
 #include "nt/common.h"
 
 namespace TimerManager {

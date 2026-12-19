@@ -1,4 +1,6 @@
 #pragma once
+// Sends requests to the driver's dispatch routines, as the I/O manager does for user mode, and
+// owns the IRPs and file objects they get.
 
 #include "win32/win32.h"
 #include <cstdint>

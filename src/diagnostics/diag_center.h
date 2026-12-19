@@ -1,4 +1,6 @@
 #pragma once
+// Diagnostics for --diag: ring buffers of the guest's probes (SEH, CPUID, KUSER_SHARED_DATA,
+// boot environment, CI, module queries and more), summarized at the end of the run.
 #include <cstdint>
 #include <cstddef>
 #include <string>

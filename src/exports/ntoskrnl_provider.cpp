@@ -79,7 +79,7 @@ void NtoskrnlProvider::Initialize() {
     Provider::AddFuncImpl("ExReleaseSpinLockShared", h_ExReleaseSpinLockShared);
     Provider::AddFuncImpl("ExAcquireSpinLockExclusive", h_ExAcquireSpinLockExclusive);
     Provider::AddFuncImpl("ExReleaseSpinLockExclusive", h_ExReleaseSpinLockExclusive);
-    Provider::AddFuncImpl("MmMapIoSpaceEx", KMmMapIoSpaceEx);
+    Provider::AddFuncImpl("MmMapIoSpaceEx", h_MmMapIoSpaceEx);
     Provider::AddFuncImpl("MmCopyMemory", h_MmCopyMemory);
     Provider::AddFuncImpl("IoGetDeviceInterfaces", h_IoGetDeviceInterfaces);
     Provider::AddFuncImpl("ZwDeviceIoControlFile", h_ZwDeviceIoControlFile);
@@ -154,8 +154,8 @@ void NtoskrnlProvider::Initialize() {
     Provider::AddFuncImpl("NtQuerySystemInformation", h_NtQuerySystemInformation);
     Provider::AddFuncImpl("ExAllocatePoolWithTag", h_ExAllocatePoolWithTag);
     Provider::AddFuncImpl("ExAllocatePool", h_ExAllocatePool);
-    Provider::AddFuncImpl("ExFreePoolWithTag", h_DeAllocPoolTag);
-    Provider::AddFuncImpl("ExFreePool", h_DeAllocPool);
+    Provider::AddFuncImpl("ExFreePoolWithTag", h_ExFreePoolWithTag);
+    Provider::AddFuncImpl("ExFreePool", h_ExFreePool);
     Provider::AddFuncImpl("RtlRandomEx", h_RtlRandomEx);
     Provider::AddFuncImpl("IoCreateDevice", h_IoCreateDevice);
     Provider::AddFuncImpl("IoCreateDeviceSecure", h_IoCreateDeviceSecure);

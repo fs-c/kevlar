@@ -1,4 +1,5 @@
 #pragma once
+// Executive functions without a better place: callback objects, time zones and firmware.
 #include "nt/common.h"
 
 typedef struct CallbackObject {

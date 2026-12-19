@@ -2,14 +2,13 @@
 #include "kernel/callbacks.h"
 #include "engine/gaps.h"
 #include "kernel/ps/ps_process.h"
+#include "kernel/ke/ke_misc.h"
 #include "engine/clock.h"
 #include "env/process_table.h"
 
 #include <atomic>
 #include <mutex>
 #include <unordered_map>
-
-_ETHREAD* h_KeGetCurrentThread();
 
 // Objects of the configured processes and their threads, created on first use.
 static std::mutex ObjectLock;

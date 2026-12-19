@@ -1,4 +1,5 @@
 #pragma once
+// Kernel events and waits (KeInitializeEvent, KeSetEvent, KeWaitFor*), on host events.
 #include "nt/common.h"
 
 void h_KeInitializeEvent(_KEVENT* Event, _EVENT_TYPE Type, BOOLEAN State);

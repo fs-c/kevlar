@@ -1,4 +1,5 @@
 #pragma once
+// Virtual memory functions: address checks, copies, system routine lookup and mappings.
 #include "nt/common.h"
 
 typedef struct MmCopyAddress {

@@ -30,7 +30,7 @@ struct Frame {
     uint64_t HandlerData = 0;
 };
 
-enum HandlerType : uint32_t { KNoHandler = 0, KExceptionHandler = 1, KTerminationHandler = 2 };
+enum HandlerType : uint32_t { kNoHandler = 0, kExceptionHandler = 1, kTerminationHandler = 2 };
 
 // Changes Context from the function at Pc to its caller. A handler is only reported if it is
 // of the wanted type and Pc is neither in the prologue nor in an epilogue.

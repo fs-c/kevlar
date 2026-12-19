@@ -110,7 +110,7 @@ void UnicornEmu::Hooks::OnInterrupt(uc_engine* Uc, uint32_t IntNo, void*) {
         WriteReg(Uc, UC_X86_REG_RIP, Rip + 2);
         return;
     }
-    auto Exception = IntNo == 0x0E ? GuestException::AccessViolation(Rip, ReadReg(Uc, UC_X86_REG_CR2), GuestException::KRead)
+    auto Exception = IntNo == 0x0E ? GuestException::AccessViolation(Rip, ReadReg(Uc, UC_X86_REG_CR2), GuestException::kRead)
                                    : GuestException::FromInterrupt(IntNo, Rip);
     RaiseAfterHook(Uc, Exception, [=] {
         auto Instruction = DecodeAt(Uc, Rip);

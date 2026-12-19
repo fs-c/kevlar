@@ -1,4 +1,6 @@
 #pragma once
+// Shared by the instruction emulators: register mapping between Zydis and Unicorn, and SIMD
+// register access.
 
 #include <unicorn/unicorn.h>
 #include <Zydis/Zydis.h>

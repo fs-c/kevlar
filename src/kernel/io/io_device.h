@@ -1,4 +1,5 @@
 #pragma once
+// Device objects, symbolic links and other I/O manager functions (Io*).
 #include "nt/common.h"
 #include <vector>
 #include <mutex>

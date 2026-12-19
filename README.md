@@ -28,6 +28,8 @@ from the system if it is installed and fetched otherwise.
 | `KEVLAR_BUILD_TESTS` | `ON`       | build the tests (fetches GoogleTest)          |
 | `KEVLAR_SYSTEM_DEPS` | `ON`       | prefer an installed Zydis                     |
 | `KEVLAR_ARCH`        | `native`   | value for `-march`                            |
+| `KEVLAR_WERROR`      | `ON`       | treat compiler warnings as errors             |
+| `KEVLAR_CLANG_TIDY`  | `OFF`      | run clang-tidy on every file while compiling  |
 
 ## Running
 
@@ -160,6 +162,7 @@ repeats is written twice and then counted: `(the last 10 lines repeated 94 more 
 | `src/diagnostics`  | event recording for `--diag`                                         |
 | `tests/unit`       | unit tests                                                           |
 | `tests/drivers`    | small drivers that are compiled and run by the tests                 |
+| `tools`            | development scripts (the comment checker)                            |
 
 ### Adding a kernel function
 
@@ -182,6 +185,35 @@ the driver and `UnicornEmu::RaiseFromHandler()` raises an exception in it.
 
 The sources are compiled with `-fshort-wchar`, as `wchar_t` has two bytes on Windows. The C
 library's wide character functions do not work with that; `src/win32` has replacements.
+
+### Code style
+
+`cmake --build build --target lint` checks the code with the tools below (those that are
+installed). The tests include the quick checks: formatting and comments.
+
+- Formatting: `clang-format` (18 or later) with `.clang-format`. `clang-format -i <files>`
+  applies it. Tables whose layout carries meaning sit between `// clang-format off: <reason>`
+  and `// clang-format on`.
+- Static analysis and names: `clang-tidy` with `.clang-tidy`. Names are PascalCase, as in the
+  Windows kernel, for types, functions, variables, parameters and members; private members end
+  in `_`, constants start with `k` (`kMaxLines`), macros are in capitals, and a handler is
+  `h_` followed by the function it implements (`h_KeSetEvent`). The declarations in `src/win32`
+  and `src/nt` keep Windows' own names. Suppressions name the check and the reason:
+  `// NOLINT(check): reason`.
+- Comments: `tools/lint_comments.py`.
+  - A comment says what the code cannot: why it is so, what Windows does, which case it
+    handles. Comments are sentences, after `// `.
+  - Every header starts with a comment that says what it contains.
+  - `/* */` is only for short annotations within a line, such as the name of a constant:
+    `1 /* FILE_OPEN */`.
+  - No TODO or FIXME: where the emulation falls short of Windows, the code reports it with
+    `Gaps::Report()` (see [Gaps](#gaps)) or a comment explains the limitation.
+  - No commented-out code and no register comments from a decompiler (`// rdi`); code taken
+    from a disassembly is rewritten with names that say what things are.
+
+The Windows header copies `src/nt/nt_define.h` and `src/nt/ntoskrnl_struct.h` are left as they
+are (`.clang-format-ignore`). Compiler warnings (`-Wall -Wextra`) are errors unless
+`-DKEVLAR_WERROR=OFF` is given.
 
 ## Limitations
 

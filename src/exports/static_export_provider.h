@@ -1,4 +1,5 @@
 #pragma once
+// Data exports of ntoskrnl (PsLoadedModuleList, PsProcessType, KdDebuggerEnabled, ...).
 
 #include <unordered_map>
 

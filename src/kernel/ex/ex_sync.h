@@ -1,4 +1,5 @@
 #pragma once
+// Executive synchronization: fast mutexes, resources, push locks, spin locks and rundown protection.
 #include "nt/common.h"
 
 void h_ExAcquireFastMutex(PFAST_MUTEX FastMutex);

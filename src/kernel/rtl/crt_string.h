@@ -1,4 +1,5 @@
 #pragma once
+// C runtime string functions that ntoskrnl exports (wcscpy, _stricmp, swprintf_s, ...).
 #include "nt/common.h"
 
 int h_vswprintf_s(wchar_t* Buffer, size_t NumberOfElements, const wchar_t* Format, uint64_t GuestArgs);

@@ -41,7 +41,7 @@ GuestException GuestException::FromInterrupt(uint32_t Vector, uint64_t Rip) {
     case 0x06: return { .Code = (uint32_t)STATUS_ILLEGAL_INSTRUCTION, .Rip = Rip };
     case 0x11: return { .Code = (uint32_t)STATUS_DATATYPE_MISALIGNMENT, .Rip = Rip };
     case 0x2C: return { .Code = (uint32_t)STATUS_ASSERTION_FAILURE, .Rip = Rip };
-    default: return AccessViolation(Rip, ~0ULL, KRead); // what #GP turns into
+    default: return AccessViolation(Rip, ~0ULL, kRead); // what #GP turns into
     }
 }
 
@@ -167,7 +167,7 @@ static bool UnwindToTarget(uc_engine* Uc, const CONTEXT& Start, bool InCaller, H
     auto Read = ReaderFor(Uc);
     FrameWalker Walker(Read, Start, InCaller);
     Arguments.Dispatcher.TargetIp = Destination.Rip;
-    while (Walker.Advance(Unwind::KTerminationHandler)) {
+    while (Walker.Advance(Unwind::kTerminationHandler)) {
         bool IsTarget = Walker.Frame.Establisher == Destination.Frame;
         Arguments.Record.ExceptionFlags = kUnwinding | (IsTarget ? kTargetUnwind : 0);
         if (Walker.Frame.Handler) CallHandler(Uc, Walker, Arguments, Address);
@@ -241,7 +241,7 @@ bool Exceptions::Dispatch(uc_engine* Uc, const GuestException& Exception) {
     bool Handled = false;
     auto Read = ReaderFor(Uc);
     FrameWalker Walker(Read, Start, Exception.InCaller);
-    while (Walker.Advance(Unwind::KExceptionHandler)) {
+    while (Walker.Advance(Unwind::kExceptionHandler)) {
         if (!Walker.Frame.Handler) continue;
         Target = {};
         auto Disposition = CallHandler(Uc, Walker, Arguments, Address);

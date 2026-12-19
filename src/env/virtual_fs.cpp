@@ -19,7 +19,7 @@ constexpr ULONG kFileNonDirectoryFileOption = 0x40;
 constexpr ULONG kFileDeleteOnCloseOption = 0x1000;
 constexpr ACCESS_MASK kWriteAccess = GENERIC_WRITE | GENERIC_ALL | FILE_WRITE_DATA | FILE_APPEND_DATA;
 
-enum : ULONG { KSuperseded = 0, KOpened = 1, KCreated = 2, KOverwritten = 3 };
+enum : ULONG { kSuperseded = 0, kOpened = 1, kCreated = 2, kOverwritten = 3 };
 
 struct OpenedFile {
     std::wstring GuestPath;
@@ -188,7 +188,7 @@ NTSTATUS VirtualFs::Open(const OpenRequest& Request, HANDLE* Handle, ULONG* Info
     OpenFiles[Opened] = { IsDriveList ? std::wstring(L"\\??") : DisplayPath(Parts), Path.string(),
         (Request.Options & kFileDeleteOnCloseOption) && !Overlay };
     *Handle = Opened;
-    *Information = !Exists ? KCreated : !Replaces || IsDirectory ? KOpened : Request.Disposition == 0 ? KSuperseded : KOverwritten;
+    *Information = !Exists ? kCreated : !Replaces || IsDirectory ? kOpened : Request.Disposition == 0 ? kSuperseded : kOverwritten;
     return STATUS_SUCCESS;
 }
 

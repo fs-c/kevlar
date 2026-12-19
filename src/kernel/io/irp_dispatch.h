@@ -1,4 +1,5 @@
 #pragma once
+// Shared by the I/O manager files: dispatch routine lookup and the completions IRPs wait for.
 
 #include "win32/win32.h"
 #include <cstdint>

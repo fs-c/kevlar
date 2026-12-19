@@ -1,4 +1,5 @@
 #pragma once
+// Push lock wake-ups and handle table enumeration.
 #include "nt/common.h"
 #include "kernel/ke/ke_event.h"
 

@@ -12,8 +12,7 @@ NTSTATUS h_KdChangeOption(ULONG Option, ULONG InBufferBytes, PVOID InBuffer, ULO
 }
 
 NTSTATUS h_KdSystemDebugControl(int Command, PVOID InputBuffer, ULONG InputBufferLength, PVOID OutputBuffer, ULONG OutputBufferLength,
-    PULONG ReturnLength,
-    /*KPROCESSOR_MODE*/ int PreviousMode) {
+    PULONG ReturnLength, KPROCESSOR_MODE PreviousMode) {
     Logger::Log("{MAG}\tKdSystemDebugControl: cmd=%d inLen=%u outLen=%u{RESET}\n", Command, InputBufferLength, OutputBufferLength);
     auto HostRetLen = UcPtr(ReturnLength);
     if (HostRetLen) *HostRetLen = 0;

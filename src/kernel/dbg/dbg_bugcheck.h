@@ -1,4 +1,5 @@
 #pragma once
+// Bug checks: KeBugCheckEx stops the run with a report; bug check callbacks are recorded.
 #include "nt/common.h"
 
 void h_KeBugCheckEx(ULONG BugCheckCode, ULONG_PTR P1, ULONG_PTR P2, ULONG_PTR P3, ULONG_PTR P4);

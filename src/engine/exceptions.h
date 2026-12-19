@@ -12,7 +12,7 @@ struct GuestException {
     uint64_t Parameters[2] = {};
     bool InCaller = false; // raised by a function that was called right before Rip
 
-    enum AccessType : uint64_t { KRead = 0, KWrite = 1, KExecute = 8 };
+    enum AccessType : uint64_t { kRead = 0, kWrite = 1, kExecute = 8 };
     static GuestException AccessViolation(uint64_t Rip, uint64_t Address, AccessType Type);
     static GuestException FromInterrupt(uint32_t Vector, uint64_t Rip);
 };

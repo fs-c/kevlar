@@ -115,7 +115,7 @@ NTSTATUS h_IoDeleteSymbolicLink(PUNICODE_STRING SymbolicLinkName) {
     return STATUS_SUCCESS;
 }
 
-//todo impl
+// Links are kept only as a second name of a device that IoCreateDevice made.
 NTSTATUS h_IoCreateSymbolicLink(PUNICODE_STRING SymbolicLinkName, PUNICODE_STRING DeviceName) {
     auto HostSym = UcPtr(SymbolicLinkName);
     auto HostDev = UcPtr(DeviceName);
@@ -149,19 +149,8 @@ BOOL h_IoIsSystemThread(_ETHREAD* Thread) {
 
 void h_IoDeleteDevice(_DEVICE_OBJECT* Obj) {}
 
-//todo definitely will blowup
-void* h_IoGetTopLevelIrp() {
-    auto Uc = CurrentEngine();
-    static std::mutex IrpLock;
-    static std::unordered_map<uc_engine*, uint64_t> IrpByEngine;
-    std::lock_guard<std::mutex> Lk(IrpLock);
-    auto It = IrpByEngine.find(Uc);
-    if (It != IrpByEngine.end()) return (void*)It->second;
-    uint64_t IrpUc = UnicornMem::AllocateVariable(Uc, 8, "TopLevelIrp");
-    IrpByEngine[Uc] = IrpUc;
-    Logger::Log("{CYN}\tIoGetTopLevelIrp -> 0x%llx{RESET}\n", IrpUc);
-    return (void*)IrpUc;
-}
+// The thread's top level IRP, which file systems set while they handle one; null otherwise.
+void* h_IoGetTopLevelIrp() { return (void*)UnicornThread::GetCurrentEthread()->TopLevelIrp; }
 
 NTSTATUS h_IoQueryFileDosDeviceName(PVOID FileObject, PVOID* ObjectNameInformation) {
     auto HostInformation = UcPtr(ObjectNameInformation);
@@ -196,7 +185,9 @@ NTSTATUS h_IoWMIOpenBlock(LPCGUID Guid, ULONG DesiredAccess, PVOID* DataBlockObj
 
 NTSTATUS h_IoWMIQueryAllData(PVOID DataBlockObject, PULONG InOutBufferSize, PVOID OutBuffer) { return STATUS_SUCCESS; }
 
-//todo impl
+// Copies buffered output back, fills in the I/O status and wakes the waiter. Drivers cannot build
+// IRPs here (IoAllocateIrp is not provided), so IRPs come from IoManager, which sets no
+// completion routines, and none are called.
 void h_IofCompleteRequest(void* Pirp, CHAR Boost) {
     __try {
         uint64_t IrpUcAddr = (uint64_t)Pirp;

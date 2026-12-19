@@ -71,6 +71,7 @@ typedef int BOOL;
 typedef unsigned char BOOLEAN;
 typedef unsigned char BYTE, UCHAR;
 typedef char CHAR, SCHAR, CCHAR;
+typedef CCHAR KPROCESSOR_MODE;
 typedef short SHORT;
 typedef unsigned short USHORT, WORD;
 typedef int INT;

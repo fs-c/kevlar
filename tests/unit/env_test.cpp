@@ -91,7 +91,7 @@ struct VirtualFsTest : testing::Test {
     HANDLE Handle = nullptr;
     ULONG Information = 0;
 };
-enum { KOpen = 1, KCreate = 2, KOpenIf = 3, KOverwriteIf = 5 };
+enum { kOpen = 1, kCreate = 2, kOpenIf = 3, kOverwriteIf = 5 };
 
 TEST_F(VirtualFsTest, SpellingsOfAPathAreEquivalent) {
     auto Expected = Dir / "vfs/C/Windows/System32/x.log";
@@ -105,48 +105,48 @@ TEST_F(VirtualFsTest, NeverLeavesTheRoot) {
     for (auto Path :
         { L"\\??\\C:\\..\\..\\etc\\passwd", L"\\SystemRoot\\..\\..\\..\\x", L"/etc/passwd", L"\\Device\\Null", L"", L"\\??\\C:\\a/../../b" }) {
         EXPECT_EQ(VirtualFs::ToHostPath(Path), "") << Narrow(Path);
-        EXPECT_LT(Open(Path, GENERIC_READ, KOpen), 0) << Narrow(Path);
+        EXPECT_LT(Open(Path, GENERIC_READ, kOpen), 0) << Narrow(Path);
     }
 }
 
 TEST_F(VirtualFsTest, Dispositions) {
     auto Path = L"\\SystemRoot\\Temp\\new.txt";
-    EXPECT_EQ(Open(Path, GENERIC_READ, KOpen), (NTSTATUS)STATUS_OBJECT_NAME_NOT_FOUND);
-    ASSERT_EQ(Open(Path, GENERIC_WRITE, KCreate), STATUS_SUCCESS);
+    EXPECT_EQ(Open(Path, GENERIC_READ, kOpen), (NTSTATUS)STATUS_OBJECT_NAME_NOT_FOUND);
+    ASSERT_EQ(Open(Path, GENERIC_WRITE, kCreate), STATUS_SUCCESS);
     EXPECT_EQ(Information, 2u); // FILE_CREATED
     DWORD Written = 0;
     EXPECT_TRUE(WriteFile(Handle, "hello", 5, &Written));
     EXPECT_TRUE(VirtualFs::Close(Handle));
     EXPECT_FALSE(VirtualFs::Close(Handle));
 
-    EXPECT_EQ(Open(Path, GENERIC_READ, KCreate), (NTSTATUS)STATUS_OBJECT_NAME_COLLISION);
-    ASSERT_EQ(Open(Path, GENERIC_READ, KOpenIf), STATUS_SUCCESS);
+    EXPECT_EQ(Open(Path, GENERIC_READ, kCreate), (NTSTATUS)STATUS_OBJECT_NAME_COLLISION);
+    ASSERT_EQ(Open(Path, GENERIC_READ, kOpenIf), STATUS_SUCCESS);
     EXPECT_EQ(Information, 1u); // FILE_OPENED
     EXPECT_EQ(VirtualFs::Query(Handle)->Size, 5);
     EXPECT_EQ(Narrow(VirtualFs::GetPath(Handle)), "C:\\Windows\\Temp\\new.txt");
     VirtualFs::Close(Handle);
 
-    ASSERT_EQ(Open(Path, GENERIC_WRITE, KOverwriteIf), STATUS_SUCCESS);
+    ASSERT_EQ(Open(Path, GENERIC_WRITE, kOverwriteIf), STATUS_SUCCESS);
     EXPECT_EQ(Information, 3u); // FILE_OVERWRITTEN
     EXPECT_EQ(VirtualFs::Query(Handle)->Size, 0);
     VirtualFs::Close(Handle);
 }
 
 TEST_F(VirtualFsTest, DirectoriesAndRelativePaths) {
-    ASSERT_EQ(Open(L"\\SystemRoot\\Temp\\dir", GENERIC_READ, KCreate, 1 /* FILE_DIRECTORY_FILE */), STATUS_SUCCESS);
+    ASSERT_EQ(Open(L"\\SystemRoot\\Temp\\dir", GENERIC_READ, kCreate, 1 /* FILE_DIRECTORY_FILE */), STATUS_SUCCESS);
     HANDLE Directory = Handle;
     EXPECT_TRUE(VirtualFs::Query(Directory)->Directory);
-    ASSERT_EQ(Open(L"a.txt", GENERIC_WRITE, KCreate, 0, Directory), STATUS_SUCCESS);
+    ASSERT_EQ(Open(L"a.txt", GENERIC_WRITE, kCreate, 0, Directory), STATUS_SUCCESS);
     VirtualFs::Close(Handle);
     EXPECT_TRUE(VirtualFs::Query(L"\\SystemRoot\\Temp\\dir\\a.txt"));
-    EXPECT_LT(Open(L"..\\..\\..\\a.txt", GENERIC_WRITE, KCreate, 0, Directory), 0);
-    EXPECT_EQ(Open(L"\\SystemRoot\\Temp\\dir", GENERIC_READ, KOpen, 0x40 /* FILE_NON_DIRECTORY_FILE */), (NTSTATUS)STATUS_FILE_IS_A_DIRECTORY);
-    EXPECT_EQ(Open(L"\\SystemRoot\\Temp\\dir\\a.txt", GENERIC_READ, KOpen, 1), (NTSTATUS)STATUS_NOT_A_DIRECTORY);
+    EXPECT_LT(Open(L"..\\..\\..\\a.txt", GENERIC_WRITE, kCreate, 0, Directory), 0);
+    EXPECT_EQ(Open(L"\\SystemRoot\\Temp\\dir", GENERIC_READ, kOpen, 0x40 /* FILE_NON_DIRECTORY_FILE */), (NTSTATUS)STATUS_FILE_IS_A_DIRECTORY);
+    EXPECT_EQ(Open(L"\\SystemRoot\\Temp\\dir\\a.txt", GENERIC_READ, kOpen, 1), (NTSTATUS)STATUS_NOT_A_DIRECTORY);
     VirtualFs::Close(Directory);
 }
 
 TEST_F(VirtualFsTest, DeleteOnClose) {
-    ASSERT_EQ(Open(L"\\SystemRoot\\Temp\\gone.txt", GENERIC_WRITE, KCreate, 0x1000 /* FILE_DELETE_ON_CLOSE */), STATUS_SUCCESS);
+    ASSERT_EQ(Open(L"\\SystemRoot\\Temp\\gone.txt", GENERIC_WRITE, kCreate, 0x1000 /* FILE_DELETE_ON_CLOSE */), STATUS_SUCCESS);
     VirtualFs::Close(Handle);
     EXPECT_FALSE(VirtualFs::Query(L"\\SystemRoot\\Temp\\gone.txt"));
 }
@@ -155,11 +155,11 @@ TEST_F(VirtualFsTest, WritingAnOverlayKeepsTheHostFile) {
     WriteTextFile(Dir / "host.sys", "original");
     VirtualFs::AddOverlay(L"\\SystemRoot\\System32\\drivers\\Host.sys", Dir / "host.sys");
     auto Path = L"\\??\\C:\\Windows\\system32\\DRIVERS\\host.sys";
-    ASSERT_EQ(Open(Path, GENERIC_READ, KOpen), STATUS_SUCCESS);
+    ASSERT_EQ(Open(Path, GENERIC_READ, kOpen), STATUS_SUCCESS);
     EXPECT_EQ(VirtualFs::Query(Handle)->Size, 8);
     VirtualFs::Close(Handle);
 
-    ASSERT_EQ(Open(Path, GENERIC_WRITE, KOpen), STATUS_SUCCESS);
+    ASSERT_EQ(Open(Path, GENERIC_WRITE, kOpen), STATUS_SUCCESS);
     DWORD Written = 0;
     EXPECT_TRUE(WriteFile(Handle, "changed!", 8, &Written));
     VirtualFs::Close(Handle);

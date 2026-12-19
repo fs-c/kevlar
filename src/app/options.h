@@ -1,4 +1,5 @@
 #pragma once
+// The command line and configuration files (--config), parsed into Options.
 #include "env/process_table.h"
 
 #include <cstdint>

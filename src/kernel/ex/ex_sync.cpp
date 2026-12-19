@@ -1,13 +1,12 @@
 #include "nt/common.h"
 #include "kernel/ex/ex_sync.h"
+#include "kernel/ke/ke_misc.h"
 
 #include <atomic>
 #include <immintrin.h>
 #include <optional>
 
 #define EX_SPIN_LOCK volatile LONG
-
-_ETHREAD* h_KeGetCurrentThread();
 
 // ExInitializeFastMutex is inlined into drivers, so the host mutex is created on first use.
 static HANDLE FastMutexHandle(PFAST_MUTEX FastMutex) {

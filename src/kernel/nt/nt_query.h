@@ -1,4 +1,5 @@
 #pragma once
+// Information queries: system, process, file and virtual memory information.
 #include "nt/common.h"
 
 NTSTATUS h_NtQuerySystemInformation(uint32_t SystemInformationClass, uintptr_t SystemInformation, ULONG SystemInformationLength, PULONG ReturnLength);

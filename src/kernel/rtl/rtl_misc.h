@@ -1,4 +1,5 @@
 #pragma once
+// Run-time library functions: versions, times, GUIDs, images, unwinding and raising exceptions.
 #include "nt/common.h"
 
 uint64_t h_RtlRandomEx(PULONG Seed);

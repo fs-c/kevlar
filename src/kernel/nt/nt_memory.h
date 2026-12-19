@@ -1,4 +1,5 @@
 #pragma once
+// Sections and virtual memory of processes (Zw*Section, Zw*VirtualMemory).
 #include "nt/common.h"
 
 namespace SectionHandleManager {

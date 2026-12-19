@@ -68,8 +68,9 @@ void h_KeInitializeGuardedMutex(_KGUARDED_MUTEX* Mutex) {
     HandleManager::Replace((uintptr_t)Mutex, (uintptr_t)CreateMutexW(nullptr, FALSE, nullptr));
 }
 
-void h_KeEnterCriticalRegion() {}
-void h_KeLeaveCriticalRegion() {}
+// A critical region only counts in KernelApcDisable; APC delivery does not wait for it.
+void h_KeEnterCriticalRegion() { UnicornThread::GetCurrentEthread()->Tcb.KernelApcDisable--; }
+void h_KeLeaveCriticalRegion() { h_KeLeaveCriticalRegionThread(&UnicornThread::GetCurrentEthread()->Tcb); }
 void h_KeEnterGuardedRegion() {}
 void h_KeLeaveGuardedRegion() {}
 
@@ -103,9 +104,6 @@ void h_KeCapturePersistentThreadState(PVOID Thread, ULONG BugCheckCode, ULONG Bu
     Logger::Log("{GRY}\tKeCapturePersistentThreadState: thread=%p bugcheck=0x%x{RESET}\n", Thread, BugCheckCode);
 }
 
-void h_KeLeaveCriticalRegionThread(_KTHREAD* A1) {
-    auto A1Host = UcPtr(A1);
-    if (!A1Host) return;
-    SHORT* ApcDisable = (SHORT*)((uint8_t*)A1Host + 0x1E4);
-    if ((*ApcDisable)++ == (SHORT)0xFFFF) {}
+void h_KeLeaveCriticalRegionThread(_KTHREAD* Thread) {
+    if (auto Host = UcPtr(Thread)) Host->KernelApcDisable++;
 }

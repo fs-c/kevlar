@@ -1,4 +1,5 @@
 #pragma once
+// The filter manager (Flt*). Filters can register, but no file system I/O reaches them.
 #include "nt/common.h"
 
 NTSTATUS h_FltRegisterFilter(PVOID Driver, PVOID Registration, PVOID* RetFilter);

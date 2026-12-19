@@ -1,4 +1,5 @@
 #pragma once
+// The Rtl registry helpers (RtlQueryRegistryValues, RtlWriteRegistryValue, ...).
 #include "nt/common.h"
 
 NTSTATUS h_RtlWriteRegistryValue(ULONG RelativeTo, PCWSTR Path, PCWSTR ValueName, ULONG ValueType, PVOID ValueData, ULONG ValueLength);

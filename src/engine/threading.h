@@ -1,4 +1,5 @@
 #pragma once
+// Guest threads: each runs in its own Unicorn engine on its own host thread.
 
 #include <unicorn/unicorn.h>
 #include "win32/win32.h"

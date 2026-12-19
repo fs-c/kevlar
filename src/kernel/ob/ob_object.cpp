@@ -19,10 +19,8 @@ static uint64_t AllocateDriverHandle(uint64_t ObjUc) {
     return H;
 }
 
-uint64_t h_ObfDereferenceObject(PVOID Obj) { //TODO
-
-    return 0;
-}
+// Objects are never freed, so references are not counted.
+uint64_t h_ObfDereferenceObject(PVOID Obj) { return 0; }
 
 LONG_PTR h_ObfReferenceObject(PVOID Object) {
     if (!Object) return -1;
