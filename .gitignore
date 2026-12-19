@@ -1,4 +1,4 @@
 /build*/
 /kevlar-out/
+/.cache/
 /CMakeUserPresets.json
-

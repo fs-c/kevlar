@@ -3,7 +3,7 @@
 // in order, each at a guest time in seconds after DriverEntry returned ("+N": N seconds after
 // the previous step). Values are NAME or key=value; quote values with spaces.
 //
-//   0    process-start Game.exe pid=0x1000 tid=0x1004 parent=0x1008 path="\Device\HarddiskVolume3\Games\Game.exe"
+//   0    process-start game.exe pid=0x1000 tid=0x1004 parent=0x1008 path="\Device\HarddiskVolume3\Games\game.exe"
 //   +1   thread-start 0x1000
 //   +1   image-load 0x1000 "\Device\HarddiskVolume3\Games\engine.dll" size=0x2000000
 //   +1   handle-open 0x1000 by=0x1008 access=0x1fffff
