@@ -650,7 +650,7 @@ typedef char* PANSICHAR;
 #define METHOD_BUFFERED 0
 #define FILE_ANY_ACCESS 0
 #define CTL_CODE(dev, func, method, access) (((dev)<<16)|((access)<<14)|((func)<<2)|(method))
-#define STATUS_SUCCESS ((NTSTATUS)0)
+#define STATUS_SUCCESS ((NTSTATUS)0x00000000L) // as in nt_define.h, which may follow
 #define NT_SUCCESS(Status) (((NTSTATUS)(Status)) >= 0)
 #define RTL_NUMBER_OF(x) (sizeof(x)/sizeof((x)[0]))
 #define NUMBER_OF_PROCESSORS() 4

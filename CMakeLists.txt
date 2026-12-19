@@ -23,6 +23,8 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 endif()
 
 option(KEVLAR_BUILD_TESTS "Build the test suite" ${PROJECT_IS_TOP_LEVEL})
+option(KEVLAR_WERROR "Treat compiler warnings as errors" ${PROJECT_IS_TOP_LEVEL})
+option(KEVLAR_CLANG_TIDY "Run clang-tidy (.clang-tidy) while compiling" OFF)
 set(KEVLAR_ARCH "native" CACHE STRING "Value for -march")
 
 set(CMAKE_CXX_STANDARD 20)
@@ -34,6 +36,20 @@ include(cmake/Dependencies.cmake)
 file(GLOB_RECURSE KEVLAR_SOURCES CONFIGURE_DEPENDS src/*.cpp)
 list(REMOVE_ITEM KEVLAR_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/main.cpp")
 
+# The warnings for KEVLAR's own code: kevlar_core, kevlar and the tests.
+add_library(kevlar_warnings INTERFACE)
+target_compile_options(kevlar_warnings INTERFACE
+  # Handlers have the signatures of the Windows functions they implement, so many parameters
+  # go unused.
+  -Wall -Wextra -Wno-unused-parameter
+  # Structures are filled in partly, the rest by default member initializers.
+  -Wno-missing-field-initializers
+  $<$<BOOL:${KEVLAR_WERROR}>:-Werror>)
+if(KEVLAR_CLANG_TIDY)
+  find_program(KEVLAR_CLANG_TIDY_EXE clang-tidy REQUIRED)
+  set(CMAKE_CXX_CLANG_TIDY "${KEVLAR_CLANG_TIDY_EXE}")
+endif()
+
 add_library(kevlar_core STATIC ${KEVLAR_SOURCES})
 target_include_directories(kevlar_core PUBLIC src)
 target_compile_options(kevlar_core
@@ -43,15 +59,13 @@ target_compile_options(kevlar_core
     -fshort-wchar -fms-extensions -fdeclspec
     # NTSTATUS codes are written as unsigned literals throughout.
     -Wno-c++11-narrowing
-  PRIVATE
-    -Wno-unknown-pragmas -Wno-write-strings -Wno-deprecated-declarations
-    -Wno-format -Wno-format-extra-args -Wno-parentheses -Wno-switch -Wno-macro-redefined)
+)
 target_compile_definitions(kevlar_core PUBLIC _GLIBCXX_ASSERTIONS)
 find_package(Threads REQUIRED)
-target_link_libraries(kevlar_core PUBLIC kevlar_unicorn Zydis::Zydis Threads::Threads)
+target_link_libraries(kevlar_core PUBLIC kevlar_unicorn Zydis::Zydis Threads::Threads PRIVATE kevlar_warnings)
 
 add_executable(kevlar src/main.cpp)
-target_link_libraries(kevlar PRIVATE kevlar_core)
+target_link_libraries(kevlar PRIVATE kevlar_core kevlar_warnings)
 
 if(KEVLAR_BUILD_TESTS)
   enable_testing()

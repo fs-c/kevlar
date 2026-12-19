@@ -90,7 +90,7 @@ static bool CreateEthread(uc_engine* Uc, ThreadContext* Ctx) {
     auto& Thread = *Ctx->EthreadHostPtr;
     memset((void*)&Thread, 0, sizeof(_ETHREAD));
     Thread.Tcb.Header.Type = 6; // ThreadObject
-    Thread.Tcb.Header.Size = sizeof(_KTHREAD) / sizeof(ULONG);
+    Thread.Tcb.Header.Size = (UCHAR)(sizeof(_KTHREAD) / sizeof(ULONG)); // the low byte, as the field has one
     bool System = !CreatePid || !CreateEprocess;
     Ctx->ProcessId = System ? 4 : CreatePid;
     Thread.Tcb.Process = (_KPROCESS*)(System ? EPROCESS_BASE_UC : CreateEprocess);

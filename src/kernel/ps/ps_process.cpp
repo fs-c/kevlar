@@ -5,6 +5,7 @@
 #include "engine/clock.h"
 #include "env/process_table.h"
 
+#include <atomic>
 #include <mutex>
 #include <unordered_map>
 
@@ -33,7 +34,7 @@ uint64_t GetProcessObject(uint64_t Pid) {
     auto Host = (_EPROCESS*)UnicornMem::UcToHost(Object);
     if (!Host) return 0;
     Host->Pcb.Header.Type = 3; // ProcessObject
-    Host->Pcb.Header.Size = sizeof(_KPROCESS) / sizeof(ULONG);
+    Host->Pcb.Header.Size = (UCHAR)(sizeof(_KPROCESS) / sizeof(ULONG)); // the low byte, as the field has one
     Host->UniqueProcessId = (void*)Pid;
     Host->CreateTime.QuadPart = GuestClock::BootTime() + Process->StartedAfterBoot;
     Host->InheritedFromUniqueProcessId = (void*)(Pid ? (Process->ParentPid ? Process->ParentPid : kSystemPid) : 0);
@@ -58,7 +59,7 @@ uint64_t GetThreadObject(uint64_t Tid) {
     auto Host = (_ETHREAD*)UnicornMem::UcToHost(Object);
     if (!Host) return 0;
     Host->Tcb.Header.Type = 6; // ThreadObject
-    Host->Tcb.Header.Size = sizeof(_KTHREAD) / sizeof(ULONG);
+    Host->Tcb.Header.Size = (UCHAR)(sizeof(_KTHREAD) / sizeof(ULONG)); // the low byte, as the field has one
     Host->Cid.UniqueProcess = (HANDLE)Process->Pid;
     Host->Cid.UniqueThread = (HANDLE)Tid;
     Host->Tcb.Process = (_KPROCESS*)Owner;
@@ -145,31 +146,21 @@ bool h_PsIsProtectedProcess(_EPROCESS* process) {
     return (HostProc->Protection.Level & 7) != 0;
 }
 
+// EPROCESS.Token is an EX_FAST_REF: the token's address, with a count of cached references in the
+// low 4 bits; one of them is handed out. Processes start without a token, so the first call
+// gives the process an empty one.
 PACCESS_TOKEN h_PsReferencePrimaryToken(_EPROCESS* Process) {
-    auto HostProc = UcPtr(Process);
-    _EX_FAST_REF* a1 = &HostProc->Token;
-    auto Value = a1->Value;
-    signed __int64 v3;
-    signed __int64 v4; // rdi
-    unsigned int v5; // r8d
-    unsigned __int64 v6; // rdi
-
-    if ((a1->Value & 0xF) != 0) {
-        do {
-            v3 = _InterlockedCompareExchange64((volatile long long*)a1, Value - 1, Value);
-            if (Value == v3)
-                break;
-            Value = v3;
-        } while ((v3 & 0xF) != 0);
+    auto HostProcess = UcPtr(Process);
+    if (!HostProcess) return nullptr;
+    std::atomic_ref<uint64_t> Token(*(uint64_t*)&HostProcess->Token.Value);
+    uint64_t Value = Token.load();
+    if (!(Value & ~0xFULL)) {
+        uint64_t Created = UnicornMem::AllocatePoolWithTag(CurrentEngine(), 0x1000, 'nekT');
+        Gaps::Report(Gaps::Kind::Invented, "access tokens", "processes get an empty token object");
+        if (Token.compare_exchange_strong(Value, Created | 0xF)) Value = Created | 0xF;
     }
-    v4 = Value;
-    v5 = Value & 0xF;
-    v6 = v4 & 0xFFFFFFFFFFFFFFF0ui64;
-    if (v5 > 1)
-        a1 = (_EX_FAST_REF*)v6;
-
-    Logger::Log("{GRY}\tReturning Token : %llx{RESET}\n", (const void*)a1);
-    return a1;
+    while ((Value & 0xF) && !Token.compare_exchange_weak(Value, Value - 1)) {}
+    return (PACCESS_TOKEN)(Value & ~0xFULL);
 }
 
 static NTSTATUS SetNotifyRoutine(Callbacks::Kind Kind, void* NotifyRoutine, bool Remove) {

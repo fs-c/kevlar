@@ -150,18 +150,6 @@ void DiagCenter::RecordConsistency(const ConsistencyEvent& E) {
     mConsistencyCount++;
 }
 
-static const char* AccessTypeName(DiagAccessType T) {
-    switch (T) {
-    case ACCESS_READ: return "READ";
-    case ACCESS_WRITE: return "WRITE";
-    case ACCESS_EXECUTE: return "EXEC";
-    case ACCESS_API: return "API";
-    case ACCESS_EXCEPTION: return "EXCEPT";
-    case ACCESS_UNKNOWN: return "???";
-    default: return "???";
-    }
-}
-
 static const char* ProbeTypeName(DiagProbeType T) {
     switch (T) {
     case PROBE_MZ: return "MZ";
@@ -402,7 +390,7 @@ void DiagCenter::DumpConsistencyReport() {
 }
 
 bool DiagCenter::IsCanonicalKernelVa(uint64_t Va) {
-    return (Va >= 0xFFFF800000000000ULL && Va <= 0xFFFFFFFFFFFFFFFULL);
+    return Va >= 0xFFFF800000000000ULL;
 }
 
 bool DiagCenter::IsKuserSharedDataVa(uint64_t Va) {

@@ -1,6 +1,8 @@
 #include "nt/common.h"
 #include "kernel/ke/ke_sync.h"
 
+#include <immintrin.h>
+
 UCHAR h_KeAcquireSpinLockRaiseToDpc(PKSPIN_LOCK SpinLock) {
     auto HostLock = UcPtr(SpinLock);
     while (_InterlockedCompareExchange64((volatile LONG64*)HostLock, 1, 0) != 0)

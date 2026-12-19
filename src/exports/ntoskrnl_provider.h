@@ -7,12 +7,12 @@
 
 #define KERNELDATA inline
 
-KERNELDATA _ETHREAD FakeKernelThread = { 0 };
-KERNELDATA _EPROCESS FakeSystemProcess = { 0 };
-KERNELDATA _KPCR FakeKPCR = { 0 };
-KERNELDATA _KPRCB FakeCPU = { 0 };
-KERNELDATA _DRIVER_OBJECT drvObj = { 0 };
-KERNELDATA UNICODE_STRING RegistryPath = { 0 };
+KERNELDATA _ETHREAD FakeKernelThread {};
+KERNELDATA _EPROCESS FakeSystemProcess {};
+KERNELDATA _KPCR FakeKPCR {};
+KERNELDATA _KPRCB FakeCPU {};
+KERNELDATA _DRIVER_OBJECT drvObj {};
+KERNELDATA UNICODE_STRING RegistryPath {};
 
 //extern std::unordered_map<std::string, ConstantFunctionPrototype> myConstantProvider;
 

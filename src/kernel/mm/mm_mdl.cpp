@@ -34,7 +34,7 @@ void MmInitializeMdl(PMDL MemoryDescriptorList, PVOID BaseVa, SIZE_T Length) {
 }
 
 PMDL NTAPI h_IoAllocateMdl(IN PVOID VirtualAddress, IN ULONG Length, IN BOOLEAN SecondaryBuffer, IN BOOLEAN ChargeQuota, IN _IRP* Irp) {
-    PMDL Mdl = NULL, p;
+    PMDL Mdl = NULL;
     ULONG Flags = 0;
     ULONG Size;
 

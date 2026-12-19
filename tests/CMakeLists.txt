@@ -2,7 +2,9 @@ include(GoogleTest)
 
 file(GLOB KEVLAR_TEST_SOURCES CONFIGURE_DEPENDS unit/*.cpp)
 add_executable(kevlar_tests ${KEVLAR_TEST_SOURCES})
-target_link_libraries(kevlar_tests PRIVATE kevlar_core GTest::gtest_main)
+target_link_libraries(kevlar_tests PRIVATE kevlar_core kevlar_warnings GTest::gtest_main)
+# GoogleTest's printers convert char8_t to char32_t in our instantiations.
+target_compile_options(kevlar_tests PRIVATE -Wno-character-conversion)
 gtest_discover_tests(kevlar_tests TEST_PREFIX unit.)
 
 # The driver tests run kevlar on small Windows drivers, built here with clang and lld. They do

@@ -113,8 +113,6 @@ NTSTATUS h_IoCreateFileEx(PHANDLE FileHandle, ACCESS_MASK DesiredAccess, OBJECT_
 }
 
 void h_IoDeleteController(PVOID ControllerObject) {
-    _EX_FAST_REF* ref = (_EX_FAST_REF*)ControllerObject;
-    //TODO This needs to dereference the object, Check ntoskrnl.exe code.
     Logger::Log("{CYN}\tDeleting controller : %llx{RESET}\n", static_cast<const void*>(ControllerObject));
     return;
 }
@@ -291,7 +289,6 @@ NTSTATUS h_IoGetDeviceInterfaces(
 }
 
 NTSTATUS h_IoCreateNotificationEvent(PUNICODE_STRING EventName, PHANDLE EventHandle) {
-    auto HostName = UcPtr(EventName);
     auto HostHandle = UcPtr(EventHandle);
     *HostHandle = (HANDLE)0xFACE;
     return STATUS_SUCCESS;

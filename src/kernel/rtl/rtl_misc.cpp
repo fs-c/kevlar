@@ -75,7 +75,6 @@ PIMAGE_NT_HEADERS h_RtlImageNtHeader(PVOID ImageBase) {
     if (!HostBase) return nullptr;
     auto Dos = (PIMAGE_DOS_HEADER)HostBase;
     if (Dos->e_magic != IMAGE_DOS_SIGNATURE) return nullptr;
-    auto Nt = (PIMAGE_NT_HEADERS)(HostBase + Dos->e_lfanew);
     return (PIMAGE_NT_HEADERS)((uint64_t)ImageBase + Dos->e_lfanew);
 }
 

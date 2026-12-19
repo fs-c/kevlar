@@ -1,175 +1,110 @@
 #include "nt/common.h"
 #include "kernel/ex/ex_pushlock.h"
 
+#include <atomic>
+#include <immintrin.h>
+
 _ETHREAD* h_KeGetCurrentThread();
-void h_KeLeaveCriticalRegionThread(_KTHREAD* A1);
+void h_KeLeaveCriticalRegionThread(_KTHREAD* Thread);
 
-static __int64 h_ExTimedWaitForUnblockPushLock(volatile __int64* A1, char* A2, LARGE_INTEGER* A3) {
-    auto HostA2 = (char*)UcPtr(A2);
-    volatile long* V3 = (volatile long*)(HostA2 + 52);
+// A push lock's wait block starts with the KEVENT its waiter sleeps on; the next wait block is
+// at 0x18 and the flags at 0x34. Bit 1 of the flags is set while the waiter spins rather than
+// sleeps.
+static constexpr uint64_t kWaitBlockNext = 0x18, kWaitBlockFlags = 0x34;
+static constexpr uint32_t kWaitBlockSpinning = 2;
 
-    *reinterpret_cast<WORD*>(HostA2) = 0;
-    *reinterpret_cast<DWORD*>(HostA2 + 4) = 0;
-    *reinterpret_cast<uint64_t*>(HostA2 + 16) = (uint64_t)((uintptr_t)A2 + 8);
-    *reinterpret_cast<uint64_t*>(HostA2 + 8) = (uint64_t)((uintptr_t)A2 + 8);
-    HostA2[2] = 6;
-
-    if (_interlockedbittestandreset(V3, 1u)) {
-        unsigned int V9 = (unsigned int)h_KeWaitForSingleObject(A2, (void*)31, nullptr, 0, A3);
-        if (V9)
-            h_ExpUnblockPushLock(A1, A2, 1);
-        return (NTSTATUS)V9;
-    }
-    return 0;
+// Clears the spinning flag; true if it was set.
+static bool StopSpinning(uint64_t WaitBlock) {
+    auto Flags = (uint32_t*)UnicornMem::UcToHost(WaitBlock + kWaitBlockFlags);
+    return Flags && (std::atomic_ref<uint32_t>(*Flags).fetch_and(~kWaitBlockSpinning) & kWaitBlockSpinning);
 }
 
-int h_ExpUnblockPushLock(volatile __int64* A1, void* A2, char A3) {
-    char V3 = 0;
-    __int64 V4;
-    unsigned int CurrentPrcbLower = 2;
-    unsigned __int8 CurrentIrql = 2;
+// Prepares the wait block's event and waits on it, unless the waker got there first.
+static NTSTATUS WaitForUnblock(volatile uint64_t* PushLock, uint64_t WaitBlock, PLARGE_INTEGER Timeout) {
+    auto Event = (_KEVENT*)UnicornMem::UcToHost(WaitBlock);
+    if (!Event) return STATUS_INVALID_PARAMETER;
+    Event->Header.Type = 0; // NotificationEvent
+    Event->Header.Size = 6;
+    Event->Header.SignalState = 0;
+    uint64_t WaitList = WaitBlock + offsetof(_KEVENT, Header.WaitListHead);
+    Event->Header.WaitListHead.Flink = Event->Header.WaitListHead.Blink = (PLIST_ENTRY)WaitList;
+    if (!StopSpinning(WaitBlock)) return STATUS_SUCCESS;
+    NTSTATUS Status = h_KeWaitForSingleObject((PVOID)WaitBlock, (void*)31 /* WrPushLock */, nullptr, FALSE, Timeout);
+    if (Status != STATUS_SUCCESS) h_ExpUnblockPushLock(PushLock, (PVOID)WaitBlock, TRUE);
+    return Status;
+}
 
-    auto HostA1 = (volatile __int64*)UcPtr((volatile __int64*)A1);
-    V4 = _InterlockedExchange64(HostA1, 0);
+// Wakes every thread waiting on the push lock. If WaitBlock is the caller's own and was not among
+// them, the caller waits for whoever took the list to wake it.
+NTSTATUS h_ExpUnblockPushLock(volatile uint64_t* PushLock, PVOID WaitBlock, BOOLEAN Wait) {
+    auto Host = (uint64_t*)UcPtr((uint64_t*)PushLock);
+    if (!Host) return STATUS_INVALID_PARAMETER;
+    NTSTATUS Status = STATUS_SUCCESS;
+    bool FoundOwn = false;
+    for (uint64_t Block = std::atomic_ref<uint64_t>(*Host).exchange(0); Block;) {
+        auto Next = (uint64_t*)UnicornMem::UcToHost(Block + kWaitBlockNext);
+        FoundOwn |= Block == (uint64_t)WaitBlock;
+        if (!StopSpinning(Block)) Status = h_KeSetEvent((_KEVENT*)Block, 1, FALSE);
+        Block = Next ? *Next : 0;
+    }
+    if (!WaitBlock || FoundOwn) return Status;
+    if (Wait) return h_KeWaitForSingleObject(WaitBlock, (void*)31 /* WrPushLock */, nullptr, FALSE, nullptr);
+    return WaitForUnblock(PushLock, (uint64_t)WaitBlock, nullptr);
+}
 
-    if (V4) {
-        char* HostV4 = (char*)UnicornMem::UcToHost((uint64_t)V4);
-        if (HostV4 && *(__int64*)(HostV4 + 24)) {
-            CurrentIrql = 0;
+NTSTATUS h_ExfUnblockPushLock(volatile uint64_t* PushLock, PVOID WaitBlock) { return h_ExpUnblockPushLock(PushLock, WaitBlock, FALSE); }
+
+// HANDLE_TABLE: the first handle beyond the table at 0, TableCode at 8. The low two bits of
+// TableCode count the levels of pointer pages above the pages of 16-byte HANDLE_TABLE_ENTRY
+// structures. Handles are multiples of 4, so a page of 256 entries covers 0x400 handle values,
+// and the entry of handle H in a page is at 4 * H.
+static uint64_t LookupHandleTableEntry(uint64_t Table, uint64_t Handle) {
+    auto Header = (uint8_t*)UnicornMem::UcToHost(Table);
+    if (!Header) return 0;
+    Handle &= ~3ULL;
+    uint32_t Limit;
+    uint64_t TableCode;
+    memcpy(&Limit, Header, sizeof(Limit));
+    memcpy(&TableCode, Header + 8, sizeof(TableCode));
+    if (Handle >= Limit) return 0;
+    auto ReadPointer = [](uint64_t Address) {
+        auto Host = (uint64_t*)UnicornMem::UcToHost(Address);
+        return Host ? *Host : 0;
+    };
+    uint64_t Base = TableCode & ~3ULL, Page;
+    switch (TableCode & 3) {
+    case 0: return Base + 4 * Handle;
+    case 1: Page = ReadPointer(Base + 8 * (Handle >> 10)); break;
+    default: {
+        uint64_t Middle = ReadPointer(Base + 8 * (Handle >> 19));
+        Page = Middle ? ReadPointer(Middle + 8 * ((Handle >> 10) & 0x1FF)) : 0;
+    }
+    }
+    return Page ? Page + 4 * (Handle & 0x3FF) : 0;
+}
+
+// Calls EnumHandleProcedure(HandleTable, Entry, Handle, EnumParameter) for each handle in use,
+// with the entry locked, until it returns TRUE. Bit 0 of an entry is set while it is in use and
+// not locked; the procedure unlocks it.
+BOOLEAN h_ExEnumHandleTable(PVOID HandleTable, PVOID EnumHandleProcedure, PVOID EnumParameter, PHANDLE Handle) {
+    auto Thread = h_KeGetCurrentThread();
+    Thread->Tcb.KernelApcDisable--;
+    BOOLEAN Found = FALSE;
+    for (uint64_t Value = 4; !Found; Value += 4) {
+        uint64_t Entry = LookupHandleTableEntry((uint64_t)HandleTable, Value);
+        auto Host = Entry ? (uint64_t*)UnicornMem::UcToHost(Entry) : nullptr;
+        if (!Host) break;
+        std::atomic_ref<uint64_t> Lock(*Host);
+        uint64_t Old = Lock.load();
+        while (Old && !((Old & 1) && Lock.compare_exchange_weak(Old, Old - 1))) {
+            _mm_pause(); // locked by someone else
+            Old = Lock.load();
         }
-        do {
-            __int64 V10 = HostV4 ? *(__int64*)(HostV4 + 24) : 0;
-            if ((void*)(uintptr_t)V4 == A2)
-                V3 = 1;
-            if (HostV4 && !_interlockedbittestandreset((volatile long*)(HostV4 + 52), 1u))
-                CurrentPrcbLower = (unsigned int)h_KeSetEvent((_KEVENT*)(uintptr_t)V4, 1, 0);
-            V4 = V10;
-            HostV4 = V4 ? (char*)UnicornMem::UcToHost((uint64_t)V4) : nullptr;
-        } while (V4);
+        if (!Old) continue; // free
+        Found = (UnicornEmu::CallGuest((uint64_t)EnumHandleProcedure, { (uint64_t)HandleTable, Entry, Value, (uint64_t)EnumParameter }) & 0xFF) != 0;
+        if (Found && Handle)
+            if (auto HostHandle = UcPtr(Handle)) *HostHandle = (HANDLE)Value;
     }
-
-    if (A2 && !V3) {
-        if (A3)
-            CurrentPrcbLower = (unsigned int)h_KeWaitForSingleObject(A2, (void*)31, nullptr, 0, nullptr);
-        else
-            CurrentPrcbLower = (unsigned int)h_ExTimedWaitForUnblockPushLock(A1, (char*)A2, nullptr);
-    }
-
-    return (int)CurrentPrcbLower;
-}
-
-int h_ExfUnblockPushLock(volatile __int64* A1, void* A2) {
-    return h_ExpUnblockPushLock(A1, A2, 0);
-}
-
-static __int64 h_ExpLookupHandleTableEntry(__int64 A1Uc, __int64 A2) {
-    auto HostA1 = (uint8_t*)UnicornMem::UcToHost((uint64_t)A1Uc);
-    if (!HostA1) return 0;
-
-    unsigned __int64 V2 = (unsigned __int64)A2 & 0xFFFFFFFFFFFFFFFCULL;
-    unsigned int Limit = *(unsigned int*)HostA1;
-    if (V2 >= (unsigned __int64)Limit) return 0;
-
-    uint64_t TableCode = *(uint64_t*)(HostA1 + 8);
-
-    if ((TableCode & 3) == 1) {
-        auto L1 = (uint64_t*)UnicornMem::UcToHost(TableCode + 8 * (V2 >> 10) - 1);
-        if (!L1) return 0;
-        return (__int64)(*L1 + 4 * (V2 & 0x3FF));
-    }
-    if ((TableCode & 3) != 0) {
-        auto L2 = (uint64_t*)UnicornMem::UcToHost(TableCode + 8 * (V2 >> 19) - 2);
-        if (!L2) return 0;
-        auto L1 = (uint64_t*)UnicornMem::UcToHost(*L2 + 8 * ((V2 >> 10) & 0x1FF));
-        if (!L1) return 0;
-        return (__int64)(*L1 + 4 * (V2 & 0x3FF));
-    }
-    return (__int64)(TableCode + 4 * V2);
-}
-
-static __int64 h_ExpGetNextHandleTableEntry(__int64 A1Uc, __int64 A2Uc, __int64* A3Host) {
-    __int64 V6 = 0, V4, V5;
-
-    if (A2Uc) {
-        V6 = *A3Host + 4;
-        if ((unsigned __int64)(V6 ^ (unsigned __int64)*A3Host) < 0x400) {
-            V5 = A2Uc + 16;
-            *A3Host = V6;
-            return V5;
-        }
-        V4 = *A3Host + 8;
-    } else {
-        V4 = 4;
-    }
-    V5 = h_ExpLookupHandleTableEntry(A1Uc, V4);
-    *A3Host = V6;
-    return V5;
-}
-
-static __int64 h_ExpBlockOnLockedHandleEntry(__int64 A1Uc, __int64 A2Uc, __int64 A3Val) {
-    _mm_pause();
-    return 0;
-}
-
-__int64 h_ExEnumHandleTable(
-    __int64 A1Uc,
-    __int64 (__fastcall *A2CbUc)(__int64, signed __int64*, uint64_t, __int64),
-    __int64 A3Uc,
-    uint64_t* A4Uc)
-{
-    _ETHREAD* CurEThread = h_KeGetCurrentThread();
-    unsigned char V5 = 0;
-    __int64 V15[7] = {};
-    __int64 NextEntryUc;
-    volatile signed __int64* EntryHost;
-    signed __int64 V11;
-    __int64 V12, V13;
-
-    --CurEThread->Tcb.KernelApcDisable;
-
-    NextEntryUc = h_ExpGetNextHandleTableEntry(A1Uc, 0, V15);
-    if (!NextEntryUc) goto LABEL_13;
-
-EnumLoop:
-LockRetry:
-    EntryHost = (volatile signed __int64*)UnicornMem::UcToHost((uint64_t)NextEntryUc);
-    if (!EntryHost) goto LABEL_13;
-
-WaitValid:
-    _m_prefetchw((void*)EntryHost);
-    V11 = *EntryHost;
-
-    if ((V11 & 1) == 0) {
-        if (V11) {
-            h_ExpBlockOnLockedHandleEntry(A1Uc, NextEntryUc, V11);
-            goto WaitValid;
-        }
-        goto Advance;
-    }
-
-    if (V11 != _InterlockedCompareExchange64(EntryHost, V11 - 1, V11))
-        goto LockRetry;
-
-    V12 = V15[0];
-    V5 = (unsigned char)UnicornEmu::CallGuest((uint64_t)A2CbUc, { (uint64_t)A1Uc, (uint64_t)NextEntryUc, (uint64_t)V12, (uint64_t)A3Uc });
-    if (!V5) goto Advance;
-
-    if (A4Uc)
-        *UcPtr(A4Uc) = (uint64_t)V12;
-    goto LABEL_13;
-
-Advance:
-    V12 = V15[0];
-    V13 = V12 + 4;
-    if ((unsigned __int64)(V12 ^ (unsigned __int64)(V12 + 4)) >= 0x400)
-        NextEntryUc = h_ExpLookupHandleTableEntry(A1Uc, V12 + 8);
-    else
-        NextEntryUc += 16;
-    V15[0] = V13;
-    if (!NextEntryUc) goto LABEL_13;
-    goto EnumLoop;
-
-LABEL_13:
-    h_KeLeaveCriticalRegionThread(&CurEThread->Tcb);
-    return V5;
+    h_KeLeaveCriticalRegionThread(&Thread->Tcb);
+    return Found;
 }

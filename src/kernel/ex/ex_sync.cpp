@@ -1,6 +1,10 @@
 #include "nt/common.h"
 #include "kernel/ex/ex_sync.h"
 
+#include <atomic>
+#include <immintrin.h>
+#include <optional>
+
 #define EX_SPIN_LOCK volatile LONG
 
 _ETHREAD* h_KeGetCurrentThread();
@@ -63,11 +67,8 @@ void h_ExReleaseSpinLockExclusiveFromDpcLevel(volatile LONG* SpinLock) {
     _InterlockedExchange(HostLock, 0);
 }
 
-BOOLEAN h_ExAcquireResourceExclusiveLite(_ERESOURCE* Resource, BOOLEAN Wait) {
-    //Resource->OwnerEntry.OwnerThread = (uint64_t)h_KeGetCurrentThread();
-
-    return true;
-}
+// Resources are not tracked: every acquisition succeeds at once.
+BOOLEAN h_ExAcquireResourceExclusiveLite(_ERESOURCE* Resource, BOOLEAN Wait) { return TRUE; }
 
 BOOLEAN h_ExAcquireResourceSharedLite(_ERESOURCE* Resource, BOOLEAN Wait) {
     return TRUE;
@@ -88,120 +89,48 @@ NTSTATUS h_ExDeleteResourceLite(_ERESOURCE* Resource) {
 BOOLEAN h_ExIsResourceAcquiredSharedLite(_ERESOURCE* Resource) { return FALSE; }
 BOOLEAN h_ExIsResourceAcquiredExclusiveLite(_ERESOURCE* Resource) { return FALSE; }
 
-__int64 __fastcall ExpWaitForSpinLockSharedAndAcquire(EX_SPIN_LOCK* a1)
-{
-    unsigned int v2;
-    unsigned __int32 v4;
-    bool v6;
-    signed __int32 v7;
+// EX_SPIN_LOCK: bit 31 is set while a thread holds the lock exclusively, bit 30 while a thread
+// waits for the shared holders to leave, and the low bits count the shared holders. There are
+// no IRQLs, so the functions return 0 as the old IRQL.
+static constexpr uint32_t kSpinLockExclusive = 0x80000000, kSpinLockWaiting = 0x40000000;
 
-    v2 = 0;
-    do
-    {
-        v4 = *a1;
-        while (v4 < 0)
-        {
-            if ((v4 & 0x40000000) == 0)
-            {
-                v7 = _InterlockedCompareExchange(a1, v4 | 0x40000000, v4);
-                v6 = v4 == v7;
-                v4 = v7;
-                if (!v6)
-                    continue;
-            }
-
-            ++v2;
-            _mm_pause();
-            v4 = *a1;
-        }
-    } while (v4 != _InterlockedCompareExchange(a1, (v4 + 1) & 0xBFFFFFFF, v4));
-    return v2;
+static std::optional<std::atomic_ref<uint32_t>> SpinLockOf(EX_SPIN_LOCK* SpinLock) {
+    auto Host = (uint32_t*)UcPtr((LONG*)SpinLock);
+    if (!Host) return std::nullopt;
+    return std::atomic_ref<uint32_t>(*Host);
 }
 
-__int64 __fastcall ExpWaitForSpinLockExclusiveAndAcquire(volatile LONG* a1)
-{
-    unsigned int v2;
-    signed __int32 v4;
-    signed __int32 v6;
-
-    v2 = 0;
-    do
-    {
-        v4 = *a1;
-        while (v4 < 0)
-        {
-            if ((v4 & 0x40000000) == 0)
-            {
-                v6 = v4;
-                v4 = _InterlockedCompareExchange(a1, v4 | 0x40000000, v4);
-                if (v6 != v4)
-                    continue;
-            }
-
-            ++v2;
-            _mm_pause();
-
-            v4 = *a1;
-        }
-    } while (_interlockedbittestandset(a1, 0x1Fu));
-    return v2;
-}
-
-
-uint64_t  h_ExAcquireSpinLockExclusive(EX_SPIN_LOCK* SpinLock)
-{
-    auto HostLock = UcPtr(SpinLock);
-
-    __int64 v2;
-    bool v3;
-    unsigned __int32 v4;
-    int v5;
-
-    v5 = 0;
-    if (_interlockedbittestandset(HostLock, 0x1Fu))
-        v5 = ExpWaitForSpinLockExclusiveAndAcquire(HostLock);
-    v2 = *(unsigned int*)HostLock;
-    if ((*HostLock & 0xBFFFFFFF) != 0x80000000)
-    {
-        do
-        {
-            if ((v2 & 0x40000000) == 0)
-            {
-                v4 = _InterlockedCompareExchange(HostLock, v2 | 0x40000000, v2);
-                v3 = (DWORD)v2 == v4;
-                v2 = v4;
-                if (!v3)
-                    continue;
-            }
-            Sleep(0);
-            v2 = *(unsigned int*)HostLock;
-        } while ((v2 & 0xBFFFFFFF) != 0x80000000);
+uint64_t h_ExAcquireSpinLockExclusive(EX_SPIN_LOCK* SpinLock) {
+    auto Lock = SpinLockOf(SpinLock);
+    if (!Lock) return 0;
+    while (Lock->fetch_or(kSpinLockExclusive) & kSpinLockExclusive)
+        _mm_pause();
+    while ((Lock->load() & ~kSpinLockWaiting) != kSpinLockExclusive) {
+        Lock->fetch_or(kSpinLockWaiting);
+        _mm_pause();
     }
     return 0;
 }
 
-uint64_t  h_ExAcquireSpinLockShared(EX_SPIN_LOCK* SpinLock)
-{
-    auto HostLock = UcPtr(SpinLock);
-
-    _m_prefetchw((const void*)HostLock);
-    int v2 = *HostLock & 0x7FFFFFFF;
-    if (v2 != _InterlockedCompareExchange(HostLock, v2 + 1, v2))
-        ExpWaitForSpinLockSharedAndAcquire(HostLock);
+uint64_t h_ExAcquireSpinLockShared(EX_SPIN_LOCK* SpinLock) {
+    auto Lock = SpinLockOf(SpinLock);
+    if (!Lock) return 0;
+    for (uint32_t Old = Lock->load();; Old = Lock->load()) {
+        if (!(Old & kSpinLockExclusive) && Lock->compare_exchange_weak(Old, (Old + 1) & ~kSpinLockWaiting)) break;
+        _mm_pause();
+    }
     return 0;
 }
 
-void  h_ExReleaseSpinLockShared(EX_SPIN_LOCK* SpinLock, uint32_t OldIrql)
-{
-    auto HostLock = UcPtr(SpinLock);
-    _InterlockedAnd(HostLock, 0xBFFFFFFF);
-    _InterlockedDecrement(HostLock);
+void h_ExReleaseSpinLockShared(EX_SPIN_LOCK* SpinLock, uint32_t OldIrql) {
+    if (auto Lock = SpinLockOf(SpinLock)) {
+        Lock->fetch_and(~kSpinLockWaiting);
+        Lock->fetch_sub(1);
+    }
 }
 
-void  h_ExReleaseSpinLockExclusive(EX_SPIN_LOCK* SpinLock, uint32_t OldIrql)
-{
-    auto HostLock = UcPtr(SpinLock);
-    *HostLock = 0;
+void h_ExReleaseSpinLockExclusive(EX_SPIN_LOCK* SpinLock, uint32_t OldIrql) {
+    if (auto Lock = SpinLockOf(SpinLock)) Lock->store(0);
 }
 
 static BOOLEAN ExfAcquireRundownProtectionImpl(volatile LONG64* Count) {

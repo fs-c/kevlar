@@ -94,12 +94,6 @@ std::optional<uint64_t> Call(const Callbacks::Registration& r, uint64_t routine,
     return result;
 }
 
-uint64_t ReadGuest64(uint64_t address) {
-    uint64_t value = 0;
-    if (auto host = UnicornMem::UcToHost(address)) memcpy(&value, host, sizeof(value));
-    return value;
-}
-
 }
 
 const char* Callbacks::KindName(Kind kind) {

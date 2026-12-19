@@ -25,7 +25,11 @@ FetchContent_Declare(unicorn
   PATCH_COMMAND ${CMAKE_COMMAND} -DPATCH_DIR=${CMAKE_CURRENT_LIST_DIR}/patches -DPATTERN=unicorn-*.patch
                 -P ${CMAKE_CURRENT_LIST_DIR}/ApplyPatches.cmake
   EXCLUDE_FROM_ALL SYSTEM)
+# Its warnings are not ours to fix.
+set(KevlarCFlags "${CMAKE_C_FLAGS}")
+string(APPEND CMAKE_C_FLAGS " -w")
 FetchContent_MakeAvailable(unicorn)
+set(CMAKE_C_FLAGS "${KevlarCFlags}")
 add_library(kevlar_unicorn ALIAS unicorn)
 
 # --- Zydis ------------------------------------------------------------------
@@ -45,7 +49,10 @@ else()
     GIT_TAG v${KEVLAR_ZYDIS_VERSION}
     GIT_SHALLOW TRUE
     EXCLUDE_FROM_ALL SYSTEM)
+  # Zydis still declares compatibility with CMake versions before 3.10, which CMake warns about.
+  set(CMAKE_POLICY_VERSION_MINIMUM 3.10)
   FetchContent_MakeAvailable(zydis)
+  unset(CMAKE_POLICY_VERSION_MINIMUM)
   if(NOT TARGET Zydis::Zydis)
     add_library(Zydis::Zydis ALIAS Zydis)
   endif()
@@ -63,6 +70,6 @@ if(KEVLAR_BUILD_TESTS)
     EXCLUDE_FROM_ALL SYSTEM)
   FetchContent_MakeAvailable(googletest)
   foreach(Target gtest gtest_main)
-    target_compile_options(${Target} PUBLIC -fshort-wchar)
+    target_compile_options(${Target} PUBLIC -fshort-wchar PRIVATE -w)
   endforeach()
 endif()

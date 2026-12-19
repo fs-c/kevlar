@@ -50,7 +50,7 @@ static void PopulateThread() {
     auto& Thread = FakeKernelThread;
     Thread = {};
     Thread.Tcb.Header.Type = 6; // ThreadObject, never signaled: the thread does not end
-    Thread.Tcb.Header.Size = sizeof(_KTHREAD) / sizeof(ULONG);
+    Thread.Tcb.Header.Size = (UCHAR)(sizeof(_KTHREAD) / sizeof(ULONG)); // the low byte, as the field has one
     InitListHead(Thread.Tcb.Header.WaitListHead, ETHREAD_BASE_UC + offsetof(_ETHREAD, Tcb.Header.WaitListHead));
     InitListHead(Thread.Tcb.ApcState.ApcListHead[0], ETHREAD_BASE_UC + offsetof(_ETHREAD, Tcb.ApcState.ApcListHead[0]));
     InitListHead(Thread.Tcb.ApcState.ApcListHead[1], ETHREAD_BASE_UC + offsetof(_ETHREAD, Tcb.ApcState.ApcListHead[1]));
@@ -68,7 +68,7 @@ static void PopulateProcess() {
     auto& Process = FakeSystemProcess;
     memset((void*)&Process, 0, sizeof(Process));
     Process.Pcb.Header.Type = 3; // ProcessObject
-    Process.Pcb.Header.Size = sizeof(_KPROCESS) / sizeof(ULONG);
+    Process.Pcb.Header.Size = (UCHAR)(sizeof(_KPROCESS) / sizeof(ULONG)); // the low byte, as the field has one
     InitListHead(Process.Pcb.Header.WaitListHead, EPROCESS_BASE_UC + offsetof(_EPROCESS, Pcb.Header.WaitListHead));
     Process.UniqueProcessId = (void*)4;
     memcpy(Process.ImageFileName, "System", 7);
