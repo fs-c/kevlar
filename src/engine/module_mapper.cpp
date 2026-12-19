@@ -1,0 +1,196 @@
+// Maps images into the guest and connects their imports and exports with the handlers.
+#include "base/logger.h"
+#include "engine/engine_internal.h"
+#include "engine/kernel_image.h"
+#include "engine/memory.h"
+#include "engine/unwind.h"
+#include "env/environment.h"
+#include "exports/provider.h"
+#include "pe/pe_file.h"
+#include "pe/stub_image.h"
+
+namespace UnicornEmu { std::unordered_map<uint64_t, ImportSlot> ImportSlots; }
+
+static uint64_t NextSysModAddr = SYSMOD_BASE_UC;
+
+static uint64_t ReserveModuleRange(uint64_t Size) {
+    uint64_t Base = NextSysModAddr;
+    NextSysModAddr = (Base + Size + 0x1FFFF) & ~0xFFFFULL; // with a gap of at least 64 KiB
+    return Base;
+}
+
+static PIMAGE_NT_HEADERS NtHeaders(uint8_t* Image) { return (PIMAGE_NT_HEADERS)(Image + ((PIMAGE_DOS_HEADER)Image)->e_lfanew); }
+
+static void Relocate(uint8_t* Image, uint64_t Size, uint64_t NewBase) {
+    auto Nt = NtHeaders(Image);
+    uint64_t Delta = NewBase - Nt->OptionalHeader.ImageBase;
+    Nt->OptionalHeader.ImageBase = NewBase;
+    auto& Directory = Nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_BASERELOC];
+    if (!Delta || !Directory.VirtualAddress) return;
+
+    uint64_t At = Directory.VirtualAddress, End = std::min<uint64_t>(At + Directory.Size, Size);
+    int Skipped = 0;
+    while (At + sizeof(IMAGE_BASE_RELOCATION) <= End) {
+        auto Block = (PIMAGE_BASE_RELOCATION)(Image + At);
+        if (Block->SizeOfBlock < sizeof(IMAGE_BASE_RELOCATION) || Block->SizeOfBlock > End - At) break;
+        auto Entries = (WORD*)(Block + 1);
+        size_t Count = (Block->SizeOfBlock - sizeof(IMAGE_BASE_RELOCATION)) / sizeof(WORD);
+        for (size_t I = 0; I < Count; I++) {
+            uint16_t Type = Entries[I] >> 12;
+            uint64_t Target = (uint64_t)Block->VirtualAddress + (Entries[I] & 0xFFF);
+            if (Type == IMAGE_REL_BASED_ABSOLUTE) continue; // padding
+            if (Type == IMAGE_REL_BASED_DIR64 && Target + 8 <= Size) {
+                uint64_t Value;
+                memcpy(&Value, Image + Target, sizeof(Value));
+                Value += Delta;
+                memcpy(Image + Target, &Value, sizeof(Value));
+            } else {
+                Skipped++;
+            }
+        }
+        At += Block->SizeOfBlock;
+    }
+    if (Skipped) Logger::Log("{YEL}Skipped %d invalid relocations{RESET}\n", Skipped);
+}
+
+// Copies an image, relocates it and maps the copy. Null on failure.
+static uint8_t* MapImage(PEFile* Module, uint64_t Base, const char* Name) {
+    uint64_t Size = PAGE_ALIGN_UP(Module->GetVirtualSize());
+    auto Host = (uint8_t*)_aligned_malloc(Size, 0x1000);
+    if (!Host) return nullptr;
+    memset(Host, 0, Size);
+    memcpy(Host, Module->Image(), Module->GetVirtualSize());
+    Relocate(Host, Size, Base);
+    Unwind::RegisterImage(Host, Size, Base);
+    return UnicornEmu::MapRegionPtr(UnicornEmu::PrimaryEngine, Base, Size, UC_PROT_ALL, Host, Name) ? Host : nullptr;
+}
+
+uint64_t UnicornEmu::MapDriverImage(PEFile* Driver, uint64_t DesiredBase) {
+    if (Driver->GetVirtualSize() > DRIVER_RANGE_SIZE) {
+        Logger::Log("{RED}The driver image is too large (0x%llx){RESET}\n", Driver->GetVirtualSize());
+        return 0;
+    }
+    return MapImage(Driver, DesiredBase, "DriverImage") ? DesiredBase : 0;
+}
+
+uint64_t UnicornEmu::MapSystemModule(PEFile* Module, const char* Name) {
+    uint64_t Size = PAGE_ALIGN_UP(Module->GetVirtualSize());
+    uint64_t Base = ReserveModuleRange(Size);
+    auto Host = MapImage(Module, Base, Name);
+    if (!Host) return 0;
+    MappedSysMods.push_back({ Base, Size, Name, Module });
+    if (_stricmp(Name, "ntoskrnl.exe") == 0) SetKernelEntryPoints(PrimaryEngine, Base, FindKernelEntryPoints(Host, Size, Base));
+    return Base;
+}
+
+uint64_t UnicornEmu::MapStubModule(const char* Name, uint32_t ClaimedImageSize) {
+    uint64_t Base = ReserveModuleRange(ClaimedImageSize);
+    auto Image = BuildStubImage({ .ImageBase = Base, .ClaimedSize = ClaimedImageSize });
+    auto Host = (uint8_t*)_aligned_malloc(Image.size(), 0x1000);
+    if (!Host) return 0;
+    memcpy(Host, Image.data(), Image.size());
+    auto StubName = std::string(Name) + " (stub)";
+    return MapRegionPtr(PrimaryEngine, Base, Image.size(), UC_PROT_ALL, Host, StubName.c_str());
+}
+
+void UnicornEmu::BuildSentinelIat(PEFile* Module) {
+    auto Image = (uint8_t*)UnicornMem::UcToHost(DRIVER_BASE_UC);
+    uint64_t Size = PAGE_ALIGN_UP(Module->GetVirtualSize());
+    auto& Directory = NtHeaders(Image)->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    if (!Directory.VirtualAddress || !Directory.Size) return;
+
+    auto InImage = [Size](uint64_t Rva, uint64_t Length) { return Rva < Size && Length <= Size - Rva; };
+    auto ReadName = [&](uint64_t Rva) { return InImage(Rva, 1) ? std::string((char*)Image + Rva, strnlen((char*)Image + Rva, Size - Rva)) : "?"; };
+
+    int Functions = 0, DataExports = 0;
+    std::string Missing;
+    for (uint64_t At = Directory.VirtualAddress; InImage(At, sizeof(IMAGE_IMPORT_DESCRIPTOR)); At += sizeof(IMAGE_IMPORT_DESCRIPTOR)) {
+        auto Descriptor = (PIMAGE_IMPORT_DESCRIPTOR)(Image + At);
+        if (!Descriptor->Name) break;
+        auto Dll = ReadName(Descriptor->Name);
+        auto Imported = PEFile::FindModule(Dll);
+        uint64_t Slot = Descriptor->FirstThunk;
+        uint64_t Lookup = Descriptor->OriginalFirstThunk ? Descriptor->OriginalFirstThunk : Slot;
+        for (; InImage(Lookup, 8) && InImage(Slot, 8); Lookup += 8, Slot += 8) {
+            uint64_t Thunk;
+            memcpy(&Thunk, Image + Lookup, sizeof(Thunk));
+            if (!Thunk) break;
+            std::string Name;
+            if (IMAGE_SNAP_BY_ORDINAL(Thunk)) {
+                uint32_t Ordinal = IMAGE_ORDINAL(Thunk);
+                auto Known = Imported ? Imported->GetExportByOrdinal(Ordinal) : nullptr;
+                Name = Known ? Known : "#" + std::to_string(Ordinal);
+            } else {
+                Name = ReadName((Thunk & 0x7FFFFFFF) + offsetof(IMAGE_IMPORT_BY_NAME, Name));
+            }
+
+            uint64_t Target = Provider::FindData(Name);
+            if (Target) {
+                DataExports++;
+            } else if (auto HostFunc = Provider::FindFunction(Name)) {
+                Target = AllocateSentinel(Name.c_str(), HostFunc);
+                Functions++;
+            } else {
+                Target = AllocateSentinel(Name.c_str(), (PVOID)Provider::unimplemented_stub);
+                if (Name != "__chkstk") Missing += "\n  " + Dll + "!" + Name;
+            }
+            memcpy(Image + Slot, &Target, sizeof(Target));
+            ImportSlots[DRIVER_BASE_UC + Slot] = { Dll + "!" + Name };
+        }
+    }
+    Logger::Log("{CYN}Imports: %zu, of which %d functions with a handler and %d variables{RESET}\n", ImportSlots.size(), Functions, DataExports);
+    if (!Missing.empty()) Logger::Log("{YEL}Imports without a handler (calls return 0):%s{RESET}\n", Missing.c_str());
+}
+
+static bool IsWritable(uint8_t* Image, uint64_t Rva) {
+    auto Nt = NtHeaders(Image);
+    auto Section = IMAGE_FIRST_SECTION(Nt);
+    for (int I = 0; I < Nt->FileHeader.NumberOfSections; I++) {
+        uint32_t Length = std::max<uint32_t>(Section[I].Misc.VirtualSize, Section[I].SizeOfRawData);
+        if (Rva - Section[I].VirtualAddress < Length) return Section[I].Characteristics & IMAGE_SCN_MEM_WRITE;
+    }
+    return false;
+}
+
+// The variable in the kernel image is the list head and not an entry of the list.
+static void InsertModuleListHead(uint64_t HeadUc, LIST_ENTRY* Head) {
+    auto FirstUc = (uint64_t)Environment::PsLoadedModuleList;
+    auto First = (LIST_ENTRY*)UnicornMem::UcToHost(FirstUc);
+    if (!First) return;
+    auto Last = (LIST_ENTRY*)UnicornMem::UcToHost((uint64_t)First->Blink);
+    Head->Flink = (LIST_ENTRY*)FirstUc;
+    Head->Blink = First->Blink;
+    if (Last) Last->Flink = (LIST_ENTRY*)HeadUc;
+    First->Blink = (LIST_ENTRY*)HeadUc;
+    Environment::PsLoadedModuleList = (PKLDR_DATA_TABLE_ENTRY)HeadUc;
+    Provider::SetDataAddress("PsLoadedModuleList", HeadUc);
+}
+
+void UnicornEmu::PatchSystemModuleExports() {
+    bool HasListHead = false;
+    for (auto& Module : MappedSysMods) {
+        auto Image = (uint8_t*)UnicornMem::UcToHost(Module.UcBase);
+        int Patched = 0;
+        for (auto& [Rva, Name] : Module.Pe->GetAllExports()) {
+            size_t Size = 0;
+            uint64_t Address = Provider::FindData(Name, &Size);
+            if (!Address || Rva + Size > Module.Size) continue;
+            if (Name == "PsLoadedModuleList") {
+                InsertModuleListHead(Module.UcBase + Rva, (LIST_ENTRY*)(Image + Rva));
+                HasListHead = true;
+                Patched++;
+                continue;
+            }
+            // Drivers compare read-only sections with the file, so these keep their contents.
+            if (!IsWritable(Image, Rva)) continue;
+            auto Value = UnicornMem::UcToHost(Address);
+            if (!Value) continue;
+            memcpy(Image + Rva, Value, Size);
+            Provider::SetDataAddress(Name, Module.UcBase + Rva);
+            Patched++;
+        }
+        if (Patched) Logger::Log("{CYN}Set %d variables in %s{RESET}\n", Patched, Module.Name.c_str());
+    }
+    uint64_t Head = Provider::FindData("PsLoadedModuleList");
+    if (!HasListHead && Head) InsertModuleListHead(Head, (LIST_ENTRY*)UnicornMem::UcToHost(Head)); // no ntoskrnl.exe
+}

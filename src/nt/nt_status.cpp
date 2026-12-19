@@ -1,0 +1,48 @@
+#include "nt/nt_status.h"
+
+const char* NtStatusName(uint32_t status) {
+    switch (status) {
+    case 0x00000000: return "STATUS_SUCCESS";
+    case 0x00000102: return "STATUS_TIMEOUT";
+    case 0x00000103: return "STATUS_PENDING";
+    case 0x80000005: return "STATUS_BUFFER_OVERFLOW";
+    case 0x8000001A: return "STATUS_NO_MORE_ENTRIES";
+    case 0xC0000001: return "STATUS_UNSUCCESSFUL";
+    case 0xC0000002: return "STATUS_NOT_IMPLEMENTED";
+    case 0xC0000003: return "STATUS_INVALID_INFO_CLASS";
+    case 0xC0000004: return "STATUS_INFO_LENGTH_MISMATCH";
+    case 0xC0000005: return "STATUS_ACCESS_VIOLATION";
+    case 0xC0000008: return "STATUS_INVALID_HANDLE";
+    case 0xC000000B: return "STATUS_INVALID_CID";
+    case 0xC000000D: return "STATUS_INVALID_PARAMETER";
+    case 0xC000000E: return "STATUS_NO_SUCH_DEVICE";
+    case 0xC000000F: return "STATUS_NO_SUCH_FILE";
+    case 0xC0000010: return "STATUS_INVALID_DEVICE_REQUEST";
+    case 0xC0000017: return "STATUS_NO_MEMORY";
+    case 0xC0000022: return "STATUS_ACCESS_DENIED";
+    case 0xC0000023: return "STATUS_BUFFER_TOO_SMALL";
+    case 0xC0000033: return "STATUS_OBJECT_NAME_INVALID";
+    case 0xC0000034: return "STATUS_OBJECT_NAME_NOT_FOUND";
+    case 0xC0000035: return "STATUS_OBJECT_NAME_COLLISION";
+    case 0xC000003A: return "STATUS_OBJECT_PATH_NOT_FOUND";
+    case 0xC0000059: return "STATUS_REVISION_MISMATCH";
+    case 0xC000007A: return "STATUS_PROCEDURE_NOT_FOUND";
+    case 0xC000009A: return "STATUS_INSUFFICIENT_RESOURCES";
+    case 0xC00000BB: return "STATUS_NOT_SUPPORTED";
+    case 0xC00000E5: return "STATUS_INTERNAL_ERROR";
+    case 0xC0000142: return "STATUS_DLL_INIT_FAILED";
+    case 0xC0000225: return "STATUS_NOT_FOUND";
+    case 0xC0000365: return "STATUS_FAILED_DRIVER_ENTRY";
+    case 0xC0000420: return "STATUS_ASSERTION_FAILURE";
+    case 0xC0000428: return "STATUS_INVALID_IMAGE_HASH";
+    case 0x80000003: return "STATUS_BREAKPOINT";
+    case 0x80000004: return "STATUS_SINGLE_STEP";
+    case 0x80000002: return "STATUS_DATATYPE_MISALIGNMENT";
+    case 0xC0000094: return "STATUS_INTEGER_DIVIDE_BY_ZERO";
+    case 0xC0000095: return "STATUS_INTEGER_OVERFLOW";
+    case 0xC0000096: return "STATUS_PRIVILEGED_INSTRUCTION";
+    case 0xC000001D: return "STATUS_ILLEGAL_INSTRUCTION";
+    case 0xC000007B: return "STATUS_INVALID_IMAGE_FORMAT";
+    default: return "unknown status";
+    }
+}

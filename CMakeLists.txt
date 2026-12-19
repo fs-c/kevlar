@@ -1,0 +1,59 @@
+cmake_minimum_required(VERSION 3.28)
+
+# The sources lean on clang's Microsoft extensions, so default to it when the
+# user has not picked a compiler.
+if(NOT DEFINED CMAKE_CXX_COMPILER AND NOT DEFINED ENV{CXX})
+  find_program(KEVLAR_CLANGXX clang++)
+  if(KEVLAR_CLANGXX)
+    set(CMAKE_CXX_COMPILER "${KEVLAR_CLANGXX}")
+  endif()
+endif()
+
+project(kevlar VERSION 0.1.0 DESCRIPTION "Windows kernel driver emulator" LANGUAGES C CXX)
+
+if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+  message(FATAL_ERROR "KEVLAR needs clang (found ${CMAKE_CXX_COMPILER_ID})")
+endif()
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NOT CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+  message(FATAL_ERROR "KEVLAR only runs on x86-64 Linux")
+endif()
+
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "Build type" FORCE)
+endif()
+
+option(KEVLAR_BUILD_TESTS "Build the test suite" ${PROJECT_IS_TOP_LEVEL})
+set(KEVLAR_ARCH "native" CACHE STRING "Value for -march")
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+include(cmake/Dependencies.cmake)
+
+file(GLOB_RECURSE KEVLAR_SOURCES CONFIGURE_DEPENDS src/*.cpp)
+list(REMOVE_ITEM KEVLAR_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/main.cpp")
+
+add_library(kevlar_core STATIC ${KEVLAR_SOURCES})
+target_include_directories(kevlar_core PUBLIC src)
+target_compile_options(kevlar_core
+  PUBLIC
+    -march=${KEVLAR_ARCH}
+    # Windows ABI: 2-byte wchar_t, __declspec, anonymous structs.
+    -fshort-wchar -fms-extensions -fdeclspec
+    # NTSTATUS codes are written as unsigned literals throughout.
+    -Wno-c++11-narrowing
+  PRIVATE
+    -Wno-unknown-pragmas -Wno-write-strings -Wno-deprecated-declarations
+    -Wno-format -Wno-format-extra-args -Wno-parentheses -Wno-switch -Wno-macro-redefined)
+target_compile_definitions(kevlar_core PUBLIC _GLIBCXX_ASSERTIONS)
+find_package(Threads REQUIRED)
+target_link_libraries(kevlar_core PUBLIC kevlar_unicorn Zydis::Zydis Threads::Threads)
+
+add_executable(kevlar src/main.cpp)
+target_link_libraries(kevlar PRIVATE kevlar_core)
+
+if(KEVLAR_BUILD_TESTS)
+  enable_testing()
+  add_subdirectory(tests)
+endif()

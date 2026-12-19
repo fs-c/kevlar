@@ -1,0 +1,223 @@
+#include "kernel/nt/nt_registry.h"
+#include "env/virtual_registry.h"
+
+// Full NT path of the key named by guest OBJECT_ATTRIBUTES.
+static std::wstring ReadKeyPath(OBJECT_ATTRIBUTES* ObjectAttributes) {
+    auto Name = ReadObjectName(ObjectAttributes);
+    HANDLE Root = ReadObjectRoot(ObjectAttributes);
+    if (!Root) return Name;
+    auto Path = VirtualReg::GetPath(Root);
+    return Name.empty() ? Path : Path + L"\\" + Name;
+}
+
+static bool StartsWith(const std::wstring& Path, const wchar_t* Prefix) { return _wcsnicmp(Path.c_str(), Prefix, wcslen(Prefix)) == 0; }
+
+// The boot configuration is not modelled. Its elements exist once they are opened, with the
+// "off" value of the format encoded in the element id.
+static void PopulateBcdElement(const std::wstring& Path) {
+    std::wstring Lower = Path;
+    _wcslwr(Lower.data());
+    auto Pos = Lower.find(L"\\elements\\");
+    if (Pos == Lower.npos) return;
+    auto Id = Lower.substr(Pos + 10, Lower.find(L'\\', Pos + 10) - (Pos + 10));
+    if (Id.size() != 8 || Id.find_first_not_of(L"0123456789abcdef") != Id.npos) return;
+
+    uint8_t Boolean = 0;
+    switch ((strtoul(Narrow(Id).c_str(), nullptr, 16) >> 24) & 0xF) {
+    case 6: VirtualReg::WriteValue(Path, L"Element", 3 /* REG_BINARY */, &Boolean, sizeof(Boolean)); break;
+    case 5: VirtualReg::WriteDword(Path, L"Element", 0); break;
+    case 2: VirtualReg::WriteString(Path, L"Element", 1 /* REG_SZ */, L""); break;
+    }
+}
+
+static NTSTATUS OpenKey(PHANDLE KeyHandle, OBJECT_ATTRIBUTES* ObjectAttributes) {
+    auto Path = ReadKeyPath(ObjectAttributes);
+    NTSTATUS Status = STATUS_OBJECT_NAME_NOT_FOUND;
+    if (VirtualReg::KeyExists(Path)) {
+        Status = STATUS_SUCCESS;
+    } else if ((StartsWith(Path, L"\\Registry\\Machine\\BCD") || StartsWith(Path, L"\\Registry\\User\\")) && VirtualReg::CreateKey(Path)) {
+        Logger::Log("{YEL}\tCreating %ls, which every system has{RESET}\n", Path.c_str());
+        PopulateBcdElement(Path);
+        Status = STATUS_SUCCESS;
+    }
+    if (auto HostHandle = UcPtr(KeyHandle)) *HostHandle = Status == STATUS_SUCCESS ? VirtualReg::OpenHandle(Path) : nullptr;
+    Logger::Log("{YEL}\tOpen key %ls -> %08x{RESET}\n", Path.c_str(), Status);
+    return Status;
+}
+
+NTSTATUS h_ZwOpenKey(PHANDLE KeyHandle, ACCESS_MASK DesiredAccess, OBJECT_ATTRIBUTES* ObjectAttributes) { return OpenKey(KeyHandle, ObjectAttributes); }
+
+NTSTATUS h_ZwOpenKeyEx(PHANDLE KeyHandle, ACCESS_MASK DesiredAccess, OBJECT_ATTRIBUTES* ObjectAttributes, ULONG OpenOptions) {
+    return OpenKey(KeyHandle, ObjectAttributes);
+}
+
+NTSTATUS h_ZwCreateKey(PHANDLE KeyHandle, ACCESS_MASK DesiredAccess, OBJECT_ATTRIBUTES* ObjectAttributes,
+    ULONG TitleIndex, PUNICODE_STRING Class, ULONG CreateOptions, PULONG Disposition) {
+    auto Path = ReadKeyPath(ObjectAttributes);
+    bool Existed = VirtualReg::KeyExists(Path);
+    NTSTATUS Status = Existed || VirtualReg::CreateKey(Path) ? STATUS_SUCCESS : STATUS_OBJECT_NAME_NOT_FOUND;
+    if (auto HostHandle = UcPtr(KeyHandle)) *HostHandle = Status == STATUS_SUCCESS ? VirtualReg::OpenHandle(Path) : nullptr;
+    if (auto HostDisposition = UcPtr(Disposition)) *HostDisposition = Existed ? 2 : 1; // REG_OPENED_EXISTING_KEY, REG_CREATED_NEW_KEY
+    Logger::Log("{YEL}\tCreate key %ls -> %08x (%s){RESET}\n", Path.c_str(), Status, Existed ? "existed" : "new");
+    return Status;
+}
+
+NTSTATUS h_ZwFlushKey(HANDLE KeyHandle) { return VirtualReg::IsHandle(KeyHandle) ? STATUS_SUCCESS : STATUS_INVALID_HANDLE; }
+
+NTSTATUS h_ZwDeleteKey(HANDLE KeyHandle) {
+    auto Path = VirtualReg::GetPath(KeyHandle);
+    NTSTATUS Status = Path.empty() ? STATUS_INVALID_HANDLE : VirtualReg::DeleteKey(Path);
+    Logger::Log("{YEL}\tDelete key %ls -> %08x{RESET}\n", Path.c_str(), Status);
+    return Status;
+}
+
+NTSTATUS h_ZwSetValueKey(HANDLE KeyHandle, PUNICODE_STRING ValueName, ULONG TitleIndex, ULONG Type, PVOID Data, ULONG DataSize) {
+    auto Path = VirtualReg::GetPath(KeyHandle);
+    auto Name = ReadUnicodeString(ValueName);
+    NTSTATUS Status = Path.empty() ? STATUS_INVALID_HANDLE
+        : VirtualReg::WriteValue(Path, Name, Type, UcPtr(Data), DataSize) ? STATUS_SUCCESS : STATUS_ACCESS_DENIED;
+    Logger::Log("{CYN}\tSet value %ls\\%ls type=%u size=%u -> %08x{RESET}\n", Path.c_str(), Name.c_str(), Type, DataSize, Status);
+    return Status;
+}
+
+NTSTATUS h_ZwDeleteValueKey(HANDLE KeyHandle, PUNICODE_STRING ValueName) {
+    auto Path = VirtualReg::GetPath(KeyHandle);
+    auto Name = ReadUnicodeString(ValueName);
+    NTSTATUS Status = Path.empty() ? STATUS_INVALID_HANDLE
+        : VirtualReg::DeleteValue(Path, Name) ? STATUS_SUCCESS : STATUS_OBJECT_NAME_NOT_FOUND;
+    Logger::Log("{CYN}\tDelete value %ls\\%ls -> %08x{RESET}\n", Path.c_str(), Name.c_str(), Status);
+    return Status;
+}
+
+// Collects a KEY_*_INFORMATION structure and copies it to the guest the way NT does: the
+// fixed part must fit, whatever follows may be cut off.
+struct InformationWriter {
+    std::vector<uint8_t> Data;
+    size_t FixedSize = 0;
+
+    void Add(uint32_t Value) { Append(&Value, sizeof(Value)); }
+    void Append(const void* Bytes, size_t Size) { Data.insert(Data.end(), (const uint8_t*)Bytes, (const uint8_t*)Bytes + Size); }
+    void Append(const std::wstring& Text) { Append(Text.data(), Text.size() * sizeof(wchar_t)); }
+    void EndOfFixedPart() { FixedSize = Data.size(); }
+
+    NTSTATUS Finish(PVOID Buffer, ULONG Length, PULONG ResultLength) {
+        if (auto HostLength = UcPtr(ResultLength)) *HostLength = (ULONG)Data.size();
+        if (Length < FixedSize) return STATUS_BUFFER_TOO_SMALL;
+        if (auto Host = UcPtr(Buffer)) memcpy(Host, Data.data(), std::min<size_t>(Data.size(), Length));
+        return Length < Data.size() ? STATUS_BUFFER_OVERFLOW : STATUS_SUCCESS;
+    }
+};
+
+static NTSTATUS WriteValueInformation(uint32_t InfoClass, const std::wstring& Name, const VirtualReg::Value& Value,
+    PVOID Buffer, ULONG Length, PULONG ResultLength) {
+    InformationWriter Out;
+    auto NameBytes = (uint32_t)(Name.size() * sizeof(wchar_t)), DataBytes = (uint32_t)Value.Data.size();
+    Out.Add(0); // TitleIndex
+    Out.Add(Value.Type);
+    switch (InfoClass) {
+    case 0: // KeyValueBasicInformation
+        Out.Add(NameBytes);
+        Out.EndOfFixedPart();
+        Out.Append(Name);
+        break;
+    case 1: { // KeyValueFullInformation
+        uint32_t DataOffset = (20 + NameBytes + 7) & ~7u;
+        Out.Add(DataOffset);
+        Out.Add(DataBytes);
+        Out.Add(NameBytes);
+        Out.EndOfFixedPart();
+        Out.Append(Name);
+        Out.Data.resize(DataOffset);
+        Out.Append(Value.Data.data(), DataBytes);
+        break;
+    }
+    case 2: // KeyValuePartialInformation
+        Out.Add(DataBytes);
+        Out.EndOfFixedPart();
+        Out.Append(Value.Data.data(), DataBytes);
+        break;
+    default: return STATUS_INVALID_PARAMETER;
+    }
+    return Out.Finish(Buffer, Length, ResultLength);
+}
+
+NTSTATUS h_ZwQueryValueKey(HANDLE KeyHandle, PUNICODE_STRING ValueName, KEY_VALUE_INFORMATION_CLASS KeyValueInformationClass, PVOID KeyValueInformation,
+    ULONG Length, PULONG ResultLength) {
+    auto Path = VirtualReg::GetPath(KeyHandle);
+    if (Path.empty()) return STATUS_INVALID_HANDLE;
+    auto Name = ReadUnicodeString(ValueName);
+    auto Value = VirtualReg::ReadValue(Path, Name);
+    NTSTATUS Status = Value ? WriteValueInformation(KeyValueInformationClass, Name, *Value, KeyValueInformation, Length, ResultLength)
+                            : STATUS_OBJECT_NAME_NOT_FOUND;
+    Logger::Log("{CYN}\tQuery value %ls\\%ls -> %08x{RESET}\n", Path.c_str(), Name.c_str(), Status);
+    return Status;
+}
+
+NTSTATUS h_ZwEnumerateValueKey(HANDLE KeyHandle, ULONG Index, uint32_t KeyValueInformationClass, PVOID KeyValueInformation, ULONG Length, PULONG ResultLength) {
+    auto Path = VirtualReg::GetPath(KeyHandle);
+    if (Path.empty()) return STATUS_INVALID_HANDLE;
+    auto Names = VirtualReg::ListValues(Path);
+    auto Value = Index < Names.size() ? VirtualReg::ReadValue(Path, Names[Index]) : std::nullopt;
+    if (!Value) return STATUS_NO_MORE_ENTRIES;
+    return WriteValueInformation(KeyValueInformationClass, Names[Index], *Value, KeyValueInformation, Length, ResultLength);
+}
+
+static NTSTATUS WriteKeyInformation(const std::wstring& Path, uint32_t InfoClass, PVOID Buffer, ULONG Length, PULONG ResultLength) {
+    InformationWriter Out;
+    auto Name = InfoClass == 3 ? Path : Path.substr(Path.find_last_of(L'\\') + 1);
+    auto NameBytes = (uint32_t)(Name.size() * sizeof(wchar_t));
+    int64_t LastWriteTime = GetSystemTimeAsNtTime();
+
+    if (InfoClass == 3) { // KeyNameInformation
+        Out.Add(NameBytes);
+        Out.EndOfFixedPart();
+        Out.Append(Name);
+        return Out.Finish(Buffer, Length, ResultLength);
+    }
+    if (InfoClass > 2) return STATUS_INVALID_PARAMETER;
+
+    Out.Append(&LastWriteTime, sizeof(LastWriteTime));
+    Out.Add(0); // TitleIndex
+    if (InfoClass == 0) { // KeyBasicInformation
+        Out.Add(NameBytes);
+        Out.EndOfFixedPart();
+        Out.Append(Name);
+        return Out.Finish(Buffer, Length, ResultLength);
+    }
+    Out.Add(0xFFFFFFFF); // ClassOffset: no class
+    Out.Add(0);          // ClassLength
+    if (InfoClass == 1) { // KeyNodeInformation
+        Out.Add(NameBytes);
+        Out.EndOfFixedPart();
+        Out.Append(Name);
+        return Out.Finish(Buffer, Length, ResultLength);
+    }
+
+    // KeyFullInformation
+    auto Keys = VirtualReg::ListKeys(Path);
+    auto Values = VirtualReg::ListValues(Path);
+    size_t LongestKey = 0, LongestValue = 0, LargestData = 0;
+    for (auto& Key : Keys) LongestKey = std::max(LongestKey, Key.size() * sizeof(wchar_t));
+    for (auto& Value : Values) {
+        LongestValue = std::max(LongestValue, Value.size() * sizeof(wchar_t));
+        if (auto Read = VirtualReg::ReadValue(Path, Value)) LargestData = std::max(LargestData, Read->Data.size());
+    }
+    for (size_t Field : { Keys.size(), LongestKey, (size_t)0, Values.size(), LongestValue, LargestData }) Out.Add((uint32_t)Field);
+    Out.EndOfFixedPart();
+    return Out.Finish(Buffer, Length, ResultLength);
+}
+
+NTSTATUS h_ZwQueryKey(HANDLE KeyHandle, uint32_t KeyInformationClass, PVOID KeyInformation, ULONG Length, PULONG ResultLength) {
+    auto Path = VirtualReg::GetPath(KeyHandle);
+    NTSTATUS Status = Path.empty() ? STATUS_INVALID_HANDLE : WriteKeyInformation(Path, KeyInformationClass, KeyInformation, Length, ResultLength);
+    Logger::Log("{GRY}\tZwQueryKey: %ls class=%u -> %08x{RESET}\n", Path.c_str(), KeyInformationClass, Status);
+    return Status;
+}
+
+NTSTATUS h_ZwEnumerateKey(HANDLE KeyHandle, ULONG Index, uint32_t KeyInformationClass, PVOID KeyInformation, ULONG Length, PULONG ResultLength) {
+    auto Path = VirtualReg::GetPath(KeyHandle);
+    if (Path.empty()) return STATUS_INVALID_HANDLE;
+    auto Keys = VirtualReg::ListKeys(Path);
+    if (Index >= Keys.size()) return STATUS_NO_MORE_ENTRIES;
+    return WriteKeyInformation(Path + L"\\" + Keys[Index], KeyInformationClass, KeyInformation, Length, ResultLength);
+}

@@ -1,0 +1,45 @@
+#include "nt/common.h"
+#include "kernel/rtl/rtl_registry.h"
+#include "env/virtual_registry.h"
+
+// Full NT path of a key named relative to one of the RTL_REGISTRY_* roots; empty if unknown.
+static std::wstring ReadRelativePath(ULONG RelativeTo, PCWSTR Path) {
+    constexpr ULONG kHandle = 0x40000000, kOptional = 0x80000000;
+    static const wchar_t* Roots[] = {
+        L"", // RTL_REGISTRY_ABSOLUTE
+        L"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\",
+        L"\\Registry\\Machine\\System\\CurrentControlSet\\Control\\",
+        L"\\Registry\\Machine\\Software\\Microsoft\\Windows NT\\CurrentVersion\\",
+        L"\\Registry\\Machine\\Hardware\\DeviceMap\\",
+        L"\\Registry\\User\\.Default\\",
+    };
+    if (RelativeTo & kHandle) return VirtualReg::GetPath((HANDLE)Path);
+    RelativeTo &= ~kOptional;
+    if (RelativeTo >= std::size(Roots)) return {};
+    auto HostPath = UcPtr((PWSTR)Path);
+    return Roots[RelativeTo] + std::wstring(HostPath ? HostPath : L"");
+}
+
+NTSTATUS h_RtlWriteRegistryValue(ULONG RelativeTo, PCWSTR Path, PCWSTR ValueName, ULONG ValueType, PVOID ValueData, ULONG ValueLength) {
+    auto Key = ReadRelativePath(RelativeTo, Path);
+    auto HostName = UcPtr((PWSTR)ValueName);
+    std::wstring Name = HostName ? HostName : L"";
+    NTSTATUS Status = !VirtualReg::IsValidPath(Key) ? STATUS_OBJECT_NAME_NOT_FOUND
+        : VirtualReg::WriteValue(Key, Name, ValueType, UcPtr(ValueData), ValueLength) ? STATUS_SUCCESS : STATUS_ACCESS_DENIED;
+    Logger::Log("{CYN}\tRtlWriteRegistryValue: %ls\\%ls type=%u len=%u -> %08x{RESET}\n", Key.c_str(), Name.c_str(), ValueType, ValueLength, Status);
+    return Status;
+}
+
+NTSTATUS h_RtlDeleteRegistryValue(ULONG RelativeTo, PCWSTR Path, PCWSTR ValueName) {
+    auto Key = ReadRelativePath(RelativeTo, Path);
+    auto HostName = UcPtr((PWSTR)ValueName);
+    std::wstring Name = HostName ? HostName : L"";
+    NTSTATUS Status = VirtualReg::DeleteValue(Key, Name) ? STATUS_SUCCESS : STATUS_OBJECT_NAME_NOT_FOUND;
+    Logger::Log("{CYN}\tRtlDeleteRegistryValue: %ls\\%ls -> %08x{RESET}\n", Key.c_str(), Name.c_str(), Status);
+    return Status;
+}
+
+NTSTATUS h_RtlQueryRegistryValues(ULONG RelativeTo, PCWSTR Path, PVOID QueryTable, PVOID Context, PVOID Environment) {
+    Logger::Log("{YEL}\tRtlQueryRegistryValues: %ls (not implemented){RESET}\n", ReadRelativePath(RelativeTo, Path).c_str());
+    return STATUS_OBJECT_NAME_NOT_FOUND;
+}

@@ -1,0 +1,189 @@
+// Runs guest code on the calling host thread.
+#include "base/logger.h"
+#include "engine/engine_internal.h"
+#include "engine/exceptions.h"
+#include "engine/instruction_emulator.h"
+#include "engine/memory.h"
+#include "engine/threading.h"
+#include "nt/nt_status.h"
+
+#include <condition_variable>
+#include <functional>
+#include <optional>
+#include <thread>
+
+// What a hook asked for before it stopped the engine.
+struct HookRequest {
+    bool Stop = false;
+    std::optional<GuestException> Exception;
+    std::function<bool()> IfUnhandled;
+    uint64_t Rsp = 0;
+};
+static thread_local HookRequest Request;
+
+struct TraceEntry { uint64_t Rip, Rax; };
+static constexpr size_t kTraceSize = 64;
+static thread_local TraceEntry Trace[kTraceSize];
+static thread_local uint64_t TraceCount = 0;
+
+void UnicornEmu::RaiseAfterHook(uc_engine* Uc, const GuestException& Exception, std::function<bool()> IfUnhandled) {
+    Request.Exception = Exception;
+    Request.IfUnhandled = std::move(IfUnhandled);
+    Request.Rsp = ReadReg(Uc, UC_X86_REG_RSP);
+    uc_emu_stop(Uc);
+}
+
+void UnicornEmu::RaiseFromHandler(uint32_t Code) {
+    auto Uc = UnicornThread::GetCurrentEngine();
+    uint64_t Rsp = ReadReg(Uc, UC_X86_REG_RSP), Caller = 0;
+    uc_mem_read(Uc, Rsp, &Caller, sizeof(Caller));
+    RaiseAfterHook(Uc, { .Code = Code, .Rip = Caller, .InCaller = true });
+    Request.Rsp = Rsp + 8;
+}
+
+void UnicornEmu::StopCurrentThread() {
+    Request.Stop = true;
+    uc_emu_stop(UnicornThread::GetCurrentEngine());
+}
+
+bool UnicornEmu::RunUntilReturn(uc_engine* Uc, uint64_t Rip) {
+    for (;;) {
+        Request = {};
+        uc_err Err = uc_emu_start(Uc, Rip, SENTINEL_RET_ADDR, 0, 0);
+        if (Request.Stop) return false;
+        if (Request.Exception) {
+            auto Raised = std::move(Request);
+            WriteReg(Uc, UC_X86_REG_RSP, Raised.Rsp);
+            WriteReg(Uc, UC_X86_REG_RIP, Raised.Exception->Rip);
+            Request = {};
+            bool Continue = Exceptions::Dispatch(Uc, *Raised.Exception);
+            if (Request.Stop) return false; // a handler ended the thread
+            if (!Continue && Raised.IfUnhandled) Continue = Raised.IfUnhandled();
+            if (!Continue) {
+                Logger::Log("{RED}Nothing handles exception 0x%08x (%s) at %s{RESET}\n", Raised.Exception->Code,
+                    NtStatusName(Raised.Exception->Code), DescribeAddress(Raised.Exception->Rip).c_str());
+                LogCpuState(Uc);
+                return false;
+            }
+            Rip = ReadReg(Uc, UC_X86_REG_RIP);
+            continue;
+        }
+        Rip = ReadReg(Uc, UC_X86_REG_RIP);
+        if (Err == UC_ERR_OK) {
+            if (Rip == SENTINEL_RET_ADDR) return true;
+            Logger::Log("{YEL}Stopped at %s{RESET}\n", DescribeAddress(Rip).c_str());
+            return false;
+        }
+        if (Err == UC_ERR_INSN_INVALID && InsnEmulator::TryEmulate(Uc, Rip)) {
+            Rip = ReadReg(Uc, UC_X86_REG_RIP);
+            continue;
+        }
+        Logger::Log("{RED}Emulation error at %s: %s{RESET}\n", DescribeAddress(Rip).c_str(), uc_strerror(Err));
+        LogCpuState(Uc);
+        return false;
+    }
+}
+
+uint64_t UnicornEmu::CallGuest(uint64_t Function, const std::array<uint64_t, 4>& Args) {
+    // RIP is missing on purpose: writing it would make the engine run the handler again.
+    static const int kSaved[] = { UC_X86_REG_RAX, UC_X86_REG_RBX, UC_X86_REG_RCX, UC_X86_REG_RDX, UC_X86_REG_RSI, UC_X86_REG_RDI,
+        UC_X86_REG_RBP, UC_X86_REG_RSP, UC_X86_REG_R8, UC_X86_REG_R9, UC_X86_REG_R10, UC_X86_REG_R11, UC_X86_REG_R12,
+        UC_X86_REG_R13, UC_X86_REG_R14, UC_X86_REG_R15 };
+    static const int kArgs[] = { UC_X86_REG_RCX, UC_X86_REG_RDX, UC_X86_REG_R8, UC_X86_REG_R9 };
+    if (!Function) return 0;
+
+    auto Uc = UnicornThread::GetCurrentEngine();
+    uint64_t Saved[std::size(kSaved)];
+    for (size_t I = 0; I < std::size(kSaved); I++) Saved[I] = ReadReg(Uc, kSaved[I]);
+    HookRequest OuterRequest = Request;
+
+    for (size_t I = 0; I < std::size(kArgs); I++) WriteReg(Uc, kArgs[I], Args[I]);
+    // Below the caller's frame: return address and home space, aligned as after a call.
+    uint64_t Rsp = ((ReadReg(Uc, UC_X86_REG_RSP) - 0x40) & ~0xFULL) - 8;
+    uint64_t Return = SENTINEL_RET_ADDR;
+    uc_mem_write(Uc, Rsp, &Return, sizeof(Return));
+    WriteReg(Uc, UC_X86_REG_RSP, Rsp);
+
+    bool Returned = RunUntilReturn(Uc, Function);
+    uint64_t Result = ReadReg(Uc, UC_X86_REG_RAX);
+
+    Request = OuterRequest;
+    for (size_t I = 0; I < std::size(kSaved); I++) WriteReg(Uc, kSaved[I], Saved[I]);
+    if (!Returned) StopCurrentThread(); // there is no way back to the caller either
+    return Result;
+}
+
+bool UnicornEmu::RunDriverEntry(uint64_t EntryPoint, NTSTATUS& OutStatus) {
+    auto Uc = PrimaryEngine;
+    uint64_t Rsp = STACK_BASE_UC + STACK_SIZE_UC - 0x108;
+    uint64_t Return = SENTINEL_RET_ADDR;
+    uc_mem_write(Uc, Rsp, &Return, sizeof(Return));
+    WriteReg(Uc, UC_X86_REG_RSP, Rsp);
+    WriteReg(Uc, UC_X86_REG_RCX, DRIVER_OBJ_BASE_UC);
+    WriteReg(Uc, UC_X86_REG_RDX, REGISTRY_PATH_BASE_UC);
+    WriteReg(Uc, UC_X86_REG_RFLAGS, 0x10286);
+
+    std::mutex Lock;
+    std::condition_variable Finished;
+    bool Done = false;
+    std::thread Heartbeat([&] {
+        std::unique_lock Guard(Lock);
+        for (int Seconds = 5; !Finished.wait_for(Guard, std::chrono::seconds(5), [&] { return Done; }); Seconds += 5)
+            Logger::Log("{GRY}[DriverEntry %ds] at %s{RESET}\n", Seconds, DescribeAddress(ReadReg(Uc, UC_X86_REG_RIP)).c_str());
+    });
+    bool Returned = RunUntilReturn(Uc, EntryPoint);
+    {
+        std::lock_guard Guard(Lock);
+        Done = true;
+    }
+    Finished.notify_one();
+    Heartbeat.join();
+
+    OutStatus = (NTSTATUS)ReadReg(Uc, UC_X86_REG_RAX);
+    if (DiagnosticHooksEnabled) {
+        if (!Returned || OutStatus < 0) LogCpuState(Uc);
+        LogInterruptCounts();
+    }
+    return Returned;
+}
+
+static void OnTracedInstruction(uc_engine* Uc, uint64_t Addr, uint32_t, void*) {
+    Trace[TraceCount++ % kTraceSize] = { Addr, ReadReg(Uc, UC_X86_REG_RAX) };
+}
+
+void UnicornEmu::InstallCodeTrace(uc_engine* Uc) {
+    uc_hook Hook;
+    uc_hook_add(Uc, &Hook, UC_HOOK_CODE, (void*)OnTracedInstruction, nullptr, DRIVER_BASE_UC, DRIVER_BASE_UC + DRIVER_RANGE_SIZE - 1);
+}
+
+void UnicornEmu::LogCpuState(uc_engine* Uc) {
+    static const struct { const char* Name; int Register; } kRegisters[] = {
+        { "RAX", UC_X86_REG_RAX }, { "RBX", UC_X86_REG_RBX }, { "RCX", UC_X86_REG_RCX }, { "RDX", UC_X86_REG_RDX },
+        { "RSI", UC_X86_REG_RSI }, { "RDI", UC_X86_REG_RDI }, { "RSP", UC_X86_REG_RSP }, { "RBP", UC_X86_REG_RBP },
+        { "R8 ", UC_X86_REG_R8 }, { "R9 ", UC_X86_REG_R9 }, { "R10", UC_X86_REG_R10 }, { "R11", UC_X86_REG_R11 },
+        { "R12", UC_X86_REG_R12 }, { "R13", UC_X86_REG_R13 }, { "R14", UC_X86_REG_R14 }, { "R15", UC_X86_REG_R15 },
+    };
+    uint64_t Rip = ReadReg(Uc, UC_X86_REG_RIP), Rsp = ReadReg(Uc, UC_X86_REG_RSP);
+    std::string Text = "{GRY}  RIP=" + DescribeAddress(Rip) + " RFLAGS=" + std::to_string(ReadReg(Uc, UC_X86_REG_RFLAGS));
+    for (size_t I = 0; I < std::size(kRegisters); I++) {
+        char Part[40];
+        snprintf(Part, sizeof(Part), "%s%s=%016llx", I % 4 ? " " : "\n  ", kRegisters[I].Name, (unsigned long long)ReadReg(Uc, kRegisters[I].Register));
+        Text += Part;
+    }
+    Logger::Log("%s{RESET}\n", Text.c_str());
+
+    Logger::Log("{GRY}  Code addresses on the stack:{RESET}\n");
+    for (uint64_t Offset = 0, Found = 0; Offset < 0x1000 && Found < 16; Offset += 8) {
+        uint64_t Value = 0;
+        if (uc_mem_read(Uc, Rsp + Offset, &Value, sizeof(Value)) != UC_ERR_OK) break;
+        if (!IsDriverAddress(Value) && Value - SYSMOD_BASE_UC >= SYSMOD_RANGE_SIZE) continue;
+        Logger::Log("{GRY}    [rsp+0x%llx] %s{RESET}\n", Offset, DescribeAddress(Value).c_str());
+        Found++;
+    }
+    if (!TraceCount) return;
+    Logger::Log("{GRY}  Last of %llu driver instructions:{RESET}\n", TraceCount);
+    for (uint64_t I = TraceCount > kTraceSize ? TraceCount - kTraceSize : 0; I < TraceCount; I++) {
+        auto& Entry = Trace[I % kTraceSize];
+        Logger::Log("{GRY}    %s  rax=0x%llx  %s{RESET}\n", DescribeAddress(Entry.Rip).c_str(), Entry.Rax, DisassembleAt(Uc, Entry.Rip).c_str());
+    }
+}

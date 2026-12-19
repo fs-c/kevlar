@@ -1,0 +1,69 @@
+include(GoogleTest)
+
+file(GLOB KEVLAR_TEST_SOURCES CONFIGURE_DEPENDS unit/*.cpp)
+add_executable(kevlar_tests ${KEVLAR_TEST_SOURCES})
+target_link_libraries(kevlar_tests PRIVATE kevlar_core GTest::gtest_main)
+gtest_discover_tests(kevlar_tests TEST_PREFIX unit.)
+
+# The driver tests run kevlar on small Windows drivers, built here with clang and lld. They do
+# not need any Windows files.
+find_program(KEVLAR_LLD_LINK lld-link)
+if(NOT KEVLAR_LLD_LINK)
+  message(WARNING "lld-link not found: skipping the driver tests")
+  return()
+endif()
+
+set(Imports "${CMAKE_CURRENT_BINARY_DIR}/ntoskrnl.lib")
+add_custom_command(OUTPUT "${Imports}"
+  COMMAND "${KEVLAR_LLD_LINK}" /lib /machine:x64 "/def:${CMAKE_CURRENT_SOURCE_DIR}/drivers/ntoskrnl.def" "/out:${Imports}"
+  DEPENDS drivers/ntoskrnl.def VERBATIM)
+
+# The modules directory is empty, so the guest gets stand-ins for the system modules.
+set(Modules "${CMAKE_CURRENT_BINARY_DIR}/modules")
+file(MAKE_DIRECTORY "${Modules}")
+
+# kevlar_add_driver(<name>) builds drivers/<name>.c
+function(kevlar_add_driver name)
+  set(Object "${CMAKE_CURRENT_BINARY_DIR}/${name}.obj")
+  set(Driver "${CMAKE_CURRENT_BINARY_DIR}/${name}.sys")
+  add_custom_command(OUTPUT "${Driver}"
+    COMMAND "${CMAKE_CXX_COMPILER}" --target=x86_64-pc-windows-msvc -x c -std=c11 -O1 -Wall -Werror
+      -ffreestanding -funwind-tables -fno-stack-protector -mno-red-zone -fms-extensions
+      -c "${CMAKE_CURRENT_SOURCE_DIR}/drivers/${name}.c" -o "${Object}"
+    COMMAND "${KEVLAR_LLD_LINK}" /nologo /driver /subsystem:native /entry:DriverEntry /nodefaultlib
+      "/out:${Driver}" "${Object}" "${Imports}"
+    DEPENDS "drivers/${name}.c" drivers/ddk.h "${Imports}" VERBATIM)
+  set_property(GLOBAL APPEND PROPERTY KEVLAR_DRIVERS "${Driver}")
+endfunction()
+
+# kevlar_add_driver_test(<test> <driver> [ARGS ...] [EXIT_CODE n] [OUTPUT regex] [FILES regex])
+# OUTPUT has to match what kevlar prints.
+function(kevlar_add_driver_test test driver)
+  cmake_parse_arguments(PARSE_ARGV 2 Arg "" "EXIT_CODE;OUTPUT" "ARGS")
+  if(NOT DEFINED Arg_EXIT_CODE)
+    set(Arg_EXIT_CODE 0)
+  endif()
+  list(JOIN Arg_ARGS "|" Arguments)
+  add_test(NAME driver.${test}
+    COMMAND "${CMAKE_COMMAND}" "-DKEVLAR=$<TARGET_FILE:kevlar>" "-DDRIVER=${CMAKE_CURRENT_BINARY_DIR}/${driver}.sys"
+      "-DMODULES=${Modules}" "-DOUT=${CMAKE_CURRENT_BINARY_DIR}/out/${test}" "-DARGS=${Arguments}"
+      "-DEXIT_CODE=${Arg_EXIT_CODE}" "-DOUTPUT=${Arg_OUTPUT}" -P "${CMAKE_CURRENT_SOURCE_DIR}/run_driver.cmake")
+  set_tests_properties(driver.${test} PROPERTIES TIMEOUT 60)
+endfunction()
+
+foreach(Driver basic threads exceptions status imports)
+  kevlar_add_driver(${Driver})
+endforeach()
+get_property(Drivers GLOBAL PROPERTY KEVLAR_DRIVERS)
+add_custom_target(kevlar_test_drivers ALL DEPENDS ${Drivers})
+
+kevlar_add_driver_test(basic basic OUTPUT "hello from the guest: 42 wide")
+kevlar_add_driver_test(basic_diag basic ARGS --diag OUTPUT "DbgPrint")
+kevlar_add_driver_test(basic_modreads basic ARGS --modreads --msr-fallback --intel)
+kevlar_add_driver_test(process basic ARGS --process game.exe:4096:4100 OUTPUT "game.exe")
+kevlar_add_driver_test(threads threads OUTPUT "idle, 2 threads finished")
+kevlar_add_driver_test(exceptions exceptions)
+kevlar_add_driver_test(no_seh exceptions ARGS --no-seh EXIT_CODE 2 OUTPUT "DriverEntry did not return")
+kevlar_add_driver_test(status_failure status EXIT_CODE 2 OUTPUT "0xc0000022 .STATUS_ACCESS_DENIED")
+kevlar_add_driver_test(status_override status ARGS --override-status 0xC0000022)
+kevlar_add_driver_test(imports imports OUTPUT "ntoskrnl.exe!KevlarNoSuchFunction")

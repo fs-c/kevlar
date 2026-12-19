@@ -1,0 +1,31 @@
+LIBRARY ntoskrnl.exe
+EXPORTS
+    DbgPrint
+    RtlInitUnicodeString
+    ExAllocatePool2
+    ExFreePoolWithTag
+    ZwCreateFile
+    ZwReadFile
+    ZwWriteFile
+    ZwOpenKey
+    ZwQueryValueKey
+    ZwClose
+    ZwQuerySystemInformation
+    MmGetSystemRoutineAddress
+    PsCreateSystemThread
+    PsTerminateSystemThread
+    ObReferenceObjectByHandle
+    KeInitializeEvent
+    KeSetEvent
+    KeWaitForSingleObject
+    KeInitializeTimer
+    KeSetTimer
+    KeCancelTimer
+    KeInitializeDpc
+    KeIpiGenericCall
+    ExRaiseStatus
+    KevlarNoSuchFunction
+    __C_specific_handler
+    NtBuildNumber DATA
+    PsLoadedModuleList DATA
+    PsInitialSystemProcess DATA

@@ -1,0 +1,178 @@
+#include "engine/threading.h"
+#include "engine/engine.h"
+#include "engine/memory.h"
+#include "exports/ntoskrnl_provider.h"
+#include "kernel/ob/handle_manager.h"
+#include "nt/ntoskrnl_struct.h"
+#include "base/logger.h"
+#include "win32/win32.h"
+
+#include <memory>
+#include <mutex>
+#include <vector>
+
+static std::mutex ThreadLock;
+static auto& Threads = *new std::vector<ThreadContext*>; // outlives detached host threads
+static uint64_t NextThreadId = 0x100;
+static uint64_t NextKpcrAddr = 0xFFFFF80600000000ULL;
+static uint64_t NextStackAddr = 0xFFFFF71000000000ULL;
+
+static thread_local ThreadContext* TlsContext = nullptr;
+
+static constexpr uint64_t kKpcrSize = 0x10000;
+
+struct ThreadStartInfo {
+    ThreadContext* Context;
+    uint64_t StartRoutine;
+    std::array<uint64_t, 4> Args;
+};
+
+static DWORD WINAPI RunThread(LPVOID Param) {
+    std::unique_ptr<ThreadStartInfo> Info((ThreadStartInfo*)Param);
+    auto Ctx = Info->Context;
+    TlsContext = Ctx;
+
+    char Reason[96];
+    snprintf(Reason, sizeof(Reason), "guest thread %llu, start routine 0x%llx", (unsigned long long)Ctx->ThreadId, (unsigned long long)Info->StartRoutine);
+    Logger::MarkThreadStart(Reason);
+
+    static const int ArgRegisters[] = { UC_X86_REG_RCX, UC_X86_REG_RDX, UC_X86_REG_R8, UC_X86_REG_R9 };
+    for (int I = 0; I < 4; I++) uc_reg_write(Ctx->Engine, ArgRegisters[I], &Info->Args[I]);
+    uint64_t Rsp = Ctx->StackBase + Ctx->StackSize - 0x108;
+    uint64_t RetAddr = SENTINEL_RET_ADDR;
+    uc_mem_write(Ctx->Engine, Rsp, &RetAddr, sizeof(RetAddr));
+    uc_reg_write(Ctx->Engine, UC_X86_REG_RSP, &Rsp);
+
+    Logger::Log("{MAG}Thread %llu starting at 0x%llx{RESET}\n", Ctx->ThreadId, Info->StartRoutine);
+    bool Ok = UnicornEmu::RunUntilReturn(Ctx->Engine, Info->StartRoutine);
+
+    uint64_t Rax = 0;
+    uc_reg_read(Ctx->Engine, UC_X86_REG_RAX, &Rax);
+    Logger::Log("{MAG}Thread %llu %s with 0x%llx{RESET}\n", Ctx->ThreadId, Ok ? "finished" : "stopped", Rax);
+    Logger::MarkThreadEnd(Ok ? "returned" : "stopped");
+    Ctx->Running = false;
+    return 0;
+}
+
+static void InitListHead(uint64_t Object, LIST_ENTRY& Head, size_t Offset) { Head.Flink = Head.Blink = (PLIST_ENTRY)(Object + Offset); }
+
+static bool CreateEthread(uc_engine* Uc, ThreadContext* Ctx) {
+    Ctx->EthreadUcAddr = UnicornMem::AllocateVariable(Uc, sizeof(_ETHREAD), "ETHREAD");
+    Ctx->EthreadHostPtr = (_ETHREAD*)UnicornMem::UcToHost(Ctx->EthreadUcAddr);
+    if (!Ctx->EthreadHostPtr) return false;
+
+    auto& Thread = *Ctx->EthreadHostPtr;
+    memset((void*)&Thread, 0, sizeof(_ETHREAD));
+    Thread.Tcb.Process = (_KPROCESS*)EPROCESS_BASE_UC;
+    Thread.Tcb.ApcState.Process = (_KPROCESS*)EPROCESS_BASE_UC;
+    Thread.Cid.UniqueProcess = (void*)4;
+    Thread.Cid.UniqueThread = (void*)(uintptr_t)Ctx->ThreadId;
+    Thread.Tcb.State = 1;
+    Thread.Tcb.MiscFlags |= 0x400; // system thread
+    Thread.Tcb.InitialStack = (void*)(Ctx->StackBase + Ctx->StackSize);
+    Thread.Tcb.StackBase = (void*)(Ctx->StackBase + Ctx->StackSize);
+    Thread.Tcb.StackLimit = (void*)Ctx->StackBase;
+    InitListHead(Ctx->EthreadUcAddr, Thread.Tcb.Header.WaitListHead, offsetof(_ETHREAD, Tcb.Header.WaitListHead));
+    InitListHead(Ctx->EthreadUcAddr, Thread.Tcb.ApcState.ApcListHead[0], offsetof(_ETHREAD, Tcb.ApcState.ApcListHead[0]));
+    InitListHead(Ctx->EthreadUcAddr, Thread.Tcb.ApcState.ApcListHead[1], offsetof(_ETHREAD, Tcb.ApcState.ApcListHead[1]));
+    return true;
+}
+
+static bool CreateStack(ThreadContext* Ctx) {
+    auto Host = _aligned_malloc(THREAD_STACK_SIZE_UC, 0x1000);
+    if (!Host) return false;
+    memset(Host, 0, THREAD_STACK_SIZE_UC);
+    uc_mem_map_ptr(UnicornEmu::PrimaryEngine, Ctx->StackBase, THREAD_STACK_SIZE_UC, UC_PROT_ALL, Host);
+    UnicornMem::TrackExisting(Ctx->StackBase, Host, THREAD_STACK_SIZE_UC, "ThreadStack");
+    std::unique_lock Guard(UnicornEmu::RegionsLock);
+    UnicornEmu::MappedRegions.push_back({ Ctx->StackBase, THREAD_STACK_SIZE_UC, Host, "ThreadStack", UC_PROT_ALL });
+    return true;
+}
+
+// The KPCR is mapped in the thread's own engine only, with GS pointing to it.
+static bool CreateKpcr(ThreadContext* Ctx, uint64_t Address) {
+    auto Host = (uint8_t*)_aligned_malloc(kKpcrSize, 0x1000);
+    if (!Host) return false;
+    memset(Host, 0, kKpcrSize);
+    memcpy(Host, &FakeKPCR, sizeof(_KPCR));
+    auto Write = [Host](uint32_t Offset, uint64_t Value) { memcpy(Host + Offset, &Value, sizeof(Value)); };
+    Write(0x18, Address);             // Self
+    Write(0x20, Address + 0x180);     // CurrentPrcb
+    Write(0x188, Ctx->EthreadUcAddr); // Prcb.CurrentThread
+    uc_err Err = uc_mem_map_ptr(Ctx->Engine, Address, kKpcrSize, UC_PROT_ALL, Host);
+    if (Err != UC_ERR_OK) {
+        Logger::Log("{RED}Thread %llu: cannot map KPCR at 0x%llx: %s{RESET}\n", Ctx->ThreadId, Address, uc_strerror(Err));
+        _aligned_free(Host);
+        return false;
+    }
+    uc_reg_write(Ctx->Engine, UC_X86_REG_GS_BASE, &Address);
+    return true;
+}
+
+ThreadContext* UnicornThread::Create(uint64_t StartRoutine, const std::array<uint64_t, 4>& Args, PHANDLE OutHandle) {
+    auto CallerEngine = GetCurrentEngine();
+    std::lock_guard Guard(ThreadLock);
+
+    auto Ctx = std::make_unique<ThreadContext>();
+    Ctx->ThreadId = NextThreadId++;
+    Ctx->StackBase = NextStackAddr;
+    Ctx->StackSize = THREAD_STACK_SIZE_UC;
+    NextStackAddr += THREAD_STACK_SIZE_UC + 0x1000;
+    uint64_t KpcrAddr = NextKpcrAddr;
+    NextKpcrAddr += kKpcrSize;
+
+    bool Ok = CreateEthread(CallerEngine, Ctx.get()) && CreateStack(Ctx.get());
+    if (Ok) Ctx->Engine = UnicornEmu::CreateEngine();
+    if (!Ok || !Ctx->Engine || !CreateKpcr(Ctx.get(), KpcrAddr)) {
+        Logger::Log("{RED}Cannot create thread %llu for routine 0x%llx{RESET}\n", Ctx->ThreadId, StartRoutine);
+        if (Ctx->Engine) uc_close(Ctx->Engine);
+        return nullptr;
+    }
+
+    if (auto HostOutHandle = (PHANDLE)UnicornMem::UcToHost((uint64_t)OutHandle)) *HostOutHandle = (HANDLE)(uintptr_t)Ctx->ThreadId;
+    Logger::Log("{MAG}Created thread %llu: routine=0x%llx args=(0x%llx, 0x%llx, 0x%llx, 0x%llx) ethread=0x%llx{RESET}\n",
+        Ctx->ThreadId, StartRoutine, Args[0], Args[1], Args[2], Args[3], Ctx->EthreadUcAddr);
+
+    Ctx->Running = true;
+    Ctx->HostThread = CreateThread(nullptr, 0, RunThread, new ThreadStartInfo{ Ctx.get(), StartRoutine, Args }, 0, nullptr);
+    HandleManager::AddMap(Ctx->EthreadUcAddr, (uintptr_t)Ctx->HostThread); // the guest can wait for the thread object
+    Threads.push_back(Ctx.get());
+    return Ctx.release();
+}
+
+bool UnicornThread::Terminate(ThreadContext* Ctx, DWORD TimeoutMs) {
+    if (Ctx->Running) uc_emu_stop(Ctx->Engine);
+    return WaitForSingleObject(Ctx->HostThread, TimeoutMs) != WAIT_TIMEOUT;
+}
+
+void UnicornThread::TerminateAll() {
+    std::vector<ThreadContext*> All;
+    {
+        std::lock_guard Guard(ThreadLock);
+        All = Threads;
+    }
+    for (auto Ctx : All)
+        if (Ctx->Running) uc_emu_stop(Ctx->Engine);
+    for (auto Ctx : All) Terminate(Ctx, 100);
+}
+
+ThreadContext* UnicornThread::FindById(uint64_t ThreadId) {
+    std::lock_guard Guard(ThreadLock);
+    for (auto Ctx : Threads)
+        if (Ctx->ThreadId == ThreadId) return Ctx;
+    return nullptr;
+}
+
+UnicornThread::Counts UnicornThread::Count() {
+    std::lock_guard Guard(ThreadLock);
+    Counts Result;
+    Result.Total = (int)Threads.size();
+    for (auto Ctx : Threads) Result.Running += Ctx->Running;
+    return Result;
+}
+
+ThreadContext* UnicornThread::GetCurrent() { return TlsContext; }
+
+_ETHREAD* UnicornThread::GetCurrentEthread() { return TlsContext ? TlsContext->EthreadHostPtr : &FakeKernelThread; }
+
+uc_engine* UnicornThread::GetCurrentEngine() { return TlsContext ? TlsContext->Engine : UnicornEmu::PrimaryEngine; }

@@ -1,0 +1,33 @@
+#pragma once
+#include "env/process_table.h"
+
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <vector>
+
+struct Options {
+    std::string DriverPath;
+    std::string ModuleDirectory = "modules";
+    std::string OutputDirectory; // empty: kevlar-out/<driver>
+    std::vector<ProcessTable::Process> Processes;
+    std::vector<uint32_t> OverriddenStatuses; // DriverEntry results that count as success
+    int TimeoutSeconds = 0;                   // 0: none
+    int LingerSeconds = 1;
+    bool Diagnostics = false;
+    bool ModuleReads = false;
+    bool IntelCpu = false;
+    bool MsrFallback = false;
+    bool Seh = true;
+    bool Help = false;
+
+    // OutputDirectory, or the default for the driver.
+    std::string GetOutputDirectory() const;
+};
+
+std::string UsageText(const std::string& program);
+
+// Parses the arguments after the program name. A --config file is read where it appears: one
+// option per line, with or without the leading dashes; # starts a comment. Returns nothing
+// and sets error if an argument is invalid or the driver is missing.
+std::optional<Options> ParseOptions(const std::vector<std::string>& args, std::string& error);

@@ -1,0 +1,176 @@
+#include "engine/engine.h"
+
+#include "base/logger.h"
+#include "diagnostics/diag_center.h"
+#include "engine/engine_internal.h"
+#include "engine/instruction_emulator.h"
+#include "engine/memory.h"
+#include "engine/timing_spoof.h"
+
+namespace UnicornEmu {
+
+bool DiagnosticHooksEnabled = false;
+bool SehDispatchEnabled = true;
+bool ModuleReadLoggingEnabled = false;
+bool IntelCpuSpoofEnabled = false;
+bool MsrFallbackEnabled = false;
+std::string ModuleReadLogPath;
+
+uc_engine* PrimaryEngine = nullptr;
+ZydisDecoder Decoder;
+
+std::shared_mutex RegionsLock;
+std::vector<MemoryRegion> MappedRegions;
+std::vector<SysModInfo> MappedSysMods;
+std::mutex UcMapLock;
+
+}
+
+static ZydisFormatter Formatter;
+
+static constexpr uint32_t kTcgBufferSize = 128 * 1024 * 1024;
+
+template <typename... Args>
+static void AddHook(uc_engine* Uc, const char* Name, int Type, void* Callback, uint64_t Begin, uint64_t End, Args... Extra) {
+    uc_hook Hook;
+    uc_err Err = uc_hook_add(Uc, &Hook, Type, Callback, nullptr, Begin, End, Extra...);
+    if (Err != UC_ERR_OK) Logger::Log("{RED}Cannot install the %s hook: %s{RESET}\n", Name, uc_strerror(Err));
+}
+
+static void InstallHooks(uc_engine* Uc) {
+    using namespace UnicornEmu;
+    constexpr uint64_t kEverywhere = 1; // begin > end: no address restriction
+    AddHook(Uc, "handler", UC_HOOK_CODE, (void*)Hooks::OnSentinelExec, SENTINEL_BASE_UC, SENTINEL_BASE_UC + SENTINEL_RANGE_SIZE - 1);
+    AddHook(Uc, "system module", UC_HOOK_CODE, (void*)Hooks::OnSysModExec, SYSMOD_BASE_UC, SYSMOD_BASE_UC + SYSMOD_RANGE_SIZE - 1);
+    AddHook(Uc, "unmapped fetch", UC_HOOK_MEM_FETCH_UNMAPPED, (void*)Hooks::OnMemFetchUnmapped, kEverywhere, 0);
+    AddHook(Uc, "unmapped read", UC_HOOK_MEM_READ_UNMAPPED, (void*)Hooks::OnMemReadUnmapped, kEverywhere, 0);
+    AddHook(Uc, "unmapped write", UC_HOOK_MEM_WRITE_UNMAPPED, (void*)Hooks::OnMemWriteUnmapped, kEverywhere, 0);
+    AddHook(Uc, "interrupt", UC_HOOK_INTR, (void*)Hooks::OnInterrupt, kEverywhere, 0);
+    AddHook(Uc, "SYSCALL", UC_HOOK_INSN, (void*)Hooks::OnSyscall, kEverywhere, 0, UC_X86_INS_SYSCALL);
+    AddHook(Uc, "IN", UC_HOOK_INSN, (void*)Hooks::OnIn, kEverywhere, 0, UC_X86_INS_IN);
+    AddHook(Uc, "OUT", UC_HOOK_INSN, (void*)Hooks::OnOut, kEverywhere, 0, UC_X86_INS_OUT);
+    AddHook(Uc, "CPUID", UC_HOOK_INSN, (void*)Hooks::OnCpuid, kEverywhere, 0, UC_X86_INS_CPUID);
+    AddHook(Uc, "RDTSC", UC_HOOK_INSN, (void*)Hooks::OnRdtsc, kEverywhere, 0, UC_X86_INS_RDTSC);
+    AddHook(Uc, "RDTSCP", UC_HOOK_INSN, (void*)Hooks::OnRdtscp, kEverywhere, 0, UC_X86_INS_RDTSCP);
+    if (MsrFallbackEnabled)
+        AddHook(Uc, "MSR", UC_HOOK_CODE, (void*)Hooks::OnMsrFallback, DRIVER_BASE_UC, DRIVER_BASE_UC + DRIVER_RANGE_SIZE - 1);
+    if (DiagnosticHooksEnabled) {
+        InstallSseAlignCheck(Uc);
+        InstallCodeTrace(Uc);
+    }
+}
+
+static uc_engine* OpenEngine() {
+    uc_engine* Uc = nullptr;
+    uc_err Err = uc_open(UC_ARCH_X86, UC_MODE_64, &Uc);
+    if (Err != UC_ERR_OK) {
+        Logger::Log("{RED}uc_open failed: %s{RESET}\n", uc_strerror(Err));
+        return nullptr;
+    }
+    // Guest addresses are used as they are; the guest's page tables do not exist.
+    Err = (uc_err)uc_ctl_tlb_mode(Uc, UC_TLB_VIRTUAL);
+    if (Err != UC_ERR_OK) Logger::Log("{RED}Cannot set the TLB mode: %s{RESET}\n", uc_strerror(Err));
+    Err = (uc_err)uc_ctl_set_tcg_buffer_size(Uc, kTcgBufferSize);
+    if (Err != UC_ERR_OK) Logger::Log("{YEL}Cannot set the code buffer size: %s{RESET}\n", uc_strerror(Err));
+
+    uc_mem_map(Uc, SENTINEL_RET_ADDR, 0x1000, UC_PROT_ALL);
+    return Uc;
+}
+
+static void* MapZeroed(uint64_t UcAddr, uint64_t Size, const char* Name) {
+    auto Host = _aligned_malloc(Size, 0x1000);
+    if (!Host) return nullptr;
+    memset(Host, 0, Size);
+    return UnicornEmu::MapRegionPtr(UnicornEmu::PrimaryEngine, UcAddr, Size, UC_PROT_ALL, Host, Name) ? Host : nullptr;
+}
+
+bool UnicornEmu::Initialize() {
+    ZydisDecoderInit(&Decoder, ZYDIS_MACHINE_MODE_LONG_64, ZYDIS_STACK_WIDTH_64);
+    ZydisFormatterInit(&Formatter, ZYDIS_FORMATTER_STYLE_INTEL);
+    InsnEmulator::Initialize();
+
+    PrimaryEngine = OpenEngine();
+    if (!PrimaryEngine) return false;
+
+    auto Sentinels = (uint8_t*)MapZeroed(SENTINEL_BASE_UC, SENTINEL_RANGE_SIZE, "SentinelRange");
+    if (!Sentinels || !MapZeroed(STACK_BASE_UC, STACK_SIZE_UC, "Stack")) return false;
+    memset(Sentinels, 0xC3, SENTINEL_RANGE_SIZE); // ret, executed after the handler
+
+    SetupCpuState(PrimaryEngine);
+    SetupMsrs(PrimaryEngine);
+    InstallHooks(PrimaryEngine);
+
+    InitTimingSpoofing();
+    if (DiagnosticHooksEnabled) DiagCenter::Instance().Initialize();
+
+    Logger::Log("{GRN}Emulator initialized{RESET}\n");
+    return true;
+}
+
+// Guest threads that could not be stopped may still use the engines and the memory, so both
+// are left to the operating system.
+void UnicornEmu::Shutdown() {
+    StopKusdUpdater();
+    if (DiagCenter::Instance().IsEnabled()) DiagCenter::Instance().Shutdown();
+}
+
+uc_engine* UnicornEmu::CreateEngine() {
+    auto Uc = OpenEngine();
+    if (!Uc) return nullptr;
+    {
+        std::shared_lock Guard(RegionsLock);
+        for (auto& Region : MappedRegions) {
+            uc_err Err = uc_mem_map_ptr(Uc, Region.UcBase, Region.Size, Region.Perms, Region.HostPtr);
+            if (Err != UC_ERR_OK) Logger::Log("{RED}Cannot map region '%s': %s{RESET}\n", Region.Name.c_str(), uc_strerror(Err));
+        }
+    }
+    SetupCpuState(Uc);
+    SetupMsrs(Uc);
+    InstallHooks(Uc);
+    InstallWatchpoints(Uc);
+    return Uc;
+}
+
+uint64_t UnicornEmu::MapRegionPtr(uc_engine* Uc, uint64_t UcAddr, uint64_t Size, uint32_t Perms, void* HostPtr, const char* Name) {
+    uint64_t AlignedSize = PAGE_ALIGN_UP(Size);
+    uc_err Err = uc_mem_map_ptr(Uc, UcAddr, AlignedSize, Perms, HostPtr);
+    if (Err != UC_ERR_OK) {
+        Logger::Log("{RED}Cannot map '%s' at 0x%llx (size 0x%llx): %s{RESET}\n", Name, UcAddr, AlignedSize, uc_strerror(Err));
+        return 0;
+    }
+    {
+        std::unique_lock Guard(RegionsLock);
+        MappedRegions.push_back({ UcAddr, AlignedSize, HostPtr, Name, Perms });
+    }
+    UnicornMem::TrackExisting(UcAddr, HostPtr, AlignedSize, Name);
+    Logger::Log("{BLU}Mapped '%s' at 0x%llx (size 0x%llx){RESET}\n", Name, UcAddr, AlignedSize);
+    return UcAddr;
+}
+
+std::string UnicornEmu::DisassembleAt(uc_engine* Uc, uint64_t Addr) {
+    uint8_t Code[ZYDIS_MAX_INSTRUCTION_LENGTH] = {};
+    if (uc_mem_read(Uc, Addr, Code, sizeof(Code)) != UC_ERR_OK) return "<unreadable>";
+    ZydisDecodedInstruction Instr;
+    ZydisDecodedOperand Operands[ZYDIS_MAX_OPERAND_COUNT];
+    if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(&Decoder, Code, sizeof(Code), &Instr, Operands))) return "<invalid>";
+    char Text[256] = {};
+    ZydisFormatterFormatInstruction(&Formatter, &Instr, Operands, Instr.operand_count_visible, Text, sizeof(Text), Addr, ZYAN_NULL);
+    return Text;
+}
+
+std::string UnicornEmu::DescribeAddress(uint64_t Addr) {
+    char Text[128];
+    if (IsDriverAddress(Addr)) {
+        snprintf(Text, sizeof(Text), "drv+0x%llx", (unsigned long long)(Addr - DRIVER_BASE_UC));
+        return Text;
+    }
+    for (auto& Module : MappedSysMods) {
+        if (Addr - Module.UcBase >= Module.Size) continue;
+        snprintf(Text, sizeof(Text), "%s+0x%llx", Module.Name.c_str(), (unsigned long long)(Addr - Module.UcBase));
+        return Text;
+    }
+    auto Sentinel = GetSentinelName(Addr);
+    if (!Sentinel.empty()) return Sentinel;
+    snprintf(Text, sizeof(Text), "0x%llx", (unsigned long long)Addr);
+    return Text;
+}

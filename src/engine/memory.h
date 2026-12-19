@@ -1,0 +1,34 @@
+#pragma once
+// Guest memory that is backed by host memory. Allocations are mapped in the engine that asks
+// for them; other engines map the pages when they first touch them (see hooks_memory.cpp).
+#include <unicorn/unicorn.h>
+
+#include <cstdint>
+#include <string>
+
+#define PAGE_ALIGN_UP(x) (((x) + 0xFFF) & ~0xFFFULL)
+
+namespace UnicornMem {
+
+// Zeroed kernel memory; every allocation starts on its own page. 0 on failure.
+uint64_t AllocateVariable(uc_engine* Uc, uint64_t Size, const char* Name);
+uint64_t AllocatePool(uc_engine* Uc, uint64_t Size);
+uint64_t AllocatePoolWithTag(uc_engine* Uc, uint64_t Size, uint32_t Tag);
+void FreePool(uc_engine* Uc, uint64_t UcAddr);
+
+// Maps HostBuf (page aligned, owned by the caller) into the user-mode address range.
+uint64_t AllocateUsermode(uc_engine* Uc, uint64_t Size, void* HostBuf);
+void FreeUsermode(uc_engine* Uc, uint64_t UcAddr);
+
+// Makes a mapping created elsewhere known to the functions below.
+void TrackExisting(uint64_t UcAddr, void* HostPtr, uint64_t Size, const char* Name);
+
+// UcAddr can point anywhere into an allocation.
+void* UcToHost(uint64_t UcAddr); // null if the address is not tracked
+bool IsTracked(uint64_t UcAddr);
+bool FindAllocation(uint64_t UcAddr, uint64_t& OutBase, void*& OutHost, uint64_t& OutSize);
+std::string GetName(uint64_t UcAddr); // "" if it is not tracked or has no name
+
+uint64_t EndOfPool(); // first address after everything allocated so far
+
+}

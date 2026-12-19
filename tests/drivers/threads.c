@@ -1,0 +1,49 @@
+// Threads, events, timers with DPCs and callbacks.
+#include "ddk.h"
+
+static KEVENT Started, Finish, DpcRan;
+static volatile ULONG64 Result;
+
+static void Worker(PVOID context) {
+    KeSetEvent(&Started, 0, 0);
+    KeWaitForSingleObject(&Finish, 0, 0, 0, 0);
+    Result = (ULONG64)context + 1;
+    PsTerminateSystemThread(STATUS_SUCCESS);
+    Result = 0; // never reached
+}
+
+static void Dpc(KDPC* dpc, PVOID context, PVOID argument1, PVOID argument2) { KeSetEvent(context, 0, 0); }
+
+static ULONG64 Callback(ULONG64 argument) { return argument * 2; }
+
+NTSTATUS DriverEntry(PVOID driver, UNICODE_STRING* registryPath) {
+    LONG64 soon = -100000, seconds = -100000000; // 10 ms, 10 s
+    KeInitializeEvent(&Started, 0, 0);
+    KeInitializeEvent(&Finish, 0, 0);
+    KeInitializeEvent(&DpcRan, 1, 0);
+    CHECK(KeWaitForSingleObject(&Started, 0, 0, 0, &soon) == STATUS_TIMEOUT);
+
+    HANDLE handle;
+    PVOID thread;
+    CHECK(PsCreateSystemThread(&handle, 0x1FFFFF, 0, 0, 0, Worker, (PVOID)41) == STATUS_SUCCESS);
+    CHECK(ObReferenceObjectByHandle(handle, 0x1FFFFF, 0, 0, &thread, 0) == STATUS_SUCCESS);
+    CHECK(KeWaitForSingleObject(&Started, 0, 0, 0, &seconds) == STATUS_SUCCESS);
+    CHECK(KeWaitForSingleObject(thread, 0, 0, 0, &soon) == STATUS_TIMEOUT);
+    KeSetEvent(&Finish, 0, 0);
+    CHECK(KeWaitForSingleObject(thread, 0, 0, 0, &seconds) == STATUS_SUCCESS);
+    CHECK(Result == 42);
+    ZwClose(handle);
+
+    static KTIMER timer;
+    static KDPC dpc;
+    KeInitializeTimer(&timer);
+    KeInitializeDpc(&dpc, Dpc, &DpcRan);
+    KeSetTimer(&timer, soon, &dpc);
+    CHECK(KeWaitForSingleObject(&DpcRan, 0, 0, 0, &seconds) == STATUS_SUCCESS);
+    KeSetTimer(&timer, seconds, &dpc);
+    CHECK(KeCancelTimer(&timer));
+    CHECK(!KeCancelTimer(&timer));
+
+    CHECK(KeIpiGenericCall(Callback, 21) == 42);
+    return STATUS_SUCCESS;
+}
