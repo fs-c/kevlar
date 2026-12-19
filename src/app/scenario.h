@@ -9,7 +9,14 @@
 //   +1   handle-open 0x1000 by=0x1008 access=0x1fffff
 //   +1   open \Device\Example by=0x1008
 //   +0.5 ioctl \Device\Example 0x222004 in=00112233 out=0x100 by=0x1008
+//   +1   file-open "\Device\HarddiskVolume3\Games\save.dat" access=0x12019f disposition=3 by=0x1000
+//   +0   file-write "\Device\HarddiskVolume3\Games\save.dat" 0011223344 by=0x1000
+//   +0   file-read "\Device\HarddiskVolume3\Games\save.dat" 0x10 offset=0 by=0x1000
+//   +0   file-close "\Device\HarddiskVolume3\Games\save.dat" by=0x1000
 //   +5   process-exit 0x1000
+//
+// File steps go through the file system filters' callbacks (kernel/io/flt_manager.h) to the
+// virtual file system; a path is open once per process.
 //
 // Each step's outcome is logged, written to events.jsonl ("scenario") and listed in
 // summary.json.

@@ -1,0 +1,8 @@
+# Drives tests/drivers/minifilter.c.
+0    process-start writer.exe pid=0x1000 tid=0x1004
++0.1 file-open "\Device\HarddiskVolume3\ProgramData\kevlar.dat" access=0x12019f disposition=3 by=0x1000
++0.1 file-write "\Device\HarddiskVolume3\ProgramData\kevlar.dat" 68656c6c6f by=0x1000
++0.1 file-write "\Device\HarddiskVolume3\ProgramData\kevlar.dat" ee00 by=0x1000
++0.1 file-read "\Device\HarddiskVolume3\ProgramData\kevlar.dat" 16 offset=0 by=0x1000
++0.1 file-query "\Device\HarddiskVolume3\ProgramData\kevlar.dat" by=0x1000
++0.1 file-close "\Device\HarddiskVolume3\ProgramData\kevlar.dat" by=0x1000

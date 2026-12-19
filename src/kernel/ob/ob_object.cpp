@@ -5,6 +5,7 @@
 #include "kernel/nt/nt_memory.h"
 #include "kernel/nt/nt_file.h"
 #include "kernel/ob/ob_directory.h"
+#include "kernel/io/io_device.h"
 #include <unordered_map>
 #include <mutex>
 
@@ -148,9 +149,13 @@ NTSTATUS h_ObOpenObjectByName(OBJECT_ATTRIBUTES* ObjectAttributes, void* ObjectT
     auto Name = ReadObjectName(ObjectAttributes);
     Logger::Log("{CYN}\tObOpenObjectByName: %ls access=%08x mode=%u{RESET}\n", Name.c_str(), DesiredAccess, (unsigned)AccessMode);
 
-    if (_wcsnicmp(Name.c_str(), L"\\Driver\\", 8) == 0) {
-        uint64_t Object = ObjectDirectory::GetDriverObject(Name);
-        if (!Object) return STATUS_NO_MEMORY;
+    if (_wcsnicmp(Name.c_str(), L"\\Driver\\", 8) == 0 || _wcsnicmp(Name.c_str(), L"\\FileSystem\\", 12) == 0) {
+        uint64_t Object = ObjectDirectory::FindDriverObject(Name);
+        if (!Object) {
+            if (HostHandle) *HostHandle = nullptr;
+            Logger::Log("{YEL}\t-> no such driver{RESET}\n");
+            return STATUS_OBJECT_NAME_NOT_FOUND;
+        }
         *HostHandle = (HANDLE)AllocateDriverHandle(Object);
         Logger::Log("{GRN}\t-> driver object 0x%llx handle %p{RESET}\n", Object, *HostHandle);
         return STATUS_SUCCESS;
@@ -159,19 +164,20 @@ NTSTATUS h_ObOpenObjectByName(OBJECT_ATTRIBUTES* ObjectAttributes, void* ObjectT
     return OpenGuestFile("ObOpenObjectByName", Handle, DesiredAccess, ObjectAttributes, nullptr, 1 /* FILE_OPEN */, 0x20);
 }
 
+// Driver objects, and the device objects of drivers, by name.
 NTSTATUS h_ObReferenceObjectByName(PUNICODE_STRING ObjectName, ULONG Attributes, void* AccessState, ACCESS_MASK DesiredAccess, void* ObjectType,
     uint8_t AccessMode, void* ParseContext, PVOID* Object) {
-    auto HostName = UcPtr(ObjectName);
-    PWSTR Buf = nullptr;
-    if (HostName && HostName->Buffer) {
-        Buf = UcPtr(HostName->Buffer);
-    }
-    Logger::Log("{CYN}\tObReferenceObjectByName: %ls access=%08x{RESET}\n", Buf ? Buf : L"(null)", DesiredAccess);
-    if (Object) {
-        auto HostObj = UcPtr(Object);
-        *HostObj = nullptr;
-    }
-    return 0xC0000034;
+    auto Name = ReadUnicodeString(ObjectName);
+    auto HostObject = UcPtr(Object);
+    uint64_t Found = 0;
+    if (_wcsnicmp(Name.c_str(), L"\\Driver\\", 8) == 0 || _wcsnicmp(Name.c_str(), L"\\FileSystem\\", 12) == 0)
+        Found = ObjectDirectory::FindDriverObject(Name);
+    if (!Found) Found = DeviceTracker::FindByName(Name);
+    if (!Found) Found = ObjectDirectory::FindDeviceObject(Name);
+    if (HostObject) *HostObject = (PVOID)Found;
+    NTSTATUS Status = Found ? STATUS_SUCCESS : STATUS_OBJECT_NAME_NOT_FOUND;
+    Logger::Log("{CYN}\tObReferenceObjectByName: %ls access=%08x -> 0x%llx (%08x){RESET}\n", Name.c_str(), DesiredAccess, Found, Status);
+    return Status;
 }
 
 NTSTATUS h_ObOpenObjectByPointerWithTag(PVOID Object, ULONG HandleAttributes, PVOID PassedAccessState, ACCESS_MASK DesiredAccess, uint64_t ObjectType,

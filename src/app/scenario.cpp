@@ -10,6 +10,7 @@
 #include "engine/threading.h"
 #include "env/process_table.h"
 #include "kernel/callbacks.h"
+#include "kernel/io/flt_manager.h"
 #include "kernel/io/io_device.h"
 #include "kernel/ke/ke_apc.h"
 #include "kernel/io/io_manager.h"
@@ -48,6 +49,11 @@ const std::vector<ActionSpec>& Specs() {
         { "ioctl", 2, "DEVICE CODE [in=HEX] [out=SIZE] [by=PID]", { "in", "out", "by" } },
         { "read", 2, "DEVICE SIZE [by=PID]", { "by" } },
         { "write", 2, "DEVICE HEX [by=PID]", { "by" } },
+        { "file-open", 1, "NT-PATH [access=MASK] [disposition=N] [options=N] [by=PID]", { "access", "disposition", "options", "by" } },
+        { "file-read", 2, "NT-PATH SIZE [offset=N] [by=PID]", { "offset", "by" } },
+        { "file-write", 2, "NT-PATH HEX [offset=N] [by=PID]", { "offset", "by" } },
+        { "file-query", 1, "NT-PATH [class=N] [size=N] [by=PID]", { "class", "size", "by" } },
+        { "file-close", 1, "NT-PATH [by=PID]", { "by" } },
     };
     return kSpecs;
 }
@@ -120,7 +126,8 @@ std::optional<std::vector<std::string>> Words(const std::string& Line) {
 }
 
 // Which arguments must be numbers.
-const std::set<std::string> kNumericKeys = { "pid", "tid", "parent", "by", "base", "size", "thread", "access", "kernel", "out" };
+const std::set<std::string> kNumericKeys = { "pid", "tid", "parent", "by", "base", "size", "thread", "access", "kernel", "out", "disposition",
+    "options", "offset", "class" };
 
 std::string CheckStep(const Scenario::Step& Step) {
     auto Spec = FindSpec(Step.Action);
@@ -136,8 +143,8 @@ std::string CheckStep(const Scenario::Step& Step) {
     if ((Action == "process-exit" || Action == "thread-start" || Action == "thread-exit" || Action == "image-load" || Action == "handle-open") &&
         !NumberAt(0))
         return Action + ": the first value must be an id";
-    if ((Action == "ioctl" || Action == "read") && !NumberAt(1)) return Action + ": the second value must be a number";
-    if (Action == "write" && !Hex(Step.Values[1])) return "write: the data must be hex bytes";
+    if ((Action == "ioctl" || Action == "read" || Action == "file-read") && !NumberAt(1)) return Action + ": the second value must be a number";
+    if ((Action == "write" || Action == "file-write") && !Hex(Step.Values[1])) return Action + ": the data must be hex bytes";
     return "";
 }
 
@@ -183,6 +190,52 @@ std::string StatusText(NTSTATUS Status) {
     char Text[16];
     snprintf(Text, sizeof(Text), "0x%08x", (uint32_t)Status);
     return Text;
+}
+
+std::map<std::pair<std::wstring, uint64_t>, uint64_t> FileObjects; // by lower-case path and opening process
+
+// A file operation of a process, through the file system filters.
+void RunFileStep(const Scenario::Step& Step, uint64_t By, Json::Object& Result, std::string& Summary) {
+    auto& Action = Step.Action;
+    auto Path = Widen(Step.Values[0]);
+    std::wstring Key = Path;
+    for (auto& C : Key) C = (wchar_t)towlower(C);
+    auto Opened = FileObjects.find({ Key, By });
+    if (Action != "file-open" && Opened == FileObjects.end()) {
+        Summary = "not open; use file-open first, with the same by=";
+        Result.Add("error", Json::String(Summary));
+        return;
+    }
+    int64_t Offset = Step.Named.contains("offset") ? (int64_t)Get(Step, "offset", 0) : -1;
+    FilterManager::Result Io;
+    if (Action == "file-open") {
+        if (Opened != FileObjects.end()) {
+            Summary = "already open by this process";
+            Result.Add("error", Json::String(Summary));
+            return;
+        }
+        uint64_t FileObject = 0;
+        // FILE_GENERIC_READ, FILE_OPEN, FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE
+        Io = FilterManager::Create(
+            Path, By, (ACCESS_MASK)Get(Step, "access", 0x120089), (ULONG)Get(Step, "disposition", 1), (ULONG)Get(Step, "options", 0x60), FileObject);
+        if (FileObject) FileObjects[{ Key, By }] = FileObject;
+    } else if (Action == "file-read") {
+        Io = FilterManager::Read(Opened->second, By, (ULONG)Value(Step, 1), Offset);
+        Result.Add("data", Json::String(ToHex(Io.Data.data(), Io.Data.size())));
+    } else if (Action == "file-write") {
+        Io = FilterManager::Write(Opened->second, By, *Hex(Step.Values[1]), Offset);
+    } else if (Action == "file-query") {
+        // FileBasicInformation: times and attributes.
+        Io = FilterManager::Query(Opened->second, By, (ULONG)Get(Step, "class", 4), (ULONG)Get(Step, "size", 0x100));
+        Result.Add("out", Json::String(ToHex(Io.Data.data(), Io.Data.size())));
+    } else if (Action == "file-close") {
+        Io = FilterManager::Close(Opened->second, By);
+        FileObjects.erase(Opened);
+    }
+    Result.Add("status", Json::String(StatusText(Io.Status)))
+        .Add("information", Json::Number(Io.Information))
+        .Add("callbacks", Json::Number(Io.Callbacks));
+    Summary = "status " + StatusText(Io.Status) + ", " + std::to_string(Io.Callbacks) + " filter callbacks";
 }
 
 // Runs one step; adds what happened to the result.
@@ -307,6 +360,8 @@ void RunStep(const Scenario::Step& Step, Json::Object& Result, std::string& Summ
         snprintf(Text, sizeof(Text), "access 0x%x -> 0x%x", Open.DesiredAccess, Open.GrantedAccess);
         Result.Add("desired", Json::Hex(Open.DesiredAccess)).Add("granted", Json::Hex(Open.GrantedAccess)).Add("callbacks", Json::Number(Calls));
         Summary = std::string(Text) + ", " + std::to_string(Calls) + " callbacks";
+    } else if (Action.starts_with("file-")) {
+        RunFileStep(Step, By, Result, Summary);
     } else {
         std::wstring Name;
         uint64_t Device = FindDevice(Step.Values[0], Name);

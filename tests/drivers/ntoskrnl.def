@@ -12,9 +12,27 @@ EXPORTS
     ZwClose
     ZwQuerySystemInformation
     MmGetSystemRoutineAddress
+    MmIsAddressValid
+    MmGetPhysicalAddress
+    MmGetVirtualForPhysical
+    MmMapIoSpace
+    MmUnmapIoSpace
+    MmCopyMemory
+    MmGetPhysicalMemoryRanges
+    MmAllocateContiguousMemorySpecifyCache
+    MmFreeContiguousMemory
+    IoAllocateMdl
+    IoFreeMdl
+    MmBuildMdlForNonPagedPool
+    MmMapLockedPagesSpecifyCache
     PsCreateSystemThread
     PsTerminateSystemThread
     ObReferenceObjectByHandle
+    ObOpenObjectByName
+    ObReferenceObjectByName
+    ZwOpenDirectoryObject
+    ZwQueryDirectoryObject
+    IoDriverObjectType DATA
     KeInitializeEvent
     KeSetEvent
     KeWaitForSingleObject

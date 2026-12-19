@@ -1,5 +1,6 @@
 #include "kernel/nt/nt_memory.h"
 #include "engine/gaps.h"
+#include "kernel/mm/physical_memory.h"
 
 #include <algorithm>
 #include <map>
@@ -7,6 +8,7 @@
 
 static std::mutex SectionLock;
 static std::map<uint64_t, std::vector<uint8_t>> Sections;
+static std::set<uint64_t> PhysicalMemorySections;
 static uint64_t NextSectionHandle = 0xBEEF0001;
 static std::set<uint64_t> MappedViews;
 
@@ -15,6 +17,16 @@ HANDLE SectionHandleManager::AllocateHandle(std::vector<uint8_t> Contents) {
     uint64_t Handle = NextSectionHandle++;
     Sections[Handle] = std::move(Contents);
     return (HANDLE)Handle;
+}
+HANDLE SectionHandleManager::AllocatePhysicalMemoryHandle() {
+    auto Handle = AllocateHandle();
+    std::lock_guard Guard(SectionLock);
+    PhysicalMemorySections.insert((uint64_t)Handle);
+    return Handle;
+}
+bool SectionHandleManager::IsPhysicalMemory(HANDLE Handle) {
+    std::lock_guard Guard(SectionLock);
+    return PhysicalMemorySections.contains((uint64_t)Handle);
 }
 bool SectionHandleManager::IsSectionHandle(HANDLE Handle) {
     std::lock_guard Guard(SectionLock);
@@ -28,12 +40,13 @@ std::vector<uint8_t> SectionHandleManager::GetContents(HANDLE Handle) {
 void SectionHandleManager::FreeHandle(HANDLE Handle) {
     std::lock_guard Guard(SectionLock);
     Sections.erase((uint64_t)Handle);
+    PhysicalMemorySections.erase((uint64_t)Handle);
 }
 
 NTSTATUS h_ZwOpenSection(PHANDLE SectionHandle, ACCESS_MASK DesiredAccess, OBJECT_ATTRIBUTES* ObjectAttributes) {
     auto Name = ReadObjectName(ObjectAttributes);
     bool Found = _wcsicmp(Name.c_str(), L"\\Device\\PhysicalMemory") == 0;
-    if (auto HostHandle = UcPtr(SectionHandle)) *HostHandle = Found ? SectionHandleManager::AllocateHandle() : nullptr;
+    if (auto HostHandle = UcPtr(SectionHandle)) *HostHandle = Found ? SectionHandleManager::AllocatePhysicalMemoryHandle() : nullptr;
     NTSTATUS Status = Found ? STATUS_SUCCESS : STATUS_OBJECT_NAME_NOT_FOUND;
     Logger::Log("{CYN}\tZwOpenSection: %ls -> %08x{RESET}\n", Name.c_str(), Status);
     return Status;
@@ -84,8 +97,26 @@ NTSTATUS h_ZwMapViewOfSection(HANDLE SectionHandle, HANDLE ProcessHandle, PVOID*
         return STATUS_INVALID_HANDLE;
     }
 
-    auto Contents = SectionHandleManager::GetContents(SectionHandle);
     uint64_t Offset = HostOffset ? HostOffset->QuadPart : 0;
+    if (SectionHandleManager::IsPhysicalMemory(SectionHandle)) {
+        // Views of physical memory start at a page; the offset and size say what was mapped.
+        uint64_t Size = HostViewSize && *HostViewSize ? *HostViewSize : 0x1000;
+        Size = PAGE_ALIGN_UP((Offset & 0xFFF) + Size);
+        Offset &= ~0xFFFULL;
+        uint64_t View = PhysicalMemory::MapView(CurrentEngine(), Offset, Size, "ZwMapViewOfSection(\\Device\\PhysicalMemory)");
+        if (!View) return STATUS_INVALID_PARAMETER;
+        {
+            std::lock_guard Guard(SectionLock);
+            MappedViews.insert(View);
+        }
+        if (HostBaseAddress) *HostBaseAddress = (PVOID)View;
+        if (HostViewSize) *HostViewSize = Size;
+        if (HostOffset) HostOffset->QuadPart = Offset;
+        Logger::Log("{BLU}\tZwMapViewOfSection: physical memory 0x%llx size=0x%llx -> 0x%llx{RESET}\n", Offset, Size, View);
+        return STATUS_SUCCESS;
+    }
+
+    auto Contents = SectionHandleManager::GetContents(SectionHandle);
     uint64_t Size = HostViewSize ? *HostViewSize : 0;
     if (!Contents.empty()) {
         if (Offset >= Contents.size()) return STATUS_INVALID_PARAMETER;
@@ -113,7 +144,7 @@ NTSTATUS h_ZwUnmapViewOfSection(HANDLE ProcessHandle, PVOID BaseAddress) {
         std::lock_guard Guard(SectionLock);
         if (!MappedViews.erase((uint64_t)BaseAddress)) return STATUS_NOT_MAPPED_VIEW;
     }
-    UnicornMem::FreePool(CurrentEngine(), (uint64_t)BaseAddress);
+    if (!PhysicalMemory::UnmapView(CurrentEngine(), (uint64_t)BaseAddress)) UnicornMem::FreePool(CurrentEngine(), (uint64_t)BaseAddress);
     Logger::Log("{BLU}\tZwUnmapViewOfSection: base=%p{RESET}\n", BaseAddress);
     return STATUS_SUCCESS;
 }

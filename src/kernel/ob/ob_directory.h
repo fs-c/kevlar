@@ -1,14 +1,22 @@
 #pragma once
 // The object manager namespace as far as drivers look at it: the directories \Driver,
-// \FileSystem and \??, and driver objects found by name.
+// \FileSystem and \??, and the driver objects in the first two.
+//
+// The driver objects are those of the emulated driver, of the loaded system modules and of the
+// drivers that the kernel creates itself. Standard drivers that every system has, and drivers
+// that the registry starts at boot, are listed too; as their modules are missing, their objects
+// are made up when a driver first opens one, which is reported as a gap. Every lookup of a name
+// finds the same object; names that are not listed are not found.
 #include "nt/common.h"
 
 namespace ObjectDirectory {
 bool IsHandle(HANDLE Handle);
 
-// Guest address of the DRIVER_OBJECT for a name such as "\Driver\Disk": the emulated
-// driver's own object, or one made up on first use. 0 on failure.
-uint64_t GetDriverObject(const std::wstring& Name);
+// Guest address of the DRIVER_OBJECT named "\Driver\Disk" or "\FileSystem\Ntfs"; 0 if there
+// is no such driver.
+uint64_t FindDriverObject(const std::wstring& Name);
+// Guest address of a DEVICE_OBJECT of one of these drivers ("\Device\Null"); 0 if none.
+uint64_t FindDeviceObject(const std::wstring& Name);
 }
 
 NTSTATUS h_NtOpenDirectoryObject(PHANDLE DirectoryHandle, ACCESS_MASK DesiredAccess, OBJECT_ATTRIBUTES* ObjectAttributes);

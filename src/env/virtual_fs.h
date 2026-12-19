@@ -35,6 +35,8 @@ void AddOverlay(std::wstring_view NtPath, const std::string& HostPath);
 // The host file behind an NT path: an existing file, an overlay, or where the file would be
 // created. Empty if the path does not name a file (devices, paths containing "..").
 std::string ToHostPath(std::wstring_view NtPath);
+// The DOS path of an NT path: "C:\Windows\x.log"; empty if the path does not name a file.
+std::wstring DosPath(std::wstring_view NtPath);
 
 // NtCreateFile. *information receives FILE_OPENED, FILE_CREATED, ...
 NTSTATUS Open(const OpenRequest& Request, HANDLE* Handle, ULONG* Information);

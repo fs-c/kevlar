@@ -31,10 +31,42 @@
 #include "kernel/ob/ob_directory.h"
 #include "kernel/rtl/crt_string.h"
 #include "kernel/dbg/dbg_print.h"
+#include "engine/gaps.h"
+#include "env/pci_bus.h"
 
-static uint64_t h_HalGetBusDataByOffset(
-    uint64_t BusDataType, uint64_t BusNumber, uint64_t SlotNumber, PVOID Buffer, uint64_t Offset, uint64_t Length) {
-    return 0;
+// PCI_SLOT_NUMBER: the device in bits 0-4, the function in bits 5-7.
+static constexpr uint32_t kPciConfiguration = 4;
+
+static ULONG h_HalGetBusDataByOffset(ULONG BusDataType, ULONG BusNumber, ULONG SlotNumber, PVOID Buffer, ULONG Offset, ULONG Length) {
+    auto Host = (uint8_t*)UcPtr(Buffer);
+    if (BusDataType != kPciConfiguration || !Host) {
+        Gaps::Report(Gaps::Kind::Unimplemented, Gaps::Text("HalGetBusData bus type %u", BusDataType), "returning 0 bytes");
+        return 0;
+    }
+    ULONG Count = PciBus::ReadConfig(BusNumber, SlotNumber & 0x1F, (SlotNumber >> 5) & 7, Offset, Host, Length);
+    Logger::Log("{CYN}\tHalGetBusDataByOffset: %02x:%02x.%u offset 0x%x length %u -> %u{RESET}\n", BusNumber, SlotNumber & 0x1F,
+        (SlotNumber >> 5) & 7, Offset, Length, Count);
+    return Count;
+}
+
+static ULONG h_HalGetBusData(ULONG BusDataType, ULONG BusNumber, ULONG SlotNumber, PVOID Buffer, ULONG Length) {
+    return h_HalGetBusDataByOffset(BusDataType, BusNumber, SlotNumber, Buffer, 0, Length);
+}
+
+static ULONG h_HalSetBusDataByOffset(ULONG BusDataType, ULONG BusNumber, ULONG SlotNumber, PVOID Buffer, ULONG Offset, ULONG Length) {
+    auto Host = (uint8_t*)UcPtr(Buffer);
+    if (BusDataType != kPciConfiguration || !Host) {
+        Gaps::Report(Gaps::Kind::Unimplemented, Gaps::Text("HalSetBusData bus type %u", BusDataType), "returning 0 bytes");
+        return 0;
+    }
+    ULONG Count = PciBus::WriteConfig(BusNumber, SlotNumber & 0x1F, (SlotNumber >> 5) & 7, Offset, Host, Length);
+    Logger::Log("{CYN}\tHalSetBusDataByOffset: %02x:%02x.%u offset 0x%x length %u -> %u{RESET}\n", BusNumber, SlotNumber & 0x1F,
+        (SlotNumber >> 5) & 7, Offset, Length, Count);
+    return Count;
+}
+
+static ULONG h_HalSetBusData(ULONG BusDataType, ULONG BusNumber, ULONG SlotNumber, PVOID Buffer, ULONG Length) {
+    return h_HalSetBusDataByOffset(BusDataType, BusNumber, SlotNumber, Buffer, 0, Length);
 }
 
 static uint64_t h_HalAcpiGetTableEx(uint64_t Signature, uint64_t Instance, uint64_t OutTable, uint64_t OutSize) {
@@ -94,6 +126,7 @@ void NtoskrnlProvider::Initialize() {
     Provider::AddFuncImpl("KeInitializeGuardedMutex", h_KeInitializeGuardedMutex);
     Provider::AddFuncImpl("IoAllocateMdl", h_IoAllocateMdl);
     Provider::AddFuncImpl("MmAllocateContiguousMemorySpecifyCache", h_MmAllocateContiguousMemorySpecifyCache);
+    Provider::AddFuncImpl("MmAllocateContiguousMemory", h_MmAllocateContiguousMemory);
     Provider::AddFuncImpl("MmGetPhysicalMemoryRanges", h_MmGetPhysicalMemoryRanges);
     Provider::AddFuncImpl("MmGetPhysicalAddress", h_MmGetPhysicalAddress);
     Provider::AddFuncImpl("_vsnwprintf", h__vsnwprintf);
@@ -246,25 +279,62 @@ void NtoskrnlProvider::Initialize() {
     Provider::AddFuncImpl("FltRegisterFilter", h_FltRegisterFilter);
     Provider::AddFuncImpl("FltStartFiltering", h_FltStartFiltering);
     Provider::AddFuncImpl("FltUnregisterFilter", h_FltUnregisterFilter);
+    Provider::AddFuncImpl("FltObjectReference", h_FltObjectReference);
     Provider::AddFuncImpl("FltObjectDereference", h_FltObjectDereference);
     Provider::AddFuncImpl("FltGetFilterInformation", h_FltGetFilterInformation);
     Provider::AddFuncImpl("FltGetRoutineAddress", h_FltGetRoutineAddress);
     Provider::AddFuncImpl("FltSetCallbackDataDirty", h_FltSetCallbackDataDirty);
-    Provider::AddFuncImpl("FltGetDiskDeviceObject", h_FltGetDiskDeviceObject);
-    Provider::AddFuncImpl("FltGetVolumeFromInstance", h_FltGetVolumeFromInstance);
+    Provider::AddFuncImpl("FltClearCallbackDataDirty", h_FltClearCallbackDataDirty);
+    Provider::AddFuncImpl("FltIsCallbackDataDirty", h_FltIsCallbackDataDirty);
+    Provider::AddFuncImpl("FltIsOperationSynchronous", h_FltIsOperationSynchronous);
+    Provider::AddFuncImpl("FltGetRequestorProcess", h_FltGetRequestorProcess);
+    Provider::AddFuncImpl("FltGetRequestorProcessId", h_FltGetRequestorProcessId);
+    Provider::AddFuncImpl("FltGetRequestorProcessIdEx", h_FltGetRequestorProcessIdEx);
+    Provider::AddFuncImpl("FltCompletePendedPreOperation", h_FltCompletePendedPreOperation);
+    Provider::AddFuncImpl("FltCompletePendedPostOperation", h_FltCompletePendedPostOperation);
     Provider::AddFuncImpl("FltAllocateCallbackData", h_FltAllocateCallbackData);
     Provider::AddFuncImpl("FltFreeCallbackData", h_FltFreeCallbackData);
     Provider::AddFuncImpl("FltPerformSynchronousIo", h_FltPerformSynchronousIo);
     Provider::AddFuncImpl("FltCancellableWaitForSingleObject", h_FltCancellableWaitForSingleObject);
     Provider::AddFuncImpl("FltCancellableWaitForMultipleObjects", h_FltCancellableWaitForMultipleObjects);
-    Provider::AddFuncImpl("FltClose", h_FltClose);
-    Provider::AddFuncImpl("FltCreateFile", h_FltCreateFile);
+    Provider::AddFuncImpl("FltGetVolumeFromInstance", h_FltGetVolumeFromInstance);
+    Provider::AddFuncImpl("FltGetFilterFromInstance", h_FltGetFilterFromInstance);
+    Provider::AddFuncImpl("FltGetVolumeFromFileObject", h_FltGetVolumeFromFileObject);
+    Provider::AddFuncImpl("FltGetVolumeInstanceFromName", h_FltGetVolumeInstanceFromName);
+    Provider::AddFuncImpl("FltGetDiskDeviceObject", h_FltGetDiskDeviceObject);
+    Provider::AddFuncImpl("FltGetDeviceObject", h_FltGetDeviceObject);
+    Provider::AddFuncImpl("FltGetVolumeName", h_FltGetVolumeName);
     Provider::AddFuncImpl("FltGetVolumeProperties", h_FltGetVolumeProperties);
     Provider::AddFuncImpl("FltGetFileNameInformation", h_FltGetFileNameInformation);
+    Provider::AddFuncImpl("FltGetFileNameInformationUnsafe", h_FltGetFileNameInformationUnsafe);
+    Provider::AddFuncImpl("FltParseFileNameInformation", h_FltParseFileNameInformation);
+    Provider::AddFuncImpl("FltReferenceFileNameInformation", h_FltReferenceFileNameInformation);
     Provider::AddFuncImpl("FltReleaseFileNameInformation", h_FltReleaseFileNameInformation);
+    Provider::AddFuncImpl("FltAllocateContext", h_FltAllocateContext);
+    Provider::AddFuncImpl("FltReferenceContext", h_FltReferenceContext);
+    Provider::AddFuncImpl("FltReleaseContext", h_FltReleaseContext);
+    Provider::AddFuncImpl("FltDeleteContext", h_FltDeleteContext);
+    Provider::AddFuncImpl("FltSetVolumeContext", h_FltSetVolumeContext);
+    Provider::AddFuncImpl("FltSetInstanceContext", h_FltSetInstanceContext);
+    Provider::AddFuncImpl("FltSetFileContext", h_FltSetFileContext);
+    Provider::AddFuncImpl("FltSetStreamContext", h_FltSetStreamContext);
+    Provider::AddFuncImpl("FltSetStreamHandleContext", h_FltSetStreamHandleContext);
+    Provider::AddFuncImpl("FltGetVolumeContext", h_FltGetVolumeContext);
+    Provider::AddFuncImpl("FltGetInstanceContext", h_FltGetInstanceContext);
+    Provider::AddFuncImpl("FltGetFileContext", h_FltGetFileContext);
+    Provider::AddFuncImpl("FltGetStreamContext", h_FltGetStreamContext);
+    Provider::AddFuncImpl("FltGetStreamHandleContext", h_FltGetStreamHandleContext);
+    Provider::AddFuncImpl("FltDeleteVolumeContext", h_FltDeleteVolumeContext);
+    Provider::AddFuncImpl("FltDeleteInstanceContext", h_FltDeleteInstanceContext);
+    Provider::AddFuncImpl("FltDeleteFileContext", h_FltDeleteFileContext);
+    Provider::AddFuncImpl("FltDeleteStreamContext", h_FltDeleteStreamContext);
+    Provider::AddFuncImpl("FltDeleteStreamHandleContext", h_FltDeleteStreamHandleContext);
+    Provider::AddFuncImpl("FltCreateFile", h_FltCreateFile);
+    Provider::AddFuncImpl("FltCreateFileEx", h_FltCreateFileEx);
+    Provider::AddFuncImpl("FltClose", h_FltClose);
     Provider::AddFuncImpl("FltReadFile", h_FltReadFile);
+    Provider::AddFuncImpl("FltWriteFile", h_FltWriteFile);
     Provider::AddFuncImpl("FltQueryInformationFile", h_FltQueryInformationFile);
-    Provider::AddFuncImpl("FltGetRequestorProcess", h_FltGetRequestorProcess);
 
     Provider::AddFuncImpl("KeEnterCriticalRegion", h_KeEnterCriticalRegion);
     Provider::AddFuncImpl("KeLeaveCriticalRegion", h_KeLeaveCriticalRegion);
@@ -433,6 +503,9 @@ void NtoskrnlProvider::Initialize() {
     Provider::AddFuncImpl("ExReleaseSpinLockExclusiveFromDpcLevel", h_ExReleaseSpinLockExclusiveFromDpcLevel);
     Provider::AddFuncImpl("MmFreeContiguousMemory", h_MmFreeContiguousMemory);
     Provider::AddFuncImpl("HalGetBusDataByOffset", h_HalGetBusDataByOffset);
+    Provider::AddFuncImpl("HalGetBusData", h_HalGetBusData);
+    Provider::AddFuncImpl("HalSetBusDataByOffset", h_HalSetBusDataByOffset);
+    Provider::AddFuncImpl("HalSetBusData", h_HalSetBusData);
     Provider::AddFuncImpl("HalAcpiGetTableEx", h_HalAcpiGetTableEx);
     Provider::AddFuncImpl("DbgSetDebugPrintCallback", h_DbgSetDebugPrintCallback);
     Provider::AddFuncImpl("ZwCreateSection", h_ZwCreateSection);

@@ -23,6 +23,13 @@ void FreeUsermode(uc_engine* Uc, uint64_t UcAddr);
 // Makes a mapping created elsewhere known to the functions below.
 void TrackExisting(uint64_t UcAddr, void* HostPtr, uint64_t Size, const char* Name);
 
+// Guest addresses for memory that is mapped elsewhere already: Reserve() takes a range of kernel
+// addresses, MapAlias() maps host memory there (page aligned, owned by someone else) and
+// UnmapAlias() removes it from the engine and the tracking without touching the memory.
+uint64_t Reserve(uint64_t Size);
+bool MapAlias(uc_engine* Uc, uint64_t UcAddr, void* Host, uint64_t Size, const char* Name);
+void UnmapAlias(uc_engine* Uc, uint64_t UcAddr, uint64_t Size);
+
 // UcAddr can point anywhere into an allocation.
 void* UcToHost(uint64_t UcAddr); // null if the address is not tracked
 bool IsTracked(uint64_t UcAddr);

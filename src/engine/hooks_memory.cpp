@@ -1,12 +1,17 @@
 // Accesses to addresses that the engine has not mapped: pages allocated by other threads are
-// mapped now, anything else is an access violation for the guest. If nothing in the guest
-// handles that, the access succeeds and reads zeroes, which keeps the driver going.
+// mapped now, anything else is an access violation for the guest, which its exception handlers
+// can catch. If nothing in the guest handles it, the faulting instruction runs once more with
+// a page of zeroes mapped only for that instruction: reads see zeroes and writes are dropped.
+// Nothing stays mapped, so the same access faults again the next time, handled or not.
 #include "base/logger.h"
 #include "engine/gaps.h"
 #include "engine/stats.h"
 #include "diagnostics/diag_center.h"
 #include "engine/engine_internal.h"
 #include "engine/memory.h"
+
+#include <optional>
+#include <vector>
 
 static constexpr uint64_t kPageMask = ~0xFFFULL;
 static constexpr uint64_t kNullPages = 0x10000;
@@ -20,9 +25,53 @@ static bool MapTrackedPage(uc_engine* Uc, uint64_t Addr) {
     return uc_mem_map_ptr(Uc, Page, 0x1000, UC_PROT_ALL, (uint8_t*)Host + (Page - Base)) == UC_ERR_OK;
 }
 
-static void MapZeroPage(uc_engine* Uc, uint64_t Addr) {
+// The zero pages of the instruction that runs once with them. It runs with the trap flag set,
+// so the single step trap after it unmaps them (see EndTransientStep()).
+struct TransientStep {
+    std::vector<uint64_t> Pages;
+    uint64_t Rip = 0;
+    bool GuestTrapFlag = false;
+};
+static thread_local std::optional<TransientStep> Transient;
+static constexpr uint64_t kTrapFlag = 0x100;
+
+static bool MapZeroPage(uc_engine* Uc, uint64_t Page) {
     std::lock_guard Guard(UnicornEmu::UcMapLock);
-    uc_mem_map(Uc, Addr & kPageMask, 0x1000, UC_PROT_ALL);
+    return uc_mem_map(Uc, Page, 0x1000, UC_PROT_ALL) == UC_ERR_OK;
+}
+
+static void UnmapZeroPages(uc_engine* Uc, const std::vector<uint64_t>& Pages) {
+    std::lock_guard Guard(UnicornEmu::UcMapLock);
+    for (uint64_t Page : Pages) uc_mem_unmap(Uc, Page, 0x1000);
+}
+
+static void ReportInvented(uint64_t Rip, const char* Kind, uint64_t Addr, int Size) {
+    bool Write = Kind[0] == 'W';
+    Gaps::Report(Gaps::Kind::Invented, Gaps::Text("unmapped memory 0x%llx", Addr & kPageMask),
+        Gaps::Text("%s of 0x%llx (size %d) outside any exception handler %s", Kind, Addr, Size, Write ? "is dropped" : "reads zeroes"), Rip);
+    char Key[48];
+    snprintf(Key, sizeof(Key), "%s of 0x%llx at ", Kind, (unsigned long long)Addr);
+    Stats::Count("unmapped_accesses", Key + UnicornEmu::DescribeAddress(Rip));
+}
+
+// Runs the instruction at Rip once with a zero page at Addr. Its further unmapped accesses get
+// zero pages too (see HandleDataAccess()).
+static bool StepWithZeroPage(uc_engine* Uc, uint64_t Rip, uint64_t Addr) {
+    if (!MapZeroPage(Uc, Addr & kPageMask)) return false;
+    uint64_t Flags = ReadReg(Uc, UC_X86_REG_RFLAGS);
+    Transient = TransientStep{ { Addr & kPageMask }, Rip, (Flags & kTrapFlag) != 0 };
+    WriteReg(Uc, UC_X86_REG_RFLAGS, Flags | kTrapFlag);
+    WriteReg(Uc, UC_X86_REG_RIP, Rip);
+    return true;
+}
+
+bool UnicornEmu::EndTransientStep(uc_engine* Uc) {
+    if (!Transient) return false;
+    UnmapZeroPages(Uc, Transient->Pages);
+    bool GuestTrapFlag = Transient->GuestTrapFlag;
+    Transient.reset();
+    if (!GuestTrapFlag) WriteReg(Uc, UC_X86_REG_RFLAGS, ReadReg(Uc, UC_X86_REG_RFLAGS) & ~kTrapFlag);
+    return !GuestTrapFlag;
 }
 
 static void RecordUnmappedRead(uint64_t Rip, uint64_t Addr, int Size) {
@@ -62,14 +111,16 @@ static bool HandleDataAccess(uc_engine* Uc, GuestException::AccessType Type, uin
         UnicornEmu::RaiseAfterHook(Uc, GuestException::AccessViolation(Rip, Addr, Type));
         return false;
     }
-    UnicornEmu::RaiseAfterHook(Uc, GuestException::AccessViolation(Rip, Addr, Type), [=] {
-        Gaps::Report(Gaps::Kind::Invented, Gaps::Text("zero page for unmapped 0x%llx", Addr & ~0xFFFULL),
-            Gaps::Text("%s of 0x%llx (size %d) maps a page of zeroes", Kind, Addr, Size), Rip);
-        char Key[48];
-        snprintf(Key, sizeof(Key), "%s of 0x%llx at ", Kind, (unsigned long long)Addr);
-        Stats::Count("unmapped_accesses", Key + UnicornEmu::DescribeAddress(Rip));
-        MapZeroPage(Uc, Addr);
+    // Another page that the instruction running with zero pages touches, such as the second
+    // half of an access across pages.
+    if (Transient && Transient->Rip == Rip && MapZeroPage(Uc, Addr & kPageMask)) {
+        Transient->Pages.push_back(Addr & kPageMask);
+        ReportInvented(Rip, Kind, Addr, Size);
         return true;
+    }
+    UnicornEmu::RaiseAfterHook(Uc, GuestException::AccessViolation(Rip, Addr, Type), [=] {
+        ReportInvented(Rip, Kind, Addr, Size);
+        return StepWithZeroPage(Uc, Rip, Addr);
     });
     return false;
 }
@@ -88,7 +139,7 @@ bool UnicornEmu::Hooks::OnMemFetchUnmapped(uc_engine* Uc, uc_mem_type, uint64_t 
 
     Logger::Log("{RED}Jump to unmapped 0x%llx (RIP 0x%llx){RESET}\n", Addr, ReadReg(Uc, UC_X86_REG_RIP));
     RaiseAfterHook(Uc, GuestException::AccessViolation(Addr, Addr, GuestException::kExecute), [=] {
-        // Treat it as a function that does nothing, unless the thread lost its way for good.
+        // Treat it as a function that returns at once, unless the thread lost its way for good.
         static thread_local int UserJumps = 0;
         constexpr uint64_t kKernelSpace = 0xFFFF000000000000ULL;
         UserJumps = Addr < kKernelSpace ? UserJumps + 1 : 0;
@@ -96,9 +147,12 @@ bool UnicornEmu::Hooks::OnMemFetchUnmapped(uc_engine* Uc, uc_mem_type, uint64_t 
             Logger::Log("{RED}Too many jumps to unmapped user addresses{RESET}\n");
             return false;
         }
-        MapZeroPage(Uc, Addr);
-        uint8_t Ret = 0xC3;
-        uc_mem_write(Uc, Addr, &Ret, 1);
+        uint64_t Rsp = ReadReg(Uc, UC_X86_REG_RSP), Return = 0;
+        if (uc_mem_read(Uc, Rsp, &Return, sizeof(Return)) != UC_ERR_OK) return false;
+        Gaps::Report(Gaps::Kind::Invented, Gaps::Text("code at unmapped 0x%llx", Addr & kPageMask),
+            Gaps::Text("a call of 0x%llx outside any exception handler returns at once", Addr), Return);
+        WriteReg(Uc, UC_X86_REG_RIP, Return);
+        WriteReg(Uc, UC_X86_REG_RSP, Rsp + 8);
         return true;
     });
     return false;

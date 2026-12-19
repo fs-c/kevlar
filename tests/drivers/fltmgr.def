@@ -1,0 +1,16 @@
+LIBRARY fltmgr.sys
+EXPORTS
+    FltRegisterFilter
+    FltStartFiltering
+    FltUnregisterFilter
+    FltGetVolumeName
+    FltGetFileNameInformation
+    FltParseFileNameInformation
+    FltReleaseFileNameInformation
+    FltGetRequestorProcessId
+    FltAllocateContext
+    FltSetStreamContext
+    FltGetStreamContext
+    FltReleaseContext
+    FltReadFile
+    FltQueryInformationFile

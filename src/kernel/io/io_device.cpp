@@ -70,7 +70,14 @@ NTSTATUS h_IoCreateDevice(_DRIVER_OBJECT* DriverObject, ULONG DeviceExtensionSiz
     RealDevice->Size = sizeof(_DEVICE_OBJECT);
     RealDevice->ReferenceCount = 1;
     RealDevice->DriverObject = DriverObject;
-    RealDevice->NextDevice = nullptr;
+    RealDevice->StackSize = 1;
+    RealDevice->Characteristics = DeviceCharacteristics;
+    RealDevice->Flags = 0x80 | (DeviceName ? 0x40 : 0); // DO_DEVICE_INITIALIZING, DO_DEVICE_HAS_NAME
+    // New devices come first in the driver's list.
+    if (auto HostDriver = (_DRIVER_OBJECT*)UnicornMem::UcToHost((uint64_t)DriverObject)) {
+        RealDevice->NextDevice = HostDriver->DeviceObject;
+        HostDriver->DeviceObject = (_DEVICE_OBJECT*)DevUcAddr;
+    }
 
     if (DeviceExtensionSize) {
         RealDevice->DeviceExtension = (PVOID)(DevUcAddr + sizeof(_DEVICE_OBJECT));
@@ -147,7 +154,21 @@ BOOL h_IoIsSystemThread(_ETHREAD* Thread) {
     return Ret;
 }
 
-void h_IoDeleteDevice(_DEVICE_OBJECT* Obj) {}
+// Takes the device out of its driver's list; the memory stays.
+void h_IoDeleteDevice(_DEVICE_OBJECT* Obj) {
+    auto Device = (_DEVICE_OBJECT*)UnicornMem::UcToHost((uint64_t)Obj);
+    auto Driver = Device ? (_DRIVER_OBJECT*)UnicornMem::UcToHost((uint64_t)Device->DriverObject) : nullptr;
+    if (!Driver) return;
+    for (_DEVICE_OBJECT** Link = &Driver->DeviceObject; *Link;) {
+        if (*Link == Obj) {
+            *Link = Device->NextDevice;
+            break;
+        }
+        auto Next = (_DEVICE_OBJECT*)UnicornMem::UcToHost((uint64_t)*Link);
+        if (!Next) break;
+        Link = &Next->NextDevice;
+    }
+}
 
 // The thread's top level IRP, which file systems set while they handle one; null otherwise.
 void* h_IoGetTopLevelIrp() { return (void*)UnicornThread::GetCurrentEthread()->TopLevelIrp; }

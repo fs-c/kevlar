@@ -1,53 +1,55 @@
 #include "nt/common.h"
 #include "engine/gaps.h"
 #include "kernel/mm/mm_pool.h"
+#include "kernel/mm/physical_memory.h"
 #include "kernel/ex/ex_pool.h"
 
-RamRange MyRam[9] = { { 0x1000, 0x57000 }, { 0x59000, 0x46000 }, { 0x100000, 0xb81b9000 }, { 0xb82f1000, 0x3b0000 }, { 0xb86a3000, 0xcc58000 },
-    { 0xc6b99000, 0xfd000 }, { 0xc7ba2000, 0x5e000 }, { 0x100000000, 0x337000000 }, { 0, 0 } };
-
-uint64_t AllocatedContiguous = 0;
-
+// PHYSICAL_MEMORY_RANGE array, ended by an empty entry.
 RamRange* h_MmGetPhysicalMemoryRanges() {
-    auto Uc = CurrentEngine();
-    uint64_t Guest = UnicornMem::AllocateVariable(Uc, sizeof(MyRam), "PhysicalMemoryRanges");
-    if (!Guest) return nullptr;
+    auto& Ram = PhysicalMemory::Ram();
+    uint64_t Guest = UnicornMem::AllocateVariable(CurrentEngine(), (Ram.size() + 1) * sizeof(RamRange), "PhysicalMemoryRanges");
     auto Host = (RamRange*)UnicornMem::UcToHost(Guest);
-    if (Host) memcpy(Host, MyRam, sizeof(MyRam));
+    if (!Host) return nullptr;
+    for (size_t I = 0; I < Ram.size(); I++) Host[I] = { Ram[I].Base, Ram[I].Size };
     return (RamRange*)Guest;
 }
 
 PVOID h_MmAllocateContiguousMemorySpecifyCache(SIZE_T NumberOfBytes, uintptr_t LowestAcceptableAddress, uintptr_t HighestAcceptableAddress,
     uintptr_t BoundaryAddressMultiple, uint32_t CacheType) {
-    Logger::Log("{BLU}\tLowest : %llx - Highest : %llx - Boundary : %llx - Cache Type : %d - Size : %08x{RESET}\n", LowestAcceptableAddress,
-        HighestAcceptableAddress, BoundaryAddressMultiple, CacheType, NumberOfBytes);
-    AllocatedContiguous = (uint64_t)h_ExAllocatePool(CacheType, NumberOfBytes);
-    return (PVOID)AllocatedContiguous;
+    if (!NumberOfBytes) return nullptr;
+    uint64_t Va = UnicornMem::AllocatePoolWithTag(CurrentEngine(), NumberOfBytes, 'tnoC');
+    if (!Va) return nullptr;
+    if (!PhysicalMemory::AssignContiguous(Va, NumberOfBytes, LowestAcceptableAddress, HighestAcceptableAddress, BoundaryAddressMultiple)) {
+        Logger::Log("{YEL}\tMmAllocateContiguousMemorySpecifyCache: no free physical range of 0x%zx bytes in 0x%llx-0x%llx{RESET}\n", NumberOfBytes,
+            (uint64_t)LowestAcceptableAddress, (uint64_t)HighestAcceptableAddress);
+        UnicornMem::FreePool(CurrentEngine(), Va);
+        return nullptr;
+    }
+    Logger::Log(
+        "{BLU}\tMmAllocateContiguousMemorySpecifyCache: 0x%zx bytes in 0x%llx-0x%llx boundary 0x%llx cache %u -> 0x%llx (physical 0x%llx){RESET}\n",
+        NumberOfBytes, (uint64_t)LowestAcceptableAddress, (uint64_t)HighestAcceptableAddress, (uint64_t)BoundaryAddressMultiple, CacheType, Va,
+        PhysicalMemory::FromVirtual(Va));
+    return (PVOID)Va;
 }
 
-// Physical addresses are made up; h_MmMapIoSpace() undoes the division.
+PVOID h_MmAllocateContiguousMemory(SIZE_T NumberOfBytes, uintptr_t HighestAcceptableAddress) {
+    return h_MmAllocateContiguousMemorySpecifyCache(NumberOfBytes, 0, HighestAcceptableAddress, 0, 1 /* MmCached */);
+}
+
 unsigned long long h_MmGetPhysicalAddress(uint64_t BaseAddress) {
-    uint64_t Physical = BaseAddress / 0x1000;
-    // Self-references of the page tables for the PML4 index that the fake CR3 goes with.
-    static const struct {
-        uint64_t Virtual, Physical;
-    } kPageTables[] = {
-        { 0xf0f87c3e1000, 0x1ad000 },
-        { 0xfb7dbedf6000, 0x200000 },
-        { 0xfbfdfeff7000, 0x200000 },
-        { 0xfc7e3f1f8000, 0x200000 },
-        { 0xfcfe7f3f9000, 0x200000 },
-    };
-    for (auto& Entry : kPageTables)
-        if (BaseAddress == Entry.Virtual) Physical = Entry.Physical;
-    if (BaseAddress && BaseAddress == AllocatedContiguous) Physical = 0xb0000000;
+    uint64_t Physical = PhysicalMemory::FromVirtual(BaseAddress);
     Logger::Log("{BLU}\tMmGetPhysicalAddress: 0x%llx -> 0x%llx caller=drv+0x%llx{RESET}\n", BaseAddress, Physical, CallerRva());
-    Gaps::Report(
-        Gaps::Kind::Invented, "physical addresses", Gaps::Text("MmGetPhysicalAddress(0x%llx) -> 0x%llx, which is not RAM", BaseAddress, Physical));
     return Physical;
 }
 
 PVOID h_MmMapIoSpaceEx(uint64_t PhysicalAddress, SIZE_T NumberOfBytes, ULONG Protect) {
-    if (PhysicalAddress == 0xfee00000) return nullptr;
-    return (PVOID)(PhysicalAddress * 0x1000);
+    // Drivers that map the local APIC expect its registers, which the emulation does not have.
+    if ((PhysicalAddress & ~0xFFFULL) == 0xFEE00000) {
+        Gaps::Report(Gaps::Kind::Unimplemented, "local APIC registers", "MmMapIoSpaceEx of 0xfee00000 fails");
+        return nullptr;
+    }
+    if (!NumberOfBytes) return nullptr;
+    uint64_t View = PhysicalMemory::MapView(CurrentEngine(), PhysicalAddress, NumberOfBytes, "MmMapIoSpaceEx");
+    Logger::Log("{BLU}\tMmMapIoSpaceEx: pa=0x%llx size=0x%zx protect=0x%x -> 0x%llx{RESET}\n", PhysicalAddress, NumberOfBytes, Protect, View);
+    return (PVOID)View;
 }

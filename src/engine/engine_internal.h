@@ -29,6 +29,10 @@ void InstallSseAlignCheck(uc_engine* Uc); // Unicorn does not raise #GP for misa
 // IfUnhandled can repair the state; the thread continues at RIP if that returns true.
 void RaiseAfterHook(uc_engine* Uc, const GuestException& Exception, std::function<bool()> IfUnhandled = {});
 
+// Called on the single step trap: ends the instruction that ran with zero pages for unmapped
+// memory (hooks_memory.cpp). True if the trap was only for that and the guest does not see it.
+bool EndTransientStep(uc_engine* Uc);
+
 struct ImportSlot {
     std::string Name; // "ntoskrnl.exe!ZwClose"
 };

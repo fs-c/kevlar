@@ -132,6 +132,11 @@ std::string VirtualFs::ToHostPath(std::wstring_view NtPath) {
     return Path.string();
 }
 
+std::wstring VirtualFs::DosPath(std::wstring_view NtPath) {
+    auto Parts = ParsePath(NtPath);
+    return Parts ? DisplayPath(*Parts) : std::wstring();
+}
+
 NTSTATUS VirtualFs::Open(const OpenRequest& Request, HANDLE* Handle, ULONG* Information) {
     std::lock_guard Guard(Lock);
     *Handle = nullptr;

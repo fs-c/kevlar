@@ -52,9 +52,26 @@ __declspec(dllimport) NTSTATUS ZwQueryValueKey(HANDLE, UNICODE_STRING*, ULONG, P
 __declspec(dllimport) NTSTATUS ZwClose(HANDLE);
 __declspec(dllimport) NTSTATUS ZwQuerySystemInformation(ULONG, PVOID, ULONG, ULONG*);
 __declspec(dllimport) PVOID MmGetSystemRoutineAddress(UNICODE_STRING*);
+__declspec(dllimport) BOOLEAN MmIsAddressValid(PVOID);
+__declspec(dllimport) ULONG64 MmGetPhysicalAddress(PVOID);
+__declspec(dllimport) PVOID MmGetVirtualForPhysical(ULONG64);
+__declspec(dllimport) PVOID MmMapIoSpace(ULONG64, SIZE_T, int CacheType);
+__declspec(dllimport) void MmUnmapIoSpace(PVOID, SIZE_T);
+__declspec(dllimport) NTSTATUS MmCopyMemory(PVOID, ULONG64 Source, SIZE_T, ULONG Flags, SIZE_T*);
+__declspec(dllimport) PVOID MmGetPhysicalMemoryRanges(void);
+__declspec(dllimport) PVOID MmAllocateContiguousMemorySpecifyCache(SIZE_T, ULONG64 Lowest, ULONG64 Highest, ULONG64 Boundary, int CacheType);
+__declspec(dllimport) void MmFreeContiguousMemory(PVOID);
+__declspec(dllimport) PVOID IoAllocateMdl(PVOID, ULONG, BOOLEAN, BOOLEAN, PVOID);
+__declspec(dllimport) void IoFreeMdl(PVOID);
+__declspec(dllimport) void MmBuildMdlForNonPagedPool(PVOID);
+__declspec(dllimport) PVOID MmMapLockedPagesSpecifyCache(PVOID, char AccessMode, int CacheType, PVOID, ULONG, ULONG);
 __declspec(dllimport) NTSTATUS PsCreateSystemThread(HANDLE*, ULONG, PVOID, HANDLE, CLIENT_ID*, void (*)(PVOID), PVOID);
 __declspec(dllimport) NTSTATUS PsTerminateSystemThread(NTSTATUS);
 __declspec(dllimport) NTSTATUS ObReferenceObjectByHandle(HANDLE, ULONG, PVOID, UCHAR, PVOID*, PVOID);
+__declspec(dllimport) NTSTATUS ObOpenObjectByName(OBJECT_ATTRIBUTES*, PVOID Type, char Mode, PVOID AccessState, ULONG Access, PVOID, HANDLE*);
+__declspec(dllimport) NTSTATUS ObReferenceObjectByName(UNICODE_STRING*, ULONG, PVOID, ULONG, PVOID Type, char Mode, PVOID, PVOID*);
+__declspec(dllimport) NTSTATUS ZwOpenDirectoryObject(HANDLE*, ULONG, OBJECT_ATTRIBUTES*);
+__declspec(dllimport) NTSTATUS ZwQueryDirectoryObject(HANDLE, PVOID, ULONG, BOOLEAN Single, BOOLEAN Restart, ULONG* Context, ULONG* Returned);
 __declspec(dllimport) void KeInitializeEvent(KEVENT*, int Type, BOOLEAN);
 __declspec(dllimport) long KeSetEvent(KEVENT*, long, BOOLEAN);
 __declspec(dllimport) NTSTATUS KeWaitForSingleObject(PVOID, int, int, BOOLEAN, LONG64*);
@@ -65,6 +82,10 @@ __declspec(dllimport) void KeInitializeDpc(KDPC*, void (*)(KDPC*, PVOID, PVOID, 
 __declspec(dllimport) ULONG64 KeIpiGenericCall(ULONG64 (*)(ULONG64), ULONG64);
 
 __declspec(dllimport) __declspec(noreturn) void ExRaiseStatus(NTSTATUS);
+
+// hal.dll
+__declspec(dllimport) ULONG HalGetBusDataByOffset(ULONG BusDataType, ULONG Bus, ULONG Slot, PVOID, ULONG Offset, ULONG Length);
+__declspec(dllimport) ULONG HalSetBusDataByOffset(ULONG BusDataType, ULONG Bus, ULONG Slot, PVOID, ULONG Offset, ULONG Length);
 
 __declspec(dllimport) NTSTATUS PsSetCreateProcessNotifyRoutineEx(void (*)(PVOID, HANDLE, UCHAR*), BOOLEAN);
 __declspec(dllimport) NTSTATUS PsSetCreateThreadNotifyRoutine(void (*)(HANDLE, HANDLE, BOOLEAN));
@@ -108,3 +129,84 @@ static inline OBJECT_ATTRIBUTES ObjectAttributes(UNICODE_STRING* name) {
     OBJECT_ATTRIBUTES attributes = { sizeof(attributes), 0, name, 0x240 }; // OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE
     return attributes;
 }
+
+// fltmgr.sys
+typedef struct {
+    UCHAR MajorFunction;
+    ULONG Flags;
+    PVOID PreOperation, PostOperation, Reserved;
+} FLT_OPERATION_REGISTRATION;
+typedef struct {
+    USHORT ContextType, Flags;
+    PVOID CleanupCallback;
+    SIZE_T Size;
+    ULONG PoolTag;
+    PVOID AllocateCallback, FreeCallback, Reserved;
+} FLT_CONTEXT_REGISTRATION;
+typedef struct {
+    USHORT Size, Version;
+    ULONG Flags;
+    const FLT_CONTEXT_REGISTRATION* ContextRegistration;
+    const FLT_OPERATION_REGISTRATION* OperationRegistration;
+    PVOID FilterUnload, InstanceSetup, InstanceQueryTeardown, InstanceTeardownStart, InstanceTeardownComplete;
+    PVOID GenerateFileName, NormalizeNameComponent, NormalizeContextCleanup, TransactionNotification, NormalizeNameComponentEx;
+    PVOID SectionNotification;
+} FLT_REGISTRATION;
+typedef struct {
+    ULONG IrpFlags;
+    UCHAR MajorFunction, MinorFunction, OperationFlags, Reserved;
+    PVOID TargetFileObject, TargetInstance;
+    union {
+        struct {
+            PVOID SecurityContext;
+            ULONG Options, Padding;
+            USHORT FileAttributes, ShareAccess;
+            ULONG Padding2, EaLength, Padding3;
+            PVOID EaBuffer;
+            LONG64 AllocationSize;
+        } Create;
+        struct {
+            ULONG Length, Padding, Key, Padding2;
+            LONG64 ByteOffset;
+            UCHAR* Buffer;
+            PVOID MdlAddress;
+        } ReadWrite;
+        struct {
+            ULONG Length, Padding, FileInformationClass, Padding2;
+            UCHAR* InfoBuffer;
+        } QueryFileInformation;
+        PVOID Others[6];
+    } Parameters;
+} FLT_IO_PARAMETER_BLOCK;
+typedef struct {
+    ULONG Flags;
+    PVOID Thread;
+    FLT_IO_PARAMETER_BLOCK* Iopb;
+    IO_STATUS_BLOCK IoStatus;
+    PVOID TagData, FilterContext[4];
+    char RequestorMode;
+} FLT_CALLBACK_DATA;
+typedef struct {
+    USHORT Size, TransactionContext;
+    PVOID Filter, Volume, Instance, FileObject, Transaction;
+} FLT_RELATED_OBJECTS;
+typedef struct {
+    USHORT Size, NamesParsed;
+    ULONG Format;
+    UNICODE_STRING Name, Volume, Share, Extension, Stream, FinalComponent, ParentDir;
+} FLT_FILE_NAME_INFORMATION;
+
+__declspec(dllimport) NTSTATUS FltRegisterFilter(PVOID Driver, const FLT_REGISTRATION*, PVOID* Filter);
+__declspec(dllimport) NTSTATUS FltStartFiltering(PVOID Filter);
+__declspec(dllimport) void FltUnregisterFilter(PVOID Filter);
+__declspec(dllimport) NTSTATUS FltGetVolumeName(PVOID Volume, UNICODE_STRING*, ULONG* Needed);
+__declspec(dllimport) NTSTATUS FltGetFileNameInformation(FLT_CALLBACK_DATA*, ULONG Options, FLT_FILE_NAME_INFORMATION**);
+__declspec(dllimport) NTSTATUS FltParseFileNameInformation(FLT_FILE_NAME_INFORMATION*);
+__declspec(dllimport) void FltReleaseFileNameInformation(FLT_FILE_NAME_INFORMATION*);
+__declspec(dllimport) ULONG FltGetRequestorProcessId(FLT_CALLBACK_DATA*);
+__declspec(dllimport) NTSTATUS FltAllocateContext(PVOID Filter, USHORT Type, SIZE_T, int PoolType, PVOID*);
+__declspec(dllimport) NTSTATUS FltSetStreamContext(PVOID Instance, PVOID FileObject, int Operation, PVOID New, PVOID* Old);
+__declspec(dllimport) NTSTATUS FltGetStreamContext(PVOID Instance, PVOID FileObject, PVOID*);
+__declspec(dllimport) void FltReleaseContext(PVOID);
+__declspec(dllimport) NTSTATUS FltReadFile(PVOID Instance, PVOID FileObject, LONG64* Offset, ULONG, PVOID, ULONG Flags, ULONG* Read, PVOID, PVOID);
+__declspec(dllimport) NTSTATUS FltQueryInformationFile(PVOID Instance, PVOID FileObject, PVOID, ULONG, int Class, ULONG* Returned);

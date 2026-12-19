@@ -115,6 +115,27 @@ void UnicornMem::TrackExisting(uint64_t UcAddr, void* HostPtr, uint64_t Size, co
     Allocations[UcAddr] = { HostPtr, PAGE_ALIGN_UP(Size), Name ? Name : "" };
 }
 
+uint64_t UnicornMem::Reserve(uint64_t Size) {
+    std::unique_lock Guard(Lock);
+    uint64_t Address = NextPoolAddr;
+    NextPoolAddr += PAGE_ALIGN_UP(Size ? Size : 1);
+    return Address;
+}
+
+bool UnicornMem::MapAlias(uc_engine* Uc, uint64_t UcAddr, void* Host, uint64_t Size, const char* Name) {
+    std::unique_lock Guard(Lock);
+    if (!MapHost(Uc, UcAddr, PAGE_ALIGN_UP(Size), Host, Name)) return false;
+    Allocations[UcAddr] = { Host, PAGE_ALIGN_UP(Size), Name };
+    return true;
+}
+
+void UnicornMem::UnmapAlias(uc_engine* Uc, uint64_t UcAddr, uint64_t Size) {
+    std::unique_lock Guard(Lock);
+    for (auto It = Allocations.lower_bound(UcAddr); It != Allocations.end() && It->first < UcAddr + Size;) It = Allocations.erase(It);
+    std::lock_guard MapGuard(UnicornEmu::UcMapLock);
+    uc_mem_unmap(Uc, UcAddr, PAGE_ALIGN_UP(Size));
+}
+
 void* UnicornMem::UcToHost(uint64_t UcAddr) {
     std::shared_lock Guard(Lock);
     auto It = Find(UcAddr);

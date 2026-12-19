@@ -257,6 +257,25 @@ int Callbacks::HandleOpened(HandleOpen& Open) {
     return Count;
 }
 
+std::optional<uint64_t> Callbacks::Invoke(
+    const Registration& R, uint64_t Routine, uint64_t Ethread, const std::vector<uint64_t>& Args, const std::string& Event) {
+    if (!Ethread) {
+        std::array<uint64_t, 4> Four = {};
+        for (size_t I = 0; I < Args.size() && I < 4; I++) Four[I] = Args[I];
+        return Call(R, Routine, kCallerContext, Four, Event.c_str());
+    }
+    CountCall(R);
+    Logger::Log("{CYN}Calling the %s callback %s for %s{RESET}\n", KindName(R.Type), UnicornEmu::DescribeAddress(Routine).c_str(), Event.c_str());
+    auto Result = UnicornThread::RunAsThread(Ethread, Routine, Args);
+    if (!Result) Logger::Log("{YEL}The %s callback %s did not return{RESET}\n", KindName(R.Type), UnicornEmu::DescribeAddress(Routine).c_str());
+    Events::Emit("callback", Json::Object()
+                                 .Add("type", Json::String(KindName(R.Type)))
+                                 .Add("routine", Json::String(UnicornEmu::DescribeAddress(Routine)))
+                                 .Add("event", Json::String(Event))
+                                 .Add("returned", Json::Bool(Result.has_value())));
+    return Result;
+}
+
 std::string Callbacks::Json() {
     std::vector<std::string> Items;
     for (auto& R : List()) {

@@ -6,6 +6,7 @@
 // Each callback runs on a guest thread of its own that belongs to the process Windows would
 // run it in, and the caller waits until it returns.
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -66,6 +67,13 @@ struct HandleOpen {
     uint32_t GrantedAccess = 0; // the result
 };
 int HandleOpened(HandleOpen& Open);
+
+// Calls a routine of a registration, counted and logged like the callbacks above: as the
+// thread whose ETHREAD is given (a thread of a process in the process table), or on a new
+// system thread in the process of the caller's UnicornThread::AsProcess scope if it is 0.
+// Nothing if the routine did not return.
+std::optional<uint64_t> Invoke(
+    const Registration& R, uint64_t Routine, uint64_t Ethread, const std::vector<uint64_t>& Args, const std::string& Event);
 
 // summary.json: what was registered and how often it was called.
 std::string Json();

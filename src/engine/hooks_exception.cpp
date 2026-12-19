@@ -4,6 +4,7 @@
 #include "engine/stats.h"
 #include "engine/engine_internal.h"
 #include "engine/instruction_emulator.h"
+#include "env/pci_bus.h"
 
 #include <atomic>
 
@@ -91,6 +92,7 @@ static void HandleSingleStep(uc_engine* Uc, bool Verbose) {
 }
 
 void UnicornEmu::Hooks::OnInterrupt(uc_engine* Uc, uint32_t IntNo, void*) {
+    if (IntNo == 1 && EndTransientStep(Uc)) return; // not the guest's trap
     bool Verbose = IntNo >= 256 || ++InterruptCounts[IntNo] <= kMaxLoggedTraps;
     if (IntNo == 0x20) return;
     if (IntNo == 3) return HandleBreakpoint(Uc, Verbose);
@@ -146,10 +148,10 @@ static std::string PortGap(uint32_t Port) {
     };
     static const Range kRanges[] = { { 0x20, 0x21, "PIC" }, { 0xA0, 0xA1, "PIC" }, { 0x40, 0x43, "PIT" }, { 0x60, 0x60, "keyboard controller" },
         { 0x64, 0x64, "keyboard controller" }, { 0x70, 0x71, "CMOS/RTC" }, { 0x80, 0x80, "POST code" }, { 0xB2, 0xB3, "SMI command" },
-        { 0x3F8, 0x3FF, "COM1" }, { 0xCF8, 0xCFB, "PCI configuration address" }, { 0xCFC, 0xCFF, "PCI configuration data" },
-        { 0x5658, 0x5658, "VMware backdoor" } };
+        { 0x3F8, 0x3FF, "COM1" }, { 0x5658, 0x5658, "VMware backdoor" } };
     for (auto& R : kRanges)
         if (Port >= R.First && Port <= R.Last) return Gaps::Text("port I/O: %s (0x%x-0x%x)", R.Name, R.First, R.Last);
+    if (auto Owner = PciBus::PortOwner((uint16_t)Port); !Owner.empty()) return "port I/O: " + Owner;
     return Gaps::Text("port I/O: 0x%x-0x%x", Port & ~0xFFFu, Port | 0xFFFu);
 }
 
@@ -159,16 +161,19 @@ static void ReportPort(uc_engine* Uc, const char* Direction, uint32_t Port, int 
 }
 
 uint32_t UnicornEmu::Hooks::OnIn(uc_engine* Uc, uint32_t Port, int Size, void*) {
-    ReportPort(Uc, "IN", Port, Size, ", reads 0");
     char Key[32];
     snprintf(Key, sizeof(Key), "IN 0x%x size %d", Port, Size);
     Stats::Count("port_io", Key);
+    uint32_t Value = 0;
+    if (PciBus::ReadPort((uint16_t)Port, Size, Value, ReadReg(Uc, UC_X86_REG_RIP))) return Value;
+    ReportPort(Uc, "IN", Port, Size, ", reads 0");
     return 0;
 }
 
 void UnicornEmu::Hooks::OnOut(uc_engine* Uc, uint32_t Port, int Size, uint32_t Value, void*) {
-    ReportPort(Uc, "OUT", Port, Size, Gaps::Text(", value 0x%x is dropped", Value));
     char Key[32];
     snprintf(Key, sizeof(Key), "OUT 0x%x size %d", Port, Size);
     Stats::Count("port_io", Key);
+    if (PciBus::WritePort((uint16_t)Port, Size, Value, ReadReg(Uc, UC_X86_REG_RIP))) return;
+    ReportPort(Uc, "OUT", Port, Size, Gaps::Text(", value 0x%x is dropped", Value));
 }

@@ -110,55 +110,56 @@ NTSTATUS h_NtQueryInformationProcess(
     return Status;
 }
 
+NTSTATUS QueryFileInformation(HANDLE FileHandle, int FileInformationClass, ULONG Length, std::vector<uint8_t>& Out) {
+    auto Info = VirtualFs::Query(FileHandle);
+    auto Append = [&](auto Value) { Out.insert(Out.end(), (uint8_t*)&Value, (uint8_t*)&Value + sizeof(Value)); };
+    Out.clear();
+    if (!Info) return STATUS_INVALID_HANDLE;
+
+    int64_t Allocation = (Info->Size + 0xFFF) & ~0xFFFLL;
+    switch (FileInformationClass) {
+    case 4: // FileBasicInformation
+        for (auto Time : { Info->CreationTime, Info->AccessTime, Info->WriteTime, Info->ChangeTime }) Append(Time);
+        Append((uint64_t)Info->Attributes);
+        break;
+    case 5: // FileStandardInformation
+        Append(Allocation);
+        Append(Info->Size);
+        Append((uint32_t)1);                             // NumberOfLinks
+        Append((uint32_t)(Info->Directory ? 0x100 : 0)); // DeletePending, Directory
+        break;
+    case 9: { // FileNameInformation: the path without the drive
+        auto Path = VirtualFs::GetPath(FileHandle);
+        if (Path.size() > 2) Path.erase(0, 2);
+        Append((uint32_t)(Path.size() * sizeof(wchar_t)));
+        for (wchar_t C : Path) Append(C);
+        break;
+    }
+    case 14: { // FilePositionInformation
+        int64_t Position = 0;
+        GetFilePosition(FileHandle, &Position);
+        Append(Position);
+        break;
+    }
+    case 34: // FileNetworkOpenInformation
+        for (auto Time : { Info->CreationTime, Info->AccessTime, Info->WriteTime, Info->ChangeTime }) Append(Time);
+        Append(Allocation);
+        Append(Info->Size);
+        Append((uint64_t)Info->Attributes);
+        break;
+    default:
+        Gaps::Report(Gaps::Kind::Unimplemented, Gaps::Text("NtQueryInformationFile class %d", FileInformationClass), "returning zeroes");
+        Out.assign(Length, 0);
+    }
+    if (Out.size() > Length) return FileInformationClass == 9 && Length >= 4 ? STATUS_BUFFER_OVERFLOW : STATUS_INFO_LENGTH_MISMATCH;
+    return STATUS_SUCCESS;
+}
+
 NTSTATUS h_NtQueryInformationFile(
     HANDLE FileHandle, PVOID IoStatusBlock, PVOID FileInformation, ULONG Length, FILE_INFORMATION_CLASS FileInformationClass) {
     auto HostInfo = (uint8_t*)UcPtr(FileInformation);
-    auto Info = VirtualFs::Query(FileHandle);
-    NTSTATUS Status = STATUS_SUCCESS;
     std::vector<uint8_t> Out;
-    auto Append = [&](auto Value) { Out.insert(Out.end(), (uint8_t*)&Value, (uint8_t*)&Value + sizeof(Value)); };
-
-    if (!Info) {
-        Status = STATUS_INVALID_HANDLE;
-    } else {
-        int64_t Allocation = (Info->Size + 0xFFF) & ~0xFFFLL;
-        switch ((int)FileInformationClass) {
-        case 4: // FileBasicInformation
-            for (auto Time : { Info->CreationTime, Info->AccessTime, Info->WriteTime, Info->ChangeTime }) Append(Time);
-            Append((uint64_t)Info->Attributes);
-            break;
-        case 5: // FileStandardInformation
-            Append(Allocation);
-            Append(Info->Size);
-            Append((uint32_t)1);                             // NumberOfLinks
-            Append((uint32_t)(Info->Directory ? 0x100 : 0)); // DeletePending, Directory
-            break;
-        case 9: { // FileNameInformation: the path without the drive
-            auto Path = VirtualFs::GetPath(FileHandle);
-            if (Path.size() > 2) Path.erase(0, 2);
-            Append((uint32_t)(Path.size() * sizeof(wchar_t)));
-            for (wchar_t C : Path) Append(C);
-            break;
-        }
-        case 14: { // FilePositionInformation
-            int64_t Position = 0;
-            GetFilePosition(FileHandle, &Position);
-            Append(Position);
-            break;
-        }
-        case 34: // FileNetworkOpenInformation
-            for (auto Time : { Info->CreationTime, Info->AccessTime, Info->WriteTime, Info->ChangeTime }) Append(Time);
-            Append(Allocation);
-            Append(Info->Size);
-            Append((uint64_t)Info->Attributes);
-            break;
-        default:
-            Gaps::Report(Gaps::Kind::Unimplemented, Gaps::Text("NtQueryInformationFile class %d", (int)FileInformationClass), "returning zeroes");
-            Out.assign(Length, 0);
-        }
-        if (Out.size() > Length) Status = FileInformationClass == 9 && Length >= 4 ? STATUS_BUFFER_OVERFLOW : STATUS_INFO_LENGTH_MISMATCH;
-    }
-
+    NTSTATUS Status = QueryFileInformation(FileHandle, (int)FileInformationClass, Length, Out);
     size_t Copied = Status == STATUS_SUCCESS || Status == STATUS_BUFFER_OVERFLOW ? std::min<size_t>(Out.size(), Length) : 0;
     if (HostInfo) memcpy(HostInfo, Out.data(), Copied);
     WriteIoStatus(IoStatusBlock, Status, Copied);

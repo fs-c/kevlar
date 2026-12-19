@@ -88,6 +88,9 @@ time in seconds after that (`+N`: after the previous step):
 +1      open           \\.\Example by=0x2000
 +0.1    ioctl          \\.\Example 0x222004 in=00112233 out=0x100 by=0x2000
 +0.1    write          \\.\Example 0102030405 by=0x2000
++1      file-open      "\Device\HarddiskVolume3\Games\save.dat" access=0x12019f disposition=3 by=0x1000
++0.1    file-write     "\Device\HarddiskVolume3\Games\save.dat" 68656c6c6f by=0x1000
++0.1    file-close     "\Device\HarddiskVolume3\Games\save.dat" by=0x1000
 +5      process-exit   0x1000
 ```
 
@@ -95,8 +98,11 @@ time in seconds after that (`+N`: after the previous step):
 as the current process. `process-start` calls the image, process and thread callbacks, honors a
 callback that denies the start, and adds the process to the process list; `handle-open` calls
 the object callbacks and reports the access they leave. `open`, `read`, `write`, `ioctl` and
-`close` send IRPs to a device the driver created, by its name or symbolic link. `kevlar --help`
-lists all actions. Each step's outcome is logged as `[scenario ...]`, written to `events.jsonl`
+`close` send IRPs to a device the driver created, by its name or symbolic link. `file-open`,
+`file-read`, `file-write`, `file-query` and `file-close` are file system operations of the
+process on the guest's files: they pass through the pre- and post-operation callbacks of the
+minifilters the driver registered, which see the requesting process and can change or complete
+them. `kevlar --help` lists all actions. Each step's outcome is logged as `[scenario ...]`, written to `events.jsonl`
 and listed in `summary.json` (`"scenario"`), including the data a request returned.
 
 ### Gaps
@@ -110,9 +116,9 @@ callers. They show what to implement next for a driver:
 
 ```
 6 gaps, most frequent first (details in summary.json):
-       106  unimplemented port I/O: PCI configuration address (0xcf8-0xcfb)
+       106  unimplemented port I/O: 0xe000-0xefff
         53  undelivered   APC delivery
-         8  invented      physical addresses
+         8  invented      unmapped memory 0xffff900012346000
 ```
 
 ### Output for tools and agents
@@ -238,14 +244,26 @@ are (`.clang-format-ignore`). Compiler warnings (`-Wall -Wextra`) are errors unl
 - There are no interrupts and no IRQLs. Kernel APCs are delivered only to threads of processes
   in the process table, which run no emulated code of their own; APCs to emulated threads and
   user-mode APCs stay queued.
-- Only scenarios send requests to the driver and trigger its process, thread, image and object
-  callbacks. Minifilter, registry and other callbacks are recorded but never called.
+- Only scenarios send requests to the driver and trigger its process, thread, image, object and
+  minifilter callbacks. Registry and other callbacks are recorded but never called.
 - Processes are entries in a list. They have no address space, PEB or modules; the images a
   scenario loads exist only in the callbacks' arguments.
-- The minifilter functions that read files or query volumes return empty data.
+- Minifilters are attached to one volume, `C:` (`\Device\HarddiskVolume3`, NTFS), and see only
+  the file operations of scenarios, synchronously: no paging or fast I/O, no directory or set
+  information requests, and the driver's own `ZwCreateFile` and the like bypass them.
+- The PCI bus holds the devices of a typical Intel desktop chipset. Configuration space and the
+  SMBus controller's registers work; the SMBus has no devices behind it, and other device
+  registers (memory BARs, the SATA controller's I/O ports) are gaps.
+- Ordinary guest memory gets physical addresses that map back to the same bytes; physical
+  addresses that no guest memory uses, device memory included, map to zero pages (a gap).
+- Driver objects of standard drivers whose modules the run lacks (`\Driver\disk`, ...) are made
+  up when first opened (a gap); their dispatch routines fail every request.
+- A read of unmapped memory raises an access violation inside an exception handler. Outside one,
+  where Windows would crash, it reads zeroes and a write is dropped; the page is unmapped again
+  after the instruction, so the next access behaves the same (a gap).
 - Emulated code can detect the emulation in many ways. Timing is not one of them, see below.
-- Code that one thread changes through host memory (`MmUnmapIoSpace`, for instance) can keep
-  running in its old form on other threads.
+- Code that one thread changes through another mapping of its pages (a view of physical
+  memory, for instance) can keep running in its old form on other threads.
 
 ## Time
 

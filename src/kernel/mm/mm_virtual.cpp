@@ -1,6 +1,8 @@
 #include "nt/common.h"
 #include "engine/gaps.h"
 #include "kernel/mm/mm_virtual.h"
+#include "kernel/mm/mm_pool.h"
+#include "kernel/mm/physical_memory.h"
 #include "pe/pe_file.h"
 #include <unordered_map>
 #include <mutex>
@@ -8,7 +10,13 @@
 #define MM_COPY_MEMORY_PHYSICAL 0x1
 #define MM_COPY_MEMORY_VIRTUAL 0x2
 
-BOOLEAN h_MmIsAddressValid(PVOID VirtualAddress) { return (uintptr_t)VirtualAddress > 0x10000; }
+// Valid means a read would not fault: the address is mapped in this engine or tracked, which
+// any engine maps on first use.
+BOOLEAN h_MmIsAddressValid(PVOID VirtualAddress) {
+    uint8_t Byte;
+    auto Address = (uint64_t)VirtualAddress;
+    return Address >= 0x10000 && (UnicornMem::IsTracked(Address) || uc_mem_read(CurrentEngine(), Address, &Byte, 1) == UC_ERR_OK);
+}
 
 static bool MmReadGuest(uc_engine* Uc, uint64_t Addr, void* Dst, size_t Len) {
     if (!Len) return true;
@@ -36,30 +44,27 @@ NTSTATUS h_MmCopyMemory(PVOID TargetAddress, MmCopyAddress SourceAddress, SIZE_T
     auto Uc = CurrentEngine();
     auto HostBytesXfer = UcPtr(NumberOfBytesTransferred);
     if (HostBytesXfer) *HostBytesXfer = 0;
+    if (!NumberOfBytes) return STATUS_SUCCESS;
 
     uint64_t Src = (uint64_t)(uintptr_t)SourceAddress.VirtualAddress;
-    if (Flags & MM_COPY_MEMORY_PHYSICAL) {
-        uint64_t Candidate = Src * 0x1000ULL;
-        if (UnicornMem::IsTracked(Candidate) || UnicornMem::UcToHost(Candidate)) Src = Candidate;
-    }
-
-    if (!NumberOfBytes) return STATUS_SUCCESS;
     std::vector<uint8_t> Buf(NumberOfBytes);
-    if (!MmReadGuest(Uc, Src, Buf.data(), NumberOfBytes)) {
-        if (Flags & MM_COPY_MEMORY_PHYSICAL)
-            Gaps::Report(Gaps::Kind::Unimplemented, "physical memory without a backing",
-                Gaps::Text("MmCopyMemory of 0x%zx bytes at physical 0x%llx fails", NumberOfBytes, (uint64_t)SourceAddress.VirtualAddress));
-        else Logger::Log("{RED}\tMmCopyMemory read failed: %zu bytes from 0x%llx (flags=0x%x){RESET}\n", NumberOfBytes, Src, Flags);
-        return (NTSTATUS)0xC0000005;
+    if (Flags & MM_COPY_MEMORY_PHYSICAL) {
+        if (!PhysicalMemory::Read(Src, Buf.data(), NumberOfBytes, "MmCopyMemory")) {
+            Logger::Log("{YEL}\tMmCopyMemory: physical 0x%llx (0x%zx bytes) is not RAM{RESET}\n", Src, NumberOfBytes);
+            return STATUS_INVALID_ADDRESS;
+        }
+    } else if (!MmReadGuest(Uc, Src, Buf.data(), NumberOfBytes)) {
+        Logger::Log("{YEL}\tMmCopyMemory: cannot read 0x%zx bytes at 0x%llx{RESET}\n", NumberOfBytes, Src);
+        return STATUS_INVALID_ADDRESS;
     }
     if (!MmWriteGuest(Uc, (uint64_t)(uintptr_t)TargetAddress, Buf.data(), NumberOfBytes)) {
         Logger::Log(
             "{RED}\tMmCopyMemory write failed: %zu bytes to 0x%llx (flags=0x%x){RESET}\n", NumberOfBytes, (uint64_t)(uintptr_t)TargetAddress, Flags);
-        return (NTSTATUS)0xC0000005;
+        return STATUS_ACCESS_VIOLATION;
     }
     if (HostBytesXfer) *HostBytesXfer = NumberOfBytes;
-    Logger::Log("{BLU}\tMmCopyMemory: copied %zu bytes from 0x%llx to 0x%llx flags=0x%x{RESET}\n", NumberOfBytes, Src,
-        (uint64_t)(uintptr_t)TargetAddress, Flags);
+    Logger::Log("{BLU}\tMmCopyMemory: copied %zu bytes from %s 0x%llx to 0x%llx{RESET}\n", NumberOfBytes,
+        Flags & MM_COPY_MEMORY_PHYSICAL ? "physical" : "virtual", Src, (uint64_t)(uintptr_t)TargetAddress);
     return STATUS_SUCCESS;
 }
 
@@ -111,122 +116,36 @@ NTSTATUS h_MmCopyVirtualMemory(void* SourceProcess, void* SourceAddress, void* T
 }
 
 PVOID h_MmGetVirtualForPhysical(uint64_t PhysicalAddress) {
-    Logger::Log("{BLU}\tMmGetVirtualForPhysical: PA=0x%llx{RESET}\n", PhysicalAddress);
-
-    static std::unordered_map<uint64_t, uint64_t> PhysToVirtCache;
-    static std::mutex CacheLock;
-
-    uint64_t PagePA = PhysicalAddress & ~0xFFFULL;
-    uint64_t PageOffset = PhysicalAddress & 0xFFF;
-
-    {
-        std::lock_guard<std::mutex> Guard(CacheLock);
-        auto It = PhysToVirtCache.find(PagePA);
-        if (It != PhysToVirtCache.end()) {
-            uint64_t Result = It->second + PageOffset;
-            Logger::Log("{GRN}\t-> cached VA 0x%llx{RESET}\n", Result);
-            return (PVOID)Result;
-        }
-    }
-
-    {
-        std::shared_lock<std::shared_mutex> Guard(UnicornEmu::RegionsLock);
-        for (auto& Region : UnicornEmu::MappedRegions) {
-            if (!Region.HostPtr) continue;
-            if (PhysicalAddress >= Region.UcBase && PhysicalAddress < Region.UcBase + Region.Size) {
-                Logger::Log("{GRN}\t-> found in region '%s' -> VA 0x%llx{RESET}\n", Region.Name.c_str(), PhysicalAddress);
-                return (PVOID)PhysicalAddress;
-            }
-        }
-    }
-
-    for (auto& Mod : UnicornEmu::MappedSysMods) {
-        if (PhysicalAddress >= Mod.UcBase && PhysicalAddress < Mod.UcBase + Mod.Size) {
-            Logger::Log("{GRN}\t-> found in sysmod '%s' -> VA 0x%llx{RESET}\n", Mod.Name.c_str(), PhysicalAddress);
-            return (PVOID)PhysicalAddress;
-        }
-    }
-
-    uint64_t UcPage = UnicornMem::AllocatePoolWithTag(CurrentEngine(), 0x1000, 'PhMm');
-    if (UcPage) {
-        {
-            std::lock_guard<std::mutex> Guard(CacheLock);
-            PhysToVirtCache[PagePA] = UcPage;
-        }
-        uint64_t Result = UcPage + PageOffset;
-        Logger::Log("{GRN}\t-> allocated pool page VA 0x%llx for PA 0x%llx{RESET}\n", Result, PhysicalAddress);
-        return (PVOID)Result;
-    }
-
-    Logger::Log("{RED}\t-> failed to allocate backing page for PA 0x%llx{RESET}\n", PhysicalAddress);
-    return nullptr;
+    uint64_t Va = PhysicalMemory::ToVirtual(PhysicalAddress, "MmGetVirtualForPhysical");
+    Logger::Log("{BLU}\tMmGetVirtualForPhysical: 0x%llx -> 0x%llx{RESET}\n", PhysicalAddress, Va);
+    return (PVOID)Va;
 }
 
 PVOID h_MmAllocateContiguousNodeMemory(uint64_t NumberOfBytes, uint64_t LowestPA, uint64_t HighestPA, uint64_t BoundaryPA) {
-    Logger::Log("{BLU}\tMmAllocateContiguousNodeMemory: size=0x%llx lowest=0x%llx highest=0x%llx boundary=0x%llx{RESET}\n", NumberOfBytes, LowestPA,
-        HighestPA, BoundaryPA);
-    uint64_t UcAddr = UnicornMem::AllocatePoolWithTag(CurrentEngine(), NumberOfBytes, 'CnMm');
-    if (UcAddr) {
-        Logger::Log("{GRN}\t-> allocated at VA 0x%llx{RESET}\n", UcAddr);
-    } else {
-        Logger::Log("{RED}\t-> allocation failed{RESET}\n");
-    }
-    return (PVOID)UcAddr;
+    return h_MmAllocateContiguousMemorySpecifyCache(NumberOfBytes, LowestPA, HighestPA, BoundaryPA, 1 /* MmCached */);
 }
 
-void h_MmFreeContiguousMemory(PVOID BaseAddress) { Logger::Log("{BLU}\tMmFreeContiguousMemory: base=%p{RESET}\n", BaseAddress); }
-
-// Physical addresses are made up: h_MmGetPhysicalAddress() returns the virtual address
-// divided by the page size. A mapping is a copy of the memory, written back when unmapped, so
-// that drivers that patch read-only pages this way succeed.
-struct IoMapping {
-    uint8_t* Source;
-    uint64_t SourceUc; // the guest address of Source
-    uint64_t Size;
-};
-static std::mutex IoMappingLock;
-static std::unordered_map<uint64_t, IoMapping> IoMappings;
+void h_MmFreeContiguousMemory(PVOID BaseAddress) {
+    // The physical pages stay with the memory, which is not used again.
+    if (UnicornMem::IsTracked((uint64_t)BaseAddress)) UnicornMem::FreePool(CurrentEngine(), (uint64_t)BaseAddress);
+}
 
 PVOID h_MmMapIoSpace(uint64_t PhysicalAddress, SIZE_T NumberOfBytes, ULONG Protect) {
-    if (!PhysicalAddress) return nullptr;
-    uint64_t Size = NumberOfBytes ? NumberOfBytes : 0x1000;
-    uint64_t View = UnicornMem::AllocatePool(CurrentEngine(), Size);
-    uint64_t Source = PhysicalAddress * 0x1000, Base = 0, RegionSize = 0;
-    void* Host = nullptr;
-    if (UnicornMem::FindAllocation(Source, Base, Host, RegionSize) && Host) {
-        IoMapping Mapping = { (uint8_t*)Host + (Source - Base), Source, std::min(Size, RegionSize - (Source - Base)) };
-        if (auto HostView = UnicornMem::UcToHost(View)) memcpy(HostView, Mapping.Source, Mapping.Size);
-        std::lock_guard Guard(IoMappingLock);
-        IoMappings[View] = Mapping;
-    } else {
-        Gaps::Report(Gaps::Kind::Invented, "physical memory without a backing",
-            Gaps::Text("MmMapIoSpace of 0x%llx bytes at physical 0x%llx maps zeroes", Size, PhysicalAddress));
-    }
-    Logger::Log("{BLU}\tMmMapIoSpace: pa=0x%llx size=0x%llx protect=0x%x -> 0x%llx caller=drv+0x%llx{RESET}\n", PhysicalAddress, Size, Protect, View,
-        CallerRva());
+    if (!NumberOfBytes) return nullptr;
+    uint64_t View = PhysicalMemory::MapView(CurrentEngine(), PhysicalAddress, NumberOfBytes, "MmMapIoSpace");
+    Logger::Log("{BLU}\tMmMapIoSpace: pa=0x%llx size=0x%zx protect=0x%x -> 0x%llx caller=drv+0x%llx{RESET}\n", PhysicalAddress, NumberOfBytes,
+        Protect, View, CallerRva());
     return (PVOID)View;
 }
 
 void h_MmUnmapIoSpace(PVOID BaseAddress, SIZE_T NumberOfBytes) {
-    auto View = (uint64_t)BaseAddress;
-    Logger::Log("{BLU}\tMmUnmapIoSpace: va=0x%llx size=0x%llx caller=drv+0x%llx{RESET}\n", View, NumberOfBytes, CallerRva());
-    {
-        std::lock_guard Guard(IoMappingLock);
-        auto It = IoMappings.find(View);
-        if (It != IoMappings.end()) {
-            if (auto HostView = UnicornMem::UcToHost(View)) {
-                memcpy(It->second.Source, HostView, It->second.Size);
-                // Unicorn does not see writes by the host: code it translated from the source
-                // must be translated again. Other engines can still run the old code.
-                uc_ctl_remove_cache(CurrentEngine(), It->second.SourceUc, It->second.SourceUc + It->second.Size);
-            }
-            IoMappings.erase(It);
-        }
-    }
-    if (UnicornMem::IsTracked(View)) UnicornMem::FreePool(CurrentEngine(), View);
+    bool Unmapped = PhysicalMemory::UnmapView(CurrentEngine(), (uint64_t)BaseAddress);
+    Logger::Log("{BLU}\tMmUnmapIoSpace: va=0x%llx size=0x%zx%s caller=drv+0x%llx{RESET}\n", (uint64_t)BaseAddress, NumberOfBytes,
+        Unmapped ? "" : " (not mapped)", CallerRva());
 }
 
 PVOID h_MmMapVideoDisplay(uint64_t PhysicalAddress, SIZE_T NumberOfBytes, uint32_t CacheType) {
-    return (PVOID)UnicornMem::AllocatePool(CurrentEngine(), NumberOfBytes ? NumberOfBytes : 0x1000);
+    return (PVOID)PhysicalMemory::MapView(CurrentEngine(), PhysicalAddress, NumberOfBytes ? NumberOfBytes : 0x1000, "MmMapVideoDisplay");
 }
-void h_MmUnmapVideoDisplay(PVOID BaseAddress, SIZE_T NumberOfBytes) {}
+
+void h_MmUnmapVideoDisplay(PVOID BaseAddress, SIZE_T NumberOfBytes) { PhysicalMemory::UnmapView(CurrentEngine(), (uint64_t)BaseAddress); }

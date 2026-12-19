@@ -1,12 +1,12 @@
 #include "nt/common.h"
 #include "kernel/mm/mm_mdl.h"
+#include "kernel/mm/physical_memory.h"
 
 #define ADDRESS_AND_SIZE_TO_SPAN_PAGES(_Va, _Size) ((ULONG)((((ULONG_PTR)(_Va) & (PAGE_SIZE - 1)) + (_Size) + (PAGE_SIZE - 1)) >> PAGE_SHIFT))
 
-typedef ULONG PfnCount;
-typedef ULONG PfnNumber, *PpfnNumber;
-typedef LONG SpfnNumber, *PspfnNumber;
+typedef ULONG_PTR PfnNumber, *PpfnNumber; // PFN_NUMBER
 
+#define MDL_MAPPED_TO_SYSTEM_VA 0x0001
 #define MDL_ALLOCATED_FIXED_SIZE 0x0008
 #define MDL_PAGES_LOCKED 0x0002
 #define MDL_SOURCE_IS_NONPAGED_POOL 0x0004
@@ -80,8 +80,24 @@ PMDL NTAPI h_IoAllocateMdl(IN PVOID VirtualAddress, IN ULONG Length, IN BOOLEAN 
 
 void h_IoFreeMdl(PMDL Mdl) { UnicornMem::FreePool(CurrentEngine(), (uint64_t)Mdl); }
 
+// The page frame numbers of the memory an MDL describes, which follow the MDL.
+static void FillPfnArray(MDL* HostMdl) {
+    auto Pfns = (PpfnNumber)(HostMdl + 1);
+    ULONG Count = ADDRESS_AND_SIZE_TO_SPAN_PAGES(HostMdl->ByteOffset, HostMdl->ByteCount);
+    for (ULONG I = 0; I < Count && sizeof(MDL) + (I + 1) * sizeof(PfnNumber) <= HostMdl->Size; I++)
+        Pfns[I] = PhysicalMemory::FromVirtual((uint64_t)HostMdl->StartVa + I * PAGE_SIZE) >> PAGE_SHIFT;
+}
+
 void h_MmProbeAndLockPages(PMDL Mdl, uint32_t AccessMode, uint32_t Operation) {
     auto HostMdl = UcPtr(Mdl);
+    for (uint64_t Page = (uint64_t)HostMdl->StartVa; Page < (uint64_t)HostMdl->StartVa + HostMdl->ByteOffset + HostMdl->ByteCount;
+        Page += PAGE_SIZE) {
+        if (!PhysicalMemory::FromVirtual(Page)) {
+            UnicornEmu::RaiseFromHandler((uint32_t)STATUS_ACCESS_VIOLATION);
+            return;
+        }
+    }
+    FillPfnArray(HostMdl);
     HostMdl->MdlFlags |= MDL_PAGES_LOCKED;
 }
 
@@ -92,31 +108,29 @@ void h_MmUnlockPages(PMDL Mdl) {
 
 void h_MmBuildMdlForNonPagedPool(PMDL Mdl) {
     auto HostMdl = UcPtr(Mdl);
+    FillPfnArray(HostMdl);
+    HostMdl->MappedSystemVa = (PVOID)((uint64_t)HostMdl->StartVa + HostMdl->ByteOffset);
     HostMdl->MdlFlags |= MDL_SOURCE_IS_NONPAGED_POOL;
 }
 
+// Kernel-mode mappings are the memory's own addresses, which have the same physical pages and
+// let Unicorn notice changes to code. User-mode mappings map the same host memory in user space.
 PVOID h_MmMapLockedPagesSpecifyCache(
     PMDL Mdl, uint32_t AccessMode, uint32_t CacheType, PVOID RequestedAddress, ULONG BugCheckOnFailure, uint32_t Priority) {
     auto HostMdl = UcPtr(Mdl);
+    uint64_t KernelVa = (uint64_t)HostMdl->StartVa + HostMdl->ByteOffset;
 
     if (AccessMode == 1) {
-        uint64_t KernelVa = (uint64_t)HostMdl->StartVa + HostMdl->ByteOffset;
-        uint64_t MapSize = HostMdl->ByteCount;
-
-        void* HostBuf = UnicornMem::UcToHost(KernelVa);
-        if (!HostBuf) {
-            HostBuf = UnicornMem::UcToHost((uint64_t)HostMdl->StartVa);
-        }
-
+        void* HostBuf = UnicornMem::UcToHost((uint64_t)HostMdl->StartVa);
         if (!HostBuf) {
             Logger::Log("{RED}MmMapLockedPagesSpecifyCache: cannot resolve host ptr for StartVa=0x%llx{RESET}\n", (uint64_t)HostMdl->StartVa);
-            return HostMdl->StartVa;
+            return nullptr;
         }
 
-        uint64_t UsermodeAddr = UnicornMem::AllocateUsermode(CurrentEngine(), MapSize, HostBuf);
+        uint64_t UsermodeAddr = UnicornMem::AllocateUsermode(CurrentEngine(), HostMdl->ByteOffset + HostMdl->ByteCount, HostBuf);
         if (!UsermodeAddr) {
             Logger::Log("{RED}MmMapLockedPagesSpecifyCache: usermode alloc failed{RESET}\n");
-            return HostMdl->StartVa;
+            return nullptr;
         }
 
         {
@@ -125,13 +139,13 @@ PVOID h_MmMapLockedPagesSpecifyCache(
         }
 
         Logger::Log("{GRN}MmMapLockedPagesSpecifyCache: UserMode mapping kernel 0x%llx -> usermode 0x%llx (size=0x%x){RESET}\n", KernelVa,
-            UsermodeAddr, HostMdl->ByteCount);
-
-        HostMdl->MappedSystemVa = (PVOID)UsermodeAddr;
-        return (PVOID)UsermodeAddr;
+            UsermodeAddr + HostMdl->ByteOffset, HostMdl->ByteCount);
+        return (PVOID)(UsermodeAddr + HostMdl->ByteOffset);
     }
 
-    return HostMdl->StartVa;
+    HostMdl->MappedSystemVa = (PVOID)KernelVa;
+    HostMdl->MdlFlags |= MDL_MAPPED_TO_SYSTEM_VA;
+    return (PVOID)KernelVa;
 }
 
 void h_MmUnmapLockedPages(PVOID BaseAddress, PMDL Mdl) {
@@ -146,13 +160,15 @@ void h_MmUnmapLockedPages(PVOID BaseAddress, PMDL Mdl) {
         }
 
         Logger::Log("{GRN}MmUnmapLockedPages: unmapped usermode 0x%llx{RESET}\n", Addr);
+    } else if (auto HostMdl = UcPtr(Mdl)) {
+        HostMdl->MdlFlags &= ~MDL_MAPPED_TO_SYSTEM_VA;
     }
 }
 
 PVOID h_MmGetSystemAddressForMdlSafe(PMDL Mdl, ULONG Priority) {
     auto HostMdl = UcPtr(Mdl);
     if (HostMdl->MappedSystemVa) return HostMdl->MappedSystemVa;
-    return HostMdl->StartVa;
+    return h_MmMapLockedPagesSpecifyCache(Mdl, 0, 1, nullptr, 0, Priority);
 }
 
 PMDL h_MmAllocatePagesForMdl(uint64_t LowAddress, uint64_t HighAddress, uint64_t SkipBytes, SIZE_T TotalBytes) {
@@ -188,15 +204,12 @@ PMDL h_MmAllocatePagesForMdlEx(uint64_t LowAddress, uint64_t HighAddress, uint64
         return nullptr;
     }
 
+    // The pages come from the requested physical range if they can, one after the other.
+    PhysicalMemory::AssignContiguous(PagePoolAddr, TotalBytes, LowAddress, HighAddress, 0);
     MmInitializeMdl(HostMdl, (PVOID)PagePoolAddr, TotalBytes);
+    HostMdl->Size = (USHORT)MdlSize;
     HostMdl->MdlFlags |= MDL_PAGES_LOCKED;
-    HostMdl->MappedSystemVa = (PVOID)PagePoolAddr;
-
-    auto PfnArray = (PpfnNumber)(HostMdl + 1);
-    uint64_t BasePageAddr = (uint64_t)PAGE_ALIGN((PVOID)PagePoolAddr);
-    for (ULONG I = 0; I < PageCount; I++) {
-        PfnArray[I] = (PfnNumber)((BasePageAddr + (I * PAGE_SIZE)) >> PAGE_SHIFT);
-    }
+    FillPfnArray(HostMdl);
 
     Logger::Log("{GRN}MmAllocatePagesForMdlEx: MDL=0x%llx StartVa=0x%llx ByteCount=0x%x Pages=%u{RESET}\n", UcMdl, (uint64_t)HostMdl->StartVa,
         HostMdl->ByteCount, PageCount);
