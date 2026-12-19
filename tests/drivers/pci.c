@@ -34,14 +34,20 @@ static void Write32(ULONG device, ULONG function, ULONG offset, ULONG value) {
     Out32(CONFIG_DATA, value);
 }
 
-// SMBus host registers: HST_STS, HST_CNT, XMIT_SLVA.
+// SMBus host registers: HST_STS, HST_CNT, HST_CMD, XMIT_SLVA, HST_D0.
 static NTSTATUS UseSmbus(USHORT base) {
     CHECK((In8(base) & 0x01) == 0); // not busy
     Out8(base, 0xFF);               // clear the status
-    Out8(base + 4, 0x50 << 1 | 1);  // read from the first SPD EEPROM
-    Out8(base + 2, 0x48);           // byte data, start
+    Out8(base + 3, 2);              // byte 2 of the first SPD EEPROM: the memory type
+    Out8(base + 4, 0x50 << 1 | 1);
+    Out8(base + 2, 0x48); // byte data, start
     UCHAR status = In8(base);
-    CHECK((status & 0x04) != 0); // nobody answers: a device error
+    CHECK((status & 0x06) == 0x02 && In8(base + 5) == 0x0C); // done: DDR4
+    Out8(base, status);
+    Out8(base + 4, 0x57 << 1 | 1); // nobody answers here: a device error
+    Out8(base + 2, 0x48);
+    status = In8(base);
+    CHECK((status & 0x06) == 0x04);
     Out8(base, status);
     CHECK((In8(base) & 0x1E) == 0);
     return STATUS_SUCCESS;

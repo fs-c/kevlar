@@ -29,17 +29,22 @@ endforeach()
 set(Modules "${CMAKE_CURRENT_BINARY_DIR}/modules")
 file(MAKE_DIRECTORY "${Modules}")
 
-# kevlar_add_driver(<name>) builds drivers/<name>.c
+# kevlar_add_driver(<name> [SOURCE <source>] [DEFINES ...]) builds drivers/<source>.c (default: <name>)
 function(kevlar_add_driver name)
+  cmake_parse_arguments(PARSE_ARGV 1 Arg "" "SOURCE" "DEFINES")
+  if(NOT Arg_SOURCE)
+    set(Arg_SOURCE ${name})
+  endif()
+  list(TRANSFORM Arg_DEFINES PREPEND "-D")
   set(Object "${CMAKE_CURRENT_BINARY_DIR}/${name}.obj")
   set(Driver "${CMAKE_CURRENT_BINARY_DIR}/${name}.sys")
   add_custom_command(OUTPUT "${Driver}"
     COMMAND "${CMAKE_CXX_COMPILER}" --target=x86_64-pc-windows-msvc -x c -std=c11 -O1 -Wall -Werror
-      -ffreestanding -funwind-tables -fno-stack-protector -mno-red-zone -fms-extensions
-      -c "${CMAKE_CURRENT_SOURCE_DIR}/drivers/${name}.c" -o "${Object}"
+      -ffreestanding -funwind-tables -fno-stack-protector -mno-red-zone -fms-extensions ${Arg_DEFINES}
+      -c "${CMAKE_CURRENT_SOURCE_DIR}/drivers/${Arg_SOURCE}.c" -o "${Object}"
     COMMAND "${KEVLAR_LLD_LINK}" /nologo /driver /subsystem:native /entry:DriverEntry /nodefaultlib
       "/out:${Driver}" "${Object}" ${Imports}
-    DEPENDS "drivers/${name}.c" drivers/ddk.h ${Imports} VERBATIM)
+    DEPENDS "drivers/${Arg_SOURCE}.c" drivers/ddk.h ${Imports} VERBATIM)
   set_property(GLOBAL APPEND PROPERTY KEVLAR_DRIVERS "${Driver}")
 endfunction()
 
@@ -59,9 +64,10 @@ function(kevlar_add_driver_test test driver)
   set_tests_properties(driver.${test} PROPERTIES TIMEOUT 60)
 endfunction()
 
-foreach(Driver basic threads exceptions status imports system pci memory objects minifilter)
+foreach(Driver basic threads exceptions status imports system pci memory objects minifilter devices)
   kevlar_add_driver(${Driver})
 endforeach()
+kevlar_add_driver(minifilter_quiet SOURCE minifilter DEFINES MINIFILTER_NO_OWN_IO)
 get_property(Drivers GLOBAL PROPERTY KEVLAR_DRIVERS)
 add_custom_target(kevlar_test_drivers ALL DEPENDS ${Drivers})
 
@@ -86,19 +92,32 @@ kevlar_add_driver_test(coverage system ARGS --scenario ${CMAKE_CURRENT_SOURCE_DI
 # Configuration mechanism #1 and the SMBus controller's I/O BAR; ports without a device stay gaps.
 kevlar_add_driver_test(pci pci OUTPUT "pci: all checks passed.*unimplemented +port I/O: 0xe000-0xefff"
   NOT_OUTPUT "port I/O: PCI|port I/O: 0x0-0xfff")
+# Device registers behind the local APIC page and memory BARs, in every thread; the SATA task
+# file, AIDP and AHCI registers; SMBus devices. What the devices would start is reported.
+kevlar_add_driver_test(devices devices OUTPUT "devices: all checks passed"
+  NOT_OUTPUT "device memory|FAILED|local APIC registers|SMBus devices"
+  FILE summary.json MATCHES "undelivered[^}]*interprocessor interrupts" "AHCI command lists" "ATA command 0xb0"
+    "device registers: SATA controller BAR 5")
 # Unmapped memory faults in handlers and reads zeroes outside them, every time. Physical
 # addresses of ordinary memory are not invented.
 kevlar_add_driver_test(memory memory OUTPUT "memory: all checks passed.*invented +unmapped memory 0xffff900012346000"
   NOT_OUTPUT "physical memory that no guest memory uses|device memory|invented +physical")
 # \Driver and \FileSystem list what opens, always as the same object; standard drivers without a
-# module are made up when opened, unknown names are not found.
-kevlar_add_driver_test(objects objects OUTPUT "objects: all checks passed.*invented +driver object without its module"
-  NOT_OUTPUT "driver object of another driver|KevlarNoSuchDriver at")
-# File activity of a scenario reaches a minifilter's callbacks, which can complete it; without
-# any, the callbacks stay undelivered.
+# module are made up when opened, unknown names are not found. Each made-up driver's module is
+# listed, also in summary.json.
+kevlar_add_driver_test(objects objects OUTPUT "objects: all checks passed.*invented +driver object without its module.*driver objects were made up.*  disk.sys +.Driver.disk"
+  NOT_OUTPUT "driver object of another driver|KevlarNoSuchDriver at"
+  FILE summary.json MATCHES "\"missing_modules\":\\[[^]]*\\{\"driver\":\"\\\\\\\\Driver\\\\\\\\disk\",\"module\":\"disk.sys\"\\}")
+# File activity of a scenario and the driver's own file I/O reach a minifilter's callbacks, which
+# can complete or refuse it; without any (minifilter_quiet, without a scenario), the callbacks
+# stay undelivered. Operations that are never sent are reported when the filter registers.
+string(CONCAT MinifilterOutput "own file I/O passed.*file-write: status 0x00000000.*file-write: status 0xc0000022"
+  ".*file-read: status 0x00000000, 3 filter callbacks.*file-map: status 0xc0000022, 1 filter.*file-map: status 0x00000000, 2 filter"
+  ".*file-rename: status 0x00000000.*file-delete: status 0xc0000022.*file-list: status 0x00000000, 2 filter callbacks, 1 names"
+  ".*minifilter: all checks passed.*undelivered +filter operation IRP_MJ_FILE_SYSTEM_CONTROL")
 kevlar_add_driver_test(minifilter minifilter ARGS --scenario ${CMAKE_CURRENT_SOURCE_DIR}/drivers/minifilter.scenario
-  OUTPUT "file-write: status 0x00000000.*file-write: status 0xc0000022.*minifilter: all checks passed"
+  OUTPUT "${MinifilterOutput}"
   NOT_OUTPUT "undelivered +file system filter|FAILED"
-  FILE summary.json MATCHES "\"data\":\"68656c6c6f\"")
-kevlar_add_driver_test(minifilter_idle minifilter OUTPUT "undelivered +file system filter callbacks")
+  FILE summary.json MATCHES "\"data\":\"68656c6c6f\"" "\"names\":\\[\"kevlar.bak\"\\]")
+kevlar_add_driver_test(minifilter_idle minifilter_quiet OUTPUT "undelivered +file system filter callbacks")
 kevlar_add_driver_test(no_coverage basic ARGS --no-coverage OUTPUT "hello from the guest")

@@ -167,6 +167,50 @@ TEST_F(VirtualFsTest, WritingAnOverlayKeepsTheHostFile) {
     EXPECT_EQ(ReadTextFile(VirtualFs::ToHostPath(Path)), "changed!");
 }
 
+TEST_F(VirtualFsTest, ListsDirectories) {
+    for (auto Name : { L"b.txt", L"A.log", L"c.txt" }) {
+        ASSERT_EQ(Open((std::wstring(L"\\SystemRoot\\Temp\\list\\") + Name).c_str(), GENERIC_WRITE, kCreate), STATUS_SUCCESS);
+        VirtualFs::Close(Handle);
+    }
+    ASSERT_EQ(Open(L"\\SystemRoot\\Temp\\list", GENERIC_READ, kOpen, 1), STATUS_SUCCESS);
+    auto Entries = VirtualFs::List(Handle);
+    ASSERT_TRUE(Entries);
+    std::vector<std::string> Names;
+    for (auto& E : *Entries) Names.push_back(Narrow(E.Name));
+    EXPECT_EQ(Names, (std::vector<std::string>{ ".", "..", "A.log", "b.txt", "c.txt" }));
+    EXPECT_TRUE((*Entries)[0].Info.Directory);
+    VirtualFs::Close(Handle);
+    // The drive's root has no "." and "..".
+    ASSERT_EQ(Open(L"\\??\\C:\\", GENERIC_READ, kOpen, 1), STATUS_SUCCESS);
+    Entries = VirtualFs::List(Handle);
+    ASSERT_TRUE(Entries);
+    for (auto& E : *Entries) EXPECT_NE(E.Name, L".");
+    VirtualFs::Close(Handle);
+}
+
+TEST_F(VirtualFsTest, RenamesOpenFiles) {
+    ASSERT_EQ(Open(L"\\SystemRoot\\Temp\\old.txt", GENERIC_WRITE, kCreate), STATUS_SUCCESS);
+    HANDLE First = Handle;
+    ASSERT_EQ(Open(L"\\SystemRoot\\Temp\\taken.txt", GENERIC_WRITE, kCreate), STATUS_SUCCESS);
+    VirtualFs::Close(Handle);
+    EXPECT_EQ(VirtualFs::Rename(First, L"taken.txt", false), (NTSTATUS)STATUS_OBJECT_NAME_COLLISION);
+    EXPECT_EQ(VirtualFs::Rename(First, L"\\??\\C:\\Windows\\Temp\\new.txt", false), STATUS_SUCCESS);
+    EXPECT_EQ(Narrow(VirtualFs::GetPath(First)), "C:\\Windows\\Temp\\new.txt");
+    EXPECT_FALSE(VirtualFs::Query(L"\\SystemRoot\\Temp\\old.txt"));
+    EXPECT_EQ(VirtualFs::Rename(First, L"taken.txt", true), STATUS_SUCCESS); // a bare name stays in the directory
+    EXPECT_TRUE(VirtualFs::Query(L"\\SystemRoot\\Temp\\taken.txt"));
+    EXPECT_FALSE(VirtualFs::Query(L"\\SystemRoot\\Temp\\new.txt"));
+    VirtualFs::Close(First);
+}
+
+TEST_F(VirtualFsTest, SetsTimes) {
+    ASSERT_EQ(Open(L"\\SystemRoot\\Temp\\times.txt", GENERIC_WRITE, kCreate), STATUS_SUCCESS);
+    int64_t Time = 132000000000000000; // 2019
+    EXPECT_TRUE(VirtualFs::SetTimes(Handle, 0, Time));
+    EXPECT_EQ(VirtualFs::Query(Handle)->WriteTime, Time);
+    VirtualFs::Close(Handle);
+}
+
 TEST(HostPath, SplitPath) {
     EXPECT_EQ(SplitPath(L"\\a\\\\b/c\\", false).size(), 2u);
     EXPECT_EQ(SplitPath(L"\\a\\\\b/c\\", true).size(), 3u);

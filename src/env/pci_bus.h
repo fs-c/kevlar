@@ -1,9 +1,12 @@
 #pragma once
 // The PCI devices the guest finds: an Intel desktop chipset on bus 0 (a Coffee Lake host bridge
 // and 300-series PCH functions). Their configuration space is reachable through configuration
-// mechanism #1 (ports 0xcf8 and 0xcfc-0xcff) and the HAL's bus data functions; their I/O BARs
-// decode port accesses as the devices would. Memory BARs have addresses but no registers behind
-// them.
+// mechanism #1 (ports 0xcf8 and 0xcfc-0xcff) and the HAL's bus data functions; their BARs
+// decode port and memory accesses as the devices would, where the BAR and the command register
+// say. Behind them are the SMBus controller and its devices (env/smbus.h), the SATA controller
+// (env/sata.h) and register tables of the xHCI, management engine, HD audio and SPI controllers
+// (identification, capabilities, status after boot); offsets the models do not know keep what
+// was written (env/pci_device.h).
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -19,6 +22,11 @@ bool WritePort(uint16_t Port, int Size, uint32_t Value, uint64_t At = 0);
 std::string PortOwner(uint16_t Port);
 // The same for a physical address in a memory BAR: "SATA controller memory BAR 5 (...)".
 std::string MemoryOwner(uint64_t Address);
+
+// Memory accesses of 1, 2 or 4 bytes to physical addresses. False if no memory BAR decodes the
+// address.
+bool ReadMemory(uint64_t Address, int Size, uint32_t& Value, uint64_t At = 0);
+bool WriteMemory(uint64_t Address, int Size, uint32_t Value, uint64_t At = 0);
 
 // Configuration space access as the HAL offers it, for offsets up to 0x1000 (PCI Express).
 // Returns the number of bytes transferred: 0 if the bus does not exist; for an empty slot,

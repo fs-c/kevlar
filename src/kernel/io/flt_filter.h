@@ -18,9 +18,11 @@ ULONG h_FltGetRequestorProcessId(PVOID Data);
 HANDLE h_FltGetRequestorProcessIdEx(PVOID Data);
 void h_FltCompletePendedPreOperation(PVOID Data, ULONG CallbackStatus, PVOID Context);
 void h_FltCompletePendedPostOperation(PVOID Data);
-NTSTATUS h_FltAllocateCallbackData(PVOID Instance, PVOID FileObject, PVOID* RetNewCbdData);
-void h_FltFreeCallbackData(PVOID CbdData);
-NTSTATUS h_FltPerformSynchronousIo(PVOID CbdData);
+NTSTATUS h_FltAllocateCallbackData(PVOID Instance, PVOID FileObject, PVOID* RetNewCallbackData);
+void h_FltFreeCallbackData(PVOID CallbackData);
+void h_FltReuseCallbackData(PVOID CallbackData);
+NTSTATUS h_FltPerformSynchronousIo(PVOID CallbackData);
+NTSTATUS h_FltPerformAsynchronousIo(PVOID CallbackData, PVOID CallbackRoutine, PVOID CallbackContext);
 NTSTATUS h_FltCancellableWaitForSingleObject(PVOID Object, PLARGE_INTEGER Timeout, PVOID CbdData);
 NTSTATUS h_FltCancellableWaitForMultipleObjects(
     ULONG Count, PVOID* ObjectArray, uint32_t WaitType, PLARGE_INTEGER Timeout, PVOID WaitBlockArray, PVOID CbdData);
@@ -61,6 +63,9 @@ NTSTATUS h_FltCreateFile(PVOID Filter, PVOID Instance, PHANDLE FileHandle, ACCES
 NTSTATUS h_FltCreateFileEx(PVOID Filter, PVOID Instance, PHANDLE FileHandle, PVOID* FileObject, ACCESS_MASK DesiredAccess, PVOID ObjAttr,
     PVOID IoStatusBlock, PLARGE_INTEGER AllocSize, ULONG FileAttrs, ULONG ShareAccess, ULONG CreateDisp, ULONG CreateOpts, PVOID EaBuffer,
     ULONG EaLength, ULONG Flags);
+NTSTATUS h_FltCreateFileEx2(PVOID Filter, PVOID Instance, PHANDLE FileHandle, PVOID* FileObject, ACCESS_MASK DesiredAccess, PVOID ObjAttr,
+    PVOID IoStatusBlock, PLARGE_INTEGER AllocSize, ULONG FileAttrs, ULONG ShareAccess, ULONG CreateDisp, ULONG CreateOpts, PVOID EaBuffer,
+    ULONG EaLength, ULONG Flags, PVOID DriverContext);
 NTSTATUS h_FltClose(HANDLE FileHandle);
 NTSTATUS h_FltReadFile(PVOID Instance, PVOID FileObject, PLARGE_INTEGER ByteOffset, ULONG Length, PVOID Buffer, ULONG Flags, PULONG BytesRead,
     PVOID CallbackRoutine, PVOID CallbackContext);
@@ -68,3 +73,6 @@ NTSTATUS h_FltWriteFile(PVOID Instance, PVOID FileObject, PLARGE_INTEGER ByteOff
     PVOID CallbackRoutine, PVOID CallbackContext);
 NTSTATUS h_FltQueryInformationFile(
     PVOID Instance, PVOID FileObject, PVOID FileInformation, ULONG Length, ULONG FileInformationClass, PULONG LengthReturned);
+NTSTATUS h_FltSetInformationFile(PVOID Instance, PVOID FileObject, PVOID FileInformation, ULONG Length, ULONG FileInformationClass);
+NTSTATUS h_FltQueryDirectoryFile(PVOID Instance, PVOID FileObject, PVOID FileInformation, ULONG Length, ULONG FileInformationClass,
+    BOOLEAN ReturnSingleEntry, PUNICODE_STRING FileName, BOOLEAN RestartScan, PULONG LengthReturned);

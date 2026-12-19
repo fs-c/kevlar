@@ -6,8 +6,10 @@
 #include "win32/text.h"
 
 #include <filesystem>
+#include <algorithm>
 #include <map>
 #include <mutex>
+#include <fcntl.h>
 #include <sys/stat.h>
 
 namespace fs = std::filesystem;
@@ -25,6 +27,7 @@ struct OpenedFile {
     std::wstring GuestPath;
     std::string HostPath;
     bool DeleteOnClose = false;
+    VirtualFs::Listing Listing;
 };
 
 std::mutex Lock;
@@ -96,6 +99,7 @@ std::optional<VirtualFs::FileInfo> Stat(const std::string& HostPath) {
     Info.WriteTime = ToNtTime(St.st_mtim);
     Info.ChangeTime = ToNtTime(St.st_ctim);
     Info.CreationTime = Info.WriteTime;
+    Info.Id = St.st_ino;
     return Info;
 }
 
@@ -191,7 +195,7 @@ NTSTATUS VirtualFs::Open(const OpenRequest& Request, HANDLE* Handle, ULONG* Info
     if (Opened == INVALID_HANDLE_VALUE) return STATUS_ACCESS_DENIED;
 
     OpenFiles[Opened] = { IsDriveList ? std::wstring(L"\\??") : DisplayPath(Parts), Path.string(),
-        (Request.Options & kFileDeleteOnCloseOption) && !Overlay };
+        (Request.Options & kFileDeleteOnCloseOption) && !Overlay, {} };
     *Handle = Opened;
     *Information = !Exists ? kCreated : !Replaces || IsDirectory ? kOpened : Request.Disposition == 0 ? kSuperseded : kOverwritten;
     return STATUS_SUCCESS;
@@ -231,4 +235,109 @@ void VirtualFs::SetDeleteOnClose(HANDLE Handle, bool Enabled) {
     auto It = OpenFiles.find(Handle);
     // Overlays are host files outside the root and must survive.
     if (It != OpenFiles.end() && It->second.HostPath.starts_with(RootDirectory.string())) It->second.DeleteOnClose = Enabled;
+}
+
+bool VirtualFs::IsDeleteOnClose(HANDLE Handle) {
+    std::lock_guard Guard(Lock);
+    auto It = OpenFiles.find(Handle);
+    return It != OpenFiles.end() && It->second.DeleteOnClose;
+}
+
+std::optional<std::vector<VirtualFs::DirectoryEntry>> VirtualFs::List(HANDLE Handle) {
+    std::string HostPath;
+    bool IsRoot = false;
+    {
+        std::lock_guard Guard(Lock);
+        auto It = OpenFiles.find(Handle);
+        if (It == OpenFiles.end()) return std::nullopt;
+        HostPath = It->second.HostPath;
+        IsRoot = It->second.GuestPath.size() <= 3; // "C:\"
+    }
+    std::error_code Ec;
+    if (!fs::is_directory(HostPath, Ec)) return std::nullopt;
+    std::vector<DirectoryEntry> Entries;
+    for (auto& Entry : fs::directory_iterator(HostPath, Ec)) {
+        auto Info = Stat(Entry.path().string());
+        if (Info) Entries.push_back({ Widen(Entry.path().filename().string()), *Info });
+    }
+    // NTFS orders names by their upper-case form.
+    auto Upper = [](const std::wstring& Name) {
+        std::wstring Out = Name;
+        for (auto& C : Out) C = (wchar_t)towupper(C);
+        return Out;
+    };
+    std::sort(Entries.begin(), Entries.end(), [&](auto& A, auto& B) { return Upper(A.Name) < Upper(B.Name); });
+    if (!IsRoot) {
+        auto Self = Stat(HostPath), Parent = Stat(fs::path(HostPath).parent_path().string());
+        if (Self && Parent) {
+            Entries.insert(Entries.begin(), { L"..", *Parent });
+            Entries.insert(Entries.begin(), { L".", *Self });
+        }
+    }
+    return Entries;
+}
+
+NTSTATUS VirtualFs::Rename(HANDLE Handle, std::wstring_view Target, bool ReplaceIfExists) {
+    std::lock_guard Guard(Lock);
+    auto It = OpenFiles.find(Handle);
+    if (It == OpenFiles.end()) return STATUS_INVALID_HANDLE;
+    auto& File = It->second;
+    if (!File.HostPath.starts_with(RootDirectory.string())) return STATUS_ACCESS_DENIED; // an overlay: a host file outside the root
+    auto Current = ParsePath(L"\\??\\" + File.GuestPath);
+    if (!Current || Current->size() < 2) return STATUS_ACCESS_DENIED;
+    std::optional<std::vector<std::wstring>> Parts;
+    if (Target.find(L'\\') == std::wstring_view::npos) {
+        if (Target.empty()) return STATUS_OBJECT_NAME_INVALID;
+        Parts = *Current;
+        Parts->back() = std::wstring(Target);
+    } else {
+        Parts = ParsePath(Target);
+    }
+    if (!Parts || Parts->size() < 2) return STATUS_OBJECT_NAME_INVALID;
+    if ((*Parts)[0] != (*Current)[0]) return STATUS_NOT_SAME_DEVICE;
+    auto Destination = ResolveIgnoringCase(RootDirectory, NarrowAll(*Parts));
+    std::error_code Ec;
+    bool Exists = fs::exists(Destination, Ec) || FindOverlay(*Parts);
+    bool SameFile = fs::exists(Destination, Ec) && fs::equivalent(Destination, File.HostPath, Ec);
+    if (Exists && !SameFile && !ReplaceIfExists) return STATUS_OBJECT_NAME_COLLISION;
+    if (Exists && !SameFile && fs::is_directory(Destination, Ec)) return STATUS_ACCESS_DENIED;
+    if (!fs::is_directory(Destination.parent_path(), Ec)) return STATUS_OBJECT_PATH_NOT_FOUND;
+    fs::rename(File.HostPath, Destination, Ec);
+    if (Ec) return STATUS_ACCESS_DENIED;
+    Logger::Log("{CYN}\tRenamed %ls to %ls{RESET}\n", File.GuestPath.c_str(), DisplayPath(*Parts).c_str());
+    File.HostPath = Destination.string();
+    File.GuestPath = DisplayPath(*Parts);
+    return STATUS_SUCCESS;
+}
+
+std::optional<VirtualFs::Listing> VirtualFs::GetListing(HANDLE Handle) {
+    std::lock_guard Guard(Lock);
+    auto It = OpenFiles.find(Handle);
+    if (It == OpenFiles.end()) return std::nullopt;
+    return It->second.Listing;
+}
+
+void VirtualFs::SetListing(HANDLE Handle, const Listing& Position) {
+    std::lock_guard Guard(Lock);
+    if (auto It = OpenFiles.find(Handle); It != OpenFiles.end()) It->second.Listing = Position;
+}
+
+bool VirtualFs::SetTimes(HANDLE Handle, int64_t AccessTime, int64_t WriteTime) {
+    std::string HostPath;
+    {
+        std::lock_guard Guard(Lock);
+        auto It = OpenFiles.find(Handle);
+        if (It == OpenFiles.end() || !It->second.HostPath.starts_with(RootDirectory.string())) return false;
+        HostPath = It->second.HostPath;
+    }
+    auto ToTimespec = [](int64_t Time) {
+        timespec T = { 0, UTIME_OMIT };
+        if (Time > 0) {
+            int64_t Unix = Time - 116444736000000000LL;
+            T = { (time_t)(Unix / 10000000), (long)(Unix % 10000000) * 100 };
+        }
+        return T;
+    };
+    timespec Times[2] = { ToTimespec(AccessTime), ToTimespec(WriteTime) };
+    return utimensat(AT_FDCWD, HostPath.c_str(), Times, 0) == 0;
 }

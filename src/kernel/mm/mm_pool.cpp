@@ -1,5 +1,4 @@
 #include "nt/common.h"
-#include "engine/gaps.h"
 #include "kernel/mm/mm_pool.h"
 #include "kernel/mm/physical_memory.h"
 #include "kernel/ex/ex_pool.h"
@@ -43,11 +42,6 @@ unsigned long long h_MmGetPhysicalAddress(uint64_t BaseAddress) {
 }
 
 PVOID h_MmMapIoSpaceEx(uint64_t PhysicalAddress, SIZE_T NumberOfBytes, ULONG Protect) {
-    // Drivers that map the local APIC expect its registers, which the emulation does not have.
-    if ((PhysicalAddress & ~0xFFFULL) == 0xFEE00000) {
-        Gaps::Report(Gaps::Kind::Unimplemented, "local APIC registers", "MmMapIoSpaceEx of 0xfee00000 fails");
-        return nullptr;
-    }
     if (!NumberOfBytes) return nullptr;
     uint64_t View = PhysicalMemory::MapView(CurrentEngine(), PhysicalAddress, NumberOfBytes, "MmMapIoSpaceEx");
     Logger::Log("{BLU}\tMmMapIoSpaceEx: pa=0x%llx size=0x%zx protect=0x%x -> 0x%llx{RESET}\n", PhysicalAddress, NumberOfBytes, Protect, View);

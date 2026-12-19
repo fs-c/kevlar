@@ -220,18 +220,29 @@ void h_FltCompletePendedPreOperation(PVOID Data, ULONG CallbackStatus, PVOID Con
 
 void h_FltCompletePendedPostOperation(PVOID Data) { FilterManager::CompletePendedPost((uint64_t)Data); }
 
-NTSTATUS h_FltAllocateCallbackData(PVOID Instance, PVOID FileObject, PVOID* RetNewCbdData) {
-    if (RetNewCbdData) {
-        auto HostPtr = UcPtr(RetNewCbdData);
-        uint64_t FakeCbd = UnicornMem::AllocatePool(CurrentEngine(), 0x200);
-        *HostPtr = (PVOID)FakeCbd;
-    }
-    return 0;
+NTSTATUS h_FltAllocateCallbackData(PVOID Instance, PVOID FileObject, PVOID* RetNewCallbackData) {
+    if (!UcPtr(RetNewCallbackData)) return STATUS_INVALID_PARAMETER;
+    if (!FilterOf(Instance)) return STATUS_INVALID_PARAMETER;
+    Store(RetNewCallbackData, (PVOID)FilterManager::AllocateCallbackData((uint64_t)Instance, (uint64_t)FileObject));
+    return STATUS_SUCCESS;
 }
 
-void h_FltFreeCallbackData(PVOID CbdData) {}
+void h_FltFreeCallbackData(PVOID CallbackData) { FilterManager::FreeCallbackData((uint64_t)CallbackData); }
 
-NTSTATUS h_FltPerformSynchronousIo(PVOID CbdData) { return 0; }
+// The callback data keeps its Iopb for the next operation the filter fills in.
+void h_FltReuseCallbackData(PVOID CallbackData) {}
+
+NTSTATUS h_FltPerformSynchronousIo(PVOID CallbackData) { return FilterManager::Perform((uint64_t)CallbackData); }
+
+// Performed at once; the completion routine runs on a thread of its own:
+// CallbackRoutine(CallbackData, CallbackContext).
+NTSTATUS h_FltPerformAsynchronousIo(PVOID CallbackData, PVOID CallbackRoutine, PVOID CallbackContext) {
+    if (!CallbackRoutine) return STATUS_INVALID_PARAMETER;
+    NTSTATUS Status = FilterManager::Perform((uint64_t)CallbackData);
+    if (Status == STATUS_INVALID_PARAMETER && !FilterManager::FindOperation((uint64_t)CallbackData)) return Status;
+    UnicornThread::Create((uint64_t)CallbackRoutine, { (uint64_t)CallbackData, (uint64_t)CallbackContext });
+    return STATUS_PENDING;
+}
 
 NTSTATUS h_FltCancellableWaitForSingleObject(PVOID Object, PLARGE_INTEGER Timeout, PVOID CbdData) { return 0; }
 
@@ -435,24 +446,27 @@ NTSTATUS h_FltDeleteStreamHandleContext(PVOID Instance, PVOID FileObject, PVOID*
     return DeleteContext(0x10, FilterOf(Instance), (uint64_t)Instance, (uint64_t)FileObject, OldContext);
 }
 
-// ---- file I/O of filters ----
+// ---- file I/O of filters: only the instances below the caller's see it ----
 
 NTSTATUS h_FltCreateFile(PVOID Filter, PVOID Instance, PHANDLE FileHandle, ACCESS_MASK DesiredAccess, PVOID ObjAttr, PVOID IoStatusBlock,
     PLARGE_INTEGER AllocSize, ULONG FileAttrs, ULONG ShareAccess, ULONG CreateDisp, ULONG CreateOpts, PVOID EaBuffer, ULONG EaLength, ULONG Flags) {
     if (!ObjAttr) return STATUS_INVALID_PARAMETER;
-    return OpenGuestFile("FltCreateFile", FileHandle, DesiredAccess, (OBJECT_ATTRIBUTES*)ObjAttr, IoStatusBlock, CreateDisp, CreateOpts);
+    uint64_t Object = 0;
+    return OpenGuestFile(
+        "FltCreateFile", FileHandle, DesiredAccess, (OBJECT_ATTRIBUTES*)ObjAttr, IoStatusBlock, CreateDisp, CreateOpts, (uint64_t)Instance, &Object);
 }
 
 NTSTATUS h_FltCreateFileEx(PVOID Filter, PVOID Instance, PHANDLE FileHandle, PVOID* FileObject, ACCESS_MASK DesiredAccess, PVOID ObjAttr,
     PVOID IoStatusBlock, PLARGE_INTEGER AllocSize, ULONG FileAttrs, ULONG ShareAccess, ULONG CreateDisp, ULONG CreateOpts, PVOID EaBuffer,
     ULONG EaLength, ULONG Flags) {
     if (!ObjAttr || !UcPtr(FileHandle)) return STATUS_INVALID_PARAMETER;
-    NTSTATUS Status = OpenGuestFile("FltCreateFileEx", FileHandle, DesiredAccess, (OBJECT_ATTRIBUTES*)ObjAttr, IoStatusBlock, CreateDisp, CreateOpts);
+    Store(FileObject, (PVOID) nullptr);
+    uint64_t Object = 0;
+    NTSTATUS Status = OpenGuestFile("FltCreateFileEx", FileHandle, DesiredAccess, (OBJECT_ATTRIBUTES*)ObjAttr, IoStatusBlock, CreateDisp, CreateOpts,
+        (uint64_t)Instance, &Object);
     if (Status < 0) return Status;
-    HANDLE Handle = *UcPtr(FileHandle);
-    uint64_t Object = FilterManager::AddOpenedFile(ReadObjectName((OBJECT_ATTRIBUTES*)ObjAttr), Handle);
     if (!Object && UcPtr(FileObject)) {
-        h_ZwClose(Handle);
+        h_ZwClose(*UcPtr(FileHandle));
         Store(FileHandle, (HANDLE) nullptr);
         Gaps::Report(Gaps::Kind::Unimplemented,
             "FltCreateFileEx of files that are not on C:", Gaps::Text("%ls: no file object", ReadObjectName((OBJECT_ATTRIBUTES*)ObjAttr).c_str()));
@@ -462,12 +476,25 @@ NTSTATUS h_FltCreateFileEx(PVOID Filter, PVOID Instance, PHANDLE FileHandle, PVO
     return Status;
 }
 
-NTSTATUS h_FltClose(HANDLE FileHandle) {
-    if (uint64_t Object = FilterManager::FileObjectOf(FileHandle)) {
-        FilterManager::CloseOpenedFile(Object); // closes the handle too
-        return STATUS_SUCCESS;
-    }
-    return h_ZwClose(FileHandle);
+NTSTATUS h_FltCreateFileEx2(PVOID Filter, PVOID Instance, PHANDLE FileHandle, PVOID* FileObject, ACCESS_MASK DesiredAccess, PVOID ObjAttr,
+    PVOID IoStatusBlock, PLARGE_INTEGER AllocSize, ULONG FileAttrs, ULONG ShareAccess, ULONG CreateDisp, ULONG CreateOpts, PVOID EaBuffer,
+    ULONG EaLength, ULONG Flags, PVOID DriverContext) {
+    return h_FltCreateFileEx(Filter, Instance, FileHandle, FileObject, DesiredAccess, ObjAttr, IoStatusBlock, AllocSize, FileAttrs, ShareAccess,
+        CreateDisp, CreateOpts, EaBuffer, EaLength, Flags);
+}
+
+NTSTATUS h_FltClose(HANDLE FileHandle) { return h_ZwClose(FileHandle); }
+
+// FLTFL_IO_OPERATION_NON_CACHED, _DO_NOT_UPDATE_BYTE_OFFSET, _PAGING
+static FilterManager::Io IoOptions(PVOID Instance, PLARGE_INTEGER ByteOffset, PVOID Buffer, ULONG Flags) {
+    FilterManager::Io Options;
+    Options.Offset = ByteOffset ? Load<int64_t>((uint64_t)ByteOffset) : -1;
+    Options.Path = Flags & 4 ? FilterManager::IoPath::Paging : FilterManager::IoPath::Irp;
+    Options.NonCached = Flags & 1;
+    Options.KeepPosition = Flags & kDoNotUpdateByteOffset;
+    Options.Buffer = (uint64_t)Buffer;
+    Options.Below = (uint64_t)Instance;
+    return Options;
 }
 
 NTSTATUS h_FltReadFile(PVOID Instance, PVOID FileObject, PLARGE_INTEGER ByteOffset, ULONG Length, PVOID Buffer, ULONG Flags, PULONG BytesRead,
@@ -475,21 +502,15 @@ NTSTATUS h_FltReadFile(PVOID Instance, PVOID FileObject, PLARGE_INTEGER ByteOffs
     Store(BytesRead, (ULONG)0);
     auto File = FilterManager::FindFile((uint64_t)FileObject);
     if (!File || !File->Handle) return STATUS_INVALID_PARAMETER;
-    if (CallbackRoutine)
-        Gaps::Report(Gaps::Kind::Unimplemented, "asynchronous FltReadFile", "reads synchronously and does not call the completion routine");
-    uint64_t Position = (uint64_t)FileObject + offsetof(_FILE_OBJECT, CurrentByteOffset);
-    int64_t Offset = ByteOffset ? Load<int64_t>((uint64_t)ByteOffset) : Load<int64_t>(Position);
-    std::vector<uint8_t> Data(Length);
-    DWORD Read = 0;
-    if (!ReadFile(File->Handle, Data.data(), Length, &Read, &Offset)) return STATUS_INVALID_PARAMETER;
-    if (!CopyOut((uint64_t)Buffer, Data.data(), Read)) return STATUS_ACCESS_VIOLATION;
-    if (!(Flags & kDoNotUpdateByteOffset)) {
-        int64_t End = Offset + Read;
-        CopyOut(Position, &End, sizeof(End));
+    auto Result =
+        FilterManager::Read((uint64_t)FileObject, FilterManager::Requestor::Caller(), Length, IoOptions(Instance, ByteOffset, Buffer, Flags));
+    Logger::Log("{CYN}\tFltReadFile: %ls, %u bytes -> %08x, %llu{RESET}\n", File->Path.c_str(), Length, Result.Status, Result.Information);
+    if (CallbackRoutine) {
+        FilterManager::CompleteAsynchronously(Result, (uint64_t)FileObject, 3, (uint64_t)CallbackRoutine, (uint64_t)CallbackContext);
+        return STATUS_PENDING;
     }
-    Store(BytesRead, (ULONG)Read);
-    Logger::Log("{CYN}\tFltReadFile: %ls at %lld, %u bytes -> %u{RESET}\n", File->Path.c_str(), Offset, Length, Read);
-    return !Read && Length ? STATUS_END_OF_FILE : STATUS_SUCCESS;
+    Store(BytesRead, (ULONG)Result.Information);
+    return Result.Status;
 }
 
 NTSTATUS h_FltWriteFile(PVOID Instance, PVOID FileObject, PLARGE_INTEGER ByteOffset, ULONG Length, PVOID Buffer, ULONG Flags, PULONG BytesWritten,
@@ -497,33 +518,44 @@ NTSTATUS h_FltWriteFile(PVOID Instance, PVOID FileObject, PLARGE_INTEGER ByteOff
     Store(BytesWritten, (ULONG)0);
     auto File = FilterManager::FindFile((uint64_t)FileObject);
     if (!File || !File->Handle) return STATUS_INVALID_PARAMETER;
-    if (CallbackRoutine)
-        Gaps::Report(Gaps::Kind::Unimplemented, "asynchronous FltWriteFile", "writes synchronously and does not call the completion routine");
-    uint64_t Position = (uint64_t)FileObject + offsetof(_FILE_OBJECT, CurrentByteOffset);
-    int64_t Offset = ByteOffset ? Load<int64_t>((uint64_t)ByteOffset) : Load<int64_t>(Position);
-    std::vector<uint8_t> Data(Length);
-    if (!CopyIn((uint64_t)Buffer, Data.data(), Length)) return STATUS_ACCESS_VIOLATION;
-    DWORD Written = 0;
-    if (!WriteFile(File->Handle, Data.data(), Length, &Written, &Offset)) return STATUS_ACCESS_DENIED;
-    if (!(Flags & kDoNotUpdateByteOffset)) {
-        int64_t End = Offset + Written;
-        CopyOut(Position, &End, sizeof(End));
+    auto Result = FilterManager::Write(
+        (uint64_t)FileObject, FilterManager::Requestor::Caller(), Length, nullptr, IoOptions(Instance, ByteOffset, Buffer, Flags));
+    Logger::Log("{CYN}\tFltWriteFile: %ls, %u bytes -> %08x{RESET}\n", File->Path.c_str(), Length, Result.Status);
+    if (CallbackRoutine) {
+        FilterManager::CompleteAsynchronously(Result, (uint64_t)FileObject, 4, (uint64_t)CallbackRoutine, (uint64_t)CallbackContext);
+        return STATUS_PENDING;
     }
-    Store(BytesWritten, (ULONG)Written);
-    Logger::Log("{CYN}\tFltWriteFile: %ls at %lld, %u bytes{RESET}\n", File->Path.c_str(), Offset, Written);
-    return STATUS_SUCCESS;
+    Store(BytesWritten, (ULONG)Result.Information);
+    return Result.Status;
 }
 
 NTSTATUS h_FltQueryInformationFile(
     PVOID Instance, PVOID FileObject, PVOID FileInformation, ULONG Length, ULONG FileInformationClass, PULONG LengthReturned) {
     Store(LengthReturned, (ULONG)0);
-    auto File = FilterManager::FindFile((uint64_t)FileObject);
-    if (!File || !File->Handle) return STATUS_INVALID_PARAMETER;
-    std::vector<uint8_t> Out;
-    NTSTATUS Status = QueryFileInformation(File->Handle, (int)FileInformationClass, Length, Out);
-    size_t Copied = Status == STATUS_SUCCESS || Status == STATUS_BUFFER_OVERFLOW ? std::min<size_t>(Out.size(), Length) : 0;
-    if (!CopyOut((uint64_t)FileInformation, Out.data(), Copied)) return STATUS_ACCESS_VIOLATION;
-    Store(LengthReturned, (ULONG)Copied);
-    Logger::Log("{CYN}\tFltQueryInformationFile: %ls class %u -> %08x{RESET}\n", File->Path.c_str(), FileInformationClass, Status);
-    return Status;
+    if (!FilterManager::FindFile((uint64_t)FileObject)) return STATUS_INVALID_PARAMETER;
+    auto Result = FilterManager::Query((uint64_t)FileObject, FilterManager::Requestor::Caller(), FileInformationClass, Length,
+        { .Buffer = (uint64_t)FileInformation, .Below = (uint64_t)Instance });
+    Store(LengthReturned, (ULONG)Result.Information);
+    return Result.Status;
+}
+
+NTSTATUS h_FltSetInformationFile(PVOID Instance, PVOID FileObject, PVOID FileInformation, ULONG Length, ULONG FileInformationClass) {
+    if (!FilterManager::FindFile((uint64_t)FileObject)) return STATUS_INVALID_PARAMETER;
+    std::vector<uint8_t> Information(Length);
+    if (!CopyIn((uint64_t)FileInformation, Information.data(), Length)) return STATUS_INVALID_USER_BUFFER;
+    return FilterManager::SetInformation(
+        (uint64_t)FileObject, FilterManager::Requestor::Caller(), FileInformationClass, Information, { .Below = (uint64_t)Instance })
+        .Status;
+}
+
+NTSTATUS h_FltQueryDirectoryFile(PVOID Instance, PVOID FileObject, PVOID FileInformation, ULONG Length, ULONG FileInformationClass,
+    BOOLEAN ReturnSingleEntry, PUNICODE_STRING FileName, BOOLEAN RestartScan, PULONG LengthReturned) {
+    Store(LengthReturned, (ULONG)0);
+    if (!FilterManager::FindFile((uint64_t)FileObject)) return STATUS_INVALID_PARAMETER;
+    std::optional<std::wstring> Pattern;
+    if (UcPtr(FileName)) Pattern = ReadUnicodeString(FileName);
+    auto Result = FilterManager::QueryDirectory((uint64_t)FileObject, FilterManager::Requestor::Caller(), FileInformationClass, Length, Pattern,
+        RestartScan, ReturnSingleEntry, { .Buffer = (uint64_t)FileInformation, .Below = (uint64_t)Instance });
+    Store(LengthReturned, (ULONG)Result.Information);
+    return Result.Status;
 }

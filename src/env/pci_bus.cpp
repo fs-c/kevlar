@@ -1,6 +1,9 @@
 #include "env/pci_bus.h"
 
 #include "engine/gaps.h"
+#include "env/pci_device.h"
+#include "env/sata.h"
+#include "env/smbus.h"
 
 #include <algorithm>
 #include <cstring>
@@ -12,8 +15,6 @@ constexpr uint32_t kConfigSize = 0x1000; // PCI Express; mechanism #1 reaches th
 constexpr uint16_t kConfigAddressPort = 0xCF8, kResetControlPort = 0xCF9, kConfigDataPort = 0xCFC;
 constexpr uint16_t kSubsystemVendor = 0x1458, kSubsystemId = 0x5000; // the board's vendor
 
-uint64_t AccessAt = 0; // the instruction of the current port access, for gaps; under the lock
-
 struct Bar {
     uint32_t Size = 0; // 0: unused
     bool Io = false;
@@ -21,65 +22,128 @@ struct Bar {
     uint64_t Base = 0;
 };
 
-// The registers behind an I/O BAR.
-class IoRegisters {
-public:
-    virtual ~IoRegisters() = default;
-    virtual uint8_t Read(uint32_t Offset) = 0;
-    virtual void Write(uint32_t Offset, uint8_t Value) = 0;
-    virtual void Reset() = 0;
+// A device whose registers are a table: reset values, writable and write-1-to-clear bits.
+// Writes of the Action bits of a register would start something in the device that the
+// emulation does not do; they are reported.
+struct TableRegister {
+    int Bar;
+    uint32_t Offset, Value, Writable = 0, Clears = 0;
+    const char* Action = nullptr;
+    uint32_t ActionBits = 0;
 };
 
-// An SMBus host controller (Intel PCH, I/O BAR 4) on a bus without any devices: every
-// transaction ends with a device error.
-class SmbusController : public IoRegisters {
+class TableDevice : public RegisterFile {
 public:
-    SmbusController() { Reset(); }
+    TableDevice(const char* Name, std::vector<TableRegister> Table) : RegisterFile(Name), Table_(std::move(Table)) {}
 
-    uint8_t Read(uint32_t Offset) override {
-        if (Offset >= sizeof(Registers_)) return 0xFF;
-        uint8_t Value = Registers_[Offset];
-        // Reading HST_STS while INUSE_STS is clear sets it: a semaphore for the host controller.
-        if (Offset == kHostStatus) Registers_[kHostStatus] |= kInUse;
-        return Value;
+protected:
+    void DefineRegisters() override {
+        for (auto& R : Table_) Define(R.Bar, R.Offset, R.Value, R.Writable, R.Clears);
     }
-
-    void Write(uint32_t Offset, uint8_t Value) override {
-        if (Offset >= sizeof(Registers_)) return;
-        if (Offset == kHostStatus) {
-            Registers_[kHostStatus] &= ~(Value & 0xFE); // write 1 to clear; HOST_BUSY is read-only
-            return;
-        }
-        if (Offset == kHostControl) {
-            Registers_[kHostControl] = Value & ~(kStart | kKill);
-            if (Value & kKill) Registers_[kHostStatus] = (Registers_[kHostStatus] & ~kBusy) | kFailed;
-            else if (Value & kStart) Transaction();
-            return;
-        }
-        Registers_[Offset] = Value;
-    }
-
-    void Reset() override {
-        memset(Registers_, 0, sizeof(Registers_));
-        Registers_[0x0E] = 0x07; // SMLINK_PIN_CTL: clock control set, both lines high
-        Registers_[0x0F] = 0x07; // SMBUS_PIN_CTL
+    void Write32(int Bar, uint32_t Offset, uint32_t Value, uint32_t Mask) override {
+        for (auto& R : Table_)
+            if (R.Action && R.Bar == Bar && R.Offset == Offset && (Value & Mask & R.ActionBits))
+                Gaps::Report(
+                    Gaps::Kind::Unimplemented, R.Action, Gaps::Text("%s: write 0x%08x at BAR %d offset 0x%x", Name_, Value, Bar, Offset), At);
+        RegisterFile::Write32(Bar, Offset, Value, Mask);
     }
 
 private:
-    static constexpr uint32_t kHostStatus = 0, kHostControl = 2, kTransmitAddress = 4;
-    static constexpr uint8_t kBusy = 0x01, kDeviceError = 0x04, kFailed = 0x10, kInUse = 0x40;
-    static constexpr uint8_t kKill = 0x02, kStart = 0x40;
-
-    void Transaction() {
-        uint8_t Address = Registers_[kTransmitAddress];
-        Registers_[kHostStatus] = (Registers_[kHostStatus] & ~kBusy) | kDeviceError;
-        Gaps::Report(Gaps::Kind::Unimplemented, "SMBus devices",
-            Gaps::Text("%s of address 0x%02x (command 0x%02x): no device answers", Address & 1 ? "read" : "write", Address >> 1, Registers_[3]),
-            AccessAt);
-    }
-
-    uint8_t Registers_[0x20];
+    std::vector<TableRegister> Table_;
 };
+
+// clang-format off: one register a line
+// USB 3.1 xHCI: capabilities (64 slots, 8 interrupters, 26 ports), operational registers of a
+// running controller, ports powered without anything connected, interrupter 0, and the
+// supported protocols (USB 2 on ports 1-16, USB 3.1 on 17-26).
+TableDevice& Xhci() {
+    static std::vector<TableRegister> Table = [] {
+        std::vector<TableRegister> T = {
+            { 0, 0x00, 0x01100080 }, { 0, 0x04, 0x1A000840 }, { 0, 0x08, 0x14200054 }, { 0, 0x0C, 0x00040001 },
+            { 0, 0x10, 0x200077C1 }, { 0, 0x14, 0x00003000 }, { 0, 0x18, 0x00002000 }, { 0, 0x1C, 0x000000FC },
+            { 0, 0x80, 0x00000001, 0x00003F0F, 0, "xHCI commands", 0x00000002 }, // USBCMD: run; host controller reset
+            { 0, 0x84, 0x00000000, 0, 0x0000041C },                               // USBSTS
+            { 0, 0x88, 0x00000001 },                                              // PAGESIZE: 4 KB
+            { 0, 0x94, 0x00000000, 0x0000FFFF },                                  // DNCTRL
+            { 0, 0x98, 0x00000000, 0xFFFFFFCF }, { 0, 0x9C, 0x00000000, 0xFFFFFFFF }, // CRCR
+            { 0, 0xB0, 0x00000000, 0xFFFFFFC0 }, { 0, 0xB4, 0x00000000, 0xFFFFFFFF }, // DCBAAP
+            { 0, 0xB8, 0x00000040, 0x000000FF },                                  // CONFIG: 64 slots enabled
+            { 0, 0x2000, 0x00000000 },                                            // MFINDEX
+            { 0, 0x2020, 0x00000000, 0x00000002, 0x00000001 },                    // IMAN
+            { 0, 0x2024, 0x00000FA0, 0xFFFFFFFF },                                // IMOD
+            { 0, 0x2028, 0x00000000, 0x0000FFFF },                                // ERSTSZ
+            { 0, 0x2030, 0x00000000, 0xFFFFFFC0 }, { 0, 0x2034, 0x00000000, 0xFFFFFFFF }, // ERSTBA
+            { 0, 0x2038, 0x00000000, 0xFFFFFFF7, 0x00000008 }, { 0, 0x203C, 0x00000000, 0xFFFFFFFF }, // ERDP
+            { 0, 0x3000, 0x00000000, 0, 0, "xHCI doorbells", 0xFFFFFFFF },        // the command ring doorbell
+            { 0, 0x8000, 0x02000802 }, { 0, 0x8004, 0x20425355 }, { 0, 0x8008, 0x00001001 }, { 0, 0x800C, 0 },
+            { 0, 0x8020, 0x03100002 }, { 0, 0x8024, 0x20425355 }, { 0, 0x8028, 0x00000A11 }, { 0, 0x802C, 0 },
+        };
+        for (uint32_t Port = 0; Port < 26; Port++) {
+            uint32_t Base = 0x480 + Port * 0x10;
+            T.push_back({ 0, Base, 0x000002A0, 0x0E000200, 0x00FE0002 }); // PORTSC: powered, RxDetect
+            T.push_back({ 0, Base + 4, 0, 0xFFFFFFFF });                   // PORTPMSC
+            T.push_back({ 0, Base + 8, 0 });                               // PORTLI
+            T.push_back({ 0, Base + 12, 0, 0xFFFFFFFF });                  // PORTHLPMC
+        }
+        return T;
+    }();
+    static TableDevice Device("USB 3.1 xHCI controller", Table);
+    return Device;
+}
+
+// Management engine interface: both sides ready with empty 128-entry circular buffers. Messages
+// to the management engine are not answered.
+TableDevice& Heci() {
+    static TableDevice Device("management engine interface", {
+        { 0, 0x00, 0x00000000, 0xFFFFFFFF, 0, "management engine messages", 0xFFFFFFFF }, // H_CB_WW
+        { 0, 0x04, 0x80000008, 0x0000001D, 0x00000002, "management engine messages", 0x00000004 }, // H_CSR: ready; H_IG
+        { 0, 0x08, 0x00000000 },                                                  // ME_CB_RW
+        { 0, 0x0C, 0x80000008 },                                                  // ME_CSR_HA: ready
+    });
+    return Device;
+}
+
+// HD audio: one codec present, controller out of reset, CORB and RIRB stopped. Codec commands
+// are not answered.
+TableDevice& Audio() {
+    static TableDevice Device("HD audio controller", {
+        { 0, 0x00, 0x01009701 },                                                  // GCAP, VMIN, VMAJ 1.0
+        { 0, 0x04, 0x001D003C },                                                  // OUTPAY, INPAY
+        { 0, 0x08, 0x00000001, 0x00000103 },                                      // GCTL: out of reset
+        { 0, 0x0C, 0x00010000, 0x00007FFF, 0x7FFF0000 },                          // WAKEEN, STATESTS: codec 0
+        { 0, 0x10, 0x00000000, 0x00000002 },                                      // GSTS
+        { 0, 0x20, 0x00000000, 0xC00000FF },                                      // INTCTL
+        { 0, 0x24, 0x00000000 },                                                  // INTSTS
+        { 0, 0x40, 0x00000000, 0xFFFFFF80 }, { 0, 0x44, 0x00000000, 0xFFFFFFFF }, // CORB base
+        { 0, 0x48, 0x00000000, 0x800000FF },                                      // CORBWP, CORBRP
+        { 0, 0x4C, 0x00420000, 0x00000003, 0x00000100, "HD audio codec commands", 0x00000002 }, // CORBCTL: run
+        { 0, 0x50, 0x00000000, 0xFFFFFF80 }, { 0, 0x54, 0x00000000, 0xFFFFFFFF }, // RIRB base
+        { 0, 0x58, 0x00000000, 0x00FF8000 },                                      // RIRBWP, RINTCNT
+        { 0, 0x5C, 0x00420000, 0x00000007, 0x00000500 },                          // RIRBCTL, RIRBSTS, RIRBSIZE
+        { 0, 0x60, 0x00000000, 0xFFFFFFFF },                                      // ICOI
+        { 0, 0x64, 0x00000000 },                                                  // ICII
+        { 0, 0x68, 0x00000000, 0x00000001, 0x00000002, "HD audio codec commands", 0x00000001 }, // ICIS: busy
+    });
+    return Device;
+}
+
+// SPI flash controller: a valid, locked flash descriptor and the regions of 16 MB flash
+// (descriptor, BIOS, management engine; no GbE or platform data). Flash cycles do not run.
+TableDevice& Spi() {
+    static TableDevice Device("SPI controller", {
+        { 0, 0x00, 0x0FFF0400 },                                                  // BFPREG: the BIOS region
+        { 0, 0x04, 0x0000C000, 0x3F3F0000, 0x00000007, "SPI flash cycles", 0x00010000 }, // HSFSTS_CTL: FDV, FLOCKDN; FGO
+        { 0, 0x08, 0x00000000, 0x07FFFFFF },                                      // FADDR
+        { 0, 0x50, 0x0000FFFF },                                                  // FRAP: host access to the BIOS region
+        { 0, 0x54, 0x00000000 },                                                  // FREG0: descriptor
+        { 0, 0x58, 0x0FFF0400 },                                                  // FREG1: BIOS
+        { 0, 0x5C, 0x03FF0003 },                                                  // FREG2: management engine
+        { 0, 0x60, 0x00007FFF },                                                  // FREG3: GbE, unused
+        { 0, 0x64, 0x00007FFF },                                                  // FREG4: platform data, unused
+    });
+    return Device;
+}
+// clang-format on
 
 struct Function {
     uint8_t Device, Number;
@@ -90,7 +154,7 @@ struct Function {
     bool MultiFunction = false;
     Bar Bars[6] = {};
     uint8_t InterruptPin = 0;
-    IoRegisters* Io = nullptr; // behind the I/O BARs that the emulation implements
+    PciDevice* Model = nullptr; // behind the BARs
     uint8_t Config[kConfigSize] = {};
     uint8_t Writable[kConfigSize] = {};    // bits that writes change
     uint8_t WriteClears[kConfigSize] = {}; // bits that writing 1 clears
@@ -174,6 +238,7 @@ void BuildHeader(Function& F) {
 // clang-format off: one device per block, as lspci lists them
 std::vector<Function>& Devices() {
     static SmbusController Smbus;
+    static SataController Sata;
     static std::vector<Function> All = [] {
         std::vector<Function> List(8);
         List[0] = { 0x00, 0, 0x8086, 0x3E30, 0x0D, 0x060000, "host bridge" };
@@ -195,9 +260,14 @@ std::vector<Function>& Devices() {
         List[6] = { 0x1F, 4, 0x8086, 0xA323, 0x10, 0x0C0500, "SMBus controller" };
         List[6].Bars[0] = { 0x100, false, true, 0xDF22E000 };
         List[6].Bars[4] = { 0x20, true, false, 0xEFA0 };
-        List[6].Io = &Smbus;
+        List[6].Model = &Smbus;
         List[7] = { 0x1F, 5, 0x8086, 0xA324, 0x10, 0x0C8000, "SPI controller" };
         List[7].Bars[0] = { 0x1000, false, false, 0xFE010000 };
+        List[1].Model = &Xhci();
+        List[2].Model = &Heci();
+        List[3].Model = &Sata;
+        List[5].Model = &Audio();
+        List[7].Model = &Spi();
         for (auto Index : { 1, 2, 3, 5, 6 }) List[Index].InterruptPin = 1;
         return List;
     }();
@@ -249,7 +319,7 @@ void BuildAll() {
     for (auto& F : Devices()) {
         BuildHeader(F);
         BuildDeviceRegisters(F);
-        if (F.Io) F.Io->Reset();
+        if (F.Model) F.Model->Reset();
     }
     Built = true;
 }
@@ -296,6 +366,26 @@ Function* DecodingFunction(uint16_t Port, int& BarIndex, uint32_t& Offset) {
     return nullptr;
 }
 
+// Requires the lock. The function that decodes a physical address, and its memory BAR.
+Function* DecodingMemory(uint64_t Address, int& BarIndex, uint64_t& Offset) {
+    BuildAll();
+    for (auto& F : Devices()) {
+        if (!(F.Config[0x04] & 2)) continue; // memory space disabled
+        for (int I = 0; I < 6; I++) {
+            auto& Bar = F.Bars[I];
+            if (!Bar.Size || Bar.Io) continue;
+            uint64_t Base = ConfigDword(F, 0x10 + I * 4) & ~0xFULL;
+            if (Bar.Is64) Base |= (uint64_t)ConfigDword(F, 0x14 + I * 4) << 32;
+            if (Base && Address - Base < Bar.Size) {
+                BarIndex = I;
+                Offset = Address - Base;
+                return &F;
+            }
+        }
+    }
+    return nullptr;
+}
+
 // Requires the lock. The configuration space function that CONFIG_ADDRESS selects, and the
 // register offset. False if configuration cycles are disabled.
 bool Selected(Function*& F, uint32_t& Offset) {
@@ -311,7 +401,6 @@ bool Selected(Function*& F, uint32_t& Offset) {
 // for the byte at 0xcf9: the reset control register of Intel chipsets.
 bool PciBus::ReadPort(uint16_t Port, int Size, uint32_t& Value, uint64_t At) {
     std::lock_guard Guard(Lock);
-    AccessAt = At;
     BuildAll();
     if (Port == kResetControlPort && Size == 1) {
         Value = ResetControl;
@@ -336,15 +425,14 @@ bool PciBus::ReadPort(uint16_t Port, int Size, uint32_t& Value, uint64_t At) {
     int BarIndex;
     uint32_t Offset;
     auto F = DecodingFunction(Port, BarIndex, Offset);
-    if (!F || !F->Io) return false;
-    Value = 0;
-    for (int I = 0; I < Size; I++) Value |= (uint32_t)F->Io->Read(Offset + I) << (I * 8);
+    if (!F || !F->Model) return false;
+    F->Model->At = At;
+    Value = F->Model->Read(BarIndex, Offset, Size);
     return true;
 }
 
 bool PciBus::WritePort(uint16_t Port, int Size, uint32_t Value, uint64_t At) {
     std::lock_guard Guard(Lock);
-    AccessAt = At;
     BuildAll();
     if (Port == kResetControlPort && Size == 1) {
         constexpr uint8_t kResetCpu = 0x04;
@@ -370,8 +458,36 @@ bool PciBus::WritePort(uint16_t Port, int Size, uint32_t Value, uint64_t At) {
     int BarIndex;
     uint32_t Offset;
     auto F = DecodingFunction(Port, BarIndex, Offset);
-    if (!F || !F->Io) return false;
-    for (int I = 0; I < Size; I++) F->Io->Write(Offset + I, (uint8_t)(Value >> (I * 8)));
+    if (!F || !F->Model) return false;
+    F->Model->At = At;
+    F->Model->Write(BarIndex, Offset, Size, Value);
+    return true;
+}
+
+bool PciBus::ReadMemory(uint64_t Address, int Size, uint32_t& Value, uint64_t At) {
+    std::lock_guard Guard(Lock);
+    int BarIndex;
+    uint64_t Offset;
+    auto F = DecodingMemory(Address, BarIndex, Offset);
+    if (!F) return false;
+    Value = 0xFFFFFFFF;
+    if (F->Model) {
+        F->Model->At = At;
+        Value = F->Model->Read(BarIndex, (uint32_t)Offset, Size);
+    }
+    return true;
+}
+
+bool PciBus::WriteMemory(uint64_t Address, int Size, uint32_t Value, uint64_t At) {
+    std::lock_guard Guard(Lock);
+    int BarIndex;
+    uint64_t Offset;
+    auto F = DecodingMemory(Address, BarIndex, Offset);
+    if (!F) return false;
+    if (F->Model) {
+        F->Model->At = At;
+        F->Model->Write(BarIndex, (uint32_t)Offset, Size, Value);
+    }
     return true;
 }
 
@@ -387,18 +503,12 @@ std::string PciBus::PortOwner(uint16_t Port) {
 
 std::string PciBus::MemoryOwner(uint64_t Address) {
     std::lock_guard Guard(Lock);
-    BuildAll();
-    for (auto& F : Devices()) {
-        if (!(F.Config[0x04] & 2)) continue; // memory space disabled
-        for (int I = 0; I < 6; I++) {
-            auto& Bar = F.Bars[I];
-            if (!Bar.Size || Bar.Io) continue;
-            uint64_t Base = ConfigDword(F, 0x10 + I * 4) & ~0xFULL;
-            if (Bar.Is64) Base |= (uint64_t)ConfigDword(F, 0x14 + I * 4) << 32;
-            if (Base && Address - Base < Bar.Size) return Gaps::Text("%s memory BAR %d (0x%llx-0x%llx)", F.Name, I, Base, Base + Bar.Size - 1);
-        }
-    }
-    return "";
+    int BarIndex;
+    uint64_t Offset;
+    auto F = DecodingMemory(Address, BarIndex, Offset);
+    if (!F) return "";
+    uint64_t Base = Address - Offset;
+    return Gaps::Text("%s memory BAR %d (0x%llx-0x%llx)", F->Name, BarIndex, Base, Base + F->Bars[BarIndex].Size - 1);
 }
 
 uint32_t PciBus::ReadConfig(uint32_t Bus, uint32_t Device, uint32_t Number, uint32_t Offset, void* Buffer, uint32_t Length) {

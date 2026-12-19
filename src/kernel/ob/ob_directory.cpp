@@ -34,6 +34,7 @@ struct KnownDriver {
     const wchar_t* Directory;
     const wchar_t* Name;
     std::vector<DeviceSpec> Devices;
+    const wchar_t* Image = nullptr; // the module's file in System32\drivers
 };
 
 // clang-format off: one driver per line
@@ -50,21 +51,21 @@ const std::vector<KnownDriver> kKernelDrivers = {
 // Drivers that every Windows system has loaded, by the name of their object. Their modules
 // are usually not in the run.
 const std::vector<KnownDriver> kStandardDrivers = {
-    { L"\\Driver", L"ACPI", {} },
-    { L"\\Driver", L"pci", {} },
-    { L"\\Driver", L"disk", { { L"\\Device\\Harddisk0\\DR0", 0x07 } } },
-    { L"\\Driver", L"partmgr", {} },
-    { L"\\Driver", L"volmgr", { { L"\\Device\\VolMgrControl", 0x22 }, { L"\\Device\\HarddiskVolume3", 0x07 } } },
-    { L"\\Driver", L"mountmgr", { { L"\\Device\\MountPointManager", 0x6D } } },
-    { L"\\Driver", L"Wdf01000", {} },
-    { L"\\Driver", L"Null", { { L"\\Device\\Null", 0x15 } } },
-    { L"\\Driver", L"Beep", { { L"\\Device\\Beep", 0x01 } } },
-    { L"\\FileSystem", L"FltMgr", { { L"\\FileSystem\\Filters\\FltMgr", 0x08 } } },
-    { L"\\FileSystem", L"Ntfs", {} },
-    { L"\\FileSystem", L"Npfs", { { L"\\Device\\NamedPipe", 0x11 } } },
-    { L"\\FileSystem", L"Msfs", { { L"\\Device\\Mailslot", 0x0C } } },
-    { L"\\FileSystem", L"Mup", { { L"\\Device\\Mup", 0x10 } } },
-    { L"\\FileSystem", L"Fs_Rec", {} },
+    { L"\\Driver", L"ACPI", {}, L"ACPI.sys" },
+    { L"\\Driver", L"pci", {}, L"pci.sys" },
+    { L"\\Driver", L"disk", { { L"\\Device\\Harddisk0\\DR0", 0x07 } }, L"disk.sys" },
+    { L"\\Driver", L"partmgr", {}, L"partmgr.sys" },
+    { L"\\Driver", L"volmgr", { { L"\\Device\\VolMgrControl", 0x22 }, { L"\\Device\\HarddiskVolume3", 0x07 } }, L"volmgr.sys" },
+    { L"\\Driver", L"mountmgr", { { L"\\Device\\MountPointManager", 0x6D } }, L"mountmgr.sys" },
+    { L"\\Driver", L"Wdf01000", {}, L"Wdf01000.sys" },
+    { L"\\Driver", L"Null", { { L"\\Device\\Null", 0x15 } }, L"Null.SYS" },
+    { L"\\Driver", L"Beep", { { L"\\Device\\Beep", 0x01 } }, L"Beep.SYS" },
+    { L"\\FileSystem", L"FltMgr", { { L"\\FileSystem\\Filters\\FltMgr", 0x08 } }, L"FLTMGR.SYS" },
+    { L"\\FileSystem", L"Ntfs", {}, L"Ntfs.sys" },
+    { L"\\FileSystem", L"Npfs", { { L"\\Device\\NamedPipe", 0x11 } }, L"Npfs.SYS" },
+    { L"\\FileSystem", L"Msfs", { { L"\\Device\\Mailslot", 0x0C } }, L"Msfs.SYS" },
+    { L"\\FileSystem", L"Mup", { { L"\\Device\\Mup", 0x10 } }, L"mup.sys" },
+    { L"\\FileSystem", L"Fs_Rec", {}, L"fs_rec.sys" },
 };
 // clang-format on
 
@@ -75,6 +76,7 @@ struct Driver {
     bool MadeUp = false; // a standard or configured driver whose module the run lacks
     uint64_t Object = 0;
     std::vector<std::pair<std::wstring, uint64_t>> DeviceObjects;
+    std::wstring Image; // of a made-up driver: the module file the run lacks ("volmgr.sys")
 
     std::wstring Path() const { return Directory + L"\\" + Name; }
 };
@@ -109,7 +111,16 @@ void AddConfiguredDrivers() {
         if ((TypeValue != 1 && TypeValue != 2) || StartValue > 1) continue;
         std::wstring Directory = TypeValue == 2 ? L"\\FileSystem" : L"\\Driver";
         if (Find(Directory, Service) || SameName(Service, GetDriverIdentity().ServiceName)) continue;
-        Drivers.push_back({ Directory, Service, nullptr, {}, true });
+        // ImagePath is "System32\drivers\x.sys" or "\SystemRoot\...": the module is its last component.
+        std::wstring Image = Service + L".sys";
+        if (auto Path = VirtualReg::ReadValue(Key, L"ImagePath"); Path && Path->Data.size() >= sizeof(wchar_t)) {
+            std::wstring Text((const wchar_t*)Path->Data.data(), Path->Data.size() / sizeof(wchar_t));
+            Text = Text.substr(0, Text.find(L'\0'));
+            if (auto Slash = Text.find_last_of(L"\\/"); !Text.empty()) Image = Slash == std::wstring::npos ? Text : Text.substr(Slash + 1);
+        }
+        Driver D{ Directory, Service, nullptr, {}, true };
+        D.Image = Image;
+        Drivers.push_back(std::move(D));
     }
 }
 
@@ -129,8 +140,12 @@ void Build() {
         Drivers.push_back({ Standard ? Standard->Directory : L"\\Driver", Name, &Module, Standard ? Standard->Devices : std::vector<DeviceSpec>() });
     }
     for (auto& Known : kKernelDrivers) Drivers.push_back({ Known.Directory, Known.Name, nullptr, Known.Devices });
-    for (auto& Known : kStandardDrivers)
-        if (!Find(Known.Directory, Known.Name)) Drivers.push_back({ Known.Directory, Known.Name, nullptr, Known.Devices, true });
+    for (auto& Known : kStandardDrivers) {
+        if (Find(Known.Directory, Known.Name)) continue;
+        Driver D{ Known.Directory, Known.Name, nullptr, Known.Devices, true };
+        D.Image = Known.Image;
+        Drivers.push_back(std::move(D));
+    }
     AddConfiguredDrivers();
 }
 
@@ -244,7 +259,7 @@ uint64_t CreateObject(Driver& D) {
     }
     if (D.MadeUp)
         Gaps::Report(Gaps::Kind::Invented, "driver object without its module",
-            Gaps::Text("%ls at 0x%llx: the module is not loaded, so DriverStart is 0", Path.c_str(), Object));
+            Gaps::Text("%ls at 0x%llx: %ls is not in the modules directory, so DriverStart is 0", Path.c_str(), Object, D.Image.c_str()));
     return Object;
 }
 
@@ -282,6 +297,15 @@ uint64_t ObjectDirectory::FindDeviceObject(const std::wstring& Name) {
                     if (SameName(DeviceName, Name)) return Device;
             }
     return 0;
+}
+
+std::vector<ObjectDirectory::MissingModule> ObjectDirectory::MissingModules() {
+    std::lock_guard Guard(Lock);
+    std::vector<MissingModule> Missing;
+    for (auto& D : Drivers)
+        if (D.MadeUp && D.Object) Missing.push_back({ D.Path(), D.Image });
+    std::sort(Missing.begin(), Missing.end(), [](auto& A, auto& B) { return _wcsicmp(A.Module.c_str(), B.Module.c_str()) < 0; });
+    return Missing;
 }
 
 NTSTATUS h_NtOpenDirectoryObject(PHANDLE DirectoryHandle, ACCESS_MASK DesiredAccess, OBJECT_ATTRIBUTES* ObjectAttributes) {

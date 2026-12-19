@@ -4,6 +4,7 @@
 #include "engine/engine_internal.h"
 #include "env/system_info.h"
 #include "env/virtual_fs.h"
+#include "kernel/io/flt_manager.h"
 
 // Guest copies of process names. They outlive the query, as the caller may keep the list.
 static uint64_t AllocateGuestText(const std::wstring& Text) {
@@ -125,8 +126,8 @@ NTSTATUS QueryFileInformation(HANDLE FileHandle, int FileInformationClass, ULONG
     case 5: // FileStandardInformation
         Append(Allocation);
         Append(Info->Size);
-        Append((uint32_t)1);                             // NumberOfLinks
-        Append((uint32_t)(Info->Directory ? 0x100 : 0)); // DeletePending, Directory
+        Append((uint32_t)1);                                                                                  // NumberOfLinks
+        Append((uint32_t)((VirtualFs::IsDeleteOnClose(FileHandle) ? 1 : 0) | (Info->Directory ? 0x100 : 0))); // DeletePending, Directory
         break;
     case 9: { // FileNameInformation: the path without the drive
         auto Path = VirtualFs::GetPath(FileHandle);
@@ -157,11 +158,20 @@ NTSTATUS QueryFileInformation(HANDLE FileHandle, int FileInformationClass, ULONG
 
 NTSTATUS h_NtQueryInformationFile(
     HANDLE FileHandle, PVOID IoStatusBlock, PVOID FileInformation, ULONG Length, FILE_INFORMATION_CLASS FileInformationClass) {
-    auto HostInfo = (uint8_t*)UcPtr(FileInformation);
-    std::vector<uint8_t> Out;
-    NTSTATUS Status = QueryFileInformation(FileHandle, (int)FileInformationClass, Length, Out);
-    size_t Copied = Status == STATUS_SUCCESS || Status == STATUS_BUFFER_OVERFLOW ? std::min<size_t>(Out.size(), Length) : 0;
-    if (HostInfo) memcpy(HostInfo, Out.data(), Copied);
+    NTSTATUS Status;
+    size_t Copied = 0;
+    if (uint64_t Object = FilterManager::Active() ? FilterManager::FileObjectOf(FileHandle) : 0) {
+        auto Result = FilterManager::Query(
+            Object, FilterManager::Requestor::Caller(), (ULONG)FileInformationClass, Length, { .Buffer = (uint64_t)FileInformation });
+        Status = Result.Status;
+        Copied = Result.Information;
+    } else {
+        auto HostInfo = (uint8_t*)UcPtr(FileInformation);
+        std::vector<uint8_t> Out;
+        Status = QueryFileInformation(FileHandle, (int)FileInformationClass, Length, Out);
+        Copied = Status == STATUS_SUCCESS || Status == STATUS_BUFFER_OVERFLOW ? std::min<size_t>(Out.size(), Length) : 0;
+        if (HostInfo) memcpy(HostInfo, Out.data(), Copied);
+    }
     WriteIoStatus(IoStatusBlock, Status, Copied);
     Logger::Log("{CYN}\tNtQueryInformationFile: handle=%p class=%d -> %08x{RESET}\n", FileHandle, (int)FileInformationClass, Status);
     return Status;

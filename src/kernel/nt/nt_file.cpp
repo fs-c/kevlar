@@ -1,21 +1,130 @@
+// File handles: creating, reading, writing, setting information, listing directories and
+// closing. Files on C: whose opens went through the file system filters keep going through
+// them (kernel/io/flt_manager.h); other files reach the virtual file system directly.
 #include "kernel/nt/nt_file.h"
 #include "engine/gaps.h"
 #include "env/virtual_fs.h"
 #include "env/virtual_registry.h"
+#include "kernel/io/flt_manager.h"
 #include "kernel/nt/nt_memory.h"
 #include "kernel/ob/handle_manager.h"
-#include "kernel/ob/ob_directory.h"
+
+namespace {
+
+// The full NT path of an open: the name, or the name below the directory of the root handle.
+std::wstring FullPath(OBJECT_ATTRIBUTES* ObjectAttributes) {
+    auto Path = ReadObjectName(ObjectAttributes);
+    HANDLE Root = ReadObjectRoot(ObjectAttributes);
+    if (!Root) return Path;
+    auto Directory = VirtualFs::GetPath(Root);
+    if (Directory.empty()) return Path;
+    if (!Directory.ends_with(L'\\')) Directory += L'\\';
+    return L"\\??\\" + Directory + Path;
+}
+
+bool OnFilteredVolume(const std::wstring& NtPath) {
+    auto Dos = VirtualFs::DosPath(NtPath);
+    return Dos.size() >= 2 && towupper(Dos[0]) == L'C';
+}
+
+// The file object of a handle whose I/O goes through filters, and who asks.
+uint64_t FilteredObject(HANDLE Handle) { return FilterManager::Active() ? FilterManager::FileObjectOf(Handle) : 0; }
+
+// Name matching of directory queries: * and ?, and the DOS wildcards < > " that
+// FsRtlIsNameInExpression knows; case does not matter.
+bool Matches(std::wstring_view Pattern, std::wstring_view Name) {
+    if (Pattern.empty()) return Name.empty();
+    wchar_t P = Pattern[0];
+    if (P == L'*' || P == L'<') {
+        for (size_t I = 0; I <= Name.size(); I++)
+            if (Matches(Pattern.substr(1), Name.substr(I))) return true;
+        return false;
+    }
+    if (Name.empty()) return P == L'"' || P == L'>' ? Matches(Pattern.substr(1), Name) : false;
+    if (P == L'?' || P == L'>' || towupper(P) == towupper(Name[0]) || (P == L'"' && Name[0] == L'.'))
+        return Matches(Pattern.substr(1), Name.substr(1));
+    return false;
+}
+
+// One entry of a directory listing in an information class; empty if the class is unknown.
+std::vector<uint8_t> DirectoryRecord(int Class, const VirtualFs::DirectoryEntry& Entry) {
+    std::vector<uint8_t> Out;
+    auto Append = [&](auto Value) { Out.insert(Out.end(), (uint8_t*)&Value, (uint8_t*)&Value + sizeof(Value)); };
+    const auto& Info = Entry.Info;
+    uint32_t NameBytes = (uint32_t)(Entry.Name.size() * sizeof(wchar_t));
+    Append((uint32_t)0); // NextEntryOffset
+    Append((uint32_t)0); // FileIndex: NTFS has none
+    if (Class == 12) {   // FileNamesInformation
+        Append(NameBytes);
+    } else {
+        for (auto Time : { Info.CreationTime, Info.AccessTime, Info.WriteTime, Info.ChangeTime }) Append(Time);
+        Append(Info.Size);
+        Append((Info.Size + 0xFFF) & ~0xFFFLL);
+        Append(Info.Attributes);
+        Append(NameBytes);
+        switch (Class) {
+        case 1: break;                      // FileDirectoryInformation
+        case 2: Append((uint32_t)0); break; // FileFullDirectoryInformation: EaSize
+        case 38:                            // FileIdFullDirectoryInformation: EaSize, the file id at 0x48
+            Append((uint64_t)0);
+            Append(Info.Id);
+            break;
+        case 3:  // FileBothDirectoryInformation: EaSize, ShortNameLength, ShortName[12]; the
+        case 37: // volume has no short names. FileIdBothDirectoryInformation adds the file id.
+            Append((uint32_t)0);
+            Out.resize(Out.size() + 2 + 24);
+            if (Class == 37) {
+                Out.resize(Out.size() + 2);
+                Append(Info.Id);
+            }
+            break;
+        default: return {};
+        }
+    }
+    for (wchar_t C : Entry.Name) Append(C);
+    return Out;
+}
+
+// FILE_RENAME_INFORMATION(_EX): flags or ReplaceIfExists, RootDirectory, FileNameLength, FileName.
+NTSTATUS Rename(HANDLE Handle, const std::vector<uint8_t>& Information, bool Ex) {
+    if (Information.size() < 0x14) return STATUS_INFO_LENGTH_MISMATCH;
+    uint32_t Flags = *(uint32_t*)Information.data();
+    HANDLE Root = *(HANDLE*)(Information.data() + 8);
+    uint32_t Length = *(uint32_t*)(Information.data() + 0x10);
+    if (0x14 + (size_t)Length > Information.size()) return STATUS_INVALID_PARAMETER;
+    std::wstring Target((const wchar_t*)(Information.data() + 0x14), Length / sizeof(wchar_t));
+    if (Root) {
+        auto Directory = VirtualFs::GetPath(Root);
+        if (Directory.empty()) return STATUS_INVALID_HANDLE;
+        Target = L"\\??\\" + Directory + (Directory.ends_with(L'\\') ? L"" : L"\\") + Target;
+    }
+    bool Replace = Ex ? (Flags & 1) : (Flags & 0xFF) != 0; // FILE_RENAME_REPLACE_IF_EXISTS
+    return VirtualFs::Rename(Handle, Target, Replace);
+}
+
+} // namespace
 
 NTSTATUS OpenGuestFile(const char* Api, PHANDLE FileHandle, ACCESS_MASK DesiredAccess, OBJECT_ATTRIBUTES* ObjectAttributes, PVOID IoStatusBlock,
-    ULONG Disposition, ULONG Options) {
+    ULONG Disposition, ULONG Options, uint64_t Below, uint64_t* FileObject) {
     auto Path = ReadObjectName(ObjectAttributes);
     HANDLE Handle = nullptr;
     ULONG Information = 0;
-    NTSTATUS Status = VirtualFs::Open({ Path, ReadObjectRoot(ObjectAttributes), DesiredAccess, Disposition, Options }, &Handle, &Information);
+    NTSTATUS Status;
+    uint64_t Object = 0;
+    auto Full = FullPath(ObjectAttributes);
+    if ((FileObject || FilterManager::Active()) && OnFilteredVolume(Full)) {
+        auto Result = FilterManager::Create(Full, FilterManager::Requestor::Caller(), DesiredAccess, Disposition, Options, Object, Below);
+        Status = Result.Status;
+        Information = (ULONG)Result.Information;
+        if (auto File = Object ? FilterManager::FindFile(Object) : std::nullopt) Handle = File->Handle;
+    } else {
+        Status = VirtualFs::Open({ Path, ReadObjectRoot(ObjectAttributes), DesiredAccess, Disposition, Options }, &Handle, &Information);
+    }
+    if (FileObject) *FileObject = Object;
     if (auto HostHandle = UcPtr(FileHandle)) *HostHandle = Handle;
     WriteIoStatus(IoStatusBlock, Status, Information);
-    Logger::Log("{CYN}\t%s: %ls access=%x disposition=%u options=%x -> %08x handle=%p{RESET}\n", Api, Path.c_str(), DesiredAccess, Disposition,
-        Options, Status, Handle);
+    Logger::Log("{CYN}\t%s: %ls access=%x disposition=%u options=%x -> %08x handle=%p%s{RESET}\n", Api, Path.c_str(), DesiredAccess, Disposition,
+        Options, Status, Handle, Object ? " (through the filters)" : "");
     return Status;
 }
 
@@ -44,10 +153,18 @@ NTSTATUS h_NtReadFile(HANDLE FileHandle, HANDLE Event, PVOID ApcRoutine, PVOID A
     DWORD Read = 0;
     int64_t Offset = 0;
     auto OffsetPtr = ResolveOffset(FileHandle, ByteOffset, Offset);
-    NTSTATUS Status = !IsFileHandle(FileHandle)                                        ? STATUS_INVALID_HANDLE
-                      : !ReadFile(FileHandle, UcPtr(Buffer), Length, &Read, OffsetPtr) ? STATUS_INVALID_PARAMETER
-                      : Read == 0 && Length != 0                                       ? STATUS_END_OF_FILE
-                                                                                       : STATUS_SUCCESS;
+    NTSTATUS Status;
+    if (uint64_t Object = FilteredObject(FileHandle)) {
+        auto Result = FilterManager::Read(
+            Object, FilterManager::Requestor::Caller(), Length, { .Offset = OffsetPtr ? Offset : -1, .Buffer = (uint64_t)Buffer });
+        Status = Result.Status;
+        Read = (DWORD)Result.Information;
+    } else {
+        Status = !IsFileHandle(FileHandle)                                        ? STATUS_INVALID_HANDLE
+                 : !ReadFile(FileHandle, UcPtr(Buffer), Length, &Read, OffsetPtr) ? STATUS_INVALID_PARAMETER
+                 : Read == 0 && Length != 0                                       ? STATUS_END_OF_FILE
+                                                                                  : STATUS_SUCCESS;
+    }
     WriteIoStatus(IoStatusBlock, Status, Read);
     Logger::Log("{CYN}\tNtReadFile: handle=%p offset=%s len=%u -> %08x read=%u{RESET}\n", FileHandle,
         OffsetPtr ? std::to_string(Offset).c_str() : "current", Length, Status, Read);
@@ -59,9 +176,17 @@ NTSTATUS h_NtWriteFile(HANDLE FileHandle, HANDLE Event, PVOID ApcRoutine, PVOID 
     DWORD Written = 0;
     int64_t Offset = 0;
     auto OffsetPtr = ResolveOffset(FileHandle, ByteOffset, Offset);
-    NTSTATUS Status = !IsFileHandle(FileHandle)                                            ? STATUS_INVALID_HANDLE
-                      : !WriteFile(FileHandle, UcPtr(Buffer), Length, &Written, OffsetPtr) ? STATUS_ACCESS_DENIED
-                                                                                           : STATUS_SUCCESS;
+    NTSTATUS Status;
+    if (uint64_t Object = FilteredObject(FileHandle)) {
+        auto Result = FilterManager::Write(
+            Object, FilterManager::Requestor::Caller(), Length, nullptr, { .Offset = OffsetPtr ? Offset : -1, .Buffer = (uint64_t)Buffer });
+        Status = Result.Status;
+        Written = (DWORD)Result.Information;
+    } else {
+        Status = !IsFileHandle(FileHandle)                                            ? STATUS_INVALID_HANDLE
+                 : !WriteFile(FileHandle, UcPtr(Buffer), Length, &Written, OffsetPtr) ? STATUS_ACCESS_DENIED
+                                                                                      : STATUS_SUCCESS;
+    }
     WriteIoStatus(IoStatusBlock, Status, Written);
     Logger::Log("{CYN}\tNtWriteFile: handle=%p offset=%s len=%u -> %08x{RESET}\n", FileHandle, OffsetPtr ? std::to_string(Offset).c_str() : "current",
         Length, Status);
@@ -74,31 +199,68 @@ NTSTATUS h_ZwFlushBuffersFile(HANDLE FileHandle, PVOID IoStatusBlock) {
     return Status;
 }
 
+NTSTATUS SetFileInformation(HANDLE Handle, int FileInformationClass, const std::vector<uint8_t>& Information) {
+    if (!IsFileHandle(Handle)) return STATUS_INVALID_HANDLE;
+    auto Field = [&](size_t Offset) {
+        int64_t Value = 0;
+        if (Offset < Information.size()) memcpy(&Value, Information.data() + Offset, std::min<size_t>(Information.size() - Offset, sizeof(Value)));
+        return Value;
+    };
+    auto Need = [&](size_t Size) { return Information.size() >= Size; };
+    switch (FileInformationClass) {
+    case 4: { // FileBasicInformation: four times (0 keeps one, -1 stops updates), attributes
+        if (!Need(0x28)) return STATUS_INFO_LENGTH_MISMATCH;
+        auto Keep = [](int64_t Time) { return Time == -1 || Time == -2 ? 0 : Time; };
+        if ((Field(0x10) > 0 || Field(0x18) > 0) && !VirtualFs::SetTimes(Handle, Keep(Field(0x10)), Keep(Field(0x18))))
+            Gaps::Report(Gaps::Kind::Ignored, "file times of files outside the root", Narrow(VirtualFs::GetPath(Handle)));
+        uint32_t Attributes = (uint32_t)Field(0x20);
+        auto Info = VirtualFs::Query(Handle);
+        if (Attributes && Info && Attributes != Info->Attributes && Attributes != FILE_ATTRIBUTE_NORMAL)
+            Gaps::Report(Gaps::Kind::Ignored, "file attributes",
+                Gaps::Text("0x%x for %ls: the file system keeps none", Attributes, VirtualFs::GetPath(Handle).c_str()));
+        return STATUS_SUCCESS;
+    }
+    case 10: // FileRenameInformation
+    case 65: // FileRenameInformationEx
+        return Rename(Handle, Information, FileInformationClass == 65);
+    case 13:   // FileDispositionInformation: DeleteFile
+    case 64: { // FileDispositionInformationEx: FILE_DISPOSITION_DELETE
+        if (!Need(1)) return STATUS_INFO_LENGTH_MISMATCH;
+        bool Delete = FileInformationClass == 13 ? (Field(0) & 0xFF) != 0 : (Field(0) & 1) != 0;
+        if (Delete && IsDirectoryHandle(Handle)) {
+            auto Entries = VirtualFs::List(Handle);
+            if (Entries && Entries->size() > 2) return STATUS_DIRECTORY_NOT_EMPTY;
+        }
+        VirtualFs::SetDeleteOnClose(Handle, Delete);
+        return STATUS_SUCCESS;
+    }
+    case 14: // FilePositionInformation
+        if (!Need(8)) return STATUS_INFO_LENGTH_MISMATCH;
+        return SetFilePosition(Handle, Field(0)) ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER;
+    case 19:   // FileAllocationInformation: allocation follows the size; less than the size truncates.
+    case 20: { // FileEndOfFileInformation
+        if (!Need(8)) return STATUS_INFO_LENGTH_MISMATCH;
+        int64_t Size = 0;
+        GetFileSizeEx(Handle, &Size);
+        if (FileInformationClass == 19 && Field(0) >= Size) return STATUS_SUCCESS;
+        return SetFileLength(Handle, Field(0)) ? STATUS_SUCCESS : STATUS_ACCESS_DENIED;
+    }
+    default:
+        Gaps::Report(Gaps::Kind::Ignored, Gaps::Text("NtSetInformationFile class %d", FileInformationClass), Narrow(VirtualFs::GetPath(Handle)));
+        return STATUS_SUCCESS;
+    }
+}
+
 NTSTATUS h_ZwSetInformationFile(
     HANDLE FileHandle, PVOID IoStatusBlock, PVOID FileInformation, ULONG Length, FILE_INFORMATION_CLASS FileInformationClass) {
-    auto HostInfo = (uint8_t*)UcPtr(FileInformation);
-    int64_t Value = 0;
-    if (HostInfo) memcpy(&Value, HostInfo, std::min<size_t>(Length, sizeof(Value)));
-
-    NTSTATUS Status = STATUS_SUCCESS;
-    if (!IsFileHandle(FileHandle)) {
-        Status = STATUS_INVALID_HANDLE;
-    } else {
-        switch ((int)FileInformationClass) {
-        case 13: // FileDispositionInformation
-        case 64: // FileDispositionInformationEx
-            VirtualFs::SetDeleteOnClose(FileHandle, Value & 1);
-            break;
-        case 14: // FilePositionInformation
-            if (!SetFilePosition(FileHandle, Value)) Status = STATUS_INVALID_PARAMETER;
-            break;
-        case 20: // FileEndOfFileInformation
-            if (!SetFileLength(FileHandle, Value)) Status = STATUS_ACCESS_DENIED;
-            break;
-        default: Gaps::Report(Gaps::Kind::Ignored, Gaps::Text("ZwSetInformationFile class %d", (int)FileInformationClass));
-        }
-    }
+    std::vector<uint8_t> Information(Length);
+    if (auto Host = (uint8_t*)UcPtr(FileInformation)) memcpy(Information.data(), Host, Length);
+    NTSTATUS Status;
+    if (uint64_t Object = FilteredObject(FileHandle))
+        Status = FilterManager::SetInformation(Object, FilterManager::Requestor::Caller(), (ULONG)FileInformationClass, Information).Status;
+    else Status = SetFileInformation(FileHandle, (int)FileInformationClass, Information);
     WriteIoStatus(IoStatusBlock, Status, 0);
+    Logger::Log("{CYN}\tZwSetInformationFile: handle=%p class=%d -> %08x{RESET}\n", FileHandle, (int)FileInformationClass, Status);
     return Status;
 }
 
@@ -112,6 +274,10 @@ NTSTATUS h_ZwDeviceIoControlFile(HANDLE FileHandle, HANDLE Event, PVOID ApcRouti
 
 NTSTATUS h_ZwClose(HANDLE Handle) {
     Logger::Log("{CYN}\tZwClose: handle=%p{RESET}\n", Handle);
+    if (uint64_t Object = FilterManager::FileObjectOf(Handle)) {
+        FilterManager::Close(Object, FilterManager::Requestor::Caller()); // closes the handle too
+        return STATUS_SUCCESS;
+    }
     if (!Handle || VirtualFs::Close(Handle)) return STATUS_SUCCESS;
     if (VirtualReg::IsHandle(Handle)) {
         VirtualReg::CloseKeyHandle(Handle);
@@ -125,11 +291,88 @@ NTSTATUS h_ZwClose(HANDLE Handle) {
     return STATUS_SUCCESS;
 }
 
+NTSTATUS QueryDirectory(HANDLE Handle, int FileInformationClass, ULONG Length, const std::optional<std::wstring>& Pattern, bool Restart, bool Single,
+    std::vector<uint8_t>& Out) {
+    Out.clear();
+    auto Position = VirtualFs::GetListing(Handle);
+    if (!Position) return STATUS_INVALID_HANDLE;
+    auto Entries = VirtualFs::List(Handle);
+    if (!Entries) return STATUS_INVALID_PARAMETER;
+    if (DirectoryRecord(FileInformationClass, {}).empty()) {
+        Gaps::Report(
+            Gaps::Kind::Unimplemented, Gaps::Text("NtQueryDirectoryFile class %d", FileInformationClass), Narrow(VirtualFs::GetPath(Handle)));
+        return STATUS_INVALID_INFO_CLASS;
+    }
+    bool First = !Position->Started;
+    if (First || Restart) {
+        Position->Started = true;
+        Position->Next = 0;
+        if (First || Pattern) Position->Pattern = Pattern && !Pattern->empty() ? *Pattern : L"*";
+    }
+    size_t Previous = 0;
+    bool Found = false;
+    NTSTATUS Status = STATUS_SUCCESS;
+    while (Position->Next < Entries->size()) {
+        auto& Entry = (*Entries)[Position->Next];
+        if (!Matches(Position->Pattern, Entry.Name)) {
+            Position->Next++;
+            continue;
+        }
+        auto Record = DirectoryRecord(FileInformationClass, Entry);
+        size_t Start = (Out.size() + 7) & ~7ULL;
+        if (Start + Record.size() > Length) {
+            if (!Found) { // not even one entry fits: as much of it as fits
+                Out.assign(Record.begin(), Record.begin() + std::min<size_t>(Record.size(), Length));
+                Position->Next++;
+                Found = true;
+                Status = STATUS_BUFFER_OVERFLOW;
+            }
+            break;
+        }
+        if (Found) *(uint32_t*)(Out.data() + Previous) = (uint32_t)(Start - Previous);
+        Out.resize(Start);
+        Out.insert(Out.end(), Record.begin(), Record.end());
+        Previous = Start;
+        Found = true;
+        Position->Next++;
+        if (Single) break;
+    }
+    VirtualFs::SetListing(Handle, *Position);
+    if (!Found) return First ? STATUS_NO_SUCH_FILE : STATUS_NO_MORE_FILES;
+    return Status;
+}
+
+static NTSTATUS QueryDirectoryHandle(const char* Api, HANDLE FileHandle, PVOID IoStatusBlock, PVOID FileInformation, ULONG Length,
+    uint32_t FileInformationClass, bool Single, PUNICODE_STRING FileName, bool Restart) {
+    std::optional<std::wstring> Pattern;
+    if (UcPtr(FileName)) Pattern = ReadUnicodeString(FileName);
+    NTSTATUS Status;
+    uint64_t Copied = 0;
+    if (uint64_t Object = FilteredObject(FileHandle)) {
+        auto Result = FilterManager::QueryDirectory(Object, FilterManager::Requestor::Caller(), FileInformationClass, Length, Pattern, Restart,
+            Single, { .Buffer = (uint64_t)FileInformation });
+        Status = Result.Status;
+        Copied = Result.Information;
+    } else {
+        std::vector<uint8_t> Out;
+        Status = QueryDirectory(FileHandle, (int)FileInformationClass, Length, Pattern, Restart, Single, Out);
+        if (auto Host = (uint8_t*)UcPtr(FileInformation)) memcpy(Host, Out.data(), Copied = std::min<size_t>(Out.size(), Length));
+    }
+    WriteIoStatus(IoStatusBlock, Status, Copied);
+    Logger::Log("{CYN}\t%s: handle=%p class=%u pattern=%ls -> %08x, %llu bytes{RESET}\n", Api, FileHandle, FileInformationClass,
+        Pattern ? Pattern->c_str() : L"(none)", Status, Copied);
+    return Status;
+}
+
 NTSTATUS h_NtQueryDirectoryFile(HANDLE FileHandle, HANDLE Event, PVOID ApcRoutine, PVOID ApcContext, PVOID IoStatusBlock, PVOID FileInformation,
     ULONG Length, uint32_t FileInformationClass, BOOLEAN ReturnSingleEntry, PUNICODE_STRING FileName, BOOLEAN RestartScan) {
-    NTSTATUS Status = IsDirectoryHandle(FileHandle) ? STATUS_NO_MORE_FILES : STATUS_INVALID_HANDLE;
-    WriteIoStatus(IoStatusBlock, Status, 0);
-    Gaps::Report(Gaps::Kind::Unimplemented, "NtQueryDirectoryFile",
-        Gaps::Text("handle=%p class=%u filter=%ls -> %08x", FileHandle, FileInformationClass, ReadUnicodeString(FileName).c_str(), Status));
-    return Status;
+    return QueryDirectoryHandle(
+        "NtQueryDirectoryFile", FileHandle, IoStatusBlock, FileInformation, Length, FileInformationClass, ReturnSingleEntry, FileName, RestartScan);
+}
+
+NTSTATUS h_NtQueryDirectoryFileEx(HANDLE FileHandle, HANDLE Event, PVOID ApcRoutine, PVOID ApcContext, PVOID IoStatusBlock, PVOID FileInformation,
+    ULONG Length, uint32_t FileInformationClass, ULONG QueryFlags, PUNICODE_STRING FileName) {
+    // SL_RESTART_SCAN, SL_RETURN_SINGLE_ENTRY
+    return QueryDirectoryHandle(
+        "NtQueryDirectoryFileEx", FileHandle, IoStatusBlock, FileInformation, Length, FileInformationClass, QueryFlags & 2, FileName, QueryFlags & 1);
 }

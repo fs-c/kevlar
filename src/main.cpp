@@ -23,6 +23,7 @@
 #include "kernel/io/io_device.h"
 #include "kernel/io/io_manager.h"
 #include "kernel/ke/ke_timer.h"
+#include "kernel/ob/ob_directory.h"
 #include "nt/nt_status.h"
 #include "pe/pe_file.h"
 
@@ -233,11 +234,15 @@ static void WriteSummary(const Options& Options, const PEFile* Driver, const std
         .Add("wall_seconds", Json::Number(Result.Seconds))
         .Add("guest_seconds", Json::Number(GuestMicroseconds() / 1e6))
         .Add("guest_cycles", Json::Number(GuestClock::Cycles()));
+    std::vector<std::string> Missing;
+    for (auto& M : ObjectDirectory::MissingModules())
+        Missing.push_back(Json::Object().Add("driver", Json::String(Narrow(M.Driver))).Add("module", Json::String(Narrow(M.Module))).Str());
     Json::Object Summary;
     Summary.Add("run", Run.Str())
         .Add("driver_entry", DriverEntry.Str())
         .Add("threads", Json::Array(Threads))
         .Add("gaps", Gaps::Json())
+        .Add("missing_modules", Json::Array(Missing))
         .Add("dispatch", IoManager::DispatchRoutinesJson())
         .Add("callbacks", Callbacks::Json())
         .Add("apcs", Apcs::Json())
@@ -252,6 +257,15 @@ static void WriteSummary(const Options& Options, const PEFile* Driver, const std
     } else {
         Logger::Log("{RED}Cannot write %s{RESET}\n", Path.c_str());
     }
+}
+
+// Every module whose driver object was made up, as the gap table names only the first.
+static void LogMissingModules() {
+    auto Missing = ObjectDirectory::MissingModules();
+    if (Missing.empty()) return;
+    Logger::Log(
+        "{CYN}%zu driver objects were made up; these modules would make them real (missing_modules in summary.json):{RESET}\n", Missing.size());
+    for (auto& M : Missing) Logger::Log("{YEL}  %-20ls %ls{RESET}\n", M.Module.c_str(), M.Driver.c_str());
 }
 
 // Guest threads can still be blocked in a handler, so static destructors must not run.
@@ -289,6 +303,7 @@ static int Run(const Options& Options) {
     int ExitCode = Result->Succeeded ? kExitSuccess : kExitDriverFailed;
     WriteSummary(Options, Driver, OutputDirectory + "/summary.json", *Result, ExitCode); // while threads still exist
     Gaps::LogTable();
+    LogMissingModules();
     UnicornThread::TerminateAll();
     UnicornEmu::Shutdown();
     Logger::Log("{CYN}Output is in %s{RESET}\n", OutputDirectory.c_str());

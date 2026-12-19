@@ -3,40 +3,28 @@
 Requirements collected from long-running driver workloads. Keep the emulator generic: no driver
 names, RVAs, process IDs or scenario data in `src/` or core tests.
 
-The port I/O, physical memory, driver object, minifilter and unmapped-memory items are done and
-covered by `tests/drivers/{pci,memory,objects,minifilter,exceptions}.c`. What they left as gaps:
+The port I/O, physical memory, driver object, minifilter, device and unmapped-memory items are
+done and covered by `tests/drivers/{pci,memory,objects,minifilter,devices,exceptions}.c`. What
+they still leave as gaps:
 
 ## Devices
 
-- SATA controller legacy I/O BARs: implement minimal ATA/AHCI registers behind the BAR so probes
-  complete with coherent status instead of reporting gaps.
-- SMBus controller: implement transactions and a small set of devices behind it (SPD EEPROMs,
-  sensors), or return device errors coherently.
-- Device memory BARs and the local APIC: map device memory to coherent backing; make
-  `MmMapIoSpaceEx` of the local APIC succeed with the APIC MMIO page. Currently device memory maps
-  to zero pages and local APIC mapping fails.
+- Fixed chipset memory is not modelled and maps to zero pages: HPET (0xfed00000), the PCI Express
+  configuration space that PCIEXBAR announces (0xe0000000), the I/O APIC and MCHBAR.
+- Devices start nothing: no bus master DMA, AHCI command lists, xHCI rings, management engine
+  messages, HD audio codec commands or SPI flash cycles. PIO sector reads return zeroes.
+- One local APIC for the one emulated processor, in xAPIC mode; its timer and IPIs never
+  interrupt. The x2APIC MSRs (0x800-0x8ff) are not modelled.
 
 ## File system filters
 
-- Only scenario file operations reach minifilters, on the one volume `C:`. Missing:
-  - driver-originated file I/O (`ZwCreateFile`, `NtReadFile`, ...) through minifilters;
-  - paging and fast I/O;
-  - `IRP_MJ_DIRECTORY_CONTROL` and `IRP_MJ_SET_INFORMATION` requests;
-  - asynchronous `FltReadFile`/`FltWriteFile`;
-  - `FltAllocateCallbackData`/`FltPerformSynchronousIo`.
-- Operation registrations with non-standard `MajorFunction` values (e.g. `0xFF`) are parsed but
-  never dispatched; log the numeric major and handle or ignore them coherently.
+- One volume, `C:`. File I/O elsewhere bypasses the filters; `FltCreateFileEx` there is a gap.
+- Never sent: file system controls, locks, EAs, volume information, security, flushes and the
+  other majors; registering for them is reported once.
+- Operations run one at a time: a pended operation is waited for, and paging I/O happens only
+  when a scenario asks for it (no cache manager or memory-mapped file paging).
 
-## Gaps and reporting
+## Notes
 
-- Gap logging truncates each key to a few examples; for "driver object without its module", list
-  every missing driver name (or add a `missing_modules` list to `summary.json`) so missing module
-  assets are obvious.
-- Standard/boot driver objects whose modules are absent still report an invented-object gap; this
-  is expected until matching modules are supplied. Keep the gap honest, but make it easy to see
-  what to add.
-
-## Later
-
-- Unmapped reads outside exception handlers still invent zero pages; deterministic and documented.
-  Revisit only if a workload shows the value affects behavior.
+- Unmapped reads outside exception handlers still invent zero pages; deterministic and documented,
+  but suboptimal.

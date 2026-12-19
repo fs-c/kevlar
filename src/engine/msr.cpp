@@ -15,7 +15,7 @@ static constexpr uint32_t kVmCr = 0xC0010114;
 static std::mutex MsrLock;
 static std::unordered_map<uint32_t, uint64_t> Msrs = {
     { kFeatureControl, 0x1 }, // locked, VMX disabled
-    { 0x1B, 0xFEE00D00 },
+    { 0x1B, 0xFEE00900 },     // IA32_APIC_BASE: the bootstrap processor's, xAPIC mode (env/local_apic.h)
     { 0x1A0, 0x850089 },
     { 0x10A, 0x1 },
     { 0xCE, 0x00050A2200000000ULL },

@@ -16,10 +16,11 @@
 static constexpr uint64_t kPageMask = ~0xFFFULL;
 static constexpr uint64_t kNullPages = 0x10000;
 
+// Memory that another engine mapped: an allocation's page or a device memory region.
 static bool MapTrackedPage(uc_engine* Uc, uint64_t Addr) {
     uint64_t Base = 0, Size = 0;
     void* Host = nullptr;
-    if (!UnicornMem::FindAllocation(Addr, Base, Host, Size)) return false;
+    if (!UnicornMem::FindAllocation(Addr, Base, Host, Size)) return UnicornMem::MapMmioInto(Uc, Addr);
     uint64_t Page = Addr & kPageMask;
     std::lock_guard Guard(UnicornEmu::UcMapLock);
     return uc_mem_map_ptr(Uc, Page, 0x1000, UC_PROT_ALL, (uint8_t*)Host + (Page - Base)) == UC_ERR_OK;

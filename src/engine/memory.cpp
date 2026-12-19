@@ -15,8 +15,16 @@ struct Allocation {
     std::string Name;
 };
 
+struct DeviceRegion {
+    uint64_t Size;
+    uc_cb_mmio_read_t Read;
+    uc_cb_mmio_write_t Write;
+    void* Data;
+};
+
 static std::shared_mutex Lock;
 static auto& Allocations = *new std::map<uint64_t, Allocation>; // by base address; outlives detached threads
+static auto& DeviceRegions = *new std::map<uint64_t, DeviceRegion>;
 static uint64_t NextPoolAddr = POOL_BASE_UC;
 static uint64_t NextUsermodeAddr = USERMODE_MAPPING_BASE;
 
@@ -129,9 +137,36 @@ bool UnicornMem::MapAlias(uc_engine* Uc, uint64_t UcAddr, void* Host, uint64_t S
     return true;
 }
 
+bool UnicornMem::MapMmio(
+    uc_engine* Uc, uint64_t UcAddr, uint64_t Size, uc_cb_mmio_read_t Read, uc_cb_mmio_write_t Write, void* Data, const char* Name) {
+    std::unique_lock Guard(Lock);
+    {
+        std::lock_guard MapGuard(UnicornEmu::UcMapLock);
+        uc_err Err = uc_mmio_map(Uc, UcAddr, PAGE_ALIGN_UP(Size), Read, Data, Write, Data);
+        if (Err != UC_ERR_OK) {
+            Logger::Log("{RED}Cannot map device memory '%s' at 0x%llx (size 0x%llx): %s{RESET}\n", Name, UcAddr, Size, uc_strerror(Err));
+            return false;
+        }
+    }
+    DeviceRegions[UcAddr] = { PAGE_ALIGN_UP(Size), Read, Write, Data };
+    return true;
+}
+
+bool UnicornMem::MapMmioInto(uc_engine* Uc, uint64_t UcAddr) {
+    std::shared_lock Guard(Lock);
+    auto It = DeviceRegions.upper_bound(UcAddr);
+    if (It == DeviceRegions.begin()) return false;
+    --It;
+    if (UcAddr - It->first >= It->second.Size) return false;
+    auto& R = It->second;
+    std::lock_guard MapGuard(UnicornEmu::UcMapLock);
+    return uc_mmio_map(Uc, It->first, R.Size, R.Read, R.Data, R.Write, R.Data) == UC_ERR_OK;
+}
+
 void UnicornMem::UnmapAlias(uc_engine* Uc, uint64_t UcAddr, uint64_t Size) {
     std::unique_lock Guard(Lock);
     for (auto It = Allocations.lower_bound(UcAddr); It != Allocations.end() && It->first < UcAddr + Size;) It = Allocations.erase(It);
+    for (auto It = DeviceRegions.lower_bound(UcAddr); It != DeviceRegions.end() && It->first < UcAddr + Size;) It = DeviceRegions.erase(It);
     std::lock_guard MapGuard(UnicornEmu::UcMapLock);
     uc_mem_unmap(Uc, UcAddr, PAGE_ALIGN_UP(Size));
 }

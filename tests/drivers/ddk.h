@@ -13,6 +13,8 @@ typedef __WCHAR_TYPE__ WCHAR;
 
 #define STATUS_SUCCESS ((NTSTATUS)0)
 #define STATUS_TIMEOUT ((NTSTATUS)0x102)
+#define STATUS_PENDING ((NTSTATUS)0x103)
+#define STATUS_NO_MORE_FILES ((NTSTATUS)0x80000006)
 #define STATUS_UNSUCCESSFUL ((NTSTATUS)0xC0000001)
 #define STATUS_ACCESS_VIOLATION ((NTSTATUS)0xC0000005)
 #define STATUS_ACCESS_DENIED ((NTSTATUS)0xC0000022)
@@ -47,6 +49,10 @@ __declspec(dllimport) void ExFreePoolWithTag(PVOID, ULONG);
 __declspec(dllimport) NTSTATUS ZwCreateFile(HANDLE*, ULONG, OBJECT_ATTRIBUTES*, IO_STATUS_BLOCK*, LONG64*, ULONG, ULONG, ULONG, ULONG, PVOID, ULONG);
 __declspec(dllimport) NTSTATUS ZwReadFile(HANDLE, HANDLE, PVOID, PVOID, IO_STATUS_BLOCK*, PVOID, ULONG, LONG64*, ULONG*);
 __declspec(dllimport) NTSTATUS ZwWriteFile(HANDLE, HANDLE, PVOID, PVOID, IO_STATUS_BLOCK*, const void*, ULONG, LONG64*, ULONG*);
+__declspec(dllimport) NTSTATUS ZwOpenFile(HANDLE*, ULONG, OBJECT_ATTRIBUTES*, IO_STATUS_BLOCK*, ULONG Share, ULONG Options);
+__declspec(dllimport) NTSTATUS ZwQueryInformationFile(HANDLE, IO_STATUS_BLOCK*, PVOID, ULONG, int Class);
+__declspec(dllimport) NTSTATUS ZwQueryDirectoryFile(
+    HANDLE, HANDLE, PVOID, PVOID, IO_STATUS_BLOCK*, PVOID, ULONG, int Class, BOOLEAN Single, UNICODE_STRING* Pattern, BOOLEAN Restart);
 __declspec(dllimport) NTSTATUS ZwOpenKey(HANDLE*, ULONG, OBJECT_ATTRIBUTES*);
 __declspec(dllimport) NTSTATUS ZwQueryValueKey(HANDLE, UNICODE_STRING*, ULONG, PVOID, ULONG, ULONG*);
 __declspec(dllimport) NTSTATUS ZwClose(HANDLE);
@@ -56,6 +62,7 @@ __declspec(dllimport) BOOLEAN MmIsAddressValid(PVOID);
 __declspec(dllimport) ULONG64 MmGetPhysicalAddress(PVOID);
 __declspec(dllimport) PVOID MmGetVirtualForPhysical(ULONG64);
 __declspec(dllimport) PVOID MmMapIoSpace(ULONG64, SIZE_T, int CacheType);
+__declspec(dllimport) PVOID MmMapIoSpaceEx(ULONG64, SIZE_T, ULONG Protect);
 __declspec(dllimport) void MmUnmapIoSpace(PVOID, SIZE_T);
 __declspec(dllimport) NTSTATUS MmCopyMemory(PVOID, ULONG64 Source, SIZE_T, ULONG Flags, SIZE_T*);
 __declspec(dllimport) PVOID MmGetPhysicalMemoryRanges(void);
@@ -175,6 +182,24 @@ typedef struct {
             ULONG Length, Padding, FileInformationClass, Padding2;
             UCHAR* InfoBuffer;
         } QueryFileInformation;
+        struct {
+            ULONG Length, Padding, FileInformationClass, Padding2;
+            PVOID ParentOfTarget;
+            BOOLEAN ReplaceIfExists, AdvanceOnly;
+            UCHAR* InfoBuffer;
+        } SetFileInformation;
+        struct {
+            ULONG Length, Padding;
+            UNICODE_STRING* FileName;
+            ULONG FileInformationClass, Padding2, FileIndex, Padding3;
+            UCHAR* DirectoryBuffer;
+            PVOID MdlAddress;
+        } QueryDirectory;
+        struct {
+            ULONG SyncType, PageProtection;
+            PVOID OutputInformation;
+            ULONG Flags, AllocationAttributes;
+        } AcquireForSectionSynchronization;
         PVOID Others[6];
     } Parameters;
 } FLT_IO_PARAMETER_BLOCK;
@@ -210,3 +235,6 @@ __declspec(dllimport) NTSTATUS FltGetStreamContext(PVOID Instance, PVOID FileObj
 __declspec(dllimport) void FltReleaseContext(PVOID);
 __declspec(dllimport) NTSTATUS FltReadFile(PVOID Instance, PVOID FileObject, LONG64* Offset, ULONG, PVOID, ULONG Flags, ULONG* Read, PVOID, PVOID);
 __declspec(dllimport) NTSTATUS FltQueryInformationFile(PVOID Instance, PVOID FileObject, PVOID, ULONG, int Class, ULONG* Returned);
+__declspec(dllimport) NTSTATUS FltAllocateCallbackData(PVOID Instance, PVOID FileObject, FLT_CALLBACK_DATA**);
+__declspec(dllimport) NTSTATUS FltPerformSynchronousIo(FLT_CALLBACK_DATA*);
+__declspec(dllimport) void FltFreeCallbackData(FLT_CALLBACK_DATA*);

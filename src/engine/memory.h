@@ -30,6 +30,12 @@ uint64_t Reserve(uint64_t Size);
 bool MapAlias(uc_engine* Uc, uint64_t UcAddr, void* Host, uint64_t Size, const char* Name);
 void UnmapAlias(uc_engine* Uc, uint64_t UcAddr, uint64_t Size);
 
+// Device memory at UcAddr (page aligned): accesses call Read and Write with the offset from
+// UcAddr. Other engines map it when they first touch it (MapMmioInto). UnmapAlias() removes it.
+// It has no host memory: UcToHost() is null there.
+bool MapMmio(uc_engine* Uc, uint64_t UcAddr, uint64_t Size, uc_cb_mmio_read_t Read, uc_cb_mmio_write_t Write, void* Data, const char* Name);
+bool MapMmioInto(uc_engine* Uc, uint64_t UcAddr); // false if UcAddr is not device memory
+
 // UcAddr can point anywhere into an allocation.
 void* UcToHost(uint64_t UcAddr); // null if the address is not tracked
 bool IsTracked(uint64_t UcAddr);

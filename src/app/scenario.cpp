@@ -50,9 +50,15 @@ const std::vector<ActionSpec>& Specs() {
         { "read", 2, "DEVICE SIZE [by=PID]", { "by" } },
         { "write", 2, "DEVICE HEX [by=PID]", { "by" } },
         { "file-open", 1, "NT-PATH [access=MASK] [disposition=N] [options=N] [by=PID]", { "access", "disposition", "options", "by" } },
-        { "file-read", 2, "NT-PATH SIZE [offset=N] [by=PID]", { "offset", "by" } },
-        { "file-write", 2, "NT-PATH HEX [offset=N] [by=PID]", { "offset", "by" } },
+        { "file-read", 2, "NT-PATH SIZE [offset=N] [io=irp|fast|paging] [by=PID]", { "offset", "io", "by" } },
+        { "file-write", 2, "NT-PATH HEX [offset=N] [io=irp|fast|paging] [by=PID]", { "offset", "io", "by" } },
         { "file-query", 1, "NT-PATH [class=N] [size=N] [by=PID]", { "class", "size", "by" } },
+        { "file-set", 3, "NT-PATH CLASS HEX [by=PID]", { "by" } },
+        { "file-rename", 2, "NT-PATH NEW-NT-PATH [replace=1] [by=PID]", { "replace", "by" } },
+        { "file-delete", 1, "NT-PATH [by=PID]", { "by" } },
+        { "file-list", 1, "NT-PATH [class=N] [pattern=TEXT] [size=N] [restart=1] [single=1] [by=PID]",
+            { "class", "pattern", "size", "restart", "single", "by" } },
+        { "file-map", 1, "NT-PATH [protection=MASK] [image=1] [by=PID]", { "protection", "image", "by" } },
         { "file-close", 1, "NT-PATH [by=PID]", { "by" } },
     };
     return kSpecs;
@@ -127,7 +133,7 @@ std::optional<std::vector<std::string>> Words(const std::string& Line) {
 
 // Which arguments must be numbers.
 const std::set<std::string> kNumericKeys = { "pid", "tid", "parent", "by", "base", "size", "thread", "access", "kernel", "out", "disposition",
-    "options", "offset", "class" };
+    "options", "offset", "class", "replace", "restart", "single", "protection", "image" };
 
 std::string CheckStep(const Scenario::Step& Step) {
     auto Spec = FindSpec(Step.Action);
@@ -137,6 +143,7 @@ std::string CheckStep(const Scenario::Step& Step) {
         if (!Spec->Keys.contains(Key)) return Step.Action + " has no argument " + Key;
         if (kNumericKeys.contains(Key) && !Number(Value)) return Key + " must be a number";
         if (Key == "in" && !Hex(Value)) return "in must be hex bytes";
+        if (Key == "io" && Value != "irp" && Value != "fast" && Value != "paging") return "io must be irp, fast or paging";
     }
     auto NumberAt = [&](size_t I) { return Number(Step.Values[I]).has_value(); };
     const std::string& Action = Step.Action;
@@ -145,6 +152,7 @@ std::string CheckStep(const Scenario::Step& Step) {
         return Action + ": the first value must be an id";
     if ((Action == "ioctl" || Action == "read" || Action == "file-read") && !NumberAt(1)) return Action + ": the second value must be a number";
     if ((Action == "write" || Action == "file-write") && !Hex(Step.Values[1])) return Action + ": the data must be hex bytes";
+    if (Action == "file-set" && (!NumberAt(1) || !Hex(Step.Values[2]))) return Action + ": the class must be a number and the data hex bytes";
     return "";
 }
 
@@ -194,6 +202,24 @@ std::string StatusText(NTSTATUS Status) {
 
 std::map<std::pair<std::wstring, uint64_t>, uint64_t> FileObjects; // by lower-case path and opening process
 
+// The names in a directory listing (NtQueryDirectoryFile) of a class whose layout is known.
+std::vector<std::string> ListedNames(const std::vector<uint8_t>& Data, uint64_t Class) {
+    static const std::map<uint64_t, std::pair<size_t, size_t>> kLayout = { { 1, { 0x3C, 0x40 } }, { 2, { 0x3C, 0x44 } }, { 3, { 0x3C, 0x5E } },
+        { 12, { 0x8, 0xC } }, { 37, { 0x3C, 0x68 } }, { 38, { 0x3C, 0x50 } } };
+    std::vector<std::string> Names;
+    auto Layout = kLayout.find(Class);
+    if (Layout == kLayout.end()) return Names;
+    auto [LengthAt, NameAt] = Layout->second;
+    for (size_t Entry = 0; Entry + NameAt <= Data.size();) {
+        uint32_t Next = *(const uint32_t*)&Data[Entry], Length = *(const uint32_t*)&Data[Entry + LengthAt];
+        if (Entry + NameAt + Length > Data.size()) break;
+        Names.push_back(Narrow(std::wstring((const wchar_t*)&Data[Entry + NameAt], Length / sizeof(wchar_t))));
+        if (!Next) break;
+        Entry += Next;
+    }
+    return Names;
+}
+
 // A file operation of a process, through the file system filters.
 void RunFileStep(const Scenario::Step& Step, uint64_t By, Json::Object& Result, std::string& Summary) {
     auto& Action = Step.Action;
@@ -206,8 +232,15 @@ void RunFileStep(const Scenario::Step& Step, uint64_t By, Json::Object& Result, 
         Result.Add("error", Json::String(Summary));
         return;
     }
-    int64_t Offset = Step.Named.contains("offset") ? (int64_t)Get(Step, "offset", 0) : -1;
+    auto Requestor = FilterManager::Requestor::Process(By);
+    FilterManager::Io Options;
+    Options.Offset = Step.Named.contains("offset") ? (int64_t)Get(Step, "offset", 0) : -1;
+    if (auto Io = Step.Named.find("io"); Io != Step.Named.end())
+        Options.Path = Io->second == "fast"     ? FilterManager::IoPath::FastIo
+                       : Io->second == "paging" ? FilterManager::IoPath::Paging
+                                                : FilterManager::IoPath::Irp;
     FilterManager::Result Io;
+    std::string Detail;
     if (Action == "file-open") {
         if (Opened != FileObjects.end()) {
             Summary = "already open by this process";
@@ -216,26 +249,53 @@ void RunFileStep(const Scenario::Step& Step, uint64_t By, Json::Object& Result, 
         }
         uint64_t FileObject = 0;
         // FILE_GENERIC_READ, FILE_OPEN, FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE
-        Io = FilterManager::Create(
-            Path, By, (ACCESS_MASK)Get(Step, "access", 0x120089), (ULONG)Get(Step, "disposition", 1), (ULONG)Get(Step, "options", 0x60), FileObject);
+        Io = FilterManager::Create(Path, Requestor, (ACCESS_MASK)Get(Step, "access", 0x120089), (ULONG)Get(Step, "disposition", 1),
+            (ULONG)Get(Step, "options", 0x60), FileObject);
         if (FileObject) FileObjects[{ Key, By }] = FileObject;
     } else if (Action == "file-read") {
-        Io = FilterManager::Read(Opened->second, By, (ULONG)Value(Step, 1), Offset);
+        Io = FilterManager::Read(Opened->second, Requestor, (ULONG)Value(Step, 1), Options);
         Result.Add("data", Json::String(ToHex(Io.Data.data(), Io.Data.size())));
     } else if (Action == "file-write") {
-        Io = FilterManager::Write(Opened->second, By, *Hex(Step.Values[1]), Offset);
+        auto Data = *Hex(Step.Values[1]);
+        Io = FilterManager::Write(Opened->second, Requestor, (ULONG)Data.size(), Data.data(), Options);
     } else if (Action == "file-query") {
         // FileBasicInformation: times and attributes.
-        Io = FilterManager::Query(Opened->second, By, (ULONG)Get(Step, "class", 4), (ULONG)Get(Step, "size", 0x100));
+        Io = FilterManager::Query(Opened->second, Requestor, (ULONG)Get(Step, "class", 4), (ULONG)Get(Step, "size", 0x100));
         Result.Add("out", Json::String(ToHex(Io.Data.data(), Io.Data.size())));
+    } else if (Action == "file-set") {
+        Io = FilterManager::SetInformation(Opened->second, Requestor, (ULONG)Value(Step, 1), *Hex(Step.Values[2]));
+    } else if (Action == "file-rename") {
+        // FILE_RENAME_INFORMATION: ReplaceIfExists, RootDirectory, FileNameLength, FileName.
+        auto Target = Widen(Step.Values[1]);
+        std::vector<uint8_t> Information(0x14 + Target.size() * sizeof(wchar_t));
+        Information[0] = Get(Step, "replace", 0) ? 1 : 0;
+        *(uint32_t*)&Information[0x10] = (uint32_t)(Target.size() * sizeof(wchar_t));
+        memcpy(&Information[0x14], Target.data(), Target.size() * sizeof(wchar_t));
+        Io = FilterManager::SetInformation(Opened->second, Requestor, 10, Information);
+    } else if (Action == "file-delete") {
+        Io = FilterManager::SetInformation(Opened->second, Requestor, 13, { 1 }); // FileDispositionInformation: DeleteFile
+    } else if (Action == "file-list") {
+        uint64_t Class = Get(Step, "class", 1); // FileDirectoryInformation
+        std::optional<std::wstring> Pattern;
+        if (auto It = Step.Named.find("pattern"); It != Step.Named.end()) Pattern = Widen(It->second);
+        Io = FilterManager::QueryDirectory(
+            Opened->second, Requestor, (ULONG)Class, (ULONG)Get(Step, "size", 0x1000), Pattern, Get(Step, "restart", 0), Get(Step, "single", 0));
+        Result.Add("out", Json::String(ToHex(Io.Data.data(), Io.Data.size())));
+        std::vector<std::string> Names;
+        for (auto& Name : ListedNames(Io.Data, Class)) Names.push_back(Json::String(Name));
+        Result.Add("names", Json::Array(Names));
+        Detail = ", " + std::to_string(Names.size()) + " names";
+    } else if (Action == "file-map") {
+        // PAGE_EXECUTE by default: as an image is mapped.
+        Io = FilterManager::CreateSection(Opened->second, Requestor, (ULONG)Get(Step, "protection", 0x10), Get(Step, "image", 0));
     } else if (Action == "file-close") {
-        Io = FilterManager::Close(Opened->second, By);
+        Io = FilterManager::Close(Opened->second, Requestor);
         FileObjects.erase(Opened);
     }
     Result.Add("status", Json::String(StatusText(Io.Status)))
         .Add("information", Json::Number(Io.Information))
         .Add("callbacks", Json::Number(Io.Callbacks));
-    Summary = "status " + StatusText(Io.Status) + ", " + std::to_string(Io.Callbacks) + " filter callbacks";
+    Summary = "status " + StatusText(Io.Status) + ", " + std::to_string(Io.Callbacks) + " filter callbacks" + Detail;
 }
 
 // Runs one step; adds what happened to the result.

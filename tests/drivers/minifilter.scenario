@@ -4,5 +4,14 @@
 +0.1 file-write "\Device\HarddiskVolume3\ProgramData\kevlar.dat" 68656c6c6f by=0x1000
 +0.1 file-write "\Device\HarddiskVolume3\ProgramData\kevlar.dat" ee00 by=0x1000
 +0.1 file-read "\Device\HarddiskVolume3\ProgramData\kevlar.dat" 16 offset=0 by=0x1000
++0.1 file-read "\Device\HarddiskVolume3\ProgramData\kevlar.dat" 4 offset=1 io=fast by=0x1000
++0.1 file-read "\Device\HarddiskVolume3\ProgramData\kevlar.dat" 0x1000 offset=0 io=paging by=0x1000
 +0.1 file-query "\Device\HarddiskVolume3\ProgramData\kevlar.dat" by=0x1000
++0.1 file-map "\Device\HarddiskVolume3\ProgramData\kevlar.dat" image=1 by=0x1000
++0.1 file-map "\Device\HarddiskVolume3\ProgramData\kevlar.dat" protection=0x02 by=0x1000
++0.1 file-rename "\Device\HarddiskVolume3\ProgramData\kevlar.dat" "\??\C:\ProgramData\kevlar.bak" by=0x1000
++0.1 file-delete "\Device\HarddiskVolume3\ProgramData\kevlar.dat" by=0x1000
 +0.1 file-close "\Device\HarddiskVolume3\ProgramData\kevlar.dat" by=0x1000
++0.1 file-open "\Device\HarddiskVolume3\ProgramData" options=0x21 by=0x1000
++0.1 file-list "\Device\HarddiskVolume3\ProgramData" class=37 pattern=kevlar.* by=0x1000
++0.1 file-close "\Device\HarddiskVolume3\ProgramData" by=0x1000

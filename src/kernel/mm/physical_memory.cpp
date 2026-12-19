@@ -5,6 +5,7 @@
 #include "engine/gaps.h"
 #include "engine/memory.h"
 #include "engine/threading.h"
+#include "env/local_apic.h"
 #include "env/pci_bus.h"
 
 #include <cstring>
@@ -47,7 +48,13 @@ struct Page {
 
 struct View {
     uint64_t Pages;
-    std::vector<uint64_t> Sources; // the first virtual address of each page
+    uint64_t FirstPa;
+    std::vector<uint64_t> Sources; // the first virtual address of each page; 0 for device pages
+};
+
+// Device memory that a view maps: its accesses go to the device's registers.
+struct DeviceRange {
+    uint64_t Pa;
 };
 
 std::mutex Lock;
@@ -96,10 +103,43 @@ std::string DeviceMemoryName(uint64_t Pa) {
         { 0xE0000000, 0xEFFFFFFF, "PCI Express configuration space" }, { 0xFE000000, 0xFEBFFFFF, "chipset registers" },
         { 0xFEC00000, 0xFECFFFFF, "I/O APIC" }, { 0xFED00000, 0xFEDFFFFF, "chipset registers (HPET, TPM, MCHBAR)" },
         { 0xFEE00000, 0xFEEFFFFF, "local APIC" }, { 0xFF000000, 0xFFFFFFFF, "firmware flash" } };
+    if (auto Owner = PciBus::MemoryOwner(Pa); !Owner.empty()) return Owner;
     for (auto& R : kRegions)
         if (Pa >= R.First && Pa <= R.Last) return Gaps::Text("%s (0x%llx-0x%llx)", R.Name, R.First, R.Last);
-    if (auto Owner = PciBus::MemoryOwner(Pa); !Owner.empty()) return Owner;
     return Gaps::Text("0x%llx-0x%llx", Pa & ~0xFFFFFULL, Pa | 0xFFFFF);
+}
+
+// Pages with device registers behind them: the local APIC and the memory BARs of PCI functions.
+bool IsDevicePage(uint64_t Pa) { return (Pa & kPageMask) == LocalApic::kBase || !PciBus::MemoryOwner(Pa).empty(); }
+
+uint32_t DeviceRead(uint64_t Pa, int Size, uint64_t At) {
+    if ((Pa & kPageMask) == LocalApic::kBase) return LocalApic::Read(Pa & ~kPageMask, Size, At);
+    uint32_t Value;
+    if (PciBus::ReadMemory(Pa, Size, Value, At)) return Value;
+    return Size >= 4 ? 0xFFFFFFFF : (1u << (Size * 8)) - 1; // nothing decodes it any more: a master abort
+}
+
+void DeviceWrite(uint64_t Pa, int Size, uint32_t Value, uint64_t At) {
+    if ((Pa & kPageMask) == LocalApic::kBase) return LocalApic::Write(Pa & ~kPageMask, Size, Value, At);
+    PciBus::WriteMemory(Pa, Size, Value, At);
+}
+
+uint64_t OnDeviceRead(uc_engine* Uc, uint64_t Offset, unsigned Size, void* Data) {
+    uint64_t Pa = ((DeviceRange*)Data)->Pa + Offset, At = 0;
+    uc_reg_read(Uc, UC_X86_REG_RIP, &At);
+    if (Size == 8) return DeviceRead(Pa, 4, At) | (uint64_t)DeviceRead(Pa + 4, 4, At) << 32;
+    return DeviceRead(Pa, (int)Size, At);
+}
+
+void OnDeviceWrite(uc_engine* Uc, uint64_t Offset, unsigned Size, uint64_t Value, void* Data) {
+    uint64_t Pa = ((DeviceRange*)Data)->Pa + Offset, At = 0;
+    uc_reg_read(Uc, UC_X86_REG_RIP, &At);
+    if (Size == 8) {
+        DeviceWrite(Pa, 4, (uint32_t)Value, At);
+        DeviceWrite(Pa + 4, 4, (uint32_t)(Value >> 32), At);
+        return;
+    }
+    DeviceWrite(Pa, (int)Size, (uint32_t)Value, At);
 }
 
 // Requires the lock. The host memory of a physical page; one that nothing uses gets a page of
@@ -132,8 +172,15 @@ uint64_t PhysicalMemory::FromVirtual(uint64_t Va) {
     for (auto& T : kPageTables)
         if (Page == T.Virtual || Page == (T.Virtual | 0xFFFF000000000000ULL)) return T.Physical + Offset;
     auto Host = (uint8_t*)UnicornMem::UcToHost(Page);
-    if (!Host) return 0;
     std::lock_guard Guard(Lock);
+    if (!Host) {
+        // Device memory in a view.
+        auto It = Views.upper_bound(Va);
+        if (It == Views.begin()) return 0;
+        --It;
+        if (Va - It->first >= It->second.Pages * kPage || It->second.Sources[(Va - It->first) / kPage]) return 0;
+        return It->second.FirstPa + (Va - It->first);
+    }
     if (auto It = ByHost.find((uintptr_t)Host); It != ByHost.end()) return It->second + Offset;
     uint64_t Pa = AllocatePage();
     if (!Pa) {
@@ -187,23 +234,35 @@ bool PhysicalMemory::AssignContiguous(uint64_t Va, uint64_t Size, uint64_t Lowes
 uint64_t PhysicalMemory::MapView(uc_engine* Uc, uint64_t Pa, uint64_t Size, const char* Api) {
     uint64_t First = Pa & kPageMask, Count = ((Pa & ~kPageMask) + std::max<uint64_t>(Size, 1) + kPage - 1) / kPage;
     if (Count > 0x40000) return 0; // 1 GB
-    std::vector<uint8_t*> Hosts;
-    View Mapped = { Count, {} };
-    {
-        std::lock_guard Guard(Lock);
-        for (uint64_t I = 0; I < Count; I++) {
-            auto Host = HostOf(First + I * kPage, Api);
-            if (!Host) return 0;
-            Hosts.push_back(Host);
-            Mapped.Sources.push_back(Pages[First + I * kPage].Va);
+    std::vector<uint8_t*> Hosts;   // null for device pages
+    View Mapped = { Count, First, {} };
+    for (uint64_t I = 0; I < Count; I++) {
+        uint64_t Pa = First + I * kPage;
+        if (!IsRam(Pa) && IsDevicePage(Pa)) {
+            Hosts.push_back(nullptr);
+            Mapped.Sources.push_back(0);
+            continue;
         }
+        std::lock_guard Guard(Lock);
+        auto Host = HostOf(Pa, Api);
+        if (!Host) return 0;
+        Hosts.push_back(Host);
+        Mapped.Sources.push_back(Pages[Pa].Va);
     }
     uint64_t Base = UnicornMem::Reserve(Count * kPage);
-    // Host memory that is consecutive is mapped as one region.
+    // Host memory that is consecutive is mapped as one region, and so is device memory.
     for (uint64_t I = 0; I < Count;) {
         uint64_t Run = 1;
-        while (I + Run < Count && Hosts[I + Run] == Hosts[I] + Run * kPage) Run++;
-        if (!UnicornMem::MapAlias(Uc, Base + I * kPage, Hosts[I], Run * kPage, "PhysicalView")) {
+        bool Ok;
+        if (Hosts[I]) {
+            while (I + Run < Count && Hosts[I + Run] == Hosts[I] + Run * kPage) Run++;
+            Ok = UnicornMem::MapAlias(Uc, Base + I * kPage, Hosts[I], Run * kPage, "PhysicalView");
+        } else {
+            while (I + Run < Count && !Hosts[I + Run]) Run++;
+            auto Range = new DeviceRange{ First + I * kPage }; // engines that mapped it keep it
+            Ok = UnicornMem::MapMmio(Uc, Base + I * kPage, Run * kPage, OnDeviceRead, OnDeviceWrite, Range, "DeviceView");
+        }
+        if (!Ok) {
             if (I) UnicornMem::UnmapAlias(Uc, Base, I * kPage);
             return 0;
         }
@@ -230,7 +289,8 @@ bool PhysicalMemory::UnmapView(uc_engine* Uc, uint64_t Va) {
     UnicornMem::UnmapAlias(Uc, Base, Removed.Pages * kPage);
     // Unicorn does not see writes through other addresses: code it translated from these pages
     // must be translated again. Other engines can still run the old code.
-    for (uint64_t Source : Removed.Sources) uc_ctl_remove_cache(Uc, Source, Source + kPage);
+    for (uint64_t Source : Removed.Sources)
+        if (Source) uc_ctl_remove_cache(Uc, Source, Source + kPage);
     return true;
 }
 

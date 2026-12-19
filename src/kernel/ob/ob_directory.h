@@ -17,6 +17,14 @@ bool IsHandle(HANDLE Handle);
 uint64_t FindDriverObject(const std::wstring& Name);
 // Guest address of a DEVICE_OBJECT of one of these drivers ("\Device\Null"); 0 if none.
 uint64_t FindDeviceObject(const std::wstring& Name);
+
+// The drivers whose objects were made up so far, by module file: what the modules directory
+// would need for them to be real.
+struct MissingModule {
+    std::wstring Driver; // \Driver\volmgr
+    std::wstring Module; // volmgr.sys
+};
+std::vector<MissingModule> MissingModules();
 }
 
 NTSTATUS h_NtOpenDirectoryObject(PHANDLE DirectoryHandle, ACCESS_MASK DesiredAccess, OBJECT_ATTRIBUTES* ObjectAttributes);

@@ -5,6 +5,7 @@
 #include "kernel/nt/nt_memory.h"
 #include "kernel/nt/nt_file.h"
 #include "kernel/ob/ob_directory.h"
+#include "kernel/io/flt_manager.h"
 #include "kernel/io/io_device.h"
 #include <unordered_map>
 #include <mutex>
@@ -93,6 +94,11 @@ NTSTATUS h_ObReferenceObjectByHandle(
         return STATUS_SUCCESS;
     }
 
+    if (uint64_t File = FilterManager::FileObjectOf(Handle); File && (!ObjectType || ObjectType == (_OBJECT_TYPE*)IoFileObjectType)) {
+        *HostObject = (PVOID)File;
+        Logger::Log("{GRN}\tObReferenceObjectByHandle: file handle %p -> FILE_OBJECT 0x%llx{RESET}\n", Handle, File);
+        return STATUS_SUCCESS;
+    }
     auto Thread = UnicornThread::FindById((uint64_t)Handle);
     if (Thread && (!ObjectType || ObjectType == PsThreadType)) {
         *HostObject = (PVOID)Thread->EthreadUcAddr;

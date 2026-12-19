@@ -5,8 +5,9 @@
 // (MDL mappings, views of physical memory) has the same physical address, and mapping that
 // physical address again shows the same bytes.
 //
-// Physical pages that no guest memory uses, and device memory, get a page of zeroes on first
-// use, reported as a gap; later uses see the same page.
+// Device memory with registers behind it (the local APIC, PCI memory BARs) is mapped as such:
+// views of it access the registers. Other physical pages that no guest memory uses get a page
+// of zeroes on first use, reported as a gap; later uses see the same page.
 #include <unicorn/unicorn.h>
 
 #include <cstdint>

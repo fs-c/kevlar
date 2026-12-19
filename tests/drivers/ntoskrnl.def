@@ -7,6 +7,9 @@ EXPORTS
     ZwCreateFile
     ZwReadFile
     ZwWriteFile
+    ZwOpenFile
+    ZwQueryInformationFile
+    ZwQueryDirectoryFile
     ZwOpenKey
     ZwQueryValueKey
     ZwClose
@@ -16,6 +19,7 @@ EXPORTS
     MmGetPhysicalAddress
     MmGetVirtualForPhysical
     MmMapIoSpace
+    MmMapIoSpaceEx
     MmUnmapIoSpace
     MmCopyMemory
     MmGetPhysicalMemoryRanges
@@ -33,6 +37,7 @@ EXPORTS
     ZwOpenDirectoryObject
     ZwQueryDirectoryObject
     IoDriverObjectType DATA
+    IoFileObjectType DATA
     KeInitializeEvent
     KeSetEvent
     KeWaitForSingleObject

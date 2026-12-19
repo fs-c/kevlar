@@ -1,0 +1,34 @@
+diff --git a/qemu/target/i386/cpu.h b/qemu/target/i386/cpu.h
+index 10d93b8..ef66ab3 100644
+--- a/qemu/target/i386/cpu.h
++++ b/qemu/target/i386/cpu.h
+@@ -1404,6 +1404,7 @@ typedef struct CPUX86State {
+     BNDCSReg bndcs_regs;
+     uint64_t msr_bndcfgs;
+     uint64_t efer;
++    uint64_t apic_base; /* Kevlar: IA32_APIC_BASE, as there is no APIC */
+ 
+     /* Beginning of state preserved by INIT (dummy marker).  */
+     int start_init_save;
+diff --git a/qemu/target/i386/misc_helper.c b/qemu/target/i386/misc_helper.c
+index ccc12c8..ff91f92 100644
+--- a/qemu/target/i386/misc_helper.c
++++ b/qemu/target/i386/misc_helper.c
+@@ -333,7 +333,7 @@ void helper_wrmsr(CPUX86State *env)
+         env->sysenter_eip = val;
+         break;
+     case MSR_IA32_APICBASE:
+-        // cpu_set_apic_base(env_archcpu(env)->apic_state, val);
++        env->apic_base = val; // Kevlar: kept without an APIC
+         break;
+     case MSR_EFER:
+         {
+@@ -491,7 +491,7 @@ void helper_rdmsr(CPUX86State *env)
+         val = env->sysenter_eip;
+         break;
+     case MSR_IA32_APICBASE:
+-        val = 0; // cpu_get_apic_base(env_archcpu(env)->apic_state);
++        val = env->apic_base; // Kevlar: kept without an APIC
+         break;
+     case MSR_EFER:
+         val = env->efer;

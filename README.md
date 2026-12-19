@@ -90,7 +90,11 @@ time in seconds after that (`+N`: after the previous step):
 +0.1    write          \\.\Example 0102030405 by=0x2000
 +1      file-open      "\Device\HarddiskVolume3\Games\save.dat" access=0x12019f disposition=3 by=0x1000
 +0.1    file-write     "\Device\HarddiskVolume3\Games\save.dat" 68656c6c6f by=0x1000
++0.1    file-read      "\Device\HarddiskVolume3\Games\save.dat" 5 offset=0 io=fast by=0x1000
++0.1    file-rename    "\Device\HarddiskVolume3\Games\save.dat" "\??\C:\Games\save.bak" by=0x1000
 +0.1    file-close     "\Device\HarddiskVolume3\Games\save.dat" by=0x1000
++0.1    file-open      "\Device\HarddiskVolume3\Games" options=0x21 by=0x1000
++0.1    file-list      "\Device\HarddiskVolume3\Games" pattern=*.bak by=0x1000
 +5      process-exit   0x1000
 ```
 
@@ -99,10 +103,13 @@ as the current process. `process-start` calls the image, process and thread call
 callback that denies the start, and adds the process to the process list; `handle-open` calls
 the object callbacks and reports the access they leave. `open`, `read`, `write`, `ioctl` and
 `close` send IRPs to a device the driver created, by its name or symbolic link. `file-open`,
-`file-read`, `file-write`, `file-query` and `file-close` are file system operations of the
-process on the guest's files: they pass through the pre- and post-operation callbacks of the
-minifilters the driver registered, which see the requesting process and can change or complete
-them. `kevlar --help` lists all actions. Each step's outcome is logged as `[scenario ...]`, written to `events.jsonl`
+`file-read`, `file-write`, `file-query`, `file-set`, `file-rename`, `file-delete`, `file-list`
+(of a directory opened with `options=0x21`), `file-map` (a section, as for `CreateFileMapping`
+or an image load) and `file-close` are file system operations of the process on the guest's
+files: they pass through the pre- and post-operation callbacks of the minifilters the driver
+registered, which see the requesting process and can change or complete them. Reads and writes
+are cached IRPs, or fast I/O (`io=fast`, sent again as an IRP when a filter refuses it) or paging
+I/O (`io=paging`). `kevlar --help` lists all actions. Each step's outcome is logged as `[scenario ...]`, written to `events.jsonl`
 and listed in `summary.json` (`"scenario"`), including the data a request returned.
 
 ### Gaps
@@ -112,19 +119,25 @@ request, lack an implementation or never deliver what Windows would (APCs, callb
 event triggered, devices that received no request) log a line starting with `[gap]`, the first
 three times for each kind, and count it with the code involved. The end of `kevlar.log` lists all
 gaps, most frequent first, and `summary.json` has them under `"gaps"` with an example and the
-callers. They show what to implement next for a driver:
+callers. They show what to implement next for a driver. When the driver opens standard driver
+objects whose modules the run lacks, the log ends with the modules that would make them real,
+and `summary.json` lists them under `"missing_modules"`:
 
 ```
-6 gaps, most frequent first (details in summary.json):
+7 gaps, most frequent first (details in summary.json):
        106  unimplemented port I/O: 0xe000-0xefff
         53  undelivered   APC delivery
          8  invented      unmapped memory 0xffff900012346000
+         2  invented      driver object without its module
+2 driver objects were made up; these modules would make them real (missing_modules in summary.json):
+  Ntfs.sys             \FileSystem\Ntfs
+  volmgr.sys           \Driver\volmgr
 ```
 
 ### Output for tools and agents
 
 `summary.json` is always written. It holds how the run ended, `DriverEntry`'s result, the
-threads, the gaps, the callbacks the driver registered and how often they were called, its
+threads, the gaps and the modules that would make made-up driver objects real, the callbacks the driver registered and how often they were called, its
 dispatch routines, the outcome of each scenario step, and every kernel function the driver
 called: how often, with which results, and from where. It also counts exceptions, accesses to unmapped memory, port I/O, MSR accesses, RDTSC
 and CPUID, by location. Start here to see what a driver spends its time on.
@@ -244,18 +257,26 @@ are (`.clang-format-ignore`). Compiler warnings (`-Wall -Wextra`) are errors unl
 - There are no interrupts and no IRQLs. Kernel APCs are delivered only to threads of processes
   in the process table, which run no emulated code of their own; APCs to emulated threads and
   user-mode APCs stay queued.
-- Only scenarios send requests to the driver and trigger its process, thread, image, object and
-  minifilter callbacks. Registry and other callbacks are recorded but never called.
+- Only scenarios send requests to the driver and trigger its process, thread, image and object
+  callbacks; minifilter callbacks also see the driver's own file I/O. Registry and other
+  callbacks are recorded but never called.
 - Processes are entries in a list. They have no address space, PEB or modules; the images a
   scenario loads exist only in the callbacks' arguments.
-- Minifilters are attached to one volume, `C:` (`\Device\HarddiskVolume3`, NTFS), and see only
-  the file operations of scenarios, synchronously: no paging or fast I/O, no directory or set
-  information requests, and the driver's own `ZwCreateFile` and the like bypass them.
-- The PCI bus holds the devices of a typical Intel desktop chipset. Configuration space and the
-  SMBus controller's registers work; the SMBus has no devices behind it, and other device
-  registers (memory BARs, the SATA controller's I/O ports) are gaps.
-- Ordinary guest memory gets physical addresses that map back to the same bytes; physical
-  addresses that no guest memory uses, device memory included, map to zero pages (a gap).
+- Minifilters are attached to one volume, `C:` (`\Device\HarddiskVolume3`, NTFS). They see
+  create, read, write, query and set information, directory listings, cleanup, close and section
+  synchronization, from scenarios and from the driver's own `Zw*` and `Flt*` file functions, one
+  operation at a time: a filter that pends an operation is waited for. Other operations (file
+  system controls, locks, EAs, ...) are never sent; registering for them is reported.
+- The PCI bus holds the devices of a typical Intel desktop chipset. Configuration space works,
+  and so do the SMBus with two DDR4 modules (SPD EEPROMs, temperature sensors), the SATA
+  controller's task file and AHCI registers with one disk, and the identification and status
+  registers of the other controllers. Device registers without a model keep what was written
+  (a gap). Nothing the devices would start runs: no DMA, AHCI command lists, USB transfers,
+  management engine messages or audio codec commands (gaps).
+- Ordinary guest memory gets physical addresses that map back to the same bytes. Views of the
+  local APIC (xAPIC registers, a timer that counts but never interrupts) and of PCI memory BARs
+  reach the device registers; other physical addresses that no guest memory uses map to zero
+  pages (a gap).
 - Driver objects of standard drivers whose modules the run lacks (`\Driver\disk`, ...) are made
   up when first opened (a gap); their dispatch routines fail every request.
 - A read of unmapped memory raises an access violation inside an exception handler. Outside one,

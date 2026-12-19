@@ -43,6 +43,10 @@ TEST(Scenario, RejectsMistakes) {
         "2 process-exit 4096\n1 process-exit 4100", // out of order
         "1 process-start \"a.exe",                  // unterminated quote
         "process-exit",                             // no time
+        "1 file-read \\Device\\X 4 io=dma",         // not an I/O path
+        "1 file-set \\Device\\X 4",                 // missing the data
+        "1 file-set \\Device\\X class 00",          // not a class
+        "1 file-list \\Device\\X colour=blue",      // unknown argument
     };
     for (auto Text : Bad) {
         std::string Error;
@@ -52,6 +56,23 @@ TEST(Scenario, RejectsMistakes) {
     std::string Error;
     EXPECT_FALSE(Scenario::Parse("1 process-exit 4096\n\n2 bogus", Error));
     EXPECT_TRUE(Error.starts_with("line 3: unknown action bogus")) << Error;
+}
+
+TEST(Scenario, FileActions) {
+    std::string Error;
+    auto Steps = Scenario::Parse(R"(0 file-read \Device\X 4 offset=1 io=paging by=0x1000
+0 file-set \Device\X 4 00
+0 file-rename \Device\X "\??\C:\y" replace=1
+0 file-delete \Device\X
+0 file-list \Device\D class=37 pattern=*.dat restart=1
+0 file-map \Device\X image=1 protection=0x10
+)",
+        Error);
+    ASSERT_TRUE(Steps) << Error;
+    ASSERT_EQ(Steps->size(), 6u);
+    EXPECT_EQ((*Steps)[0].Named.at("io"), "paging");
+    EXPECT_EQ((*Steps)[2].Values[1], "\\??\\C:\\y");
+    EXPECT_EQ((*Steps)[4].Named.at("pattern"), "*.dat");
 }
 
 TEST(Scenario, ReadsFiles) {

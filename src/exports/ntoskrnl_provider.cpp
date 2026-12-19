@@ -181,6 +181,8 @@ void NtoskrnlProvider::Initialize() {
     Provider::AddFuncImpl("NtClose", h_ZwClose);
     Provider::AddFuncImpl("ZwQueryDirectoryFile", h_NtQueryDirectoryFile);
     Provider::AddFuncImpl("NtQueryDirectoryFile", h_NtQueryDirectoryFile);
+    Provider::AddFuncImpl("ZwQueryDirectoryFileEx", h_NtQueryDirectoryFileEx);
+    Provider::AddFuncImpl("NtQueryDirectoryFileEx", h_NtQueryDirectoryFileEx);
     Provider::AddFuncImpl("ZwOpenDirectoryObject", h_NtOpenDirectoryObject);
     Provider::AddFuncImpl("NtOpenDirectoryObject", h_NtOpenDirectoryObject);
     Provider::AddFuncImpl("ZwQuerySystemInformation", h_NtQuerySystemInformation);
@@ -335,6 +337,11 @@ void NtoskrnlProvider::Initialize() {
     Provider::AddFuncImpl("FltReadFile", h_FltReadFile);
     Provider::AddFuncImpl("FltWriteFile", h_FltWriteFile);
     Provider::AddFuncImpl("FltQueryInformationFile", h_FltQueryInformationFile);
+    Provider::AddFuncImpl("FltSetInformationFile", h_FltSetInformationFile);
+    Provider::AddFuncImpl("FltQueryDirectoryFile", h_FltQueryDirectoryFile);
+    Provider::AddFuncImpl("FltCreateFileEx2", h_FltCreateFileEx2);
+    Provider::AddFuncImpl("FltReuseCallbackData", h_FltReuseCallbackData);
+    Provider::AddFuncImpl("FltPerformAsynchronousIo", h_FltPerformAsynchronousIo);
 
     Provider::AddFuncImpl("KeEnterCriticalRegion", h_KeEnterCriticalRegion);
     Provider::AddFuncImpl("KeLeaveCriticalRegion", h_KeLeaveCriticalRegion);
