@@ -74,6 +74,12 @@ static const std::vector<OptionSpec>& Specs() {
             [](Options& o, const std::string&) { return o.MsrFallback = true; } },
         { "--modreads", nullptr, "write the driver's reads of system modules to modreads.tsv (slow)",
             [](Options& o, const std::string&) { return o.ModuleReads = true; } },
+        { "--trace-routine", "RVA", "log the memory accesses of guest threads that start at drv+RVA; repeatable",
+            [](Options& o, const std::string& v) {
+                auto rva = ParseNumber(v.starts_with("drv+") ? v.substr(4) : v);
+                if (rva) o.TracedRoutines.push_back(*rva);
+                return rva.has_value();
+            } },
         { "--diag", nullptr, "trace handlers, instructions and memory reads (very slow)",
             [](Options& o, const std::string&) { return o.Diagnostics = true; } },
         { "--help", nullptr, "show this text", [](Options& o, const std::string&) { return o.Help = true; } },

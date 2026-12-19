@@ -13,6 +13,7 @@ struct Options {
     std::string ScenarioPath;    // empty: none
     std::vector<ProcessTable::Process> Processes;
     std::vector<uint32_t> OverriddenStatuses; // DriverEntry results that count as success
+    std::vector<uint64_t> TracedRoutines;     // driver RVAs
     int TimeoutSeconds = 0;                   // 0: none
     int LingerSeconds = 1;
     bool Json = false;          // write events.jsonl

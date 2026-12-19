@@ -2,6 +2,7 @@
 #include "engine/engine.h"
 #include "base/events.h"
 #include "engine/memory.h"
+#include "engine/trace.h"
 #include "env/process_table.h"
 #include "exports/ntoskrnl_provider.h"
 #include "kernel/ob/handle_manager.h"
@@ -52,6 +53,7 @@ static DWORD WINAPI RunThread(LPVOID Param) {
     uc_reg_write(Ctx->Engine, UC_X86_REG_RSP, &Rsp);
 
     Logger::Log("{MAG}Thread %llu starting at 0x%llx{RESET}\n", Ctx->ThreadId, Info->StartRoutine);
+    if (Trace::IsTraced(Info->StartRoutine)) Trace::Attach(Ctx);
     bool Ok = UnicornEmu::RunUntilReturn(Ctx->Engine, Info->StartRoutine);
 
     uint64_t Rax = 0;

@@ -134,6 +134,13 @@ inline bool IsDriverAddress(uint64_t Addr) { return Addr - DRIVER_BASE_UC < DRIV
 std::string DisassembleAt(uc_engine* Uc, uint64_t Addr);
 // "drv+0x1234", "ntoskrnl.exe+0x1234" or the plain address.
 std::string DescribeAddress(uint64_t Addr);
+// For data: also names allocations and kernel structures ("ETHREAD+0x90", "KUSER_SHARED_DATA+0x8").
+std::string DescribeData(uint64_t Addr);
+// The export of a system module at or just below Addr ("ntoskrnl.exe!PsProcessType+0x8"); "" if none.
+std::string ExportNear(uint64_t Addr, uint64_t MaxDistance = 0x100);
+// The section of the driver that contains Addr, from the mapped image's headers.
+struct DriverSection { std::string Name; uint64_t Start = 0, Size = 0; bool Executable = false; };
+const DriverSection* FindDriverSection(uint64_t Addr);
 // Registers, code addresses on the stack and, with diagnostic hooks, the last instructions.
 void LogCpuState(uc_engine* Uc);
 // Name of the handler that the calling host thread runs, or null.

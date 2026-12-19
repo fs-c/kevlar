@@ -64,6 +64,15 @@ std::string UnicornEmu::GetSentinelName(uint64_t Addr) {
 std::vector<uint64_t> UnicornEmu::KernelServiceRoutines;
 std::map<uint32_t, std::string> UnicornEmu::SystemServiceNames;
 
+std::string UnicornEmu::ExportNear(uint64_t Addr, uint64_t MaxDistance) {
+    auto It = SysModFunctions.upper_bound(Addr);
+    if (It == SysModFunctions.begin() || Addr - (--It)->first > MaxDistance) return "";
+    char Text[160];
+    if (Addr == It->first) snprintf(Text, sizeof(Text), "%s!%s", It->second.Module.c_str(), It->second.Name.c_str());
+    else snprintf(Text, sizeof(Text), "%s!%s+0x%llx", It->second.Module.c_str(), It->second.Name.c_str(), (unsigned long long)(Addr - It->first));
+    return Text;
+}
+
 void UnicornEmu::BuildSysModFuncCache() {
     int Handled = 0;
     SysModFunctions.clear();

@@ -135,8 +135,14 @@ repeats is written twice and then counted: `(the last 10 lines repeated 94 more 
 
 - Calls without a handler are gaps (`[gap] unimplemented ntoskrnl.exe!...`), and they return 0. A
   driver that takes a wrong turn often does so right after a gap.
+- `--trace-routine RVA` (repeatable) shows what a routine looks at. Guest threads that start at
+  `drv+RVA`, which includes callbacks, dispatch routines and APCs, log each memory access outside
+  their own frames and the driver's code: `[trace] read 8 at ETHREAD 0x...+0x90 = 0x0 (rip
+  drv+0x1234)`. Targets are named by kernel structure, allocation, export or driver section, and
+  the accesses are also written to `events.jsonl` (`"access"`). It costs little, unlike `--diag`.
 - `--diag` logs every call with its arguments, reads of kernel structures, and the last
-  instructions before a failure. Expect it to be an order of magnitude slower.
+  instructions before a failure. Expect it to be an order of magnitude slower; a large driver
+  may not get through `DriverEntry`.
 
 ## Layout
 
@@ -180,7 +186,9 @@ library's wide character functions do not work with that; `src/win32` has replac
 ## Limitations
 
 - Kernel structures and version numbers are those of Windows 11 24H2 (build 26100).
-- There are no interrupts and no IRQLs, and APCs are not delivered.
+- There are no interrupts and no IRQLs. Kernel APCs are delivered only to threads of processes
+  in the process table, which run no emulated code of their own; APCs to emulated threads and
+  user-mode APCs stay queued.
 - Only scenarios send requests to the driver and trigger its process, thread, image and object
   callbacks. Minifilter, registry and other callbacks are recorded but never called.
 - Processes are entries in a list. They have no address space, PEB or modules; the images a

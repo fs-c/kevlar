@@ -16,6 +16,7 @@
 #include "env/virtual_registry.h"
 #include "exports/ntoskrnl_provider.h"
 #include "exports/static_export_provider.h"
+#include "engine/trace.h"
 #include "kernel/callbacks.h"
 #include "kernel/ke/ke_apc.h"
 #include "kernel/io/io_device.h"
@@ -69,6 +70,7 @@ static bool OpenLogs(const std::string& directory, bool json) {
 static void ApplyEngineOptions(const Options& options, const std::string& outputDirectory) {
     Logger::SetFolding(options.Fold);
     UnicornEmu::DiagnosticHooksEnabled = options.Diagnostics;
+    Trace::Routines.insert(options.TracedRoutines.begin(), options.TracedRoutines.end());
     UnicornEmu::MaxCallEvents = options.MaxCallEvents;
     UnicornEmu::ModuleReadLoggingEnabled = options.ModuleReads;
     UnicornEmu::IntelCpuSpoofEnabled = options.IntelCpu;

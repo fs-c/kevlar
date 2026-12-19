@@ -183,6 +183,80 @@ std::string UnicornEmu::DisassembleAt(uc_engine* Uc, uint64_t Addr) {
     return Text;
 }
 
+const UnicornEmu::DriverSection* UnicornEmu::FindDriverSection(uint64_t Addr) {
+    static const std::vector<DriverSection> Sections = [] {
+        std::vector<DriverSection> Result;
+        auto Image = (const uint8_t*)UnicornMem::UcToHost(DRIVER_BASE_UC);
+        if (!Image || memcmp(Image, "MZ", 2)) return Result;
+        uint32_t Pe;
+        memcpy(&Pe, Image + 0x3C, 4);
+        if (Pe > 0x800) return Result;
+        uint16_t Count, OptionalSize;
+        memcpy(&Count, Image + Pe + 6, 2);
+        memcpy(&OptionalSize, Image + Pe + 20, 2);
+        auto Header = Image + Pe + 24 + OptionalSize;
+        for (uint16_t I = 0; I < Count && Header + 40 * (I + 1) <= Image + 0x1000; I++) {
+            auto Entry = Header + 40 * I;
+            uint32_t VirtualSize, Rva, Flags;
+            memcpy(&VirtualSize, Entry + 8, 4);
+            memcpy(&Rva, Entry + 12, 4);
+            memcpy(&Flags, Entry + 36, 4);
+            char Name[9] = {};
+            memcpy(Name, Entry, 8);
+            Result.push_back({ Name, DRIVER_BASE_UC + Rva, (VirtualSize + 0xFFFull) & ~0xFFFull, (Flags & 0x20000000) != 0 }); // IMAGE_SCN_MEM_EXECUTE
+        }
+        return Result;
+    }();
+    for (auto& Section : Sections)
+        if (Addr - Section.Start < Section.Size) return &Section;
+    return nullptr;
+}
+
+std::string UnicornEmu::DescribeData(uint64_t Addr) {
+    char Text[160];
+    if (IsDriverAddress(Addr)) {
+        if (auto Section = FindDriverSection(Addr)) {
+            snprintf(Text, sizeof(Text), "drv+0x%llx (%s+0x%llx)", (unsigned long long)(Addr - DRIVER_BASE_UC), Section->Name.c_str(),
+                (unsigned long long)(Addr - Section->Start));
+            return Text;
+        }
+        return DescribeAddress(Addr);
+    }
+    for (auto& Module : MappedSysMods) {
+        if (Addr - Module.UcBase >= Module.Size) continue;
+        auto Export = ExportNear(Addr);
+        return Export.empty() ? DescribeAddress(Addr) : Export;
+    }
+    struct Fixed { uint64_t Base, Size; const char* Name; };
+    static const Fixed Structures[] = {
+        { KUSD_BASE_UC, 0x1000, "KUSER_SHARED_DATA" }, { ETHREAD_BASE_UC, 0x10000, "System ETHREAD" },
+        { EPROCESS_BASE_UC, 0x10000, "System EPROCESS" }, { DRIVER_OBJ_BASE_UC, 0x10000, "DRIVER_OBJECT" },
+        { KPCR_BASE_UC, 0x20000, "KPCR" }, { 0xFFFFF80600000000ULL, 0x100000000ULL, "KPCR" },
+    };
+    for (auto& S : Structures) {
+        if (Addr - S.Base >= S.Size) continue;
+        uint64_t Offset = S.Base == 0xFFFFF80600000000ULL ? Addr & 0xFFFF : Addr - S.Base; // thread KPCRs are 0x10000 apart
+        snprintf(Text, sizeof(Text), "%s+0x%llx", S.Name, (unsigned long long)Offset);
+        return Text;
+    }
+    uint64_t Base, Size;
+    void* Host;
+    if (UnicornMem::FindAllocation(Addr, Base, Host, Size)) {
+        auto Name = UnicornMem::GetName(Base);
+        snprintf(Text, sizeof(Text), "%s 0x%llx+0x%llx", Name.empty() ? "pool" : Name.c_str(), (unsigned long long)Base, (unsigned long long)(Addr - Base));
+        return Text;
+    }
+    {
+        std::shared_lock Guard(RegionsLock);
+        for (auto& Region : MappedRegions) {
+            if (Addr - Region.UcBase >= Region.Size) continue;
+            snprintf(Text, sizeof(Text), "%s+0x%llx", Region.Name.c_str(), (unsigned long long)(Addr - Region.UcBase));
+            return Text;
+        }
+    }
+    return DescribeAddress(Addr);
+}
+
 std::string UnicornEmu::DescribeAddress(uint64_t Addr) {
     char Text[128];
     if (IsDriverAddress(Addr)) {
