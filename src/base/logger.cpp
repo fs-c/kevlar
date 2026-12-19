@@ -1,5 +1,8 @@
 #include "base/logger.h"
 
+#include "base/events.h"
+#include "base/repeat_folder.h"
+
 #include "win32/format.h"
 #include "win32/win32.h"
 
@@ -36,14 +39,30 @@ constexpr ColorTag kColorTags[] = {
 };
 
 // Never destroyed: detached guest threads may still log while the process exits.
+void Write(FILE* file, const std::string& text);
+
+struct ThreadLog {
+    File Output;
+    RepeatFolder Folder;
+    explicit ThreadLog(FILE* file) : Output(file), Folder([this](const std::string& m) { Write(Output.get(), Logger::RenderTags(m, false)); }) {}
+};
+
 struct State {
     std::mutex Lock;
     bool Console = true;
     bool Ansi = isatty(STDOUT_FILENO) && !getenv("NO_COLOR");
+    bool Folding = true;
     File Main;
+    // Console and main file, which show the same messages.
+    RepeatFolder MainFolder{ [this](const std::string& message) { WriteMain(message); } };
     std::string ThreadDirectory;
-    std::map<DWORD, File> ThreadFiles;
+    std::map<DWORD, std::unique_ptr<ThreadLog>> ThreadFiles;
     unsigned NextThreadIndex = 1;
+
+    void WriteMain(const std::string& message) {
+        if (Console) Write(stdout, Logger::RenderTags(message, Ansi));
+        if (Main) Write(Main.get(), Logger::RenderTags(message, false));
+    }
 };
 State& S() {
     static State& state = *new State;
@@ -66,19 +85,19 @@ void Write(FILE* file, const std::string& text) {
     fflush(file);
 }
 
-// The current thread's log file, opened on first use. The caller holds the lock.
-FILE* ThreadFile(const char* reason) {
+// The current thread's log, opened on first use. The caller holds the lock.
+ThreadLog* ThreadFile(const char* reason) {
     State& s = S();
     if (s.ThreadDirectory.empty()) return nullptr;
     DWORD tid = GetCurrentThreadId();
     auto it = s.ThreadFiles.find(tid);
     if (it == s.ThreadFiles.end()) {
         auto path = s.ThreadDirectory + "/thread" + std::to_string(s.NextThreadIndex++) + ".log";
-        it = s.ThreadFiles.emplace(tid, File(fopen(path.c_str(), "w"))).first;
-        if (it->second)
-            Write(it->second.get(), "=== " + Timestamp() + " thread started: " + reason + " (host tid " + std::to_string(tid) + ") ===\n");
+        it = s.ThreadFiles.emplace(tid, std::make_unique<ThreadLog>(fopen(path.c_str(), "w"))).first;
+        if (it->second->Output)
+            Write(it->second->Output.get(), "=== " + Timestamp() + " thread started: " + reason + " (host tid " + std::to_string(tid) + ") ===\n");
     }
-    return it->second.get();
+    return it->second->Output ? it->second.get() : nullptr;
 }
 
 } // namespace
@@ -109,12 +128,17 @@ void Logger::Log(const char* format, ...) {
     va_end(args);
     if (message.empty()) return;
 
-    std::string plain = RenderTags(message, false);
+    Events::LogMessage(RenderTags(message, false));
     State& s = S();
     std::lock_guard Guard(s.Lock);
-    if (s.Console) Write(stdout, s.Ansi ? RenderTags(message, true) : plain);
-    if (s.Main) Write(s.Main.get(), plain);
-    if (FILE* file = ThreadFile("first message")) Write(file, plain);
+    auto thread = ThreadFile("first message");
+    if (!s.Folding) {
+        s.WriteMain(message);
+        if (thread) Write(thread->Output.get(), RenderTags(message, false));
+        return;
+    }
+    s.MainFolder.Add(message);
+    if (thread) thread->Folder.Add(message);
 }
 
 bool Logger::OpenFile(const std::string& path) {
@@ -154,7 +178,10 @@ void Logger::MarkThreadStart(const char* reason) {
 void Logger::MarkThreadEnd(const char* reason) {
     State& s = S();
     std::lock_guard Guard(s.Lock);
-    if (FILE* file = ThreadFile(reason)) Write(file, "=== " + Timestamp() + " thread ended: " + reason + " ===\n");
+    if (auto thread = ThreadFile(reason)) {
+        thread->Folder.Flush();
+        Write(thread->Output.get(), "=== " + Timestamp() + " thread ended: " + reason + " ===\n");
+    }
     s.ThreadFiles.erase(GetCurrentThreadId()); // the host may reuse the thread id
 }
 
@@ -163,9 +190,21 @@ void Logger::SetConsoleEnabled(bool enabled) {
     S().Console = enabled;
 }
 
+void Logger::SetFolding(bool enabled) {
+    State& s = S();
+    std::lock_guard Guard(s.Lock);
+    if (!enabled) {
+        s.MainFolder.Flush();
+        for (auto& [tid, thread] : s.ThreadFiles) thread->Folder.Flush();
+    }
+    s.Folding = enabled;
+}
+
 void Logger::Close() {
     State& s = S();
     std::lock_guard Guard(s.Lock);
+    s.MainFolder.Flush();
+    for (auto& [tid, thread] : s.ThreadFiles) thread->Folder.Flush();
     s.Main.reset();
     s.ThreadDirectory.clear();
     s.ThreadFiles.clear();

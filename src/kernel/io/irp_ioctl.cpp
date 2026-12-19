@@ -1,4 +1,5 @@
 #include "kernel/io/irp_dispatch.h"
+#include "kernel/io/io_device.h"
 #include "kernel/io/io_manager.h"
 #include "engine/engine.h"
 #include "engine/memory.h"
@@ -13,6 +14,7 @@ static IoManager::DispatchResult DispatchDeviceIoControlSeh(
     void* OutputBuffer, ULONG OutputLength,
     ULONG* BytesReturned)
 {
+    DeviceTracker::CountRequest(DeviceObjUcAddr);
     IoManager::DispatchResult Result = {};
     Result.Status = KEVLAR_STATUS_INTERNAL_ERROR;
     Result.Information = 0;

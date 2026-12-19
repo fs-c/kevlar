@@ -40,6 +40,30 @@ TEST_F(ProcessTableTest, AssignsFreeIds) {
     EXPECT_EQ(ProcessTable::FindByTid(0x1004)->Name, "b.exe");
 }
 
+TEST_F(ProcessTableTest, ChangesWhileRunning) {
+    std::vector<ProcessTable::Process> added;
+    ASSERT_TRUE(ProcessTable::Add({ { "a.exe", 0x1000, 0x1004 } }, Error, &added)) << Error;
+    ASSERT_EQ(added.size(), 1u);
+    EXPECT_EQ(added[0].Tid, 0x1004u);
+
+    EXPECT_EQ(ProcessTable::AddThread(0x1000, 0x1010), 0x1010u);
+    EXPECT_EQ(ProcessTable::AddThread(0x1000, 0x1010), 0u); // taken
+    EXPECT_EQ(ProcessTable::AddThread(0x2000, 0), 0u);      // no such process
+    uint64_t assigned = ProcessTable::AddThread(0x1000, 0);
+    EXPECT_NE(assigned, 0u);
+    EXPECT_EQ(assigned % 4, 0u);
+    EXPECT_EQ(ProcessTable::FindByTid(0x1010)->Pid, 0x1000u);
+    EXPECT_NE(ProcessTable::FreeId(), assigned);
+
+    EXPECT_TRUE(ProcessTable::RemoveThread(0x1010));
+    EXPECT_FALSE(ProcessTable::FindByTid(0x1010));
+    EXPECT_FALSE(ProcessTable::RemoveThread(0x1010));
+    EXPECT_TRUE(ProcessTable::Remove(0x1000));
+    EXPECT_FALSE(ProcessTable::FindByPid(0x1000));
+    EXPECT_FALSE(ProcessTable::FindByTid(assigned));
+    EXPECT_FALSE(ProcessTable::Remove(4)); // System stays
+}
+
 TEST_F(ProcessTableTest, RejectsBadIds) {
     EXPECT_FALSE(ProcessTable::Add({ { "a.exe", 4 } }, Error));          // System
     EXPECT_FALSE(ProcessTable::Add({ { "a.exe", 4097 } }, Error));       // not a multiple of 4

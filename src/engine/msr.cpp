@@ -2,8 +2,9 @@
 // and has no hooks for them. --msr-fallback intercepts them in the driver's code instead,
 // which also covers registers that Unicorn does not know, and logs every access.
 #include "base/logger.h"
+#include "engine/stats.h"
 #include "engine/engine_internal.h"
-#include "engine/timing_spoof.h"
+#include "engine/clock.h"
 
 #include <atomic>
 
@@ -73,7 +74,7 @@ void UnicornEmu::SetMsr(uc_engine* Uc, uint32_t Id, uint64_t Value) {
 }
 
 static uint64_t ReadMsr(uc_engine* Uc, uint32_t Id) {
-    if (Id == kTimeStampCounter) return GetEmulatedTsc();
+    if (Id == kTimeStampCounter) return GuestClock::Tsc();
     if (IsVmxMsr(Id)) return 0;
     {
         std::lock_guard Guard(MsrLock);
@@ -113,6 +114,9 @@ void UnicornEmu::Hooks::OnMsrFallback(uc_engine* Uc, uint64_t Addr, uint32_t Siz
     }
     WriteReg(Uc, UC_X86_REG_RIP, Addr + Size);
 
+    char Key[64];
+    snprintf(Key, sizeof(Key), "%s 0x%x (%s)", IsRead ? "RDMSR" : "WRMSR", Id, MsrName(Id));
+    Stats::Count("msr", Key);
     static std::atomic<uint64_t> Count = 0;
     if (++Count <= 200 || Count % 2000 == 0)
         Logger::Log("{GRY}[%s] 0x%x (%s) = 0x%llx at drv+0x%llx{RESET}\n", IsRead ? "RDMSR" : "WRMSR", Id, MsrName(Id), Value, Addr - DRIVER_BASE_UC);

@@ -1,0 +1,13 @@
+# Drives tests/drivers/system.c.
+0    process-start client.exe pid=0x1000 tid=0x1004
++0.1 process-start game.exe pid=0x2000 tid=0x2004 parent=0x1000 by=0x1000 path="\Device\HarddiskVolume3\Program Files\Game\game.exe"
++0.1 thread-start 0x2000 tid=0x2008
++0.1 process-start denied.exe
++0.1 handle-open 0x2000 by=0x1000 access=0x1fffff
++0.1 handle-open 0x2000 by=0x2000 access=0x1fffff
++0.1 open \\.\KevlarTest by=0x1000
++0.1 ioctl \\.\KevlarTest 0x222000 in=0102 out=16 by=0x1000
++0.1 close \\.\KevlarTest by=0x1000
++0.1 thread-exit 0x2008
++0.1 process-exit 0x2000
++0.1 process-exit 0x1000

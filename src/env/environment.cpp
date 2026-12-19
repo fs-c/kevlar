@@ -1,7 +1,9 @@
 #include "env/environment.h"
+#include "engine/gaps.h"
 
 #include "base/logger.h"
 #include "engine/engine.h"
+#include "engine/kernel_image.h"
 #include "engine/memory.h"
 #include "env/virtual_fs.h"
 #include "pe/pe_file.h"
@@ -50,7 +52,7 @@ static Environment::SystemModule LoadModule(const std::string& ntDirectory, cons
         }
     }
     if (!module.Base && stubSize) {
-        Logger::Log("{YEL}No usable %s: mapping a stub, its exports and code are missing{RESET}\n", name.c_str());
+        Gaps::Report(Gaps::Kind::Missing, name, "no usable file: a stub without exports or code is mapped", Gaps::kNoCode);
         module.Pe = nullptr;
         module.Base = UnicornEmu::MapStubModule(name.c_str(), stubSize);
         module.Size = stubSize;
@@ -74,7 +76,7 @@ static void CreateStubNtdll() {
     if (VirtualFs::Query(kPath)) return;
     auto image = BuildStubImage({ .Subsystem = 3, .Dll = true });
     std::ofstream(VirtualFs::ToHostPath(kPath), std::ios::binary).write((const char*)image.data(), image.size());
-    Logger::Log("{YEL}No ntdll.dll: drivers that read it find a stub without exports{RESET}\n");
+    Gaps::Report(Gaps::Kind::Missing, "ntdll.dll", "no file: drivers that read it find a stub without exports, and system services have no names", Gaps::kNoCode);
 }
 
 // Places a string behind the entry and points the UNICODE_STRING to it.
@@ -143,7 +145,13 @@ void Environment::InitializeSystemModules(const std::string& directory) {
         auto ntDirectory = Lower(file).ends_with(".sys") ? kDrivers : kSystem32;
         if (IsUserModeImage(hostPath)) {
             VirtualFs::AddOverlay(Widen(std::string(ntDirectory) + file), hostPath);
-            hasNtdll |= Lower(file) == "ntdll.dll";
+            if (Lower(file) == "ntdll.dll") {
+                hasNtdll = true;
+                if (auto ntdll = PEFile::Open(hostPath, "ntdll.dll")) {
+                    UnicornEmu::SystemServiceNames = ReadSystemCallNumbers(ntdll->Image(), ntdll->GetVirtualSize(), ntdll->GetAllExports());
+                    Logger::Log("{GRY}ntdll.dll names %zu system services{RESET}\n", UnicornEmu::SystemServiceNames.size());
+                }
+            }
             Logger::Log("{CYN}%s is a user-mode image: available as a file, not mapped{RESET}\n", file.c_str());
             continue;
         }

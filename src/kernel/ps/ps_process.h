@@ -1,6 +1,11 @@
 #pragma once
 #include "nt/common.h"
 
+// The EPROCESS of a process and the ETHREAD of a thread, created on first use; 0 if there is
+// no such process or thread (any longer).
+uint64_t GetProcessObject(uint64_t Pid);
+uint64_t GetThreadObject(uint64_t Tid);
+
 PVOID h_PsGetProcessWow64Process(_EPROCESS* Process);
 _PEB* h_PsGetProcessPeb(_EPROCESS* process);
 HANDLE h_PsGetProcessInheritedFromUniqueProcessId(_EPROCESS* Process);
@@ -14,7 +19,10 @@ HANDLE h_PsGetCurrentThreadProcessId();
 bool h_PsIsProtectedProcess(_EPROCESS* process);
 PACCESS_TOKEN h_PsReferencePrimaryToken(_EPROCESS* Process);
 NTSTATUS h_PsRemoveLoadImageNotifyRoutine(void* NotifyRoutine);
+NTSTATUS h_PsSetCreateProcessNotifyRoutine(void* NotifyRoutine, BOOLEAN Remove);
 NTSTATUS h_PsSetCreateProcessNotifyRoutineEx(void* NotifyRoutine, BOOLEAN Remove);
+NTSTATUS h_PsSetCreateThreadNotifyRoutineEx(uint32_t NotifyType, PVOID NotifyInformation);
+NTSTATUS h_PsRemoveCreateThreadNotifyRoutine(void* NotifyRoutine);
 NTSTATUS h_PsCreateSystemThread(PHANDLE ThreadHandle, ULONG DesiredAccess, OBJECT_ATTRIBUTES* ObjectAttributes, HANDLE ProcessHandle, void* ClientId, void* StartRoutine, PVOID StartContext);
 NTSTATUS h_PsTerminateSystemThread(NTSTATUS exitstatus);
 NTSTATUS h_PsSetCreateThreadNotifyRoutine(PVOID NotifyRoutine);

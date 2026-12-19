@@ -1,6 +1,8 @@
 #include "nt/common.h"
+#include "kernel/callbacks.h"
+#include "engine/gaps.h"
 #include "kernel/ps/ps_process.h"
-#include "engine/timing_spoof.h"
+#include "engine/clock.h"
 #include "env/process_table.h"
 
 #include <mutex>
@@ -18,7 +20,7 @@ static constexpr uint64_t kSystemPid = 4;
 static void InitListHead(uint64_t Object, LIST_ENTRY& Head, size_t Offset) { Head.Flink = Head.Blink = (PLIST_ENTRY)(Object + Offset); }
 
 // The EPROCESS of a process; 0 if it does not exist.
-static uint64_t GetProcessObject(uint64_t Pid) {
+uint64_t GetProcessObject(uint64_t Pid) {
     if (Pid == kSystemPid) return EPROCESS_BASE_UC;
     std::optional<ProcessTable::Process> Process = ProcessTable::FindByPid(Pid);
     if (Pid == 0) Process = ProcessTable::Process{ "Idle" };
@@ -30,18 +32,20 @@ static uint64_t GetProcessObject(uint64_t Pid) {
     Object = UnicornMem::AllocateVariable(CurrentEngine(), sizeof(_EPROCESS), "EPROCESS");
     auto Host = (_EPROCESS*)UnicornMem::UcToHost(Object);
     if (!Host) return 0;
+    Host->Pcb.Header.Type = 3; // ProcessObject
+    Host->Pcb.Header.Size = sizeof(_KPROCESS) / sizeof(ULONG);
     Host->UniqueProcessId = (void*)Pid;
-    Host->CreateTime.QuadPart = GetEmulatedSystemTime();
-    Host->InheritedFromUniqueProcessId = (void*)(Pid ? kSystemPid : 0);
+    Host->CreateTime.QuadPart = GuestClock::BootTime() + Process->StartedAfterBoot;
+    Host->InheritedFromUniqueProcessId = (void*)(Pid ? (Process->ParentPid ? Process->ParentPid : kSystemPid) : 0);
     strncpy((char*)Host->ImageFileName, Process->Name.c_str(), sizeof(Host->ImageFileName) - 1); // cut off, as on Windows
     InitListHead(Object, Host->Pcb.Header.WaitListHead, offsetof(_EPROCESS, Pcb.Header.WaitListHead));
     Logger::Log("{GRY}\tEPROCESS of %s (PID %llu) is at 0x%llx{RESET}\n", Process->Name.c_str(), Pid, Object);
     return Object;
 }
 
-// The ETHREAD of the main thread of a configured process or of an emulated thread.
-static uint64_t GetThreadObject(uint64_t Tid) {
-    if (auto Ctx = UnicornThread::FindById(Tid)) return Ctx->EthreadUcAddr;
+// The ETHREAD of a thread of a configured process or of an emulated thread.
+uint64_t GetThreadObject(uint64_t Tid) {
+    if (auto Ctx = UnicornThread::FindById(Tid)) return Ctx->Running ? Ctx->EthreadUcAddr : 0; // ended threads are gone
     auto Process = ProcessTable::FindByTid(Tid);
     if (!Process) return 0;
     if (Process->Pid == kSystemPid) return ETHREAD_BASE_UC;
@@ -53,6 +57,8 @@ static uint64_t GetThreadObject(uint64_t Tid) {
     Object = UnicornMem::AllocateVariable(CurrentEngine(), sizeof(_ETHREAD), "ETHREAD");
     auto Host = (_ETHREAD*)UnicornMem::UcToHost(Object);
     if (!Host) return 0;
+    Host->Tcb.Header.Type = 6; // ThreadObject
+    Host->Tcb.Header.Size = sizeof(_KTHREAD) / sizeof(ULONG);
     Host->Cid.UniqueProcess = (HANDLE)Process->Pid;
     Host->Cid.UniqueThread = (HANDLE)Tid;
     Host->Tcb.Process = (_KPROCESS*)Owner;
@@ -166,14 +172,22 @@ PACCESS_TOKEN h_PsReferencePrimaryToken(_EPROCESS* Process) {
     return a1;
 }
 
-NTSTATUS h_PsRemoveLoadImageNotifyRoutine(void* NotifyRoutine) { return STATUS_PROCEDURE_NOT_FOUND; }
+static NTSTATUS SetNotifyRoutine(Callbacks::Kind Kind, void* NotifyRoutine, bool Remove) {
+    if (Remove) return Callbacks::Unregister(Kind, (uint64_t)NotifyRoutine) ? STATUS_SUCCESS : STATUS_PROCEDURE_NOT_FOUND;
+    if (!NotifyRoutine) return STATUS_INVALID_PARAMETER;
+    Callbacks::Register({ .Type = Kind, .Routine = (uint64_t)NotifyRoutine });
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS h_PsRemoveLoadImageNotifyRoutine(void* NotifyRoutine) { return SetNotifyRoutine(Callbacks::Kind::ImageNotify, NotifyRoutine, true); }
+NTSTATUS h_PsRemoveCreateThreadNotifyRoutine(void* NotifyRoutine) { return SetNotifyRoutine(Callbacks::Kind::ThreadNotify, NotifyRoutine, true); }
+
+NTSTATUS h_PsSetCreateProcessNotifyRoutine(void* NotifyRoutine, BOOLEAN Remove) {
+    return SetNotifyRoutine(Callbacks::Kind::ProcessNotify, NotifyRoutine, Remove);
+}
 
 NTSTATUS h_PsSetCreateProcessNotifyRoutineEx(void* NotifyRoutine, BOOLEAN Remove) {
-    if (Remove) {
-        return STATUS_INVALID_PARAMETER;
-    } else {
-        return STATUS_SUCCESS;
-    }
+    return SetNotifyRoutine(Callbacks::Kind::ProcessNotifyEx, NotifyRoutine, Remove);
 }
 
 NTSTATUS h_PsCreateSystemThread(PHANDLE ThreadHandle, ULONG DesiredAccess, OBJECT_ATTRIBUTES* ObjectAttributes, HANDLE ProcessHandle, void* ClientId,
@@ -191,9 +205,14 @@ NTSTATUS h_PsTerminateSystemThread(NTSTATUS ExitStatus) {
     return ExitStatus;
 }
 
-NTSTATUS h_PsSetCreateThreadNotifyRoutine(PVOID NotifyRoutine) { return STATUS_SUCCESS; }
+NTSTATUS h_PsSetCreateThreadNotifyRoutine(PVOID NotifyRoutine) { return SetNotifyRoutine(Callbacks::Kind::ThreadNotify, NotifyRoutine, false); }
 
-NTSTATUS h_PsSetLoadImageNotifyRoutine(PVOID NotifyRoutine) { return STATUS_SUCCESS; }
+// PsCreateThreadNotifyNonSystem 0 and PsCreateThreadNotifySubsystems 1 have the same routine type.
+NTSTATUS h_PsSetCreateThreadNotifyRoutineEx(uint32_t NotifyType, PVOID NotifyInformation) {
+    return SetNotifyRoutine(Callbacks::Kind::ThreadNotify, NotifyInformation, false);
+}
+
+NTSTATUS h_PsSetLoadImageNotifyRoutine(PVOID NotifyRoutine) { return SetNotifyRoutine(Callbacks::Kind::ImageNotify, NotifyRoutine, false); }
 
 HANDLE h_PsGetThreadProcessId(_ETHREAD* Thread) {
     if (Thread) {
@@ -278,7 +297,7 @@ void h_PsReleaseProcessExitSynchronization(_EPROCESS* Process) {
 }
 
 NTSTATUS h_PsSetCreateProcessNotifyRoutineEx2(uint32_t NotifyType, PVOID NotifyInformation, BOOLEAN Remove) {
-    return STATUS_SUCCESS;
+    return SetNotifyRoutine(Callbacks::Kind::ProcessNotifyEx, NotifyInformation, Remove);
 }
 
 NTSTATUS h_PsSuspendProcess(void* Process) {
@@ -322,25 +341,25 @@ NTSTATUS h_PsGetContextThread(PVOID Thread, PCONTEXT Context, uint8_t PreviousMo
 NTSTATUS h_ZwQueryInformationThread(HANDLE ThreadHandle, ULONG InfoClass, PVOID Info, ULONG Length, PULONG ReturnLength) {
     if (auto HostInfo = UcPtr(Info)) memset(HostInfo, 0, Length);
     if (auto HostReturnLength = UcPtr(ReturnLength)) *HostReturnLength = Length;
-    Logger::Log("{YEL}\tZwQueryInformationThread: thread=%p class=%u len=%u (returning zeroes){RESET}\n", ThreadHandle, InfoClass, Length);
+    Gaps::Report(Gaps::Kind::Unimplemented, Gaps::Text("ZwQueryInformationThread class %u", InfoClass), Gaps::Text("thread=%p len=%u, returning zeroes", ThreadHandle, Length));
     return STATUS_SUCCESS;
 }
 
 NTSTATUS h_ZwOpenThread(PHANDLE ThreadHandle, ACCESS_MASK DesiredAccess, PVOID ObjectAttributes, PVOID ClientId) {
     if (auto HostHandle = UcPtr(ThreadHandle)) *HostHandle = (HANDLE)0x7000;
-    Logger::Log("{YEL}\tZwOpenThread (returning a placeholder handle){RESET}\n");
+    Gaps::Report(Gaps::Kind::Invented, "ZwOpenThread", "returning a placeholder handle");
     return STATUS_SUCCESS;
 }
 
 static NTSTATUS ReportSuspendCount(const char* Api, HANDLE ThreadHandle, PULONG PreviousSuspendCount) {
     if (auto HostCount = UcPtr(PreviousSuspendCount)) *HostCount = 0;
-    Logger::Log("{YEL}\t%s: thread=%p (ignored){RESET}\n", Api, ThreadHandle);
+    Gaps::Report(Gaps::Kind::Ignored, Api, Gaps::Text("thread=%p", ThreadHandle));
     return STATUS_SUCCESS;
 }
 NTSTATUS h_ZwSuspendThread(HANDLE ThreadHandle, PULONG PreviousSuspendCount) { return ReportSuspendCount("ZwSuspendThread", ThreadHandle, PreviousSuspendCount); }
 NTSTATUS h_ZwResumeThread(HANDLE ThreadHandle, PULONG PreviousSuspendCount) { return ReportSuspendCount("ZwResumeThread", ThreadHandle, PreviousSuspendCount); }
 
 NTSTATUS h_ZwTerminateProcess(HANDLE ProcessHandle, NTSTATUS ExitStatus) {
-    Logger::Log("{YEL}\tZwTerminateProcess: process=%p status=0x%x (ignored){RESET}\n", ProcessHandle, ExitStatus);
+    Gaps::Report(Gaps::Kind::Ignored, "ZwTerminateProcess", Gaps::Text("process=%p status=0x%x", ProcessHandle, ExitStatus));
     return STATUS_SUCCESS;
 }

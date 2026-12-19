@@ -1,7 +1,8 @@
 #include "nt/common.h"
+#include "engine/gaps.h"
 #include "kernel/ke/ke_misc.h"
 #include "kernel/ke/ke_event.h"
-#include "engine/timing_spoof.h"
+#include "engine/clock.h"
 
 _ETHREAD* h_KeGetCurrentThread() { return UnicornThread::GetCurrentEthread(); }
 
@@ -12,17 +13,11 @@ uint64_t h_KeAreAllApcsDisabled() {
 uint64_t h_KeAreApcsDisabled() { return 0; }
 
 ULONG h_KeQueryTimeIncrement() {
-    return KTIME_INCREMENT; // without a hypervisor
+    return GuestClock::kTimeIncrement;
 }
 
 NTSTATUS h_KeDelayExecutionThread(char WaitMode, BOOLEAN Alertable, PLARGE_INTEGER Interval) {
-    DWORD SleepMs = GuestTimeoutMs(UcPtr(Interval));
-    LARGE_INTEGER PreSleep;
-    QueryPerformanceCounter(&PreSleep);
-    Sleep(SleepMs);
-    LARGE_INTEGER PostSleep;
-    QueryPerformanceCounter(&PostSleep);
-    AddHandlerTime(-(PostSleep.QuadPart - PreSleep.QuadPart));
+    GuestClock::SleepUntil(GuestClock::Deadline(UcPtr(Interval)));
     return STATUS_SUCCESS;
 }
 
@@ -44,12 +39,8 @@ void h_KfLowerIrql(UCHAR NewIrql) {}
 LARGE_INTEGER h_KeQueryPerformanceCounter(PLARGE_INTEGER PerformanceFrequency) {
     LARGE_INTEGER Result;
 
-    Result.QuadPart = GetEmulatedQpc();
-
-    if (PerformanceFrequency) {
-        auto HostFreq = UcPtr(PerformanceFrequency);
-        QueryPerformanceFrequency(HostFreq);
-    }
+    Result.QuadPart = GuestClock::Qpc();
+    if (auto HostFrequency = UcPtr(PerformanceFrequency)) HostFrequency->QuadPart = GuestClock::kQpcFrequency;
     return Result;
 }
 
@@ -59,42 +50,6 @@ void h_KeStackAttachProcess(void* Process, void* ApcState) {
 
 void h_KeUnstackDetachProcess(void* ApcState) {
     Logger::Log("{CYN}\tKeUnstackDetachProcess{RESET}\n");
-}
-
-void h_KeInitializeApc(
-    _KAPC* Apc,
-    _KTHREAD* Thread,
-    uint8_t Environment,
-    void* KernelRoutine,
-    void* RundownRoutine,
-    void* NormalRoutine,
-    uint8_t ApcMode,
-    void* NormalContext)
-{
-    Logger::Log("{CYN}\tKeInitializeApc: apc=%p thread=%p env=%u mode=%u{RESET}\n",
-        Apc, Thread, Environment, ApcMode);
-    auto HostApc = UcPtr(Apc);
-    if (!HostApc) return;
-    memset(HostApc, 0, sizeof(_KAPC));
-    HostApc->Type = 0x12;
-    HostApc->Size = sizeof(_KAPC);
-    HostApc->Thread = Thread;
-    HostApc->ApcStateIndex = (CHAR)Environment;
-    HostApc->Reserved[0] = KernelRoutine;
-    HostApc->Reserved[1] = RundownRoutine;
-    HostApc->Reserved[2] = NormalRoutine;
-    HostApc->ApcMode = (CHAR)ApcMode;
-    HostApc->NormalContext = NormalContext;
-}
-
-BOOLEAN h_KeInsertQueueApc(
-    _KAPC* Apc,
-    void* SystemArgument1,
-    void* SystemArgument2,
-    uint8_t Increment)
-{
-    Logger::Log("{CYN}\tKeInsertQueueApc: apc=%p{RESET}\n", Apc);
-    return TRUE;
 }
 
 BOOLEAN h_KeTestAlertThread(uint8_t AlertMode) {
@@ -114,7 +69,6 @@ uint64_t h_KeQueryActiveProcessorCountEx(uint16_t GroupNumber) {
 }
 
 void h_KeQuerySystemTimePrecise(PLARGE_INTEGER CurrentTime) {
-    if (auto HostTime = UcPtr(CurrentTime)) HostTime->QuadPart = GetEmulatedSystemTime();
+    if (auto HostTime = UcPtr(CurrentTime)) HostTime->QuadPart = GuestClock::SystemTime();
 }
 
-BOOLEAN h_KeRemoveQueueApc(_KAPC* Apc) { return FALSE; } // nothing is ever queued

@@ -1,10 +1,11 @@
 // CPUID and RDTSC(P), and the alignment check that Unicorn lacks.
 #include "base/logger.h"
+#include "engine/stats.h"
 #include "diagnostics/diag_center.h"
 #include "engine/cpuid.h"
 #include "engine/engine_internal.h"
 #include "engine/insn_emulator_internal.h"
-#include "engine/timing_spoof.h"
+#include "engine/clock.h"
 
 #include <atomic>
 
@@ -45,7 +46,8 @@ int UnicornEmu::Hooks::OnCpuid(uc_engine* Uc, void*) {
     WriteReg(Uc, UC_X86_REG_RBX, Guest.Ebx);
     WriteReg(Uc, UC_X86_REG_RCX, Guest.Ecx);
     WriteReg(Uc, UC_X86_REG_RDX, Guest.Edx);
-    TlsCpuidBetweenRdtsc = true;
+    GuestClock::Charge(GuestClock::CpuidCycles());
+    Stats::CountAt("cpuid", ReadReg(Uc, UC_X86_REG_RIP));
 
     if (DiagnosticHooksEnabled) {
         uint64_t Rip = ReadReg(Uc, UC_X86_REG_RIP);
@@ -56,8 +58,12 @@ int UnicornEmu::Hooks::OnCpuid(uc_engine* Uc, void*) {
     return kSkipInstruction;
 }
 
+static constexpr uint64_t kRdtscCycles = 25;
+
 int UnicornEmu::Hooks::OnRdtsc(uc_engine* Uc, void*) {
-    uint64_t Tsc = NextRdtscValue();
+    GuestClock::Charge(kRdtscCycles);
+    Stats::CountAt("rdtsc", ReadReg(Uc, UC_X86_REG_RIP));
+    uint64_t Tsc = GuestClock::Tsc();
     WriteReg(Uc, UC_X86_REG_RAX, (uint32_t)Tsc);
     WriteReg(Uc, UC_X86_REG_RDX, Tsc >> 32);
 

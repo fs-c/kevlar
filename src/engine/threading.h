@@ -5,6 +5,8 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <optional>
+#include <vector>
 
 struct _ETHREAD;
 
@@ -15,11 +17,16 @@ struct ThreadContext {
     uc_engine* Engine = nullptr;
     HANDLE HostThread = nullptr;
     uint64_t ThreadId = 0;
+    uint64_t ProcessId = 4; // the process it belongs to
+    uint64_t StartRoutine = 0;
     uint64_t StackBase = 0;
     uint64_t StackSize = 0;
     uint64_t EthreadUcAddr = 0;
     _ETHREAD* EthreadHostPtr = nullptr;
     std::atomic<bool> Running = false; // true from creation until the start routine returned
+    std::atomic<const char*> Outcome = nullptr; // once it ended: "returned" or "stopped"
+    std::atomic<uint64_t> Result = 0;           // RAX once it ended
+    bool Borrowed = false; // runs code for another thread, with its ETHREAD (see RunAsThread)
 };
 
 namespace UnicornThread {
@@ -28,11 +35,38 @@ namespace UnicornThread {
 // address) is given, the thread id is stored there as the handle.
 ThreadContext* Create(uint64_t StartRoutine, const std::array<uint64_t, 4>& Args, PHANDLE OutHandle = nullptr);
 
+// While an instance exists, the threads that the calling host thread creates belong to the
+// given process instead of System, as the threads that run callbacks and requests from user
+// mode do on Windows.
+class AsProcess {
+public:
+    AsProcess(uint64_t Pid, uint64_t Eprocess);
+    ~AsProcess();
+    AsProcess(const AsProcess&) = delete;
+    AsProcess& operator=(const AsProcess&) = delete;
+
+private:
+    uint64_t OuterPid, OuterEprocess;
+};
+
+// Runs a guest routine on a new guest thread, as the system does with callbacks, and waits
+// until it returns. Its result, or nothing if it did not start or return within TimeoutMs of
+// real time.
+std::optional<uint64_t> RunAndWait(uint64_t Routine, const std::array<uint64_t, 4>& Args, DWORD TimeoutMs = 30000);
+
+// Runs a guest routine as the thread whose ETHREAD is given, which has no emulated code of its
+// own (a thread of a process in the process table): the routine finds that thread and its
+// process current, as code does that Windows runs in another thread's context, such as APCs.
+// The thread gets a fresh kernel stack, which its KTHREAD then names. Args may be more than
+// four; the rest go on the stack. Waits like RunAndWait.
+std::optional<uint64_t> RunAsThread(uint64_t Ethread, uint64_t Routine, const std::vector<uint64_t>& Args, DWORD TimeoutMs = 30000);
+
 // Asks a thread to stop and waits for it. False if it still runs after the timeout.
 bool Terminate(ThreadContext* Ctx, DWORD TimeoutMs = 5000);
 void TerminateAll();
 
-ThreadContext* FindById(uint64_t ThreadId);
+ThreadContext* FindById(uint64_t ThreadId); // also threads that finished
+std::vector<ThreadContext*> List();
 struct Counts { int Total = 0, Running = 0; };
 Counts Count();
 

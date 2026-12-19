@@ -1,10 +1,13 @@
 #pragma once
 // The emulator: engines (one per guest thread), mapped images and the calls into handlers.
 
+#include "exports/provider.h"
 #include "win32/win32.h"
 
 #include <Zydis/Zydis.h>
 #include <unicorn/unicorn.h>
+
+#include <map>
 #include <unicorn/x86.h>
 
 #include <array>
@@ -44,6 +47,7 @@ class PEFile;
 struct StubEntry {
     std::string Name;
     PVOID HostFunc;
+    Provider::Signature Info;
 };
 
 struct MemoryRegion {
@@ -78,6 +82,10 @@ struct SysModInfo {
     PEFile* Pe;
 };
 extern std::vector<SysModInfo> MappedSysMods;
+// The kernel's system services: routine RVAs in ntoskrnl by number, and the names ntdll.dll
+// gives the numbers. Routines that ntoskrnl does not export are known by these names.
+extern std::vector<uint64_t> KernelServiceRoutines;
+extern std::map<uint32_t, std::string> SystemServiceNames;
 
 // Engines can map memory for each other's threads; that is serialized.
 extern std::mutex UcMapLock;
@@ -99,8 +107,9 @@ void BuildSentinelIat(PEFile* Module);
 // Writes the values of data exports to the system modules.
 void PatchSystemModuleExports();
 // Connects the functions that system modules export with their handlers.
-void BuildSysModFuncCache();
+void BuildSysModFuncCache(); // after the system modules and SystemServiceNames are set
 uint64_t AllocateSentinel(const char* FuncName, PVOID HostFunc);
+extern int MaxCallEvents; // per function, caller and result in events.jsonl; 0: no limit
 std::string GetSentinelName(uint64_t Addr); // "" if there is no sentinel at that address
 
 // Logs what the driver reads. Requires the diagnostic hooks or the module read log.
@@ -129,5 +138,7 @@ std::string DescribeAddress(uint64_t Addr);
 void LogCpuState(uc_engine* Uc);
 // Name of the handler that the calling host thread runs, or null.
 const char* CurrentHandler();
+// The guest address the current handler was called from, or 0.
+uint64_t CurrentCaller();
 
 }

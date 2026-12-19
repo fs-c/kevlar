@@ -79,7 +79,17 @@ uint64_t UnicornEmu::MapSystemModule(PEFile* Module, const char* Name) {
     auto Host = MapImage(Module, Base, Name);
     if (!Host) return 0;
     MappedSysMods.push_back({ Base, Size, Name, Module });
-    if (_stricmp(Name, "ntoskrnl.exe") == 0) SetKernelEntryPoints(PrimaryEngine, Base, FindKernelEntryPoints(Host, Size, Base));
+    if (_stricmp(Name, "ntoskrnl.exe") == 0) {
+        auto Entries = FindKernelEntryPoints(Host, Size, Base);
+        SetKernelEntryPoints(PrimaryEngine, Base, Entries);
+        auto Services = InitializeServiceTable(Host, Size, Base, Entries.SystemCall64);
+        KernelServiceRoutines = Services.Routines;
+        if (Services.Table && Services.Descriptor)
+            Logger::Log("{GRY}%zu system services, KiServiceTable at ntoskrnl+0x%llx, KeServiceDescriptorTable at ntoskrnl+0x%llx{RESET}\n",
+                Services.Routines.size(), Services.Table, Services.Descriptor);
+        else
+            Logger::Log("{YEL}This ntoskrnl has an unknown layout: KeServiceDescriptorTable stays empty{RESET}\n");
+    }
     return Base;
 }
 

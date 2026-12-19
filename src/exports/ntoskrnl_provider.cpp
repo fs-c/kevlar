@@ -106,9 +106,10 @@ void ntoskrnl_provider::Initialize() {
     Provider::AddFuncImpl("IoDeleteSymbolicLink", h_IoDeleteSymbolicLink);
     Provider::AddFuncImpl("PsRemoveLoadImageNotifyRoutine", h_PsRemoveLoadImageNotifyRoutine);
     Provider::AddFuncImpl("PsSetCreateProcessNotifyRoutineEx", h_PsSetCreateProcessNotifyRoutineEx);
-    Provider::AddFuncImpl("PsSetCreateProcessNotifyRoutine", h_PsSetCreateProcessNotifyRoutineEx);
+    Provider::AddFuncImpl("PsSetCreateProcessNotifyRoutine", h_PsSetCreateProcessNotifyRoutine);
+    Provider::AddFuncImpl("PsSetCreateThreadNotifyRoutineEx", h_PsSetCreateThreadNotifyRoutineEx);
     Provider::AddFuncImpl("KeAcquireSpinLockRaiseToDpc", h_KeAcquireSpinLockRaiseToDpc);
-    Provider::AddFuncImpl("PsRemoveCreateThreadNotifyRoutine", h_PsRemoveLoadImageNotifyRoutine);
+    Provider::AddFuncImpl("PsRemoveCreateThreadNotifyRoutine", h_PsRemoveCreateThreadNotifyRoutine);
     Provider::AddFuncImpl("KeReleaseSpinLock", h_KeReleaseSpinLock);
     Provider::AddFuncImpl("ExpInterlockedPopEntrySList", h_ExpInterlockedPopEntrySList);
     Provider::AddFuncImpl("KeDelayExecutionThread", h_KeDelayExecutionThread);

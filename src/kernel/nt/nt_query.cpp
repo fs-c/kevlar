@@ -1,4 +1,5 @@
 #include "kernel/nt/nt_query.h"
+#include "engine/gaps.h"
 #include "diagnostics/diag_center.h"
 #include "engine/engine_internal.h"
 #include "env/system_info.h"
@@ -68,8 +69,8 @@ NTSTATUS h_NtQuerySystemInformation(uint32_t SystemInformationClass, uintptr_t S
     auto Result = SystemInfo::Query(SystemInformationClass, Input, AllocateGuestText);
     auto Required = (ULONG)Result.Data.size();
     if (Result.Status == STATUS_NOT_IMPLEMENTED && Result.Data.empty()) {
-        Logger::Log("{YEL}\tNtQuerySystemInformation: class 0x%x (%s) is not implemented, returning zeroes{RESET}\n",
-            SystemInformationClass, SystemInfo::ClassName(SystemInformationClass));
+        Gaps::Report(Gaps::Kind::Unimplemented, Gaps::Text("NtQuerySystemInformation class 0x%x (%s)", SystemInformationClass, SystemInfo::ClassName(SystemInformationClass)),
+            "returning zeroes");
         Result.Data.assign(SystemInformationLength, 0);
         Result.Status = STATUS_SUCCESS;
     } else if (Result.Status == STATUS_SUCCESS && Required > SystemInformationLength) {
@@ -151,7 +152,7 @@ NTSTATUS h_NtQueryInformationFile(HANDLE FileHandle, PVOID IoStatusBlock, PVOID 
             Append((uint64_t)Info->Attributes);
             break;
         default:
-            Logger::Log("{YEL}\tNtQueryInformationFile: class %d is not implemented, returning zeroes{RESET}\n", (int)FileInformationClass);
+            Gaps::Report(Gaps::Kind::Unimplemented, Gaps::Text("NtQueryInformationFile class %d", (int)FileInformationClass), "returning zeroes");
             Out.assign(Length, 0);
         }
         if (Out.size() > Length) Status = FileInformationClass == 9 && Length >= 4 ? STATUS_BUFFER_OVERFLOW : STATUS_INFO_LENGTH_MISMATCH;

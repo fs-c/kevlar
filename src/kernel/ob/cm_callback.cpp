@@ -1,18 +1,21 @@
 #include "kernel/ob/cm_callback.h"
+#include "kernel/callbacks.h"
+
+#include <atomic>
+
+static std::atomic<int64_t> NextCookie = 0x1CAFEBABE;
 
 NTSTATUS h_CmRegisterCallbackEx(PVOID Function, PUNICODE_STRING Altitude, PVOID Driver, PVOID Context, PLARGE_INTEGER Cookie, PVOID Reserved) {
-    auto HostCookie = UcPtr(Cookie);
-    if (HostCookie) HostCookie->QuadPart = 0xCAFEBABE;
-    Logger::Log("{GRN}\tCmRegisterCallbackEx registered{RESET}\n");
+    int64_t Value = NextCookie++;
+    if (auto HostCookie = UcPtr(Cookie)) HostCookie->QuadPart = Value;
+    Callbacks::Register({ .Type = Callbacks::Kind::Registry, .Routine = (uint64_t)Function, .Context = (uint64_t)Context, .Handle = (uint64_t)Value });
     return STATUS_SUCCESS;
 }
 
 NTSTATUS h_CmUnRegisterCallback(LARGE_INTEGER Cookie) {
-    return STATUS_SUCCESS;
+    return Callbacks::Unregister(Callbacks::Kind::Registry, (uint64_t)Cookie.QuadPart) ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER;
 }
 
 NTSTATUS h_CmRegisterCallback(PVOID Function, PVOID Context, PLARGE_INTEGER Cookie) {
-    auto HostCookie = UcPtr(Cookie);
-    if (HostCookie) HostCookie->QuadPart = 0xCAFEBABE;
-    return STATUS_SUCCESS;
+    return h_CmRegisterCallbackEx(Function, nullptr, nullptr, Context, Cookie, nullptr);
 }

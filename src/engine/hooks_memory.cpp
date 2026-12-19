@@ -2,6 +2,8 @@
 // mapped now, anything else is an access violation for the guest. If nothing in the guest
 // handles that, the access succeeds and reads zeroes, which keeps the driver going.
 #include "base/logger.h"
+#include "engine/gaps.h"
+#include "engine/stats.h"
 #include "diagnostics/diag_center.h"
 #include "engine/engine_internal.h"
 #include "engine/memory.h"
@@ -56,11 +58,16 @@ static bool HandleDataAccess(uc_engine* Uc, GuestException::AccessType Type, uin
     if (Addr < kNullPages) {
         Logger::Log("{RED}%s of 0x%llx (size %d) at %s: %s{RESET}\n", Kind, Addr, Size, UnicornEmu::DescribeAddress(Rip).c_str(),
             UnicornEmu::DisassembleAt(Uc, Rip).c_str());
+        Stats::Count("null_accesses", std::string(Kind) + " at " + UnicornEmu::DescribeAddress(Rip));
         UnicornEmu::RaiseAfterHook(Uc, GuestException::AccessViolation(Rip, Addr, Type));
         return false;
     }
     UnicornEmu::RaiseAfterHook(Uc, GuestException::AccessViolation(Rip, Addr, Type), [=] {
-        Logger::Log("{YEL}%s of unmapped 0x%llx (size %d) at %s: using a zero page{RESET}\n", Kind, Addr, Size, UnicornEmu::DescribeAddress(Rip).c_str());
+        Gaps::Report(Gaps::Kind::Invented, Gaps::Text("zero page for unmapped 0x%llx", Addr & ~0xFFFULL),
+            Gaps::Text("%s of 0x%llx (size %d) maps a page of zeroes", Kind, Addr, Size), Rip);
+        char Key[48];
+        snprintf(Key, sizeof(Key), "%s of 0x%llx at ", Kind, (unsigned long long)Addr);
+        Stats::Count("unmapped_accesses", Key + UnicornEmu::DescribeAddress(Rip));
         MapZeroPage(Uc, Addr);
         return true;
     });

@@ -1,4 +1,5 @@
 #include "app/options.h"
+#include "app/scenario.h"
 
 #include <charconv>
 #include <filesystem>
@@ -27,7 +28,8 @@ struct OptionSpec {
     std::function<bool(Options&, const std::string&)> Apply;
 };
 
-static bool ParseSeconds(const std::string& text, int& out) {
+// A count or a number of seconds.
+static bool ParseCount(const std::string& text, int& out) {
     auto value = ParseNumber(text);
     if (!value || *value > 1000000) return false;
     out = (int)*value;
@@ -40,6 +42,8 @@ static const std::vector<OptionSpec>& Specs() {
             [](Options& o, const std::string& v) { o.ModuleDirectory = v; return !v.empty(); } },
         { "--out", "DIR", "logs, guest file system and registry (default: kevlar-out/<driver>)",
             [](Options& o, const std::string& v) { o.OutputDirectory = v; return !v.empty(); } },
+        { "--scenario", "FILE", "run the steps in FILE once DriverEntry returned: processes, handles, requests",
+            [](Options& o, const std::string& v) { o.ScenarioPath = v; return !v.empty(); } },
         { "--process", "NAME[:PID[:TID]]", "process the driver can find; repeatable",
             [](Options& o, const std::string& v) {
                 auto process = ProcessTable::Parse(v);
@@ -53,9 +57,15 @@ static const std::vector<OptionSpec>& Specs() {
                 return status.has_value();
             } },
         { "--timeout", "SECONDS", "stop after this time (default: 0, no limit)",
-            [](Options& o, const std::string& v) { return ParseSeconds(v, o.TimeoutSeconds); } },
+            [](Options& o, const std::string& v) { return ParseCount(v, o.TimeoutSeconds); } },
         { "--linger", "SECONDS", "wait this long for new threads once the driver is idle (default: 1)",
-            [](Options& o, const std::string& v) { return ParseSeconds(v, o.LingerSeconds); } },
+            [](Options& o, const std::string& v) { return ParseCount(v, o.LingerSeconds); } },
+        { "--json", nullptr, "also write events.jsonl: every call and log message as JSON, for tools",
+            [](Options& o, const std::string&) { return o.Json = true; } },
+        { "--call-events", "N", "with --json, record N calls per function, caller and result (default: 20, 0: all)",
+            [](Options& o, const std::string& v) { return ParseCount(v, o.MaxCallEvents); } },
+        { "--no-fold", nullptr, "write repeated log lines in full instead of counting them",
+            [](Options& o, const std::string&) { o.Fold = false; return true; } },
         { "--intel", nullptr, "identify the processor as an Intel Core i9-13900K",
             [](Options& o, const std::string&) { return o.IntelCpu = true; } },
         { "--no-seh", nullptr, "do not dispatch exceptions to the driver's handlers",
@@ -79,6 +89,7 @@ std::string UsageText(const std::string& program) {
     };
     for (auto& spec : Specs()) add(spec.Name + (spec.Argument ? std::string(" ") + spec.Argument : ""), spec.Help);
     add("--config FILE", "read options from a file, one per line");
+    text += "\nScenario steps (--scenario), one per line: SECONDS|+SECONDS ACTION ARGUMENTS\n" + Scenario::Help();
     return text;
 }
 

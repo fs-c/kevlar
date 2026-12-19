@@ -9,13 +9,13 @@
 #include <unordered_map>
 
 static std::shared_mutex Lock;
-static std::unordered_map<std::string, PVOID> Functions;
+static std::unordered_map<std::string, Provider::Function> Functions; // elements never move
 struct DataExport { uint64_t Address; size_t Size; };
 static std::unordered_map<std::string, DataExport> Data;
 
-void Provider::AddFuncImpl(const char* name, PVOID function) {
+void Provider::AddFunction(const char* name, PVOID handler, Signature info) {
     std::unique_lock Guard(Lock);
-    Functions[name] = function;
+    Functions[name] = { handler, info };
 }
 
 bool Provider::AddDataImpl(const char* name, const void* data, size_t size) {
@@ -34,7 +34,13 @@ bool Provider::AddDataImpl(const char* name, const void* data, size_t size) {
 PVOID Provider::FindFunction(const std::string& name) {
     std::shared_lock Guard(Lock);
     auto It = Functions.find(name);
-    return It == Functions.end() ? nullptr : It->second;
+    return It == Functions.end() ? nullptr : It->second.Handler;
+}
+
+const Provider::Function* Provider::FindFunctionInfo(const std::string& name) {
+    std::shared_lock Guard(Lock);
+    auto It = Functions.find(name);
+    return It == Functions.end() ? nullptr : &It->second;
 }
 
 uint64_t Provider::FindData(const std::string& name, size_t* size) {

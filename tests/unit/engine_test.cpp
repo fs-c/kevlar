@@ -5,10 +5,12 @@
 #include "engine/kernel_image.h"
 #include "engine/memory.h"
 #include "env/kuser_shared_data.h"
+#include "env/process_table.h"
 #include "env/system_info.h"
 #include "nt/nt_define.h"
 #include "pe/pe_file.h"
 #include "test_util.h"
+#include "win32/api.h"
 #include "win32/win32.h"
 
 #include <cstring>
@@ -157,6 +159,57 @@ TEST(KernelImage, FindsEntryPoints) {
     EXPECT_EQ(nothing.Interrupts[0].Handler, 0u);
 }
 
+// A kernel with a service table of RVAs as Windows 11 24H2 has it, and KiSystemServiceRepeat.
+TEST(KernelImage, InitializesServiceTable) {
+    const uint64_t base = 0xFFFFF80300000000;
+    const uint32_t count = 300, table = 0x3000, systemCall = 0x1000, descriptor = 0x5000, shadow = 0x5040;
+    std::vector<uint8_t> image(0x6000);
+    for (uint32_t i = 0; i < count; i++) {
+        uint32_t routine = 0x2000 + i * 0x10;
+        memcpy(&image[table + 4 * i], &routine, 4);
+        image[table + 4 * count + 4 + i] = (uint8_t)(i % 3 * 4); // 0, 1 or 2 stack arguments
+    }
+    memcpy(&image[table + 4 * count], &count, 4);
+    const uint8_t lea[] = { 0x4C, 0x8D, 0x15, 0, 0, 0, 0, 0x4C, 0x8D, 0x1D, 0, 0, 0, 0 };
+    size_t at = systemCall + 0x80;
+    memcpy(&image[at], lea, sizeof(lea));
+    int32_t first = (int32_t)(descriptor - (at + 7)), second = (int32_t)(shadow - (at + 14));
+    memcpy(&image[at + 3], &first, 4);
+    memcpy(&image[at + 10], &second, 4);
+
+    auto found = InitializeServiceTable(image.data(), image.size(), base, systemCall);
+    ASSERT_EQ(found.Table, table);
+    ASSERT_EQ(found.Routines.size(), count);
+    EXPECT_EQ(found.Routines[5], 0x2050u);
+    EXPECT_EQ(found.Descriptor, descriptor);
+    EXPECT_EQ(found.ShadowDescriptor, shadow);
+    // Compacted as at boot: (routine - table) << 4 | stack arguments
+    int32_t entry;
+    memcpy(&entry, &image[table + 4 * 5], 4);
+    EXPECT_EQ(entry, (int32_t)(((0x2050 - (int64_t)table) * 16) | 2));
+    uint64_t fields[4];
+    memcpy(fields, &image[descriptor], sizeof(fields));
+    EXPECT_EQ(fields[0], base + table);
+    EXPECT_EQ(fields[2], count);
+    EXPECT_EQ(fields[3], base + table + 4 * count + 4);
+
+    std::vector<uint8_t> empty(0x6000);
+    EXPECT_EQ(InitializeServiceTable(empty.data(), empty.size(), base, 0).Table, 0u);
+}
+
+TEST(KernelImage, ReadsSystemCallNumbers) {
+    std::vector<uint8_t> ntdll(0x3000);
+    const uint8_t stub[] = { 0x4C, 0x8B, 0xD1, 0xB8, 0x36, 0, 0, 0 };
+    memcpy(&ntdll[0x1000], stub, sizeof(stub));
+    memcpy(&ntdll[0x1020], stub, sizeof(stub));
+    ntdll[0x1024] = 0x0F;
+    auto numbers = ReadSystemCallNumbers(ntdll.data(), ntdll.size(),
+        { { 0x1000, "NtQuerySystemInformation" }, { 0x1020, "NtClose" }, { 0x1040, "NtNothing" }, { 0x1020 + 0, "NtClose" }, { 0x2000, "RtlFoo" } });
+    ASSERT_EQ(numbers.size(), 2u);
+    EXPECT_EQ(numbers[0x36], "NtQuerySystemInformation");
+    EXPECT_EQ(numbers[0x0F], "NtClose");
+}
+
 // ---- system information ----
 
 TEST(SharedData, StaticFields) {
@@ -173,6 +226,42 @@ TEST(SystemInfo, UnknownClassesFail) {
     EXPECT_STREQ(SystemInfo::ClassName(11), "SystemModuleInformation");
     auto result = SystemInfo::Query(0xFFFF, {}, [](auto&) { return 0; });
     EXPECT_EQ(result.Status, (NTSTATUS)STATUS_INVALID_INFO_CLASS);
+}
+
+TEST(SystemInfo, ProcessListHasThreads) {
+    std::string error;
+    ASSERT_TRUE(ProcessTable::Add({ { "game.exe", 0x1000, 0x1004 } }, error)) << error;
+    auto result = SystemInfo::Query(5, {}, [](auto&) { return 0x1000; });
+    ProcessTable::Reset();
+    ASSERT_EQ(result.Status, 0);
+    auto& data = result.Data;
+    auto get = [&](size_t at, auto value) {
+        memcpy(&value, &data[at], sizeof(value));
+        return value;
+    };
+    std::vector<std::pair<uint64_t, std::vector<uint64_t>>> processes; // pid, thread ids
+    for (size_t at = 0;;) {
+        uint32_t threads = get(at + 4, uint32_t());
+        std::vector<uint64_t> tids;
+        for (uint32_t t = 0; t < threads; t++) {
+            size_t thread = at + 0x100 + t * 0x50;
+            EXPECT_EQ(get(thread + 0x28, uint64_t()), get(at + 0x50, uint64_t())); // ClientId.UniqueProcess
+            tids.push_back(get(thread + 0x30, uint64_t()));
+        }
+        processes.push_back({ get(at + 0x50, uint64_t()), tids });
+        uint32_t next = get(at, uint32_t());
+        if (!next) {
+            EXPECT_EQ(at + 0x100 + threads * 0x50, data.size());
+            break;
+        }
+        EXPECT_EQ(next, 0x100 + threads * 0x50);
+        at += next;
+    }
+    ASSERT_EQ(processes.size(), 3u);
+    EXPECT_EQ(processes[0].first, 0u); // Idle, one thread per processor
+    EXPECT_EQ(processes[0].second.size(), GuestProcessorCount());
+    EXPECT_EQ(processes[1], (std::pair<uint64_t, std::vector<uint64_t>>{ 4, { 8 } }));
+    EXPECT_EQ(processes[2], (std::pair<uint64_t, std::vector<uint64_t>>{ 0x1000, { 0x1004 } }));
 }
 
 // ---- guest memory ----
@@ -230,4 +319,19 @@ TEST_F(MemoryTest, AllocationsDoNotTouch) {
     UnicornMem::FreePool(Uc, first);
     EXPECT_TRUE(UnicornMem::IsTracked(second));
     UnicornMem::FreePool(Uc, second);
+}
+
+// ---- the patched Unicorn ----
+
+TEST(Unicorn, CountsInstructions) {
+    uc_engine* uc = nullptr;
+    ASSERT_EQ(uc_open(UC_ARCH_X86, UC_MODE_64, &uc), UC_ERR_OK);
+    auto counter = uc_kevlar_insn_counter(uc);
+    ASSERT_NE(counter, nullptr);
+    const uint8_t code[] = { 0xB9, 0xE8, 0x03, 0, 0, 0xFF, 0xC9, 0x75, 0xFC, 0x90 }; // mov ecx, 1000; dec ecx; jnz $-2; nop
+    ASSERT_EQ(uc_mem_map(uc, 0x1000, 0x1000, UC_PROT_ALL), UC_ERR_OK);
+    ASSERT_EQ(uc_mem_write(uc, 0x1000, code, sizeof(code)), UC_ERR_OK);
+    ASSERT_EQ(uc_emu_start(uc, 0x1000, 0x1000 + sizeof(code), 0, 0), UC_ERR_OK);
+    EXPECT_EQ(*counter, 1 + 2 * 1000 + 1u);
+    uc_close(uc);
 }

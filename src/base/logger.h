@@ -7,6 +7,9 @@
 //
 // Messages can contain colour tags: {RED} {GRN} {YEL} {CYN} {MAG} {BLU} {WHT} {GRY} {RESET}.
 // They become ANSI colours on a terminal and are removed everywhere else.
+//
+// Repeated blocks of messages are folded into a note that says how often they repeated, see
+// RepeatFolder; events.jsonl (base/events.h) is not folded.
 class Logger {
 public:
     // See FormatHost() for the supported conversions. Callers supply the newline.
@@ -20,6 +23,7 @@ public:
     static void MarkThreadEnd(const char* reason);
 
     static void SetConsoleEnabled(bool enabled);
+    static void SetFolding(bool enabled); // default: on
     static void Close();
 
     // The message with colour tags replaced by ANSI codes, or removed.

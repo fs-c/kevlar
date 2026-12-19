@@ -10,10 +10,14 @@ struct Options {
     std::string DriverPath;
     std::string ModuleDirectory = "modules";
     std::string OutputDirectory; // empty: kevlar-out/<driver>
+    std::string ScenarioPath;    // empty: none
     std::vector<ProcessTable::Process> Processes;
     std::vector<uint32_t> OverriddenStatuses; // DriverEntry results that count as success
     int TimeoutSeconds = 0;                   // 0: none
     int LingerSeconds = 1;
+    bool Json = false;          // write events.jsonl
+    bool Fold = true;           // fold repeated log lines
+    int MaxCallEvents = 20;     // per function, caller and result; 0: no limit
     bool Diagnostics = false;
     bool ModuleReads = false;
     bool IntelCpu = false;

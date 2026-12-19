@@ -1,4 +1,6 @@
 #include "kernel/nt/nt_registry.h"
+#include "engine/gaps.h"
+#include "engine/clock.h"
 #include "env/virtual_registry.h"
 
 // Full NT path of the key named by guest OBJECT_ATTRIBUTES.
@@ -36,7 +38,7 @@ static NTSTATUS OpenKey(PHANDLE KeyHandle, OBJECT_ATTRIBUTES* ObjectAttributes) 
     if (VirtualReg::KeyExists(Path)) {
         Status = STATUS_SUCCESS;
     } else if ((StartsWith(Path, L"\\Registry\\Machine\\BCD") || StartsWith(Path, L"\\Registry\\User\\")) && VirtualReg::CreateKey(Path)) {
-        Logger::Log("{YEL}\tCreating %ls, which every system has{RESET}\n", Path.c_str());
+        Gaps::Report(Gaps::Kind::Invented, "registry key every system has", Gaps::Text("%ls", Path.c_str()));
         PopulateBcdElement(Path);
         Status = STATUS_SUCCESS;
     }
@@ -166,7 +168,7 @@ static NTSTATUS WriteKeyInformation(const std::wstring& Path, uint32_t InfoClass
     InformationWriter Out;
     auto Name = InfoClass == 3 ? Path : Path.substr(Path.find_last_of(L'\\') + 1);
     auto NameBytes = (uint32_t)(Name.size() * sizeof(wchar_t));
-    int64_t LastWriteTime = GetSystemTimeAsNtTime();
+    int64_t LastWriteTime = GuestClock::BootTime();
 
     if (InfoClass == 3) { // KeyNameInformation
         Out.Add(NameBytes);

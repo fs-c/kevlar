@@ -1,4 +1,6 @@
 #include "nt/common.h"
+#include "kernel/callbacks.h"
+#include "engine/gaps.h"
 #include "kernel/ob/ob_object.h"
 #include "kernel/nt/nt_memory.h"
 #include "kernel/nt/nt_file.h"
@@ -42,7 +44,7 @@ NTSTATUS h_ObOpenObjectByPointer(PVOID Object, ULONG HandleAttributes, PVOID Pas
 }
 
 NTSTATUS h_ObQueryNameString(PVOID Object, PVOID ObjectNameInfo, ULONG Length, PULONG ReturnLength) {
-    Logger::Log("{YEL}\tUnimplemented function call detected{RESET}\n");
+    Gaps::Report(Gaps::Kind::Unimplemented, "ObQueryNameString", "returning success without a name");
     return STATUS_SUCCESS;
 }
 
@@ -107,15 +109,29 @@ NTSTATUS h_ObReferenceObjectByHandle(HANDLE handle, ACCESS_MASK DesiredAccess, _
     return STATUS_SUCCESS;
 }
 
-//todo more logic required
+// OB_CALLBACK_REGISTRATION: Version, OperationRegistrationCount, Altitude, RegistrationContext,
+// then an array of OB_OPERATION_REGISTRATION: ObjectType (POBJECT_TYPE*), Operations, Pre, Post.
 NTSTATUS h_ObRegisterCallbacks(PVOID CallbackRegistration, PVOID* RegistrationHandle) {
-    auto HostRegHandle = UcPtr(RegistrationHandle);
-    *HostRegHandle = (PVOID)0xDEADBEEFCAFE;
+    auto Read = [](uint64_t Address, auto& Out) { return uc_mem_read(CurrentEngine(), Address, &Out, sizeof(Out)) == UC_ERR_OK; };
+    uint64_t Registration = (uint64_t)CallbackRegistration, Context = 0, Operations = 0;
+    uint16_t Count = 0;
+    if (!Read(Registration + 2, Count) || !Read(Registration + 0x18, Context) || !Read(Registration + 0x20, Operations) || !Count || Count > 16)
+        return STATUS_INVALID_PARAMETER;
+    uint64_t Handle = UnicornMem::AllocatePool(CurrentEngine(), 0x40);
+    for (uint16_t I = 0; I < Count; I++) {
+        uint64_t Entry = Operations + I * 0x20, TypePointer = 0, Type = 0, Pre = 0, Post = 0;
+        uint32_t Ops = 0;
+        if (!Read(Entry, TypePointer) || !Read(Entry + 8, Ops) || !Read(Entry + 0x10, Pre) || !Read(Entry + 0x18, Post)) return STATUS_INVALID_PARAMETER;
+        Read(TypePointer, Type);
+        Callbacks::Register({ .Type = Callbacks::Kind::Object, .Routine = Pre, .Context = Context, .ObjectType = Type, .Operations = Ops,
+            .PostRoutine = Post, .Handle = Handle });
+    }
+    if (auto HostRegHandle = UcPtr(RegistrationHandle)) *HostRegHandle = (PVOID)Handle;
     return STATUS_SUCCESS;
 }
 
 void h_ObUnRegisterCallbacks(PVOID RegistrationHandle) {
-
+    while (Callbacks::Unregister(Callbacks::Kind::Object, (uint64_t)RegistrationHandle)) {}
 }
 
 void* h_ObGetFilterVersion(void* arg) { return 0; }

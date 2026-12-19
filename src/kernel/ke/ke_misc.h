@@ -1,4 +1,5 @@
 #pragma once
+#include "kernel/ke/ke_apc.h"
 #include "nt/common.h"
 
 _ETHREAD* h_KeGetCurrentThread();
@@ -15,10 +16,7 @@ void h_KfLowerIrql(UCHAR NewIrql);
 LARGE_INTEGER h_KeQueryPerformanceCounter(PLARGE_INTEGER PerformanceFrequency);
 void h_KeStackAttachProcess(void* Process, void* ApcState);
 void h_KeUnstackDetachProcess(void* ApcState);
-void h_KeInitializeApc(_KAPC* Apc, _KTHREAD* Thread, uint8_t Environment, void* KernelRoutine, void* RundownRoutine, void* NormalRoutine, uint8_t ApcMode, void* NormalContext);
-BOOLEAN h_KeInsertQueueApc(_KAPC* Apc, void* SystemArgument1, void* SystemArgument2, uint8_t Increment);
 BOOLEAN h_KeTestAlertThread(uint8_t AlertMode);
 BOOLEAN h_KeAlertThread(void* Thread, uint8_t AlertMode);
 uint64_t h_KeQueryActiveProcessorCountEx(uint16_t GroupNumber);
 void h_KeQuerySystemTimePrecise(PLARGE_INTEGER CurrentTime);
-BOOLEAN h_KeRemoveQueueApc(_KAPC* Apc);

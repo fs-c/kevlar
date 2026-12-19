@@ -24,6 +24,20 @@ EXPORTS
     KeInitializeDpc
     KeIpiGenericCall
     ExRaiseStatus
+    PsSetCreateProcessNotifyRoutineEx
+    PsSetCreateThreadNotifyRoutine
+    PsSetLoadImageNotifyRoutine
+    ObRegisterCallbacks
+    PsGetCurrentProcessId
+    PsGetProcessId
+    IoCreateDevice
+    IoCreateSymbolicLink
+    IofCompleteRequest
+    PsLookupThreadByThreadId
+    PsGetCurrentThreadId
+    KeInitializeApc
+    KeInsertQueueApc
+    PsProcessType DATA
     KevlarNoSuchFunction
     __C_specific_handler
     NtBuildNumber DATA

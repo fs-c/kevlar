@@ -19,12 +19,14 @@ cmake --build build
 ctest --test-dir build
 ```
 
-Unicorn and Zydis are used from the system if they are installed and fetched otherwise.
+Unicorn is fetched and patched (`cmake/patches`): one patch counts executed instructions for
+the guest's clock, the other keeps memory hooks from slowing down every write. Zydis is used
+from the system if it is installed and fetched otherwise.
 
 | CMake option         | Default    | Meaning                                       |
 | -------------------- | ---------- | --------------------------------------------- |
 | `KEVLAR_BUILD_TESTS` | `ON`       | build the tests (fetches GoogleTest)          |
-| `KEVLAR_SYSTEM_DEPS` | `ON`       | prefer installed copies of Unicorn and Zydis  |
+| `KEVLAR_SYSTEM_DEPS` | `ON`       | prefer an installed Zydis                     |
 | `KEVLAR_ARCH`        | `native`   | value for `-march`                            |
 
 ## Running
@@ -41,8 +43,10 @@ KEVLAR runs until `DriverEntry` returned, all threads ended and no timer is pend
 
 | Path           | Contents                                                              |
 | -------------- | --------------------------------------------------------------------- |
-| `kevlar.log`   | the complete log, as printed                                          |
+| `kevlar.log`   | the log, as printed                                                   |
 | `threads/`     | the same, split by thread                                             |
+| `summary.json` | counts for the whole run, see below                                   |
+| `events.jsonl` | calls and log messages as JSON (`--json`)                             |
 | `vfs/`         | the guest's file system, `vfs/C` is `C:\`                             |
 | `vreg/`        | the guest's registry, one directory per key                           |
 | `modreads.tsv` | reads of system modules (`--modreads`)                                |
@@ -67,10 +71,70 @@ failed or did not return, and 3 if KEVLAR itself crashed.
 build/kevlar --config driver.conf --timeout 60 example.sys
 ```
 
+### Scenarios: what happens on the system
+
+Drivers that watch the system wait for events: processes and threads that start and end,
+images that load, handles that are opened, requests from their user-mode service. A scenario
+makes them happen. `--scenario FILE` runs its steps once `DriverEntry` returned, each at a guest
+time in seconds after that (`+N`: after the previous step):
+
+```
+# time  action         arguments
+1       process-start  game.exe pid=0x1000 tid=0x1004 path="\Device\HarddiskVolume3\Games\game.exe"
++0.5    image-load     0x1000 "\Device\HarddiskVolume3\Games\engine.dll" size=0x200000
++0.5    handle-open    0x1000 by=0x2000 access=0x1fffff
++1      open           \\.\Example by=0x2000
++0.1    ioctl          \\.\Example 0x222004 in=00112233 out=0x100 by=0x2000
++0.1    write          \\.\Example 0102030405 by=0x2000
++5      process-exit   0x1000
+```
+
+`by=PID` runs a step in the context of that process: the callbacks and dispatch routines see it
+as the current process. `process-start` calls the image, process and thread callbacks, honors a
+callback that denies the start, and adds the process to the process list; `handle-open` calls
+the object callbacks and reports the access they leave. `open`, `read`, `write`, `ioctl` and
+`close` send IRPs to a device the driver created, by its name or symbolic link. `kevlar --help`
+lists all actions. Each step's outcome is logged as `[scenario ...]`, written to `events.jsonl`
+and listed in `summary.json` (`"scenario"`), including the data a request returned.
+
+### Gaps
+
+Where the emulation differs from Windows, it says so. Places that invent data, ignore a
+request, lack an implementation or never deliver what Windows would (APCs, callbacks that no
+event triggered, devices that received no request) log a line starting with `[gap]`, the first
+three times for each kind, and count it with the code involved. The end of `kevlar.log` lists all
+gaps, most frequent first, and `summary.json` has them under `"gaps"` with an example and the
+callers. They show what to implement next for a driver:
+
+```
+6 gaps, most frequent first (details in summary.json):
+       106  unimplemented port I/O: PCI configuration address (0xcf8-0xcfb)
+        53  undelivered   APC delivery
+         8  invented      physical addresses
+```
+
+### Output for tools and agents
+
+`summary.json` is always written. It holds how the run ended, `DriverEntry`'s result, the
+threads, the gaps, the callbacks the driver registered and how often they were called, its
+dispatch routines, the outcome of each scenario step, and every kernel function the driver
+called: how often, with which results, and from where. It also counts exceptions, accesses to unmapped memory, port I/O, MSR accesses, RDTSC
+and CPUID, by location. Start here to see what a driver spends its time on.
+
+With `--json`, `events.jsonl` has one JSON object per line: each call of a kernel function with
+its arguments, result and the messages its handler logged, log messages, and thread starts and
+ends. Every event carries the guest thread id and the guest time in microseconds. A call with
+the same function, caller and result is recorded 20 times (`--call-events`), and counted in
+`summary.json` after that.
+
+Drivers that poll write the same lines over and over. In `kevlar.log`, a block of lines that
+repeats is written twice and then counted: `(the last 10 lines repeated 94 more times)`.
+`--no-fold` turns that off.
+
 ### Debugging a run
 
-- The log names calls without a handler (`Import without a handler`, `No handler for`), and they
-  return 0. A driver that takes a wrong turn often does so right after one of these.
+- Calls without a handler are gaps (`[gap] unimplemented ntoskrnl.exe!...`), and they return 0. A
+  driver that takes a wrong turn often does so right after a gap.
 - `--diag` logs every call with its arguments, reads of kernel structures, and the last
   instructions before a failure. Expect it to be an order of magnitude slower.
 
@@ -78,11 +142,12 @@ build/kevlar --config driver.conf --timeout 60 example.sys
 
 | Directory          | Contents                                                             |
 | ------------------ | -------------------------------------------------------------------- |
-| `src/app`          | command line options                                                 |
+| `src/app`          | command line options, scenarios                                      |
+| `src/base`         | logging, `events.jsonl`, JSON                                        |
 | `src/engine`       | the emulator: CPU state, hooks, memory, threads, exceptions          |
 | `src/env`          | what the guest finds: processes, files, registry, modules, structures |
 | `src/exports`      | which handler implements which kernel function; exported variables   |
-| `src/kernel`       | the handlers, by kernel component (`ke`, `mm`, `io`, ...)            |
+| `src/kernel`       | the handlers, by kernel component (`ke`, `mm`, `io`, ...); callbacks |
 | `src/nt`           | Windows kernel types and status codes                                |
 | `src/pe`           | PE images                                                            |
 | `src/win32`        | the Win32 functions that handlers use, implemented on POSIX          |
@@ -116,8 +181,23 @@ library's wide character functions do not work with that; `src/win32` has replac
 
 - Kernel structures and version numbers are those of Windows 11 24H2 (build 26100).
 - There are no interrupts and no IRQLs, and APCs are not delivered.
-- Nothing sends requests to the driver: its dispatch routines, process and image callbacks, and
-  minifilter callbacks are registered but never called.
-- Processes are entries in a list. They have no address space, PEB or modules.
+- Only scenarios send requests to the driver and trigger its process, thread, image and object
+  callbacks. Minifilter, registry and other callbacks are recorded but never called.
+- Processes are entries in a list. They have no address space, PEB or modules; the images a
+  scenario loads exist only in the callbacks' arguments.
 - The minifilter functions that read files or query volumes return empty data.
-- Emulated code can detect the emulation, for instance through timing.
+- Emulated code can detect the emulation in many ways. Timing is not one of them, see below.
+- Code that one thread changes through host memory (`MmUnmapIoSpace`, for instance) can keep
+  running in its old form on other threads.
+
+## Time
+
+The guest's time does not come from the host's clock. Each executed instruction takes one cycle
+at 3 GHz, a call of a kernel function takes 1000, RDTSC 25 and CPUID between 120 and 199.
+RDTSC, `KeQueryPerformanceCounter`, `KUSER_SHARED_DATA`, the hypervisor's reference TSC page
+and the timeouts of waits and timers all derive from that count, so they agree with each other
+and with the amount of code that ran, however slowly it was emulated. A timing check sees a
+fast machine.
+
+When no guest thread runs, because all wait, time skips to the next timeout. A driver that
+sleeps for a minute does so in a few milliseconds.

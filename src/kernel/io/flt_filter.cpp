@@ -1,12 +1,14 @@
 #include "kernel/io/flt_filter.h"
+#include "kernel/callbacks.h"
+#include "engine/gaps.h"
 #include "kernel/nt/nt_file.h"
 #include <atomic>
 #include "kernel/ps/ps_process.h"
 #include <atomic>
 
 NTSTATUS h_FltRegisterFilter(PVOID Driver, PVOID Registration, PVOID* RetFilter) {
-    Logger::Log("{GRN}FltRegisterFilter called{RESET}\n");
     uint64_t FakeFilter = UnicornMem::AllocateVariable(CurrentEngine(), 0x200, "FakeFilter");
+    Callbacks::Register({ .Type = Callbacks::Kind::Filter, .Routine = (uint64_t)Registration, .Handle = FakeFilter }); // FLT_REGISTRATION
     if (RetFilter) {
         auto HostRetFilter = UcPtr(RetFilter);
         *HostRetFilter = (PVOID)FakeFilter;
@@ -20,7 +22,7 @@ NTSTATUS h_FltStartFiltering(PVOID Filter) {
 }
 
 NTSTATUS h_FltUnregisterFilter(PVOID Filter) {
-    Logger::Log("{CYN}FltUnregisterFilter called{RESET}\n");
+    Callbacks::Unregister(Callbacks::Kind::Filter, (uint64_t)Filter);
     return 0;
 }
 
@@ -56,7 +58,7 @@ PVOID h_FltGetRoutineAddress(const char* FltRoutineName) {
     }
 
     static PVOID GenericFltStub = (PVOID)(uint64_t(*)(uint64_t,uint64_t,uint64_t,uint64_t))[](uint64_t A1, uint64_t A2, uint64_t A3, uint64_t A4) -> uint64_t {
-        Logger::Log("{YEL}\t[FLT-STUB] unimplemented filter routine called a1=%llx a2=%llx{RESET}\n", A1, A2);
+        Gaps::Report(Gaps::Kind::Unimplemented, "filter manager routine with an unreadable name", Gaps::Text("a1=%llx a2=%llx, returning 0", A1, A2));
         return 0;
     };
     static std::atomic<int> FltStubCounter{0};

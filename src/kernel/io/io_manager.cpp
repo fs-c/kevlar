@@ -1,10 +1,12 @@
 #include "kernel/io/io_manager.h"
 #include "kernel/io/irp_dispatch.h"
+#include "kernel/io/io_device.h"
 #include "engine/engine.h"
 #include "engine/memory.h"
 #include "engine/threading.h"
 #include "nt/ntoskrnl_struct.h"
 #include "base/logger.h"
+#include "base/json.h"
 
 std::unordered_map<uint64_t, IoManager::IrpCompletionInfo> CompletionMap;
 std::mutex CompletionLock;
@@ -112,6 +114,26 @@ uint64_t ReadDispatchRoutine(_DRIVER_OBJECT* DrvObjHost, UCHAR MajorFunction) {
     return (uint64_t)DrvObjHost->MajorFunction[MajorFunction];
 }
 
+std::string IoManager::DispatchRoutinesJson() {
+    static const char* const Names[28] = { "create", "create_named_pipe", "close", "read", "write", "query_information",
+        "set_information", "query_ea", "set_ea", "flush_buffers", "query_volume_information", "set_volume_information",
+        "directory_control", "file_system_control", "device_control", "internal_device_control", "shutdown", "lock_control",
+        "cleanup", "create_mailslot", "query_security", "set_security", "power", "system_control", "device_change",
+        "query_quota", "set_quota", "pnp" };
+    auto Driver = (_DRIVER_OBJECT*)UnicornMem::UcToHost(DRIVER_OBJ_BASE_UC);
+    Json::Object Routines;
+    std::string Text;
+    for (UCHAR Major = 0; Driver && Major < 28; Major++) {
+        uint64_t Routine = ReadDispatchRoutine(Driver, Major);
+        if (!Routine) continue;
+        auto Where = UnicornEmu::DescribeAddress(Routine);
+        Routines.Add(Names[Major], Json::String(Where));
+        Text += std::string(Text.empty() ? "" : ", ") + Names[Major] + " " + Where;
+    }
+    if (!Text.empty()) Logger::Log("{CYN}Dispatch routines: %s{RESET}\n", Text.c_str());
+    return Routines.Str();
+}
+
 void CompletionMapInsert(uint64_t IrpUcAddr, HANDLE Event) {
     std::lock_guard<std::mutex> Guard(CompletionLock);
     CompletionMap[IrpUcAddr] = { Event, 0, 0, false };
@@ -134,6 +156,7 @@ bool CompletionMapRead(uint64_t IrpUcAddr, NTSTATUS* OutStatus, ULONG_PTR* OutIn
 }
 
 static IoManager::DispatchResult DispatchSimpleIrpSeh(uint64_t DeviceObjUcAddr, uint64_t FileObjUcAddr, UCHAR MajorFunction) {
+    DeviceTracker::CountRequest(DeviceObjUcAddr);
     IoManager::DispatchResult Result = {};
     Result.Status = KEVLAR_STATUS_INTERNAL_ERROR;
     Result.Information = 0;

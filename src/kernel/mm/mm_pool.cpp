@@ -1,4 +1,5 @@
 #include "nt/common.h"
+#include "engine/gaps.h"
 #include "kernel/mm/mm_pool.h"
 
 void* hM_AllocPool(uint32_t pooltype, size_t size);
@@ -38,6 +39,7 @@ unsigned long long h_MmGetPhysicalAddress(uint64_t BaseAddress) {
         if (BaseAddress == Entry.Virtual) Physical = Entry.Physical;
     if (BaseAddress && BaseAddress == AllocatedContiguous) Physical = 0xb0000000;
     Logger::Log("{BLU}\tMmGetPhysicalAddress: 0x%llx -> 0x%llx caller=drv+0x%llx{RESET}\n", BaseAddress, Physical, CallerRva());
+    Gaps::Report(Gaps::Kind::Invented, "physical addresses", Gaps::Text("MmGetPhysicalAddress(0x%llx) -> 0x%llx, which is not RAM", BaseAddress, Physical));
     return Physical;
 }
 

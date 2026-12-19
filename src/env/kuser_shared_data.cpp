@@ -1,5 +1,6 @@
 #include "env/kuser_shared_data.h"
 
+#include "engine/clock.h"
 #include "win32/win32.h"
 
 #include <cstring>
@@ -8,8 +9,6 @@ template <class T> static void Put(uint8_t* page, uint32_t offset, T value) { me
 
 void Kusd::WriteStaticFields(uint8_t* page) {
     static const wchar_t kRoot[] = L"C:\\Windows";
-    LARGE_INTEGER frequency;
-    QueryPerformanceFrequency(&frequency);
 
     Put<uint32_t>(page, kTickCountMultiplier, 0x0FA00000); // 15.625 ms per tick
     Put<uint16_t>(page, kImageNumberLow, 0x8664);          // machine types of images that can run
@@ -22,7 +21,7 @@ void Kusd::WriteStaticFields(uint8_t* page) {
     Put<uint32_t>(page, kNtMajorVersion, kMajorVersion);
     Put<uint32_t>(page, kNtMinorVersion, kMinorVersion);
     Put<uint32_t>(page, kSuiteMask, 0x110); // terminal services, single user
-    Put<int64_t>(page, kQpcFrequency, frequency.QuadPart);
+    Put<int64_t>(page, kQpcFrequency, GuestClock::kQpcFrequency);
     Put<uint32_t>(page, kActiveProcessorCount, GuestProcessorCount());
     Put<uint8_t>(page, kActiveGroupCount, 1);
 }

@@ -1,40 +1,32 @@
 # Third-party dependencies.
 #
-# Installed copies are used when they are found (pkg-config for Unicorn, a CMake
-# package for Zydis). Anything missing is fetched at a pinned release and built
-# statically. Set KEVLAR_SYSTEM_DEPS=OFF to always use the pinned versions.
+# Unicorn is always fetched at a pinned release and patched (see patches/). Zydis is
+# used from the system if a CMake package is found; set KEVLAR_SYSTEM_DEPS=OFF to
+# always use the pinned version. Everything fetched is built statically.
 include(FetchContent)
 
-option(KEVLAR_SYSTEM_DEPS "Prefer installed Unicorn and Zydis over fetched ones" ON)
+option(KEVLAR_SYSTEM_DEPS "Prefer an installed Zydis over a fetched one" ON)
 
 set(KEVLAR_UNICORN_VERSION 2.1.4)
 set(KEVLAR_ZYDIS_VERSION 4.1.1)
 set(KEVLAR_GTEST_VERSION 1.17.0)
 
 # --- Unicorn ----------------------------------------------------------------
-if(KEVLAR_SYSTEM_DEPS)
-  find_package(PkgConfig QUIET)
-  if(PkgConfig_FOUND)
-    pkg_check_modules(UNICORN QUIET IMPORTED_TARGET "unicorn>=${KEVLAR_UNICORN_VERSION}")
-  endif()
-endif()
-
-if(UNICORN_FOUND)
-  message(STATUS "Unicorn ${UNICORN_VERSION} (installed)")
-  add_library(kevlar_unicorn ALIAS PkgConfig::UNICORN)
-else()
-  message(STATUS "Unicorn ${KEVLAR_UNICORN_VERSION} (fetched)")
-  set(UNICORN_ARCH "x86" CACHE STRING "Enabled unicorn architectures" FORCE)
-  set(UNICORN_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-  set(UNICORN_INSTALL OFF CACHE BOOL "" FORCE)
-  FetchContent_Declare(unicorn
-    GIT_REPOSITORY https://github.com/unicorn-engine/unicorn.git
-    GIT_TAG ${KEVLAR_UNICORN_VERSION}
-    GIT_SHALLOW TRUE
-    EXCLUDE_FROM_ALL SYSTEM)
-  FetchContent_MakeAvailable(unicorn)
-  add_library(kevlar_unicorn ALIAS unicorn)
-endif()
+# The patches add an instruction counter, which the guest's clock is based on, and
+# let writes to mapped memory take the fast path while hooks for unmapped memory exist.
+message(STATUS "Unicorn ${KEVLAR_UNICORN_VERSION} (fetched, patched)")
+set(UNICORN_ARCH "x86" CACHE STRING "Enabled unicorn architectures" FORCE)
+set(UNICORN_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(UNICORN_INSTALL OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(unicorn
+  GIT_REPOSITORY https://github.com/unicorn-engine/unicorn.git
+  GIT_TAG ${KEVLAR_UNICORN_VERSION}
+  GIT_SHALLOW TRUE
+  PATCH_COMMAND ${CMAKE_COMMAND} -DPATCH_DIR=${CMAKE_CURRENT_LIST_DIR}/patches -DPATTERN=unicorn-*.patch
+                -P ${CMAKE_CURRENT_LIST_DIR}/ApplyPatches.cmake
+  EXCLUDE_FROM_ALL SYSTEM)
+FetchContent_MakeAvailable(unicorn)
+add_library(kevlar_unicorn ALIAS unicorn)
 
 # --- Zydis ------------------------------------------------------------------
 if(KEVLAR_SYSTEM_DEPS)

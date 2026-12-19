@@ -1,4 +1,5 @@
 #include "nt/common.h"
+#include "kernel/callbacks.h"
 #include "kernel/ex/ex_misc.h"
 
 NTSTATUS h_ExCreateCallback(void* CallbackObject, void* ObjectAttributes, bool Create, bool AllowMultipleCallbacks) {
@@ -13,6 +14,8 @@ NTSTATUS h_ExCreateCallback(void* CallbackObject, void* ObjectAttributes, bool C
 }
 
 PVOID h_ExRegisterCallback(PVOID CallbackObject, PVOID CallbackFunction, PVOID CallbackContext) {
+    Callbacks::Register({ .Type = Callbacks::Kind::Other, .Routine = (uint64_t)CallbackFunction, .Context = (uint64_t)CallbackContext,
+        .Handle = (uint64_t)CallbackObject });
     return CallbackObject;
 }
 

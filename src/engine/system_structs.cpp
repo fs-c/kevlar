@@ -2,7 +2,7 @@
 #include "base/logger.h"
 #include "engine/engine_internal.h"
 #include "engine/memory.h"
-#include "engine/timing_spoof.h"
+#include "engine/clock.h"
 #include "env/kuser_shared_data.h"
 #include "exports/ntoskrnl_provider.h"
 
@@ -66,13 +66,6 @@ bool UnicornEmu::MapKuserSharedData() {
     if (!KusdBlock || !HyperspaceBlock || !HypervisorSharedPageBlock) return false;
 
     Kusd::WriteStaticFields(KusdBlock);
-    UpdateKusdTimeValues();
-    StartKusdUpdater();
-
-    // Time in 100 ns units is (QPC * multiplier >> 32) + bias.
-    LARGE_INTEGER Frequency;
-    QueryPerformanceFrequency(&Frequency);
-    uint64_t Multiplier = (uint64_t)(((unsigned __int128)10000000 << 32) / (uint64_t)Frequency.QuadPart);
-    memcpy(HypervisorSharedPageBlock + 0x08, &Multiplier, sizeof(Multiplier));
+    GuestClock::Start(KusdBlock, HypervisorSharedPageBlock);
     return true;
 }

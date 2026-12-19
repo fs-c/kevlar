@@ -1,4 +1,5 @@
 #include "kernel/ob/ob_directory.h"
+#include "engine/gaps.h"
 #include "env/kernel_structs.h"
 
 struct DirectoryEntry {
@@ -63,7 +64,7 @@ uint64_t ObjectDirectory::GetDriverObject(const std::wstring& Name) {
         Host->DriverStart = (PVOID)Module->Base;
         Host->DriverSize = Module->Size;
     }
-    Logger::Log("{GRY}\tMade up a driver object for %ls at 0x%llx{RESET}\n", Name.c_str(), Object);
+    Gaps::Report(Gaps::Kind::Invented, "driver object of another driver", Gaps::Text("%ls at 0x%llx", Name.c_str(), Object));
     return Object;
 }
 

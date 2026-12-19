@@ -1,5 +1,7 @@
 // Interrupts and exceptions raised by guest instructions, and privileged I/O.
 #include "base/logger.h"
+#include "engine/gaps.h"
+#include "engine/stats.h"
 #include "engine/engine_internal.h"
 #include "engine/instruction_emulator.h"
 
@@ -119,17 +121,45 @@ void UnicornEmu::Hooks::OnInterrupt(uc_engine* Uc, uint32_t IntNo, void*) {
 
 void UnicornEmu::Hooks::OnSyscall(uc_engine* Uc, void*) {
     uint64_t Rip = ReadReg(Uc, UC_X86_REG_RIP);
-    Logger::Log("{YEL}SYSCALL %llu at %s: returning STATUS_NOT_SUPPORTED{RESET}\n", ReadReg(Uc, UC_X86_REG_RAX), DescribeAddress(Rip).c_str());
+    uint64_t Number = ReadReg(Uc, UC_X86_REG_RAX);
+    auto Name = SystemServiceNames.contains((uint32_t)Number) ? SystemServiceNames[(uint32_t)Number] : "system service " + std::to_string(Number);
+    Gaps::Report(Gaps::Kind::Unimplemented, "SYSCALL " + Name, "returns STATUS_NOT_SUPPORTED", Rip);
+    Stats::Count("syscalls", std::to_string(ReadReg(Uc, UC_X86_REG_RAX)) + " at " + DescribeAddress(Rip));
     WriteReg(Uc, UC_X86_REG_RAX, 0xC00000BB);
     WriteReg(Uc, UC_X86_REG_R11, ReadReg(Uc, UC_X86_REG_RFLAGS));
     WriteReg(Uc, UC_X86_REG_RCX, Rip + 2);
 }
 
-uint32_t UnicornEmu::Hooks::OnIn(uc_engine*, uint32_t Port, int Size, void*) {
-    Logger::Log("{GRY}IN port 0x%x size %d{RESET}\n", Port, Size);
+// The device behind the ports that drivers commonly use; one gap per device. Other ports are
+// grouped by 0x1000, as devices decode ranges of them.
+static std::string PortGap(uint32_t Port) {
+    struct Range { uint32_t First, Last; const char* Name; };
+    static const Range Ranges[] = {
+        { 0x20, 0x21, "PIC" }, { 0xA0, 0xA1, "PIC" }, { 0x40, 0x43, "PIT" }, { 0x60, 0x60, "keyboard controller" },
+        { 0x64, 0x64, "keyboard controller" }, { 0x70, 0x71, "CMOS/RTC" }, { 0x80, 0x80, "POST code" }, { 0xB2, 0xB3, "SMI command" },
+        { 0x3F8, 0x3FF, "COM1" }, { 0xCF8, 0xCFB, "PCI configuration address" }, { 0xCFC, 0xCFF, "PCI configuration data" },
+        { 0x5658, 0x5658, "VMware backdoor" },
+    };
+    for (auto& R : Ranges)
+        if (Port >= R.First && Port <= R.Last) return Gaps::Text("port I/O: %s (0x%x-0x%x)", R.Name, R.First, R.Last);
+    return Gaps::Text("port I/O: 0x%x-0x%x", Port & ~0xFFFu, Port | 0xFFFu);
+}
+
+static void ReportPort(uc_engine* Uc, const char* Direction, uint32_t Port, int Size, const std::string& Detail) {
+    Gaps::Report(Gaps::Kind::Unimplemented, PortGap(Port), Gaps::Text("%s 0x%x size %d", Direction, Port, Size) + Detail, ReadReg(Uc, UC_X86_REG_RIP));
+}
+
+uint32_t UnicornEmu::Hooks::OnIn(uc_engine* Uc, uint32_t Port, int Size, void*) {
+    ReportPort(Uc, "IN", Port, Size, ", reads 0");
+    char Key[32];
+    snprintf(Key, sizeof(Key), "IN 0x%x size %d", Port, Size);
+    Stats::Count("port_io", Key);
     return 0;
 }
 
-void UnicornEmu::Hooks::OnOut(uc_engine*, uint32_t Port, int Size, uint32_t Value, void*) {
-    Logger::Log("{GRY}OUT port 0x%x size %d value 0x%x{RESET}\n", Port, Size, Value);
+void UnicornEmu::Hooks::OnOut(uc_engine* Uc, uint32_t Port, int Size, uint32_t Value, void*) {
+    ReportPort(Uc, "OUT", Port, Size, Gaps::Text(", value 0x%x is dropped", Value));
+    char Key[32];
+    snprintf(Key, sizeof(Key), "OUT 0x%x size %d", Port, Size);
+    Stats::Count("port_io", Key);
 }

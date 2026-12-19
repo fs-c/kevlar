@@ -1,4 +1,5 @@
 #include "kernel/nt/nt_file.h"
+#include "engine/gaps.h"
 #include "env/virtual_fs.h"
 #include "env/virtual_registry.h"
 #include "kernel/nt/nt_memory.h"
@@ -92,7 +93,7 @@ NTSTATUS h_ZwSetInformationFile(HANDLE FileHandle, PVOID IoStatusBlock, PVOID Fi
             if (!SetFileLength(FileHandle, Value)) Status = STATUS_ACCESS_DENIED;
             break;
         default:
-            Logger::Log("{YEL}\tZwSetInformationFile: class %d is ignored{RESET}\n", (int)FileInformationClass);
+            Gaps::Report(Gaps::Kind::Ignored, Gaps::Text("ZwSetInformationFile class %d", (int)FileInformationClass));
         }
     }
     WriteIoStatus(IoStatusBlock, Status, 0);
@@ -102,8 +103,8 @@ NTSTATUS h_ZwSetInformationFile(HANDLE FileHandle, PVOID IoStatusBlock, PVOID Fi
 NTSTATUS h_ZwDeviceIoControlFile(HANDLE FileHandle, HANDLE Event, PVOID ApcRoutine, PVOID ApcContext, PVOID IoStatusBlock, ULONG IoControlCode,
     PVOID InputBuffer, ULONG InputBufferLength, PVOID OutputBuffer, ULONG OutputBufferLength) {
     WriteIoStatus(IoStatusBlock, STATUS_SUCCESS, 0);
-    Logger::Log("{YEL}\tZwDeviceIoControlFile: handle=%p ioctl=0x%x in=%u out=%u (not implemented, reporting success){RESET}\n",
-        FileHandle, IoControlCode, InputBufferLength, OutputBufferLength);
+    Gaps::Report(Gaps::Kind::Unimplemented, "ZwDeviceIoControlFile", Gaps::Text("handle=%p ioctl=0x%x in=%u out=%u, reporting success",
+        FileHandle, IoControlCode, InputBufferLength, OutputBufferLength));
     return STATUS_SUCCESS;
 }
 
@@ -127,7 +128,7 @@ NTSTATUS h_NtQueryDirectoryFile(HANDLE FileHandle, HANDLE Event, PVOID ApcRoutin
     BOOLEAN ReturnSingleEntry, PUNICODE_STRING FileName, BOOLEAN RestartScan) {
     NTSTATUS Status = IsDirectoryHandle(FileHandle) ? STATUS_NO_MORE_FILES : STATUS_INVALID_HANDLE;
     WriteIoStatus(IoStatusBlock, Status, 0);
-    Logger::Log("{YEL}\tNtQueryDirectoryFile: handle=%p class=%u filter=%ls (not implemented) -> %08x{RESET}\n",
-        FileHandle, FileInformationClass, ReadUnicodeString(FileName).c_str(), Status);
+    Gaps::Report(Gaps::Kind::Unimplemented, "NtQueryDirectoryFile", Gaps::Text("handle=%p class=%u filter=%ls -> %08x",
+        FileHandle, FileInformationClass, ReadUnicodeString(FileName).c_str(), Status));
     return Status;
 }

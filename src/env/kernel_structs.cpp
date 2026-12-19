@@ -3,7 +3,7 @@
 #include "base/logger.h"
 #include "engine/engine.h"
 #include "engine/memory.h"
-#include "engine/timing_spoof.h"
+#include "engine/clock.h"
 #include "env/environment.h"
 #include "env/kuser_shared_data.h"
 #include "env/virtual_registry.h"
@@ -49,6 +49,8 @@ static UNICODE_STRING MakeString(const std::wstring& Text) {
 static void PopulateThread() {
     auto& Thread = FakeKernelThread;
     Thread = {};
+    Thread.Tcb.Header.Type = 6; // ThreadObject, never signaled: the thread does not end
+    Thread.Tcb.Header.Size = sizeof(_KTHREAD) / sizeof(ULONG);
     InitListHead(Thread.Tcb.Header.WaitListHead, ETHREAD_BASE_UC + offsetof(_ETHREAD, Tcb.Header.WaitListHead));
     InitListHead(Thread.Tcb.ApcState.ApcListHead[0], ETHREAD_BASE_UC + offsetof(_ETHREAD, Tcb.ApcState.ApcListHead[0]));
     InitListHead(Thread.Tcb.ApcState.ApcListHead[1], ETHREAD_BASE_UC + offsetof(_ETHREAD, Tcb.ApcState.ApcListHead[1]));
@@ -65,11 +67,13 @@ static void PopulateThread() {
 static void PopulateProcess() {
     auto& Process = FakeSystemProcess;
     memset((void*)&Process, 0, sizeof(Process));
+    Process.Pcb.Header.Type = 3; // ProcessObject
+    Process.Pcb.Header.Size = sizeof(_KPROCESS) / sizeof(ULONG);
     InitListHead(Process.Pcb.Header.WaitListHead, EPROCESS_BASE_UC + offsetof(_EPROCESS, Pcb.Header.WaitListHead));
     Process.UniqueProcessId = (void*)4;
     memcpy(Process.ImageFileName, "System", 7);
     Process.Protection.Level = 7;
-    Process.CreateTime.QuadPart = GetEmulatedSystemTime();
+    Process.CreateTime.QuadPart = GuestClock::BootTime();
 }
 
 static void PopulateProcessor() {

@@ -1,4 +1,6 @@
 #include "nt/common.h"
+#include "engine/gaps.h"
+#include "kernel/callbacks.h"
 #include "kernel/io/io_device.h"
 #include "env/virtual_fs.h"
 #include "engine/threading.h"
@@ -10,13 +12,33 @@ namespace DeviceTracker {
     std::vector<DeviceInfo> Devices;
     std::mutex DeviceLock;
 
+    static bool SameName(const std::wstring& A, const std::wstring& B) {
+        return A.size() == B.size() && std::equal(A.begin(), A.end(), B.begin(), [](wchar_t X, wchar_t Y) { return towlower(X) == towlower(Y); });
+    }
+
     uint64_t FindByName(const std::wstring& Name) {
         std::lock_guard<std::mutex> Guard(DeviceLock);
         for (auto& Dev : Devices) {
-            if (Dev.DeviceName == Name || Dev.SymLinkName == Name)
+            if (SameName(Dev.DeviceName, Name) || (!Dev.SymLinkName.empty() && SameName(Dev.SymLinkName, Name)))
                 return Dev.UcAddr;
         }
         return 0;
+    }
+
+    void CountRequest(uint64_t Device) {
+        std::lock_guard<std::mutex> Guard(DeviceLock);
+        for (auto& Dev : Devices)
+            if (Dev.UcAddr == Device) Dev.Requests++;
+    }
+
+    void ReportUnused() {
+        std::lock_guard<std::mutex> Guard(DeviceLock);
+        for (auto& Dev : Devices)
+            if (!Dev.Requests)
+                Gaps::Report(Gaps::Kind::Undelivered, Gaps::Text("requests to %ls", Dev.DeviceName.c_str()),
+                    Dev.SymLinkName.empty() ? std::string("no request was sent (a scenario can send them)")
+                                            : Gaps::Text("no request was sent, also not through %ls (a scenario can send them)", Dev.SymLinkName.c_str()),
+                    Gaps::kNoCode);
     }
 
     uint64_t GetFirst() {
@@ -286,6 +308,7 @@ NTSTATUS h_IoRegisterPlugPlayNotification(uint32_t EventCategory, ULONG EventCat
         auto HostPtr = UcPtr(NotificationEntry);
         *HostPtr = (PVOID)0xDEAD;
     }
+    Callbacks::Register({ .Type = Callbacks::Kind::Other, .Routine = (uint64_t)CallbackRoutine, .Context = (uint64_t)Context });
     return STATUS_SUCCESS;
 }
 
@@ -365,6 +388,10 @@ void h_IoInitializeWorkItem(PVOID IoObject, PVOID IoWorkItem) {
 }
 
 NTSTATUS h_IoRegisterShutdownNotification(_DEVICE_OBJECT* DeviceObject) {
+    uint64_t Dispatch = 0;
+    if (auto Device = UcPtr(DeviceObject))
+        if (auto Driver = UcPtr(Device->DriverObject)) Dispatch = (uint64_t)Driver->MajorFunction[0x10]; // IRP_MJ_SHUTDOWN
+    Callbacks::Register({ .Type = Callbacks::Kind::Shutdown, .Routine = Dispatch, .Handle = (uint64_t)DeviceObject });
     return STATUS_SUCCESS;
 }
 

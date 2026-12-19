@@ -1,4 +1,5 @@
 #include "kernel/dbg/dbg_bugcheck.h"
+#include "kernel/callbacks.h"
 #include "kernel/dbg/dbg_bugcheck_table.h"
 
 #include <atomic>
@@ -165,10 +166,10 @@ void h___report_gsbufferoverrun() {
 BOOLEAN h_KeRegisterBugCheckReasonCallback(PVOID CallbackRecord, PVOID CallbackRoutine, ULONG Component, PUCHAR ComponentId) {
     auto HostId = UcPtr(ComponentId);
     Logger::Log("{CYN}\tKeRegisterBugCheckReasonCallback: component=%d id=%s{RESET}\n", Component, HostId ? (char*)HostId : "(null)");
+    Callbacks::Register({ .Type = Callbacks::Kind::BugCheck, .Routine = (uint64_t)CallbackRoutine, .Handle = (uint64_t)CallbackRecord });
     return TRUE;
 }
 
 BOOLEAN h_KeDeregisterBugCheckReasonCallback(PVOID CallbackRecord) {
-    Logger::Log("{CYN}\tKeDeregisterBugCheckReasonCallback{RESET}\n");
-    return TRUE;
+    return Callbacks::Unregister(Callbacks::Kind::BugCheck, (uint64_t)CallbackRecord);
 }

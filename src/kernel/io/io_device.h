@@ -11,6 +11,7 @@ struct DeviceInfo {
     std::wstring DeviceName;
     std::wstring SymLinkName;
     ULONG DeviceType;
+    int Requests = 0; // IRPs sent to it
 };
 
 extern std::vector<DeviceInfo> Devices;
@@ -20,6 +21,9 @@ uint64_t FindByName(const std::wstring& Name);
 uint64_t GetFirst();
 const DeviceInfo* GetByIndex(size_t Index);
 size_t GetCount();
+void CountRequest(uint64_t Device);
+// Reports devices that never received a request: nothing on the system talked to them.
+void ReportUnused();
 
 }
 

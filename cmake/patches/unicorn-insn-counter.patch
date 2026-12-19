@@ -1,0 +1,131 @@
+diff --git a/include/uc_priv.h b/include/uc_priv.h
+index c3132dc..5b72088 100644
+--- a/include/uc_priv.h
++++ b/include/uc_priv.h
+@@ -350,6 +350,7 @@ struct uc_struct {
+     int v_l2_levels;
+     /* code generation context */
+     TCGContext *tcg_ctx;
++    uint64_t *insn_counter; // Kevlar: &tcg_ctx->insn_count
+     /* memory.c */
+     QTAILQ_HEAD(memory_listeners, MemoryListener) memory_listeners;
+     QTAILQ_HEAD(, AddressSpace) address_spaces;
+diff --git a/include/unicorn/unicorn.h b/include/unicorn/unicorn.h
+index b4ffc6b..706e982 100644
+--- a/include/unicorn/unicorn.h
++++ b/include/unicorn/unicorn.h
+@@ -777,6 +777,18 @@ uc_err uc_query(uc_engine *uc, uc_query_type type, size_t *result);
+ UNICORN_EXPORT
+ uc_err uc_ctl(uc_engine *uc, uc_control_type control, ...);
+ 
++/*
++ Kevlar extension: the number of guest instructions the engine executed. A block
++ counts as a whole when it starts. The engine's thread updates the counter; others
++ may read it at any time.
++
++ @uc: handle returned by uc_open()
++
++ @return a pointer to the counter, which lives as long as the engine.
++*/
++UNICORN_EXPORT
++const volatile uint64_t *uc_kevlar_insn_counter(uc_engine *uc);
++
+ /*
+  Report the last error number when some API function fails.
+  Like glibc's errno, uc_errno might not retain its old value once accessed.
+diff --git a/qemu/accel/tcg/translate-all.c b/qemu/accel/tcg/translate-all.c
+index 71b6b2b..727c3c4 100644
+--- a/qemu/accel/tcg/translate-all.c
++++ b/qemu/accel/tcg/translate-all.c
+@@ -1216,6 +1216,10 @@ void tcg_exec_init(struct uc_struct *uc, uint32_t tb_size)
+     uc->tcg_ctx = g_malloc(sizeof(TCGContext));
+     tcg_context_init(uc->tcg_ctx);
+     uc->tcg_ctx->uc = uc;
++    uc->tcg_ctx->insn_count = 0;
++    uc->tcg_ctx->insn_count_op = NULL;
++    uc->tcg_ctx->insn_count_skip = 0;
++    uc->insn_counter = &uc->tcg_ctx->insn_count;
+     page_init(uc);
+     tb_htable_init(uc);
+     code_gen_alloc(uc, tb_size);
+diff --git a/qemu/include/exec/gen-icount.h b/qemu/include/exec/gen-icount.h
+index 8b484cb..d5fdfbb 100644
+--- a/qemu/include/exec/gen-icount.h
++++ b/qemu/include/exec/gen-icount.h
+@@ -43,10 +43,29 @@ static inline void gen_tb_start(TCGContext *tcg_ctx, TranslationBlock *tb)
+     gen_helper_check_exit_request(tcg_ctx, puc, tmp);
+     tcg_temp_free_i32(tcg_ctx, tmp);
+     tcg_temp_free_ptr(tcg_ctx, puc);
++
++    /* Kevlar: insn_count += the number of instructions in the block, which
++     * gen_tb_end() fills in. */
++    TCGv_ptr counter = tcg_const_ptr(tcg_ctx, &tcg_ctx->insn_count);
++    TCGv_i64 count = tcg_temp_new_i64(tcg_ctx);
++    TCGv_i64 insns = tcg_temp_new_i64(tcg_ctx);
++    tcg_gen_ld_i64(tcg_ctx, count, counter, 0);
++    tcg_gen_movi_i64(tcg_ctx, insns, 0xdeadbeef);
++    tcg_ctx->insn_count_op = tcg_last_op(tcg_ctx);
++    tcg_gen_add_i64(tcg_ctx, count, count, insns);
++    tcg_gen_st_i64(tcg_ctx, count, counter, 0);
++    tcg_temp_free_i64(tcg_ctx, insns);
++    tcg_temp_free_i64(tcg_ctx, count);
++    tcg_temp_free_ptr(tcg_ctx, counter);
+ }
+ 
+ static inline void gen_tb_end(TCGContext *tcg_ctx, TranslationBlock *tb, int num_insns)
+ {
++    if (tcg_ctx->insn_count_op) {
++        tcg_set_insn_param(tcg_ctx->insn_count_op, 1, num_insns - tcg_ctx->insn_count_skip);
++        tcg_ctx->insn_count_op = NULL;
++        tcg_ctx->insn_count_skip = 0;
++    }
+     if (tcg_ctx->delay_slot_flag != NULL){
+         tcg_temp_free_i32(tcg_ctx, tcg_ctx->delay_slot_flag);
+     }
+diff --git a/qemu/include/tcg/tcg.h b/qemu/include/tcg/tcg.h
+index bbeb4b9..535f917 100644
+--- a/qemu/include/tcg/tcg.h
++++ b/qemu/include/tcg/tcg.h
+@@ -690,6 +690,10 @@ struct TCGContext {
+     TBContext tb_ctx;
+     /* qemu/include/exec/gen-icount.h */
+     TCGOp *icount_start_insn;
++    /* Kevlar: instructions executed, counted as each block starts. */
++    uint64_t insn_count;
++    TCGOp *insn_count_op;
++    int insn_count_skip; /* instructions of the block that do not run */
+     /* qemu/tcg/tcg.c */
+     GHashTable *helper_table;
+     GHashTable *custom_helper_infos; // To support inline hooks.
+diff --git a/qemu/target/i386/translate.c b/qemu/target/i386/translate.c
+index 8278774..ceee189 100644
+--- a/qemu/target/i386/translate.c
++++ b/qemu/target/i386/translate.c
+@@ -4806,6 +4806,7 @@ static target_ulong disas_insn(DisasContext *s, CPUState *cpu)
+     // Unicorn: end address tells us to stop emulation
+     if (uc_addr_is_exit(env->uc, s->pc)) {
+         // imitate the HLT instruction
++        tcg_ctx->insn_count_skip++; // Kevlar: it is not the guest's
+         gen_update_cc_op(s);
+         gen_sync_pc(tcg_ctx, pc_start - s->cs_base);
+         gen_helper_hlt(tcg_ctx, tcg_ctx->cpu_env, tcg_const_i32(tcg_ctx, s->pc - pc_start));
+diff --git a/uc.c b/uc.c
+index 75b89a0..99ca1c2 100644
+--- a/uc.c
++++ b/uc.c
+@@ -2619,6 +2619,15 @@ static inline gboolean uc_read_exit_iter(gpointer key, gpointer val,
+     return false;
+ }
+ 
++UNICORN_EXPORT
++const volatile uint64_t *uc_kevlar_insn_counter(uc_engine *uc)
++{
++    if (!uc->init_done && uc_init_engine(uc) != UC_ERR_OK) {
++        return NULL;
++    }
++    return uc->insn_counter;
++}
++
+ UNICORN_EXPORT
+ uc_err uc_ctl(uc_engine *uc, uc_control_type control, ...)
+ {

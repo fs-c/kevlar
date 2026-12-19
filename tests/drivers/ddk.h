@@ -51,6 +51,20 @@ __declspec(dllimport) ULONG64 KeIpiGenericCall(ULONG64 (*)(ULONG64), ULONG64);
 
 __declspec(dllimport) __declspec(noreturn) void ExRaiseStatus(NTSTATUS);
 
+__declspec(dllimport) NTSTATUS PsSetCreateProcessNotifyRoutineEx(void (*)(PVOID, HANDLE, UCHAR*), BOOLEAN);
+__declspec(dllimport) NTSTATUS PsSetCreateThreadNotifyRoutine(void (*)(HANDLE, HANDLE, BOOLEAN));
+__declspec(dllimport) NTSTATUS PsSetLoadImageNotifyRoutine(void (*)(UNICODE_STRING*, HANDLE, UCHAR*));
+__declspec(dllimport) NTSTATUS ObRegisterCallbacks(PVOID, PVOID*);
+__declspec(dllimport) HANDLE PsGetCurrentProcessId(void);
+__declspec(dllimport) HANDLE PsGetProcessId(PVOID);
+__declspec(dllimport) NTSTATUS IoCreateDevice(PVOID, ULONG, UNICODE_STRING*, ULONG, ULONG, BOOLEAN, PVOID*);
+__declspec(dllimport) NTSTATUS IoCreateSymbolicLink(UNICODE_STRING*, UNICODE_STRING*);
+__declspec(dllimport) void IofCompleteRequest(PVOID, char);
+__declspec(dllimport) NTSTATUS PsLookupThreadByThreadId(HANDLE, PVOID*);
+__declspec(dllimport) HANDLE PsGetCurrentThreadId(void);
+__declspec(dllimport) void KeInitializeApc(PVOID, PVOID, int, PVOID, PVOID, PVOID, char, PVOID);
+__declspec(dllimport) BOOLEAN KeInsertQueueApc(PVOID, PVOID, PVOID, long);
+
 typedef struct { ULONG ExceptionCode, ExceptionFlags; PVOID ExceptionRecord, ExceptionAddress; ULONG NumberParameters; ULONG64 ExceptionInformation[15]; } EXCEPTION_RECORD;
 typedef struct { EXCEPTION_RECORD* ExceptionRecord; UCHAR* ContextRecord; } EXCEPTION_POINTERS;
 

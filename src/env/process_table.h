@@ -1,5 +1,6 @@
 #pragma once
-// The processes the guest can see. System (PID 4) always exists, others are configured.
+// The processes the guest can see. System (PID 4) always exists; others are configured or
+// started by a scenario while the driver runs.
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -12,15 +13,28 @@ struct Process {
     std::string Name;  // image file name
     uint64_t Pid = 0;
     uint64_t Tid = 0;  // main thread
+    int64_t StartedAfterBoot = 0; // 100 ns units; 0: assigned by Add
+    uint64_t ParentPid = 0;       // 0: System
+    std::wstring ImagePath;       // NT path of the image; empty: unknown
+    std::vector<uint64_t> OtherThreads;
 };
 
 // Parses "NAME[:PID[:TID]]" (decimal or 0x...). Missing ids are 0.
 std::optional<Process> Parse(std::string_view text);
 
 // Ids that are 0 are assigned. Fails and adds nothing if an id is taken or not a multiple of 4.
-bool Add(std::vector<Process> processes, std::string& error);
+// added receives the processes with their ids.
+bool Add(std::vector<Process> processes, std::string& error, std::vector<Process>* added = nullptr);
 
-std::vector<Process> List();
+std::vector<Process> List(); // System first
+bool IsIdUsed(uint64_t id);   // as a process or thread id
+uint64_t FreeId();           // a multiple of 4 that is not used
+
+// Changes while the driver runs. AddThread returns the thread id (tid, or a free one if 0),
+// or 0 if the process does not exist or the id is taken.
+uint64_t AddThread(uint64_t pid, uint64_t tid);
+bool RemoveThread(uint64_t tid);
+bool Remove(uint64_t pid);
 std::optional<Process> FindByPid(uint64_t pid);
 std::optional<Process> FindByTid(uint64_t tid);
 

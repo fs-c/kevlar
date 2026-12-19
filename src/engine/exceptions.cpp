@@ -1,6 +1,7 @@
 #include "engine/exceptions.h"
 
 #include "base/logger.h"
+#include "engine/stats.h"
 #include "diagnostics/diag_center.h"
 #include "engine/engine_internal.h"
 #include "engine/memory.h"
@@ -206,6 +207,7 @@ bool Exceptions::Dispatch(uc_engine* Uc, const GuestException& Exception) {
     CaptureContext(Uc, Start);
     Start.Rip = Exception.Rip;
     Logger::Log("{MAG}Exception 0x%08x (%s) at %s{RESET}\n", Exception.Code, NtStatusName(Exception.Code), UnicornEmu::DescribeAddress(Exception.Rip).c_str());
+    Stats::Count("exceptions", std::string(NtStatusName(Exception.Code)) + " at " + UnicornEmu::DescribeAddress(Exception.Rip));
     RecordException(Start, Exception);
 
     HandlerArguments Arguments = {};

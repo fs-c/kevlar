@@ -1,4 +1,5 @@
 #include "kernel/nt/nt_memory.h"
+#include "engine/gaps.h"
 
 #include <algorithm>
 #include <map>
@@ -170,7 +171,7 @@ NTSTATUS h_ZwAllocateVirtualMemory(
         _aligned_free(Memory);
         return STATUS_NO_MEMORY;
     }
-    if (*HostBase) Logger::Log("{YEL}\tZwAllocateVirtualMemory: requested base %p is ignored{RESET}\n", *HostBase);
+    if (*HostBase) Gaps::Report(Gaps::Kind::Ignored, "ZwAllocateVirtualMemory base address", Gaps::Text("requested %p", *HostBase));
     *HostBase = (PVOID)Address;
     *HostSize = Size;
     Logger::Log("{BLU}\tZwAllocateVirtualMemory: handle=%p size=0x%llx type=%08x protect=%08x -> 0x%llx{RESET}\n",
@@ -219,7 +220,7 @@ NTSTATUS h_ZwDuplicateObject(
     HANDLE TargetProcessHandle, PHANDLE TargetHandle,
     ACCESS_MASK DesiredAccess, ULONG HandleAttributes, ULONG Options)
 {
-    Logger::Log("{YEL}\tZwDuplicateObject: src=%p dst=%p (returning a placeholder handle){RESET}\n", SourceHandle, TargetProcessHandle);
+    Gaps::Report(Gaps::Kind::Invented, "ZwDuplicateObject", Gaps::Text("src=%p dst=%p, returning a placeholder handle", SourceHandle, TargetProcessHandle));
     if (auto Host = UcPtr(TargetHandle)) *Host = (HANDLE)0x3000;
     return STATUS_SUCCESS;
 }

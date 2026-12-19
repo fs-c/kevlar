@@ -1,4 +1,5 @@
 #include "nt/common.h"
+#include "engine/gaps.h"
 #include "kernel/mm/mm_virtual.h"
 #include "pe/pe_file.h"
 #include <unordered_map>
@@ -50,8 +51,11 @@ NTSTATUS h_MmCopyMemory(
     if (!NumberOfBytes) return STATUS_SUCCESS;
     std::vector<uint8_t> Buf(NumberOfBytes);
     if (!MmReadGuest(Uc, Src, Buf.data(), NumberOfBytes)) {
-        Logger::Log("{RED}\tMmCopyMemory read failed: %zu bytes from 0x%llx (flags=0x%x){RESET}\n",
-            NumberOfBytes, Src, Flags);
+        if (Flags & MM_COPY_MEMORY_PHYSICAL)
+            Gaps::Report(Gaps::Kind::Unimplemented, "physical memory without a backing",
+                Gaps::Text("MmCopyMemory of 0x%zx bytes at physical 0x%llx fails", NumberOfBytes, (uint64_t)SourceAddress.VirtualAddress));
+        else
+            Logger::Log("{RED}\tMmCopyMemory read failed: %zu bytes from 0x%llx (flags=0x%x){RESET}\n", NumberOfBytes, Src, Flags);
         return (NTSTATUS)0xC0000005;
     }
     if (!MmWriteGuest(Uc, (uint64_t)(uintptr_t)TargetAddress, Buf.data(), NumberOfBytes)) {
@@ -66,7 +70,8 @@ NTSTATUS h_MmCopyMemory(
 }
 
 static uint64_t UnimplementedRoutine(uint64_t A1, uint64_t A2, uint64_t A3, uint64_t A4) {
-    Logger::Log("{YEL}\tRoutine without a handler called: a1=%llx a2=%llx a3=%llx a4=%llx, returning 0{RESET}\n", A1, A2, A3, A4);
+    auto Name = UnicornEmu::CurrentHandler();
+    Gaps::Report(Gaps::Kind::Unimplemented, Name ? Name : "routine from MmGetSystemRoutineAddress", Gaps::Text("a1=%llx a2=%llx a3=%llx a4=%llx, returning 0", A1, A2, A3, A4));
     return 0;
 }
 
@@ -190,6 +195,7 @@ void h_MmFreeContiguousMemory(PVOID BaseAddress) {
 // that drivers that patch read-only pages this way succeed.
 struct IoMapping {
     uint8_t* Source;
+    uint64_t SourceUc; // the guest address of Source
     uint64_t Size;
 };
 static std::mutex IoMappingLock;
@@ -202,10 +208,13 @@ PVOID h_MmMapIoSpace(uint64_t PhysicalAddress, SIZE_T NumberOfBytes, ULONG Prote
     uint64_t Source = PhysicalAddress * 0x1000, Base = 0, RegionSize = 0;
     void* Host = nullptr;
     if (UnicornMem::FindAllocation(Source, Base, Host, RegionSize) && Host) {
-        IoMapping Mapping = { (uint8_t*)Host + (Source - Base), std::min(Size, RegionSize - (Source - Base)) };
+        IoMapping Mapping = { (uint8_t*)Host + (Source - Base), Source, std::min(Size, RegionSize - (Source - Base)) };
         if (auto HostView = UnicornMem::UcToHost(View)) memcpy(HostView, Mapping.Source, Mapping.Size);
         std::lock_guard Guard(IoMappingLock);
         IoMappings[View] = Mapping;
+    } else {
+        Gaps::Report(Gaps::Kind::Invented, "physical memory without a backing",
+            Gaps::Text("MmMapIoSpace of 0x%llx bytes at physical 0x%llx maps zeroes", Size, PhysicalAddress));
     }
     Logger::Log("{BLU}\tMmMapIoSpace: pa=0x%llx size=0x%llx protect=0x%x -> 0x%llx caller=drv+0x%llx{RESET}\n",
         PhysicalAddress, Size, Protect, View, CallerRva());
@@ -219,7 +228,12 @@ void h_MmUnmapIoSpace(PVOID BaseAddress, SIZE_T NumberOfBytes) {
         std::lock_guard Guard(IoMappingLock);
         auto It = IoMappings.find(View);
         if (It != IoMappings.end()) {
-            if (auto HostView = UnicornMem::UcToHost(View)) memcpy(It->second.Source, HostView, It->second.Size);
+            if (auto HostView = UnicornMem::UcToHost(View)) {
+                memcpy(It->second.Source, HostView, It->second.Size);
+                // Unicorn does not see writes by the host: code it translated from the source
+                // must be translated again. Other engines can still run the old code.
+                uc_ctl_remove_cache(CurrentEngine(), It->second.SourceUc, It->second.SourceUc + It->second.Size);
+            }
             IoMappings.erase(It);
         }
     }

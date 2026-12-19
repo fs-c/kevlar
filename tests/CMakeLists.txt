@@ -51,7 +51,7 @@ function(kevlar_add_driver_test test driver)
   set_tests_properties(driver.${test} PROPERTIES TIMEOUT 60)
 endfunction()
 
-foreach(Driver basic threads exceptions status imports)
+foreach(Driver basic threads exceptions status imports system)
   kevlar_add_driver(${Driver})
 endforeach()
 get_property(Drivers GLOBAL PROPERTY KEVLAR_DRIVERS)
@@ -67,3 +67,5 @@ kevlar_add_driver_test(no_seh exceptions ARGS --no-seh EXIT_CODE 2 OUTPUT "Drive
 kevlar_add_driver_test(status_failure status EXIT_CODE 2 OUTPUT "0xc0000022 .STATUS_ACCESS_DENIED")
 kevlar_add_driver_test(status_override status ARGS --override-status 0xC0000022)
 kevlar_add_driver_test(imports imports OUTPUT "ntoskrnl.exe!KevlarNoSuchFunction")
+kevlar_add_driver_test(scenario system ARGS --scenario ${CMAKE_CURRENT_SOURCE_DIR}/drivers/system.scenario
+  OUTPUT "access 0x1fffff -> 0x1fffef.*access 0x1fffff -> 0x1fffff.*system: all checks passed")

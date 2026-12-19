@@ -1,4 +1,5 @@
 #include "nt/common.h"
+#include "engine/gaps.h"
 #include "kernel/rtl/rtl_registry.h"
 #include "env/virtual_registry.h"
 
@@ -40,6 +41,6 @@ NTSTATUS h_RtlDeleteRegistryValue(ULONG RelativeTo, PCWSTR Path, PCWSTR ValueNam
 }
 
 NTSTATUS h_RtlQueryRegistryValues(ULONG RelativeTo, PCWSTR Path, PVOID QueryTable, PVOID Context, PVOID Environment) {
-    Logger::Log("{YEL}\tRtlQueryRegistryValues: %ls (not implemented){RESET}\n", ReadRelativePath(RelativeTo, Path).c_str());
+    Gaps::Report(Gaps::Kind::Unimplemented, "RtlQueryRegistryValues", Gaps::Text("%ls, returning STATUS_OBJECT_NAME_NOT_FOUND", ReadRelativePath(RelativeTo, Path).c_str()));
     return STATUS_OBJECT_NAME_NOT_FOUND;
 }

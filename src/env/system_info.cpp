@@ -1,6 +1,8 @@
 #include "env/system_info.h"
 
+#include "engine/clock.h"
 #include "engine/engine.h"
+#include "engine/threading.h"
 #include "env/environment.h"
 #include "env/process_table.h"
 #include "nt/nt_define.h"
@@ -64,22 +66,76 @@ template <class T> static void Put(std::vector<uint8_t>& data, size_t offset, T 
     memcpy(data.data() + offset, &value, sizeof(T));
 }
 
+struct ThreadRecord {
+    uint64_t Tid, StartAddress;
+    int64_t CreateTime;
+};
+
+// The threads the guest can find: those of the process table, and the emulated threads that
+// still run (those the driver started belong to System). Idle has one thread per processor.
+static std::vector<ThreadRecord> ThreadsOf(const ProcessTable::Process& process, int64_t createTime) {
+    if (process.Pid == 0) return std::vector<ThreadRecord>(GuestProcessorCount(), { 0, 0, createTime });
+    std::vector<ThreadRecord> threads = { { process.Tid, 0, createTime } };
+    for (uint64_t tid : process.OtherThreads) threads.push_back({ tid, 0, createTime });
+    for (auto thread : UnicornThread::List())
+        if (thread->Running && thread->ProcessId == process.Pid) threads.push_back({ thread->ThreadId, thread->StartRoutine, GuestClock::SystemTime() });
+    return threads;
+}
+
+// SYSTEM_PROCESS_INFORMATION records, each followed by SYSTEM_THREAD_INFORMATION records.
 static std::vector<uint8_t> ProcessList(const SystemInfo::AllocateText& allocate) {
-    constexpr size_t kRecordSize = 0x100; // SYSTEM_PROCESS_INFORMATION without threads
+    constexpr size_t kProcessSize = 0x100, kThreadSize = 0x50;
     auto processes = ProcessTable::List();
-    std::vector<uint8_t> data(processes.size() * kRecordSize);
+    processes.insert(processes.begin(), ProcessTable::Process{ "", 0, 0 }); // Idle
+    std::vector<uint8_t> data;
+    size_t previous = 0;
     for (size_t i = 0; i < processes.size(); i++) {
         auto& process = processes[i];
-        auto name = Widen(process.Name);
-        size_t at = i * kRecordSize;
-        Put<uint32_t>(data, at + 0x00, i + 1 < processes.size() ? kRecordSize : 0); // NextEntryOffset
-        Put<uint16_t>(data, at + 0x38, name.size() * sizeof(wchar_t));              // ImageName
-        Put<uint16_t>(data, at + 0x3A, (name.size() + 1) * sizeof(wchar_t));
-        Put<uint64_t>(data, at + 0x40, allocate(name));
-        Put<uint32_t>(data, at + 0x48, 8);                                          // BasePriority
-        Put<uint64_t>(data, at + 0x50, process.Pid);                                // UniqueProcessId
-        Put<uint64_t>(data, at + 0x58, process.Pid == 4 ? 0 : 4);                   // InheritedFromUniqueProcessId
-        Put<uint32_t>(data, at + 0x64, 1);                                          // SessionId
+        bool system = process.Pid <= 4;
+        int64_t createTime = system ? 0 : GuestClock::BootTime() + process.StartedAfterBoot; // 0 for Idle and System
+        auto threads = ThreadsOf(process, createTime);
+        size_t at = data.size();
+        if (i) Put<uint32_t>(data, previous, at - previous); // NextEntryOffset of the previous record
+        previous = at;
+        data.resize(at + kProcessSize + threads.size() * kThreadSize);
+
+        Put<uint32_t>(data, at + 0x04, threads.size()); // NumberOfThreads
+        Put<uint32_t>(data, at + 0x14, threads.size()); // NumberOfThreadsHighWatermark
+        Put<int64_t>(data, at + 0x20, createTime);
+        if (!process.Name.empty()) {
+            auto name = Widen(process.Name);
+            Put<uint16_t>(data, at + 0x38, name.size() * sizeof(wchar_t)); // ImageName
+            Put<uint16_t>(data, at + 0x3A, (name.size() + 1) * sizeof(wchar_t));
+            Put<uint64_t>(data, at + 0x40, allocate(name));
+        }
+        Put<uint32_t>(data, at + 0x48, system ? 0 : 8);                    // BasePriority
+        Put<uint64_t>(data, at + 0x50, process.Pid);                       // UniqueProcessId
+        Put<uint64_t>(data, at + 0x58, system ? 0 : 4);                    // InheritedFromUniqueProcessId
+        Put<uint32_t>(data, at + 0x60, system ? 0 : 300 + 40 * (uint32_t)i); // HandleCount
+        Put<uint32_t>(data, at + 0x64, system ? 0 : 1);                    // SessionId
+        if (!system) {
+            uint64_t megabyte = 1 << 20, workingSet = (64 + 16 * i) * megabyte;
+            Put<uint64_t>(data, at + 0x70, 2 * workingSet + 0x4000000);  // PeakVirtualSize
+            Put<uint64_t>(data, at + 0x78, 2 * workingSet);              // VirtualSize
+            Put<uint32_t>(data, at + 0x80, (uint32_t)(workingSet / 0x1000)); // PageFaultCount
+            Put<uint64_t>(data, at + 0x88, workingSet + 8 * megabyte);   // PeakWorkingSetSize
+            Put<uint64_t>(data, at + 0x90, workingSet);                  // WorkingSetSize
+            Put<uint64_t>(data, at + 0xB8, workingSet / 2);              // PagefileUsage
+            Put<uint64_t>(data, at + 0xC0, workingSet / 2 + megabyte);   // PeakPagefileUsage
+            Put<uint64_t>(data, at + 0xC8, workingSet / 2);              // PrivatePageCount
+        }
+        for (size_t t = 0; t < threads.size(); t++) {
+            size_t entry = at + kProcessSize + t * kThreadSize;
+            Put<int64_t>(data, entry + 0x10, threads[t].CreateTime);
+            Put<uint64_t>(data, entry + 0x20, threads[t].StartAddress);
+            Put<uint64_t>(data, entry + 0x28, process.Pid);     // ClientId
+            Put<uint64_t>(data, entry + 0x30, threads[t].Tid);
+            Put<int32_t>(data, entry + 0x38, process.Pid ? 8 : 0); // Priority
+            Put<int32_t>(data, entry + 0x3C, process.Pid ? 8 : 0); // BasePriority
+            Put<uint32_t>(data, entry + 0x40, 1000 + 7 * (uint32_t)t); // ContextSwitches
+            Put<uint32_t>(data, entry + 0x44, process.Pid ? 5 : 2);    // ThreadState: Waiting, or Running for Idle
+            Put<uint32_t>(data, entry + 0x48, process.Pid ? 6 : 0);    // WaitReason: UserRequest
+        }
     }
     return data;
 }
@@ -144,9 +200,8 @@ SystemInfo::Result SystemInfo::Query(uint32_t infoClass, const std::vector<uint8
     std::vector<uint8_t> data;
     switch (infoClass) {
     case SystemTimeOfDay: {
-        int64_t now = GetSystemTimeAsNtTime();
-        Put<int64_t>(data, 0x00, now - 10 * 10000000LL); // BootTime
-        Put<int64_t>(data, 0x08, now);                   // CurrentTime
+        Put<int64_t>(data, 0x00, GuestClock::BootTime());   // BootTime
+        Put<int64_t>(data, 0x08, GuestClock::SystemTime()); // CurrentTime
         data.resize(0x30);
         break;
     }
