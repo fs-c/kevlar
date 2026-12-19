@@ -19,7 +19,7 @@ struct KernelEntryPoints {
 };
 
 // image is the mapped kernel, relocated to base.
-KernelEntryPoints FindKernelEntryPoints(const uint8_t* image, size_t size, uint64_t base);
+KernelEntryPoints FindKernelEntryPoints(const uint8_t* Image, size_t Size, uint64_t Base);
 
 // The system service table. On disk, KiServiceTable holds the routines' addresses (RVAs since
 // Windows 11 24H2, pointers before) followed by KiServiceLimit and KiArgumentTable, and
@@ -27,16 +27,16 @@ KernelEntryPoints FindKernelEntryPoints(const uint8_t* image, size_t size, uint6
 // (routine - KiServiceTable) << 4 | stack arguments and fills the descriptors; drivers that look
 // for service routines read them in that form.
 struct ServiceTable {
-    uint64_t Table = 0;     // RVA of KiServiceTable, 0 if not found
-    uint64_t Arguments = 0; // RVA of KiArgumentTable
-    std::vector<uint64_t> Routines; // RVAs, by service number
+    uint64_t Table = 0;                            // RVA of KiServiceTable, 0 if not found
+    uint64_t Arguments = 0;                        // RVA of KiArgumentTable
+    std::vector<uint64_t> Routines;                // RVAs, by service number
     uint64_t Descriptor = 0, ShadowDescriptor = 0; // RVAs, 0 if not found
 };
 
 // Finds the table in the mapped kernel and does what boot does to it. systemCall64 is the RVA
 // of KiSystemCall64, which refers to the descriptors.
-ServiceTable InitializeServiceTable(uint8_t* image, size_t size, uint64_t base, uint64_t systemCall64);
+ServiceTable InitializeServiceTable(uint8_t* Image, size_t Size, uint64_t Base, uint64_t SystemCall64);
 
 // The service numbers of ntdll.dll's system call stubs (mov r10, rcx; mov eax, number), by
 // number. exports: names by RVA.
-std::map<uint32_t, std::string> ReadSystemCallNumbers(const uint8_t* image, size_t size, const std::unordered_map<uint64_t, std::string>& exports);
+std::map<uint32_t, std::string> ReadSystemCallNumbers(const uint8_t* Image, size_t Size, const std::unordered_map<uint64_t, std::string>& Exports);

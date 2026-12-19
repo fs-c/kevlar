@@ -14,17 +14,17 @@ std::atomic<int64_t (*)()> Clock = nullptr;
 thread_local uint64_t CurrentThread = 0;
 thread_local Events::Capture* ActiveCapture = nullptr;
 
-std::string Trim(const std::string& text) {
-    size_t begin = text.find_first_not_of(" \t\r\n"), end = text.find_last_not_of(" \t\r\n");
-    return begin == std::string::npos ? "" : text.substr(begin, end - begin + 1);
+std::string Trim(const std::string& Text) {
+    size_t Begin = Text.find_first_not_of(" \t\r\n"), End = Text.find_last_not_of(" \t\r\n");
+    return Begin == std::string::npos ? "" : Text.substr(Begin, End - Begin + 1);
 }
 
 }
 
-bool Events::Open(const std::string& path) {
+bool Events::Open(const std::string& Path) {
     std::lock_guard Guard(Lock);
     if (File) fclose(File);
-    File = fopen(path.c_str(), "w");
+    File = fopen(Path.c_str(), "w");
     IsOpen = File != nullptr;
     return IsOpen;
 }
@@ -38,38 +38,38 @@ void Events::Close() {
     File = nullptr;
 }
 
-void Events::SetClock(int64_t (*microseconds)()) { Clock = microseconds; }
-void Events::SetThread(uint64_t tid) { CurrentThread = tid; }
+void Events::SetClock(int64_t (*Microseconds)()) { Clock = Microseconds; }
+void Events::SetThread(uint64_t Tid) { CurrentThread = Tid; }
 uint64_t Events::Thread() { return CurrentThread; }
 
-void Events::Emit(const char* kind, const Json::Object& members) {
+void Events::Emit(const char* Kind, const Json::Object& Members) {
     if (!IsOpen) return;
-    auto clock = Clock.load();
-    Json::Object event;
-    event.Add("seq", Json::Number(++Sequence));
-    event.Add("t", Json::Number(clock ? clock() : 0));
-    event.Add("tid", CurrentThread ? Json::Number(CurrentThread) : "null");
-    event.Add("kind", Json::String(kind));
-    std::string line = event.Str();
-    if (!members.Empty()) {
-        line.pop_back();
-        line += ',' + members.Str().substr(1);
+    auto Now = Clock.load();
+    Json::Object Event;
+    Event.Add("seq", Json::Number(++Sequence));
+    Event.Add("t", Json::Number(Now ? Now() : 0));
+    Event.Add("tid", CurrentThread ? Json::Number(CurrentThread) : "null");
+    Event.Add("kind", Json::String(Kind));
+    std::string Line = Event.Str();
+    if (!Members.Empty()) {
+        Line.pop_back();
+        Line += ',' + Members.Str().substr(1);
     }
-    line += '\n';
+    Line += '\n';
     std::lock_guard Guard(Lock);
-    if (File) fwrite(line.data(), 1, line.size(), File);
+    if (File) fwrite(Line.data(), 1, Line.size(), File);
 }
 
-Events::Capture::Capture() : Outer(ActiveCapture) { ActiveCapture = this; }
-Events::Capture::~Capture() { ActiveCapture = Outer; }
+Events::Capture::Capture() : Outer_(ActiveCapture) { ActiveCapture = this; }
+Events::Capture::~Capture() { ActiveCapture = Outer_; }
 
-void Events::LogMessage(const std::string& plain) {
+void Events::LogMessage(const std::string& Plain) {
     if (!IsOpen) return;
-    auto message = Trim(plain);
-    if (message.empty()) return;
+    auto Message = Trim(Plain);
+    if (Message.empty()) return;
     if (ActiveCapture) {
-        ActiveCapture->Add(message);
+        ActiveCapture->Add(Message);
         return;
     }
-    Emit("log", Json::Object().Add("msg", Json::String(message)));
+    Emit("log", Json::Object().Add("msg", Json::String(Message)));
 }

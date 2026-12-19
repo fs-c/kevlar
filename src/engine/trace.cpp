@@ -41,12 +41,12 @@ void OnAccess(uc_engine* Uc, uc_mem_type Type, uint64_t Address, int Size, int64
     Logger::Log("{GRY}[trace] %s %d at %s %s 0x%llx (rip %s){RESET}\n", Write ? "write" : "read", Size, Target.c_str(), Write ? "<-" : "=",
         (unsigned long long)Data, UnicornEmu::DescribeAddress(Rip).c_str());
     Events::Emit("access", Json::Object()
-            .Add("op", Json::String(Write ? "write" : "read"))
-            .Add("size", Json::Number(Size))
-            .Add("target", Json::String(Target))
-            .Add("address", Json::Hex(Address))
-            .Add("value", Json::Hex(Data))
-            .Add("rip", Json::String(UnicornEmu::DescribeAddress(Rip))));
+                               .Add("op", Json::String(Write ? "write" : "read"))
+                               .Add("size", Json::Number(Size))
+                               .Add("target", Json::String(Target))
+                               .Add("address", Json::Hex(Address))
+                               .Add("value", Json::Hex(Data))
+                               .Add("rip", Json::String(UnicornEmu::DescribeAddress(Rip))));
     if (++S->Lines == Trace::kMaxLines) Logger::Log("{GRY}[trace] limit of %d accesses reached{RESET}\n", Trace::kMaxLines);
 }
 

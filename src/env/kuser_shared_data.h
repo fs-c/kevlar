@@ -29,6 +29,6 @@ inline constexpr uint32_t kActiveProcessorCount = 0x3C0;
 inline constexpr uint32_t kActiveGroupCount = 0x3C4;
 
 // Fills a zeroed page with the fields that do not change while the guest runs.
-void WriteStaticFields(uint8_t* page);
+void WriteStaticFields(uint8_t* Page);
 
 }

@@ -16,9 +16,9 @@ struct Options {
     std::vector<uint64_t> TracedRoutines;     // driver RVAs
     int TimeoutSeconds = 0;                   // 0: none
     int LingerSeconds = 1;
-    bool Json = false;          // write events.jsonl
-    bool Fold = true;           // fold repeated log lines
-    int MaxCallEvents = 20;     // per function, caller and result; 0: no limit
+    bool Json = false;      // write events.jsonl
+    bool Fold = true;       // fold repeated log lines
+    int MaxCallEvents = 20; // per function, caller and result; 0: no limit
     bool Diagnostics = false;
     bool ModuleReads = false;
     bool IntelCpu = false;
@@ -30,9 +30,9 @@ struct Options {
     std::string GetOutputDirectory() const;
 };
 
-std::string UsageText(const std::string& program);
+std::string UsageText(const std::string& Program);
 
 // Parses the arguments after the program name. A --config file is read where it appears: one
 // option per line, with or without the leading dashes; # starts a comment. Returns nothing
 // and sets error if an argument is invalid or the driver is missing.
-std::optional<Options> ParseOptions(const std::vector<std::string>& args, std::string& error);
+std::optional<Options> ParseOptions(const std::vector<std::string>& Args, std::string& Error);

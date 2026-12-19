@@ -11,7 +11,7 @@ struct ThreadContext;
 namespace Trace {
 
 extern std::set<uint64_t> Routines; // driver RVAs
-constexpr int kMaxLines = 2000;    // per thread
+constexpr int kMaxLines = 2000;     // per thread
 
 bool IsTraced(uint64_t Routine);
 void Attach(ThreadContext* Thread);

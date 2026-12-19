@@ -25,8 +25,9 @@ NTSTATUS h_RtlWriteRegistryValue(ULONG RelativeTo, PCWSTR Path, PCWSTR ValueName
     auto Key = ReadRelativePath(RelativeTo, Path);
     auto HostName = UcPtr((PWSTR)ValueName);
     std::wstring Name = HostName ? HostName : L"";
-    NTSTATUS Status = !VirtualReg::IsValidPath(Key) ? STATUS_OBJECT_NAME_NOT_FOUND
-        : VirtualReg::WriteValue(Key, Name, ValueType, UcPtr(ValueData), ValueLength) ? STATUS_SUCCESS : STATUS_ACCESS_DENIED;
+    NTSTATUS Status = !VirtualReg::IsValidPath(Key)                                                 ? STATUS_OBJECT_NAME_NOT_FOUND
+                      : VirtualReg::WriteValue(Key, Name, ValueType, UcPtr(ValueData), ValueLength) ? STATUS_SUCCESS
+                                                                                                    : STATUS_ACCESS_DENIED;
     Logger::Log("{CYN}\tRtlWriteRegistryValue: %ls\\%ls type=%u len=%u -> %08x{RESET}\n", Key.c_str(), Name.c_str(), ValueType, ValueLength, Status);
     return Status;
 }
@@ -41,6 +42,7 @@ NTSTATUS h_RtlDeleteRegistryValue(ULONG RelativeTo, PCWSTR Path, PCWSTR ValueNam
 }
 
 NTSTATUS h_RtlQueryRegistryValues(ULONG RelativeTo, PCWSTR Path, PVOID QueryTable, PVOID Context, PVOID Environment) {
-    Gaps::Report(Gaps::Kind::Unimplemented, "RtlQueryRegistryValues", Gaps::Text("%ls, returning STATUS_OBJECT_NAME_NOT_FOUND", ReadRelativePath(RelativeTo, Path).c_str()));
+    Gaps::Report(Gaps::Kind::Unimplemented, "RtlQueryRegistryValues",
+        Gaps::Text("%ls, returning STATUS_OBJECT_NAME_NOT_FOUND", ReadRelativePath(RelativeTo, Path).c_str()));
     return STATUS_OBJECT_NAME_NOT_FOUND;
 }

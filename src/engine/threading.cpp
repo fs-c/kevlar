@@ -37,14 +37,15 @@ static DWORD WINAPI RunThread(LPVOID Param) {
     TlsContext = Ctx;
 
     char Reason[96];
-    snprintf(Reason, sizeof(Reason), "guest thread %llu, start routine 0x%llx", (unsigned long long)Ctx->ThreadId, (unsigned long long)Info->StartRoutine);
+    snprintf(
+        Reason, sizeof(Reason), "guest thread %llu, start routine 0x%llx", (unsigned long long)Ctx->ThreadId, (unsigned long long)Info->StartRoutine);
     Logger::MarkThreadStart(Reason);
     Events::SetThread(Ctx->ThreadId);
     Events::Emit("thread_start", Json::Object().Add("start", Json::String(UnicornEmu::DescribeAddress(Info->StartRoutine))));
 
-    static const int ArgRegisters[] = { UC_X86_REG_RCX, UC_X86_REG_RDX, UC_X86_REG_R8, UC_X86_REG_R9 };
+    static const int kArgRegisters[] = { UC_X86_REG_RCX, UC_X86_REG_RDX, UC_X86_REG_R8, UC_X86_REG_R9 };
     Info->Args.resize(std::max<size_t>(Info->Args.size(), 4));
-    for (int I = 0; I < 4; I++) uc_reg_write(Ctx->Engine, ArgRegisters[I], &Info->Args[I]);
+    for (int I = 0; I < 4; I++) uc_reg_write(Ctx->Engine, kArgRegisters[I], &Info->Args[I]);
     uint64_t Rsp = Ctx->StackBase + Ctx->StackSize - 0x108;
     uint64_t RetAddr = SENTINEL_RET_ADDR;
     uc_mem_write(Ctx->Engine, Rsp, &RetAddr, sizeof(RetAddr));
@@ -72,14 +73,14 @@ static void InitListHead(uint64_t Object, LIST_ENTRY& Head, size_t Offset) { Hea
 
 static thread_local uint64_t CreatePid = 0, CreateEprocess = 0;
 
-UnicornThread::AsProcess::AsProcess(uint64_t Pid, uint64_t Eprocess) : OuterPid(CreatePid), OuterEprocess(CreateEprocess) {
+UnicornThread::AsProcess::AsProcess(uint64_t Pid, uint64_t Eprocess) : OuterPid_(CreatePid), OuterEprocess_(CreateEprocess) {
     CreatePid = Pid;
     CreateEprocess = Eprocess;
 }
 
 UnicornThread::AsProcess::~AsProcess() {
-    CreatePid = OuterPid;
-    CreateEprocess = OuterEprocess;
+    CreatePid = OuterPid_;
+    CreateEprocess = OuterEprocess_;
 }
 
 static bool CreateEthread(uc_engine* Uc, ThreadContext* Ctx) {
@@ -89,7 +90,7 @@ static bool CreateEthread(uc_engine* Uc, ThreadContext* Ctx) {
 
     auto& Thread = *Ctx->EthreadHostPtr;
     memset((void*)&Thread, 0, sizeof(_ETHREAD));
-    Thread.Tcb.Header.Type = 6; // ThreadObject
+    Thread.Tcb.Header.Type = 6;                                         // ThreadObject
     Thread.Tcb.Header.Size = (UCHAR)(sizeof(_KTHREAD) / sizeof(ULONG)); // the low byte, as the field has one
     bool System = !CreatePid || !CreateEprocess;
     Ctx->ProcessId = System ? 4 : CreatePid;

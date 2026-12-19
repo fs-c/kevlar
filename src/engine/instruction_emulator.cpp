@@ -5,11 +5,9 @@
 #include <immintrin.h>
 #include "base/logger.h"
 
-static thread_local std::mt19937_64 RandGen{std::random_device{}()};
+static thread_local std::mt19937_64 RandGen{ std::random_device{}() };
 
-void InsnEmulator::Initialize() {
-    InitCrc32cTable();
-}
+void InsnEmulator::Initialize() { InitCrc32cTable(); }
 
 bool InsnEmulator::TryEmulate(uc_engine* Uc, uint64_t Rip) {
     uint8_t Code[16] = {};
@@ -17,11 +15,9 @@ bool InsnEmulator::TryEmulate(uc_engine* Uc, uint64_t Rip) {
 
     ZydisDecodedInstruction Instr;
     ZydisDecodedOperand Operands[ZYDIS_MAX_OPERAND_COUNT];
-    if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(&UnicornEmu::Decoder, Code, 16, &Instr, Operands)))
-        return false;
+    if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(&UnicornEmu::Decoder, Code, 16, &Instr, Operands))) return false;
 
     switch (Instr.mnemonic) {
-
     case ZYDIS_MNEMONIC_RDRAND: {
         int DstUc = ZydisRegToUcGpr(Operands[0].reg.value);
         if (!DstUc) return false;
@@ -116,7 +112,7 @@ bool InsnEmulator::TryEmulate(uc_engine* Uc, uint64_t Rip) {
         uint64_t Val = 0;
         if (!ReadGprOperand(Uc, Operands[1], Instr, Rip, Val, 8)) return false;
         uint8_t Idx = (uint8_t)Operands[2].imm.value.u & 0x1;
-        Dst.L[Idx * 2]     = (uint32_t)Val;
+        Dst.L[Idx * 2] = (uint32_t)Val;
         Dst.L[Idx * 2 + 1] = (uint32_t)(Val >> 32);
         WriteXmm(Uc, Operands[0].reg.value, Dst);
         break;
@@ -161,7 +157,7 @@ bool InsnEmulator::TryEmulate(uc_engine* Uc, uint64_t Rip) {
         uint64_t Val = 0;
         if (!ReadGprOperand(Uc, Operands[2], Instr, Rip, Val, 8)) return false;
         uint8_t Idx = (uint8_t)Operands[3].imm.value.u & 0x1;
-        Src.L[Idx * 2]     = (uint32_t)Val;
+        Src.L[Idx * 2] = (uint32_t)Val;
         Src.L[Idx * 2 + 1] = (uint32_t)(Val >> 32);
         WriteXmm(Uc, Operands[0].reg.value, Src);
         break;
@@ -302,12 +298,9 @@ bool InsnEmulator::TryEmulate(uc_engine* Uc, uint64_t Rip) {
     }
 
     default:
-        if (TryEmulateCrypto(Uc, Instr, Operands, Rip))
-            break;
-        if (TryEmulateAvx(Uc, Instr, Operands, Rip))
-            break;
-        if (TryEmulateAvxExt(Uc, Instr, Operands, Rip))
-            break;
+        if (TryEmulateCrypto(Uc, Instr, Operands, Rip)) break;
+        if (TryEmulateAvx(Uc, Instr, Operands, Rip)) break;
+        if (TryEmulateAvxExt(Uc, Instr, Operands, Rip)) break;
         return false;
     }
 

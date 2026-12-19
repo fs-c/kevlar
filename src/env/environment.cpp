@@ -34,174 +34,174 @@ static constexpr CoreModule kCoreModules[] = {
     { kSystem32, "ci.dll", 0x80000 },
 };
 
-static std::string Lower(std::string s) {
-    for (auto& c : s) c = (char)tolower((unsigned char)c);
-    return s;
+static std::string Lower(std::string S) {
+    for (auto& C : S) C = (char)tolower((unsigned char)C);
+    return S;
 }
 
-static Environment::SystemModule LoadModule(const std::string& ntDirectory, const std::string& name, const std::string& hostPath, uint32_t stubSize) {
-    Environment::SystemModule module;
-    module.Name = name;
-    module.Path = ntDirectory + name;
-    if (!hostPath.empty()) {
-        module.Pe = PEFile::Open(hostPath, name);
-        if (module.Pe) {
-            module.Base = UnicornEmu::MapSystemModule(module.Pe, name.c_str());
-            module.Size = (uint32_t)module.Pe->GetVirtualSize();
-            VirtualFs::AddOverlay(Widen(module.Path), hostPath);
+static Environment::SystemModule LoadModule(const std::string& NtDirectory, const std::string& Name, const std::string& HostPath, uint32_t StubSize) {
+    Environment::SystemModule Module;
+    Module.Name = Name;
+    Module.Path = NtDirectory + Name;
+    if (!HostPath.empty()) {
+        Module.Pe = PEFile::Open(HostPath, Name);
+        if (Module.Pe) {
+            Module.Base = UnicornEmu::MapSystemModule(Module.Pe, Name.c_str());
+            Module.Size = (uint32_t)Module.Pe->GetVirtualSize();
+            VirtualFs::AddOverlay(Widen(Module.Path), HostPath);
         }
     }
-    if (!module.Base && stubSize) {
-        Gaps::Report(Gaps::Kind::Missing, name, "no usable file: a stub without exports or code is mapped", Gaps::kNoCode);
-        module.Pe = nullptr;
-        module.Base = UnicornEmu::MapStubModule(name.c_str(), stubSize);
-        module.Size = stubSize;
+    if (!Module.Base && StubSize) {
+        Gaps::Report(Gaps::Kind::Missing, Name, "no usable file: a stub without exports or code is mapped", Gaps::kNoCode);
+        Module.Pe = nullptr;
+        Module.Base = UnicornEmu::MapStubModule(Name.c_str(), StubSize);
+        Module.Size = StubSize;
     }
-    return module;
+    return Module;
 }
 
-static bool IsUserModeImage(const std::string& hostPath) {
-    std::ifstream file(hostPath, std::ios::binary);
-    std::vector<uint8_t> headers(0x1000);
-    file.read((char*)headers.data(), headers.size());
-    auto dos = (PIMAGE_DOS_HEADER)headers.data();
-    if (dos->e_magic != IMAGE_DOS_SIGNATURE || (uint64_t)(uint32_t)dos->e_lfanew + sizeof(IMAGE_NT_HEADERS) > headers.size()) return false;
-    auto subsystem = ((PIMAGE_NT_HEADERS)(headers.data() + dos->e_lfanew))->OptionalHeader.Subsystem;
-    return subsystem == 2 || subsystem == 3; // IMAGE_SUBSYSTEM_WINDOWS_GUI, _CUI
+static bool IsUserModeImage(const std::string& HostPath) {
+    std::ifstream File(HostPath, std::ios::binary);
+    std::vector<uint8_t> Headers(0x1000);
+    File.read((char*)Headers.data(), Headers.size());
+    auto Dos = (PIMAGE_DOS_HEADER)Headers.data();
+    if (Dos->e_magic != IMAGE_DOS_SIGNATURE || (uint64_t)(uint32_t)Dos->e_lfanew + sizeof(IMAGE_NT_HEADERS) > Headers.size()) return false;
+    auto Subsystem = ((PIMAGE_NT_HEADERS)(Headers.data() + Dos->e_lfanew))->OptionalHeader.Subsystem;
+    return Subsystem == 2 || Subsystem == 3; // IMAGE_SUBSYSTEM_WINDOWS_GUI, _CUI
 }
 
 // Drivers read system call numbers from ntdll.dll, and rely on the file being there.
 static void CreateStubNtdll() {
     constexpr auto kPath = L"\\SystemRoot\\System32\\ntdll.dll";
     if (VirtualFs::Query(kPath)) return;
-    auto image = BuildStubImage({ .Subsystem = 3, .Dll = true });
-    std::ofstream(VirtualFs::ToHostPath(kPath), std::ios::binary).write((const char*)image.data(), image.size());
-    Gaps::Report(Gaps::Kind::Missing, "ntdll.dll", "no file: drivers that read it find a stub without exports, and system services have no names", Gaps::kNoCode);
+    auto Image = BuildStubImage({ .Subsystem = 3, .Dll = true });
+    std::ofstream(VirtualFs::ToHostPath(kPath), std::ios::binary).write((const char*)Image.data(), Image.size());
+    Gaps::Report(Gaps::Kind::Missing, "ntdll.dll", "no file: drivers that read it find a stub without exports, and system services have no names",
+        Gaps::kNoCode);
 }
 
 // Places a string behind the entry and points the UNICODE_STRING to it.
-static void AppendString(uint64_t entryUc, uint8_t* entryHost, size_t& offset, UNICODE_STRING& target, const std::wstring& text) {
-    size_t bytes = (text.size() + 1) * sizeof(wchar_t);
-    memcpy(entryHost + offset, text.c_str(), bytes);
-    target.Buffer = (wchar_t*)(entryUc + offset);
-    target.Length = (USHORT)(bytes - sizeof(wchar_t));
-    target.MaximumLength = (USHORT)bytes;
-    offset = (offset + bytes + 0xF) & ~0xFULL;
+static void AppendString(uint64_t EntryUc, uint8_t* EntryHost, size_t& Offset, UNICODE_STRING& Target, const std::wstring& Text) {
+    size_t Bytes = (Text.size() + 1) * sizeof(wchar_t);
+    memcpy(EntryHost + Offset, Text.c_str(), Bytes);
+    Target.Buffer = (wchar_t*)(EntryUc + Offset);
+    Target.Length = (USHORT)(Bytes - sizeof(wchar_t));
+    Target.MaximumLength = (USHORT)Bytes;
+    Offset = (Offset + Bytes + 0xF) & ~0xFULL;
 }
 
-static uint64_t CreateLoaderEntry(const Environment::SystemModule& module) {
-    std::wstring path = Widen(module.Path), name = Widen(module.Name);
-    size_t offset = (sizeof(KLDR_DATA_TABLE_ENTRY) + 0xF) & ~0xFULL;
-    size_t size = offset + (path.size() + name.size() + 2) * sizeof(wchar_t) + 0x20;
-    uint64_t uc = UnicornMem::AllocateVariable(UnicornEmu::PrimaryEngine, size, ("KldrEntry." + module.Name).c_str());
-    auto entry = (PKLDR_DATA_TABLE_ENTRY)UnicornMem::UcToHost(uc);
-    if (!entry) return 0;
+static uint64_t CreateLoaderEntry(const Environment::SystemModule& Module) {
+    std::wstring Path = Widen(Module.Path), Name = Widen(Module.Name);
+    size_t Offset = (sizeof(KLDR_DATA_TABLE_ENTRY) + 0xF) & ~0xFULL;
+    size_t Size = Offset + (Path.size() + Name.size() + 2) * sizeof(wchar_t) + 0x20;
+    uint64_t Uc = UnicornMem::AllocateVariable(UnicornEmu::PrimaryEngine, Size, ("KldrEntry." + Module.Name).c_str());
+    auto Entry = (PKLDR_DATA_TABLE_ENTRY)UnicornMem::UcToHost(Uc);
+    if (!Entry) return 0;
 
-    entry->DllBase = (PVOID)module.Base;
-    entry->EntryPoint = (PVOID)(module.Base + (module.Pe ? module.Pe->GetEP() : 0));
-    entry->SizeOfImage = module.Size;
-    entry->SizeOfImageNotRounded = module.Size;
-    entry->LoadCount = 1;
-    auto lower = Lower(module.Name);
-    bool signedByKernel = lower == "ntoskrnl.exe" || lower == "hal.dll" || lower == "ci.dll";
-    entry->u1.EntireField = signedByKernel ? 0x006C : 0x0026;
-    AppendString(uc, (uint8_t*)entry, offset, entry->FullDllName, path);
-    AppendString(uc, (uint8_t*)entry, offset, entry->BaseDllName, name);
+    Entry->DllBase = (PVOID)Module.Base;
+    Entry->EntryPoint = (PVOID)(Module.Base + (Module.Pe ? Module.Pe->GetEP() : 0));
+    Entry->SizeOfImage = Module.Size;
+    Entry->SizeOfImageNotRounded = Module.Size;
+    Entry->LoadCount = 1;
+    auto LowerName = Lower(Module.Name);
+    bool SignedByKernel = LowerName == "ntoskrnl.exe" || LowerName == "hal.dll" || LowerName == "ci.dll";
+    Entry->u1.EntireField = SignedByKernel ? 0x006C : 0x0026;
+    AppendString(Uc, (uint8_t*)Entry, Offset, Entry->FullDllName, Path);
+    AppendString(Uc, (uint8_t*)Entry, Offset, Entry->BaseDllName, Name);
 
-    if (module.Pe) {
-        auto image = module.Pe->Image();
-        auto nt = (PIMAGE_NT_HEADERS)(image + ((PIMAGE_DOS_HEADER)image)->e_lfanew);
-        auto& exceptions = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION];
-        if (exceptions.VirtualAddress && exceptions.Size) {
-            entry->ExceptionTable = (PVOID)(module.Base + exceptions.VirtualAddress);
-            entry->ExceptionTableSize = exceptions.Size;
+    if (Module.Pe) {
+        auto Image = Module.Pe->Image();
+        auto Nt = (PIMAGE_NT_HEADERS)(Image + ((PIMAGE_DOS_HEADER)Image)->e_lfanew);
+        auto& Exceptions = Nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION];
+        if (Exceptions.VirtualAddress && Exceptions.Size) {
+            Entry->ExceptionTable = (PVOID)(Module.Base + Exceptions.VirtualAddress);
+            Entry->ExceptionTableSize = Exceptions.Size;
         }
     }
-    return uc;
+    return Uc;
 }
 
-void Environment::InitializeSystemModules(const std::string& directory) {
-    std::set<std::string> files; // sorted, so the load order does not depend on the host
-    std::error_code ec;
-    for (auto& entry : fs::directory_iterator(directory, ec)) {
-        auto extension = Lower(entry.path().extension().string());
-        if (entry.is_regular_file(ec) && (extension == ".sys" || extension == ".dll" || extension == ".exe"))
-            files.insert(entry.path().filename().string());
+void Environment::InitializeSystemModules(const std::string& Directory) {
+    std::set<std::string> Files; // sorted, so the load order does not depend on the host
+    std::error_code Ec;
+    for (auto& Entry : fs::directory_iterator(Directory, Ec)) {
+        auto Extension = Lower(Entry.path().extension().string());
+        if (Entry.is_regular_file(Ec) && (Extension == ".sys" || Extension == ".dll" || Extension == ".exe"))
+            Files.insert(Entry.path().filename().string());
     }
-    if (ec) Logger::Log("{YEL}Cannot read the module directory %s: %s{RESET}\n", directory.c_str(), ec.message().c_str());
+    if (Ec) Logger::Log("{YEL}Cannot read the module directory %s: %s{RESET}\n", Directory.c_str(), Ec.message().c_str());
 
-    for (auto& core : kCoreModules) {
-        auto file = std::find_if(files.begin(), files.end(), [&](auto& f) { return _stricmp(f.c_str(), core.Name) == 0; });
-        std::string hostPath;
-        if (file != files.end()) {
-            hostPath = directory + "/" + *file;
-            files.erase(file);
+    for (auto& Core : kCoreModules) {
+        auto File = std::find_if(Files.begin(), Files.end(), [&](auto& F) { return _stricmp(F.c_str(), Core.Name) == 0; });
+        std::string HostPath;
+        if (File != Files.end()) {
+            HostPath = Directory + "/" + *File;
+            Files.erase(File);
         }
-        Modules.push_back(LoadModule(core.Directory, core.Name, hostPath, core.StubSize));
+        Modules.push_back(LoadModule(Core.Directory, Core.Name, HostPath, Core.StubSize));
     }
-    bool hasNtdll = false;
-    for (auto& file : files) {
-        auto hostPath = directory + "/" + file;
-        auto ntDirectory = Lower(file).ends_with(".sys") ? kDrivers : kSystem32;
-        if (IsUserModeImage(hostPath)) {
-            VirtualFs::AddOverlay(Widen(std::string(ntDirectory) + file), hostPath);
-            if (Lower(file) == "ntdll.dll") {
-                hasNtdll = true;
-                if (auto ntdll = PEFile::Open(hostPath, "ntdll.dll")) {
-                    UnicornEmu::SystemServiceNames = ReadSystemCallNumbers(ntdll->Image(), ntdll->GetVirtualSize(), ntdll->GetAllExports());
+    bool HasNtdll = false;
+    for (auto& File : Files) {
+        auto HostPath = Directory + "/" + File;
+        auto NtDirectory = Lower(File).ends_with(".sys") ? kDrivers : kSystem32;
+        if (IsUserModeImage(HostPath)) {
+            VirtualFs::AddOverlay(Widen(std::string(NtDirectory) + File), HostPath);
+            if (Lower(File) == "ntdll.dll") {
+                HasNtdll = true;
+                if (auto Ntdll = PEFile::Open(HostPath, "ntdll.dll")) {
+                    UnicornEmu::SystemServiceNames = ReadSystemCallNumbers(Ntdll->Image(), Ntdll->GetVirtualSize(), Ntdll->GetAllExports());
                     Logger::Log("{GRY}ntdll.dll names %zu system services{RESET}\n", UnicornEmu::SystemServiceNames.size());
                 }
             }
-            Logger::Log("{CYN}%s is a user-mode image: available as a file, not mapped{RESET}\n", file.c_str());
+            Logger::Log("{CYN}%s is a user-mode image: available as a file, not mapped{RESET}\n", File.c_str());
             continue;
         }
-        auto module = LoadModule(ntDirectory, file, hostPath, 0);
-        if (module.Base) Modules.push_back(module);
+        auto Module = LoadModule(NtDirectory, File, HostPath, 0);
+        if (Module.Base) Modules.push_back(Module);
     }
-    if (!hasNtdll) CreateStubNtdll();
-    std::erase_if(Modules, [](auto& module) { return !module.Base; });
+    if (!HasNtdll) CreateStubNtdll();
+    std::erase_if(Modules, [](auto& Module) { return !Module.Base; });
 
-    std::vector<uint64_t> entries;
-    for (auto& module : Modules)
-        if (uint64_t entry = CreateLoaderEntry(module)) entries.push_back(entry);
-    for (size_t i = 0; i < entries.size(); i++) {
-        auto links = (LIST_ENTRY*)UnicornMem::UcToHost(entries[i]); // InLoadOrderLinks comes first
-        links->Flink = (LIST_ENTRY*)entries[(i + 1) % entries.size()];
-        links->Blink = (LIST_ENTRY*)entries[(i + entries.size() - 1) % entries.size()];
+    std::vector<uint64_t> Entries;
+    for (auto& Module : Modules)
+        if (uint64_t Entry = CreateLoaderEntry(Module)) Entries.push_back(Entry);
+    for (size_t I = 0; I < Entries.size(); I++) {
+        auto Links = (LIST_ENTRY*)UnicornMem::UcToHost(Entries[I]); // InLoadOrderLinks comes first
+        Links->Flink = (LIST_ENTRY*)Entries[(I + 1) % Entries.size()];
+        Links->Blink = (LIST_ENTRY*)Entries[(I + Entries.size() - 1) % Entries.size()];
     }
-    if (!entries.empty()) PsLoadedModuleList = (PKLDR_DATA_TABLE_ENTRY)entries[0];
+    if (!Entries.empty()) PsLoadedModuleList = (PKLDR_DATA_TABLE_ENTRY)Entries[0];
     Logger::Log("{CYN}%zu system modules{RESET}\n", Modules.size());
 }
 
 const std::vector<Environment::SystemModule>& Environment::SystemModules() { return Modules; }
 
-const Environment::SystemModule* Environment::FindSystemModule(const std::string& name) {
-    auto wanted = Lower(name);
-    for (auto& module : Modules) {
-        auto lower = Lower(module.Name);
-        if (lower == wanted || lower.substr(0, lower.find_last_of('.')) == wanted) return &module;
+const Environment::SystemModule* Environment::FindSystemModule(const std::string& Name) {
+    auto Wanted = Lower(Name);
+    for (auto& Module : Modules) {
+        auto LowerName = Lower(Module.Name);
+        if (LowerName == Wanted || LowerName.substr(0, LowerName.find_last_of('.')) == Wanted) return &Module;
     }
     return nullptr;
 }
 
 void Environment::LogLoadedModuleList() {
-    uint64_t head = (uint64_t)PsLoadedModuleList;
-    auto link = (LIST_ENTRY*)UnicornMem::UcToHost(head);
-    if (!link) {
+    uint64_t Head = (uint64_t)PsLoadedModuleList;
+    auto Link = (LIST_ENTRY*)UnicornMem::UcToHost(Head);
+    if (!Link) {
         Logger::Log("{RED}PsLoadedModuleList is not mapped{RESET}\n");
         return;
     }
-    Logger::Log("{CYN}PsLoadedModuleList at 0x%llx:{RESET}\n", head);
-    uint64_t current = (uint64_t)link->Flink;
-    for (int i = 0; current && current != head && i < 1000; i++) {
-        auto entry = (PKLDR_DATA_TABLE_ENTRY)UnicornMem::UcToHost(current);
-        if (!entry) {
-            Logger::Log("{RED}  [%d] 0x%llx is not mapped: the list is broken{RESET}\n", i, current);
+    Logger::Log("{CYN}PsLoadedModuleList at 0x%llx:{RESET}\n", Head);
+    uint64_t Current = (uint64_t)Link->Flink;
+    for (int I = 0; Current && Current != Head && I < 1000; I++) {
+        auto Entry = (PKLDR_DATA_TABLE_ENTRY)UnicornMem::UcToHost(Current);
+        if (!Entry) {
+            Logger::Log("{RED}  [%d] 0x%llx is not mapped: the list is broken{RESET}\n", I, Current);
             return;
         }
-        auto name = (const wchar_t*)UnicornMem::UcToHost((uint64_t)entry->BaseDllName.Buffer);
-        if (entry->DllBase && name)
-            Logger::Log("{GRY}  [%d] 0x%llx size 0x%x %ls{RESET}\n", i, (uint64_t)entry->DllBase, entry->SizeOfImage, name);
-        current = (uint64_t)entry->InLoadOrderLinks.Flink;
+        auto Name = (const wchar_t*)UnicornMem::UcToHost((uint64_t)Entry->BaseDllName.Buffer);
+        if (Entry->DllBase && Name) Logger::Log("{GRY}  [%d] 0x%llx size 0x%x %ls{RESET}\n", I, (uint64_t)Entry->DllBase, Entry->SizeOfImage, Name);
+        Current = (uint64_t)Entry->InLoadOrderLinks.Flink;
     }
 }

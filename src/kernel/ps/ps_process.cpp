@@ -33,7 +33,7 @@ uint64_t GetProcessObject(uint64_t Pid) {
     Object = UnicornMem::AllocateVariable(CurrentEngine(), sizeof(_EPROCESS), "EPROCESS");
     auto Host = (_EPROCESS*)UnicornMem::UcToHost(Object);
     if (!Host) return 0;
-    Host->Pcb.Header.Type = 3; // ProcessObject
+    Host->Pcb.Header.Type = 3;                                          // ProcessObject
     Host->Pcb.Header.Size = (UCHAR)(sizeof(_KPROCESS) / sizeof(ULONG)); // the low byte, as the field has one
     Host->UniqueProcessId = (void*)Pid;
     Host->CreateTime.QuadPart = GuestClock::BootTime() + Process->StartedAfterBoot;
@@ -58,7 +58,7 @@ uint64_t GetThreadObject(uint64_t Tid) {
     Object = UnicornMem::AllocateVariable(CurrentEngine(), sizeof(_ETHREAD), "ETHREAD");
     auto Host = (_ETHREAD*)UnicornMem::UcToHost(Object);
     if (!Host) return 0;
-    Host->Tcb.Header.Type = 6; // ThreadObject
+    Host->Tcb.Header.Type = 6;                                         // ThreadObject
     Host->Tcb.Header.Size = (UCHAR)(sizeof(_KTHREAD) / sizeof(ULONG)); // the low byte, as the field has one
     Host->Cid.UniqueProcess = (HANDLE)Process->Pid;
     Host->Cid.UniqueThread = (HANDLE)Tid;
@@ -95,11 +95,11 @@ HANDLE h_PsGetThreadId(_ETHREAD* Thread) {
         auto HostThread = UcPtr(Thread);
         return HostThread->Cid.UniqueThread;
     }
-    return 0;
+    return nullptr;
 }
 
-_PEB* h_PsGetProcessPeb(_EPROCESS* process) {
-    auto HostProc = UcPtr(process);
+_PEB* h_PsGetProcessPeb(_EPROCESS* Process) {
+    auto HostProc = UcPtr(Process);
     return HostProc->Peb;
 }
 
@@ -108,16 +108,14 @@ HANDLE h_PsGetProcessInheritedFromUniqueProcessId(_EPROCESS* Process) {
     return HostProc->InheritedFromUniqueProcessId;
 }
 
-LONGLONG h_PsGetProcessCreateTimeQuadPart(_EPROCESS* process) {
-    auto HostProc = UcPtr(process);
-    Logger::Log("{GRY}\t\tTrying to get creation time for %llx{RESET}\n", (const void*)process);
+LONGLONG h_PsGetProcessCreateTimeQuadPart(_EPROCESS* Process) {
+    auto HostProc = UcPtr(Process);
+    Logger::Log("{GRY}\t\tTrying to get creation time for %llx{RESET}\n", (const void*)Process);
     return HostProc->CreateTime.QuadPart;
 }
 
 HANDLE h_PsGetProcessId(_EPROCESS* Process) {
-
-    if (!Process)
-        return 0;
+    if (!Process) return nullptr;
 
     auto HostProc = UcPtr(Process);
     return HostProc->UniqueProcessId;
@@ -134,12 +132,10 @@ _EPROCESS* h_PsGetCurrentThreadProcess() { return (_EPROCESS*)h_KeGetCurrentThre
 
 HANDLE h_PsGetCurrentThreadId() { return h_KeGetCurrentThread()->Cid.UniqueThread; }
 
-HANDLE h_PsGetCurrentThreadProcessId() {
-    return h_KeGetCurrentThread()->Cid.UniqueProcess;
-}
+HANDLE h_PsGetCurrentThreadProcessId() { return h_KeGetCurrentThread()->Cid.UniqueProcess; }
 
-bool h_PsIsProtectedProcess(_EPROCESS* process) {
-    auto HostProc = UcPtr(process);
+bool h_PsIsProtectedProcess(_EPROCESS* Process) {
+    auto HostProc = UcPtr(Process);
     if (HostProc->UniqueProcessId == (PVOID)4) {
         return true;
     }
@@ -185,7 +181,9 @@ NTSTATUS h_PsCreateSystemThread(PHANDLE ThreadHandle, ULONG DesiredAccess, OBJEC
     void* StartRoutine, PVOID StartContext) {
     auto Ctx = UnicornThread::Create((uint64_t)StartRoutine, { (uint64_t)StartContext, 0, 0, 0 }, ThreadHandle);
     if (!Ctx) return STATUS_NO_MEMORY;
-    struct { uint64_t Process, Thread; } Id = { kSystemPid, Ctx->ThreadId };
+    struct {
+        uint64_t Process, Thread;
+    } Id = { kSystemPid, Ctx->ThreadId };
     if (ClientId) uc_mem_write(CurrentEngine(), (uint64_t)ClientId, &Id, sizeof(Id));
     return STATUS_SUCCESS;
 }
@@ -210,7 +208,7 @@ HANDLE h_PsGetThreadProcessId(_ETHREAD* Thread) {
         auto HostThread = UcPtr(Thread);
         return HostThread->Cid.UniqueProcess;
     }
-    return 0;
+    return nullptr;
 }
 
 HANDLE h_PsGetThreadProcess(_ETHREAD* Thread) {
@@ -218,7 +216,7 @@ HANDLE h_PsGetThreadProcess(_ETHREAD* Thread) {
         auto HostThread = UcPtr(Thread);
         return (HANDLE)HostThread->Tcb.Process;
     }
-    return 0;
+    return nullptr;
 }
 
 char* h_PsGetProcessImageFileName(_EPROCESS* Process) {
@@ -233,44 +231,38 @@ BOOLEAN h_PsIsSystemThread(_ETHREAD* Thread) {
 }
 
 static BOOLEAN ExfAcquireRundownProtectionImpl(volatile LONG64* Count) {
-    LONG64 cur = *Count;
-    if (cur & 1)
-        return FALSE;
+    LONG64 Cur = *Count;
+    if (Cur & 1) return FALSE;
 
     while (true) {
-        LONG64 prev = _InterlockedCompareExchange64(Count, cur + 2, cur);
-        if (prev == cur)
-            return TRUE;
-        cur = prev;
-        if (cur & 1)
-            return FALSE;
+        LONG64 Prev = _InterlockedCompareExchange64(Count, Cur + 2, Cur);
+        if (Prev == Cur) return TRUE;
+        Cur = Prev;
+        if (Cur & 1) return FALSE;
     }
 }
 
 static BOOLEAN ExAcquireRundownProtectionImpl(volatile LONG64* Count) {
     _mm_prefetch((const char*)Count, _MM_HINT_T0);
 
-    LONG64 expected = *Count & ~1LL;
-    if (_InterlockedCompareExchange64(Count, expected + 2, expected) == expected)
-        return TRUE;
+    LONG64 Expected = *Count & ~1LL;
+    if (_InterlockedCompareExchange64(Count, Expected + 2, Expected) == Expected) return TRUE;
 
     return ExfAcquireRundownProtectionImpl(Count);
 }
 
 static void ExReleaseRundownProtectionImpl(volatile LONG64* Count) {
-    LONG64 cur = *Count;
+    LONG64 Cur = *Count;
     while (true) {
-        LONG64 prev = _InterlockedCompareExchange64(Count, cur - 2, cur);
-        if (prev == cur)
-            break;
-        cur = prev;
+        LONG64 Prev = _InterlockedCompareExchange64(Count, Cur - 2, Cur);
+        if (Prev == Cur) break;
+        Cur = Prev;
     }
 }
 
 NTSTATUS h_PsAcquireProcessExitSynchronization(_EPROCESS* Process) {
     auto HostProc = UcPtr(Process);
-    if (!HostProc)
-        return STATUS_PROCESS_IS_TERMINATING;
+    if (!HostProc) return STATUS_PROCESS_IS_TERMINATING;
 
     auto RunRef = reinterpret_cast<volatile LONG64*>(reinterpret_cast<uint8_t*>(HostProc) + 0x458);
 
@@ -279,8 +271,7 @@ NTSTATUS h_PsAcquireProcessExitSynchronization(_EPROCESS* Process) {
 
 void h_PsReleaseProcessExitSynchronization(_EPROCESS* Process) {
     auto HostProc = UcPtr(Process);
-    if (!HostProc)
-        return;
+    if (!HostProc) return;
 
     auto RunRef = reinterpret_cast<volatile LONG64*>(reinterpret_cast<uint8_t*>(HostProc) + 0x458);
 
@@ -332,7 +323,8 @@ NTSTATUS h_PsGetContextThread(PVOID Thread, PCONTEXT Context, uint8_t PreviousMo
 NTSTATUS h_ZwQueryInformationThread(HANDLE ThreadHandle, ULONG InfoClass, PVOID Info, ULONG Length, PULONG ReturnLength) {
     if (auto HostInfo = UcPtr(Info)) memset(HostInfo, 0, Length);
     if (auto HostReturnLength = UcPtr(ReturnLength)) *HostReturnLength = Length;
-    Gaps::Report(Gaps::Kind::Unimplemented, Gaps::Text("ZwQueryInformationThread class %u", InfoClass), Gaps::Text("thread=%p len=%u, returning zeroes", ThreadHandle, Length));
+    Gaps::Report(Gaps::Kind::Unimplemented, Gaps::Text("ZwQueryInformationThread class %u", InfoClass),
+        Gaps::Text("thread=%p len=%u, returning zeroes", ThreadHandle, Length));
     return STATUS_SUCCESS;
 }
 
@@ -347,8 +339,12 @@ static NTSTATUS ReportSuspendCount(const char* Api, HANDLE ThreadHandle, PULONG 
     Gaps::Report(Gaps::Kind::Ignored, Api, Gaps::Text("thread=%p", ThreadHandle));
     return STATUS_SUCCESS;
 }
-NTSTATUS h_ZwSuspendThread(HANDLE ThreadHandle, PULONG PreviousSuspendCount) { return ReportSuspendCount("ZwSuspendThread", ThreadHandle, PreviousSuspendCount); }
-NTSTATUS h_ZwResumeThread(HANDLE ThreadHandle, PULONG PreviousSuspendCount) { return ReportSuspendCount("ZwResumeThread", ThreadHandle, PreviousSuspendCount); }
+NTSTATUS h_ZwSuspendThread(HANDLE ThreadHandle, PULONG PreviousSuspendCount) {
+    return ReportSuspendCount("ZwSuspendThread", ThreadHandle, PreviousSuspendCount);
+}
+NTSTATUS h_ZwResumeThread(HANDLE ThreadHandle, PULONG PreviousSuspendCount) {
+    return ReportSuspendCount("ZwResumeThread", ThreadHandle, PreviousSuspendCount);
+}
 
 NTSTATUS h_ZwTerminateProcess(HANDLE ProcessHandle, NTSTATUS ExitStatus) {
     Gaps::Report(Gaps::Kind::Ignored, "ZwTerminateProcess", Gaps::Text("process=%p status=0x%x", ProcessHandle, ExitStatus));

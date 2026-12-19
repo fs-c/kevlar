@@ -12,7 +12,7 @@ struct Directory {
     uint64_t Handle;
 };
 // Every open of a directory returns the same handle.
-static constexpr Directory Directories[] = {
+static constexpr Directory kDirectories[] = {
     { L"\\Driver", 0x2003 },
     { L"\\FileSystem", 0x2004 },
     { L"\\??", 0x2005 },
@@ -32,7 +32,7 @@ static std::vector<DirectoryEntry> ListEntries(uint64_t Handle) {
 }
 
 bool ObjectDirectory::IsHandle(HANDLE Handle) {
-    for (auto& Directory : Directories)
+    for (auto& Directory : kDirectories)
         if (Directory.Handle == (uint64_t)Handle) return true;
     return false;
 }
@@ -71,7 +71,7 @@ uint64_t ObjectDirectory::GetDriverObject(const std::wstring& Name) {
 NTSTATUS h_NtOpenDirectoryObject(PHANDLE DirectoryHandle, ACCESS_MASK DesiredAccess, OBJECT_ATTRIBUTES* ObjectAttributes) {
     auto Path = ReadObjectName(ObjectAttributes);
     uint64_t Handle = 0;
-    for (auto& Directory : Directories)
+    for (auto& Directory : kDirectories)
         if (_wcsicmp(Path.c_str(), Directory.Path) == 0) Handle = Directory.Handle;
     if (auto HostHandle = UcPtr(DirectoryHandle)) *HostHandle = (HANDLE)Handle;
     NTSTATUS Status = Handle ? STATUS_SUCCESS : STATUS_OBJECT_NAME_NOT_FOUND;
@@ -79,8 +79,8 @@ NTSTATUS h_NtOpenDirectoryObject(PHANDLE DirectoryHandle, ACCESS_MASK DesiredAcc
     return Status;
 }
 
-NTSTATUS h_ZwQueryDirectoryObject(HANDLE DirectoryHandle, PVOID Buffer, ULONG Length, BOOLEAN ReturnSingleEntry,
-    BOOLEAN RestartScan, PULONG Context, PULONG ReturnLength) {
+NTSTATUS h_ZwQueryDirectoryObject(
+    HANDLE DirectoryHandle, PVOID Buffer, ULONG Length, BOOLEAN ReturnSingleEntry, BOOLEAN RestartScan, PULONG Context, PULONG ReturnLength) {
     struct ObjectDirectoryInformation {
         UNICODE_STRING Name;
         UNICODE_STRING TypeName;
@@ -96,7 +96,7 @@ NTSTATUS h_ZwQueryDirectoryObject(HANDLE DirectoryHandle, PVOID Buffer, ULONG Le
 
     // The records come first, followed by an empty one, then the strings.
     size_t Last = First, Records = sizeof(ObjectDirectoryInformation), Strings = 0;
-    while (Last < Entries.size() && !(ReturnSingleEntry && Last > First)) {
+    while (Last < Entries.size() && (!ReturnSingleEntry || Last <= First)) {
         size_t Text = (Entries[Last].Name.size() + wcslen(Entries[Last].Type) + 2) * sizeof(wchar_t);
         if (Records + sizeof(ObjectDirectoryInformation) + Strings + Text > Length) break;
         Records += sizeof(ObjectDirectoryInformation);

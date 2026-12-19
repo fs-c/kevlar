@@ -119,8 +119,17 @@ NTSTATUS DriverEntry(PVOID driver, UNICODE_STRING* registryPath) {
     CHECK(PsSetLoadImageNotifyRoutine(OnImage) == STATUS_SUCCESS);
 
     // OB_OPERATION_REGISTRATION and OB_CALLBACK_REGISTRATION
-    static struct { PVOID* ObjectType; ULONG Operations; PVOID Pre, Post; } operation;
-    static struct { USHORT Version, Count; UNICODE_STRING Altitude; PVOID Context; PVOID Operations; } registration;
+    static struct {
+        PVOID* ObjectType;
+        ULONG Operations;
+        PVOID Pre, Post;
+    } operation;
+    static struct {
+        USHORT Version, Count;
+        UNICODE_STRING Altitude;
+        PVOID Context;
+        PVOID Operations;
+    } registration;
     operation.ObjectType = &PsProcessType;
     operation.Operations = 1; // OB_OPERATION_HANDLE_CREATE
     operation.Pre = OnHandle;

@@ -11,7 +11,7 @@ _ETHREAD* h_KeGetCurrentThread();
 
 // ExInitializeFastMutex is inlined into drivers, so the host mutex is created on first use.
 static HANDLE FastMutexHandle(PFAST_MUTEX FastMutex) {
-    return HandleManager::GetOrCreate((uintptr_t)FastMutex, [] { return CreateMutexW(NULL, FALSE, NULL); });
+    return HandleManager::GetOrCreate((uintptr_t)FastMutex, [] { return CreateMutexW(nullptr, FALSE, nullptr); });
 }
 
 void h_ExAcquireFastMutexUnsafe(PFAST_MUTEX FastMutex) {
@@ -25,7 +25,7 @@ void h_ExAcquireFastMutexUnsafe(PFAST_MUTEX FastMutex) {
 
 void h_ExReleaseFastMutexUnsafe(PFAST_MUTEX FastMutex) {
     if (auto Host = UcPtr(FastMutex)) {
-        Host->Owner = 0;
+        Host->Owner = nullptr;
         Host->Count++;
     }
     ReleaseMutex(FastMutexHandle(FastMutex));
@@ -38,7 +38,7 @@ void h_ExAcquireFastMutex(PFAST_MUTEX FastMutex) {
 
 void h_ExReleaseFastMutex(PFAST_MUTEX FastMutex) { h_ExReleaseFastMutexUnsafe(FastMutex); }
 
-_SLIST_ENTRY* h_ExpInterlockedPopEntrySList(PSLIST_HEADER SListHead) { return 0; }
+_SLIST_ENTRY* h_ExpInterlockedPopEntrySList(PSLIST_HEADER SListHead) { return nullptr; }
 
 void h_ExInitializePushLock(volatile uint64_t* PushLock) {
     auto HostLock = UcPtr((uint64_t*)PushLock);
@@ -47,8 +47,7 @@ void h_ExInitializePushLock(volatile uint64_t* PushLock) {
 
 void h_ExAcquirePushLockExclusiveEx(volatile uint64_t* PushLock, uint32_t Flags) {
     auto HostLock = (volatile LONG64*)UcPtr((uint64_t*)PushLock);
-    while (_InterlockedCompareExchange64(HostLock, 1, 0) != 0)
-        _mm_pause();
+    while (_InterlockedCompareExchange64(HostLock, 1, 0) != 0) _mm_pause();
 }
 
 void h_ExReleasePushLockExclusiveEx(volatile uint64_t* PushLock, uint32_t Flags) {
@@ -58,8 +57,7 @@ void h_ExReleasePushLockExclusiveEx(volatile uint64_t* PushLock, uint32_t Flags)
 
 void h_ExAcquireSpinLockExclusiveAtDpcLevel(volatile LONG* SpinLock) {
     auto HostLock = UcPtr(SpinLock);
-    while (_InterlockedCompareExchange(HostLock, 1, 0) != 0)
-        _mm_pause();
+    while (_InterlockedCompareExchange(HostLock, 1, 0) != 0) _mm_pause();
 }
 
 void h_ExReleaseSpinLockExclusiveFromDpcLevel(volatile LONG* SpinLock) {
@@ -70,9 +68,7 @@ void h_ExReleaseSpinLockExclusiveFromDpcLevel(volatile LONG* SpinLock) {
 // Resources are not tracked: every acquisition succeeds at once.
 BOOLEAN h_ExAcquireResourceExclusiveLite(_ERESOURCE* Resource, BOOLEAN Wait) { return TRUE; }
 
-BOOLEAN h_ExAcquireResourceSharedLite(_ERESOURCE* Resource, BOOLEAN Wait) {
-    return TRUE;
-}
+BOOLEAN h_ExAcquireResourceSharedLite(_ERESOURCE* Resource, BOOLEAN Wait) { return TRUE; }
 
 void h_ExReleaseResourceLite(_ERESOURCE* Resource) {}
 
@@ -82,9 +78,7 @@ NTSTATUS h_ExInitializeResourceLite(_ERESOURCE* Resource) {
     return STATUS_SUCCESS;
 }
 
-NTSTATUS h_ExDeleteResourceLite(_ERESOURCE* Resource) {
-    return STATUS_SUCCESS;
-}
+NTSTATUS h_ExDeleteResourceLite(_ERESOURCE* Resource) { return STATUS_SUCCESS; }
 
 BOOLEAN h_ExIsResourceAcquiredSharedLite(_ERESOURCE* Resource) { return FALSE; }
 BOOLEAN h_ExIsResourceAcquiredExclusiveLite(_ERESOURCE* Resource) { return FALSE; }
@@ -103,8 +97,7 @@ static std::optional<std::atomic_ref<uint32_t>> SpinLockOf(EX_SPIN_LOCK* SpinLoc
 uint64_t h_ExAcquireSpinLockExclusive(EX_SPIN_LOCK* SpinLock) {
     auto Lock = SpinLockOf(SpinLock);
     if (!Lock) return 0;
-    while (Lock->fetch_or(kSpinLockExclusive) & kSpinLockExclusive)
-        _mm_pause();
+    while (Lock->fetch_or(kSpinLockExclusive) & kSpinLockExclusive) _mm_pause();
     while ((Lock->load() & ~kSpinLockWaiting) != kSpinLockExclusive) {
         Lock->fetch_or(kSpinLockWaiting);
         _mm_pause();
@@ -134,74 +127,63 @@ void h_ExReleaseSpinLockExclusive(EX_SPIN_LOCK* SpinLock, uint32_t OldIrql) {
 }
 
 static BOOLEAN ExfAcquireRundownProtectionImpl(volatile LONG64* Count) {
-    LONG64 cur = *Count;
-    if (cur & 1)
-        return FALSE;
+    LONG64 Cur = *Count;
+    if (Cur & 1) return FALSE;
 
     while (true) {
-        LONG64 prev = _InterlockedCompareExchange64(Count, cur + 2, cur);
-        if (prev == cur)
-            return TRUE;
-        cur = prev;
-        if (cur & 1)
-            return FALSE;
+        LONG64 Prev = _InterlockedCompareExchange64(Count, Cur + 2, Cur);
+        if (Prev == Cur) return TRUE;
+        Cur = Prev;
+        if (Cur & 1) return FALSE;
     }
 }
 
 static BOOLEAN ExAcquireRundownProtectionImpl(volatile LONG64* Count) {
     _mm_prefetch((const char*)Count, _MM_HINT_T0);
 
-    LONG64 expected = *Count & ~1LL;
-    if (_InterlockedCompareExchange64(Count, expected + 2, expected) == expected)
-        return TRUE;
+    LONG64 Expected = *Count & ~1LL;
+    if (_InterlockedCompareExchange64(Count, Expected + 2, Expected) == Expected) return TRUE;
 
     return ExfAcquireRundownProtectionImpl(Count);
 }
 
 static void ExReleaseRundownProtectionImpl(volatile LONG64* Count) {
-    LONG64 cur = *Count;
+    LONG64 Cur = *Count;
     while (true) {
-        LONG64 prev = _InterlockedCompareExchange64(Count, cur - 2, cur);
-        if (prev == cur)
-            break;
-        cur = prev;
+        LONG64 Prev = _InterlockedCompareExchange64(Count, Cur - 2, Cur);
+        if (Prev == Cur) break;
+        Cur = Prev;
     }
 }
 
 void h_ExInitializeRundownProtection(_EX_RUNDOWN_REF* RunRef) {
     auto HostRef = UcPtr(RunRef);
-    if (HostRef)
-        _InterlockedExchange64(reinterpret_cast<volatile LONG64*>(&HostRef->Count), 0);
+    if (HostRef) _InterlockedExchange64(reinterpret_cast<volatile LONG64*>(&HostRef->Count), 0);
 }
 
 BOOLEAN h_ExAcquireRundownProtection(_EX_RUNDOWN_REF* RunRef) {
     auto HostRef = UcPtr(RunRef);
-    if (!HostRef)
-        return FALSE;
+    if (!HostRef) return FALSE;
     return ExAcquireRundownProtectionImpl(reinterpret_cast<volatile LONG64*>(&HostRef->Count));
 }
 
 void h_ExReleaseRundownProtection(_EX_RUNDOWN_REF* RunRef) {
     auto HostRef = UcPtr(RunRef);
-    if (!HostRef)
-        return;
+    if (!HostRef) return;
     ExReleaseRundownProtectionImpl(reinterpret_cast<volatile LONG64*>(&HostRef->Count));
 }
 
 void h_ExWaitForRundownProtectionRelease(_EX_RUNDOWN_REF* RunRef) {
     auto HostRef = UcPtr(RunRef);
-    if (!HostRef)
-        return;
+    if (!HostRef) return;
 
     auto Count = reinterpret_cast<volatile LONG64*>(&HostRef->Count);
-    LONG64 cur = *Count;
-    while (!(cur & 1)) {
-        LONG64 prev = _InterlockedCompareExchange64(Count, cur | 1, cur);
-        if (prev == cur)
-            break;
-        cur = prev;
+    LONG64 Cur = *Count;
+    while (!(Cur & 1)) {
+        LONG64 Prev = _InterlockedCompareExchange64(Count, Cur | 1, Cur);
+        if (Prev == Cur) break;
+        Cur = Prev;
     }
 
-    while ((*Count & ~1LL) != 0)
-        _mm_pause();
+    while ((*Count & ~1LL) != 0) _mm_pause();
 }

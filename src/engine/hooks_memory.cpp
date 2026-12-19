@@ -31,7 +31,7 @@ static void RecordUnmappedRead(uint64_t Rip, uint64_t Addr, int Size) {
     UnmappedReadEvent Event = {};
     Event.Base.Sequence = DIAG_SEQ;
     Event.Base.Rip = Rip;
-    Event.Base.AccessType = ACCESS_READ;
+    Event.Base.AccessType = AccessRead;
     uint64_t ModuleBase = 0;
     uint32_t ModuleRva = 0;
     Diag.ResolveVaToModule(Rip, ModuleBase, ModuleRva, Event.ModuleName, sizeof(Event.ModuleName));
@@ -54,7 +54,7 @@ static bool HandleDataAccess(uc_engine* Uc, GuestException::AccessType Type, uin
     if (MapTrackedPage(Uc, Addr)) return true;
 
     uint64_t Rip = ReadReg(Uc, UC_X86_REG_RIP);
-    auto Kind = Type == GuestException::kWrite ? "Write" : "Read";
+    auto Kind = Type == GuestException::KWrite ? "Write" : "Read";
     if (Addr < kNullPages) {
         Logger::Log("{RED}%s of 0x%llx (size %d) at %s: %s{RESET}\n", Kind, Addr, Size, UnicornEmu::DescribeAddress(Rip).c_str(),
             UnicornEmu::DisassembleAt(Uc, Rip).c_str());
@@ -76,18 +76,18 @@ static bool HandleDataAccess(uc_engine* Uc, GuestException::AccessType Type, uin
 
 bool UnicornEmu::Hooks::OnMemReadUnmapped(uc_engine* Uc, uc_mem_type, uint64_t Addr, int Size, int64_t, void*) {
     if (!UnicornMem::IsTracked(Addr)) RecordUnmappedRead(ReadReg(Uc, UC_X86_REG_RIP), Addr, Size);
-    return HandleDataAccess(Uc, GuestException::kRead, Addr, Size);
+    return HandleDataAccess(Uc, GuestException::KRead, Addr, Size);
 }
 
 bool UnicornEmu::Hooks::OnMemWriteUnmapped(uc_engine* Uc, uc_mem_type, uint64_t Addr, int Size, int64_t, void*) {
-    return HandleDataAccess(Uc, GuestException::kWrite, Addr, Size);
+    return HandleDataAccess(Uc, GuestException::KWrite, Addr, Size);
 }
 
 bool UnicornEmu::Hooks::OnMemFetchUnmapped(uc_engine* Uc, uc_mem_type, uint64_t Addr, int Size, int64_t, void*) {
     if (MapTrackedPage(Uc, Addr)) return true;
 
     Logger::Log("{RED}Jump to unmapped 0x%llx (RIP 0x%llx){RESET}\n", Addr, ReadReg(Uc, UC_X86_REG_RIP));
-    RaiseAfterHook(Uc, GuestException::AccessViolation(Addr, Addr, GuestException::kExecute), [=] {
+    RaiseAfterHook(Uc, GuestException::AccessViolation(Addr, Addr, GuestException::KExecute), [=] {
         // Treat it as a function that does nothing, unless the thread lost its way for good.
         static thread_local int UserJumps = 0;
         constexpr uint64_t kKernelSpace = 0xFFFF000000000000ULL;

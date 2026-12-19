@@ -24,8 +24,14 @@ static void RecordCpuid(uint64_t Rip, uint32_t Leaf, uint32_t SubLeaf, const Cpu
     Event.Base.ModuleRva = ModuleRva;
     Event.Leaf = Leaf;
     Event.SubLeaf = SubLeaf;
-    Event.PreEax = Host.Eax; Event.PreEbx = Host.Ebx; Event.PreEcx = Host.Ecx; Event.PreEdx = Host.Edx;
-    Event.PostEax = Guest.Eax; Event.PostEbx = Guest.Ebx; Event.PostEcx = Guest.Ecx; Event.PostEdx = Guest.Edx;
+    Event.PreEax = Host.Eax;
+    Event.PreEbx = Host.Ebx;
+    Event.PreEcx = Host.Ecx;
+    Event.PreEdx = Host.Edx;
+    Event.PostEax = Guest.Eax;
+    Event.PostEbx = Guest.Ebx;
+    Event.PostEcx = Guest.Ecx;
+    Event.PostEdx = Guest.Edx;
     Event.ChangedBits[0] = Host.Eax != Guest.Eax;
     Event.ChangedBits[1] = Host.Ebx != Guest.Ebx;
     Event.ChangedBits[2] = Host.Ecx != Guest.Ecx;
@@ -93,15 +99,20 @@ static void OnSseAlignCheck(uc_engine* Uc, uint64_t Addr, uint32_t Size, void*) 
     ZydisDecodedOperand Operands[ZYDIS_MAX_OPERAND_COUNT];
     if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(&UnicornEmu::Decoder, Code, sizeof(Code), &Instr, Operands))) return;
     switch (Instr.mnemonic) {
-    case ZYDIS_MNEMONIC_MOVAPS: case ZYDIS_MNEMONIC_MOVAPD: case ZYDIS_MNEMONIC_MOVDQA:
-    case ZYDIS_MNEMONIC_MOVNTPS: case ZYDIS_MNEMONIC_MOVNTPD: case ZYDIS_MNEMONIC_MOVNTDQ: break;
+    case ZYDIS_MNEMONIC_MOVAPS:
+    case ZYDIS_MNEMONIC_MOVAPD:
+    case ZYDIS_MNEMONIC_MOVDQA:
+    case ZYDIS_MNEMONIC_MOVNTPS:
+    case ZYDIS_MNEMONIC_MOVNTPD:
+    case ZYDIS_MNEMONIC_MOVNTDQ: break;
     default: return;
     }
     for (int I = 0; I < Instr.operand_count; I++) {
         if (Operands[I].type != ZYDIS_OPERAND_TYPE_MEMORY) continue;
         uint64_t Target = ComputeAddr(Uc, Operands[I], Instr, Addr);
         if (Target % 16 == 0) continue;
-        Logger::Log("{RED}Misaligned operand 0x%llx at %s: %s{RESET}\n", Target, UnicornEmu::DescribeAddress(Addr).c_str(), UnicornEmu::DisassembleAt(Uc, Addr).c_str());
+        Logger::Log("{RED}Misaligned operand 0x%llx at %s: %s{RESET}\n", Target, UnicornEmu::DescribeAddress(Addr).c_str(),
+            UnicornEmu::DisassembleAt(Uc, Addr).c_str());
         UnicornEmu::RaiseAfterHook(Uc, GuestException::FromInterrupt(13, Addr));
         return;
     }

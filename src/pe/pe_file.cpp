@@ -9,122 +9,122 @@
 
 static constexpr uint64_t kMaxImageSize = 1ULL << 30;
 
-void PEFile::AlignedFree::operator()(uint8_t* p) const { _aligned_free(p); }
+void PEFile::AlignedFree::operator()(uint8_t* P) const { _aligned_free(P); }
 
-std::unique_ptr<PEFile> PEFile::Parse(const std::vector<uint8_t>& file, const std::string& name, std::string* error) {
-    auto fail = [&](const char* reason) {
-        if (error) *error = reason;
+std::unique_ptr<PEFile> PEFile::Parse(const std::vector<uint8_t>& File, const std::string& Name, std::string* Error) {
+    auto Fail = [&](const char* Reason) {
+        if (Error) *Error = Reason;
         return nullptr;
     };
 
-    if (file.size() < sizeof(IMAGE_DOS_HEADER)) return fail("file too small");
-    auto dos = (const IMAGE_DOS_HEADER*)file.data();
-    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return fail("missing MZ signature");
-    if (dos->e_lfanew < 0 || (uint64_t)dos->e_lfanew + sizeof(IMAGE_NT_HEADERS) > file.size()) return fail("bad e_lfanew");
-    auto nt = (const IMAGE_NT_HEADERS*)(file.data() + dos->e_lfanew);
-    if (nt->Signature != IMAGE_NT_SIGNATURE) return fail("missing PE signature");
-    if (nt->FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64 || nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC)
-        return fail("not an x64 image");
+    if (File.size() < sizeof(IMAGE_DOS_HEADER)) return Fail("file too small");
+    auto Dos = (const IMAGE_DOS_HEADER*)File.data();
+    if (Dos->e_magic != IMAGE_DOS_SIGNATURE) return Fail("missing MZ signature");
+    if (Dos->e_lfanew < 0 || (uint64_t)Dos->e_lfanew + sizeof(IMAGE_NT_HEADERS) > File.size()) return Fail("bad e_lfanew");
+    auto Nt = (const IMAGE_NT_HEADERS*)(File.data() + Dos->e_lfanew);
+    if (Nt->Signature != IMAGE_NT_SIGNATURE) return Fail("missing PE signature");
+    if (Nt->FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64 || Nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC)
+        return Fail("not an x64 image");
 
-    uint64_t size = nt->OptionalHeader.SizeOfImage;
-    uint64_t headers = std::min<uint64_t>(nt->OptionalHeader.SizeOfHeaders, file.size());
-    uint64_t sectionTable = (uint64_t)dos->e_lfanew + offsetof(IMAGE_NT_HEADERS, OptionalHeader) + nt->FileHeader.SizeOfOptionalHeader;
-    uint64_t sectionTableSize = (uint64_t)nt->FileHeader.NumberOfSections * sizeof(IMAGE_SECTION_HEADER);
-    if (!size || size > kMaxImageSize) return fail("bad SizeOfImage");
-    if (headers > size || headers < (uint64_t)dos->e_lfanew + sizeof(IMAGE_NT_HEADERS)) return fail("bad SizeOfHeaders");
-    if (sectionTable + sectionTableSize > headers) return fail("section table outside the headers");
-    if (nt->OptionalHeader.AddressOfEntryPoint >= size) return fail("entry point outside the image");
+    uint64_t Size = Nt->OptionalHeader.SizeOfImage;
+    uint64_t Headers = std::min<uint64_t>(Nt->OptionalHeader.SizeOfHeaders, File.size());
+    uint64_t SectionTable = (uint64_t)Dos->e_lfanew + offsetof(IMAGE_NT_HEADERS, OptionalHeader) + Nt->FileHeader.SizeOfOptionalHeader;
+    uint64_t SectionTableSize = (uint64_t)Nt->FileHeader.NumberOfSections * sizeof(IMAGE_SECTION_HEADER);
+    if (!Size || Size > kMaxImageSize) return Fail("bad SizeOfImage");
+    if (Headers > Size || Headers < (uint64_t)Dos->e_lfanew + sizeof(IMAGE_NT_HEADERS)) return Fail("bad SizeOfHeaders");
+    if (SectionTable + SectionTableSize > Headers) return Fail("section table outside the headers");
+    if (Nt->OptionalHeader.AddressOfEntryPoint >= Size) return Fail("entry point outside the image");
 
-    std::unique_ptr<PEFile> pe(new PEFile);
-    pe->Image_.reset((uint8_t*)_aligned_malloc(size, 0x1000));
-    if (!pe->Image_) return fail("out of memory");
-    pe->Name_ = name;
-    pe->Size_ = size;
-    pe->ImageBase_ = nt->OptionalHeader.ImageBase;
-    pe->EntryPoint_ = nt->OptionalHeader.AddressOfEntryPoint;
+    std::unique_ptr<PEFile> Pe(new PEFile);
+    Pe->Image_.reset((uint8_t*)_aligned_malloc(Size, 0x1000));
+    if (!Pe->Image_) return Fail("out of memory");
+    Pe->Name_ = Name;
+    Pe->Size_ = Size;
+    Pe->ImageBase_ = Nt->OptionalHeader.ImageBase;
+    Pe->EntryPoint_ = Nt->OptionalHeader.AddressOfEntryPoint;
 
-    memset(pe->Image_.get(), 0, size);
-    memcpy(pe->Image_.get(), file.data(), headers);
-    auto section = (const IMAGE_SECTION_HEADER*)(file.data() + sectionTable);
-    for (int i = 0; i < nt->FileHeader.NumberOfSections; i++, section++) {
-        uint64_t rva = section->VirtualAddress, raw = section->PointerToRawData, rawSize = section->SizeOfRawData;
-        if (rva >= size) return fail("section outside the image");
-        if (raw >= file.size()) continue;
-        uint64_t n = std::min({ rawSize, (uint64_t)file.size() - raw, size - rva });
-        memcpy(pe->Image_.get() + rva, file.data() + raw, n);
+    memset(Pe->Image_.get(), 0, Size);
+    memcpy(Pe->Image_.get(), File.data(), Headers);
+    auto Section = (const IMAGE_SECTION_HEADER*)(File.data() + SectionTable);
+    for (int I = 0; I < Nt->FileHeader.NumberOfSections; I++, Section++) {
+        uint64_t Rva = Section->VirtualAddress, Raw = Section->PointerToRawData, RawSize = Section->SizeOfRawData;
+        if (Rva >= Size) return Fail("section outside the image");
+        if (Raw >= File.size()) continue;
+        uint64_t N = std::min({ RawSize, (uint64_t)File.size() - Raw, Size - Rva });
+        memcpy(Pe->Image_.get() + Rva, File.data() + Raw, N);
     }
-    pe->ParseExports();
-    return pe;
+    Pe->ParseExports();
+    return Pe;
 }
 
 void PEFile::ParseExports() {
-    auto image = Image_.get();
-    auto nt = (const IMAGE_NT_HEADERS*)(image + ((const IMAGE_DOS_HEADER*)image)->e_lfanew);
-    auto& directory = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
-    if (!directory.VirtualAddress || directory.Size < sizeof(IMAGE_EXPORT_DIRECTORY)) return;
-    if (!IsInImage(directory.VirtualAddress, directory.Size)) return;
+    auto Image = Image_.get();
+    auto Nt = (const IMAGE_NT_HEADERS*)(Image + ((const IMAGE_DOS_HEADER*)Image)->e_lfanew);
+    auto& Directory = Nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
+    if (!Directory.VirtualAddress || Directory.Size < sizeof(IMAGE_EXPORT_DIRECTORY)) return;
+    if (!IsInImage(Directory.VirtualAddress, Directory.Size)) return;
 
-    auto exports = (const IMAGE_EXPORT_DIRECTORY*)(image + directory.VirtualAddress);
-    uint64_t names = exports->NumberOfNames, functions = exports->NumberOfFunctions;
-    if (!names || !IsInImage(exports->AddressOfNames, names * 4) || !IsInImage(exports->AddressOfNameOrdinals, names * 2)
-        || !IsInImage(exports->AddressOfFunctions, functions * 4))
+    auto Exports = (const IMAGE_EXPORT_DIRECTORY*)(Image + Directory.VirtualAddress);
+    uint64_t Names = Exports->NumberOfNames, Functions = Exports->NumberOfFunctions;
+    if (!Names || !IsInImage(Exports->AddressOfNames, Names * 4) || !IsInImage(Exports->AddressOfNameOrdinals, Names * 2) ||
+        !IsInImage(Exports->AddressOfFunctions, Functions * 4))
         return;
-    auto nameRvas = (const DWORD*)(image + exports->AddressOfNames);
-    auto ordinals = (const WORD*)(image + exports->AddressOfNameOrdinals);
-    auto functionRvas = (const DWORD*)(image + exports->AddressOfFunctions);
+    auto NameRvas = (const DWORD*)(Image + Exports->AddressOfNames);
+    auto Ordinals = (const WORD*)(Image + Exports->AddressOfNameOrdinals);
+    auto FunctionRvas = (const DWORD*)(Image + Exports->AddressOfFunctions);
 
-    for (uint64_t i = 0; i < names; i++) {
-        if (ordinals[i] >= functions || !IsInImage(nameRvas[i], 1)) continue;
-        auto text = (const char*)(image + nameRvas[i]);
-        std::string name(text, strnlen(text, Size_ - nameRvas[i]));
-        uint64_t rva = functionRvas[ordinals[i]];
-        NameByOrdinal_.emplace(exports->Base + ordinals[i], name);
-        bool forwarder = rva >= directory.VirtualAddress && rva < (uint64_t)directory.VirtualAddress + directory.Size;
-        if (forwarder || rva >= Size_) continue;
-        RvaByName_.emplace(name, rva);
-        NameByRva_.emplace(rva, name);
+    for (uint64_t I = 0; I < Names; I++) {
+        if (Ordinals[I] >= Functions || !IsInImage(NameRvas[I], 1)) continue;
+        auto Text = (const char*)(Image + NameRvas[I]);
+        std::string Name(Text, strnlen(Text, Size_ - NameRvas[I]));
+        uint64_t Rva = FunctionRvas[Ordinals[I]];
+        NameByOrdinal_.emplace(Exports->Base + Ordinals[I], Name);
+        bool Forwarder = Rva >= Directory.VirtualAddress && Rva < (uint64_t)Directory.VirtualAddress + Directory.Size;
+        if (Forwarder || Rva >= Size_) continue;
+        RvaByName_.emplace(Name, Rva);
+        NameByRva_.emplace(Rva, Name);
     }
 }
 
 static std::unordered_map<std::string, std::unique_ptr<PEFile>> LoadedModules;
 
-static std::string ModuleKey(std::string name) {
-    for (auto& c : name) c = (char)tolower((unsigned char)c);
-    return name;
+static std::string ModuleKey(std::string Name) {
+    for (auto& C : Name) C = (char)tolower((unsigned char)C);
+    return Name;
 }
 
-PEFile* PEFile::Open(const std::string& path, const std::string& name) {
-    if (auto loaded = FindModule(name)) return loaded;
+PEFile* PEFile::Open(const std::string& Path, const std::string& Name) {
+    if (auto Loaded = FindModule(Name)) return Loaded;
 
-    std::ifstream in(path, std::ios::binary);
-    if (!in) {
-        Logger::Log("{RED}Cannot open %s{RESET}\n", path.c_str());
+    std::ifstream In(Path, std::ios::binary);
+    if (!In) {
+        Logger::Log("{RED}Cannot open %s{RESET}\n", Path.c_str());
         return nullptr;
     }
-    std::vector<uint8_t> file((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    std::string error;
-    auto pe = Parse(file, name, &error);
-    if (!pe) {
-        Logger::Log("{RED}Cannot load %s: %s{RESET}\n", path.c_str(), error.c_str());
+    std::vector<uint8_t> File((std::istreambuf_iterator<char>(In)), std::istreambuf_iterator<char>());
+    std::string Error;
+    auto Pe = Parse(File, Name, &Error);
+    if (!Pe) {
+        Logger::Log("{RED}Cannot load %s: %s{RESET}\n", Path.c_str(), Error.c_str());
         return nullptr;
     }
-    return (LoadedModules[ModuleKey(name)] = std::move(pe)).get();
+    return (LoadedModules[ModuleKey(Name)] = std::move(Pe)).get();
 }
 
-PEFile* PEFile::FindModule(const std::string& name) {
-    auto it = LoadedModules.find(ModuleKey(name));
-    return it == LoadedModules.end() ? nullptr : it->second.get();
+PEFile* PEFile::FindModule(const std::string& Name) {
+    auto It = LoadedModules.find(ModuleKey(Name));
+    return It == LoadedModules.end() ? nullptr : It->second.get();
 }
 
-uint64_t PEFile::GetExport(const std::string& name) const {
-    auto it = RvaByName_.find(name);
-    return it == RvaByName_.end() ? 0 : it->second;
+uint64_t PEFile::GetExport(const std::string& Name) const {
+    auto It = RvaByName_.find(Name);
+    return It == RvaByName_.end() ? 0 : It->second;
 }
-const char* PEFile::GetExport(uint64_t rva) const {
-    auto it = NameByRva_.find(rva);
-    return it == NameByRva_.end() ? nullptr : it->second.c_str();
+const char* PEFile::GetExport(uint64_t Rva) const {
+    auto It = NameByRva_.find(Rva);
+    return It == NameByRva_.end() ? nullptr : It->second.c_str();
 }
-const char* PEFile::GetExportByOrdinal(uint32_t ordinal) const {
-    auto it = NameByOrdinal_.find(ordinal);
-    return it == NameByOrdinal_.end() ? nullptr : it->second.c_str();
+const char* PEFile::GetExportByOrdinal(uint32_t Ordinal) const {
+    auto It = NameByOrdinal_.find(Ordinal);
+    return It == NameByOrdinal_.end() ? nullptr : It->second.c_str();
 }

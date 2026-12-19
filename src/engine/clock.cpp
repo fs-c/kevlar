@@ -16,9 +16,9 @@ namespace {
 
 using namespace GuestClock;
 
-constexpr int64_t kInitialUptime = 8237LL * 10'000'000; // the guest booted 2 h 17 min before the driver loads
+constexpr int64_t kInitialUptime = 8237LL * 10'000'000;         // the guest booted 2 h 17 min before the driver loads
 constexpr uint64_t kCyclesPerTick = kTscFrequency / 10'000'000; // per 100 ns
-constexpr auto kIdleGrace = std::chrono::milliseconds(10);     // of real time without progress
+constexpr auto kIdleGrace = std::chrono::milliseconds(10);      // of real time without progress
 constexpr int64_t kSharedDataResolution = 10'000;               // 1 ms, the timer resolution games set
 
 // Instruction counters of all engines. Slots are never reused, so readers need no lock.
@@ -26,8 +26,8 @@ constexpr size_t kMaxEngines = 1 << 16;
 std::array<std::atomic<const volatile uint64_t*>, kMaxEngines> Counters;
 std::atomic<size_t> CounterCount = 0;
 
-std::atomic<uint64_t> Charged = 0;  // cycles without instructions
-std::atomic<uint64_t> Latest = 0;   // the highest time returned, which keeps the clock monotonic
+std::atomic<uint64_t> Charged = 0; // cycles without instructions
+std::atomic<uint64_t> Latest = 0;  // the highest time returned, which keeps the clock monotonic
 int64_t BootSystemTime = 0;
 
 std::mutex DeadlineLock;
@@ -35,13 +35,13 @@ std::multiset<int64_t> Deadlines; // of waits and timers, as interrupt times
 
 std::atomic<uint64_t> RandomState = 0x9E3779B97F4A7C15ULL;
 uint64_t NextRandom() { // xorshift: the same sequence in every run
-    uint64_t x = RandomState.load(std::memory_order_relaxed), next;
+    uint64_t X = RandomState.load(std::memory_order_relaxed), Next;
     do {
-        next = x ^ (x << 13);
-        next ^= next >> 7;
-        next ^= next << 17;
-    } while (!RandomState.compare_exchange_weak(x, next, std::memory_order_relaxed));
-    return next;
+        Next = X ^ (X << 13);
+        Next ^= Next >> 7;
+        Next ^= Next << 17;
+    } while (!RandomState.compare_exchange_weak(X, Next, std::memory_order_relaxed));
+    return Next;
 }
 
 // Registers a deadline for as long as it exists, so that idle time can skip to it.
@@ -50,20 +50,20 @@ public:
     explicit DeadlineScope(int64_t Deadline) {
         if (Deadline == kForever) return;
         std::lock_guard Guard(DeadlineLock);
-        It = Deadlines.insert(Deadline);
-        Registered = true;
+        It_ = Deadlines.insert(Deadline);
+        Registered_ = true;
     }
     ~DeadlineScope() {
-        if (!Registered) return;
+        if (!Registered_) return;
         std::lock_guard Guard(DeadlineLock);
-        Deadlines.erase(It);
+        Deadlines.erase(It_);
     }
     DeadlineScope(const DeadlineScope&) = delete;
     DeadlineScope& operator=(const DeadlineScope&) = delete;
 
 private:
-    std::multiset<int64_t>::iterator It;
-    bool Registered = false;
+    std::multiset<int64_t>::iterator It_;
+    bool Registered_ = false;
 };
 
 // KSYSTEM_TIME: LowPart, High1Time, High2Time. Readers retry until both high parts agree.

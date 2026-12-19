@@ -70,7 +70,7 @@ void h_KeInitializeTimerEx(_KTIMER* Timer, uint32_t Type) {
     HostTimer->Header.WaitListHead.Flink = HostTimer->Header.WaitListHead.Blink = (PLIST_ENTRY)WaitList;
     uint64_t TimerList = (uint64_t)Timer + offsetof(_KTIMER, TimerListEntry);
     HostTimer->TimerListEntry.Flink = HostTimer->TimerListEntry.Blink = (PLIST_ENTRY)TimerList;
-    HandleManager::Replace((uintptr_t)Timer, (uintptr_t)CreateEventW(NULL, Type == 0, FALSE, NULL));
+    HandleManager::Replace((uintptr_t)Timer, (uintptr_t)CreateEventW(nullptr, Type == 0, FALSE, nullptr));
 }
 
 void h_KeInitializeTimer(_KTIMER* Timer) { h_KeInitializeTimerEx(Timer, 0); }

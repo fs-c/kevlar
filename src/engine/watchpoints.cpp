@@ -23,31 +23,26 @@ struct Field {
     const char* Name;
 };
 
-static const Field kDriverObjectFields[] = {
-    { 0x08, 8, "DeviceObject" }, { 0x10, 4, "Flags" }, { 0x18, 8, "DriverStart" }, { 0x20, 4, "DriverSize" }, { 0x28, 8, "DriverSection" },
-    { 0x30, 8, "DriverExtension" }, { 0x38, 16, "DriverName" }, { 0x48, 8, "HardwareDatabase" }, { 0x50, 8, "FastIoDispatch" },
-    { 0x58, 8, "DriverInit" }, { 0x60, 8, "DriverStartIo" }, { 0x68, 8, "DriverUnload" }, { 0x70, 28 * 8, "MajorFunction" },
-};
+static const Field kDriverObjectFields[] = { { 0x08, 8, "DeviceObject" }, { 0x10, 4, "Flags" }, { 0x18, 8, "DriverStart" }, { 0x20, 4, "DriverSize" },
+    { 0x28, 8, "DriverSection" }, { 0x30, 8, "DriverExtension" }, { 0x38, 16, "DriverName" }, { 0x48, 8, "HardwareDatabase" },
+    { 0x50, 8, "FastIoDispatch" }, { 0x58, 8, "DriverInit" }, { 0x60, 8, "DriverStartIo" }, { 0x68, 8, "DriverUnload" },
+    { 0x70, 28 * 8, "MajorFunction" } };
 
-static const Field kLoaderEntryFields[] = {
-    { 0x00, 8, "InLoadOrderLinks.Flink" }, { 0x08, 8, "InLoadOrderLinks.Blink" }, { 0x10, 8, "ExceptionTable" },
-    { 0x18, 4, "ExceptionTableSize" }, { 0x20, 8, "GpValue" }, { 0x28, 8, "NonPagedDebugInfo" }, { 0x30, 8, "DllBase" },
-    { 0x38, 8, "EntryPoint" }, { 0x40, 4, "SizeOfImage" }, { 0x48, 16, "FullDllName" }, { 0x58, 16, "BaseDllName" },
+static const Field kLoaderEntryFields[] = { { 0x00, 8, "InLoadOrderLinks.Flink" }, { 0x08, 8, "InLoadOrderLinks.Blink" },
+    { 0x10, 8, "ExceptionTable" }, { 0x18, 4, "ExceptionTableSize" }, { 0x20, 8, "GpValue" }, { 0x28, 8, "NonPagedDebugInfo" },
+    { 0x30, 8, "DllBase" }, { 0x38, 8, "EntryPoint" }, { 0x40, 4, "SizeOfImage" }, { 0x48, 16, "FullDllName" }, { 0x58, 16, "BaseDllName" },
     { 0x68, 4, "Flags" }, { 0x6C, 2, "LoadCount" }, { 0x6E, 2, "u1" }, { 0x70, 8, "SectionPointer" }, { 0x78, 4, "CheckSum" },
     { 0x7C, 4, "CoverageSectionSize" }, { 0x80, 8, "CoverageSection" }, { 0x88, 8, "LoadedImports" }, { 0x90, 8, "Spare" },
-    { 0x98, 4, "SizeOfImageNotRounded" }, { 0x9C, 4, "TimeDateStamp" },
-};
+    { 0x98, 4, "SizeOfImageNotRounded" }, { 0x9C, 4, "TimeDateStamp" } };
 
-static const Field kSharedDataFields[] = {
-    { Kusd::kInterruptTime, 12, "InterruptTime" }, { Kusd::kSystemTime, 12, "SystemTime" }, { Kusd::kTimeZoneBias, 12, "TimeZoneBias" },
-    { Kusd::kNtBuildNumber, 4, "NtBuildNumber" }, { Kusd::kNtMajorVersion, 4, "NtMajorVersion" }, { Kusd::kNtMinorVersion, 4, "NtMinorVersion" },
-    { Kusd::kTickCount, 12, "TickCount" }, { Kusd::kNtSystemRoot, 520, "NtSystemRoot" }, { Kusd::kQpcFrequency, 8, "QpcFrequency" },
-};
+static const Field kSharedDataFields[] = { { Kusd::kInterruptTime, 12, "InterruptTime" }, { Kusd::kSystemTime, 12, "SystemTime" },
+    { Kusd::kTimeZoneBias, 12, "TimeZoneBias" }, { Kusd::kNtBuildNumber, 4, "NtBuildNumber" }, { Kusd::kNtMajorVersion, 4, "NtMajorVersion" },
+    { Kusd::kNtMinorVersion, 4, "NtMinorVersion" }, { Kusd::kTickCount, 12, "TickCount" }, { Kusd::kNtSystemRoot, 520, "NtSystemRoot" },
+    { Kusd::kQpcFrequency, 8, "QpcFrequency" } };
 
 static const Field kHypervisorPageFields[] = { { 0x00, 4, "TimeUpdateLock" }, { 0x08, 8, "QpcMultiplier" }, { 0x10, 8, "QpcBias" } };
 
-template <size_t N>
-static const char* FieldName(const Field (&Fields)[N], uint64_t Offset) {
+template <size_t N> static const char* FieldName(const Field (&Fields)[N], uint64_t Offset) {
     for (auto& Entry : Fields)
         if (Offset - Entry.Offset < Entry.Size) return Entry.Name;
     return "?";
@@ -67,7 +62,7 @@ struct ReadAccess {
 static void FillBase(DiagEventBase& Base, uint64_t Rip) {
     Base.Sequence = DIAG_SEQ;
     Base.Rip = Rip;
-    Base.AccessType = ACCESS_READ;
+    Base.AccessType = AccessRead;
 }
 
 static void OnDriverObjectRead(uc_engine* Uc, uc_mem_type, uint64_t Addr, int Size, int64_t, void*) {
@@ -75,7 +70,8 @@ static void OnDriverObjectRead(uc_engine* Uc, uc_mem_type, uint64_t Addr, int Si
     if (++Count > kMaxLoggedObjectReads) return;
     ReadAccess Read(Uc, Addr, Size);
     uint64_t Offset = Addr - DRIVER_OBJ_BASE_UC;
-    Logger::Log("{GRY}[read] DRIVER_OBJECT+0x%llx (%s) = 0x%llx by %s{RESET}\n", Offset, FieldName(kDriverObjectFields, Offset), Read.Value, Read.Reader.c_str());
+    Logger::Log("{GRY}[read] DRIVER_OBJECT+0x%llx (%s) = 0x%llx by %s{RESET}\n", Offset, FieldName(kDriverObjectFields, Offset), Read.Value,
+        Read.Reader.c_str());
 }
 
 static void OnPoolRead(uc_engine* Uc, uc_mem_type, uint64_t Addr, int Size, int64_t, void*) {
@@ -88,7 +84,8 @@ static void OnPoolRead(uc_engine* Uc, uc_mem_type, uint64_t Addr, int Size, int6
     if (Name.find("KldrEntry") == std::string::npos) return;
     Count++;
     ReadAccess Read(Uc, Addr, Size);
-    Logger::Log("{GRY}[read] %s+0x%llx (%s) = 0x%llx by %s{RESET}\n", Name.c_str(), Addr - Base, FieldName(kLoaderEntryFields, Addr - Base), Read.Value, Read.Reader.c_str());
+    Logger::Log("{GRY}[read] %s+0x%llx (%s) = 0x%llx by %s{RESET}\n", Name.c_str(), Addr - Base, FieldName(kLoaderEntryFields, Addr - Base),
+        Read.Value, Read.Reader.c_str());
 }
 
 static void OnSharedDataRead(uc_engine* Uc, uc_mem_type, uint64_t Addr, int Size, int64_t, void*) {
@@ -198,7 +195,7 @@ static void OnDriverSelfRead(uc_engine* Uc, uc_mem_type, uint64_t Addr, int Size
     auto Slot = UnicornEmu::ImportSlots.find(Addr);
     bool IsImport = Slot != UnicornEmu::ImportSlots.end();
     bool IsHeader = Rva < 0x1000;
-    if (!IsImport && !(IsHeader && ++HeaderReads <= kMaxLoggedHeaderReads)) return;
+    if (!IsImport && (!IsHeader || ++HeaderReads > kMaxLoggedHeaderReads)) return;
 
     ReadAccess Read(Uc, Addr, Size);
     if (IsImport) Logger::Log("{GRY}[read] import %s by %s{RESET}\n", Slot->second.Name.c_str(), Read.Reader.c_str());

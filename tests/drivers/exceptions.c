@@ -7,7 +7,7 @@ static volatile int Steps;
 static __declspec(noinline) int Read(volatile int* address) { return *address; }
 static __declspec(noinline) int DivideByZero(void) { // in C this would be undefined
     int result;
-    __asm__ volatile("xor %%edx, %%edx; xor %%ecx, %%ecx; mov $1, %%eax; div %%ecx" : "=a"(result) :: "rcx", "rdx");
+    __asm__ volatile("xor %%edx, %%edx; xor %%ecx, %%ecx; mov $1, %%eax; div %%ecx" : "=a"(result)::"rcx", "rdx");
     return result;
 }
 
@@ -22,8 +22,10 @@ static __declspec(noinline) void ReadWithFinally(int amount) {
 // Changes many registers before it fails, so that the caller needs them back.
 static __declspec(noinline) void Clobber(ULONG64 a, ULONG64 b) {
     for (int i = 0; i < 3; i++) {
-        __asm__ volatile("xor %%rbx, %%rbx; xor %%rsi, %%rsi; xor %%rdi, %%rdi; xor %%r12, %%r12; xor %%r13, %%r13; xor %%r14, %%r14; xor %%r15, %%r15;"
-                         "xorps %%xmm6, %%xmm6; xorps %%xmm7, %%xmm7" ::: "rbx", "rsi", "rdi", "r12", "r13", "r14", "r15", "xmm6", "xmm7");
+        __asm__ volatile(
+            "xor %%rbx, %%rbx; xor %%rsi, %%rsi; xor %%rdi, %%rdi; xor %%r12, %%r12; xor %%r13, %%r13; xor %%r14, %%r14; xor %%r15, %%r15;"
+            "xorps %%xmm6, %%xmm6; xorps %%xmm7, %%xmm7" ::
+                : "rbx", "rsi", "rdi", "r12", "r13", "r14", "r15", "xmm6", "xmm7");
         if (i == 2) Read((int*)(a - b));
     }
 }
@@ -108,8 +110,7 @@ static NTSTATUS Special(void) {
     ULONG64 result = 0;
     __try {
         result = ReadNull();
-    } __except (Skip((EXCEPTION_POINTERS*)__exception_info())) {
-    }
+    } __except (Skip((EXCEPTION_POINTERS*)__exception_info())) {}
     CHECK(result == 7);
 
     NTSTATUS code = 0;

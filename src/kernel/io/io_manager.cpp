@@ -37,8 +37,7 @@ void IoManager::SignalCompletion(uint64_t IrpUcAddr, NTSTATUS Status, ULONG_PTR 
         if (It->second.Event) {
             SetEvent(It->second.Event);
         }
-        Logger::Log("{CYN}IoManager::SignalCompletion IRP=0x%llx Status=0x%08x Info=0x%llx{RESET}\n",
-            IrpUcAddr, Status, (uint64_t)Information);
+        Logger::Log("{CYN}IoManager::SignalCompletion IRP=0x%llx Status=0x%08x Info=0x%llx{RESET}\n", IrpUcAddr, Status, (uint64_t)Information);
     }
 }
 
@@ -66,8 +65,7 @@ uint64_t IoManager::AllocateIrp(uc_engine* Uc, CCHAR StackSize) {
     uint64_t PastEndSlotUcAddr = IrpUcAddr + sizeof(_IRP) + (uint64_t)StackSize * sizeof(_IO_STACK_LOCATION);
     IrpHost->Tail.Overlay.CurrentStackLocation = (_IO_STACK_LOCATION*)PastEndSlotUcAddr;
 
-    Logger::Log("{GRN}IoManager::AllocateIrp UC=0x%llx StackSize=%d TotalBytes=%llu{RESET}\n",
-        IrpUcAddr, StackSize, TotalSize);
+    Logger::Log("{GRN}IoManager::AllocateIrp UC=0x%llx StackSize=%d TotalBytes=%llu{RESET}\n", IrpUcAddr, StackSize, TotalSize);
 
     return IrpUcAddr;
 }
@@ -96,8 +94,7 @@ uint64_t IoManager::AllocateFileObject(uc_engine* Uc, uint64_t DeviceObjUcAddr) 
     FileObjHost->Size = (SHORT)sizeof(_FILE_OBJECT);
     FileObjHost->DeviceObject = (_DEVICE_OBJECT*)DeviceObjUcAddr;
 
-    Logger::Log("{GRN}IoManager::AllocateFileObject UC=0x%llx DevObj=0x%llx{RESET}\n",
-        FileObjUcAddr, DeviceObjUcAddr);
+    Logger::Log("{GRN}IoManager::AllocateFileObject UC=0x%llx DevObj=0x%llx{RESET}\n", FileObjUcAddr, DeviceObjUcAddr);
 
     return FileObjUcAddr;
 }
@@ -109,17 +106,15 @@ void IoManager::FreeFileObject(uint64_t FileObjUcAddr) {
 }
 
 uint64_t ReadDispatchRoutine(_DRIVER_OBJECT* DrvObjHost, UCHAR MajorFunction) {
-    if (MajorFunction >= 28)
-        return 0;
+    if (MajorFunction >= 28) return 0;
     return (uint64_t)DrvObjHost->MajorFunction[MajorFunction];
 }
 
 std::string IoManager::DispatchRoutinesJson() {
-    static const char* const Names[28] = { "create", "create_named_pipe", "close", "read", "write", "query_information",
-        "set_information", "query_ea", "set_ea", "flush_buffers", "query_volume_information", "set_volume_information",
-        "directory_control", "file_system_control", "device_control", "internal_device_control", "shutdown", "lock_control",
-        "cleanup", "create_mailslot", "query_security", "set_security", "power", "system_control", "device_change",
-        "query_quota", "set_quota", "pnp" };
+    static const char* const kNames[28] = { "create", "create_named_pipe", "close", "read", "write", "query_information", "set_information",
+        "query_ea", "set_ea", "flush_buffers", "query_volume_information", "set_volume_information", "directory_control", "file_system_control",
+        "device_control", "internal_device_control", "shutdown", "lock_control", "cleanup", "create_mailslot", "query_security", "set_security",
+        "power", "system_control", "device_change", "query_quota", "set_quota", "pnp" };
     auto Driver = (_DRIVER_OBJECT*)UnicornMem::UcToHost(DRIVER_OBJ_BASE_UC);
     Json::Object Routines;
     std::string Text;
@@ -127,8 +122,8 @@ std::string IoManager::DispatchRoutinesJson() {
         uint64_t Routine = ReadDispatchRoutine(Driver, Major);
         if (!Routine) continue;
         auto Where = UnicornEmu::DescribeAddress(Routine);
-        Routines.Add(Names[Major], Json::String(Where));
-        Text += std::string(Text.empty() ? "" : ", ") + Names[Major] + " " + Where;
+        Routines.Add(kNames[Major], Json::String(Where));
+        Text += std::string(Text.empty() ? "" : ", ") + kNames[Major] + " " + Where;
     }
     if (!Text.empty()) Logger::Log("{CYN}Dispatch routines: %s{RESET}\n", Text.c_str());
     return Routines.Str();
@@ -208,7 +203,7 @@ static IoManager::DispatchResult DispatchSimpleIrpSeh(uint64_t DeviceObjUcAddr, 
     IrpHost->CurrentLocation = 1;
     IrpHost->Tail.Overlay.CurrentStackLocation = (_IO_STACK_LOCATION*)IoSlUcAddr;
 
-    HANDLE CompletionEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+    HANDLE CompletionEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (!CompletionEvent) {
         IoManager::FreeIrp(IrpUcAddr);
         Result.Status = KEVLAR_STATUS_INTERNAL_ERROR;
@@ -217,8 +212,8 @@ static IoManager::DispatchResult DispatchSimpleIrpSeh(uint64_t DeviceObjUcAddr, 
 
     CompletionMapInsert(IrpUcAddr, CompletionEvent);
 
-    Logger::Log("{CYN}IoManager::Dispatch MJ=0x%02x -> 0x%llx DevObj=0x%llx IRP=0x%llx{RESET}\n",
-        MajorFunction, DispatchAddr, DeviceObjUcAddr, IrpUcAddr);
+    Logger::Log(
+        "{CYN}IoManager::Dispatch MJ=0x%02x -> 0x%llx DevObj=0x%llx IRP=0x%llx{RESET}\n", MajorFunction, DispatchAddr, DeviceObjUcAddr, IrpUcAddr);
 
     ThreadContext* DispatchThread = UnicornThread::Create(DispatchAddr, { DeviceObjUcAddr, IrpUcAddr, 0, 0 });
 
@@ -265,9 +260,8 @@ static IoManager::DispatchResult DispatchSimpleIrpSeh(uint64_t DeviceObjUcAddr, 
     CloseHandle(CompletionEvent);
     IoManager::FreeIrp(IrpUcAddr);
 
-    Logger::Log("{CYN}IoManager::Dispatch MJ=0x%02x result: Status=0x%08x Info=0x%llx%s{RESET}\n",
-        MajorFunction, Result.Status, (uint64_t)Result.Information,
-        Result.TimedOut ? " (TIMEOUT)" : "");
+    Logger::Log("{CYN}IoManager::Dispatch MJ=0x%02x result: Status=0x%08x Info=0x%llx%s{RESET}\n", MajorFunction, Result.Status,
+        (uint64_t)Result.Information, Result.TimedOut ? " (TIMEOUT)" : "");
 
     return Result;
 }
@@ -276,8 +270,7 @@ static IoManager::DispatchResult DispatchSimpleIrp(uint64_t DeviceObjUcAddr, uin
     __try {
         return DispatchSimpleIrpSeh(DeviceObjUcAddr, FileObjUcAddr, MajorFunction);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
-        Logger::Log("{RED}IoManager::DispatchSimple MJ=0x%02x: exception 0x%08x{RESET}\n",
-            MajorFunction, GetExceptionCode());
+        Logger::Log("{RED}IoManager::DispatchSimple MJ=0x%02x: exception 0x%08x{RESET}\n", MajorFunction, GetExceptionCode());
         IoManager::DispatchResult Result = {};
         Result.Status = KEVLAR_STATUS_INTERNAL_ERROR;
         return Result;

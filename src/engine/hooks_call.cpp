@@ -66,7 +66,9 @@ std::map<uint32_t, std::string> UnicornEmu::SystemServiceNames;
 
 std::string UnicornEmu::ExportNear(uint64_t Addr, uint64_t MaxDistance) {
     auto It = SysModFunctions.upper_bound(Addr);
-    if (It == SysModFunctions.begin() || Addr - (--It)->first > MaxDistance) return "";
+    if (It == SysModFunctions.begin()) return "";
+    --It; // the closest function at or below Addr
+    if (Addr - It->first > MaxDistance) return "";
     char Text[160];
     if (Addr == It->first) snprintf(Text, sizeof(Text), "%s!%s", It->second.Module.c_str(), It->second.Name.c_str());
     else snprintf(Text, sizeof(Text), "%s!%s+0x%llx", It->second.Module.c_str(), It->second.Name.c_str(), (unsigned long long)(Addr - It->first));
@@ -80,7 +82,8 @@ void UnicornEmu::BuildSysModFuncCache() {
         for (auto& [Rva, Name] : Module.Pe->GetAllExports()) {
             auto Function = Provider::FindFunctionInfo(Name);
             Handled += Function != nullptr;
-            SysModFunctions[Module.UcBase + Rva] = { Module.Name, Name, Function ? Function->Handler : nullptr, Function ? Function->Info : Provider::Signature{} };
+            SysModFunctions[Module.UcBase + Rva] = { Module.Name, Name, Function ? Function->Handler : nullptr,
+                Function ? Function->Info : Provider::Signature{} };
         }
     }
     // Service routines that ntoskrnl does not export, such as NtReadVirtualMemory, under their
@@ -125,8 +128,8 @@ static bool IsErrorStatus(uint64_t Value) { return (Value >> 32 == 0 || Value >>
 int UnicornEmu::MaxCallEvents = 20;
 
 // Writes a "call" event, unless there were MaxCallEvents of this function, caller and result.
-static void EmitCall(const char* Name, const Provider::Signature& Info, const uint64_t* Args, uint64_t Caller, uint64_t Result,
-    uint64_t Repeats, const Events::Capture& Capture) {
+static void EmitCall(const char* Name, const Provider::Signature& Info, const uint64_t* Args, uint64_t Caller, uint64_t Result, uint64_t Repeats,
+    const Events::Capture& Capture) {
     int Limit = UnicornEmu::MaxCallEvents;
     if (Limit && Repeats > (uint64_t)Limit) return;
     using Kind = Provider::Signature::Result;
@@ -152,7 +155,8 @@ static void RunHandler(uc_engine* Uc, const char* Name, PVOID HostFunc, const Pr
     if (!ReadGuest(Uc, Rsp, Frame, sizeof(Frame)))
         for (size_t I = 0; I < std::size(Frame); I++) ReadGuest(Uc, Rsp + I * 8, &Frame[I], sizeof(Frame[I]));
     uint64_t Caller = Frame[0];
-    uint64_t Args[kMaxGuestArgs] = { ReadReg(Uc, UC_X86_REG_RCX), ReadReg(Uc, UC_X86_REG_RDX), ReadReg(Uc, UC_X86_REG_R8), ReadReg(Uc, UC_X86_REG_R9) };
+    uint64_t Args[kMaxGuestArgs] = { ReadReg(Uc, UC_X86_REG_RCX), ReadReg(Uc, UC_X86_REG_RDX), ReadReg(Uc, UC_X86_REG_R8),
+        ReadReg(Uc, UC_X86_REG_R9) };
     for (size_t I = 4; I < kMaxGuestArgs; I++) Args[I] = Frame[I + 1];
     uint64_t Rcx = Args[0], Rdx = Args[1], R8 = Args[2], R9 = Args[3];
     const uint64_t* Stack = Args + 4;
@@ -160,7 +164,8 @@ static void RunHandler(uc_engine* Uc, const char* Name, PVOID HostFunc, const Pr
     if (Events::Enabled()) Capture.emplace();
 
     if (UnicornEmu::DiagnosticHooksEnabled)
-        Logger::Log("{YEL}>> {WHT}%s {GRY}(%llx, %llx, %llx, %llx) from %s{RESET}\n", Name, Rcx, Rdx, R8, R9, UnicornEmu::DescribeAddress(Caller).c_str());
+        Logger::Log(
+            "{YEL}>> {WHT}%s {GRY}(%llx, %llx, %llx, %llx) from %s{RESET}\n", Name, Rcx, Rdx, R8, R9, UnicornEmu::DescribeAddress(Caller).c_str());
 
     auto OuterHandler = HandlerName;
     auto OuterCaller = HandlerCaller;
@@ -168,8 +173,8 @@ static void RunHandler(uc_engine* Uc, const char* Name, PVOID HostFunc, const Pr
     HandlerCaller = Caller;
     uint64_t Result = 0;
     try {
-        Result = ((uint64_t(*)(...))HostFunc)(Rcx, Rdx, R8, R9, Stack[0], Stack[1], Stack[2], Stack[3], Stack[4], Stack[5],
-            Stack[6], Stack[7], Stack[8], Stack[9], Stack[10], Stack[11]);
+        Result = ((uint64_t (*)(...))HostFunc)(Rcx, Rdx, R8, R9, Stack[0], Stack[1], Stack[2], Stack[3], Stack[4], Stack[5], Stack[6], Stack[7],
+            Stack[8], Stack[9], Stack[10], Stack[11]);
     } catch (const std::exception& Error) {
         Logger::Log("{RED}The handler of %s(%llx, %llx, %llx, %llx) failed: %s{RESET}\n", Name, Rcx, Rdx, R8, R9, Error.what());
     }
@@ -177,7 +182,7 @@ static void RunHandler(uc_engine* Uc, const char* Name, PVOID HostFunc, const Pr
     HandlerCaller = OuterCaller;
     WriteReg(Uc, UC_X86_REG_RAX, Result);
 
-    bool Handled = HostFunc != (PVOID)Provider::unimplemented_stub;
+    bool Handled = HostFunc != (PVOID)Provider::UnimplementedStub;
     uint64_t Repeats = Stats::RecordCall(Name, Caller, Result, Info.Returns, Handled);
     if (UnicornEmu::DiagnosticHooksEnabled) {
         Logger::Log("{GRY}<< %s -> 0x%llx{RESET}\n", Name, Result);
@@ -211,7 +216,8 @@ void UnicornEmu::Hooks::OnSysModExec(uc_engine* Uc, uint64_t Addr, uint32_t, voi
 
     const SysModFunction* Function = nullptr;
     auto It = SysModFunctions.upper_bound(Addr);
-    if (It != SysModFunctions.begin() && Addr - (--It)->first < kMaxSkippedBytes) {
+    if (It != SysModFunctions.begin()) --It; // the closest function at or below Addr
+    if (It != SysModFunctions.end() && It->first <= Addr && Addr - It->first < kMaxSkippedBytes) {
         bool IsStart = It->first == Addr;
         if (IsStart || It->second.HostFunc) Function = &It->second;
         if (!IsStart && Function)
@@ -225,8 +231,8 @@ void UnicornEmu::Hooks::OnSysModExec(uc_engine* Uc, uint64_t Addr, uint32_t, voi
     } else if (Function && Function->HostFunc) {
         RunHandler(Uc, Function->Name.c_str(), Function->HostFunc, Function->Info);
     } else if (Caller - Module->UcBase >= Module->Size) {
-        Gaps::Report(Gaps::Kind::Unimplemented, Function ? Function->Module + "!" + Function->Name : DescribeAddress(Addr),
-            "no handler, returns 0", Caller);
+        Gaps::Report(
+            Gaps::Kind::Unimplemented, Function ? Function->Module + "!" + Function->Name : DescribeAddress(Addr), "no handler, returns 0", Caller);
         Stats::RecordCall(Function ? Function->Name : DescribeAddress(Addr), Caller, 0, Provider::Signature::Result::Unknown, false);
         WriteReg(Uc, UC_X86_REG_RAX, 0);
     } else {

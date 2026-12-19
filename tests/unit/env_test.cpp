@@ -14,14 +14,14 @@ struct ProcessTableTest : testing::Test {
 };
 
 TEST_F(ProcessTableTest, Parse) {
-    auto full = ProcessTable::Parse("game.exe:4096:0x1008");
-    ASSERT_TRUE(full);
-    EXPECT_EQ(full->Name, "game.exe");
-    EXPECT_EQ(full->Pid, 4096u);
-    EXPECT_EQ(full->Tid, 0x1008u);
+    auto Full = ProcessTable::Parse("game.exe:4096:0x1008");
+    ASSERT_TRUE(Full);
+    EXPECT_EQ(Full->Name, "game.exe");
+    EXPECT_EQ(Full->Pid, 4096u);
+    EXPECT_EQ(Full->Tid, 0x1008u);
     EXPECT_EQ(ProcessTable::Parse("game.exe")->Pid, 0u);
-    for (auto text : { "", ":4", "a.exe:", "a.exe:x", "a.exe:0", "a.exe:4:8:12", "dir\\a.exe", "a.exe:99999999999" })
-        EXPECT_FALSE(ProcessTable::Parse(text)) << text;
+    for (auto Text : { "", ":4", "a.exe:", "a.exe:x", "a.exe:0", "a.exe:4:8:12", "dir\\a.exe", "a.exe:99999999999" })
+        EXPECT_FALSE(ProcessTable::Parse(Text)) << Text;
 }
 
 TEST_F(ProcessTableTest, SystemExists) {
@@ -33,34 +33,34 @@ TEST_F(ProcessTableTest, SystemExists) {
 TEST_F(ProcessTableTest, AssignsFreeIds) {
     // Ids given to later processes are not assigned to earlier ones.
     ASSERT_TRUE(ProcessTable::Add({ { "a.exe" }, { "b.exe", 0x1000, 0x1004 } }, Error)) << Error;
-    auto list = ProcessTable::List();
-    ASSERT_EQ(list.size(), 3u);
-    EXPECT_EQ(list[1].Pid, 0x1008u);
-    EXPECT_EQ(list[1].Tid, 0x100Cu);
+    auto List = ProcessTable::List();
+    ASSERT_EQ(List.size(), 3u);
+    EXPECT_EQ(List[1].Pid, 0x1008u);
+    EXPECT_EQ(List[1].Tid, 0x100Cu);
     EXPECT_EQ(ProcessTable::FindByTid(0x1004)->Name, "b.exe");
 }
 
 TEST_F(ProcessTableTest, ChangesWhileRunning) {
-    std::vector<ProcessTable::Process> added;
-    ASSERT_TRUE(ProcessTable::Add({ { "a.exe", 0x1000, 0x1004 } }, Error, &added)) << Error;
-    ASSERT_EQ(added.size(), 1u);
-    EXPECT_EQ(added[0].Tid, 0x1004u);
+    std::vector<ProcessTable::Process> Added;
+    ASSERT_TRUE(ProcessTable::Add({ { "a.exe", 0x1000, 0x1004 } }, Error, &Added)) << Error;
+    ASSERT_EQ(Added.size(), 1u);
+    EXPECT_EQ(Added[0].Tid, 0x1004u);
 
     EXPECT_EQ(ProcessTable::AddThread(0x1000, 0x1010), 0x1010u);
     EXPECT_EQ(ProcessTable::AddThread(0x1000, 0x1010), 0u); // taken
     EXPECT_EQ(ProcessTable::AddThread(0x2000, 0), 0u);      // no such process
-    uint64_t assigned = ProcessTable::AddThread(0x1000, 0);
-    EXPECT_NE(assigned, 0u);
-    EXPECT_EQ(assigned % 4, 0u);
+    uint64_t Assigned = ProcessTable::AddThread(0x1000, 0);
+    EXPECT_NE(Assigned, 0u);
+    EXPECT_EQ(Assigned % 4, 0u);
     EXPECT_EQ(ProcessTable::FindByTid(0x1010)->Pid, 0x1000u);
-    EXPECT_NE(ProcessTable::FreeId(), assigned);
+    EXPECT_NE(ProcessTable::FreeId(), Assigned);
 
     EXPECT_TRUE(ProcessTable::RemoveThread(0x1010));
     EXPECT_FALSE(ProcessTable::FindByTid(0x1010));
     EXPECT_FALSE(ProcessTable::RemoveThread(0x1010));
     EXPECT_TRUE(ProcessTable::Remove(0x1000));
     EXPECT_FALSE(ProcessTable::FindByPid(0x1000));
-    EXPECT_FALSE(ProcessTable::FindByTid(assigned));
+    EXPECT_FALSE(ProcessTable::FindByTid(Assigned));
     EXPECT_FALSE(ProcessTable::Remove(4)); // System stays
 }
 
@@ -77,75 +77,76 @@ TEST_F(ProcessTableTest, RejectsBadIds) {
 struct VirtualFsTest : testing::Test {
     void SetUp() override { ASSERT_TRUE(VirtualFs::Initialize(Dir / "vfs")); }
 
-    NTSTATUS Open(const wchar_t* path, ACCESS_MASK access, ULONG disposition, ULONG options = 0, HANDLE root = nullptr) {
-        VirtualFs::OpenRequest request;
-        request.Path = path;
-        request.Access = access;
-        request.Disposition = disposition;
-        request.Options = options;
-        request.Root = root;
-        return VirtualFs::Open(request, &Handle, &Information);
+    NTSTATUS Open(const wchar_t* Path, ACCESS_MASK Access, ULONG Disposition, ULONG Options = 0, HANDLE Root = nullptr) {
+        VirtualFs::OpenRequest Request;
+        Request.Path = Path;
+        Request.Access = Access;
+        Request.Disposition = Disposition;
+        Request.Options = Options;
+        Request.Root = Root;
+        return VirtualFs::Open(Request, &Handle, &Information);
     }
 
     TempDir Dir;
     HANDLE Handle = nullptr;
     ULONG Information = 0;
 };
-enum { kOpen = 1, kCreate = 2, kOpenIf = 3, kOverwriteIf = 5 };
+enum { KOpen = 1, KCreate = 2, KOpenIf = 3, KOverwriteIf = 5 };
 
 TEST_F(VirtualFsTest, SpellingsOfAPathAreEquivalent) {
-    auto expected = Dir / "vfs/C/Windows/System32/x.log";
-    WriteTextFile(expected, "");
-    for (auto path : { L"\\SystemRoot\\System32\\x.log", L"\\??\\C:\\Windows\\System32\\x.log", L"\\DosDevices\\c:\\WINDOWS\\system32\\X.LOG",
+    auto Expected = Dir / "vfs/C/Windows/System32/x.log";
+    WriteTextFile(Expected, "");
+    for (auto Path : { L"\\SystemRoot\\System32\\x.log", L"\\??\\C:\\Windows\\System32\\x.log", L"\\DosDevices\\c:\\WINDOWS\\system32\\X.LOG",
              L"\\Device\\HarddiskVolume3\\Windows\\System32\\x.log", L"C:/Windows/System32/x.log" })
-        EXPECT_TRUE(std::filesystem::equivalent(VirtualFs::ToHostPath(path), expected)) << Narrow(path);
+        EXPECT_TRUE(std::filesystem::equivalent(VirtualFs::ToHostPath(Path), Expected)) << Narrow(Path);
 }
 
 TEST_F(VirtualFsTest, NeverLeavesTheRoot) {
-    for (auto path : { L"\\??\\C:\\..\\..\\etc\\passwd", L"\\SystemRoot\\..\\..\\..\\x", L"/etc/passwd", L"\\Device\\Null", L"", L"\\??\\C:\\a/../../b" }) {
-        EXPECT_EQ(VirtualFs::ToHostPath(path), "") << Narrow(path);
-        EXPECT_LT(Open(path, GENERIC_READ, kOpen), 0) << Narrow(path);
+    for (auto Path :
+        { L"\\??\\C:\\..\\..\\etc\\passwd", L"\\SystemRoot\\..\\..\\..\\x", L"/etc/passwd", L"\\Device\\Null", L"", L"\\??\\C:\\a/../../b" }) {
+        EXPECT_EQ(VirtualFs::ToHostPath(Path), "") << Narrow(Path);
+        EXPECT_LT(Open(Path, GENERIC_READ, KOpen), 0) << Narrow(Path);
     }
 }
 
 TEST_F(VirtualFsTest, Dispositions) {
-    auto path = L"\\SystemRoot\\Temp\\new.txt";
-    EXPECT_EQ(Open(path, GENERIC_READ, kOpen), (NTSTATUS)STATUS_OBJECT_NAME_NOT_FOUND);
-    ASSERT_EQ(Open(path, GENERIC_WRITE, kCreate), STATUS_SUCCESS);
+    auto Path = L"\\SystemRoot\\Temp\\new.txt";
+    EXPECT_EQ(Open(Path, GENERIC_READ, KOpen), (NTSTATUS)STATUS_OBJECT_NAME_NOT_FOUND);
+    ASSERT_EQ(Open(Path, GENERIC_WRITE, KCreate), STATUS_SUCCESS);
     EXPECT_EQ(Information, 2u); // FILE_CREATED
-    DWORD written = 0;
-    EXPECT_TRUE(WriteFile(Handle, "hello", 5, &written));
+    DWORD Written = 0;
+    EXPECT_TRUE(WriteFile(Handle, "hello", 5, &Written));
     EXPECT_TRUE(VirtualFs::Close(Handle));
     EXPECT_FALSE(VirtualFs::Close(Handle));
 
-    EXPECT_EQ(Open(path, GENERIC_READ, kCreate), (NTSTATUS)STATUS_OBJECT_NAME_COLLISION);
-    ASSERT_EQ(Open(path, GENERIC_READ, kOpenIf), STATUS_SUCCESS);
+    EXPECT_EQ(Open(Path, GENERIC_READ, KCreate), (NTSTATUS)STATUS_OBJECT_NAME_COLLISION);
+    ASSERT_EQ(Open(Path, GENERIC_READ, KOpenIf), STATUS_SUCCESS);
     EXPECT_EQ(Information, 1u); // FILE_OPENED
     EXPECT_EQ(VirtualFs::Query(Handle)->Size, 5);
     EXPECT_EQ(Narrow(VirtualFs::GetPath(Handle)), "C:\\Windows\\Temp\\new.txt");
     VirtualFs::Close(Handle);
 
-    ASSERT_EQ(Open(path, GENERIC_WRITE, kOverwriteIf), STATUS_SUCCESS);
+    ASSERT_EQ(Open(Path, GENERIC_WRITE, KOverwriteIf), STATUS_SUCCESS);
     EXPECT_EQ(Information, 3u); // FILE_OVERWRITTEN
     EXPECT_EQ(VirtualFs::Query(Handle)->Size, 0);
     VirtualFs::Close(Handle);
 }
 
 TEST_F(VirtualFsTest, DirectoriesAndRelativePaths) {
-    ASSERT_EQ(Open(L"\\SystemRoot\\Temp\\dir", GENERIC_READ, kCreate, 1 /* FILE_DIRECTORY_FILE */), STATUS_SUCCESS);
-    HANDLE directory = Handle;
-    EXPECT_TRUE(VirtualFs::Query(directory)->Directory);
-    ASSERT_EQ(Open(L"a.txt", GENERIC_WRITE, kCreate, 0, directory), STATUS_SUCCESS);
+    ASSERT_EQ(Open(L"\\SystemRoot\\Temp\\dir", GENERIC_READ, KCreate, 1 /* FILE_DIRECTORY_FILE */), STATUS_SUCCESS);
+    HANDLE Directory = Handle;
+    EXPECT_TRUE(VirtualFs::Query(Directory)->Directory);
+    ASSERT_EQ(Open(L"a.txt", GENERIC_WRITE, KCreate, 0, Directory), STATUS_SUCCESS);
     VirtualFs::Close(Handle);
     EXPECT_TRUE(VirtualFs::Query(L"\\SystemRoot\\Temp\\dir\\a.txt"));
-    EXPECT_LT(Open(L"..\\..\\..\\a.txt", GENERIC_WRITE, kCreate, 0, directory), 0);
-    EXPECT_EQ(Open(L"\\SystemRoot\\Temp\\dir", GENERIC_READ, kOpen, 0x40 /* FILE_NON_DIRECTORY_FILE */), (NTSTATUS)STATUS_FILE_IS_A_DIRECTORY);
-    EXPECT_EQ(Open(L"\\SystemRoot\\Temp\\dir\\a.txt", GENERIC_READ, kOpen, 1), (NTSTATUS)STATUS_NOT_A_DIRECTORY);
-    VirtualFs::Close(directory);
+    EXPECT_LT(Open(L"..\\..\\..\\a.txt", GENERIC_WRITE, KCreate, 0, Directory), 0);
+    EXPECT_EQ(Open(L"\\SystemRoot\\Temp\\dir", GENERIC_READ, KOpen, 0x40 /* FILE_NON_DIRECTORY_FILE */), (NTSTATUS)STATUS_FILE_IS_A_DIRECTORY);
+    EXPECT_EQ(Open(L"\\SystemRoot\\Temp\\dir\\a.txt", GENERIC_READ, KOpen, 1), (NTSTATUS)STATUS_NOT_A_DIRECTORY);
+    VirtualFs::Close(Directory);
 }
 
 TEST_F(VirtualFsTest, DeleteOnClose) {
-    ASSERT_EQ(Open(L"\\SystemRoot\\Temp\\gone.txt", GENERIC_WRITE, kCreate, 0x1000 /* FILE_DELETE_ON_CLOSE */), STATUS_SUCCESS);
+    ASSERT_EQ(Open(L"\\SystemRoot\\Temp\\gone.txt", GENERIC_WRITE, KCreate, 0x1000 /* FILE_DELETE_ON_CLOSE */), STATUS_SUCCESS);
     VirtualFs::Close(Handle);
     EXPECT_FALSE(VirtualFs::Query(L"\\SystemRoot\\Temp\\gone.txt"));
 }
@@ -153,17 +154,17 @@ TEST_F(VirtualFsTest, DeleteOnClose) {
 TEST_F(VirtualFsTest, WritingAnOverlayKeepsTheHostFile) {
     WriteTextFile(Dir / "host.sys", "original");
     VirtualFs::AddOverlay(L"\\SystemRoot\\System32\\drivers\\Host.sys", Dir / "host.sys");
-    auto path = L"\\??\\C:\\Windows\\system32\\DRIVERS\\host.sys";
-    ASSERT_EQ(Open(path, GENERIC_READ, kOpen), STATUS_SUCCESS);
+    auto Path = L"\\??\\C:\\Windows\\system32\\DRIVERS\\host.sys";
+    ASSERT_EQ(Open(Path, GENERIC_READ, KOpen), STATUS_SUCCESS);
     EXPECT_EQ(VirtualFs::Query(Handle)->Size, 8);
     VirtualFs::Close(Handle);
 
-    ASSERT_EQ(Open(path, GENERIC_WRITE, kOpen), STATUS_SUCCESS);
-    DWORD written = 0;
-    EXPECT_TRUE(WriteFile(Handle, "changed!", 8, &written));
+    ASSERT_EQ(Open(Path, GENERIC_WRITE, KOpen), STATUS_SUCCESS);
+    DWORD Written = 0;
+    EXPECT_TRUE(WriteFile(Handle, "changed!", 8, &Written));
     VirtualFs::Close(Handle);
     EXPECT_EQ(ReadTextFile(Dir / "host.sys"), "original");
-    EXPECT_EQ(ReadTextFile(VirtualFs::ToHostPath(path)), "changed!");
+    EXPECT_EQ(ReadTextFile(VirtualFs::ToHostPath(Path)), "changed!");
 }
 
 TEST(HostPath, SplitPath) {
@@ -186,10 +187,10 @@ TEST_F(VirtualRegistryTest, ValuesRoundTrip) {
     ASSERT_TRUE(VirtualReg::WriteString(Key, L"", 1, L"default"));
     ASSERT_TRUE(VirtualReg::WriteValue(Key, L"a/b %2F", 3, "\0\1", 2));
 
-    auto number = VirtualReg::ReadValue(L"\\REGISTRY\\MACHINE\\Software\\EXAMPLE", L"NUMBER");
-    ASSERT_TRUE(number);
-    EXPECT_EQ(number->Type, 4u); // REG_DWORD
-    EXPECT_EQ(number->Data, (std::vector<uint8_t>{ 0x78, 0x56, 0x34, 0x12 }));
+    auto Number = VirtualReg::ReadValue(L"\\REGISTRY\\MACHINE\\Software\\EXAMPLE", L"NUMBER");
+    ASSERT_TRUE(Number);
+    EXPECT_EQ(Number->Type, 4u); // REG_DWORD
+    EXPECT_EQ(Number->Data, (std::vector<uint8_t>{ 0x78, 0x56, 0x34, 0x12 }));
     EXPECT_EQ(VirtualReg::ReadValue(Key, L"")->Data.size(), 16u); // with the terminator
     EXPECT_EQ(VirtualReg::ReadValue(Key, L"a/b %2F")->Data, (std::vector<uint8_t>{ 0, 1 }));
     EXPECT_EQ(VirtualReg::ListValues(Key).size(), 3u);
@@ -223,7 +224,8 @@ TEST_F(VirtualRegistryTest, ControlSetsAreAliases) {
 }
 
 TEST_F(VirtualRegistryTest, RejectsOtherPaths) {
-    for (auto path : { L"", L"\\Registry", L"\\Registry\\MachineX\\a", L"C:\\Windows", L"SOFTWARE\\x" }) EXPECT_FALSE(VirtualReg::IsValidPath(path)) << Narrow(path);
+    for (auto Path : { L"", L"\\Registry", L"\\Registry\\MachineX\\a", L"C:\\Windows", L"SOFTWARE\\x" })
+        EXPECT_FALSE(VirtualReg::IsValidPath(Path)) << Narrow(Path);
     // ".." is a key like any other.
     ASSERT_TRUE(VirtualReg::CreateKey(L"\\Registry\\Machine\\..\\..\\..\\escaped"));
     EXPECT_FALSE(std::filesystem::exists(Dir.Path + "/../escaped"));
@@ -231,10 +233,10 @@ TEST_F(VirtualRegistryTest, RejectsOtherPaths) {
 }
 
 TEST_F(VirtualRegistryTest, Handles) {
-    HANDLE handle = VirtualReg::OpenHandle(Key);
-    EXPECT_TRUE(VirtualReg::IsHandle(handle));
-    EXPECT_EQ(Narrow(VirtualReg::GetPath(handle)), Narrow(Key));
-    VirtualReg::CloseKeyHandle(handle);
-    EXPECT_FALSE(VirtualReg::IsHandle(handle));
-    EXPECT_TRUE(VirtualReg::GetPath(handle).empty());
+    HANDLE Handle = VirtualReg::OpenHandle(Key);
+    EXPECT_TRUE(VirtualReg::IsHandle(Handle));
+    EXPECT_EQ(Narrow(VirtualReg::GetPath(Handle)), Narrow(Key));
+    VirtualReg::CloseKeyHandle(Handle);
+    EXPECT_FALSE(VirtualReg::IsHandle(Handle));
+    EXPECT_TRUE(VirtualReg::GetPath(Handle).empty());
 }

@@ -12,8 +12,8 @@ uint64_t h_RtlRandomEx(PULONG Seed) {
     return *HostSeed;
 }
 
-NTSTATUS h_RtlGetVersion(RTL_OSVERSIONINFOW* lpVersionInformation) {
-    auto HostInfo = UcPtr(lpVersionInformation);
+NTSTATUS h_RtlGetVersion(RTL_OSVERSIONINFOW* LpVersionInformation) {
+    auto HostInfo = UcPtr(LpVersionInformation);
     if (!HostInfo) return STATUS_INVALID_PARAMETER;
     HostInfo->dwMajorVersion = Kusd::kMajorVersion;
     HostInfo->dwMinorVersion = Kusd::kMinorVersion;
@@ -59,11 +59,11 @@ BOOLEAN h_RtlTimeFieldsToTime(PTIME_FIELDS TimeFields, PLARGE_INTEGER Time) {
     auto Fields = UcPtr(TimeFields);
     auto HostTime = UcPtr(Time);
     if (!Fields || !HostTime) return FALSE;
-    static const int MonthLength[] = { 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+    static const int kMonthLength[] = { 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
     bool LeapYear = Fields->Year % 4 == 0 && (Fields->Year % 100 != 0 || Fields->Year % 400 == 0);
-    if (Fields->Year < 1601 || Fields->Month < 1 || Fields->Month > 12 || Fields->Day < 1 || Fields->Day > MonthLength[Fields->Month - 1]
-        || (Fields->Month == 2 && Fields->Day == 29 && !LeapYear) || Fields->Hour < 0 || Fields->Hour > 23 || Fields->Minute < 0
-        || Fields->Minute > 59 || Fields->Second < 0 || Fields->Second > 59 || Fields->Milliseconds < 0 || Fields->Milliseconds > 999)
+    if (Fields->Year < 1601 || Fields->Month < 1 || Fields->Month > 12 || Fields->Day < 1 || Fields->Day > kMonthLength[Fields->Month - 1] ||
+        (Fields->Month == 2 && Fields->Day == 29 && !LeapYear) || Fields->Hour < 0 || Fields->Hour > 23 || Fields->Minute < 0 ||
+        Fields->Minute > 59 || Fields->Second < 0 || Fields->Second > 59 || Fields->Milliseconds < 0 || Fields->Milliseconds > 999)
         return FALSE;
     int64_t Seconds = ((DaysFromDate(Fields->Year, Fields->Month, Fields->Day) * 24 + Fields->Hour) * 60 + Fields->Minute) * 60 + Fields->Second;
     HostTime->QuadPart = (Seconds * 1000 + Fields->Milliseconds) * 10000;
@@ -86,13 +86,14 @@ PRUNTIME_FUNCTION h_RtlLookupFunctionEntry(uint64_t ControlPc, uint64_t* ImageBa
     return Function ? (PRUNTIME_FUNCTION)Function->EntryAddress : nullptr;
 }
 
-PVOID h_RtlVirtualUnwind(DWORD HandlerType, uint64_t ImageBase, uint64_t ControlPc, PRUNTIME_FUNCTION FunctionEntry,
-    PCONTEXT ContextRecord, PVOID* HandlerData, uint64_t* EstablisherFrame, PVOID ContextPointers) {
+PVOID h_RtlVirtualUnwind(DWORD HandlerType, uint64_t ImageBase, uint64_t ControlPc, PRUNTIME_FUNCTION FunctionEntry, PCONTEXT ContextRecord,
+    PVOID* HandlerData, uint64_t* EstablisherFrame, PVOID ContextPointers) {
     Unwind::Function Function = { ImageBase, (uint64_t)FunctionEntry };
     Unwind::Frame Frame;
     CONTEXT Context;
-    if (!ReadGuest((uint64_t)ContextRecord, &Context, sizeof(Context)) || !ReadGuest(Function.EntryAddress, &Function.Entry, sizeof(Function.Entry))
-        || !Unwind::VirtualUnwind(ReadGuest, &Function, ControlPc, HandlerType, Context, Frame)) {
+    if (!ReadGuest((uint64_t)ContextRecord, &Context, sizeof(Context)) ||
+        !ReadGuest(Function.EntryAddress, &Function.Entry, sizeof(Function.Entry)) ||
+        !Unwind::VirtualUnwind(ReadGuest, &Function, ControlPc, HandlerType, Context, Frame)) {
         Logger::Log("{RED}\tRtlVirtualUnwind: cannot unwind %s{RESET}\n", UnicornEmu::DescribeAddress(ControlPc).c_str());
         return nullptr;
     }
@@ -118,8 +119,8 @@ NTSTATUS h_RtlGUIDFromString(PUNICODE_STRING GuidString, GUID* Guid) {
     auto Text = Narrow(ReadUnicodeString(GuidString));
     unsigned D1, D2, D3, D4[8];
     int End = 0;
-    int Fields = sscanf(Text.c_str(), "{%8x-%4x-%4x-%2x%2x-%2x%2x%2x%2x%2x%2x}%n", &D1, &D2, &D3,
-        &D4[0], &D4[1], &D4[2], &D4[3], &D4[4], &D4[5], &D4[6], &D4[7], &End);
+    int Fields = sscanf(Text.c_str(), "{%8x-%4x-%4x-%2x%2x-%2x%2x%2x%2x%2x%2x}%n", &D1, &D2, &D3, &D4[0], &D4[1], &D4[2], &D4[3], &D4[4], &D4[5],
+        &D4[6], &D4[7], &End);
     if (Fields != 11 || End != 38 || Text.size() != 38) return STATUS_INVALID_PARAMETER;
     GUID Value = { D1, (USHORT)D2, (USHORT)D3, {} };
     for (int I = 0; I < 8; I++) Value.Data4[I] = (UCHAR)D4[I];

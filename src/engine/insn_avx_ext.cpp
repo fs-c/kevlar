@@ -2,7 +2,6 @@
 
 bool TryEmulateAvxExt(uc_engine* Uc, const ZydisDecodedInstruction& Instr, ZydisDecodedOperand* Operands, uint64_t Rip) {
     switch (Instr.mnemonic) {
-
     case ZYDIS_MNEMONIC_VPSRLDQ: {
         YMM256 Src, Dst;
         if (!ReadYmm(Uc, Operands[1].reg.value, Src)) return false;
@@ -37,8 +36,7 @@ bool TryEmulateAvxExt(uc_engine* Uc, const ZydisDecodedInstruction& Instr, Zydis
         YMM256 Src, Dst;
         if (!ReadYmm(Uc, Operands[1].reg.value, Src)) return false;
         uint8_t Count = (uint8_t)Operands[2].imm.value.u;
-        for (int I = 0; I < 16; I++)
-            ((uint16_t*)Dst.B)[I] = Count >= 16 ? 0 : (((uint16_t*)Src.B)[I] >> Count);
+        for (int I = 0; I < 16; I++) ((uint16_t*)Dst.B)[I] = Count >= 16 ? 0 : (((uint16_t*)Src.B)[I] >> Count);
         if (!WriteYmm(Uc, Operands[0].reg.value, Dst)) return false;
         break;
     }
@@ -47,8 +45,7 @@ bool TryEmulateAvxExt(uc_engine* Uc, const ZydisDecodedInstruction& Instr, Zydis
         YMM256 Src, Dst;
         if (!ReadYmm(Uc, Operands[1].reg.value, Src)) return false;
         uint8_t Count = (uint8_t)Operands[2].imm.value.u;
-        for (int I = 0; I < 16; I++)
-            ((uint16_t*)Dst.B)[I] = Count >= 16 ? 0 : (((uint16_t*)Src.B)[I] << Count);
+        for (int I = 0; I < 16; I++) ((uint16_t*)Dst.B)[I] = Count >= 16 ? 0 : (((uint16_t*)Src.B)[I] << Count);
         if (!WriteYmm(Uc, Operands[0].reg.value, Dst)) return false;
         break;
     }
@@ -58,8 +55,7 @@ bool TryEmulateAvxExt(uc_engine* Uc, const ZydisDecodedInstruction& Instr, Zydis
         if (!ReadYmm(Uc, Operands[1].reg.value, Src)) return false;
         uint8_t Count = (uint8_t)Operands[2].imm.value.u;
         if (Count > 15) Count = 15;
-        for (int I = 0; I < 16; I++)
-            ((int16_t*)Dst.B)[I] = ((int16_t*)Src.B)[I] >> Count;
+        for (int I = 0; I < 16; I++) ((int16_t*)Dst.B)[I] = ((int16_t*)Src.B)[I] >> Count;
         if (!WriteYmm(Uc, Operands[0].reg.value, Dst)) return false;
         break;
     }
@@ -68,8 +64,7 @@ bool TryEmulateAvxExt(uc_engine* Uc, const ZydisDecodedInstruction& Instr, Zydis
         YMM256 Src, Dst;
         if (!ReadYmm(Uc, Operands[1].reg.value, Src)) return false;
         uint8_t Count = (uint8_t)Operands[2].imm.value.u;
-        for (int I = 0; I < 8; I++)
-            ((uint32_t*)Dst.B)[I] = Count >= 32 ? 0 : (((uint32_t*)Src.B)[I] >> Count);
+        for (int I = 0; I < 8; I++) ((uint32_t*)Dst.B)[I] = Count >= 32 ? 0 : (((uint32_t*)Src.B)[I] >> Count);
         if (!WriteYmm(Uc, Operands[0].reg.value, Dst)) return false;
         break;
     }
@@ -78,8 +73,7 @@ bool TryEmulateAvxExt(uc_engine* Uc, const ZydisDecodedInstruction& Instr, Zydis
         YMM256 Src, Dst;
         if (!ReadYmm(Uc, Operands[1].reg.value, Src)) return false;
         uint8_t Count = (uint8_t)Operands[2].imm.value.u;
-        for (int I = 0; I < 8; I++)
-            ((uint32_t*)Dst.B)[I] = Count >= 32 ? 0 : (((uint32_t*)Src.B)[I] << Count);
+        for (int I = 0; I < 8; I++) ((uint32_t*)Dst.B)[I] = Count >= 32 ? 0 : (((uint32_t*)Src.B)[I] << Count);
         if (!WriteYmm(Uc, Operands[0].reg.value, Dst)) return false;
         break;
     }
@@ -88,8 +82,7 @@ bool TryEmulateAvxExt(uc_engine* Uc, const ZydisDecodedInstruction& Instr, Zydis
         YMM256 Src, Dst;
         if (!ReadYmm(Uc, Operands[1].reg.value, Src)) return false;
         uint8_t Count = (uint8_t)Operands[2].imm.value.u;
-        for (int I = 0; I < 4; I++)
-            ((uint64_t*)Dst.B)[I] = Count >= 64 ? 0 : (((uint64_t*)Src.B)[I] >> Count);
+        for (int I = 0; I < 4; I++) ((uint64_t*)Dst.B)[I] = Count >= 64 ? 0 : (((uint64_t*)Src.B)[I] >> Count);
         if (!WriteYmm(Uc, Operands[0].reg.value, Dst)) return false;
         break;
     }
@@ -98,8 +91,7 @@ bool TryEmulateAvxExt(uc_engine* Uc, const ZydisDecodedInstruction& Instr, Zydis
         YMM256 Src, Dst;
         if (!ReadYmm(Uc, Operands[1].reg.value, Src)) return false;
         uint8_t Count = (uint8_t)Operands[2].imm.value.u;
-        for (int I = 0; I < 4; I++)
-            ((uint64_t*)Dst.B)[I] = Count >= 64 ? 0 : (((uint64_t*)Src.B)[I] << Count);
+        for (int I = 0; I < 4; I++) ((uint64_t*)Dst.B)[I] = Count >= 64 ? 0 : (((uint64_t*)Src.B)[I] << Count);
         if (!WriteYmm(Uc, Operands[0].reg.value, Dst)) return false;
         break;
     }
@@ -211,7 +203,10 @@ bool TryEmulateAvxExt(uc_engine* Uc, const ZydisDecodedInstruction& Instr, Zydis
         if (!ReadYmmOperand(Uc, Operands[2], Instr, Rip, Src2)) return false;
         uint8_t Ctrl = (uint8_t)Operands[3].imm.value.u;
         auto SelectHalf = [&](uint8_t Sel, uint8_t* Out) {
-            if ((Sel >> 3) & 1) { memset(Out, 0, 16); return; }
+            if ((Sel >> 3) & 1) {
+                memset(Out, 0, 16);
+                return;
+            }
             uint8_t Idx = Sel & 3;
             if (Idx == 0) memcpy(Out, Src1.B, 16);
             else if (Idx == 1) memcpy(Out, Src1.B + 16, 16);
@@ -228,8 +223,7 @@ bool TryEmulateAvxExt(uc_engine* Uc, const ZydisDecodedInstruction& Instr, Zydis
         YMM256 Src1, Src2, Dst;
         if (!ReadYmm(Uc, Operands[1].reg.value, Src1)) return false;
         if (!ReadYmmOperand(Uc, Operands[2], Instr, Rip, Src2)) return false;
-        for (int I = 0; I < 8; I++)
-            ((uint32_t*)Dst.B)[I] = ((uint32_t*)Src2.B)[((uint32_t*)Src1.B)[I] & 7];
+        for (int I = 0; I < 8; I++) ((uint32_t*)Dst.B)[I] = ((uint32_t*)Src2.B)[((uint32_t*)Src1.B)[I] & 7];
         if (!WriteYmm(Uc, Operands[0].reg.value, Dst)) return false;
         break;
     }
@@ -238,14 +232,12 @@ bool TryEmulateAvxExt(uc_engine* Uc, const ZydisDecodedInstruction& Instr, Zydis
         YMM256 Src, Dst;
         if (!ReadYmm(Uc, Operands[1].reg.value, Src)) return false;
         uint8_t Ctrl = (uint8_t)Operands[2].imm.value.u;
-        for (int I = 0; I < 4; I++)
-            ((uint64_t*)Dst.B)[I] = ((uint64_t*)Src.B)[(Ctrl >> (I * 2)) & 3];
+        for (int I = 0; I < 4; I++) ((uint64_t*)Dst.B)[I] = ((uint64_t*)Src.B)[(Ctrl >> (I * 2)) & 3];
         if (!WriteYmm(Uc, Operands[0].reg.value, Dst)) return false;
         break;
     }
 
-    default:
-        return false;
+    default: return false;
     }
 
     return true;

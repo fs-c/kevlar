@@ -1,0 +1,31 @@
+# Formatting of KEVLAR's C and C++ code; see "Code style" in README.md.
+BasedOnStyle: LLVM
+IndentWidth: 4
+ColumnLimit: 150
+AccessModifierOffset: -4
+AllowShortFunctionsOnASingleLine: All
+AllowShortIfStatementsOnASingleLine: AllIfsAndElse
+AllowShortLoopsOnASingleLine: true
+AllowShortCaseLabelsOnASingleLine: true
+AllowShortBlocksOnASingleLine: Empty
+PointerAlignment: Left
+SortIncludes: Never
+IndentCaseLabels: false
+Cpp11BracedListStyle: false
+SpaceBeforeCpp11BracedList: false
+BreakBeforeBraces: Attach
+NamespaceIndentation: None
+FixNamespaceComments: false
+AlignAfterOpenBracket: DontAlign
+ContinuationIndentWidth: 4
+BreakTemplateDeclarations: MultiLine
+BinPackArguments: true
+BinPackParameters: true
+AllowAllArgumentsOnNextLine: true
+PenaltyReturnTypeOnItsOwnLine: 1000
+ReflowComments: false
+MaxEmptyLinesToKeep: 1
+KeepEmptyLinesAtTheStartOfBlocks: false
+IndentPPDirectives: None
+SpacesInLineCommentPrefix: { Minimum: 1, Maximum: -1 }
+InsertNewlineAtEOF: true

@@ -19,17 +19,15 @@ static uint8_t* MapBlock(uint64_t Address, uint64_t Size, uint32_t Permissions, 
     return UnicornEmu::MapRegionPtr(UnicornEmu::PrimaryEngine, Address, Size, Permissions, Host, Name) ? Host : nullptr;
 }
 
-template <typename T>
-static uint8_t* MapStruct(uint64_t Address, const T& Contents, const char* Name) {
+template <typename T> static uint8_t* MapStruct(uint64_t Address, const T& Contents, const char* Name) {
     static_assert(sizeof(T) <= kStructRegionSize);
     auto Host = MapBlock(Address, kStructRegionSize, UC_PROT_ALL, Name);
-    if (Host) memcpy(Host, &Contents, sizeof(T));
+    if (Host) memcpy(Host, (const void*)&Contents, sizeof(T)); // the guest sees the bytes
     return Host;
 }
 
 // Copies the text of a string behind the structure that contains it.
-template <typename String>
-static void PlaceString(uint8_t* Block, uint64_t BlockUc, size_t Offset, String* InBlock, const String& Source) {
+template <typename String> static void PlaceString(uint8_t* Block, uint64_t BlockUc, size_t Offset, String* InBlock, const String& Source) {
     if (!Source.Buffer || Offset + Source.MaximumLength > kStructRegionSize) return;
     memcpy(Block + Offset, Source.Buffer, Source.MaximumLength);
     InBlock->Buffer = (WCHAR*)(BlockUc + Offset);
@@ -41,20 +39,24 @@ bool UnicornEmu::MapKernelStructs() {
     auto Kpcr = MapStruct(KPCR_BASE_UC, FakeKPCR, "KPCR");
     auto Thread = MapStruct(ETHREAD_BASE_UC, FakeKernelThread, "ETHREAD");
     auto Process = MapStruct(EPROCESS_BASE_UC, FakeSystemProcess, "EPROCESS");
-    auto DriverObject = MapStruct(DRIVER_OBJ_BASE_UC, drvObj, "DriverObject");
+    auto DriverObject = MapStruct(DRIVER_OBJ_BASE_UC, DrvObj, "DriverObject");
     auto Path = MapStruct(REGISTRY_PATH_BASE_UC, RegistryPath, "RegistryPath");
     if (!Kpcr || !Thread || !Process || !DriverObject || !Path) return false;
 
     memcpy(Kpcr + kPrcbOffset, &FakeCPU, std::min<size_t>(sizeof(_KPRCB), kStructRegionSize - kPrcbOffset));
-    static const struct { uint32_t Offset; uint64_t Value; } kKpcrFields[] = {
-        { 0x18, KPCR_BASE_UC },                // Self
-        { 0x20, KPCR_BASE_UC + kPrcbOffset },  // CurrentPrcb
-        { 0x38, IDT_BASE_UC },                 // IdtBase
-        { 0x188, ETHREAD_BASE_UC },            // Prcb.CurrentThread
+    static const struct {
+        uint32_t Offset;
+        uint64_t Value;
+    } kKpcrFields[] = {
+        { 0x18, KPCR_BASE_UC },               // Self
+        { 0x20, KPCR_BASE_UC + kPrcbOffset }, // CurrentPrcb
+        { 0x38, IDT_BASE_UC },                // IdtBase
+        { 0x188, ETHREAD_BASE_UC },           // Prcb.CurrentThread
     };
     for (auto& Field : kKpcrFields) memcpy(Kpcr + Field.Offset, &Field.Value, sizeof(Field.Value));
 
-    PlaceString(DriverObject, DRIVER_OBJ_BASE_UC, PAGE_ALIGN_UP(sizeof(_DRIVER_OBJECT)), &((_DRIVER_OBJECT*)DriverObject)->DriverName, drvObj.DriverName);
+    PlaceString(
+        DriverObject, DRIVER_OBJ_BASE_UC, PAGE_ALIGN_UP(sizeof(_DRIVER_OBJECT)), &((_DRIVER_OBJECT*)DriverObject)->DriverName, DrvObj.DriverName);
     PlaceString(Path, REGISTRY_PATH_BASE_UC, 0x100, (UNICODE_STRING*)Path, RegistryPath);
     return true;
 }

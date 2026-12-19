@@ -8,7 +8,8 @@
 
 #include <string>
 
-void h_KeInitializeApc(_KAPC* Apc, _KTHREAD* Thread, uint8_t Environment, void* KernelRoutine, void* RundownRoutine, void* NormalRoutine, uint8_t ApcMode, void* NormalContext);
+void h_KeInitializeApc(_KAPC* Apc, _KTHREAD* Thread, uint8_t Environment, void* KernelRoutine, void* RundownRoutine, void* NormalRoutine,
+    uint8_t ApcMode, void* NormalContext);
 BOOLEAN h_KeInsertQueueApc(_KAPC* Apc, void* SystemArgument1, void* SystemArgument2, uint8_t Increment);
 BOOLEAN h_KeRemoveQueueApc(_KAPC* Apc);
 
@@ -16,7 +17,7 @@ namespace Apcs {
 
 // The thread ends: APCs still queued to it are run down (their rundown routine is called).
 void ThreadEnding(uint64_t Ethread);
-int Delivering(); // deliveries that have not finished
+int Delivering();   // deliveries that have not finished
 std::string Json(); // by kernel routine: queued, delivered, removed, run down, for summary.json
 
 }

@@ -28,12 +28,11 @@ const DriverIdentity& GetDriverIdentity() { return Identity; }
 
 bool CreateServiceKey(const DriverIdentity& Driver) {
     const auto& Key = Driver.RegistryPath;
-    return VirtualReg::CreateKey(Key) &&
-        VirtualReg::WriteString(Key, L"ImagePath", 2 /* REG_EXPAND_SZ */, Driver.ImagePath) &&
-        VirtualReg::WriteString(Key, L"DisplayName", 1 /* REG_SZ */, Driver.ServiceName) &&
-        VirtualReg::WriteDword(Key, L"Type", 1) &&  // SERVICE_KERNEL_DRIVER
-        VirtualReg::WriteDword(Key, L"Start", 0) && // SERVICE_BOOT_START
-        VirtualReg::WriteDword(Key, L"ErrorControl", 1);
+    return VirtualReg::CreateKey(Key) && VirtualReg::WriteString(Key, L"ImagePath", 2 /* REG_EXPAND_SZ */, Driver.ImagePath) &&
+           VirtualReg::WriteString(Key, L"DisplayName", 1 /* REG_SZ */, Driver.ServiceName) &&
+           VirtualReg::WriteDword(Key, L"Type", 1) &&  // SERVICE_KERNEL_DRIVER
+           VirtualReg::WriteDword(Key, L"Start", 0) && // SERVICE_BOOT_START
+           VirtualReg::WriteDword(Key, L"ErrorControl", 1);
 }
 
 static void InitListHead(LIST_ENTRY& Head, uint64_t Address) { Head.Flink = Head.Blink = (PLIST_ENTRY)Address; }
@@ -49,7 +48,7 @@ static UNICODE_STRING MakeString(const std::wstring& Text) {
 static void PopulateThread() {
     auto& Thread = FakeKernelThread;
     Thread = {};
-    Thread.Tcb.Header.Type = 6; // ThreadObject, never signaled: the thread does not end
+    Thread.Tcb.Header.Type = 6;                                         // ThreadObject, never signaled: the thread does not end
     Thread.Tcb.Header.Size = (UCHAR)(sizeof(_KTHREAD) / sizeof(ULONG)); // the low byte, as the field has one
     InitListHead(Thread.Tcb.Header.WaitListHead, ETHREAD_BASE_UC + offsetof(_ETHREAD, Tcb.Header.WaitListHead));
     InitListHead(Thread.Tcb.ApcState.ApcListHead[0], ETHREAD_BASE_UC + offsetof(_ETHREAD, Tcb.ApcState.ApcListHead[0]));
@@ -67,7 +66,7 @@ static void PopulateThread() {
 static void PopulateProcess() {
     auto& Process = FakeSystemProcess;
     memset((void*)&Process, 0, sizeof(Process));
-    Process.Pcb.Header.Type = 3; // ProcessObject
+    Process.Pcb.Header.Type = 3;                                          // ProcessObject
     Process.Pcb.Header.Size = (UCHAR)(sizeof(_KPROCESS) / sizeof(ULONG)); // the low byte, as the field has one
     InitListHead(Process.Pcb.Header.WaitListHead, EPROCESS_BASE_UC + offsetof(_EPROCESS, Pcb.Header.WaitListHead));
     Process.UniqueProcessId = (void*)4;
@@ -104,8 +103,7 @@ static void PopulateProcessor() {
 }
 
 // Allocates a structure followed by strings.
-template <typename T>
-struct GuestStruct {
+template <typename T> struct GuestStruct {
     uint64_t Uc;
     T* Host;
     size_t Used = (sizeof(T) + 0xF) & ~0xFULL;
@@ -175,17 +173,17 @@ bool PopulateKernelStructs(PEFile* Driver) {
     Extension.SetString((UNICODE_STRING&)Extension.Host->ServiceKeyName, Identity.ServiceName);
     Hardware.SetString(*Hardware.Host, kHardwareDatabase);
 
-    drvObj = {};
-    drvObj.Type = 4; // IO_TYPE_DRIVER
-    drvObj.Size = sizeof(drvObj);
-    drvObj.Flags = 0x12;
+    DrvObj = {};
+    DrvObj.Type = 4; // IO_TYPE_DRIVER
+    DrvObj.Size = sizeof(DrvObj);
+    DrvObj.Flags = 0x12;
     auto Name = MakeString(Identity.ObjectName);
-    memcpy((void*)&drvObj.DriverName, &Name, sizeof(Name));
-    drvObj.DriverStart = (PVOID)DRIVER_BASE_UC;
-    drvObj.DriverSize = (ULONG)Driver->GetVirtualSize();
-    drvObj.DriverInit = (decltype(drvObj.DriverInit))(DRIVER_BASE_UC + Driver->GetEP());
-    drvObj.DriverSection = (PVOID)LoaderEntry;
-    drvObj.DriverExtension = (_DRIVER_EXTENSION*)Extension.Uc;
-    drvObj.HardwareDatabase = (decltype(drvObj.HardwareDatabase))Hardware.Uc;
+    memcpy((void*)&DrvObj.DriverName, &Name, sizeof(Name));
+    DrvObj.DriverStart = (PVOID)DRIVER_BASE_UC;
+    DrvObj.DriverSize = (ULONG)Driver->GetVirtualSize();
+    DrvObj.DriverInit = (decltype(DrvObj.DriverInit))(DRIVER_BASE_UC + Driver->GetEP());
+    DrvObj.DriverSection = (PVOID)LoaderEntry;
+    DrvObj.DriverExtension = (_DRIVER_EXTENSION*)Extension.Uc;
+    DrvObj.HardwareDatabase = (decltype(DrvObj.HardwareDatabase))Hardware.Uc;
     return true;
 }

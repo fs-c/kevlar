@@ -32,7 +32,8 @@
 #include "kernel/rtl/crt_string.h"
 #include "kernel/dbg/dbg_print.h"
 
-static uint64_t h_HalGetBusDataByOffset(uint64_t BusDataType, uint64_t BusNumber, uint64_t SlotNumber, PVOID Buffer, uint64_t Offset, uint64_t Length) {
+static uint64_t h_HalGetBusDataByOffset(
+    uint64_t BusDataType, uint64_t BusNumber, uint64_t SlotNumber, PVOID Buffer, uint64_t Offset, uint64_t Length) {
     return 0;
 }
 
@@ -47,9 +48,7 @@ static uint64_t h_DbgSetDebugPrintCallback(uint64_t Callback, uint64_t Enable) {
     return 0;
 }
 
-static uint64_t h_FsRtlNumberOfRunsInBaseMcb(uint64_t Mcb) {
-    return 0;
-}
+static uint64_t h_FsRtlNumberOfRunsInBaseMcb(uint64_t Mcb) { return 0; }
 
 static void h_RtlGetDefaultCodePage(PUSHORT AnsiCodePage, PUSHORT OemCodePage) {
     auto HostAnsi = UcPtr(AnsiCodePage);
@@ -61,8 +60,7 @@ static void h_RtlGetDefaultCodePage(PUSHORT AnsiCodePage, PUSHORT OemCodePage) {
 static uint64_t h_PsReferenceProcessFilePointer(uint64_t Process, uint64_t OutFilePointer) {
     auto HostOut = UcPtr((PVOID*)OutFilePointer);
     if (HostOut) {
-        uint64_t FakeFileObj = UnicornMem::AllocateVariable(
-            UnicornThread::GetCurrentEngine(), 0x100, "FakeFileObject");
+        uint64_t FakeFileObj = UnicornMem::AllocateVariable(UnicornThread::GetCurrentEngine(), 0x100, "FakeFileObject");
         auto HostFile = (uint8_t*)UnicornMem::UcToHost(FakeFileObj);
         if (HostFile) {
             memset(HostFile, 0, 0x100);
@@ -74,16 +72,14 @@ static uint64_t h_PsReferenceProcessFilePointer(uint64_t Process, uint64_t OutFi
     return 0;
 }
 
-static uint64_t h_ObGetObjectType(uint64_t Object) {
-    return (uint64_t)PsProcessType;
-}
+static uint64_t h_ObGetObjectType(uint64_t Object) { return (uint64_t)PsProcessType; }
 
-void ntoskrnl_provider::Initialize() {
+void NtoskrnlProvider::Initialize() {
     Provider::AddFuncImpl("ExAcquireSpinLockShared", h_ExAcquireSpinLockShared);
     Provider::AddFuncImpl("ExReleaseSpinLockShared", h_ExReleaseSpinLockShared);
     Provider::AddFuncImpl("ExAcquireSpinLockExclusive", h_ExAcquireSpinLockExclusive);
     Provider::AddFuncImpl("ExReleaseSpinLockExclusive", h_ExReleaseSpinLockExclusive);
-    Provider::AddFuncImpl("MmMapIoSpaceEx", k_MmMapIoSpaceEx);
+    Provider::AddFuncImpl("MmMapIoSpaceEx", KMmMapIoSpaceEx);
     Provider::AddFuncImpl("MmCopyMemory", h_MmCopyMemory);
     Provider::AddFuncImpl("IoGetDeviceInterfaces", h_IoGetDeviceInterfaces);
     Provider::AddFuncImpl("ZwDeviceIoControlFile", h_ZwDeviceIoControlFile);
@@ -156,8 +152,8 @@ void ntoskrnl_provider::Initialize() {
     Provider::AddFuncImpl("NtOpenDirectoryObject", h_NtOpenDirectoryObject);
     Provider::AddFuncImpl("ZwQuerySystemInformation", h_NtQuerySystemInformation);
     Provider::AddFuncImpl("NtQuerySystemInformation", h_NtQuerySystemInformation);
-    Provider::AddFuncImpl("ExAllocatePoolWithTag", hM_AllocPoolTag);
-    Provider::AddFuncImpl("ExAllocatePool", hM_AllocPool);
+    Provider::AddFuncImpl("ExAllocatePoolWithTag", h_ExAllocatePoolWithTag);
+    Provider::AddFuncImpl("ExAllocatePool", h_ExAllocatePool);
     Provider::AddFuncImpl("ExFreePoolWithTag", h_DeAllocPoolTag);
     Provider::AddFuncImpl("ExFreePool", h_DeAllocPool);
     Provider::AddFuncImpl("RtlRandomEx", h_RtlRandomEx);

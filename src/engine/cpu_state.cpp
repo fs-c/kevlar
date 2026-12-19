@@ -54,11 +54,23 @@ void UnicornEmu::SetupCpuState(uc_engine* Uc) {
     uc_reg_write(Uc, UC_X86_REG_GDTR, &Gdtr);
     uc_reg_write(Uc, UC_X86_REG_IDTR, &Idtr);
 
-    static const struct { int Register; uint64_t Value; } kRegisters[] = {
-        { UC_X86_REG_CS, 0x10 }, { UC_X86_REG_SS, 0x18 }, { UC_X86_REG_DS, 0x2B }, { UC_X86_REG_ES, 0x2B },
-        { UC_X86_REG_FS, 0x53 }, { UC_X86_REG_GS, 0x2B }, { UC_X86_REG_TR, 0x40 }, { UC_X86_REG_LDTR, 0 },
+    static const struct {
+        int Register;
+        uint64_t Value;
+    } kRegisters[] = {
+        { UC_X86_REG_CS, 0x10 },
+        { UC_X86_REG_SS, 0x18 },
+        { UC_X86_REG_DS, 0x2B },
+        { UC_X86_REG_ES, 0x2B },
+        { UC_X86_REG_FS, 0x53 },
+        { UC_X86_REG_GS, 0x2B },
+        { UC_X86_REG_TR, 0x40 },
+        { UC_X86_REG_LDTR, 0 },
         { UC_X86_REG_GS_BASE, KPCR_BASE_UC },
-        { UC_X86_REG_CR0, 0x80050033 }, { UC_X86_REG_CR3, 0x1AD002 }, { UC_X86_REG_CR4, 0x370678 }, { UC_X86_REG_CR8, 0 },
+        { UC_X86_REG_CR0, 0x80050033 },
+        { UC_X86_REG_CR3, 0x1AD002 },
+        { UC_X86_REG_CR4, 0x370678 },
+        { UC_X86_REG_CR8, 0 },
     };
     for (auto& Entry : kRegisters) WriteReg(Uc, Entry.Register, Entry.Value);
 }
@@ -76,8 +88,8 @@ void UnicornEmu::SetKernelEntryPoints(uc_engine* Uc, uint64_t KernelBase, const 
         else Entry = { Entries.Interrupts[0].Handler, 0, 0 };
         if (!Entry.Handler) continue;
         uint64_t Address = KernelBase + Entry.Handler;
-        Gates[Vector] = { (uint16_t)Address, 0x10, Entry.Ist, (uint8_t)(0x8E | Entry.Dpl << 5),
-            (uint16_t)(Address >> 16), (uint32_t)(Address >> 32), 0 };
+        Gates[Vector] = { (uint16_t)Address, 0x10, Entry.Ist, (uint8_t)(0x8E | Entry.Dpl << 5), (uint16_t)(Address >> 16), (uint32_t)(Address >> 32),
+            0 };
     }
     Logger::Log("%s{RESET}", Known && Entries.SystemCall64 ? "" : "{YEL}This ntoskrnl has an unknown layout: the IDT or LSTAR is not set\n");
     Logger::Log("{GRY}KiSystemCall64 at ntoskrnl+0x%llx, %d interrupt handlers{RESET}\n", Entries.SystemCall64, Known);

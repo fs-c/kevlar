@@ -3,7 +3,7 @@
 #include <string>
 #include <string_view>
 
-std::string Narrow(std::wstring_view s);
-std::string Narrow(const wchar_t* s); // null gives an empty string
-std::wstring Widen(std::string_view s);
-void AppendUtf8(std::string& out, char32_t codepoint);
+std::string Narrow(std::wstring_view S);
+std::string Narrow(const wchar_t* S); // null gives an empty string
+std::wstring Widen(std::string_view S);
+void AppendUtf8(std::string& Out, char32_t Codepoint);

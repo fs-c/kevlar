@@ -5,20 +5,19 @@
 #include <unordered_map>
 #include <mutex>
 
-#define MM_COPY_MEMORY_PHYSICAL             0x1
-#define MM_COPY_MEMORY_VIRTUAL              0x2
+#define MM_COPY_MEMORY_PHYSICAL 0x1
+#define MM_COPY_MEMORY_VIRTUAL 0x2
 
-BOOLEAN h_MmIsAddressValid(PVOID VirtualAddress) {
-    if ((uintptr_t)VirtualAddress <= 0x10000)
-        return false;
-    return true;
-}
+BOOLEAN h_MmIsAddressValid(PVOID VirtualAddress) { return (uintptr_t)VirtualAddress > 0x10000; }
 
 static bool MmReadGuest(uc_engine* Uc, uint64_t Addr, void* Dst, size_t Len) {
     if (!Len) return true;
     if (Uc && uc_mem_read(Uc, Addr, Dst, Len) == UC_ERR_OK) return true;
     auto Host = UnicornMem::UcToHost(Addr);
-    if (Host) { memcpy(Dst, Host, Len); return true; }
+    if (Host) {
+        memcpy(Dst, Host, Len);
+        return true;
+    }
     return false;
 }
 
@@ -26,17 +25,14 @@ static bool MmWriteGuest(uc_engine* Uc, uint64_t Addr, const void* Src, size_t L
     if (!Len) return true;
     if (Uc && uc_mem_write(Uc, Addr, Src, Len) == UC_ERR_OK) return true;
     auto Host = UnicornMem::UcToHost(Addr);
-    if (Host) { memcpy(Host, Src, Len); return true; }
+    if (Host) {
+        memcpy(Host, Src, Len);
+        return true;
+    }
     return false;
 }
 
-NTSTATUS h_MmCopyMemory(
-    PVOID           TargetAddress,
-    MM_COPY_ADDRESS SourceAddress,
-    SIZE_T          NumberOfBytes,
-    ULONG           Flags,
-    PSIZE_T         NumberOfBytesTransferred
-){
+NTSTATUS h_MmCopyMemory(PVOID TargetAddress, MmCopyAddress SourceAddress, SIZE_T NumberOfBytes, ULONG Flags, PSIZE_T NumberOfBytesTransferred) {
     auto Uc = CurrentEngine();
     auto HostBytesXfer = UcPtr(NumberOfBytesTransferred);
     if (HostBytesXfer) *HostBytesXfer = 0;
@@ -44,8 +40,7 @@ NTSTATUS h_MmCopyMemory(
     uint64_t Src = (uint64_t)(uintptr_t)SourceAddress.VirtualAddress;
     if (Flags & MM_COPY_MEMORY_PHYSICAL) {
         uint64_t Candidate = Src * 0x1000ULL;
-        if (UnicornMem::IsTracked(Candidate) || UnicornMem::UcToHost(Candidate))
-            Src = Candidate;
+        if (UnicornMem::IsTracked(Candidate) || UnicornMem::UcToHost(Candidate)) Src = Candidate;
     }
 
     if (!NumberOfBytes) return STATUS_SUCCESS;
@@ -54,24 +49,24 @@ NTSTATUS h_MmCopyMemory(
         if (Flags & MM_COPY_MEMORY_PHYSICAL)
             Gaps::Report(Gaps::Kind::Unimplemented, "physical memory without a backing",
                 Gaps::Text("MmCopyMemory of 0x%zx bytes at physical 0x%llx fails", NumberOfBytes, (uint64_t)SourceAddress.VirtualAddress));
-        else
-            Logger::Log("{RED}\tMmCopyMemory read failed: %zu bytes from 0x%llx (flags=0x%x){RESET}\n", NumberOfBytes, Src, Flags);
+        else Logger::Log("{RED}\tMmCopyMemory read failed: %zu bytes from 0x%llx (flags=0x%x){RESET}\n", NumberOfBytes, Src, Flags);
         return (NTSTATUS)0xC0000005;
     }
     if (!MmWriteGuest(Uc, (uint64_t)(uintptr_t)TargetAddress, Buf.data(), NumberOfBytes)) {
-        Logger::Log("{RED}\tMmCopyMemory write failed: %zu bytes to 0x%llx (flags=0x%x){RESET}\n",
-            NumberOfBytes, (uint64_t)(uintptr_t)TargetAddress, Flags);
+        Logger::Log(
+            "{RED}\tMmCopyMemory write failed: %zu bytes to 0x%llx (flags=0x%x){RESET}\n", NumberOfBytes, (uint64_t)(uintptr_t)TargetAddress, Flags);
         return (NTSTATUS)0xC0000005;
     }
     if (HostBytesXfer) *HostBytesXfer = NumberOfBytes;
-    Logger::Log("{BLU}\tMmCopyMemory: copied %zu bytes from 0x%llx to 0x%llx flags=0x%x{RESET}\n",
-        NumberOfBytes, Src, (uint64_t)(uintptr_t)TargetAddress, Flags);
+    Logger::Log("{BLU}\tMmCopyMemory: copied %zu bytes from 0x%llx to 0x%llx flags=0x%x{RESET}\n", NumberOfBytes, Src,
+        (uint64_t)(uintptr_t)TargetAddress, Flags);
     return STATUS_SUCCESS;
 }
 
 static uint64_t UnimplementedRoutine(uint64_t A1, uint64_t A2, uint64_t A3, uint64_t A4) {
     auto Name = UnicornEmu::CurrentHandler();
-    Gaps::Report(Gaps::Kind::Unimplemented, Name ? Name : "routine from MmGetSystemRoutineAddress", Gaps::Text("a1=%llx a2=%llx a3=%llx a4=%llx, returning 0", A1, A2, A3, A4));
+    Gaps::Report(Gaps::Kind::Unimplemented, Name ? Name : "routine from MmGetSystemRoutineAddress",
+        Gaps::Text("a1=%llx a2=%llx a3=%llx a4=%llx, returning 0", A1, A2, A3, A4));
     return 0;
 }
 
@@ -105,14 +100,9 @@ NTSTATUS h_MmUnmapViewOfSection(void* Process, void* BaseAddress) {
     return 0;
 }
 
-NTSTATUS h_MmCopyVirtualMemory(
-    void* SourceProcess, void* SourceAddress,
-    void* TargetProcess, void* TargetAddress,
-    uint64_t BufferSize, uint8_t PreviousMode,
-    uint64_t* ReturnSize)
-{
-    Logger::Log("{BLU}\tMmCopyVirtualMemory: src=%p dst=%p size=%llu{RESET}\n",
-        SourceAddress, TargetAddress, BufferSize);
+NTSTATUS h_MmCopyVirtualMemory(void* SourceProcess, void* SourceAddress, void* TargetProcess, void* TargetAddress, uint64_t BufferSize,
+    uint8_t PreviousMode, uint64_t* ReturnSize) {
+    Logger::Log("{BLU}\tMmCopyVirtualMemory: src=%p dst=%p size=%llu{RESET}\n", SourceAddress, TargetAddress, BufferSize);
     if (ReturnSize) {
         auto HostRet = UcPtr(ReturnSize);
         *HostRet = 0;
@@ -144,8 +134,7 @@ PVOID h_MmGetVirtualForPhysical(uint64_t PhysicalAddress) {
         for (auto& Region : UnicornEmu::MappedRegions) {
             if (!Region.HostPtr) continue;
             if (PhysicalAddress >= Region.UcBase && PhysicalAddress < Region.UcBase + Region.Size) {
-                Logger::Log("{GRN}\t-> found in region '%s' -> VA 0x%llx{RESET}\n",
-                    Region.Name.c_str(), PhysicalAddress);
+                Logger::Log("{GRN}\t-> found in region '%s' -> VA 0x%llx{RESET}\n", Region.Name.c_str(), PhysicalAddress);
                 return (PVOID)PhysicalAddress;
             }
         }
@@ -153,8 +142,7 @@ PVOID h_MmGetVirtualForPhysical(uint64_t PhysicalAddress) {
 
     for (auto& Mod : UnicornEmu::MappedSysMods) {
         if (PhysicalAddress >= Mod.UcBase && PhysicalAddress < Mod.UcBase + Mod.Size) {
-            Logger::Log("{GRN}\t-> found in sysmod '%s' -> VA 0x%llx{RESET}\n",
-                Mod.Name.c_str(), PhysicalAddress);
+            Logger::Log("{GRN}\t-> found in sysmod '%s' -> VA 0x%llx{RESET}\n", Mod.Name.c_str(), PhysicalAddress);
             return (PVOID)PhysicalAddress;
         }
     }
@@ -175,8 +163,8 @@ PVOID h_MmGetVirtualForPhysical(uint64_t PhysicalAddress) {
 }
 
 PVOID h_MmAllocateContiguousNodeMemory(uint64_t NumberOfBytes, uint64_t LowestPA, uint64_t HighestPA, uint64_t BoundaryPA) {
-    Logger::Log("{BLU}\tMmAllocateContiguousNodeMemory: size=0x%llx lowest=0x%llx highest=0x%llx boundary=0x%llx{RESET}\n",
-        NumberOfBytes, LowestPA, HighestPA, BoundaryPA);
+    Logger::Log("{BLU}\tMmAllocateContiguousNodeMemory: size=0x%llx lowest=0x%llx highest=0x%llx boundary=0x%llx{RESET}\n", NumberOfBytes, LowestPA,
+        HighestPA, BoundaryPA);
     uint64_t UcAddr = UnicornMem::AllocatePoolWithTag(CurrentEngine(), NumberOfBytes, 'CnMm');
     if (UcAddr) {
         Logger::Log("{GRN}\t-> allocated at VA 0x%llx{RESET}\n", UcAddr);
@@ -186,9 +174,7 @@ PVOID h_MmAllocateContiguousNodeMemory(uint64_t NumberOfBytes, uint64_t LowestPA
     return (PVOID)UcAddr;
 }
 
-void h_MmFreeContiguousMemory(PVOID BaseAddress) {
-    Logger::Log("{BLU}\tMmFreeContiguousMemory: base=%p{RESET}\n", BaseAddress);
-}
+void h_MmFreeContiguousMemory(PVOID BaseAddress) { Logger::Log("{BLU}\tMmFreeContiguousMemory: base=%p{RESET}\n", BaseAddress); }
 
 // Physical addresses are made up: h_MmGetPhysicalAddress() returns the virtual address
 // divided by the page size. A mapping is a copy of the memory, written back when unmapped, so
@@ -216,8 +202,8 @@ PVOID h_MmMapIoSpace(uint64_t PhysicalAddress, SIZE_T NumberOfBytes, ULONG Prote
         Gaps::Report(Gaps::Kind::Invented, "physical memory without a backing",
             Gaps::Text("MmMapIoSpace of 0x%llx bytes at physical 0x%llx maps zeroes", Size, PhysicalAddress));
     }
-    Logger::Log("{BLU}\tMmMapIoSpace: pa=0x%llx size=0x%llx protect=0x%x -> 0x%llx caller=drv+0x%llx{RESET}\n",
-        PhysicalAddress, Size, Protect, View, CallerRva());
+    Logger::Log("{BLU}\tMmMapIoSpace: pa=0x%llx size=0x%llx protect=0x%x -> 0x%llx caller=drv+0x%llx{RESET}\n", PhysicalAddress, Size, Protect, View,
+        CallerRva());
     return (PVOID)View;
 }
 

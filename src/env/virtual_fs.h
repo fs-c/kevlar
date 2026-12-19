@@ -21,29 +21,29 @@ struct FileInfo {
 };
 
 struct OpenRequest {
-    std::wstring_view Path;  // NT path, or relative to Root
-    HANDLE Root = nullptr;   // handle of an opened directory
+    std::wstring_view Path; // NT path, or relative to Root
+    HANDLE Root = nullptr;  // handle of an opened directory
     ACCESS_MASK Access = 0;
-    ULONG Disposition = 1;   // FILE_SUPERSEDE (0) ... FILE_OVERWRITE_IF (5)
-    ULONG Options = 0;       // FILE_DIRECTORY_FILE, ...
+    ULONG Disposition = 1; // FILE_SUPERSEDE (0) ... FILE_OVERWRITE_IF (5)
+    ULONG Options = 0;     // FILE_DIRECTORY_FILE, ...
 };
 
 // Creates the root and the standard Windows directories.
-bool Initialize(const std::string& root);
-void AddOverlay(std::wstring_view ntPath, const std::string& hostPath);
+bool Initialize(const std::string& Root);
+void AddOverlay(std::wstring_view NtPath, const std::string& HostPath);
 
 // The host file behind an NT path: an existing file, an overlay, or where the file would be
 // created. Empty if the path does not name a file (devices, paths containing "..").
-std::string ToHostPath(std::wstring_view ntPath);
+std::string ToHostPath(std::wstring_view NtPath);
 
 // NtCreateFile. *information receives FILE_OPENED, FILE_CREATED, ...
-NTSTATUS Open(const OpenRequest& request, HANDLE* handle, ULONG* information);
+NTSTATUS Open(const OpenRequest& Request, HANDLE* Handle, ULONG* Information);
 // False if the handle was not returned by Open().
-bool Close(HANDLE handle);
+bool Close(HANDLE Handle);
 
-std::optional<FileInfo> Query(std::wstring_view ntPath);
-std::optional<FileInfo> Query(HANDLE handle);
-std::wstring GetPath(HANDLE handle); // "C:\Windows\x.log", empty if unknown
-void SetDeleteOnClose(HANDLE handle, bool enabled);
+std::optional<FileInfo> Query(std::wstring_view NtPath);
+std::optional<FileInfo> Query(HANDLE Handle);
+std::wstring GetPath(HANDLE Handle); // "C:\Windows\x.log", empty if unknown
+void SetDeleteOnClose(HANDLE Handle, bool Enabled);
 
 }

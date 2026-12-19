@@ -15,13 +15,13 @@
 namespace GuestClock {
 
 inline constexpr uint64_t kTscFrequency = 3'000'000'000; // Hz
-inline constexpr int64_t kQpcFrequency = 10'000'000;      // as on Windows 10 and later: 100 ns
-inline constexpr uint32_t kTimeIncrement = 156250;        // 100 ns units per clock tick
+inline constexpr int64_t kQpcFrequency = 10'000'000;     // as on Windows 10 and later: 100 ns
+inline constexpr uint32_t kTimeIncrement = 156250;       // 100 ns units per clock tick
 inline constexpr int64_t kForever = INT64_MAX;
 
 void Initialize();
-void AddEngine(uc_engine* Uc); // its instructions count from now on
-void Charge(uint64_t Cycles);  // time that passes without instructions
+void AddEngine(uc_engine* Uc);    // its instructions count from now on
+void Charge(uint64_t CycleCount); // time that passes without instructions
 
 uint64_t Cycles();       // since boot
 uint64_t Tsc();          // the time stamp counter

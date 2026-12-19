@@ -22,7 +22,7 @@ struct Counts {
 };
 
 std::mutex Lock;
-std::map<uint64_t, uint64_t> Queued; // APC -> thread, for APCs in a thread's list
+std::map<uint64_t, uint64_t> Queued;  // APC -> thread, for APCs in a thread's list
 std::map<uint64_t, Counts> ByRoutine; // by kernel routine
 std::atomic<int> Pending = 0;
 
@@ -113,7 +113,9 @@ void Deliver(uint64_t Apc) {
     if (KernelResult && Values[0]) NormalResult = UnicornThread::RunAsThread(Thread, Values[0], { Values[1], Values[2], Values[3] });
     UnicornMem::FreePool(UnicornEmu::PrimaryEngine, Block);
 
-    const char* Outcome = !KernelResult ? "kernel routine did not return" : Values[0] && !NormalResult ? "normal routine did not return" : "delivered";
+    const char* Outcome = !KernelResult                ? "kernel routine did not return"
+                          : Values[0] && !NormalResult ? "normal routine did not return"
+                                                       : "delivered";
     Logger::Log("{MAG}APC 0x%llx to thread %llu: %s%s{RESET}\n", Apc, Tid, Outcome, Values[0] ? "" : " (no normal routine)");
     Json::Object Event;
     Event.Add("apc", Json::Hex(Apc)).Add("thread", Json::Number(Tid)).Add("kernel_routine", Json::String(UnicornEmu::DescribeAddress(Kernel)));
@@ -161,8 +163,9 @@ BOOLEAN h_KeInsertQueueApc(_KAPC* Apc, void* SystemArgument1, void* SystemArgume
         ByRoutine[Kernel].Queued++;
     }
     uint64_t Tid = (uint64_t)ThreadHost->Cid.UniqueThread;
-    const char* Problem = Mode ? "user-mode APCs are not delivered: there is no user mode"
-        : IsEmulated(Thread) ? "APCs to emulated threads are not delivered yet" : nullptr;
+    const char* Problem = Mode                 ? "user-mode APCs are not delivered: there is no user mode"
+                          : IsEmulated(Thread) ? "APCs to emulated threads are not delivered yet"
+                                               : nullptr;
     if (Problem) {
         {
             std::lock_guard Guard(Lock);

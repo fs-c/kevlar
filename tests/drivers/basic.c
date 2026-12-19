@@ -22,7 +22,9 @@ static NTSTATUS Registry(UNICODE_STRING* path) {
     UNICODE_STRING name;
     OBJECT_ATTRIBUTES attributes = ObjectAttributes(path);
     HANDLE key;
-    struct { ULONG TitleIndex, Type, DataLength, Data[8]; } value;
+    struct {
+        ULONG TitleIndex, Type, DataLength, Data[8];
+    } value;
     ULONG length;
     CHECK(ZwOpenKey(&key, 0x20019, &attributes) == STATUS_SUCCESS); // the driver's service
     RtlInitUnicodeString(&name, L"Type");

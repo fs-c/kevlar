@@ -9,16 +9,16 @@
 
 namespace fs = std::filesystem;
 
-static std::optional<uint32_t> ParseNumber(std::string_view text) {
-    int base = 10;
-    if (text.starts_with("0x") || text.starts_with("0X")) {
-        base = 16;
-        text.remove_prefix(2);
+static std::optional<uint32_t> ParseNumber(std::string_view Text) {
+    int Base = 10;
+    if (Text.starts_with("0x") || Text.starts_with("0X")) {
+        Base = 16;
+        Text.remove_prefix(2);
     }
-    uint32_t value = 0;
-    auto result = std::from_chars(text.data(), text.data() + text.size(), value, base);
-    if (text.empty() || result.ec != std::errc() || result.ptr != text.data() + text.size()) return std::nullopt;
-    return value;
+    uint32_t Value = 0;
+    auto Result = std::from_chars(Text.data(), Text.data() + Text.size(), Value, Base);
+    if (Text.empty() || Result.ec != std::errc() || Result.ptr != Text.data() + Text.size()) return std::nullopt;
+    return Value;
 }
 
 struct OptionSpec {
@@ -29,159 +29,173 @@ struct OptionSpec {
 };
 
 // A count or a number of seconds.
-static bool ParseCount(const std::string& text, int& out) {
-    auto value = ParseNumber(text);
-    if (!value || *value > 1000000) return false;
-    out = (int)*value;
+static bool ParseCount(const std::string& Text, int& Out) {
+    auto Value = ParseNumber(Text);
+    if (!Value || *Value > 1000000) return false;
+    Out = (int)*Value;
     return true;
 }
 
 static const std::vector<OptionSpec>& Specs() {
-    static const std::vector<OptionSpec> specs = {
+    static const std::vector<OptionSpec> kSpecs = {
         { "--modules", "DIR", "Windows system modules to map (default: modules)",
-            [](Options& o, const std::string& v) { o.ModuleDirectory = v; return !v.empty(); } },
+            [](Options& O, const std::string& V) {
+                O.ModuleDirectory = V;
+                return !V.empty();
+            } },
         { "--out", "DIR", "logs, guest file system and registry (default: kevlar-out/<driver>)",
-            [](Options& o, const std::string& v) { o.OutputDirectory = v; return !v.empty(); } },
+            [](Options& O, const std::string& V) {
+                O.OutputDirectory = V;
+                return !V.empty();
+            } },
         { "--scenario", "FILE", "run the steps in FILE once DriverEntry returned: processes, handles, requests",
-            [](Options& o, const std::string& v) { o.ScenarioPath = v; return !v.empty(); } },
+            [](Options& O, const std::string& V) {
+                O.ScenarioPath = V;
+                return !V.empty();
+            } },
         { "--process", "NAME[:PID[:TID]]", "process the driver can find; repeatable",
-            [](Options& o, const std::string& v) {
-                auto process = ProcessTable::Parse(v);
-                if (process) o.Processes.push_back(*process);
-                return process.has_value();
+            [](Options& O, const std::string& V) {
+                auto Process = ProcessTable::Parse(V);
+                if (Process) O.Processes.push_back(*Process);
+                return Process.has_value();
             } },
         { "--override-status", "CODE", "treat this DriverEntry result as success; repeatable",
-            [](Options& o, const std::string& v) {
-                auto status = ParseNumber(v);
-                if (status) o.OverriddenStatuses.push_back(*status);
-                return status.has_value();
+            [](Options& O, const std::string& V) {
+                auto Status = ParseNumber(V);
+                if (Status) O.OverriddenStatuses.push_back(*Status);
+                return Status.has_value();
             } },
         { "--timeout", "SECONDS", "stop after this time (default: 0, no limit)",
-            [](Options& o, const std::string& v) { return ParseCount(v, o.TimeoutSeconds); } },
+            [](Options& O, const std::string& V) { return ParseCount(V, O.TimeoutSeconds); } },
         { "--linger", "SECONDS", "wait this long for new threads once the driver is idle (default: 1)",
-            [](Options& o, const std::string& v) { return ParseCount(v, o.LingerSeconds); } },
+            [](Options& O, const std::string& V) { return ParseCount(V, O.LingerSeconds); } },
         { "--json", nullptr, "also write events.jsonl: every call and log message as JSON, for tools",
-            [](Options& o, const std::string&) { return o.Json = true; } },
+            [](Options& O, const std::string&) { return O.Json = true; } },
         { "--call-events", "N", "with --json, record N calls per function, caller and result (default: 20, 0: all)",
-            [](Options& o, const std::string& v) { return ParseCount(v, o.MaxCallEvents); } },
+            [](Options& O, const std::string& V) { return ParseCount(V, O.MaxCallEvents); } },
         { "--no-fold", nullptr, "write repeated log lines in full instead of counting them",
-            [](Options& o, const std::string&) { o.Fold = false; return true; } },
-        { "--intel", nullptr, "identify the processor as an Intel Core i9-13900K",
-            [](Options& o, const std::string&) { return o.IntelCpu = true; } },
+            [](Options& O, const std::string&) {
+                O.Fold = false;
+                return true;
+            } },
+        { "--intel", nullptr, "identify the processor as an Intel Core i9-13900K", [](Options& O, const std::string&) { return O.IntelCpu = true; } },
         { "--no-seh", nullptr, "do not dispatch exceptions to the driver's handlers",
-            [](Options& o, const std::string&) { o.Seh = false; return true; } },
+            [](Options& O, const std::string&) {
+                O.Seh = false;
+                return true;
+            } },
         { "--msr-fallback", nullptr, "intercept and log RDMSR and WRMSR (slow)",
-            [](Options& o, const std::string&) { return o.MsrFallback = true; } },
+            [](Options& O, const std::string&) { return O.MsrFallback = true; } },
         { "--modreads", nullptr, "write the driver's reads of system modules to modreads.tsv (slow)",
-            [](Options& o, const std::string&) { return o.ModuleReads = true; } },
+            [](Options& O, const std::string&) { return O.ModuleReads = true; } },
         { "--trace-routine", "RVA", "log the memory accesses of guest threads that start at drv+RVA; repeatable",
-            [](Options& o, const std::string& v) {
-                auto rva = ParseNumber(v.starts_with("drv+") ? v.substr(4) : v);
-                if (rva) o.TracedRoutines.push_back(*rva);
-                return rva.has_value();
+            [](Options& O, const std::string& V) {
+                auto Rva = ParseNumber(V.starts_with("drv+") ? V.substr(4) : V);
+                if (Rva) O.TracedRoutines.push_back(*Rva);
+                return Rva.has_value();
             } },
         { "--diag", nullptr, "trace handlers, instructions and memory reads (very slow)",
-            [](Options& o, const std::string&) { return o.Diagnostics = true; } },
-        { "--help", nullptr, "show this text", [](Options& o, const std::string&) { return o.Help = true; } },
+            [](Options& O, const std::string&) { return O.Diagnostics = true; } },
+        { "--help", nullptr, "show this text", [](Options& O, const std::string&) { return O.Help = true; } },
     };
-    return specs;
+    return kSpecs;
 }
 
-std::string UsageText(const std::string& program) {
-    std::string text = "Usage: " + program + " [options] driver.sys\n\nOptions:\n";
-    auto add = [&text](std::string left, const std::string& help) {
-        left.resize(std::max<size_t>(left.size() + 1, 34), ' ');
-        text += "  " + left + help + "\n";
+std::string UsageText(const std::string& Program) {
+    std::string Text = "Usage: " + Program + " [options] driver.sys\n\nOptions:\n";
+    auto Add = [&Text](std::string Left, const std::string& Help) {
+        Left.resize(std::max<size_t>(Left.size() + 1, 34), ' ');
+        Text += "  " + Left + Help + "\n";
     };
-    for (auto& spec : Specs()) add(spec.Name + (spec.Argument ? std::string(" ") + spec.Argument : ""), spec.Help);
-    add("--config FILE", "read options from a file, one per line");
-    text += "\nScenario steps (--scenario), one per line: SECONDS|+SECONDS ACTION ARGUMENTS\n" + Scenario::Help();
-    return text;
+    for (auto& Spec : Specs()) Add(Spec.Name + (Spec.Argument ? std::string(" ") + Spec.Argument : ""), Spec.Help);
+    Add("--config FILE", "read options from a file, one per line");
+    Text += "\nScenario steps (--scenario), one per line: SECONDS|+SECONDS ACTION ARGUMENTS\n" + Scenario::Help();
+    return Text;
 }
 
-static std::string Trim(const std::string& text) {
-    auto begin = text.find_first_not_of(" \t\r");
-    return begin == std::string::npos ? "" : text.substr(begin, text.find_last_not_of(" \t\r") - begin + 1);
+static std::string Trim(const std::string& Text) {
+    auto Begin = Text.find_first_not_of(" \t\r");
+    return Begin == std::string::npos ? "" : Text.substr(Begin, Text.find_last_not_of(" \t\r") - Begin + 1);
 }
 
-static bool Parse(const std::vector<std::string>& args, Options& options, std::string& error, bool fromFile);
+static bool Parse(const std::vector<std::string>& Args, Options& Options, std::string& Error, bool FromFile);
 
-static bool ParseFile(const std::string& path, Options& options, std::string& error) {
-    std::ifstream file(path);
-    if (!file) {
-        error = "cannot read " + path;
+static bool ParseFile(const std::string& Path, Options& Options, std::string& Error) {
+    std::ifstream File(Path);
+    if (!File) {
+        Error = "cannot read " + Path;
         return false;
     }
-    std::string line;
-    for (int number = 1; std::getline(file, line); number++) {
-        line = Trim(line.substr(0, line.find('#')));
-        if (line.empty()) continue;
-        auto end = std::min(line.find_first_of(" \t="), line.size());
-        std::vector<std::string> args = { line.substr(0, end) };
-        if (!args[0].starts_with("--")) args[0] = "--" + args[0];
-        auto value = Trim(line.substr(end));
-        if (value.starts_with('=')) value = Trim(value.substr(1));
-        if (end < line.size()) args.push_back(value);
-        if (Parse(args, options, error, true)) continue;
-        error = path + ":" + std::to_string(number) + ": " + error;
+    std::string Line;
+    for (int Number = 1; std::getline(File, Line); Number++) {
+        Line = Trim(Line.substr(0, Line.find('#')));
+        if (Line.empty()) continue;
+        auto End = std::min(Line.find_first_of(" \t="), Line.size());
+        std::vector<std::string> Args = { Line.substr(0, End) };
+        if (!Args[0].starts_with("--")) Args[0] = "--" + Args[0];
+        auto Value = Trim(Line.substr(End));
+        if (Value.starts_with('=')) Value = Trim(Value.substr(1));
+        if (End < Line.size()) Args.push_back(Value);
+        if (Parse(Args, Options, Error, true)) continue;
+        Error = Path + ":" + std::to_string(Number) + ": " + Error;
         return false;
     }
     return true;
 }
 
-static bool Parse(const std::vector<std::string>& args, Options& options, std::string& error, bool fromFile) {
-    for (size_t i = 0; i < args.size(); i++) {
-        auto name = args[i];
-        if (!name.starts_with("--")) {
-            if (fromFile || !options.DriverPath.empty()) {
-                error = "unexpected argument: " + name;
+static bool Parse(const std::vector<std::string>& Args, Options& Options, std::string& Error, bool FromFile) {
+    for (size_t I = 0; I < Args.size(); I++) {
+        auto Name = Args[I];
+        if (!Name.starts_with("--")) {
+            if (FromFile || !Options.DriverPath.empty()) {
+                Error = "unexpected argument: " + Name;
                 return false;
             }
-            options.DriverPath = name;
+            Options.DriverPath = Name;
             continue;
         }
-        std::optional<std::string> value;
-        if (auto equals = name.find('='); equals != std::string::npos) {
-            value = name.substr(equals + 1);
-            name.resize(equals);
+        std::optional<std::string> Value;
+        if (auto Equals = Name.find('='); Equals != std::string::npos) {
+            Value = Name.substr(Equals + 1);
+            Name.resize(Equals);
         }
-        auto takeValue = [&] {
-            if (!value && i + 1 < args.size()) value = args[++i];
-            if (!value) error = name + " needs a value";
-            return value.has_value();
+        auto TakeValue = [&] {
+            if (!Value && I + 1 < Args.size()) Value = Args[++I];
+            if (!Value) Error = Name + " needs a value";
+            return Value.has_value();
         };
-        if (name == "--config" && !fromFile) {
-            if (!takeValue() || !ParseFile(*value, options, error)) return false;
+        if (Name == "--config" && !FromFile) {
+            if (!TakeValue() || !ParseFile(*Value, Options, Error)) return false;
             continue;
         }
-        const OptionSpec* spec = nullptr;
-        for (auto& candidate : Specs())
-            if (name == candidate.Name) spec = &candidate;
-        if (!spec) {
-            error = "unknown option: " + name;
+        const OptionSpec* Spec = nullptr;
+        for (auto& Candidate : Specs())
+            if (Name == Candidate.Name) Spec = &Candidate;
+        if (!Spec) {
+            Error = "unknown option: " + Name;
             return false;
         }
-        if (spec->Argument && !takeValue()) return false;
-        if (!spec->Argument && value) {
-            error = name + " does not take a value";
+        if (Spec->Argument && !TakeValue()) return false;
+        if (!Spec->Argument && Value) {
+            Error = Name + " does not take a value";
             return false;
         }
-        if (!spec->Apply(options, value.value_or(""))) {
-            error = "invalid value for " + name + ": " + value.value_or("");
+        if (!Spec->Apply(Options, Value.value_or(""))) {
+            Error = "invalid value for " + Name + ": " + Value.value_or("");
             return false;
         }
     }
     return true;
 }
 
-std::optional<Options> ParseOptions(const std::vector<std::string>& args, std::string& error) {
-    Options options;
-    if (!Parse(args, options, error, false)) return std::nullopt;
-    if (options.DriverPath.empty() && !options.Help) {
-        error = "no driver given";
+std::optional<Options> ParseOptions(const std::vector<std::string>& Args, std::string& Error) {
+    Options Options;
+    if (!Parse(Args, Options, Error, false)) return std::nullopt;
+    if (Options.DriverPath.empty() && !Options.Help) {
+        Error = "no driver given";
         return std::nullopt;
     }
-    return options;
+    return Options;
 }
 
 std::string Options::GetOutputDirectory() const {

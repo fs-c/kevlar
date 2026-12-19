@@ -22,12 +22,12 @@ struct SystemModule {
 // ci.dll, fltMgr.sys; stubs if there is no such file) and every other image found there.
 // Builds PsLoadedModuleList for them. User-mode DLLs in the directory are not mapped, the
 // guest only sees their files in \SystemRoot\System32.
-void InitializeSystemModules(const std::string& directory);
+void InitializeSystemModules(const std::string& Directory);
 
 // The modules above in load order.
 const std::vector<SystemModule>& SystemModules();
 // Looks a module up by name, ignoring case; the extension is optional.
-const SystemModule* FindSystemModule(const std::string& name);
+const SystemModule* FindSystemModule(const std::string& Name);
 
 inline PKLDR_DATA_TABLE_ENTRY PsLoadedModuleList;
 

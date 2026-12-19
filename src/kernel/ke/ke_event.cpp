@@ -19,7 +19,7 @@ void h_KeInitializeEvent(_KEVENT* Event, _EVENT_TYPE Type, BOOLEAN State) {
     HostEvent->Header.WaitListHead.Blink = (PLIST_ENTRY)WaitList;
 
     bool ManualReset = (int)Type == NotificationEventObject;
-    HandleManager::Replace((uintptr_t)Event, (uintptr_t)CreateEventW(NULL, ManualReset, State, NULL));
+    HandleManager::Replace((uintptr_t)Event, (uintptr_t)CreateEventW(nullptr, ManualReset, State, nullptr));
     Logger::Log("{GRY}\tKeInitializeEvent: 0x%llx %s state=%u{RESET}\n", Event, ManualReset ? "notification" : "synchronization", State);
 }
 
@@ -97,15 +97,15 @@ static NTSTATUS WaitForHeader(PVOID Object, PLARGE_INTEGER Timeout) {
     }
     auto Signaled = [Header] { return ((volatile _DISPATCHER_HEADER*)Header)->SignalState > 0; };
     int64_t Deadline = GuestClock::Deadline(UcPtr(Timeout));
-    auto TimeoutText = Deadline == GuestClock::kForever ? std::string("none")
-                                                        : std::to_string((Deadline - GuestClock::InterruptTime()) / 10000) + "ms";
+    auto TimeoutText =
+        Deadline == GuestClock::kForever ? std::string("none") : std::to_string((Deadline - GuestClock::InterruptTime()) / 10000) + "ms";
     bool Done = GuestClock::WaitUntil(Deadline, [&](DWORD Ms) {
         if (Signaled()) return true;
         if (Ms) Sleep(Ms);
         return false;
     });
-    Logger::Log("{GRY}\tKeWaitForSingleObject: %s %p, timeout %s -> %s{RESET}\n", DispatcherTypeName(Header->Type), Object,
-        TimeoutText.c_str(), Done ? "signaled" : "timeout");
+    Logger::Log("{GRY}\tKeWaitForSingleObject: %s %p, timeout %s -> %s{RESET}\n", DispatcherTypeName(Header->Type), Object, TimeoutText.c_str(),
+        Done ? "signaled" : "timeout");
     if (!Done) return STATUS_TIMEOUT;
     ConsumeSignal(Object);
     return STATUS_SUCCESS;
@@ -133,7 +133,8 @@ NTSTATUS h_KeWaitForMultipleObjects(ULONG Count, PVOID Object[], uint32_t WaitTy
         }
         auto Header = (_DISPATCHER_HEADER*)UcPtr(HostObjects[I]);
         bool Signaled = !Header || Header->SignalState > 0;
-        Logger::Log("{YEL}\tKeWaitForMultipleObjects: %p is not a known object; it %s{RESET}\n", HostObjects[I], Signaled ? "counts as signaled" : "is not signaled");
+        Logger::Log("{YEL}\tKeWaitForMultipleObjects: %p is not a known object; it %s{RESET}\n", HostObjects[I],
+            Signaled ? "counts as signaled" : "is not signaled");
         if (Signaled && WaitType != kWaitAll) return (NTSTATUS)I;
         if (!Signaled && WaitType == kWaitAll) { // waited for before the others
             NTSTATUS Status = WaitForHeader(HostObjects[I], Timeout);

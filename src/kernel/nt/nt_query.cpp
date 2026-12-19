@@ -23,7 +23,7 @@ static void RecordQuery(uint32_t InfoClass, uint64_t Buffer, ULONG Length, const
     if (InfoClass == 0x0B) {
         ModuleQueryEvent Ev = {};
         Ev.Base.Sequence = DIAG_SEQ;
-        Ev.Base.AccessType = ACCESS_API;
+        Ev.Base.AccessType = AccessApi;
         Ev.BufferAddr = Buffer;
         Ev.BufferLen = Length;
         Ev.RequiredLen = (uint32_t)Result.Data.size();
@@ -33,7 +33,7 @@ static void RecordQuery(uint32_t InfoClass, uint64_t Buffer, ULONG Length, const
     } else if (InfoClass == 0x5A) {
         BootEnvReadEvent Ev = {};
         Ev.Base.Sequence = DIAG_SEQ;
-        Ev.Base.AccessType = ACCESS_API;
+        Ev.Base.AccessType = AccessApi;
         Ev.BufferAddr = Buffer;
         Ev.BufferLen = Length;
         Ev.FirmwareType = 2;
@@ -42,7 +42,7 @@ static void RecordQuery(uint32_t InfoClass, uint64_t Buffer, ULONG Length, const
     } else if (InfoClass == 0x67 || InfoClass == 0xA4) {
         CiReadEvent Ev = {};
         Ev.Base.Sequence = DIAG_SEQ;
-        Ev.Base.AccessType = ACCESS_API;
+        Ev.Base.AccessType = AccessApi;
         Ev.BufferAddr = Buffer;
         Ev.BufferLen = Length;
         Ev.Options = 1;
@@ -50,7 +50,7 @@ static void RecordQuery(uint32_t InfoClass, uint64_t Buffer, ULONG Length, const
     } else if (InfoClass == 0xC5) {
         HvspReadEvent Ev = {};
         Ev.Base.Sequence = DIAG_SEQ;
-        Ev.Base.AccessType = ACCESS_API;
+        Ev.Base.AccessType = AccessApi;
         Ev.Address = Ev.Value = HYPERVISOR_SHARED_PAGE_BASE_UC;
         Ev.Size = 8;
         strncpy(Ev.FieldName, "HypervisorSharedUserVa", sizeof(Ev.FieldName) - 1);
@@ -58,7 +58,8 @@ static void RecordQuery(uint32_t InfoClass, uint64_t Buffer, ULONG Length, const
     }
 }
 
-NTSTATUS h_NtQuerySystemInformation(uint32_t SystemInformationClass, uintptr_t SystemInformation, ULONG SystemInformationLength, PULONG ReturnLength) {
+NTSTATUS h_NtQuerySystemInformation(
+    uint32_t SystemInformationClass, uintptr_t SystemInformation, ULONG SystemInformationLength, PULONG ReturnLength) {
     auto Uc = CurrentEngine();
     std::vector<uint8_t> Input;
     if (SystemInformation && SystemInformationLength) {
@@ -69,7 +70,8 @@ NTSTATUS h_NtQuerySystemInformation(uint32_t SystemInformationClass, uintptr_t S
     auto Result = SystemInfo::Query(SystemInformationClass, Input, AllocateGuestText);
     auto Required = (ULONG)Result.Data.size();
     if (Result.Status == STATUS_NOT_IMPLEMENTED && Result.Data.empty()) {
-        Gaps::Report(Gaps::Kind::Unimplemented, Gaps::Text("NtQuerySystemInformation class 0x%x (%s)", SystemInformationClass, SystemInfo::ClassName(SystemInformationClass)),
+        Gaps::Report(Gaps::Kind::Unimplemented,
+            Gaps::Text("NtQuerySystemInformation class 0x%x (%s)", SystemInformationClass, SystemInfo::ClassName(SystemInformationClass)),
             "returning zeroes");
         Result.Data.assign(SystemInformationLength, 0);
         Result.Status = STATUS_SUCCESS;
@@ -79,19 +81,18 @@ NTSTATUS h_NtQuerySystemInformation(uint32_t SystemInformationClass, uintptr_t S
 
     if (ReturnLength) uc_mem_write(Uc, (uint64_t)ReturnLength, &Required, sizeof(Required));
     bool Copy = Result.Status == STATUS_SUCCESS || Result.Status == STATUS_BUFFER_TOO_SMALL;
-    if (Copy && SystemInformation && !Result.Data.empty() && Result.Data.size() <= SystemInformationLength
-        && uc_mem_write(Uc, SystemInformation, Result.Data.data(), Result.Data.size()) != UC_ERR_OK)
+    if (Copy && SystemInformation && !Result.Data.empty() && Result.Data.size() <= SystemInformationLength &&
+        uc_mem_write(Uc, SystemInformation, Result.Data.data(), Result.Data.size()) != UC_ERR_OK)
         Result.Status = STATUS_ACCESS_VIOLATION;
 
-    Logger::Log("{CYN}\tNtQuerySystemInformation: class=0x%x (%s) len=0x%x required=0x%x -> %08x caller=drv+0x%llx{RESET}\n",
-        SystemInformationClass, SystemInfo::ClassName(SystemInformationClass), SystemInformationLength, Required, Result.Status, CallerRva());
-    if (DIAG_IS_ENABLED() && Result.Status == STATUS_SUCCESS)
-        RecordQuery(SystemInformationClass, SystemInformation, SystemInformationLength, Result);
+    Logger::Log("{CYN}\tNtQuerySystemInformation: class=0x%x (%s) len=0x%x required=0x%x -> %08x caller=drv+0x%llx{RESET}\n", SystemInformationClass,
+        SystemInfo::ClassName(SystemInformationClass), SystemInformationLength, Required, Result.Status, CallerRva());
+    if (DIAG_IS_ENABLED() && Result.Status == STATUS_SUCCESS) RecordQuery(SystemInformationClass, SystemInformation, SystemInformationLength, Result);
     return Result.Status;
 }
 
-NTSTATUS h_NtQueryInformationProcess(HANDLE ProcessHandle, PROCESSINFOCLASS ProcessInformationClass, PVOID ProcessInformation,
-    ULONG ProcessInformationLength, PULONG ReturnLength) {
+NTSTATUS h_NtQueryInformationProcess(
+    HANDLE ProcessHandle, PROCESSINFOCLASS ProcessInformationClass, PVOID ProcessInformation, ULONG ProcessInformationLength, PULONG ReturnLength) {
     auto HostInfo = UcPtr(ProcessInformation);
     auto HostRetLen = UcPtr(ReturnLength);
     constexpr int kProcessImageFileName = 0x1B;
@@ -104,13 +105,13 @@ NTSTATUS h_NtQueryInformationProcess(HANDLE ProcessHandle, PROCESSINFOCLASS Proc
         memset(HostInfo, 0, Required);
         if (ProcessHandle == (HANDLE)-1 && Required >= sizeof(DWORD) && (int)ProcessInformationClass != kProcessImageFileName) *(DWORD*)HostInfo = 1;
     }
-    Logger::Log("{CYN}\tNtQueryInformationProcess: handle=%p class=0x%x len=%u -> %08x{RESET}\n",
-        ProcessHandle, (unsigned)ProcessInformationClass, ProcessInformationLength, Status);
+    Logger::Log("{CYN}\tNtQueryInformationProcess: handle=%p class=0x%x len=%u -> %08x{RESET}\n", ProcessHandle, (unsigned)ProcessInformationClass,
+        ProcessInformationLength, Status);
     return Status;
 }
 
-NTSTATUS h_NtQueryInformationFile(HANDLE FileHandle, PVOID IoStatusBlock, PVOID FileInformation, ULONG Length,
-    FILE_INFORMATION_CLASS FileInformationClass) {
+NTSTATUS h_NtQueryInformationFile(
+    HANDLE FileHandle, PVOID IoStatusBlock, PVOID FileInformation, ULONG Length, FILE_INFORMATION_CLASS FileInformationClass) {
     auto HostInfo = (uint8_t*)UcPtr(FileInformation);
     auto Info = VirtualFs::Query(FileHandle);
     NTSTATUS Status = STATUS_SUCCESS;
@@ -129,7 +130,7 @@ NTSTATUS h_NtQueryInformationFile(HANDLE FileHandle, PVOID IoStatusBlock, PVOID 
         case 5: // FileStandardInformation
             Append(Allocation);
             Append(Info->Size);
-            Append((uint32_t)1);                        // NumberOfLinks
+            Append((uint32_t)1);                             // NumberOfLinks
             Append((uint32_t)(Info->Directory ? 0x100 : 0)); // DeletePending, Directory
             break;
         case 9: { // FileNameInformation: the path without the drive
@@ -184,17 +185,15 @@ NTSTATUS h_ZwQueryFullAttributesFile(OBJECT_ATTRIBUTES* ObjectAttributes, PFILE_
 }
 
 NTSTATUS h_ZwQueryVirtualMemory(
-    HANDLE ProcessHandle, void* BaseAddress, uint32_t MemInfoClass,
-    void* MemInfo, uint64_t MemInfoLength, uint64_t* ReturnLength)
-{
-    Logger::Log("{BLU}\tZwQueryVirtualMemory: handle=%p base=%p class=%u{RESET}\n",
-        ProcessHandle, BaseAddress, MemInfoClass);
+    HANDLE ProcessHandle, void* BaseAddress, uint32_t MemInfoClass, void* MemInfo, uint64_t MemInfoLength, uint64_t* ReturnLength) {
+    Logger::Log("{BLU}\tZwQueryVirtualMemory: handle=%p base=%p class=%u{RESET}\n", ProcessHandle, BaseAddress, MemInfoClass);
     if (auto Host = UcPtr(MemInfo)) memset(Host, 0, MemInfoLength);
     if (auto Host = UcPtr(ReturnLength)) *Host = MemInfoLength;
     return STATUS_SUCCESS;
 }
 
-NTSTATUS h_ZwTraceControl(ULONG FunctionCode, PVOID InputBuffer, ULONG InputBufferLength, PVOID OutputBuffer, ULONG OutputBufferLength, PULONG ReturnLength) {
+NTSTATUS h_ZwTraceControl(
+    ULONG FunctionCode, PVOID InputBuffer, ULONG InputBufferLength, PVOID OutputBuffer, ULONG OutputBufferLength, PULONG ReturnLength) {
     if (auto Host = UcPtr(OutputBuffer)) memset(Host, 0, OutputBufferLength);
     if (auto Host = UcPtr(ReturnLength)) *Host = 0;
     return STATUS_SUCCESS;

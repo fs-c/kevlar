@@ -10,13 +10,13 @@
 class PEFile {
 public:
     // Parses an image. Returns null and sets *error if it is not a usable PE32+ x64 image.
-    static std::unique_ptr<PEFile> Parse(const std::vector<uint8_t>& file, const std::string& name, std::string* error = nullptr);
+    static std::unique_ptr<PEFile> Parse(const std::vector<uint8_t>& File, const std::string& Name, std::string* Error = nullptr);
 
     // Loads an image from disk and registers it under its (case-insensitive) module name.
     // Opening the same name again returns the registered image. Returns null and logs the
     // reason on failure.
-    static PEFile* Open(const std::string& path, const std::string& name);
-    static PEFile* FindModule(const std::string& name);
+    static PEFile* Open(const std::string& Path, const std::string& Name);
+    static PEFile* FindModule(const std::string& Name);
 
     const std::string& Name() const { return Name_; }
     uint8_t* Image() const { return Image_.get(); }
@@ -24,17 +24,17 @@ public:
     uint64_t GetImageBase() const { return ImageBase_; }
     uint64_t GetEP() const { return EntryPoint_; }
 
-    uint64_t GetExport(const std::string& name) const; // RVA, or 0
-    const char* GetExport(uint64_t rva) const;         // name, or null
-    const char* GetExportByOrdinal(uint32_t ordinal) const;
+    uint64_t GetExport(const std::string& Name) const; // RVA, or 0
+    const char* GetExport(uint64_t Rva) const;         // name, or null
+    const char* GetExportByOrdinal(uint32_t Ordinal) const;
     const std::unordered_map<uint64_t, std::string>& GetAllExports() const { return NameByRva_; }
 
 private:
     struct AlignedFree {
-        void operator()(uint8_t* p) const;
+        void operator()(uint8_t* P) const;
     };
     PEFile() = default;
-    bool IsInImage(uint64_t rva, uint64_t size) const { return rva <= Size_ && size <= Size_ - rva; }
+    bool IsInImage(uint64_t Rva, uint64_t Size) const { return Rva <= Size_ && Size <= Size_ - Rva; }
     void ParseExports();
 
     std::string Name_;

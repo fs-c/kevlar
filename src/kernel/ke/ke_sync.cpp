@@ -5,8 +5,7 @@
 
 UCHAR h_KeAcquireSpinLockRaiseToDpc(PKSPIN_LOCK SpinLock) {
     auto HostLock = UcPtr(SpinLock);
-    while (_InterlockedCompareExchange64((volatile LONG64*)HostLock, 1, 0) != 0)
-        _mm_pause();
+    while (_InterlockedCompareExchange64((volatile LONG64*)HostLock, 1, 0) != 0) _mm_pause();
     return (UCHAR)0x00;
 }
 
@@ -22,8 +21,7 @@ void h_KeInitializeSpinLock(PKSPIN_LOCK SpinLock) {
 
 UCHAR h_KeAcquireSpinLockAtDpcLevel(PKSPIN_LOCK SpinLock) {
     auto HostLock = UcPtr(SpinLock);
-    while (_InterlockedCompareExchange64((volatile LONG64*)HostLock, 1, 0) != 0)
-        _mm_pause();
+    while (_InterlockedCompareExchange64((volatile LONG64*)HostLock, 1, 0) != 0) _mm_pause();
     return 0;
 }
 
@@ -45,7 +43,7 @@ void h_KeInitializeMutex(PVOID Mutex, ULONG Level) {
         HostObj->WaitListHead.Blink = (PLIST_ENTRY)WlhUcAddr;
     }
 
-    HandleManager::Replace((uintptr_t)Mutex, (uintptr_t)CreateMutexW(NULL, FALSE, NULL));
+    HandleManager::Replace((uintptr_t)Mutex, (uintptr_t)CreateMutexW(nullptr, FALSE, nullptr));
 }
 
 LONG h_KeReleaseMutex(PVOID Mutex, BOOLEAN Wait) {
@@ -56,7 +54,7 @@ LONG h_KeReleaseMutex(PVOID Mutex, BOOLEAN Wait) {
 
 void h_KeInitializeGuardedMutex(_KGUARDED_MUTEX* Mutex) {
     auto HostMutex = UcPtr(Mutex);
-    HostMutex->Owner = 0i64;
+    HostMutex->Owner = nullptr;
     HostMutex->Count = 1;
     HostMutex->Contention = 0;
     Logger::Log("{MAG}\tMutex gate : %llx{RESET}\n", &Mutex->Gate);
@@ -67,7 +65,7 @@ void h_KeInitializeGuardedMutex(_KGUARDED_MUTEX* Mutex) {
     uint64_t GateWlhUcAddr = (uint64_t)Mutex + offsetof(_KGUARDED_MUTEX, Gate.Header.WaitListHead);
     HostMutex->Gate.Header.WaitListHead.Flink = (PLIST_ENTRY)GateWlhUcAddr;
     HostMutex->Gate.Header.WaitListHead.Blink = (PLIST_ENTRY)GateWlhUcAddr;
-    HandleManager::Replace((uintptr_t)Mutex, (uintptr_t)CreateMutexW(NULL, FALSE, NULL));
+    HandleManager::Replace((uintptr_t)Mutex, (uintptr_t)CreateMutexW(nullptr, FALSE, nullptr));
 }
 
 void h_KeEnterCriticalRegion() {}
@@ -89,7 +87,7 @@ void h_KeInitializeSemaphore(PVOID Semaphore, LONG Count, LONG Limit) {
         HostObj->Header.WaitListHead.Blink = (PLIST_ENTRY)WlhUcAddr;
     }
 
-    HandleManager::Replace((uintptr_t)Semaphore, (uintptr_t)CreateSemaphoreW(NULL, Count, Limit, NULL));
+    HandleManager::Replace((uintptr_t)Semaphore, (uintptr_t)CreateSemaphoreW(nullptr, Count, Limit, nullptr));
 }
 
 LONG h_KeReleaseSemaphore(PVOID Semaphore, LONG Increment, LONG Adjustment, BOOLEAN Wait) {
@@ -100,7 +98,8 @@ LONG h_KeReleaseSemaphore(PVOID Semaphore, LONG Increment, LONG Adjustment, BOOL
     return PreviousCount;
 }
 
-void h_KeCapturePersistentThreadState(PVOID Thread, ULONG BugCheckCode, ULONG BugCheckParameter1, ULONG BugCheckParameter2, ULONG BugCheckParameter3, ULONG BugCheckParameter4, PVOID Context) {
+void h_KeCapturePersistentThreadState(PVOID Thread, ULONG BugCheckCode, ULONG BugCheckParameter1, ULONG BugCheckParameter2, ULONG BugCheckParameter3,
+    ULONG BugCheckParameter4, PVOID Context) {
     Logger::Log("{GRY}\tKeCapturePersistentThreadState: thread=%p bugcheck=0x%x{RESET}\n", Thread, BugCheckCode);
 }
 
@@ -108,6 +107,5 @@ void h_KeLeaveCriticalRegionThread(_KTHREAD* A1) {
     auto A1Host = UcPtr(A1);
     if (!A1Host) return;
     SHORT* ApcDisable = (SHORT*)((uint8_t*)A1Host + 0x1E4);
-    if ((*ApcDisable)++ == (SHORT)0xFFFF) {
-    }
+    if ((*ApcDisable)++ == (SHORT)0xFFFF) {}
 }

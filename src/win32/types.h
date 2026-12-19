@@ -62,9 +62,9 @@ static_assert(sizeof(wchar_t) == 2, "KEVLAR must be compiled with -fshort-wchar"
 #define __try try
 #endif
 #ifndef __except
-#define __except(x) catch(...)
+#define __except(x) catch (...)
 #endif
-static inline unsigned long GetExceptionCode(void) { return 0; }
+static inline unsigned long GetExceptionCode() { return 0; }
 
 // ---- basic types ----
 typedef int BOOL;
@@ -127,14 +127,26 @@ typedef struct _SINGLE_LIST_ENTRY {
 } SINGLE_LIST_ENTRY, *PSINGLE_LIST_ENTRY;
 
 typedef union _LARGE_INTEGER {
-    struct { ULONG LowPart; LONG HighPart; };
-    struct { ULONG LowPart; LONG HighPart; } u;
+    struct {
+        ULONG LowPart;
+        LONG HighPart;
+    };
+    struct {
+        ULONG LowPart;
+        LONG HighPart;
+    } u;
     LONGLONG QuadPart;
 } LARGE_INTEGER, *PLARGE_INTEGER;
 
 typedef union _ULARGE_INTEGER {
-    struct { ULONG LowPart; ULONG HighPart; };
-    struct { ULONG LowPart; ULONG HighPart; } u;
+    struct {
+        ULONG LowPart;
+        ULONG HighPart;
+    };
+    struct {
+        ULONG LowPart;
+        ULONG HighPart;
+    } u;
     ULONGLONG QuadPart;
 } ULARGE_INTEGER, *PULARGE_INTEGER;
 
@@ -155,7 +167,10 @@ typedef struct _NT_TIB {
     PVOID StackBase;
     PVOID StackLimit;
     PVOID SubSystemTib;
-    union { PVOID FiberData; DWORD Version; };
+    union {
+        PVOID FiberData;
+        DWORD Version;
+    };
     PVOID ArbitraryUserPointer;
     struct _NT_TIB* Self;
 } NT_TIB, *PNT_TIB;
@@ -255,7 +270,13 @@ typedef struct _TIME_ZONE_INFORMATION {
 } TIME_ZONE_INFORMATION, *PTIME_ZONE_INFORMATION;
 
 typedef struct _SYSTEM_INFO {
-    union { DWORD dwOemId; struct { WORD wProcessorArchitecture; WORD wReserved; }; };
+    union {
+        DWORD dwOemId;
+        struct {
+            WORD wProcessorArchitecture;
+            WORD wReserved;
+        };
+    };
     DWORD dwPageSize;
     LPVOID lpMinimumApplicationAddress;
     LPVOID lpMaximumApplicationAddress;
@@ -278,8 +299,16 @@ typedef struct _MEMORY_BASIC_INFORMATION {
     DWORD Type;
 } MEMORY_BASIC_INFORMATION, *PMEMORY_BASIC_INFORMATION;
 
-typedef struct _COORD { SHORT X; SHORT Y; } COORD, *PCOORD;
-typedef struct _SMALL_RECT { SHORT Left; SHORT Top; SHORT Right; SHORT Bottom; } SMALL_RECT, *PSMALL_RECT;
+typedef struct _COORD {
+    SHORT X;
+    SHORT Y;
+} COORD, *PCOORD;
+typedef struct _SMALL_RECT {
+    SHORT Left;
+    SHORT Top;
+    SHORT Right;
+    SHORT Bottom;
+} SMALL_RECT, *PSMALL_RECT;
 typedef struct _CONSOLE_SCREEN_BUFFER_INFO {
     COORD dwSize;
     COORD dwCursorPosition;
@@ -439,17 +468,14 @@ typedef struct _GROUP_AFFINITY {
     WORD Group;
     WORD Reserved[3];
 } GROUP_AFFINITY, *PGROUP_AFFINITY;
-typedef enum _IO_ALLOCATION_ACTION {
-    KeepObject = 1,
-    DeallocateObject,
-    DeallocateObjectKeepRegisters
-} IO_ALLOCATION_ACTION;
+typedef enum _IO_ALLOCATION_ACTION { KeepObject = 1, DeallocateObject, DeallocateObjectKeepRegisters } IO_ALLOCATION_ACTION;
 typedef enum _FIRMWARE_TYPE {
     FirmwareTypeUnknown = 0,
     FirmwareTypeBios = 1,
     FirmwareTypeUefi = 2,
     FirmwareTypeMax = 3
-} FIRMWARE_TYPE, *PFIRMWARE_TYPE;
+} FIRMWARE_TYPE,
+    *PFIRMWARE_TYPE;
 typedef struct _GENERIC_MAPPING {
     ACCESS_MASK GenericRead;
     ACCESS_MASK GenericWrite;
@@ -494,16 +520,48 @@ typedef enum _SECURITY_OPERATION_CODE {
     DeleteSecurityDescriptor,
     AssignSecurityDescriptor
 } SECURITY_OPERATION_CODE;
-typedef struct _LUID { DWORD LowPart; LONG HighPart; } LUID, *PLUID;
-typedef struct _LUID_AND_ATTRIBUTES { LUID Luid; DWORD Attributes; } LUID_AND_ATTRIBUTES, *PLUID_AND_ATTRIBUTES;
-typedef struct _TOKEN_PRIVILEGES { DWORD PrivilegeCount; LUID_AND_ATTRIBUTES Privileges[1]; } TOKEN_PRIVILEGES, *PTOKEN_PRIVILEGES;
+typedef struct _LUID {
+    DWORD LowPart;
+    LONG HighPart;
+} LUID, *PLUID;
+typedef struct _LUID_AND_ATTRIBUTES {
+    LUID Luid;
+    DWORD Attributes;
+} LUID_AND_ATTRIBUTES, *PLUID_AND_ATTRIBUTES;
+typedef struct _TOKEN_PRIVILEGES {
+    DWORD PrivilegeCount;
+    LUID_AND_ATTRIBUTES Privileges[1];
+} TOKEN_PRIVILEGES, *PTOKEN_PRIVILEGES;
 typedef enum _TOKEN_INFORMATION_CLASS {
-    TokenUser = 1, TokenGroups, TokenPrivileges, TokenOwner, TokenPrimaryGroup, TokenDefaultDacl,
-    TokenSource, TokenType, TokenImpersonationLevel, TokenStatistics, TokenRestrictedSids,
-    TokenSessionId, TokenGroupsAndPrivileges, TokenSessionReference, TokenSandBoxInert,
-    TokenAuditPolicy, TokenOrigin, TokenElevationType, TokenLinkedToken, TokenElevation,
-    TokenHasRestrictions, TokenAccessInformation, TokenVirtualizationAllowed, TokenVirtualizationEnabled,
-    TokenIntegrityLevel, TokenUIAccess, TokenMandatoryPolicy, TokenLogonSid, TokenMax
+    TokenUser = 1,
+    TokenGroups,
+    TokenPrivileges,
+    TokenOwner,
+    TokenPrimaryGroup,
+    TokenDefaultDacl,
+    TokenSource,
+    TokenType,
+    TokenImpersonationLevel,
+    TokenStatistics,
+    TokenRestrictedSids,
+    TokenSessionId,
+    TokenGroupsAndPrivileges,
+    TokenSessionReference,
+    TokenSandBoxInert,
+    TokenAuditPolicy,
+    TokenOrigin,
+    TokenElevationType,
+    TokenLinkedToken,
+    TokenElevation,
+    TokenHasRestrictions,
+    TokenAccessInformation,
+    TokenVirtualizationAllowed,
+    TokenVirtualizationEnabled,
+    TokenIntegrityLevel,
+    TokenUIAccess,
+    TokenMandatoryPolicy,
+    TokenLogonSid,
+    TokenMax
 } TOKEN_INFORMATION_CLASS;
 typedef enum _EXCEPTION_DISPOSITION {
     ExceptionContinueExecution = 0,
@@ -511,10 +569,20 @@ typedef enum _EXCEPTION_DISPOSITION {
     ExceptionNestedException = 2,
     ExceptionCollidedUnwind = 3
 } EXCEPTION_DISPOSITION;
-typedef struct _SLIST_ENTRY { struct _SLIST_ENTRY* Next; } SLIST_ENTRY, _SLIST_ENTRY, *PSLIST_ENTRY;
+typedef struct _SLIST_ENTRY {
+    struct _SLIST_ENTRY* Next;
+} SLIST_ENTRY, _SLIST_ENTRY, *PSLIST_ENTRY;
 typedef union _SLIST_HEADER {
-    struct { ULONGLONG Alignment; ULONGLONG Region; };
-    struct { ULONGLONG Depth : 16; ULONGLONG Sequence : 48; ULONGLONG Reserved : 4; ULONGLONG NextEntry : 60; };
+    struct {
+        ULONGLONG Alignment;
+        ULONGLONG Region;
+    };
+    struct {
+        ULONGLONG Depth : 16;
+        ULONGLONG Sequence : 48;
+        ULONGLONG Reserved : 4;
+        ULONGLONG NextEntry : 60;
+    };
 } SLIST_HEADER, *PSLIST_HEADER;
 struct _DISPATCHER_CONTEXT {
     ULONG64 ControlPc;
@@ -550,16 +618,16 @@ typedef char* PANSICHAR;
 
 // ---- constants ----
 #define MAX_PATH 260
-#define INVALID_HANDLE_VALUE ((HANDLE)(LONG_PTR)-1)
-#define INVALID_FILE_ATTRIBUTES ((DWORD)-1)
+#define INVALID_HANDLE_VALUE ((HANDLE)(LONG_PTR) - 1)
+#define INVALID_FILE_ATTRIBUTES ((DWORD) - 1)
 #define INFINITE 0xFFFFFFFFu
 #define WAIT_OBJECT_0 0u
 #define WAIT_TIMEOUT 258u
 #define WAIT_FAILED 0xFFFFFFFFu
 #define WAIT_ABANDONED 0x80u
-#define STD_OUTPUT_HANDLE ((DWORD)-11)
-#define STD_ERROR_HANDLE ((DWORD)-12)
-#define STD_INPUT_HANDLE ((DWORD)-10)
+#define STD_OUTPUT_HANDLE ((DWORD) - 11)
+#define STD_ERROR_HANDLE ((DWORD) - 12)
+#define STD_INPUT_HANDLE ((DWORD) - 10)
 #define GENERIC_READ 0x80000000u
 #define GENERIC_WRITE 0x40000000u
 #define GENERIC_EXECUTE 0x20000000u
@@ -575,16 +643,16 @@ typedef char* PANSICHAR;
 #define WRITE_OWNER 0x00080000u
 #define SYNCHRONIZE 0x00100000u
 #define STANDARD_RIGHTS_REQUIRED 0x000F0000u
-#define FILE_GENERIC_READ (STANDARD_RIGHTS_REQUIRED|FILE_READ_DATA|FILE_READ_ATTRIBUTES|SYNCHRONIZE)
-#define FILE_GENERIC_WRITE (STANDARD_RIGHTS_REQUIRED|FILE_WRITE_DATA|FILE_APPEND_DATA|FILE_WRITE_ATTRIBUTES|SYNCHRONIZE)
+#define FILE_GENERIC_READ (STANDARD_RIGHTS_REQUIRED | FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE)
+#define FILE_GENERIC_WRITE (STANDARD_RIGHTS_REQUIRED | FILE_WRITE_DATA | FILE_APPEND_DATA | FILE_WRITE_ATTRIBUTES | SYNCHRONIZE)
 #define KEY_QUERY_VALUE 0x0001u
 #define KEY_SET_VALUE 0x0002u
 #define KEY_CREATE_SUB_KEY 0x0004u
 #define KEY_ENUMERATE_SUB_KEYS 0x0008u
 #define KEY_NOTIFY 0x0010u
 #define KEY_CREATE_LINK 0x0020u
-#define KEY_READ (STANDARD_RIGHTS_REQUIRED|KEY_QUERY_VALUE|KEY_ENUMERATE_SUB_KEYS|KEY_NOTIFY)
-#define KEY_WRITE (STANDARD_RIGHTS_REQUIRED|KEY_SET_VALUE|KEY_CREATE_SUB_KEY)
+#define KEY_READ (STANDARD_RIGHTS_REQUIRED | KEY_QUERY_VALUE | KEY_ENUMERATE_SUB_KEYS | KEY_NOTIFY)
+#define KEY_WRITE (STANDARD_RIGHTS_REQUIRED | KEY_SET_VALUE | KEY_CREATE_SUB_KEY)
 #define FILE_SHARE_READ 0x00000001u
 #define FILE_SHARE_WRITE 0x00000002u
 #define FILE_SHARE_DELETE 0x00000004u
@@ -649,10 +717,10 @@ typedef char* PANSICHAR;
 #define FILE_DEVICE_UNKNOWN 0x22
 #define METHOD_BUFFERED 0
 #define FILE_ANY_ACCESS 0
-#define CTL_CODE(dev, func, method, access) (((dev)<<16)|((access)<<14)|((func)<<2)|(method))
+#define CTL_CODE(dev, func, method, access) (((dev) << 16) | ((access) << 14) | ((func) << 2) | (method))
 #define STATUS_SUCCESS ((NTSTATUS)0x00000000L) // as in nt_define.h, which may follow
 #define NT_SUCCESS(Status) (((NTSTATUS)(Status)) >= 0)
-#define RTL_NUMBER_OF(x) (sizeof(x)/sizeof((x)[0]))
+#define RTL_NUMBER_OF(x) (sizeof(x) / sizeof((x)[0]))
 #define NUMBER_OF_PROCESSORS() 4
 #define FILE_ATTRIBUTE_ARCHIVE 0x20u
 #define FILE_ATTRIBUTE_DEVICE 0x40u

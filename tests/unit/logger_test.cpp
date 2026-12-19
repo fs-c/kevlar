@@ -30,12 +30,12 @@ TEST_F(LoggerTest, EveryThreadHasItsFile) {
     }).join();
     Logger::Close();
 
-    auto all = ReadTextFile(Dir / "logs/all.log");
-    EXPECT_NE(all.find("\none 1\ntwo \u00fc\n"), std::string::npos) << all;
-    auto first = ReadTextFile(Dir / "threads/thread1.log"), second = ReadTextFile(Dir / "threads/thread2.log");
-    EXPECT_NE(first.find("one 1\n"), std::string::npos);
-    EXPECT_EQ(first.find("two"), std::string::npos);
-    EXPECT_NE(second.find("two \u00fc\n"), std::string::npos);
+    auto All = ReadTextFile(Dir / "logs/all.log");
+    EXPECT_NE(All.find("\none 1\ntwo \u00fc\n"), std::string::npos) << All;
+    auto First = ReadTextFile(Dir / "threads/thread1.log"), Second = ReadTextFile(Dir / "threads/thread2.log");
+    EXPECT_NE(First.find("one 1\n"), std::string::npos);
+    EXPECT_EQ(First.find("two"), std::string::npos);
+    EXPECT_NE(Second.find("two \u00fc\n"), std::string::npos);
     EXPECT_FALSE(std::filesystem::exists(Dir / "threads/thread7.log"));
 }
 

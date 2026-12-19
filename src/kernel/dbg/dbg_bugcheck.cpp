@@ -12,18 +12,18 @@ static void LogField(const char* Name, uint64_t Value) { Logger::Log("{GRY}    %
 static void LogField(const char* Name, const char* Text) { Logger::Log("{GRY}    %-17s: {WHT}%s{RESET}\n", Name, Text); }
 
 static void LogProcessorState(uc_engine* Uc) {
-    static const struct { const char* Name; int Id; } Registers[] = {
-        { "RAX", UC_X86_REG_RAX }, { "RBX", UC_X86_REG_RBX }, { "RCX", UC_X86_REG_RCX }, { "RDX", UC_X86_REG_RDX },
-        { "RSI", UC_X86_REG_RSI }, { "RDI", UC_X86_REG_RDI }, { "RBP", UC_X86_REG_RBP }, { "RSP", UC_X86_REG_RSP },
-        { "R8", UC_X86_REG_R8 }, { "R9", UC_X86_REG_R9 }, { "R10", UC_X86_REG_R10 }, { "R11", UC_X86_REG_R11 },
-        { "R12", UC_X86_REG_R12 }, { "R13", UC_X86_REG_R13 }, { "R14", UC_X86_REG_R14 }, { "R15", UC_X86_REG_R15 },
-        { "RIP", UC_X86_REG_RIP }, { "CR0", UC_X86_REG_CR0 }, { "CR3", UC_X86_REG_CR3 }, { "CR4", UC_X86_REG_CR4 },
-        { "CR8", UC_X86_REG_CR8 },
-    };
+    static const struct {
+        const char* Name;
+        int Id;
+    } kRegisters[] = { { "RAX", UC_X86_REG_RAX }, { "RBX", UC_X86_REG_RBX }, { "RCX", UC_X86_REG_RCX }, { "RDX", UC_X86_REG_RDX },
+        { "RSI", UC_X86_REG_RSI }, { "RDI", UC_X86_REG_RDI }, { "RBP", UC_X86_REG_RBP }, { "RSP", UC_X86_REG_RSP }, { "R8", UC_X86_REG_R8 },
+        { "R9", UC_X86_REG_R9 }, { "R10", UC_X86_REG_R10 }, { "R11", UC_X86_REG_R11 }, { "R12", UC_X86_REG_R12 }, { "R13", UC_X86_REG_R13 },
+        { "R14", UC_X86_REG_R14 }, { "R15", UC_X86_REG_R15 }, { "RIP", UC_X86_REG_RIP }, { "CR0", UC_X86_REG_CR0 }, { "CR3", UC_X86_REG_CR3 },
+        { "CR4", UC_X86_REG_CR4 }, { "CR8", UC_X86_REG_CR8 } };
     Logger::Log("\n{CYN}  Processor state:{RESET}\n");
     std::string Line;
     int Column = 0;
-    for (auto& Register : Registers) {
+    for (auto& Register : kRegisters) {
         uint64_t Value = 0;
         uc_reg_read(Uc, Register.Id, &Value);
         char Text[64];
@@ -39,10 +39,11 @@ static void LogProcessorState(uc_engine* Uc) {
     uint64_t Rflags = 0;
     uc_reg_read(Uc, UC_X86_REG_RFLAGS, &Rflags);
     std::string Names;
-    static const struct { uint64_t Bit; const char* Name; } Flags[] = {
-        { 0x1, "CF" }, { 0x40, "ZF" }, { 0x80, "SF" }, { 0x200, "IF" }, { 0x400, "DF" }, { 0x800, "OF" },
-    };
-    for (auto& Flag : Flags)
+    static const struct {
+        uint64_t Bit;
+        const char* Name;
+    } kFlags[] = { { 0x1, "CF" }, { 0x40, "ZF" }, { 0x80, "SF" }, { 0x200, "IF" }, { 0x400, "DF" }, { 0x800, "OF" } };
+    for (auto& Flag : kFlags)
         if (Rflags & Flag.Bit) Names += std::string(" ") + Flag.Name;
     Logger::Log("{GRY}    RFLAGS : {WHT}0x%016llX {YEL}[%s ]{RESET}\n", Rflags, Names.c_str());
 }
@@ -71,15 +72,15 @@ static void LogStack(uc_engine* Uc) {
 
 static const char* FastFailName(uint64_t Code) {
     switch (Code) {
-    case 0:  return "Stack buffer overrun";
-    case 1:  return "VTGuard check failure";
-    case 2:  return "Stack cookie mismatch (/GS)";
-    case 3:  return "Corrupt LIST_ENTRY";
-    case 4:  return "Out-of-bounds stack variable access";
-    case 5:  return "Invalid parameter passed to function";
-    case 6:  return "Uninitialized stack variable used";
-    case 8:  return "Illegal ICall target";
-    case 9:  return "Write to read-only exception handler";
+    case 0: return "Stack buffer overrun";
+    case 1: return "VTGuard check failure";
+    case 2: return "Stack cookie mismatch (/GS)";
+    case 3: return "Corrupt LIST_ENTRY";
+    case 4: return "Out-of-bounds stack variable access";
+    case 5: return "Invalid parameter passed to function";
+    case 6: return "Uninitialized stack variable used";
+    case 8: return "Illegal ICall target";
+    case 9: return "Write to read-only exception handler";
     case 13: return "Invalid fiber context switch";
     case 14: return "Invalid registry callback";
     case 18: return "CFG violation";
@@ -136,8 +137,7 @@ void h_KeBugCheckEx(ULONG BugCheckCode, ULONG_PTR P1, ULONG_PTR P2, ULONG_PTR P3
         KiBugCheckData = BugCheckCode;
     }
     Logger::Log("\n{RED}*** STOP: 0x%08X %s{RESET}\n", BugCheckCode, KiGetBugCheckName(BugCheckCode));
-    if (Depth > 0)
-        Logger::Log("{YEL}    while handling 0x%08X %s{RESET}\n", FirstBugCheckCode.load(), KiGetBugCheckName(FirstBugCheckCode));
+    if (Depth > 0) Logger::Log("{YEL}    while handling 0x%08X %s{RESET}\n", FirstBugCheckCode.load(), KiGetBugCheckName(FirstBugCheckCode));
     LogField("Parameter 1", P1);
     LogField("Parameter 2", P2);
     LogField("Parameter 3", P3);

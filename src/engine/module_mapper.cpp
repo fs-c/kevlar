@@ -9,7 +9,9 @@
 #include "pe/pe_file.h"
 #include "pe/stub_image.h"
 
-namespace UnicornEmu { std::unordered_map<uint64_t, ImportSlot> ImportSlots; }
+namespace UnicornEmu {
+std::unordered_map<uint64_t, ImportSlot> ImportSlots;
+}
 
 static uint64_t NextSysModAddr = SYSMOD_BASE_UC;
 
@@ -87,8 +89,7 @@ uint64_t UnicornEmu::MapSystemModule(PEFile* Module, const char* Name) {
         if (Services.Table && Services.Descriptor)
             Logger::Log("{GRY}%zu system services, KiServiceTable at ntoskrnl+0x%llx, KeServiceDescriptorTable at ntoskrnl+0x%llx{RESET}\n",
                 Services.Routines.size(), Services.Table, Services.Descriptor);
-        else
-            Logger::Log("{YEL}This ntoskrnl has an unknown layout: KeServiceDescriptorTable stays empty{RESET}\n");
+        else Logger::Log("{YEL}This ntoskrnl has an unknown layout: KeServiceDescriptorTable stays empty{RESET}\n");
     }
     return Base;
 }
@@ -141,7 +142,7 @@ void UnicornEmu::BuildSentinelIat(PEFile* Module) {
                 Target = AllocateSentinel(Name.c_str(), HostFunc);
                 Functions++;
             } else {
-                Target = AllocateSentinel(Name.c_str(), (PVOID)Provider::unimplemented_stub);
+                Target = AllocateSentinel(Name.c_str(), (PVOID)Provider::UnimplementedStub);
                 if (Name != "__chkstk") Missing += "\n  " + Dll + "!" + Name;
             }
             memcpy(Image + Slot, &Target, sizeof(Target));

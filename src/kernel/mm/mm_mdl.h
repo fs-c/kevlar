@@ -6,7 +6,8 @@ void h_IoFreeMdl(PMDL Mdl);
 void h_MmProbeAndLockPages(PMDL Mdl, uint32_t AccessMode, uint32_t Operation);
 void h_MmUnlockPages(PMDL Mdl);
 void h_MmBuildMdlForNonPagedPool(PMDL Mdl);
-PVOID h_MmMapLockedPagesSpecifyCache(PMDL Mdl, uint32_t AccessMode, uint32_t CacheType, PVOID RequestedAddress, ULONG BugCheckOnFailure, uint32_t Priority);
+PVOID h_MmMapLockedPagesSpecifyCache(
+    PMDL Mdl, uint32_t AccessMode, uint32_t CacheType, PVOID RequestedAddress, ULONG BugCheckOnFailure, uint32_t Priority);
 void h_MmUnmapLockedPages(PVOID BaseAddress, PMDL Mdl);
 PVOID h_MmGetSystemAddressForMdlSafe(PMDL Mdl, ULONG Priority);
 PMDL h_MmAllocatePagesForMdl(uint64_t LowAddress, uint64_t HighAddress, uint64_t SkipBytes, SIZE_T TotalBytes);

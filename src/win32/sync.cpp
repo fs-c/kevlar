@@ -19,178 +19,178 @@ HandleObject::~HandleObject() {
     if (Fd >= 0) ::close(Fd);
 }
 
-HANDLE AddHandle(std::shared_ptr<HandleObject> object) {
+HANDLE AddHandle(std::shared_ptr<HandleObject> Object) {
     std::lock_guard Guard(TableLock);
-    uintptr_t id = NextHandle;
+    uintptr_t Id = NextHandle;
     NextHandle += 4;
-    Table[id] = std::move(object);
-    return (HANDLE)id;
+    Table[Id] = std::move(Object);
+    return (HANDLE)Id;
 }
 
-std::shared_ptr<HandleObject> FindHandle(HANDLE h) {
+std::shared_ptr<HandleObject> FindHandle(HANDLE H) {
     std::lock_guard Guard(TableLock);
-    auto it = Table.find((uintptr_t)h);
-    return it == Table.end() ? nullptr : it->second;
+    auto It = Table.find((uintptr_t)H);
+    return It == Table.end() ? nullptr : It->second;
 }
 
-BOOL CloseHandle(HANDLE h) {
-    std::shared_ptr<HandleObject> object; // destroyed after the lock is released
+BOOL CloseHandle(HANDLE H) {
+    std::shared_ptr<HandleObject> Object; // destroyed after the lock is released
     std::lock_guard Guard(TableLock);
-    auto it = Table.find((uintptr_t)h);
-    if (it == Table.end()) return FALSE;
-    object = std::move(it->second);
-    Table.erase(it);
+    auto It = Table.find((uintptr_t)H);
+    if (It == Table.end()) return FALSE;
+    Object = std::move(It->second);
+    Table.erase(It);
     return TRUE;
 }
 
 // ---- creation ----
 
-HANDLE CreateThread(SECURITY_ATTRIBUTES*, size_t, LPTHREAD_START_ROUTINE fn, LPVOID param, DWORD, DWORD* tid) {
-    auto object = std::make_shared<HandleObject>(HandleType::Thread);
-    HANDLE handle = AddHandle(object);
-    if (tid) *tid = (DWORD)(uintptr_t)handle;
-    std::thread([object, fn, param] {
-        fn(param);
+HANDLE CreateThread(SECURITY_ATTRIBUTES*, size_t, LPTHREAD_START_ROUTINE Fn, LPVOID Param, DWORD, DWORD* Tid) {
+    auto Object = std::make_shared<HandleObject>(HandleType::Thread);
+    HANDLE Handle = AddHandle(Object);
+    if (Tid) *Tid = (DWORD)(uintptr_t)Handle;
+    std::thread([Object, Fn, Param] {
+        Fn(Param);
         {
-            std::lock_guard Guard(object->Lock);
-            object->Signaled = true;
+            std::lock_guard Guard(Object->Lock);
+            Object->Signaled = true;
         }
-        object->Changed.notify_all();
+        Object->Changed.notify_all();
     }).detach();
-    return handle;
+    return Handle;
 }
 
-HANDLE CreateEventW(SECURITY_ATTRIBUTES*, BOOL manual, BOOL initial, const wchar_t*) {
-    auto object = std::make_shared<HandleObject>(HandleType::Event);
-    object->Manual = manual;
-    object->Signaled = initial;
-    return AddHandle(object);
+HANDLE CreateEventW(SECURITY_ATTRIBUTES*, BOOL Manual, BOOL Initial, const wchar_t*) {
+    auto Object = std::make_shared<HandleObject>(HandleType::Event);
+    Object->Manual = Manual;
+    Object->Signaled = Initial;
+    return AddHandle(Object);
 }
 
 // Whether the calling thread can stop waiting. The caller holds o.Lock.
-static bool IsReady(const HandleObject& o) {
-    switch (o.Type) {
-    case HandleType::Semaphore: return o.Count > 0;
-    case HandleType::Mutex: return o.Count == 0 || o.Owner == GetCurrentThreadId();
-    default: return o.Signaled;
+static bool IsReady(const HandleObject& O) {
+    switch (O.Type) {
+    case HandleType::Semaphore: return O.Count > 0;
+    case HandleType::Mutex: return O.Count == 0 || O.Owner == GetCurrentThreadId();
+    default: return O.Signaled;
     }
 }
 
 // Applies the side effect of a satisfied wait. The caller holds o.Lock.
-static void Consume(HandleObject& o) {
-    if (o.Type == HandleType::Semaphore) {
-        o.Count--;
-    } else if (o.Type == HandleType::Mutex) {
-        o.Owner = GetCurrentThreadId();
-        o.Count++;
-    } else if (o.Type == HandleType::Event && !o.Manual) {
-        o.Signaled = false;
+static void Consume(HandleObject& O) {
+    if (O.Type == HandleType::Semaphore) {
+        O.Count--;
+    } else if (O.Type == HandleType::Mutex) {
+        O.Owner = GetCurrentThreadId();
+        O.Count++;
+    } else if (O.Type == HandleType::Event && !O.Manual) {
+        O.Signaled = false;
     }
 }
 
-HANDLE CreateMutexW(SECURITY_ATTRIBUTES*, BOOL initial, const wchar_t*) {
-    auto object = std::make_shared<HandleObject>(HandleType::Mutex);
-    if (initial) Consume(*object);
-    return AddHandle(object);
+HANDLE CreateMutexW(SECURITY_ATTRIBUTES*, BOOL Initial, const wchar_t*) {
+    auto Object = std::make_shared<HandleObject>(HandleType::Mutex);
+    if (Initial) Consume(*Object);
+    return AddHandle(Object);
 }
 
-HANDLE CreateSemaphoreW(SECURITY_ATTRIBUTES*, LONG initial, LONG max, const wchar_t*) {
-    auto object = std::make_shared<HandleObject>(HandleType::Semaphore);
-    object->Count = initial;
-    object->MaxCount = max;
-    return AddHandle(object);
+HANDLE CreateSemaphoreW(SECURITY_ATTRIBUTES*, LONG Initial, LONG Max, const wchar_t*) {
+    auto Object = std::make_shared<HandleObject>(HandleType::Semaphore);
+    Object->Count = Initial;
+    Object->MaxCount = Max;
+    return AddHandle(Object);
 }
 
 // ---- signaling ----
 
-static BOOL SetSignaled(HANDLE h, HandleType type, bool value) {
-    auto object = FindHandle(h);
-    if (!object || object->Type != type) return FALSE;
+static BOOL SetSignaled(HANDLE H, HandleType Type, bool Value) {
+    auto Object = FindHandle(H);
+    if (!Object || Object->Type != Type) return FALSE;
     {
-        std::lock_guard Guard(object->Lock);
-        object->Signaled = value;
+        std::lock_guard Guard(Object->Lock);
+        Object->Signaled = Value;
     }
-    if (value) object->Changed.notify_all();
+    if (Value) Object->Changed.notify_all();
     return TRUE;
 }
 
-BOOL SetEvent(HANDLE h) { return SetSignaled(h, HandleType::Event, true); }
-BOOL ResetEvent(HANDLE h) { return SetSignaled(h, HandleType::Event, false); }
+BOOL SetEvent(HANDLE H) { return SetSignaled(H, HandleType::Event, true); }
+BOOL ResetEvent(HANDLE H) { return SetSignaled(H, HandleType::Event, false); }
 
-BOOL ReleaseMutex(HANDLE h) {
-    auto object = FindHandle(h);
-    if (!object || object->Type != HandleType::Mutex) return FALSE;
+BOOL ReleaseMutex(HANDLE H) {
+    auto Object = FindHandle(H);
+    if (!Object || Object->Type != HandleType::Mutex) return FALSE;
     {
-        std::lock_guard Guard(object->Lock);
-        if (!object->Count || object->Owner != GetCurrentThreadId()) return FALSE;
-        if (--object->Count) return TRUE;
+        std::lock_guard Guard(Object->Lock);
+        if (!Object->Count || Object->Owner != GetCurrentThreadId()) return FALSE;
+        if (--Object->Count) return TRUE;
     }
-    object->Changed.notify_all();
+    Object->Changed.notify_all();
     return TRUE;
 }
 
-BOOL ReleaseSemaphore(HANDLE h, LONG release_count, LONG* previous) {
-    auto object = FindHandle(h);
-    if (!object || object->Type != HandleType::Semaphore || release_count <= 0) return FALSE;
+BOOL ReleaseSemaphore(HANDLE H, LONG ReleaseCount, LONG* Previous) {
+    auto Object = FindHandle(H);
+    if (!Object || Object->Type != HandleType::Semaphore || ReleaseCount <= 0) return FALSE;
     {
-        std::lock_guard Guard(object->Lock);
-        if (object->MaxCount && object->Count + release_count > object->MaxCount) return FALSE;
-        if (previous) *previous = (LONG)object->Count;
-        object->Count += release_count;
+        std::lock_guard Guard(Object->Lock);
+        if (Object->MaxCount && Object->Count + ReleaseCount > Object->MaxCount) return FALSE;
+        if (Previous) *Previous = (LONG)Object->Count;
+        Object->Count += ReleaseCount;
     }
-    object->Changed.notify_all();
+    Object->Changed.notify_all();
     return TRUE;
 }
 
 // ---- waiting ----
 
-DWORD WaitForSingleObject(HANDLE h, DWORD ms) {
-    auto object = FindHandle(h);
-    if (!object) return WAIT_FAILED;
-    std::unique_lock Guard(object->Lock);
-    auto ready = [&] { return IsReady(*object); };
-    if (ms == INFINITE) object->Changed.wait(Guard, ready);
-    else if (!object->Changed.wait_for(Guard, std::chrono::milliseconds(ms), ready)) return WAIT_TIMEOUT;
-    Consume(*object);
+DWORD WaitForSingleObject(HANDLE H, DWORD Ms) {
+    auto Object = FindHandle(H);
+    if (!Object) return WAIT_FAILED;
+    std::unique_lock Guard(Object->Lock);
+    auto Ready = [&] { return IsReady(*Object); };
+    if (Ms == INFINITE) Object->Changed.wait(Guard, Ready);
+    else if (!Object->Changed.wait_for(Guard, std::chrono::milliseconds(Ms), Ready)) return WAIT_TIMEOUT;
+    Consume(*Object);
     return WAIT_OBJECT_0;
 }
 
-DWORD WaitForMultipleObjects(DWORD count, const HANDLE* handles, BOOL all, DWORD ms) {
-    std::vector<std::shared_ptr<HandleObject>> objects;
-    for (DWORD i = 0; i < count; i++) {
-        objects.push_back(FindHandle(handles[i]));
-        if (!objects.back()) return WAIT_FAILED;
+DWORD WaitForMultipleObjects(DWORD Count, const HANDLE* Handles, BOOL All, DWORD Ms) {
+    std::vector<std::shared_ptr<HandleObject>> Objects;
+    for (DWORD I = 0; I < Count; I++) {
+        Objects.push_back(FindHandle(Handles[I]));
+        if (!Objects.back()) return WAIT_FAILED;
     }
-    if (objects.empty()) return WAIT_FAILED;
+    if (Objects.empty()) return WAIT_FAILED;
 
-    auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+    auto Deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(Ms);
     for (;;) {
-        if (all) {
+        if (All) {
             // Take every lock without deadlocking, then test and consume atomically.
-            std::vector<std::unique_lock<std::mutex>> guards;
-            bool ready = true;
-            for (auto& object : objects) {
-                std::unique_lock guard(object->Lock, std::try_to_lock);
-                if (!guard || !IsReady(*object)) {
-                    ready = false;
+            std::vector<std::unique_lock<std::mutex>> Guards;
+            bool Ready = true;
+            for (auto& Object : Objects) {
+                std::unique_lock Guard(Object->Lock, std::try_to_lock);
+                if (!Guard || !IsReady(*Object)) {
+                    Ready = false;
                     break;
                 }
-                guards.push_back(std::move(guard));
+                Guards.push_back(std::move(Guard));
             }
-            if (ready) {
-                for (auto& object : objects) Consume(*object);
+            if (Ready) {
+                for (auto& Object : Objects) Consume(*Object);
                 return WAIT_OBJECT_0;
             }
         } else {
-            for (DWORD i = 0; i < count; i++) {
-                std::lock_guard Guard(objects[i]->Lock);
-                if (IsReady(*objects[i])) {
-                    Consume(*objects[i]);
-                    return WAIT_OBJECT_0 + i;
+            for (DWORD I = 0; I < Count; I++) {
+                std::lock_guard Guard(Objects[I]->Lock);
+                if (IsReady(*Objects[I])) {
+                    Consume(*Objects[I]);
+                    return WAIT_OBJECT_0 + I;
                 }
             }
         }
-        if (ms != INFINITE && std::chrono::steady_clock::now() >= deadline) return WAIT_TIMEOUT;
+        if (Ms != INFINITE && std::chrono::steady_clock::now() >= Deadline) return WAIT_TIMEOUT;
         Sleep(1);
     }
 }

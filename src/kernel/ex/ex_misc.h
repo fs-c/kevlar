@@ -1,13 +1,13 @@
 #pragma once
 #include "nt/common.h"
 
-typedef struct _CALLBACK_OBJECT {
+typedef struct CallbackObject {
     ULONG Signature;
     KSPIN_LOCK Lock;
     LIST_ENTRY RegisteredCallbacks;
     BOOLEAN AllowMultipleCallbacks;
-    UCHAR reserved[3];
-} CALLBACK_OBJECT;
+    UCHAR Reserved[3];
+} CallbackObject;
 
 NTSTATUS h_ExCreateCallback(void* CallbackObject, void* ObjectAttributes, bool Create, bool AllowMultipleCallbacks);
 PVOID h_ExRegisterCallback(PVOID CallbackObject, PVOID CallbackFunction, PVOID CallbackContext);

@@ -3,49 +3,38 @@
 #include <cstddef>
 #include <string>
 
-enum DiagAccessType {
-    ACCESS_READ = 0,
-    ACCESS_WRITE = 1,
-    ACCESS_EXECUTE = 2,
-    ACCESS_API = 3,
-    ACCESS_EXCEPTION = 4,
-    ACCESS_UNKNOWN = 5
-};
+enum DiagAccessType { AccessRead = 0, AccessWrite = 1, AccessExecute = 2, AccessApi = 3, AccessException = 4, AccessUnknown = 5 };
 
 enum DiagProbeType {
-    PROBE_MZ = 0,
-    PROBE_E_LFANEW = 1,
-    PROBE_PE_SIGNATURE = 2,
-    PROBE_SECTION_TABLE = 3,
-    PROBE_EXPORT_DIR = 4,
-    PROBE_IMPORT_DIR = 5,
-    PROBE_RSRC_DIR = 6,
-    PROBE_RELOC_DIR = 7,
-    PROBE_TLS_DIR = 8,
-    PROBE_SIZE_OF_IMAGE = 9,
-    PROBE_ADDRESS_OF_ENTRY_POINT = 10,
-    PROBE_DOS_HEADER_SCAN = 11,
-    PROBE_UNKNOWN = 12
+    ProbeMz = 0,
+    ProbeELfanew = 1,
+    ProbePeSignature = 2,
+    ProbeSectionTable = 3,
+    ProbeExportDir = 4,
+    ProbeImportDir = 5,
+    ProbeRsrcDir = 6,
+    ProbeRelocDir = 7,
+    ProbeTlsDir = 8,
+    ProbeSizeOfImage = 9,
+    ProbeAddressOfEntryPoint = 10,
+    ProbeDosHeaderScan = 11,
+    ProbeUnknown = 12
 };
 
 enum DiagSourceProv {
-    SRC_UNKNOWN = 0,
-    SRC_SYS_MODULE_INFO = 1,
-    SRC_PS_LOADED_MODULE_LIST = 2,
-    SRC_STACK = 3,
-    SRC_DRIVER_OBJECT = 4,
-    SRC_PHYSICAL_MAPPING = 5,
-    SRC_SCAN_RANGE = 6,
-    SRC_HARDCODE = 7,
-    SRC_REGISTRY = 8,
-    SRC_BCD = 9
+    SrcUnknown = 0,
+    SrcSysModuleInfo = 1,
+    SrcPsLoadedModuleList = 2,
+    SrcStack = 3,
+    SrcDriverObject = 4,
+    SrcPhysicalMapping = 5,
+    SrcScanRange = 6,
+    SrcHardcode = 7,
+    SrcRegistry = 8,
+    SrcBcd = 9
 };
 
-enum DiagSeverity {
-    SEV_INFO = 0,
-    SEV_WARN = 1,
-    SEV_ERROR = 2
-};
+enum DiagSeverity { SevInfo = 0, SevWarn = 1, SevError = 2 };
 
 struct DiagEventBase {
     uint64_t Sequence;
@@ -194,7 +183,7 @@ struct ConsistencyEvent {
     uint32_t Rva1, Rva2;
 };
 
-const char* CpuidLeafName(uint32_t leaf);
+const char* CpuidLeafName(uint32_t Leaf);
 
 class DiagCenter {
 public:
@@ -207,17 +196,17 @@ public:
 
     bool IsEnabled() const;
 
-    void RecordSeh(const SehEvent& e);
-    void RecordHvspRead(const HvspReadEvent& e);
-    void RecordKusdRead(const KusdReadEvent& e);
-    void RecordBootEnvRead(const BootEnvReadEvent& e);
-    void RecordCiRead(const CiReadEvent& e);
-    void RecordCpuid(const CpuidEvent& e);
-    void RecordModuleQuery(const ModuleQueryEvent& e);
-    void RecordDrvSelfRead(const DrvSelfReadEvent& e);
-    void RecordNtosRead(const NtosReadEvent& e);
-    void RecordUnmappedRead(const UnmappedReadEvent& e);
-    void RecordConsistency(const ConsistencyEvent& e);
+    void RecordSeh(const SehEvent& E);
+    void RecordHvspRead(const HvspReadEvent& E);
+    void RecordKusdRead(const KusdReadEvent& E);
+    void RecordBootEnvRead(const BootEnvReadEvent& E);
+    void RecordCiRead(const CiReadEvent& E);
+    void RecordCpuid(const CpuidEvent& E);
+    void RecordModuleQuery(const ModuleQueryEvent& E);
+    void RecordDrvSelfRead(const DrvSelfReadEvent& E);
+    void RecordNtosRead(const NtosReadEvent& E);
+    void RecordUnmappedRead(const UnmappedReadEvent& E);
+    void RecordConsistency(const ConsistencyEvent& E);
 
     void DumpSehEvents();
     void DumpHvspReads();
@@ -232,126 +221,145 @@ public:
     void DumpConsistencyReport();
     void RunConsistencyChecks();
 
+    bool IsCanonicalKernelVa(uint64_t Va);
+    bool IsKuserSharedDataVa(uint64_t Va);
+    bool IsHypervisorSharedPageVa(uint64_t Va);
+    bool IsPoolVa(uint64_t Va);
+    bool IsStackVa(uint64_t Va);
+    bool IsEmulatorSentinelVa(uint64_t Va);
+    bool IsMappedExecutable(uint64_t Va);
 
-    bool IsCanonicalKernelVa(uint64_t va);
-    bool IsKuserSharedDataVa(uint64_t va);
-    bool IsHypervisorSharedPageVa(uint64_t va);
-    bool IsPoolVa(uint64_t va);
-    bool IsStackVa(uint64_t va);
-    bool IsEmulatorSentinelVa(uint64_t va);
-    bool IsMappedExecutable(uint64_t va);
+    bool ResolveVaToModule(uint64_t Va, uint64_t& OutBase, uint32_t& OutRva, char* OutModName, size_t NameSize);
+    bool ResolveVaToRegionName(uint64_t Va, char* OutName, size_t NameSize);
+    bool ResolveVaToPeSection(uint64_t Va, char* OutSection, size_t SecSize);
+    bool ResolveVaToSymbol(uint64_t Va, char* OutSym, size_t SymSize);
 
-    bool ResolveVaToModule(uint64_t va, uint64_t& outBase, uint32_t& outRva, char* outModName, size_t nameSize);
-    bool ResolveVaToRegionName(uint64_t va, char* outName, size_t nameSize);
-    bool ResolveVaToPeSection(uint64_t va, char* outSection, size_t secSize);
-    bool ResolveVaToSymbol(uint64_t va, char* outSym, size_t symSize);
+    uint32_t ComputePeProbeHint(uint64_t FaultAddr);
 
-    uint32_t ComputePeProbeHint(uint64_t faultAddr);
-
-    static const size_t SEH_RING_SIZE = 128;
-    static const size_t HVSP_RING_SIZE = 256;
-    static const size_t KUSD_RING_SIZE = 256;
-    static const size_t BOOTENV_RING_SIZE = 128;
-    static const size_t CI_RING_SIZE = 128;
-    static const size_t FW_RING_SIZE = 128;
-    static const size_t CPUID_RING_SIZE = 256;
-    static const size_t MODULE_QUERY_RING_SIZE = 64;
-    static const size_t DRV_SELF_RING_SIZE = 512;
-    static const size_t NTOS_RING_SIZE = 512;
-    static const size_t UNMAPPED_RING_SIZE = 256;
-    static const size_t CONSISTENCY_RING_SIZE = 128;
-    static const size_t PEPROBE_RING_SIZE = 256;
-    static const size_t MEMPROBE_RING_SIZE = 256;
+    static const size_t kSehRingSize = 128;
+    static const size_t kHvspRingSize = 256;
+    static const size_t kKusdRingSize = 256;
+    static const size_t kBootenvRingSize = 128;
+    static const size_t kCiRingSize = 128;
+    static const size_t kFwRingSize = 128;
+    static const size_t kCpuidRingSize = 256;
+    static const size_t kModuleQueryRingSize = 64;
+    static const size_t kDrvSelfRingSize = 512;
+    static const size_t kNtosRingSize = 512;
+    static const size_t kUnmappedRingSize = 256;
+    static const size_t kConsistencyRingSize = 128;
+    static const size_t kPeprobeRingSize = 256;
+    static const size_t kMemprobeRingSize = 256;
 
 private:
     DiagCenter();
     ~DiagCenter();
 
-    uint64_t mSeq;
-    bool mEnabled;
+    uint64_t Seq_;
+    bool Enabled_;
 
-    SehEvent mSehRing[SEH_RING_SIZE];
-    uint32_t mSehRingIdx;
-    uint32_t mSehCount;
+    SehEvent SehRing_[kSehRingSize];
+    uint32_t SehRingIdx_;
+    uint32_t SehCount_;
 
+    HvspReadEvent HvspRing_[kHvspRingSize];
+    uint32_t HvspRingIdx_;
+    uint32_t HvspCount_;
 
+    KusdReadEvent KusdRing_[kKusdRingSize];
+    uint32_t KusdRingIdx_;
+    uint32_t KusdCount_;
 
-    HvspReadEvent mHvspRing[HVSP_RING_SIZE];
-    uint32_t mHvspRingIdx;
-    uint32_t mHvspCount;
+    BootEnvReadEvent BootEnvRing_[kBootenvRingSize];
+    uint32_t BootEnvIdx_;
+    uint32_t BootEnvCount_;
 
-    KusdReadEvent mKusdRing[KUSD_RING_SIZE];
-    uint32_t mKusdRingIdx;
-    uint32_t mKusdCount;
+    CiReadEvent CiRing_[kCiRingSize];
+    uint32_t CiRingIdx_;
+    uint32_t CiCount_;
 
-    BootEnvReadEvent mBootEnvRing[BOOTENV_RING_SIZE];
-    uint32_t mBootEnvIdx;
-    uint32_t mBootEnvCount;
+    CpuidEvent CpuidRing_[kCpuidRingSize];
+    uint32_t CpuidRingIdx_;
+    uint32_t CpuidCount_;
 
-    CiReadEvent mCiRing[CI_RING_SIZE];
-    uint32_t mCiRingIdx;
-    uint32_t mCiCount;
+    ModuleQueryEvent ModQueryRing_[kModuleQueryRingSize];
+    uint32_t ModQueryIdx_;
+    uint32_t ModQueryCount_;
 
-    CpuidEvent mCpuidRing[CPUID_RING_SIZE];
-    uint32_t mCpuidRingIdx;
-    uint32_t mCpuidCount;
+    DrvSelfReadEvent DrvSelfRing_[kDrvSelfRingSize];
+    uint32_t DrvSelfIdx_;
+    uint32_t DrvSelfCount_;
 
-    ModuleQueryEvent mModQueryRing[MODULE_QUERY_RING_SIZE];
-    uint32_t mModQueryIdx;
-    uint32_t mModQueryCount;
+    NtosReadEvent NtosRing_[kNtosRingSize];
+    uint32_t NtosRingIdx_;
+    uint32_t NtosCount_;
 
-    DrvSelfReadEvent mDrvSelfRing[DRV_SELF_RING_SIZE];
-    uint32_t mDrvSelfIdx;
-    uint32_t mDrvSelfCount;
+    UnmappedReadEvent UnmappedRing_[kUnmappedRingSize];
+    uint32_t UnmappedIdx_;
+    uint32_t UnmappedCount_;
 
-    NtosReadEvent mNtosRing[NTOS_RING_SIZE];
-    uint32_t mNtosRingIdx;
-    uint32_t mNtosCount;
+    ConsistencyEvent ConsistencyRing_[kConsistencyRingSize];
+    uint32_t ConsistencyIdx_;
+    uint32_t ConsistencyCount_;
 
-    UnmappedReadEvent mUnmappedRing[UNMAPPED_RING_SIZE];
-    uint32_t mUnmappedIdx;
-    uint32_t mUnmappedCount;
-
-    ConsistencyEvent mConsistencyRing[CONSISTENCY_RING_SIZE];
-    uint32_t mConsistencyIdx;
-    uint32_t mConsistencyCount;
-
-    char mFmtBuf[512];
+    char FmtBuf_[512];
 };
 
 #define DIAG_SEQ DiagCenter::Instance().NextSeq()
 
-#define DIAG_SEH(ev) \
-    do { if (DiagCenter::Instance().IsEnabled()) DiagCenter::Instance().RecordSeh(ev); } while (0)
+#define DIAG_SEH(ev)                                                                                                                                 \
+    do {                                                                                                                                             \
+        if (DiagCenter::Instance().IsEnabled()) DiagCenter::Instance().RecordSeh(ev);                                                                \
+    } while (0)
 
-#define DIAG_HVSP_READ(ev) \
-    do { if (DiagCenter::Instance().IsEnabled()) DiagCenter::Instance().RecordHvspRead(ev); } while (0)
+#define DIAG_HVSP_READ(ev)                                                                                                                           \
+    do {                                                                                                                                             \
+        if (DiagCenter::Instance().IsEnabled()) DiagCenter::Instance().RecordHvspRead(ev);                                                           \
+    } while (0)
 
-#define DIAG_KUSD_READ(ev) \
-    do { if (DiagCenter::Instance().IsEnabled()) DiagCenter::Instance().RecordKusdRead(ev); } while (0)
+#define DIAG_KUSD_READ(ev)                                                                                                                           \
+    do {                                                                                                                                             \
+        if (DiagCenter::Instance().IsEnabled()) DiagCenter::Instance().RecordKusdRead(ev);                                                           \
+    } while (0)
 
-#define DIAG_BOOTENV_READ(ev) \
-    do { if (DiagCenter::Instance().IsEnabled()) DiagCenter::Instance().RecordBootEnvRead(ev); } while (0)
+#define DIAG_BOOTENV_READ(ev)                                                                                                                        \
+    do {                                                                                                                                             \
+        if (DiagCenter::Instance().IsEnabled()) DiagCenter::Instance().RecordBootEnvRead(ev);                                                        \
+    } while (0)
 
-#define DIAG_CI_READ(ev) \
-    do { if (DiagCenter::Instance().IsEnabled()) DiagCenter::Instance().RecordCiRead(ev); } while (0)
+#define DIAG_CI_READ(ev)                                                                                                                             \
+    do {                                                                                                                                             \
+        if (DiagCenter::Instance().IsEnabled()) DiagCenter::Instance().RecordCiRead(ev);                                                             \
+    } while (0)
 
-#define DIAG_CPUID(ev) \
-    do { if (DiagCenter::Instance().IsEnabled()) DiagCenter::Instance().RecordCpuid(ev); } while (0)
+#define DIAG_CPUID(ev)                                                                                                                               \
+    do {                                                                                                                                             \
+        if (DiagCenter::Instance().IsEnabled()) DiagCenter::Instance().RecordCpuid(ev);                                                              \
+    } while (0)
 
-#define DIAG_MODULE_QUERY(ev) \
-    do { if (DiagCenter::Instance().IsEnabled()) DiagCenter::Instance().RecordModuleQuery(ev); } while (0)
+#define DIAG_MODULE_QUERY(ev)                                                                                                                        \
+    do {                                                                                                                                             \
+        if (DiagCenter::Instance().IsEnabled()) DiagCenter::Instance().RecordModuleQuery(ev);                                                        \
+    } while (0)
 
-#define DIAG_DRV_SELF_READ(ev) \
-    do { if (DiagCenter::Instance().IsEnabled()) DiagCenter::Instance().RecordDrvSelfRead(ev); } while (0)
+#define DIAG_DRV_SELF_READ(ev)                                                                                                                       \
+    do {                                                                                                                                             \
+        if (DiagCenter::Instance().IsEnabled()) DiagCenter::Instance().RecordDrvSelfRead(ev);                                                        \
+    } while (0)
 
-#define DIAG_NTOS_READ(ev) \
-    do { if (DiagCenter::Instance().IsEnabled()) DiagCenter::Instance().RecordNtosRead(ev); } while (0)
+#define DIAG_NTOS_READ(ev)                                                                                                                           \
+    do {                                                                                                                                             \
+        if (DiagCenter::Instance().IsEnabled()) DiagCenter::Instance().RecordNtosRead(ev);                                                           \
+    } while (0)
 
-#define DIAG_UNMAPPED_READ(ev) \
-    do { if (DiagCenter::Instance().IsEnabled()) DiagCenter::Instance().RecordUnmappedRead(ev); } while (0)
+#define DIAG_UNMAPPED_READ(ev)                                                                                                                       \
+    do {                                                                                                                                             \
+        if (DiagCenter::Instance().IsEnabled()) DiagCenter::Instance().RecordUnmappedRead(ev);                                                       \
+    } while (0)
 
-#define DIAG_CONSISTENCY(ev) \
-    do { if (DiagCenter::Instance().IsEnabled()) DiagCenter::Instance().RecordConsistency(ev); } while (0)
+#define DIAG_CONSISTENCY(ev)                                                                                                                         \
+    do {                                                                                                                                             \
+        if (DiagCenter::Instance().IsEnabled()) DiagCenter::Instance().RecordConsistency(ev);                                                        \
+    } while (0)
 
 #define DIAG_IS_ENABLED() DiagCenter::Instance().IsEnabled()

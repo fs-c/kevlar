@@ -26,7 +26,8 @@ static uint8_t AesMul(uint8_t A, uint8_t B) {
     return R;
 }
 
-static const uint8_t AesSbox[256] = {
+// clang-format off: 16 bytes a row, as the S-boxes are usually printed
+static const uint8_t kAesSbox[256] = {
     0x63,0x7C,0x77,0x7B,0xF2,0x6B,0x6F,0xC5,0x30,0x01,0x67,0x2B,0xFE,0xD7,0xAB,0x76,
     0xCA,0x82,0xC9,0x7D,0xFA,0x59,0x47,0xF0,0xAD,0xD4,0xA2,0xAF,0x9C,0xA4,0x72,0xC0,
     0xB7,0xFD,0x93,0x26,0x36,0x3F,0xF7,0xCC,0x34,0xA5,0xE5,0xF1,0x71,0xD8,0x31,0x15,
@@ -44,8 +45,10 @@ static const uint8_t AesSbox[256] = {
     0xE1,0xF8,0x98,0x11,0x69,0xD9,0x8E,0x94,0x9B,0x1E,0x87,0xE9,0xCE,0x55,0x28,0xDF,
     0x8C,0xA1,0x89,0x0D,0xBF,0xE6,0x42,0x68,0x41,0x99,0x2D,0x0F,0xB0,0x54,0xBB,0x16,
 };
+// clang-format on
 
-static const uint8_t AesInvSbox[256] = {
+// clang-format off: 16 bytes a row, as the S-boxes are usually printed
+static const uint8_t kAesInvSbox[256] = {
     0x52,0x09,0x6A,0xD5,0x30,0x36,0xA5,0x38,0xBF,0x40,0xA3,0x9E,0x81,0xF3,0xD7,0xFB,
     0x7C,0xE3,0x39,0x82,0x9B,0x2F,0xFF,0x87,0x34,0x8E,0x43,0x44,0xC4,0xDE,0xE9,0xCB,
     0x54,0x7B,0x94,0x32,0xA6,0xC2,0x23,0x3D,0xEE,0x4C,0x95,0x0B,0x42,0xFA,0xC3,0x4E,
@@ -63,6 +66,7 @@ static const uint8_t AesInvSbox[256] = {
     0xA0,0xE0,0x3B,0x4D,0xAE,0x2A,0xF5,0xB0,0xC8,0xEB,0xBB,0x3C,0x83,0x53,0x99,0x61,
     0x17,0x2B,0x04,0x7E,0xBA,0x77,0xD6,0x26,0xE1,0x69,0x14,0x63,0x55,0x21,0x0C,0x7D,
 };
+// clang-format on
 
 static uint32_t Crc32cTable[256];
 
@@ -84,10 +88,22 @@ static void EmSha1Rnds4(XMM128& Dst, const XMM128& Src, uint8_t Fn) {
     for (int I = 3; I >= 0; I--) {
         uint32_t F, K;
         switch (Fn & 3) {
-        case 0: F = Sha1Ch(B, C, D);     K = 0x5A827999; break;
-        case 1: F = Sha1Parity(B, C, D); K = 0x6ED9EBA1; break;
-        case 2: F = Sha1Maj(B, C, D);    K = 0x8F1BBCDC; break;
-        case 3: F = Sha1Parity(B, C, D); K = 0xCA62C1D6; break;
+        case 0:
+            F = Sha1Ch(B, C, D);
+            K = 0x5A827999;
+            break;
+        case 1:
+            F = Sha1Parity(B, C, D);
+            K = 0x6ED9EBA1;
+            break;
+        case 2:
+            F = Sha1Maj(B, C, D);
+            K = 0x8F1BBCDC;
+            break;
+        case 3:
+            F = Sha1Parity(B, C, D);
+            K = 0xCA62C1D6;
+            break;
         }
         uint32_t T = Rol32(A, 5) + F + E + Src.L[I] + K;
         E = D;
@@ -133,8 +149,14 @@ static void EmSha256Rnds2(XMM128& Dst, const XMM128& Src, const XMM128& Wk) {
     for (int I = 0; I < 2; I++) {
         uint32_t T1 = H + Sha256Sigma1(E) + Sha256Ch(E, F, G) + Wk.L[I];
         uint32_t T2 = Sha256Sigma0(A) + Sha256Maj(A, B, C);
-        H = G; G = F; F = E; E = D + T1;
-        D = C; C = B; B = A; A = T1 + T2;
+        H = G;
+        G = F;
+        F = E;
+        E = D + T1;
+        D = C;
+        C = B;
+        B = A;
+        A = T1 + T2;
     }
 
     Dst.L[3] = A;
@@ -158,43 +180,69 @@ static void EmSha256Msg2(XMM128& Dst, const XMM128& Src) {
 }
 
 static void AesSubBytes(uint8_t State[16]) {
-    for (int I = 0; I < 16; I++) State[I] = AesSbox[State[I]];
+    for (int I = 0; I < 16; I++) State[I] = kAesSbox[State[I]];
 }
 static void AesInvSubBytes(uint8_t State[16]) {
-    for (int I = 0; I < 16; I++) State[I] = AesInvSbox[State[I]];
+    for (int I = 0; I < 16; I++) State[I] = kAesInvSbox[State[I]];
 }
 
 static void AesShiftRows(uint8_t S[16]) {
     uint8_t T;
-    T = S[1]; S[1] = S[5]; S[5] = S[9]; S[9] = S[13]; S[13] = T;
-    T = S[2]; S[2] = S[10]; S[10] = T; T = S[6]; S[6] = S[14]; S[14] = T;
-    T = S[15]; S[15] = S[11]; S[11] = S[7]; S[7] = S[3]; S[3] = T;
+    T = S[1];
+    S[1] = S[5];
+    S[5] = S[9];
+    S[9] = S[13];
+    S[13] = T;
+    T = S[2];
+    S[2] = S[10];
+    S[10] = T;
+    T = S[6];
+    S[6] = S[14];
+    S[14] = T;
+    T = S[15];
+    S[15] = S[11];
+    S[11] = S[7];
+    S[7] = S[3];
+    S[3] = T;
 }
 static void AesInvShiftRows(uint8_t S[16]) {
     uint8_t T;
-    T = S[13]; S[13] = S[9]; S[9] = S[5]; S[5] = S[1]; S[1] = T;
-    T = S[2]; S[2] = S[10]; S[10] = T; T = S[6]; S[6] = S[14]; S[14] = T;
-    T = S[3]; S[3] = S[7]; S[7] = S[11]; S[11] = S[15]; S[15] = T;
+    T = S[13];
+    S[13] = S[9];
+    S[9] = S[5];
+    S[5] = S[1];
+    S[1] = T;
+    T = S[2];
+    S[2] = S[10];
+    S[10] = T;
+    T = S[6];
+    S[6] = S[14];
+    S[14] = T;
+    T = S[3];
+    S[3] = S[7];
+    S[7] = S[11];
+    S[11] = S[15];
+    S[15] = T;
 }
 
 static void AesMixColumns(uint8_t S[16]) {
     for (int C = 0; C < 4; C++) {
         int I = C * 4;
-        uint8_t A0 = S[I], A1 = S[I+1], A2 = S[I+2], A3 = S[I+3];
-        S[I]   = AesMul(A0, 2) ^ AesMul(A1, 3) ^ A2 ^ A3;
-        S[I+1] = A0 ^ AesMul(A1, 2) ^ AesMul(A2, 3) ^ A3;
-        S[I+2] = A0 ^ A1 ^ AesMul(A2, 2) ^ AesMul(A3, 3);
-        S[I+3] = AesMul(A0, 3) ^ A1 ^ A2 ^ AesMul(A3, 2);
+        uint8_t A0 = S[I], A1 = S[I + 1], A2 = S[I + 2], A3 = S[I + 3];
+        S[I] = AesMul(A0, 2) ^ AesMul(A1, 3) ^ A2 ^ A3;
+        S[I + 1] = A0 ^ AesMul(A1, 2) ^ AesMul(A2, 3) ^ A3;
+        S[I + 2] = A0 ^ A1 ^ AesMul(A2, 2) ^ AesMul(A3, 3);
+        S[I + 3] = AesMul(A0, 3) ^ A1 ^ A2 ^ AesMul(A3, 2);
     }
 }
 static void AesInvMixColumns(uint8_t S[16]) {
     for (int C = 0; C < 4; C++) {
         int I = C * 4;
-        uint8_t A0 = S[I], A1 = S[I+1], A2 = S[I+2], A3 = S[I+3];
-        S[I]   = AesMul(A0, 14) ^ AesMul(A1, 11) ^ AesMul(A2, 13) ^ AesMul(A3, 9);
-        S[I+1] = AesMul(A0, 9) ^ AesMul(A1, 14) ^ AesMul(A2, 11) ^ AesMul(A3, 13);
-        S[I+2] = AesMul(A0, 13) ^ AesMul(A1, 9) ^ AesMul(A2, 14) ^ AesMul(A3, 11);
-        S[I+3] = AesMul(A0, 11) ^ AesMul(A1, 13) ^ AesMul(A2, 9) ^ AesMul(A3, 14);
+        uint8_t A0 = S[I], A1 = S[I + 1], A2 = S[I + 2], A3 = S[I + 3];
+        S[I] = AesMul(A0, 14) ^ AesMul(A1, 11) ^ AesMul(A2, 13) ^ AesMul(A3, 9);
+        S[I + 1] = AesMul(A0, 9) ^ AesMul(A1, 14) ^ AesMul(A2, 11) ^ AesMul(A3, 13);
+        S[I + 2] = AesMul(A0, 13) ^ AesMul(A1, 9) ^ AesMul(A2, 14) ^ AesMul(A3, 11);
+        S[I + 3] = AesMul(A0, 11) ^ AesMul(A1, 13) ^ AesMul(A2, 9) ^ AesMul(A3, 14);
     }
 }
 
@@ -245,15 +293,11 @@ static void EmAesKeygenAssist(XMM128& Dst, const XMM128& Src, uint8_t Rcon) {
     uint32_t X1 = Src.L[1];
     uint32_t X3 = Src.L[3];
 
-    uint32_t SubX1 = (uint32_t)AesSbox[X1 & 0xFF] |
-                     ((uint32_t)AesSbox[(X1 >> 8) & 0xFF] << 8) |
-                     ((uint32_t)AesSbox[(X1 >> 16) & 0xFF] << 16) |
-                     ((uint32_t)AesSbox[(X1 >> 24) & 0xFF] << 24);
+    uint32_t SubX1 = (uint32_t)kAesSbox[X1 & 0xFF] | ((uint32_t)kAesSbox[(X1 >> 8) & 0xFF] << 8) | ((uint32_t)kAesSbox[(X1 >> 16) & 0xFF] << 16) |
+                     ((uint32_t)kAesSbox[(X1 >> 24) & 0xFF] << 24);
 
-    uint32_t SubX3 = (uint32_t)AesSbox[X3 & 0xFF] |
-                     ((uint32_t)AesSbox[(X3 >> 8) & 0xFF] << 8) |
-                     ((uint32_t)AesSbox[(X3 >> 16) & 0xFF] << 16) |
-                     ((uint32_t)AesSbox[(X3 >> 24) & 0xFF] << 24);
+    uint32_t SubX3 = (uint32_t)kAesSbox[X3 & 0xFF] | ((uint32_t)kAesSbox[(X3 >> 8) & 0xFF] << 8) | ((uint32_t)kAesSbox[(X3 >> 16) & 0xFF] << 16) |
+                     ((uint32_t)kAesSbox[(X3 >> 24) & 0xFF] << 24);
 
     uint32_t RotSubX1 = Rol32(SubX1, 8);
     uint32_t RotSubX3 = Rol32(SubX3, 8);
@@ -266,15 +310,11 @@ static void EmAesKeygenAssist(XMM128& Dst, const XMM128& Src, uint8_t Rcon) {
 
 static void EmPclmulqdq(XMM128& Dst, const XMM128& Src, uint8_t Imm) {
     uint64_t A, B;
-    if (Imm & 0x01)
-        A = ((uint64_t)Dst.L[3] << 32) | Dst.L[2];
-    else
-        A = ((uint64_t)Dst.L[1] << 32) | Dst.L[0];
+    if (Imm & 0x01) A = ((uint64_t)Dst.L[3] << 32) | Dst.L[2];
+    else A = ((uint64_t)Dst.L[1] << 32) | Dst.L[0];
 
-    if (Imm & 0x10)
-        B = ((uint64_t)Src.L[3] << 32) | Src.L[2];
-    else
-        B = ((uint64_t)Src.L[1] << 32) | Src.L[0];
+    if (Imm & 0x10) B = ((uint64_t)Src.L[3] << 32) | Src.L[2];
+    else B = ((uint64_t)Src.L[1] << 32) | Src.L[0];
 
     uint64_t Lo = 0, Hi = 0;
     for (int I = 0; I < 64; I++) {
@@ -290,19 +330,15 @@ static void EmPclmulqdq(XMM128& Dst, const XMM128& Src, uint8_t Imm) {
     Dst.L[3] = (uint32_t)(Hi >> 32);
 }
 
-static uint32_t EmCrc32cByte(uint32_t Crc, uint8_t Data) {
-    return (Crc >> 8) ^ Crc32cTable[(Crc ^ Data) & 0xFF];
-}
+static uint32_t EmCrc32cByte(uint32_t Crc, uint8_t Data) { return (Crc >> 8) ^ Crc32cTable[(Crc ^ Data) & 0xFF]; }
 
 static uint32_t EmCrc32c(uint32_t Crc, const uint8_t* Data, int Size) {
-    for (int I = 0; I < Size; I++)
-        Crc = EmCrc32cByte(Crc, Data[I]);
+    for (int I = 0; I < Size; I++) Crc = EmCrc32cByte(Crc, Data[I]);
     return Crc;
 }
 
 bool TryEmulateCrypto(uc_engine* Uc, const ZydisDecodedInstruction& Instr, ZydisDecodedOperand* Operands, uint64_t Rip) {
     switch (Instr.mnemonic) {
-
     case ZYDIS_MNEMONIC_SHA1RNDS4: {
         XMM128 Dst, Src;
         if (!ReadXmm(Uc, Operands[0].reg.value, Dst)) return false;
@@ -459,8 +495,7 @@ bool TryEmulateCrypto(uc_engine* Uc, const ZydisDecodedInstruction& Instr, Zydis
         break;
     }
 
-    default:
-        return false;
+    default: return false;
     }
 
     return true;

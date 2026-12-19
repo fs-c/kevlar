@@ -1,7 +1,7 @@
 #include "nt/nt_status.h"
 
-const char* NtStatusName(uint32_t status) {
-    switch (status) {
+const char* NtStatusName(uint32_t Status) {
+    switch (Status) {
     case 0x00000000: return "STATUS_SUCCESS";
     case 0x00000102: return "STATUS_TIMEOUT";
     case 0x00000103: return "STATUS_PENDING";

@@ -34,7 +34,7 @@ struct ActionSpec {
 };
 
 const std::vector<ActionSpec>& Specs() {
-    static const std::vector<ActionSpec> specs = {
+    static const std::vector<ActionSpec> kSpecs = {
         { "process-start", 1, "NAME [pid=] [tid=] [parent=PID] [by=PID] [path=NT-PATH] [cmdline=TEXT]",
             { "pid", "tid", "parent", "by", "path", "cmdline" } },
         { "process-exit", 1, "PID", {} },
@@ -48,94 +48,95 @@ const std::vector<ActionSpec>& Specs() {
         { "read", 2, "DEVICE SIZE [by=PID]", { "by" } },
         { "write", 2, "DEVICE HEX [by=PID]", { "by" } },
     };
-    return specs;
+    return kSpecs;
 }
 
-const ActionSpec* FindSpec(const std::string& name) {
-    for (auto& spec : Specs())
-        if (name == spec.Name) return &spec;
+const ActionSpec* FindSpec(const std::string& Name) {
+    for (auto& Spec : Specs())
+        if (Name == Spec.Name) return &Spec;
     return nullptr;
 }
 
-std::optional<uint64_t> Number(const std::string& text) {
-    std::string_view view = text;
-    int base = 10;
-    if (view.starts_with("0x") || view.starts_with("0X")) {
-        view.remove_prefix(2);
-        base = 16;
+std::optional<uint64_t> Number(const std::string& Text) {
+    std::string_view View = Text;
+    int Base = 10;
+    if (View.starts_with("0x") || View.starts_with("0X")) {
+        View.remove_prefix(2);
+        Base = 16;
     }
-    uint64_t value = 0;
-    auto [end, error] = std::from_chars(view.data(), view.data() + view.size(), value, base);
-    if (view.empty() || error != std::errc() || end != view.data() + view.size()) return std::nullopt;
-    return value;
+    uint64_t Value = 0;
+    auto [End, Error] = std::from_chars(View.data(), View.data() + View.size(), Value, Base);
+    if (View.empty() || Error != std::errc() || End != View.data() + View.size()) return std::nullopt;
+    return Value;
 }
 
-std::optional<std::vector<uint8_t>> Hex(const std::string& text) {
-    if (text.size() % 2) return std::nullopt;
-    std::vector<uint8_t> bytes;
-    for (size_t i = 0; i < text.size(); i += 2) {
-        uint8_t byte;
-        auto [end, error] = std::from_chars(text.data() + i, text.data() + i + 2, byte, 16);
-        if (error != std::errc() || end != text.data() + i + 2) return std::nullopt;
-        bytes.push_back(byte);
+std::optional<std::vector<uint8_t>> Hex(const std::string& Text) {
+    if (Text.size() % 2) return std::nullopt;
+    std::vector<uint8_t> Bytes;
+    for (size_t I = 0; I < Text.size(); I += 2) {
+        uint8_t Byte;
+        auto [End, Error] = std::from_chars(Text.data() + I, Text.data() + I + 2, Byte, 16);
+        if (Error != std::errc() || End != Text.data() + I + 2) return std::nullopt;
+        Bytes.push_back(Byte);
     }
-    return bytes;
+    return Bytes;
 }
 
-std::string ToHex(const uint8_t* data, size_t size) {
-    static const char digits[] = "0123456789abcdef";
-    std::string text;
-    for (size_t i = 0; i < size; i++) {
-        text += digits[data[i] >> 4];
-        text += digits[data[i] & 15];
+std::string ToHex(const uint8_t* Data, size_t Size) {
+    static const char kDigits[] = "0123456789abcdef";
+    std::string Text;
+    for (size_t I = 0; I < Size; I++) {
+        Text += kDigits[Data[I] >> 4];
+        Text += kDigits[Data[I] & 15];
     }
-    return text;
+    return Text;
 }
 
 // Splits a line into words; "..." keeps spaces, also after key=. A # that starts a word outside
 // quotes starts a comment.
-std::optional<std::vector<std::string>> Words(const std::string& line) {
-    std::vector<std::string> words;
-    std::string word;
-    bool quoted = false, inWord = false;
-    for (char c : line) {
-        if (c == '"') {
-            quoted = !quoted;
-            inWord = true;
-        } else if (!quoted && !inWord && c == '#') {
+std::optional<std::vector<std::string>> Words(const std::string& Line) {
+    std::vector<std::string> Words;
+    std::string Word;
+    bool Quoted = false, InWord = false;
+    for (char C : Line) {
+        if (C == '"') {
+            Quoted = !Quoted;
+            InWord = true;
+        } else if (!Quoted && !InWord && C == '#') {
             break;
-        } else if (!quoted && (c == ' ' || c == '\t')) {
-            if (inWord) words.push_back(word);
-            word.clear();
-            inWord = false;
+        } else if (!Quoted && (C == ' ' || C == '\t')) {
+            if (InWord) Words.push_back(Word);
+            Word.clear();
+            InWord = false;
         } else {
-            word += c;
-            inWord = true;
+            Word += C;
+            InWord = true;
         }
     }
-    if (quoted) return std::nullopt;
-    if (inWord) words.push_back(word);
-    return words;
+    if (Quoted) return std::nullopt;
+    if (InWord) Words.push_back(Word);
+    return Words;
 }
 
 // Which arguments must be numbers.
 const std::set<std::string> kNumericKeys = { "pid", "tid", "parent", "by", "base", "size", "thread", "access", "kernel", "out" };
 
-std::string CheckStep(const Scenario::Step& step) {
-    auto spec = FindSpec(step.Action);
-    if (!spec) return "unknown action " + step.Action;
-    if ((int)step.Values.size() != spec->Values) return step.Action + " takes " + spec->Arguments;
-    for (auto& [key, value] : step.Named) {
-        if (!spec->Keys.contains(key)) return step.Action + " has no argument " + key;
-        if (kNumericKeys.contains(key) && !Number(value)) return key + " must be a number";
-        if (key == "in" && !Hex(value)) return "in must be hex bytes";
+std::string CheckStep(const Scenario::Step& Step) {
+    auto Spec = FindSpec(Step.Action);
+    if (!Spec) return "unknown action " + Step.Action;
+    if ((int)Step.Values.size() != Spec->Values) return Step.Action + " takes " + Spec->Arguments;
+    for (auto& [Key, Value] : Step.Named) {
+        if (!Spec->Keys.contains(Key)) return Step.Action + " has no argument " + Key;
+        if (kNumericKeys.contains(Key) && !Number(Value)) return Key + " must be a number";
+        if (Key == "in" && !Hex(Value)) return "in must be hex bytes";
     }
-    auto numberAt = [&](size_t i) { return Number(step.Values[i]).has_value(); };
-    const std::string& action = step.Action;
-    if ((action == "process-exit" || action == "thread-start" || action == "thread-exit" || action == "image-load" || action == "handle-open") && !numberAt(0))
-        return action + ": the first value must be an id";
-    if ((action == "ioctl" || action == "read") && !numberAt(1)) return action + ": the second value must be a number";
-    if (action == "write" && !Hex(step.Values[1])) return "write: the data must be hex bytes";
+    auto NumberAt = [&](size_t I) { return Number(Step.Values[I]).has_value(); };
+    const std::string& Action = Step.Action;
+    if ((Action == "process-exit" || Action == "thread-start" || Action == "thread-exit" || Action == "image-load" || Action == "handle-open") &&
+        !NumberAt(0))
+        return Action + ": the first value must be an id";
+    if ((Action == "ioctl" || Action == "read") && !NumberAt(1)) return Action + ": the second value must be a number";
+    if (Action == "write" && !Hex(Step.Values[1])) return "write: the data must be hex bytes";
     return "";
 }
 
@@ -145,28 +146,28 @@ std::mutex ResultLock;
 std::vector<std::string> Results;
 std::atomic<bool> Done = true;
 
-uint64_t Get(const Scenario::Step& step, const char* key, uint64_t fallback) {
-    auto it = step.Named.find(key);
-    return it == step.Named.end() ? fallback : *Number(it->second);
+uint64_t Get(const Scenario::Step& Step, const char* Key, uint64_t Fallback) {
+    auto It = Step.Named.find(Key);
+    return It == Step.Named.end() ? Fallback : *Number(It->second);
 }
 
-uint64_t Value(const Scenario::Step& step, size_t index) { return *Number(step.Values[index]); }
+uint64_t Value(const Scenario::Step& Step, size_t Index) { return *Number(Step.Values[Index]); }
 
 // Marks a process or thread object as ended, so that waits for it end.
-void Signal(uint64_t object) {
-    if (auto header = (_DISPATCHER_HEADER*)UnicornMem::UcToHost(object)) header->SignalState = 1;
+void Signal(uint64_t Object) {
+    if (auto Header = (_DISPATCHER_HEADER*)UnicornMem::UcToHost(Object)) Header->SignalState = 1;
 }
 
 // The device a name means: \Device\X, or a symbolic link such as \??\X, \DosDevices\X or \\.\X.
-uint64_t FindDevice(const std::string& name, std::wstring& canonical) {
-    auto wide = Widen(name);
-    std::wstring link = wide;
-    for (const wchar_t* prefix : { L"\\\\.\\", L"\\??\\", L"\\DosDevices\\", L"\\GLOBAL??\\" })
-        if (wide.starts_with(prefix)) link = L"\\DosDevices\\" + wide.substr(wcslen(prefix));
-    for (auto& candidate : { wide, link }) {
-        if (uint64_t device = DeviceTracker::FindByName(candidate)) {
-            canonical = candidate;
-            return device;
+uint64_t FindDevice(const std::string& Name, std::wstring& Canonical) {
+    auto Wide = Widen(Name);
+    std::wstring Link = Wide;
+    for (const wchar_t* Prefix : { L"\\\\.\\", L"\\??\\", L"\\DosDevices\\", L"\\GLOBAL??\\" })
+        if (Wide.starts_with(Prefix)) Link = L"\\DosDevices\\" + Wide.substr(wcslen(Prefix));
+    for (auto& Candidate : { Wide, Link }) {
+        if (uint64_t Device = DeviceTracker::FindByName(Candidate)) {
+            Canonical = Candidate;
+            return Device;
         }
     }
     return 0;
@@ -177,205 +178,206 @@ struct OpenFile {
 };
 std::map<std::pair<std::wstring, uint64_t>, OpenFile> OpenFiles; // by device and opening process
 
-std::string StatusText(NTSTATUS status) {
-    char text[16];
-    snprintf(text, sizeof(text), "0x%08x", (uint32_t)status);
-    return text;
+std::string StatusText(NTSTATUS Status) {
+    char Text[16];
+    snprintf(Text, sizeof(Text), "0x%08x", (uint32_t)Status);
+    return Text;
 }
 
 // Runs one step; adds what happened to the result.
-void RunStep(const Scenario::Step& step, Json::Object& result, std::string& summary) {
-    auto& action = step.Action;
-    uint64_t by = Get(step, "by", 4);
-    uint64_t byObject = by == 4 ? 0 : GetProcessObject(by);
-    if (by != 4 && !byObject) {
-        summary = "process " + std::to_string(by) + " (by=) does not exist";
-        result.Add("error", Json::String(summary));
+void RunStep(const Scenario::Step& Step, Json::Object& Result, std::string& Summary) {
+    auto& Action = Step.Action;
+    uint64_t By = Get(Step, "by", 4);
+    uint64_t ByObject = By == 4 ? 0 : GetProcessObject(By);
+    if (By != 4 && !ByObject) {
+        Summary = "process " + std::to_string(By) + " (by=) does not exist";
+        Result.Add("error", Json::String(Summary));
         return;
     }
-    UnicornThread::AsProcess context(byObject ? by : 0, byObject);
+    UnicornThread::AsProcess Context(ByObject ? By : 0, ByObject);
 
-    if (action == "process-start") {
-        ProcessTable::Process process;
-        process.Name = step.Values[0];
-        process.Pid = Get(step, "pid", 0);
-        process.Tid = Get(step, "tid", 0);
-        process.ParentPid = Get(step, "parent", by);
-        auto path = step.Named.contains("path") ? step.Named.at("path") : "\\Device\\HarddiskVolume3\\Program Files\\" + process.Name;
-        process.ImagePath = Widen(path);
-        process.StartedAfterBoot = GuestClock::InterruptTime();
-        std::string error;
-        std::vector<ProcessTable::Process> list;
-        if (!ProcessTable::Add({ process }, error, &list)) {
-            summary = error;
-            result.Add("error", Json::String(error));
+    if (Action == "process-start") {
+        ProcessTable::Process Process;
+        Process.Name = Step.Values[0];
+        Process.Pid = Get(Step, "pid", 0);
+        Process.Tid = Get(Step, "tid", 0);
+        Process.ParentPid = Get(Step, "parent", By);
+        auto Path = Step.Named.contains("path") ? Step.Named.at("path") : "\\Device\\HarddiskVolume3\\Program Files\\" + Process.Name;
+        Process.ImagePath = Widen(Path);
+        Process.StartedAfterBoot = GuestClock::InterruptTime();
+        std::string Error;
+        std::vector<ProcessTable::Process> List;
+        if (!ProcessTable::Add({ Process }, Error, &List)) {
+            Summary = Error;
+            Result.Add("error", Json::String(Error));
             return;
         }
-        auto& added = list[0];
+        auto& Added = List[0];
         // As on Windows: the images are mapped, then the process and its first thread are announced.
-        uint64_t imageBase = 0x7FF600000000ULL + (added.Pid << 20);
-        int calls = Callbacks::ImageLoaded(added.Pid, process.ImagePath, imageBase, 0x200000, false);
-        calls += Callbacks::ImageLoaded(added.Pid, L"\\Device\\HarddiskVolume3\\Windows\\System32\\ntdll.dll", 0x7FFB00000000ULL, 0x26C000, false);
-        Callbacks::ProcessStart start;
-        start.Pid = added.Pid;
-        start.Tid = added.Tid;
-        start.ParentPid = process.ParentPid;
-        start.ImagePath = process.ImagePath;
-        start.CommandLine = Widen(step.Named.contains("cmdline") ? step.Named.at("cmdline") : "\"" + path + "\"");
-        start.CreatingPid = by;
-        calls += Callbacks::ProcessStarted(start);
-        result.Add("pid", Json::Number(added.Pid)).Add("tid", Json::Number(added.Tid));
-        if (start.CreationStatus < 0) {
-            ProcessTable::Remove(added.Pid);
-            result.Add("denied", Json::String(StatusText(start.CreationStatus)));
-            summary = "denied with " + StatusText(start.CreationStatus);
+        uint64_t ImageBase = 0x7FF600000000ULL + (Added.Pid << 20);
+        int Calls = Callbacks::ImageLoaded(Added.Pid, Process.ImagePath, ImageBase, 0x200000, false);
+        Calls += Callbacks::ImageLoaded(Added.Pid, L"\\Device\\HarddiskVolume3\\Windows\\System32\\ntdll.dll", 0x7FFB00000000ULL, 0x26C000, false);
+        Callbacks::ProcessStart Start;
+        Start.Pid = Added.Pid;
+        Start.Tid = Added.Tid;
+        Start.ParentPid = Process.ParentPid;
+        Start.ImagePath = Process.ImagePath;
+        Start.CommandLine = Widen(Step.Named.contains("cmdline") ? Step.Named.at("cmdline") : "\"" + Path + "\"");
+        Start.CreatingPid = By;
+        Calls += Callbacks::ProcessStarted(Start);
+        Result.Add("pid", Json::Number(Added.Pid)).Add("tid", Json::Number(Added.Tid));
+        if (Start.CreationStatus < 0) {
+            ProcessTable::Remove(Added.Pid);
+            Result.Add("denied", Json::String(StatusText(Start.CreationStatus)));
+            Summary = "denied with " + StatusText(Start.CreationStatus);
         } else {
-            calls += Callbacks::ThreadStarted(added.Pid, added.Tid, true);
-            summary = "pid " + std::to_string(added.Pid) + ", tid " + std::to_string(added.Tid);
+            Calls += Callbacks::ThreadStarted(Added.Pid, Added.Tid, true);
+            Summary = "pid " + std::to_string(Added.Pid) + ", tid " + std::to_string(Added.Tid);
         }
-        result.Add("callbacks", Json::Number(calls));
-        summary += ", " + std::to_string(calls) + " callbacks";
-    } else if (action == "process-exit") {
-        uint64_t pid = Value(step, 0);
-        auto process = ProcessTable::FindByPid(pid);
-        if (!process || pid == 4) {
-            summary = "no such process";
-            result.Add("error", Json::String(summary));
+        Result.Add("callbacks", Json::Number(Calls));
+        Summary += ", " + std::to_string(Calls) + " callbacks";
+    } else if (Action == "process-exit") {
+        uint64_t Pid = Value(Step, 0);
+        auto Process = ProcessTable::FindByPid(Pid);
+        if (!Process || Pid == 4) {
+            Summary = "no such process";
+            Result.Add("error", Json::String(Summary));
             return;
         }
-        uint64_t eprocess = GetProcessObject(pid);
-        int calls = 0;
-        std::vector<uint64_t> threads = process->OtherThreads;
-        threads.push_back(process->Tid);
-        for (uint64_t tid : threads) {
-            uint64_t ethread = GetThreadObject(tid);
-            calls += Callbacks::ThreadStarted(pid, tid, false);
-            Apcs::ThreadEnding(ethread);
-            Signal(ethread);
+        uint64_t Eprocess = GetProcessObject(Pid);
+        int Calls = 0;
+        std::vector<uint64_t> Threads = Process->OtherThreads;
+        Threads.push_back(Process->Tid);
+        for (uint64_t Tid : Threads) {
+            uint64_t Ethread = GetThreadObject(Tid);
+            Calls += Callbacks::ThreadStarted(Pid, Tid, false);
+            Apcs::ThreadEnding(Ethread);
+            Signal(Ethread);
         }
-        calls += Callbacks::ProcessEnded(pid, eprocess, process->ParentPid ? process->ParentPid : 4);
-        ProcessTable::Remove(pid);
-        Signal(eprocess);
-        result.Add("callbacks", Json::Number(calls));
-        summary = std::to_string(calls) + " callbacks";
-    } else if (action == "thread-start") {
-        uint64_t pid = Value(step, 0);
-        uint64_t tid = ProcessTable::AddThread(pid, Get(step, "tid", 0));
-        if (!tid) {
-            summary = "no such process, or the id is taken";
-            result.Add("error", Json::String(summary));
+        Calls += Callbacks::ProcessEnded(Pid, Eprocess, Process->ParentPid ? Process->ParentPid : 4);
+        ProcessTable::Remove(Pid);
+        Signal(Eprocess);
+        Result.Add("callbacks", Json::Number(Calls));
+        Summary = std::to_string(Calls) + " callbacks";
+    } else if (Action == "thread-start") {
+        uint64_t Pid = Value(Step, 0);
+        uint64_t Tid = ProcessTable::AddThread(Pid, Get(Step, "tid", 0));
+        if (!Tid) {
+            Summary = "no such process, or the id is taken";
+            Result.Add("error", Json::String(Summary));
             return;
         }
-        int calls = Callbacks::ThreadStarted(pid, tid, true);
-        result.Add("tid", Json::Number(tid)).Add("callbacks", Json::Number(calls));
-        summary = "tid " + std::to_string(tid) + ", " + std::to_string(calls) + " callbacks";
-    } else if (action == "thread-exit") {
-        uint64_t tid = Value(step, 0);
-        auto process = ProcessTable::FindByTid(tid);
-        if (!process || process->Tid == tid) {
-            summary = "no such thread (main threads end with their process)";
-            result.Add("error", Json::String(summary));
+        int Calls = Callbacks::ThreadStarted(Pid, Tid, true);
+        Result.Add("tid", Json::Number(Tid)).Add("callbacks", Json::Number(Calls));
+        Summary = "tid " + std::to_string(Tid) + ", " + std::to_string(Calls) + " callbacks";
+    } else if (Action == "thread-exit") {
+        uint64_t Tid = Value(Step, 0);
+        auto Process = ProcessTable::FindByTid(Tid);
+        if (!Process || Process->Tid == Tid) {
+            Summary = "no such thread (main threads end with their process)";
+            Result.Add("error", Json::String(Summary));
             return;
         }
-        uint64_t ethread = GetThreadObject(tid);
-        int calls = Callbacks::ThreadStarted(process->Pid, tid, false);
-        ProcessTable::RemoveThread(tid);
-        Apcs::ThreadEnding(ethread);
-        Signal(ethread);
-        result.Add("callbacks", Json::Number(calls));
-        summary = std::to_string(calls) + " callbacks";
-    } else if (action == "image-load") {
-        uint64_t pid = Value(step, 0);
-        int calls = Callbacks::ImageLoaded(pid, Widen(step.Values[1]), Get(step, "base", 0x7FFA00000000ULL), Get(step, "size", 0x100000), pid == 4);
-        result.Add("callbacks", Json::Number(calls));
-        summary = std::to_string(calls) + " callbacks";
-    } else if (action == "handle-open") {
-        Callbacks::HandleOpen open;
-        open.Thread = step.Named.contains("thread");
-        open.TargetObject = open.Thread ? GetThreadObject(Get(step, "thread", 0)) : GetProcessObject(Value(step, 0));
-        if (!open.TargetObject) {
-            summary = "no such process or thread";
-            result.Add("error", Json::String(summary));
+        uint64_t Ethread = GetThreadObject(Tid);
+        int Calls = Callbacks::ThreadStarted(Process->Pid, Tid, false);
+        ProcessTable::RemoveThread(Tid);
+        Apcs::ThreadEnding(Ethread);
+        Signal(Ethread);
+        Result.Add("callbacks", Json::Number(Calls));
+        Summary = std::to_string(Calls) + " callbacks";
+    } else if (Action == "image-load") {
+        uint64_t Pid = Value(Step, 0);
+        int Calls = Callbacks::ImageLoaded(Pid, Widen(Step.Values[1]), Get(Step, "base", 0x7FFA00000000ULL), Get(Step, "size", 0x100000), Pid == 4);
+        Result.Add("callbacks", Json::Number(Calls));
+        Summary = std::to_string(Calls) + " callbacks";
+    } else if (Action == "handle-open") {
+        Callbacks::HandleOpen Open;
+        Open.Thread = Step.Named.contains("thread");
+        Open.TargetObject = Open.Thread ? GetThreadObject(Get(Step, "thread", 0)) : GetProcessObject(Value(Step, 0));
+        if (!Open.TargetObject) {
+            Summary = "no such process or thread";
+            Result.Add("error", Json::String(Summary));
             return;
         }
-        open.DesiredAccess = (uint32_t)Get(step, "access", 0x1FFFFF);
-        open.KernelHandle = Get(step, "kernel", 0) != 0;
-        int calls = Callbacks::HandleOpened(open);
-        char text[64];
-        snprintf(text, sizeof(text), "access 0x%x -> 0x%x", open.DesiredAccess, open.GrantedAccess);
-        result.Add("desired", Json::Hex(open.DesiredAccess)).Add("granted", Json::Hex(open.GrantedAccess)).Add("callbacks", Json::Number(calls));
-        summary = std::string(text) + ", " + std::to_string(calls) + " callbacks";
+        Open.DesiredAccess = (uint32_t)Get(Step, "access", 0x1FFFFF);
+        Open.KernelHandle = Get(Step, "kernel", 0) != 0;
+        int Calls = Callbacks::HandleOpened(Open);
+        char Text[64];
+        snprintf(Text, sizeof(Text), "access 0x%x -> 0x%x", Open.DesiredAccess, Open.GrantedAccess);
+        Result.Add("desired", Json::Hex(Open.DesiredAccess)).Add("granted", Json::Hex(Open.GrantedAccess)).Add("callbacks", Json::Number(Calls));
+        Summary = std::string(Text) + ", " + std::to_string(Calls) + " callbacks";
     } else {
-        std::wstring name;
-        uint64_t device = FindDevice(step.Values[0], name);
-        if (!device) {
-            summary = "no device " + step.Values[0];
-            result.Add("error", Json::String(summary));
+        std::wstring Name;
+        uint64_t Device = FindDevice(Step.Values[0], Name);
+        if (!Device) {
+            Summary = "no device " + Step.Values[0];
+            Result.Add("error", Json::String(Summary));
             return;
         }
-        auto key = std::make_pair(name, by);
-        IoManager::DispatchResult io = {};
-        if (action == "open") {
-            uint64_t file = IoManager::AllocateFileObject(UnicornEmu::PrimaryEngine, device);
-            io = IoManager::DispatchCreate(device, file);
-            if (io.Status >= 0) OpenFiles[key] = { device, file };
+        auto Key = std::make_pair(Name, By);
+        IoManager::DispatchResult Io = {};
+        if (Action == "open") {
+            uint64_t File = IoManager::AllocateFileObject(UnicornEmu::PrimaryEngine, Device);
+            Io = IoManager::DispatchCreate(Device, File);
+            if (Io.Status >= 0) OpenFiles[Key] = { Device, File };
         } else {
-            auto it = OpenFiles.find(key);
-            if (it == OpenFiles.end()) {
-                summary = "not open; use open first, with the same by=";
-                result.Add("error", Json::String(summary));
+            auto It = OpenFiles.find(Key);
+            if (It == OpenFiles.end()) {
+                Summary = "not open; use open first, with the same by=";
+                Result.Add("error", Json::String(Summary));
                 return;
             }
-            uint64_t file = it->second.File;
-            if (action == "close") {
-                IoManager::DispatchCleanup(device, file);
-                io = IoManager::DispatchClose(device, file);
-                OpenFiles.erase(it);
-            } else if (action == "ioctl") {
-                auto in = step.Named.contains("in") ? *Hex(step.Named.at("in")) : std::vector<uint8_t>();
-                std::vector<uint8_t> out(Get(step, "out", 0));
-                ULONG returned = 0;
-                io = IoManager::DispatchDeviceIoControl(device, file, (ULONG)Value(step, 1), in.data(), (ULONG)in.size(), out.data(), (ULONG)out.size(), &returned);
-                returned = std::min<ULONG>(returned, (ULONG)out.size());
-                result.Add("returned", Json::Number((uint64_t)returned)).Add("out", Json::String(ToHex(out.data(), returned)));
-            } else if (action == "read") {
-                std::vector<uint8_t> data(Value(step, 1));
-                ULONG read = 0;
-                io = IoManager::DispatchRead(device, file, data.data(), (ULONG)data.size(), 0, &read);
-                read = std::min<ULONG>(read, (ULONG)data.size());
-                result.Add("returned", Json::Number((uint64_t)read)).Add("data", Json::String(ToHex(data.data(), read)));
-            } else if (action == "write") {
-                auto data = *Hex(step.Values[1]);
-                ULONG written = 0;
-                io = IoManager::DispatchWrite(device, file, data.data(), (ULONG)data.size(), 0, &written);
-                result.Add("written", Json::Number((uint64_t)written));
+            uint64_t File = It->second.File;
+            if (Action == "close") {
+                IoManager::DispatchCleanup(Device, File);
+                Io = IoManager::DispatchClose(Device, File);
+                OpenFiles.erase(It);
+            } else if (Action == "ioctl") {
+                auto In = Step.Named.contains("in") ? *Hex(Step.Named.at("in")) : std::vector<uint8_t>();
+                std::vector<uint8_t> Out(Get(Step, "out", 0));
+                ULONG Returned = 0;
+                Io = IoManager::DispatchDeviceIoControl(
+                    Device, File, (ULONG)Value(Step, 1), In.data(), (ULONG)In.size(), Out.data(), (ULONG)Out.size(), &Returned);
+                Returned = std::min<ULONG>(Returned, (ULONG)Out.size());
+                Result.Add("returned", Json::Number((uint64_t)Returned)).Add("out", Json::String(ToHex(Out.data(), Returned)));
+            } else if (Action == "read") {
+                std::vector<uint8_t> Data(Value(Step, 1));
+                ULONG Read = 0;
+                Io = IoManager::DispatchRead(Device, File, Data.data(), (ULONG)Data.size(), 0, &Read);
+                Read = std::min<ULONG>(Read, (ULONG)Data.size());
+                Result.Add("returned", Json::Number((uint64_t)Read)).Add("data", Json::String(ToHex(Data.data(), Read)));
+            } else if (Action == "write") {
+                auto Data = *Hex(Step.Values[1]);
+                ULONG Written = 0;
+                Io = IoManager::DispatchWrite(Device, File, Data.data(), (ULONG)Data.size(), 0, &Written);
+                Result.Add("written", Json::Number((uint64_t)Written));
             }
         }
-        result.Add("status", Json::String(StatusText(io.Status))).Add("information", Json::Number((uint64_t)io.Information));
-        if (io.TimedOut) result.Add("timed_out", Json::Bool(true));
-        summary = "status " + StatusText(io.Status) + (io.TimedOut ? " (timed out)" : "");
+        Result.Add("status", Json::String(StatusText(Io.Status))).Add("information", Json::Number((uint64_t)Io.Information));
+        if (Io.TimedOut) Result.Add("timed_out", Json::Bool(true));
+        Summary = "status " + StatusText(Io.Status) + (Io.TimedOut ? " (timed out)" : "");
     }
 }
 
-void Run(std::vector<Scenario::Step> steps) {
+void Run(std::vector<Scenario::Step> Steps) {
     Logger::MarkThreadStart("scenario");
-    int64_t start = GuestClock::InterruptTime();
-    for (auto& step : steps) {
-        int64_t deadline = start + (int64_t)(step.Seconds * 10'000'000);
-        GuestClock::SleepUntil(deadline);
-        std::string words = step.Action;
-        for (auto& value : step.Values) words += " " + value;
-        for (auto& [key, value] : step.Named) words += " " + key + "=" + value;
-        Logger::Log("{CYN}[scenario %.3gs] %s{RESET}\n", step.Seconds, words.c_str());
+    int64_t Start = GuestClock::InterruptTime();
+    for (auto& Step : Steps) {
+        int64_t Deadline = Start + (int64_t)(Step.Seconds * 10'000'000);
+        GuestClock::SleepUntil(Deadline);
+        std::string Words = Step.Action;
+        for (auto& Value : Step.Values) Words += " " + Value;
+        for (auto& [Key, Value] : Step.Named) Words += " " + Key + "=" + Value;
+        Logger::Log("{CYN}[scenario %.3gs] %s{RESET}\n", Step.Seconds, Words.c_str());
 
-        Json::Object result;
-        result.Add("line", Json::Number(step.Line)).Add("seconds", Json::Number(step.Seconds)).Add("step", Json::String(words));
-        std::string summary;
-        RunStep(step, result, summary);
-        Logger::Log("{CYN}[scenario %.3gs] %s: %s{RESET}\n", step.Seconds, step.Action.c_str(), summary.c_str());
-        Events::Emit("scenario", result);
+        Json::Object Result;
+        Result.Add("line", Json::Number(Step.Line)).Add("seconds", Json::Number(Step.Seconds)).Add("step", Json::String(Words));
+        std::string Summary;
+        RunStep(Step, Result, Summary);
+        Logger::Log("{CYN}[scenario %.3gs] %s: %s{RESET}\n", Step.Seconds, Step.Action.c_str(), Summary.c_str());
+        Events::Emit("scenario", Result);
         std::lock_guard Guard(ResultLock);
-        Results.push_back(result.Str());
+        Results.push_back(Result.Str());
     }
     Logger::Log("{CYN}[scenario] done{RESET}\n");
     Logger::MarkThreadEnd("scenario");
@@ -384,70 +386,68 @@ void Run(std::vector<Scenario::Step> steps) {
 
 }
 
-std::optional<std::vector<Scenario::Step>> Scenario::Parse(const std::string& text, std::string& error) {
-    std::vector<Step> steps;
-    std::istringstream lines(text);
-    std::string line;
-    double previous = 0;
-    for (int number = 1; std::getline(lines, line); number++) {
-        auto fail = [&](const std::string& message) {
-            error = "line " + std::to_string(number) + ": " + message;
+std::optional<std::vector<Scenario::Step>> Scenario::Parse(const std::string& Text, std::string& Error) {
+    std::vector<Step> Steps;
+    std::istringstream Lines(Text);
+    std::string Line;
+    double Previous = 0;
+    for (int Number = 1; std::getline(Lines, Line); Number++) {
+        auto Fail = [&](const std::string& Message) {
+            Error = "line " + std::to_string(Number) + ": " + Message;
             return std::nullopt;
         };
-        auto words = Words(line);
-        if (!words) return fail("unterminated quote");
-        if (words->empty()) continue;
-        if (words->size() < 2) return fail("a step is TIME ACTION ...");
+        auto LineWords = Words(Line);
+        if (!LineWords) return Fail("unterminated quote");
+        if (LineWords->empty()) continue;
+        if (LineWords->size() < 2) return Fail("a step is TIME ACTION ...");
 
-        Step step;
-        step.Line = number;
-        auto& time = (*words)[0];
-        bool relative = time.starts_with('+');
-        char* end = nullptr;
-        double seconds = strtod(time.c_str() + relative, &end);
-        if (end == time.c_str() + relative || *end || seconds < 0) return fail("invalid time " + time);
-        step.Seconds = relative ? previous + seconds : seconds;
-        if (step.Seconds < previous) return fail("steps must be in order");
-        previous = step.Seconds;
+        Step Step;
+        Step.Line = Number;
+        auto& Time = (*LineWords)[0];
+        bool Relative = Time.starts_with('+');
+        char* End = nullptr;
+        double Seconds = strtod(Time.c_str() + Relative, &End);
+        if (End == Time.c_str() + Relative || *End || Seconds < 0) return Fail("invalid time " + Time);
+        Step.Seconds = Relative ? Previous + Seconds : Seconds;
+        if (Step.Seconds < Previous) return Fail("steps must be in order");
+        Previous = Step.Seconds;
 
-        step.Action = (*words)[1];
-        for (size_t i = 2; i < words->size(); i++) {
-            auto& word = (*words)[i];
-            auto equals = word.find('=');
-            if (equals != std::string::npos && equals > 0 && word.find('\\') > equals)
-                step.Named[word.substr(0, equals)] = word.substr(equals + 1);
-            else
-                step.Values.push_back(word);
+        Step.Action = (*LineWords)[1];
+        for (size_t I = 2; I < LineWords->size(); I++) {
+            auto& Word = (*LineWords)[I];
+            auto Equals = Word.find('=');
+            if (Equals != std::string::npos && Equals > 0 && Word.find('\\') > Equals) Step.Named[Word.substr(0, Equals)] = Word.substr(Equals + 1);
+            else Step.Values.push_back(Word);
         }
-        if (auto problem = CheckStep(step); !problem.empty()) return fail(problem);
-        steps.push_back(step);
+        if (auto Problem = CheckStep(Step); !Problem.empty()) return Fail(Problem);
+        Steps.push_back(Step);
     }
-    return steps;
+    return Steps;
 }
 
-std::optional<std::vector<Scenario::Step>> Scenario::ParseFile(const std::string& path, std::string& error) {
-    std::ifstream file(path);
-    if (!file) {
-        error = "cannot read " + path;
+std::optional<std::vector<Scenario::Step>> Scenario::ParseFile(const std::string& Path, std::string& Error) {
+    std::ifstream File(Path);
+    if (!File) {
+        Error = "cannot read " + Path;
         return std::nullopt;
     }
-    std::stringstream text;
-    text << file.rdbuf();
-    auto steps = Parse(text.str(), error);
-    if (!steps) error = path + ": " + error;
-    return steps;
+    std::stringstream Text;
+    Text << File.rdbuf();
+    auto Steps = Parse(Text.str(), Error);
+    if (!Steps) Error = Path + ": " + Error;
+    return Steps;
 }
 
 std::string Scenario::Help() {
-    std::string text;
-    for (auto& spec : Specs()) text += std::string("  ") + spec.Name + " " + spec.Arguments + "\n";
-    return text;
+    std::string Text;
+    for (auto& Spec : Specs()) Text += std::string("  ") + Spec.Name + " " + Spec.Arguments + "\n";
+    return Text;
 }
 
-void Scenario::Start(std::vector<Step> steps) {
-    if (steps.empty()) return;
+void Scenario::Start(std::vector<Step> Steps) {
+    if (Steps.empty()) return;
     Done = false;
-    std::thread(Run, std::move(steps)).detach();
+    std::thread(Run, std::move(Steps)).detach();
 }
 
 bool Scenario::Finished() { return Done; }

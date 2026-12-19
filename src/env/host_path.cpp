@@ -4,38 +4,38 @@
 
 namespace fs = std::filesystem;
 
-bool EatPrefix(std::wstring_view& s, std::wstring_view prefix) {
-    if (s.size() < prefix.size() || _wcsnicmp(s.data(), prefix.data(), prefix.size()) != 0) return false;
-    s.remove_prefix(prefix.size());
+bool EatPrefix(std::wstring_view& S, std::wstring_view Prefix) {
+    if (S.size() < Prefix.size() || _wcsnicmp(S.data(), Prefix.data(), Prefix.size()) != 0) return false;
+    S.remove_prefix(Prefix.size());
     return true;
 }
 
-std::vector<std::wstring> SplitPath(std::wstring_view path, bool slashSeparates) {
-    std::vector<std::wstring> parts(1);
-    for (wchar_t c : path) {
-        if (c == L'\\' || (slashSeparates && c == L'/')) {
-            if (!parts.back().empty()) parts.emplace_back();
+std::vector<std::wstring> SplitPath(std::wstring_view Path, bool SlashSeparates) {
+    std::vector<std::wstring> Parts(1);
+    for (wchar_t C : Path) {
+        if (C == L'\\' || (SlashSeparates && C == L'/')) {
+            if (!Parts.back().empty()) Parts.emplace_back();
         } else {
-            parts.back() += c;
+            Parts.back() += C;
         }
     }
-    if (parts.back().empty()) parts.pop_back();
-    return parts;
+    if (Parts.back().empty()) Parts.pop_back();
+    return Parts;
 }
 
-fs::path ResolveIgnoringCase(fs::path path, const std::vector<std::string>& components) {
-    for (auto& component : components) {
-        std::error_code ec;
-        fs::path next = path / component;
-        if (!fs::exists(next, ec)) {
-            for (auto& entry : fs::directory_iterator(path, ec)) {
-                if (_stricmp(entry.path().filename().c_str(), component.c_str()) == 0) {
-                    next = entry.path();
+fs::path ResolveIgnoringCase(fs::path Path, const std::vector<std::string>& Components) {
+    for (auto& Component : Components) {
+        std::error_code Ec;
+        fs::path Next = Path / Component;
+        if (!fs::exists(Next, Ec)) {
+            for (auto& Entry : fs::directory_iterator(Path, Ec)) {
+                if (_stricmp(Entry.path().filename().c_str(), Component.c_str()) == 0) {
+                    Next = Entry.path();
                     break;
                 }
             }
         }
-        path = next;
+        Path = Next;
     }
-    return path;
+    return Path;
 }

@@ -57,8 +57,8 @@ static NTSTATUS ReadSectionContents(HANDLE FileHandle, bool AsImage, std::vector
     return STATUS_SUCCESS;
 }
 
-NTSTATUS h_ZwCreateSection(PHANDLE SectionHandle, ACCESS_MASK DesiredAccess, OBJECT_ATTRIBUTES* ObjectAttributes,
-    PLARGE_INTEGER MaximumSize, ULONG SectionPageProtection, ULONG AllocationAttributes, HANDLE FileHandle) {
+NTSTATUS h_ZwCreateSection(PHANDLE SectionHandle, ACCESS_MASK DesiredAccess, OBJECT_ATTRIBUTES* ObjectAttributes, PLARGE_INTEGER MaximumSize,
+    ULONG SectionPageProtection, ULONG AllocationAttributes, HANDLE FileHandle) {
     constexpr ULONG kSecImage = 0x1000000;
     auto HostHandle = UcPtr(SectionHandle);
     auto HostSize = UcPtr(MaximumSize);
@@ -69,16 +69,13 @@ NTSTATUS h_ZwCreateSection(PHANDLE SectionHandle, ACCESS_MASK DesiredAccess, OBJ
     else if (HostSize && HostSize->QuadPart > 0 && HostSize->QuadPart <= 0x40000000) Contents.resize(HostSize->QuadPart);
     size_t Size = Contents.size();
     *HostHandle = Status == STATUS_SUCCESS ? SectionHandleManager::AllocateHandle(std::move(Contents)) : nullptr;
-    Logger::Log("{BLU}\tZwCreateSection: file=%p attributes=0x%x -> %08x section=%p size=0x%zx{RESET}\n",
-        FileHandle, AllocationAttributes, Status, *HostHandle, Size);
+    Logger::Log("{BLU}\tZwCreateSection: file=%p attributes=0x%x -> %08x section=%p size=0x%zx{RESET}\n", FileHandle, AllocationAttributes, Status,
+        *HostHandle, Size);
     return Status;
 }
 
-NTSTATUS h_ZwMapViewOfSection(
-    HANDLE SectionHandle, HANDLE ProcessHandle, PVOID* BaseAddress,
-    uint64_t ZeroBits, uint64_t CommitSize, PLARGE_INTEGER SectionOffset,
-    uint64_t* ViewSize, uint32_t InheritDisposition, ULONG AllocationType, ULONG Win32Protect)
-{
+NTSTATUS h_ZwMapViewOfSection(HANDLE SectionHandle, HANDLE ProcessHandle, PVOID* BaseAddress, uint64_t ZeroBits, uint64_t CommitSize,
+    PLARGE_INTEGER SectionOffset, uint64_t* ViewSize, uint32_t InheritDisposition, ULONG AllocationType, ULONG Win32Protect) {
     auto HostBaseAddress = UcPtr(BaseAddress);
     auto HostViewSize = UcPtr(ViewSize);
     auto HostOffset = UcPtr(SectionOffset);
@@ -111,8 +108,7 @@ NTSTATUS h_ZwMapViewOfSection(
     return STATUS_SUCCESS;
 }
 
-NTSTATUS h_ZwUnmapViewOfSection(HANDLE ProcessHandle, PVOID BaseAddress)
-{
+NTSTATUS h_ZwUnmapViewOfSection(HANDLE ProcessHandle, PVOID BaseAddress) {
     {
         std::lock_guard Guard(SectionLock);
         if (!MappedViews.erase((uint64_t)BaseAddress)) return STATUS_NOT_MAPPED_VIEW;
@@ -122,41 +118,30 @@ NTSTATUS h_ZwUnmapViewOfSection(HANDLE ProcessHandle, PVOID BaseAddress)
     return STATUS_SUCCESS;
 }
 
-NTSTATUS h_ZwProtectVirtualMemory(
-    HANDLE ProcessHandle, PVOID* BaseAddress, uint64_t* RegionSize,
-    ULONG NewProtect, PULONG OldProtect)
-{
+NTSTATUS h_ZwProtectVirtualMemory(HANDLE ProcessHandle, PVOID* BaseAddress, uint64_t* RegionSize, ULONG NewProtect, PULONG OldProtect) {
     Logger::Log("{BLU}\tZwProtectVirtualMemory: handle=%p protect=%08x{RESET}\n", ProcessHandle, NewProtect);
     if (auto Host = UcPtr(OldProtect)) *Host = PAGE_READWRITE;
     return STATUS_SUCCESS;
 }
 
-NTSTATUS h_ZwLockVirtualMemory(
-    HANDLE ProcessHandle, PVOID* BaseAddress, uint64_t* RegionSize, ULONG MapType)
-{
+NTSTATUS h_ZwLockVirtualMemory(HANDLE ProcessHandle, PVOID* BaseAddress, uint64_t* RegionSize, ULONG MapType) {
     Logger::Log("{BLU}\tZwLockVirtualMemory: handle=%p{RESET}\n", ProcessHandle);
     return STATUS_SUCCESS;
 }
 
-NTSTATUS h_ZwUnlockVirtualMemory(
-    HANDLE ProcessHandle, PVOID* BaseAddress, uint64_t* RegionSize, ULONG MapType)
-{
+NTSTATUS h_ZwUnlockVirtualMemory(HANDLE ProcessHandle, PVOID* BaseAddress, uint64_t* RegionSize, ULONG MapType) {
     Logger::Log("{BLU}\tZwUnlockVirtualMemory: handle=%p{RESET}\n", ProcessHandle);
     return STATUS_SUCCESS;
 }
 
-NTSTATUS h_ZwFlushInstructionCache(
-    HANDLE ProcessHandle, void* BaseAddress, uint64_t Length)
-{
+NTSTATUS h_ZwFlushInstructionCache(HANDLE ProcessHandle, void* BaseAddress, uint64_t Length) {
     Logger::Log("{BLU}\tZwFlushInstructionCache: handle=%p base=%p{RESET}\n", ProcessHandle, BaseAddress);
     return STATUS_SUCCESS;
 }
 
 // There is one address space. Memory allocated in any process is mapped in user space there.
 NTSTATUS h_ZwAllocateVirtualMemory(
-    HANDLE ProcessHandle, PVOID* BaseAddress, uint64_t ZeroBits,
-    uint64_t* RegionSize, ULONG AllocationType, ULONG Protect)
-{
+    HANDLE ProcessHandle, PVOID* BaseAddress, uint64_t ZeroBits, uint64_t* RegionSize, ULONG AllocationType, ULONG Protect) {
     auto HostBase = UcPtr(BaseAddress);
     auto HostSize = UcPtr(RegionSize);
     if (!HostBase || !HostSize || !*HostSize || *HostSize > 0x40000000) return STATUS_INVALID_PARAMETER;
@@ -174,14 +159,12 @@ NTSTATUS h_ZwAllocateVirtualMemory(
     if (*HostBase) Gaps::Report(Gaps::Kind::Ignored, "ZwAllocateVirtualMemory base address", Gaps::Text("requested %p", *HostBase));
     *HostBase = (PVOID)Address;
     *HostSize = Size;
-    Logger::Log("{BLU}\tZwAllocateVirtualMemory: handle=%p size=0x%llx type=%08x protect=%08x -> 0x%llx{RESET}\n",
-        ProcessHandle, Size, AllocationType, Protect, Address);
+    Logger::Log("{BLU}\tZwAllocateVirtualMemory: handle=%p size=0x%llx type=%08x protect=%08x -> 0x%llx{RESET}\n", ProcessHandle, Size,
+        AllocationType, Protect, Address);
     return STATUS_SUCCESS;
 }
 
-NTSTATUS h_ZwFreeVirtualMemory(
-    HANDLE ProcessHandle, PVOID* BaseAddress, uint64_t* RegionSize, ULONG FreeType)
-{
+NTSTATUS h_ZwFreeVirtualMemory(HANDLE ProcessHandle, PVOID* BaseAddress, uint64_t* RegionSize, ULONG FreeType) {
     auto HostBase = UcPtr(BaseAddress);
     Logger::Log("{BLU}\tZwFreeVirtualMemory: handle=%p base=%p type=%08x{RESET}\n", ProcessHandle, HostBase ? *HostBase : nullptr, FreeType);
     return STATUS_SUCCESS;
@@ -191,36 +174,28 @@ static NTSTATUS CopyGuestMemory(void* Target, void* Source, uint64_t Size, uint6
     constexpr NTSTATUS kPartialCopy = (NTSTATUS)0x8000000D;
     std::vector<uint8_t> Data(std::min<uint64_t>(Size, 0x10000000));
     auto Uc = CurrentEngine();
-    bool Ok = Data.size() == Size && uc_mem_read(Uc, (uint64_t)Source, Data.data(), Size) == UC_ERR_OK
-        && uc_mem_write(Uc, (uint64_t)Target, Data.data(), Size) == UC_ERR_OK;
+    bool Ok = Data.size() == Size && uc_mem_read(Uc, (uint64_t)Source, Data.data(), Size) == UC_ERR_OK &&
+              uc_mem_write(Uc, (uint64_t)Target, Data.data(), Size) == UC_ERR_OK;
     if (auto Host = UcPtr(Copied)) *Host = Ok ? Size : 0;
     return Ok ? STATUS_SUCCESS : kPartialCopy;
 }
 
-NTSTATUS h_ZwReadVirtualMemory(
-    HANDLE ProcessHandle, void* BaseAddress, void* Buffer,
-    uint64_t BufferSize, uint64_t* NumberOfBytesRead)
-{
+NTSTATUS h_ZwReadVirtualMemory(HANDLE ProcessHandle, void* BaseAddress, void* Buffer, uint64_t BufferSize, uint64_t* NumberOfBytesRead) {
     NTSTATUS Status = CopyGuestMemory(Buffer, BaseAddress, BufferSize, NumberOfBytesRead);
     Logger::Log("{BLU}\tZwReadVirtualMemory: handle=%p base=%p size=%llu -> %08x{RESET}\n", ProcessHandle, BaseAddress, BufferSize, Status);
     return Status;
 }
 
-NTSTATUS h_ZwWriteVirtualMemory(
-    HANDLE ProcessHandle, void* BaseAddress, void* Buffer,
-    uint64_t BufferSize, uint64_t* NumberOfBytesWritten)
-{
+NTSTATUS h_ZwWriteVirtualMemory(HANDLE ProcessHandle, void* BaseAddress, void* Buffer, uint64_t BufferSize, uint64_t* NumberOfBytesWritten) {
     NTSTATUS Status = CopyGuestMemory(BaseAddress, Buffer, BufferSize, NumberOfBytesWritten);
     Logger::Log("{BLU}\tZwWriteVirtualMemory: handle=%p base=%p size=%llu -> %08x{RESET}\n", ProcessHandle, BaseAddress, BufferSize, Status);
     return Status;
 }
 
-NTSTATUS h_ZwDuplicateObject(
-    HANDLE SourceProcessHandle, HANDLE SourceHandle,
-    HANDLE TargetProcessHandle, PHANDLE TargetHandle,
-    ACCESS_MASK DesiredAccess, ULONG HandleAttributes, ULONG Options)
-{
-    Gaps::Report(Gaps::Kind::Invented, "ZwDuplicateObject", Gaps::Text("src=%p dst=%p, returning a placeholder handle", SourceHandle, TargetProcessHandle));
+NTSTATUS h_ZwDuplicateObject(HANDLE SourceProcessHandle, HANDLE SourceHandle, HANDLE TargetProcessHandle, PHANDLE TargetHandle,
+    ACCESS_MASK DesiredAccess, ULONG HandleAttributes, ULONG Options) {
+    Gaps::Report(
+        Gaps::Kind::Invented, "ZwDuplicateObject", Gaps::Text("src=%p dst=%p, returning a placeholder handle", SourceHandle, TargetProcessHandle));
     if (auto Host = UcPtr(TargetHandle)) *Host = (HANDLE)0x3000;
     return STATUS_SUCCESS;
 }

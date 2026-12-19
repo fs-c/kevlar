@@ -1,44 +1,35 @@
 #include "nt/common.h"
 #include "kernel/ex/ex_pool.h"
 
-void* hM_AllocPoolTag(uint32_t pooltype, size_t size, ULONG tag) {
+void* h_ExAllocatePoolWithTag(uint32_t Pooltype, size_t Size, ULONG Tag) {
     __try {
-        return (void*)UnicornMem::AllocatePoolWithTag(CurrentEngine(), size, tag);
+        return (void*)UnicornMem::AllocatePoolWithTag(CurrentEngine(), Size, Tag);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         char TagStr[5] = {};
-        memcpy(TagStr, &tag, 4);
-        Logger::Log("{RED}ExAllocatePoolWithTag EXCEPTION 0x%08x: size=0x%llx tag='%s'{RESET}\n",
-            GetExceptionCode(), (uint64_t)size, TagStr);
+        memcpy(TagStr, &Tag, 4);
+        Logger::Log("{RED}ExAllocatePoolWithTag EXCEPTION 0x%08x: size=0x%llx tag='%s'{RESET}\n", GetExceptionCode(), (uint64_t)Size, TagStr);
         return nullptr;
     }
 }
 
-void* hM_AllocPool(uint32_t pooltype, size_t size) {
+void* h_ExAllocatePool(uint32_t Pooltype, size_t Size) {
     __try {
-        return (void*)UnicornMem::AllocatePool(CurrentEngine(), size);
+        return (void*)UnicornMem::AllocatePool(CurrentEngine(), Size);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
-        Logger::Log("{RED}ExAllocatePool EXCEPTION 0x%08x: size=0x%llx{RESET}\n",
-            GetExceptionCode(), (uint64_t)size);
+        Logger::Log("{RED}ExAllocatePool EXCEPTION 0x%08x: size=0x%llx{RESET}\n", GetExceptionCode(), (uint64_t)Size);
         return nullptr;
     }
 }
 
-void h_DeAllocPoolTag(uintptr_t ptr, ULONG tag) {
-    UnicornMem::FreePool(CurrentEngine(), (uint64_t)ptr);
-    return;
-}
+void h_DeAllocPoolTag(uintptr_t Ptr, ULONG Tag) { UnicornMem::FreePool(CurrentEngine(), (uint64_t)Ptr); }
 
-void h_DeAllocPool(uintptr_t ptr) {
-    UnicornMem::FreePool(CurrentEngine(), (uint64_t)ptr);
-    return;
-}
+void h_DeAllocPool(uintptr_t Ptr) { UnicornMem::FreePool(CurrentEngine(), (uint64_t)Ptr); }
 
 void* h_ExAllocatePool2(uint64_t Flags, size_t NumberOfBytes, ULONG Tag) {
     __try {
         return (void*)UnicornMem::AllocatePoolWithTag(CurrentEngine(), NumberOfBytes, Tag);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
-        Logger::Log("{RED}ExAllocatePool2 EXCEPTION 0x%08x: size=0x%llx{RESET}\n",
-            GetExceptionCode(), (uint64_t)NumberOfBytes);
+        Logger::Log("{RED}ExAllocatePool2 EXCEPTION 0x%08x: size=0x%llx{RESET}\n", GetExceptionCode(), (uint64_t)NumberOfBytes);
         return nullptr;
     }
 }
@@ -47,8 +38,7 @@ void* h_ExAllocatePool3(uint64_t Flags, size_t NumberOfBytes, ULONG Tag, PVOID E
     __try {
         return (void*)UnicornMem::AllocatePoolWithTag(CurrentEngine(), NumberOfBytes, Tag);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
-        Logger::Log("{RED}ExAllocatePool3 EXCEPTION 0x%08x: size=0x%llx{RESET}\n",
-            GetExceptionCode(), (uint64_t)NumberOfBytes);
+        Logger::Log("{RED}ExAllocatePool3 EXCEPTION 0x%08x: size=0x%llx{RESET}\n", GetExceptionCode(), (uint64_t)NumberOfBytes);
         return nullptr;
     }
 }
@@ -57,8 +47,7 @@ PVOID h_ExAllocatePoolZero(uint32_t PoolType, size_t NumberOfBytes) {
     __try {
         return (void*)UnicornMem::AllocatePool(CurrentEngine(), NumberOfBytes);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
-        Logger::Log("{RED}ExAllocatePoolZero EXCEPTION 0x%08x: size=0x%llx{RESET}\n",
-            GetExceptionCode(), (uint64_t)NumberOfBytes);
+        Logger::Log("{RED}ExAllocatePoolZero EXCEPTION 0x%08x: size=0x%llx{RESET}\n", GetExceptionCode(), (uint64_t)NumberOfBytes);
         return nullptr;
     }
 }

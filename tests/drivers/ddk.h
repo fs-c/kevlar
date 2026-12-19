@@ -19,11 +19,26 @@ typedef __WCHAR_TYPE__ WCHAR;
 #define STATUS_OBJECT_NAME_NOT_FOUND ((NTSTATUS)0xC0000034)
 #define STATUS_INTEGER_DIVIDE_BY_ZERO ((NTSTATUS)0xC0000094)
 
-typedef struct { USHORT Length, MaximumLength; WCHAR* Buffer; } UNICODE_STRING;
-typedef struct { ULONG Length; HANDLE RootDirectory; UNICODE_STRING* ObjectName; ULONG Attributes; PVOID Security[2]; } OBJECT_ATTRIBUTES;
-typedef struct { ULONG64 Status, Information; } IO_STATUS_BLOCK;
-typedef struct { HANDLE UniqueProcess, UniqueThread; } CLIENT_ID;
-typedef struct { ULONG64 Opaque[8]; } KEVENT, KMUTEX, KDPC, KTIMER; // at least as large as the real ones
+typedef struct {
+    USHORT Length, MaximumLength;
+    WCHAR* Buffer;
+} UNICODE_STRING;
+typedef struct {
+    ULONG Length;
+    HANDLE RootDirectory;
+    UNICODE_STRING* ObjectName;
+    ULONG Attributes;
+    PVOID Security[2];
+} OBJECT_ATTRIBUTES;
+typedef struct {
+    ULONG64 Status, Information;
+} IO_STATUS_BLOCK;
+typedef struct {
+    HANDLE UniqueProcess, UniqueThread;
+} CLIENT_ID;
+typedef struct {
+    ULONG64 Opaque[8];
+} KEVENT, KMUTEX, KDPC, KTIMER; // at least as large as the real ones
 
 __declspec(dllimport) ULONG DbgPrint(const char*, ...);
 __declspec(dllimport) void RtlInitUnicodeString(UNICODE_STRING*, const WCHAR*);
@@ -65,20 +80,28 @@ __declspec(dllimport) HANDLE PsGetCurrentThreadId(void);
 __declspec(dllimport) void KeInitializeApc(PVOID, PVOID, int, PVOID, PVOID, PVOID, char, PVOID);
 __declspec(dllimport) BOOLEAN KeInsertQueueApc(PVOID, PVOID, PVOID, long);
 
-typedef struct { ULONG ExceptionCode, ExceptionFlags; PVOID ExceptionRecord, ExceptionAddress; ULONG NumberParameters; ULONG64 ExceptionInformation[15]; } EXCEPTION_RECORD;
-typedef struct { EXCEPTION_RECORD* ExceptionRecord; UCHAR* ContextRecord; } EXCEPTION_POINTERS;
+typedef struct {
+    ULONG ExceptionCode, ExceptionFlags;
+    PVOID ExceptionRecord, ExceptionAddress;
+    ULONG NumberParameters;
+    ULONG64 ExceptionInformation[15];
+} EXCEPTION_RECORD;
+typedef struct {
+    EXCEPTION_RECORD* ExceptionRecord;
+    UCHAR* ContextRecord;
+} EXCEPTION_POINTERS;
 
 #define EXCEPTION_EXECUTE_HANDLER 1
 #define EXCEPTION_CONTINUE_SEARCH 0
 #define EXCEPTION_CONTINUE_EXECUTION (-1)
 
 // Ends DriverEntry with an error that names the line.
-#define CHECK(condition) \
-    do { \
-        if (!(condition)) { \
-            DbgPrint("FAILED: %s:%d: %s\n", __FILE__, __LINE__, #condition); \
-            return STATUS_UNSUCCESSFUL; \
-        } \
+#define CHECK(condition)                                                                                                                             \
+    do {                                                                                                                                             \
+        if (!(condition)) {                                                                                                                          \
+            DbgPrint("FAILED: %s:%d: %s\n", __FILE__, __LINE__, #condition);                                                                         \
+            return STATUS_UNSUCCESSFUL;                                                                                                              \
+        }                                                                                                                                            \
     } while (0)
 
 static inline OBJECT_ATTRIBUTES ObjectAttributes(UNICODE_STRING* name) {

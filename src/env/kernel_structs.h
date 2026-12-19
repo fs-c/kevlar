@@ -18,7 +18,7 @@ void SetDriverIdentity(const DriverIdentity& Identity);
 const DriverIdentity& GetDriverIdentity();
 
 // Creates the registry key of the driver's service.
-bool CreateServiceKey(const DriverIdentity& Identity);
+bool CreateServiceKey(const DriverIdentity& Driver);
 
 // Fills the structures that UnicornEmu::MapKernelStructs() maps. The driver has to be mapped.
 bool PopulateKernelStructs(PEFile* Driver);

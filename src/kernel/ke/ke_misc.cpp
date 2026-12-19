@@ -6,15 +6,11 @@
 
 _ETHREAD* h_KeGetCurrentThread() { return UnicornThread::GetCurrentEthread(); }
 
-uint64_t h_KeAreAllApcsDisabled() {
-    return 0;
-}
+uint64_t h_KeAreAllApcsDisabled() { return 0; }
 
 uint64_t h_KeAreApcsDisabled() { return 0; }
 
-ULONG h_KeQueryTimeIncrement() {
-    return GuestClock::kTimeIncrement;
-}
+ULONG h_KeQueryTimeIncrement() { return GuestClock::kTimeIncrement; }
 
 NTSTATUS h_KeDelayExecutionThread(char WaitMode, BOOLEAN Alertable, PLARGE_INTEGER Interval) {
     GuestClock::SleepUntil(GuestClock::Deadline(UcPtr(Interval)));
@@ -44,13 +40,9 @@ LARGE_INTEGER h_KeQueryPerformanceCounter(PLARGE_INTEGER PerformanceFrequency) {
     return Result;
 }
 
-void h_KeStackAttachProcess(void* Process, void* ApcState) {
-    Logger::Log("{CYN}\tKeStackAttachProcess: process=%p{RESET}\n", Process);
-}
+void h_KeStackAttachProcess(void* Process, void* ApcState) { Logger::Log("{CYN}\tKeStackAttachProcess: process=%p{RESET}\n", Process); }
 
-void h_KeUnstackDetachProcess(void* ApcState) {
-    Logger::Log("{CYN}\tKeUnstackDetachProcess{RESET}\n");
-}
+void h_KeUnstackDetachProcess(void* ApcState) { Logger::Log("{CYN}\tKeUnstackDetachProcess{RESET}\n"); }
 
 BOOLEAN h_KeTestAlertThread(uint8_t AlertMode) {
     Logger::Log("{CYN}\tKeTestAlertThread: mode=%u{RESET}\n", AlertMode);
@@ -71,4 +63,3 @@ uint64_t h_KeQueryActiveProcessorCountEx(uint16_t GroupNumber) {
 void h_KeQuerySystemTimePrecise(PLARGE_INTEGER CurrentTime) {
     if (auto HostTime = UcPtr(CurrentTime)) HostTime->QuadPart = GuestClock::SystemTime();
 }
-

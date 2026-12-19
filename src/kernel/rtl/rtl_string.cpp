@@ -45,41 +45,33 @@ NTSTATUS h_RtlDuplicateUnicodeString(int Flags, const UNICODE_STRING* Source, UN
     auto HostSrc = UcPtr((UNICODE_STRING*)Source);
     auto HostDst = UcPtr(Destination);
 
-    if ((Flags & ~3) != 0 || !Destination)
-        return (NTSTATUS)0xC000000D;
+    if ((Flags & ~3) != 0 || !Destination) return (NTSTATUS)0xC000000D;
 
     bool AddNul = (Flags & 1) != 0;
     bool AllocEmpty = (Flags & 2) != 0;
 
-    if (AllocEmpty && !AddNul)
-        return (NTSTATUS)0xC000000D;
+    if (AllocEmpty && !AddNul) return (NTSTATUS)0xC000000D;
 
     USHORT Length = 0;
     wchar_t* SrcBufHost = nullptr;
     if (HostSrc) {
         Length = HostSrc->Length;
-        if (HostSrc->Buffer)
-            SrcBufHost = UcPtr(HostSrc->Buffer);
+        if (HostSrc->Buffer) SrcBufHost = UcPtr(HostSrc->Buffer);
     }
 
-    if (AddNul && Length == 0xFFFE)
-        return (NTSTATUS)0xC0000106;
+    if (AddNul && Length == 0xFFFE) return (NTSTATUS)0xC0000106;
 
     USHORT MaxLen = AddNul ? (USHORT)(Length + 2) : Length;
-    if (!AllocEmpty && !Length)
-        MaxLen = 0;
+    if (!AllocEmpty && !Length) MaxLen = 0;
 
     wchar_t* DstBufUc = nullptr;
     if (MaxLen) {
         uint64_t BufAddr = UnicornMem::AllocatePool(CurrentEngine(), MaxLen);
-        if (!BufAddr)
-            return (NTSTATUS)0xC0000017;
+        if (!BufAddr) return (NTSTATUS)0xC0000017;
         DstBufUc = (wchar_t*)BufAddr;
         auto DstBufHost = (wchar_t*)UnicornMem::UcToHost(BufAddr);
-        if (Length && SrcBufHost && DstBufHost)
-            memcpy(DstBufHost, SrcBufHost, Length);
-        if (AddNul && DstBufHost)
-            DstBufHost[(unsigned)Length >> 1] = 0;
+        if (Length && SrcBufHost && DstBufHost) memcpy(DstBufHost, SrcBufHost, Length);
+        if (AddNul && DstBufHost) DstBufHost[(unsigned)Length >> 1] = 0;
     }
 
     HostDst->MaximumLength = MaxLen;
@@ -97,8 +89,7 @@ void h_RtlCopyUnicodeString(PUNICODE_STRING Dest, PUNICODE_STRING Src) {
     LocalSrc.Buffer = UcPtr(LocalSrc.Buffer);
     auto HostDestBuf = UcPtr(HostDest->Buffer);
     USHORT CopyLen = LocalSrc.Length;
-    if (CopyLen > HostDest->MaximumLength - sizeof(wchar_t))
-        CopyLen = HostDest->MaximumLength - sizeof(wchar_t);
+    if (CopyLen > HostDest->MaximumLength - sizeof(wchar_t)) CopyLen = HostDest->MaximumLength - sizeof(wchar_t);
     if (HostDestBuf && LocalSrc.Buffer) {
         memcpy(HostDestBuf, LocalSrc.Buffer, CopyLen);
         HostDestBuf[CopyLen / sizeof(wchar_t)] = 0;
@@ -172,11 +163,15 @@ template <class String, class Char> static NTSTATUS StoreString(String* GuestDes
     return Copied < Bytes ? STATUS_BUFFER_OVERFLOW : STATUS_SUCCESS;
 }
 
-NTSTATUS h_RtlAnsiStringToUnicodeString(PUNICODE_STRING Dest, STRING* Src, BOOLEAN AllocDest) { return StoreString(Dest, Widen(ReadAnsiString(Src)), AllocDest); }
-NTSTATUS h_RtlUnicodeStringToAnsiString(STRING* Dest, PUNICODE_STRING Src, BOOLEAN AllocDest) { return StoreString(Dest, Narrow(ReadUnicodeString(Src)), AllocDest); }
+NTSTATUS h_RtlAnsiStringToUnicodeString(PUNICODE_STRING Dest, STRING* Src, BOOLEAN AllocDest) {
+    return StoreString(Dest, Widen(ReadAnsiString(Src)), AllocDest);
+}
+NTSTATUS h_RtlUnicodeStringToAnsiString(STRING* Dest, PUNICODE_STRING Src, BOOLEAN AllocDest) {
+    return StoreString(Dest, Narrow(ReadUnicodeString(Src)), AllocDest);
+}
 
-NTSTATUS h_RtlMultiByteToUnicodeN(PWCH UnicodeString, ULONG MaxBytesInUnicodeString, PULONG BytesInUnicodeString, const CHAR* MultiByteString,
-    ULONG BytesInMultiByteString) {
+NTSTATUS h_RtlMultiByteToUnicodeN(
+    PWCH UnicodeString, ULONG MaxBytesInUnicodeString, PULONG BytesInUnicodeString, const CHAR* MultiByteString, ULONG BytesInMultiByteString) {
     auto HostOut = UcPtr(UnicodeString);
     auto HostIn = UcPtr((CHAR*)MultiByteString);
     if (!HostOut || !HostIn) return STATUS_ACCESS_VIOLATION;

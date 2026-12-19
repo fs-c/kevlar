@@ -7,17 +7,13 @@
 #include "base/logger.h"
 
 static IoManager::DispatchResult DispatchWriteSeh(
-    uint64_t DeviceObjUcAddr, uint64_t FileObjUcAddr,
-    void* WriteBuffer, ULONG WriteLength,
-    ULONG WriteOffset, ULONG* BytesWritten)
-{
+    uint64_t DeviceObjUcAddr, uint64_t FileObjUcAddr, void* WriteBuffer, ULONG WriteLength, ULONG WriteOffset, ULONG* BytesWritten) {
     IoManager::DispatchResult Result = {};
     Result.Status = KEVLAR_STATUS_INTERNAL_ERROR;
     Result.Information = 0;
     Result.TimedOut = false;
 
-    if (BytesWritten)
-        *BytesWritten = 0;
+    if (BytesWritten) *BytesWritten = 0;
 
     auto DrvObjHost = (_DRIVER_OBJECT*)UnicornMem::UcToHost(DRIVER_OBJ_BASE_UC);
     if (!DrvObjHost) {
@@ -66,8 +62,7 @@ static IoManager::DispatchResult DispatchWriteSeh(
         }
 
         SystemBufferHost = UnicornMem::UcToHost(SystemBufferUcAddr);
-        if (SystemBufferHost && WriteBuffer)
-            memcpy(SystemBufferHost, WriteBuffer, WriteLength);
+        if (SystemBufferHost && WriteBuffer) memcpy(SystemBufferHost, WriteBuffer, WriteLength);
     }
 
     IrpHost->AssociatedIrp.SystemBuffer = (void*)SystemBufferUcAddr;
@@ -87,7 +82,7 @@ static IoManager::DispatchResult DispatchWriteSeh(
     IrpHost->CurrentLocation = 1;
     IrpHost->Tail.Overlay.CurrentStackLocation = (_IO_STACK_LOCATION*)IoSlUcAddr;
 
-    HANDLE CompletionEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+    HANDLE CompletionEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (!CompletionEvent) {
         IoManager::FreeIrp(IrpUcAddr);
         Result.Status = KEVLAR_STATUS_INTERNAL_ERROR;
@@ -96,8 +91,8 @@ static IoManager::DispatchResult DispatchWriteSeh(
 
     CompletionMapInsert(IrpUcAddr, CompletionEvent);
 
-    Logger::Log("{CYN}IoManager::DispatchWrite -> 0x%llx DevObj=0x%llx IRP=0x%llx Len=%u{RESET}\n",
-        DispatchAddr, DeviceObjUcAddr, IrpUcAddr, WriteLength);
+    Logger::Log(
+        "{CYN}IoManager::DispatchWrite -> 0x%llx DevObj=0x%llx IRP=0x%llx Len=%u{RESET}\n", DispatchAddr, DeviceObjUcAddr, IrpUcAddr, WriteLength);
 
     ThreadContext* DispatchThread = UnicornThread::Create(DispatchAddr, { DeviceObjUcAddr, IrpUcAddr, 0, 0 });
 
@@ -114,8 +109,7 @@ static IoManager::DispatchResult DispatchWriteSeh(
 
     if (WaitResult == WAIT_TIMEOUT) {
         Logger::Log("{YEL}IoManager::DispatchWrite: timed out after 30s{RESET}\n");
-        if (DispatchThread->Running)
-            WaitForSingleObject(DispatchThread->HostThread, 5000);
+        if (DispatchThread->Running) WaitForSingleObject(DispatchThread->HostThread, 5000);
         auto FreshIrpHost = (_IRP*)UnicornMem::UcToHost(IrpUcAddr);
         if (FreshIrpHost) {
             Result.Status = FreshIrpHost->IoStatus.Status;
@@ -137,50 +131,39 @@ static IoManager::DispatchResult DispatchWriteSeh(
         }
     }
 
-    if (BytesWritten)
-        *BytesWritten = (ULONG)Result.Information;
+    if (BytesWritten) *BytesWritten = (ULONG)Result.Information;
 
     CompletionMapRemove(IrpUcAddr);
     CloseHandle(CompletionEvent);
     IoManager::FreeIrp(IrpUcAddr);
 
-    Logger::Log("{CYN}IoManager::DispatchWrite result: Status=0x%08x Info=0x%llx%s{RESET}\n",
-        Result.Status, (uint64_t)Result.Information,
+    Logger::Log("{CYN}IoManager::DispatchWrite result: Status=0x%08x Info=0x%llx%s{RESET}\n", Result.Status, (uint64_t)Result.Information,
         Result.TimedOut ? " (TIMEOUT)" : "");
 
     return Result;
 }
 
 IoManager::DispatchResult IoManager::DispatchWrite(
-    uint64_t DeviceObjUcAddr, uint64_t FileObjUcAddr,
-    void* WriteBuffer, ULONG WriteLength,
-    ULONG WriteOffset, ULONG* BytesWritten)
-{
+    uint64_t DeviceObjUcAddr, uint64_t FileObjUcAddr, void* WriteBuffer, ULONG WriteLength, ULONG WriteOffset, ULONG* BytesWritten) {
     __try {
-        return DispatchWriteSeh(DeviceObjUcAddr, FileObjUcAddr,
-            WriteBuffer, WriteLength, WriteOffset, BytesWritten);
+        return DispatchWriteSeh(DeviceObjUcAddr, FileObjUcAddr, WriteBuffer, WriteLength, WriteOffset, BytesWritten);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         Logger::Log("{RED}IoManager::DispatchWrite: exception 0x%08x{RESET}\n", GetExceptionCode());
         DispatchResult Result = {};
         Result.Status = KEVLAR_STATUS_INTERNAL_ERROR;
-        if (BytesWritten)
-            *BytesWritten = 0;
+        if (BytesWritten) *BytesWritten = 0;
         return Result;
     }
 }
 
 static IoManager::DispatchResult DispatchReadSeh(
-    uint64_t DeviceObjUcAddr, uint64_t FileObjUcAddr,
-    void* ReadBuffer, ULONG ReadLength,
-    ULONG ReadOffset, ULONG* BytesRead)
-{
+    uint64_t DeviceObjUcAddr, uint64_t FileObjUcAddr, void* ReadBuffer, ULONG ReadLength, ULONG ReadOffset, ULONG* BytesRead) {
     IoManager::DispatchResult Result = {};
     Result.Status = KEVLAR_STATUS_INTERNAL_ERROR;
     Result.Information = 0;
     Result.TimedOut = false;
 
-    if (BytesRead)
-        *BytesRead = 0;
+    if (BytesRead) *BytesRead = 0;
 
     auto DrvObjHost = (_DRIVER_OBJECT*)UnicornMem::UcToHost(DRIVER_OBJ_BASE_UC);
     if (!DrvObjHost) {
@@ -228,8 +211,7 @@ static IoManager::DispatchResult DispatchReadSeh(
             return Result;
         }
         OutputBufHost = UnicornMem::UcToHost(OutputBufUcAddr);
-        if (OutputBufHost)
-            memset(OutputBufHost, 0, ReadLength);
+        if (OutputBufHost) memset(OutputBufHost, 0, ReadLength);
     }
 
     IrpHost->AssociatedIrp.SystemBuffer = (void*)OutputBufUcAddr;
@@ -249,7 +231,7 @@ static IoManager::DispatchResult DispatchReadSeh(
     IrpHost->CurrentLocation = 1;
     IrpHost->Tail.Overlay.CurrentStackLocation = (_IO_STACK_LOCATION*)IoSlUcAddr;
 
-    HANDLE CompletionEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+    HANDLE CompletionEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (!CompletionEvent) {
         IoManager::FreeIrp(IrpUcAddr);
         Result.Status = KEVLAR_STATUS_INTERNAL_ERROR;
@@ -258,8 +240,8 @@ static IoManager::DispatchResult DispatchReadSeh(
 
     CompletionMapInsert(IrpUcAddr, CompletionEvent);
 
-    Logger::Log("{CYN}IoManager::DispatchRead -> 0x%llx DevObj=0x%llx IRP=0x%llx Len=%u{RESET}\n",
-        DispatchAddr, DeviceObjUcAddr, IrpUcAddr, ReadLength);
+    Logger::Log(
+        "{CYN}IoManager::DispatchRead -> 0x%llx DevObj=0x%llx IRP=0x%llx Len=%u{RESET}\n", DispatchAddr, DeviceObjUcAddr, IrpUcAddr, ReadLength);
 
     ThreadContext* DispatchThread = UnicornThread::Create(DispatchAddr, { DeviceObjUcAddr, IrpUcAddr, 0, 0 });
 
@@ -276,8 +258,7 @@ static IoManager::DispatchResult DispatchReadSeh(
 
     if (WaitResult == WAIT_TIMEOUT) {
         Logger::Log("{YEL}IoManager::DispatchRead: timed out after 30s{RESET}\n");
-        if (DispatchThread->Running)
-            WaitForSingleObject(DispatchThread->HostThread, 5000);
+        if (DispatchThread->Running) WaitForSingleObject(DispatchThread->HostThread, 5000);
         auto FreshIrpHost = (_IRP*)UnicornMem::UcToHost(IrpUcAddr);
         if (FreshIrpHost) {
             Result.Status = FreshIrpHost->IoStatus.Status;
@@ -301,38 +282,30 @@ static IoManager::DispatchResult DispatchReadSeh(
 
     if (ReadBuffer && ReadLength > 0 && OutputBufHost) {
         ULONG CopyLen = (ReadLength < (ULONG)Result.Information) ? ReadLength : (ULONG)Result.Information;
-        if (CopyLen > 0)
-            memcpy(ReadBuffer, OutputBufHost, CopyLen);
+        if (CopyLen > 0) memcpy(ReadBuffer, OutputBufHost, CopyLen);
     }
 
-    if (BytesRead)
-        *BytesRead = (ULONG)Result.Information;
+    if (BytesRead) *BytesRead = (ULONG)Result.Information;
 
     CompletionMapRemove(IrpUcAddr);
     CloseHandle(CompletionEvent);
     IoManager::FreeIrp(IrpUcAddr);
 
-    Logger::Log("{CYN}IoManager::DispatchRead result: Status=0x%08x Info=0x%llx%s{RESET}\n",
-        Result.Status, (uint64_t)Result.Information,
+    Logger::Log("{CYN}IoManager::DispatchRead result: Status=0x%08x Info=0x%llx%s{RESET}\n", Result.Status, (uint64_t)Result.Information,
         Result.TimedOut ? " (TIMEOUT)" : "");
 
     return Result;
 }
 
 IoManager::DispatchResult IoManager::DispatchRead(
-    uint64_t DeviceObjUcAddr, uint64_t FileObjUcAddr,
-    void* ReadBuffer, ULONG ReadLength,
-    ULONG ReadOffset, ULONG* BytesRead)
-{
+    uint64_t DeviceObjUcAddr, uint64_t FileObjUcAddr, void* ReadBuffer, ULONG ReadLength, ULONG ReadOffset, ULONG* BytesRead) {
     __try {
-        return DispatchReadSeh(DeviceObjUcAddr, FileObjUcAddr,
-            ReadBuffer, ReadLength, ReadOffset, BytesRead);
+        return DispatchReadSeh(DeviceObjUcAddr, FileObjUcAddr, ReadBuffer, ReadLength, ReadOffset, BytesRead);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         Logger::Log("{RED}IoManager::DispatchRead: exception 0x%08x{RESET}\n", GetExceptionCode());
         DispatchResult Result = {};
         Result.Status = KEVLAR_STATUS_INTERNAL_ERROR;
-        if (BytesRead)
-            *BytesRead = 0;
+        if (BytesRead) *BytesRead = 0;
         return Result;
     }
 }

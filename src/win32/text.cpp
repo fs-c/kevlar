@@ -1,68 +1,68 @@
 #include "win32/text.h"
 #include "win32/win32.h"
 
-void AppendUtf8(std::string& out, char32_t c) {
-    if (c < 0x80) {
-        out += (char)c;
-    } else if (c < 0x800) {
-        out += (char)(0xC0 | (c >> 6));
-        out += (char)(0x80 | (c & 0x3F));
-    } else if (c < 0x10000) {
-        out += (char)(0xE0 | (c >> 12));
-        out += (char)(0x80 | ((c >> 6) & 0x3F));
-        out += (char)(0x80 | (c & 0x3F));
+void AppendUtf8(std::string& Out, char32_t C) {
+    if (C < 0x80) {
+        Out += (char)C;
+    } else if (C < 0x800) {
+        Out += (char)(0xC0 | (C >> 6));
+        Out += (char)(0x80 | (C & 0x3F));
+    } else if (C < 0x10000) {
+        Out += (char)(0xE0 | (C >> 12));
+        Out += (char)(0x80 | ((C >> 6) & 0x3F));
+        Out += (char)(0x80 | (C & 0x3F));
     } else {
-        out += (char)(0xF0 | (c >> 18));
-        out += (char)(0x80 | ((c >> 12) & 0x3F));
-        out += (char)(0x80 | ((c >> 6) & 0x3F));
-        out += (char)(0x80 | (c & 0x3F));
+        Out += (char)(0xF0 | (C >> 18));
+        Out += (char)(0x80 | ((C >> 12) & 0x3F));
+        Out += (char)(0x80 | ((C >> 6) & 0x3F));
+        Out += (char)(0x80 | (C & 0x3F));
     }
 }
 
-std::string Narrow(std::wstring_view s) {
-    std::string out;
-    out.reserve(s.size());
-    for (size_t i = 0; i < s.size(); i++) {
-        char32_t c = (uint16_t)s[i];
-        if (c >= 0xD800 && c < 0xDC00 && i + 1 < s.size()) {
-            char32_t low = (uint16_t)s[i + 1];
-            if (low >= 0xDC00 && low < 0xE000) {
-                c = 0x10000 + ((c - 0xD800) << 10) + (low - 0xDC00);
-                i++;
+std::string Narrow(std::wstring_view S) {
+    std::string Out;
+    Out.reserve(S.size());
+    for (size_t I = 0; I < S.size(); I++) {
+        char32_t C = (uint16_t)S[I];
+        if (C >= 0xD800 && C < 0xDC00 && I + 1 < S.size()) {
+            char32_t Low = (uint16_t)S[I + 1];
+            if (Low >= 0xDC00 && Low < 0xE000) {
+                C = 0x10000 + ((C - 0xD800) << 10) + (Low - 0xDC00);
+                I++;
             }
         }
-        AppendUtf8(out, c);
+        AppendUtf8(Out, C);
     }
-    return out;
+    return Out;
 }
 
-std::string Narrow(const wchar_t* s) { return s ? Narrow(std::wstring_view(s, wcslen(s))) : std::string(); }
+std::string Narrow(const wchar_t* S) { return S ? Narrow(std::wstring_view(S, wcslen(S))) : std::string(); }
 
-std::wstring Widen(std::string_view s) {
-    std::wstring out;
-    out.reserve(s.size());
-    for (size_t i = 0; i < s.size();) {
-        unsigned char lead = (unsigned char)s[i];
-        size_t extra = lead >= 0xF0 ? 3 : lead >= 0xE0 ? 2 : lead >= 0xC0 ? 1 : 0;
-        bool valid = i + extra < s.size();
-        char32_t c = extra == 3 ? lead & 0x07 : extra == 2 ? lead & 0x0F : extra == 1 ? lead & 0x1F : lead;
-        for (size_t k = 1; valid && k <= extra; k++) {
-            unsigned char next = (unsigned char)s[i + k];
-            valid = (next & 0xC0) == 0x80;
-            c = (c << 6) | (next & 0x3F);
+std::wstring Widen(std::string_view S) {
+    std::wstring Out;
+    Out.reserve(S.size());
+    for (size_t I = 0; I < S.size();) {
+        unsigned char Lead = (unsigned char)S[I];
+        size_t Extra = Lead >= 0xF0 ? 3 : Lead >= 0xE0 ? 2 : Lead >= 0xC0 ? 1 : 0;
+        bool Valid = I + Extra < S.size();
+        char32_t C = Extra == 3 ? Lead & 0x07 : Extra == 2 ? Lead & 0x0F : Extra == 1 ? Lead & 0x1F : Lead;
+        for (size_t K = 1; Valid && K <= Extra; K++) {
+            unsigned char Next = (unsigned char)S[I + K];
+            Valid = (Next & 0xC0) == 0x80;
+            C = (C << 6) | (Next & 0x3F);
         }
-        if (!valid) { // not UTF-8: keep the byte as a Latin-1 character
-            c = lead;
-            extra = 0;
+        if (!Valid) { // not UTF-8: keep the byte as a Latin-1 character
+            C = Lead;
+            Extra = 0;
         }
-        i += extra + 1;
-        if (c > 0xFFFF) {
-            c -= 0x10000;
-            out += (wchar_t)(0xD800 + (c >> 10));
-            out += (wchar_t)(0xDC00 + (c & 0x3FF));
+        I += Extra + 1;
+        if (C > 0xFFFF) {
+            C -= 0x10000;
+            Out += (wchar_t)(0xD800 + (C >> 10));
+            Out += (wchar_t)(0xDC00 + (C & 0x3FF));
         } else {
-            out += (wchar_t)c;
+            Out += (wchar_t)C;
         }
     }
-    return out;
+    return Out;
 }

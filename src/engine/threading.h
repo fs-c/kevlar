@@ -23,10 +23,10 @@ struct ThreadContext {
     uint64_t StackSize = 0;
     uint64_t EthreadUcAddr = 0;
     _ETHREAD* EthreadHostPtr = nullptr;
-    std::atomic<bool> Running = false; // true from creation until the start routine returned
+    std::atomic<bool> Running = false;          // true from creation until the start routine returned
     std::atomic<const char*> Outcome = nullptr; // once it ended: "returned" or "stopped"
     std::atomic<uint64_t> Result = 0;           // RAX once it ended
-    bool Borrowed = false; // runs code for another thread, with its ETHREAD (see RunAsThread)
+    bool Borrowed = false;                      // runs code for another thread, with its ETHREAD (see RunAsThread)
 };
 
 namespace UnicornThread {
@@ -46,7 +46,7 @@ public:
     AsProcess& operator=(const AsProcess&) = delete;
 
 private:
-    uint64_t OuterPid, OuterEprocess;
+    uint64_t OuterPid_, OuterEprocess_;
 };
 
 // Runs a guest routine on a new guest thread, as the system does with callbacks, and waits
@@ -67,7 +67,9 @@ void TerminateAll();
 
 ThreadContext* FindById(uint64_t ThreadId); // also threads that finished
 std::vector<ThreadContext*> List();
-struct Counts { int Total = 0, Running = 0; };
+struct Counts {
+    int Total = 0, Running = 0;
+};
 Counts Count();
 
 // The thread that calls; null on the one that runs DriverEntry.

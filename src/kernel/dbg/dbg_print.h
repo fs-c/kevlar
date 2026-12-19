@@ -1,14 +1,6 @@
 #pragma once
 #include "nt/common.h"
 
-NTSTATUS h_DbgPrintEx(
-    ULONG ComponentId,
-    ULONG Level,
-    PCSTR Format,
-    ...
-);
+NTSTATUS h_DbgPrintEx(ULONG ComponentId, ULONG Level, PCSTR Format, ...);
 
-NTSTATUS h_DbgPrint(
-    PCSTR Format,
-    ...
-);
+NTSTATUS h_DbgPrint(PCSTR Format, ...);

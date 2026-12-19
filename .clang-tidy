@@ -1,0 +1,81 @@
+# Static checks for KEVLAR's code; see "Code style" in README.md. Run them with
+# `cmake --build <dir> --target lint`, or while compiling with -DKEVLAR_CLANG_TIDY=ON.
+# Left out: checks that misfire on this code's idioms (flags in signed Windows types, switches
+# over some values, optionals checked before use in another function) or that only shave
+# allocations off code that is not hot.
+Checks: >
+  -*,
+  bugprone-*,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-narrowing-conversions,
+  -bugprone-reserved-identifier,
+  -bugprone-implicit-widening-of-multiplication-result,
+  -bugprone-multi-level-implicit-pointer-conversion,
+  -bugprone-casting-through-void,
+  -bugprone-switch-missing-default-case,
+  -bugprone-branch-clone,
+  -bugprone-macro-parentheses,
+  -bugprone-signed-bitwise,
+  -bugprone-throwing-static-initialization,
+  -bugprone-unhandled-code-paths,
+  -bugprone-unchecked-optional-access,
+  -bugprone-unchecked-string-to-number-conversion,
+  -bugprone-suspicious-stringview-data-usage,
+  -bugprone-signed-char-misuse,
+  performance-*,
+  -performance-no-int-to-ptr,
+  -performance-enum-size,
+  -performance-inefficient-string-concatenation,
+  -performance-inefficient-vector-operation,
+  misc-redundant-expression,
+  misc-unused-using-decls,
+  misc-unused-alias-decls,
+  misc-static-assert,
+  modernize-use-nullptr,
+  modernize-use-override,
+  modernize-redundant-void-arg,
+  modernize-use-bool-literals,
+  modernize-make-unique,
+  readability-identifier-naming,
+  readability-misleading-indentation,
+  readability-redundant-control-flow,
+  readability-redundant-declaration,
+  readability-redundant-smartptr-get,
+  readability-redundant-string-cstr,
+  readability-container-size-empty,
+  readability-inconsistent-declaration-parameter-name,
+  readability-simplify-boolean-expr
+WarningsAsErrors: '*'
+HeaderFilterRegex: '.*/kevlar/(src|tests)/.*'
+# Copies of Windows headers: their names and style are Microsoft's.
+ExcludeHeaderFilterRegex: '.*/src/nt/(nt_define|ntoskrnl_struct)\.h'
+CheckOptions:
+  # Names follow the Windows kernel's: PascalCase, constants with a k prefix, macros in capitals.
+  # Handlers of kernel functions are h_<Function>.
+  readability-identifier-naming.NamespaceCase: CamelCase
+  readability-identifier-naming.NamespaceIgnoredRegexp: '^fs$'
+  readability-identifier-naming.ClassCase: CamelCase
+  readability-identifier-naming.StructCase: CamelCase
+  readability-identifier-naming.UnionCase: CamelCase
+  readability-identifier-naming.EnumCase: CamelCase
+  readability-identifier-naming.EnumConstantCase: CamelCase
+  readability-identifier-naming.TypeAliasCase: CamelCase
+  readability-identifier-naming.TypedefCase: CamelCase
+  readability-identifier-naming.TemplateParameterCase: CamelCase
+  readability-identifier-naming.FunctionCase: CamelCase
+  readability-identifier-naming.FunctionIgnoredRegexp: '^h_[A-Za-z0-9_]+$'
+  readability-identifier-naming.MethodCase: CamelCase
+  readability-identifier-naming.VariableCase: CamelCase
+  readability-identifier-naming.ParameterCase: CamelCase
+  readability-identifier-naming.MemberCase: CamelCase
+  # Private and protected members end in _, so accessors can take the plain name.
+  readability-identifier-naming.PrivateMemberSuffix: _
+  readability-identifier-naming.ProtectedMemberSuffix: _
+  readability-identifier-naming.ConstexprVariableCase: CamelCase
+  readability-identifier-naming.ConstexprVariablePrefix: k
+  readability-identifier-naming.GlobalConstantCase: CamelCase
+  readability-identifier-naming.GlobalConstantPrefix: k
+  readability-identifier-naming.StaticConstantCase: CamelCase
+  readability-identifier-naming.StaticConstantPrefix: k
+  readability-identifier-naming.MacroDefinitionCase: UPPER_CASE
+  bugprone-unused-return-value.AllowCastToVoid: true

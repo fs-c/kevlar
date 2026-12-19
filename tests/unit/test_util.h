@@ -12,24 +12,24 @@
 class TempDir {
 public:
     TempDir() {
-        char path[] = "/tmp/kevlar-test-XXXXXX";
-        if (mkdtemp(path)) Path = path;
+        char Template[] = "/tmp/kevlar-test-XXXXXX";
+        if (mkdtemp(Template)) Path = Template;
     }
     ~TempDir() {
-        std::error_code error;
-        if (!Path.empty()) std::filesystem::remove_all(Path, error);
+        std::error_code Error;
+        if (!Path.empty()) std::filesystem::remove_all(Path, Error);
     }
-    std::string operator/(const std::string& name) const { return Path + "/" + name; }
+    std::string operator/(const std::string& Name) const { return Path + "/" + Name; }
 
     std::string Path;
 };
 
-inline void WriteTextFile(const std::string& path, const std::string& text) {
-    std::filesystem::create_directories(std::filesystem::path(path).parent_path());
-    std::ofstream(path, std::ios::binary) << text;
+inline void WriteTextFile(const std::string& Path, const std::string& Text) {
+    std::filesystem::create_directories(std::filesystem::path(Path).parent_path());
+    std::ofstream(Path, std::ios::binary) << Text;
 }
 
-inline std::string ReadTextFile(const std::string& path) {
-    std::ifstream file(path, std::ios::binary);
-    return { std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>() };
+inline std::string ReadTextFile(const std::string& Path) {
+    std::ifstream File(Path, std::ios::binary);
+    return { std::istreambuf_iterator<char>(File), std::istreambuf_iterator<char>() };
 }

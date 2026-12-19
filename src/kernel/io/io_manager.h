@@ -40,19 +40,10 @@ struct DispatchResult {
 DispatchResult DispatchCreate(uint64_t DeviceObjUcAddr, uint64_t FileObjUcAddr);
 DispatchResult DispatchClose(uint64_t DeviceObjUcAddr, uint64_t FileObjUcAddr);
 DispatchResult DispatchCleanup(uint64_t DeviceObjUcAddr, uint64_t FileObjUcAddr);
-DispatchResult DispatchDeviceIoControl(
-    uint64_t DeviceObjUcAddr, uint64_t FileObjUcAddr,
-    ULONG IoControlCode,
-    void* InputBuffer, ULONG InputLength,
-    void* OutputBuffer, ULONG OutputLength,
-    ULONG* BytesReturned);
+DispatchResult DispatchDeviceIoControl(uint64_t DeviceObjUcAddr, uint64_t FileObjUcAddr, ULONG IoControlCode, void* InputBuffer, ULONG InputLength,
+    void* OutputBuffer, ULONG OutputLength, ULONG* BytesReturned);
 DispatchResult DispatchWrite(
-    uint64_t DeviceObjUcAddr, uint64_t FileObjUcAddr,
-    void* WriteBuffer, ULONG WriteLength,
-    ULONG WriteOffset, ULONG* BytesWritten);
-DispatchResult DispatchRead(
-    uint64_t DeviceObjUcAddr, uint64_t FileObjUcAddr,
-    void* ReadBuffer, ULONG ReadLength,
-    ULONG ReadOffset, ULONG* BytesRead);
+    uint64_t DeviceObjUcAddr, uint64_t FileObjUcAddr, void* WriteBuffer, ULONG WriteLength, ULONG WriteOffset, ULONG* BytesWritten);
+DispatchResult DispatchRead(uint64_t DeviceObjUcAddr, uint64_t FileObjUcAddr, void* ReadBuffer, ULONG ReadLength, ULONG ReadOffset, ULONG* BytesRead);
 
 }

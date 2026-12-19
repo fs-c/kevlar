@@ -12,19 +12,19 @@
 
 namespace Events {
 
-bool Open(const std::string& path);
+bool Open(const std::string& Path);
 bool Enabled();
 void Close();
 
 // Called once the guest's clock runs; until then events have time 0.
-void SetClock(int64_t (*microseconds)());
+void SetClock(int64_t (*Microseconds)());
 
 // The guest thread the calling host thread runs; 0 for none.
-void SetThread(uint64_t tid);
+void SetThread(uint64_t Tid);
 uint64_t Thread();
 
 // Writes an event. Members: further fields, as JSON.
-void Emit(const char* kind, const Json::Object& members = {});
+void Emit(const char* Kind, const Json::Object& Members = {});
 
 // While a capture is active on a thread, its log messages are collected instead of being
 // written as "log" events. Captures nest.
@@ -34,15 +34,15 @@ public:
     ~Capture();
     Capture(const Capture&) = delete;
     Capture& operator=(const Capture&) = delete;
-    const std::vector<std::string>& Messages() const { return Collected; }
-    void Add(std::string message) { Collected.push_back(std::move(message)); }
+    const std::vector<std::string>& Messages() const { return Collected_; }
+    void Add(std::string Message) { Collected_.push_back(std::move(Message)); }
 
 private:
-    std::vector<std::string> Collected;
-    Capture* Outer;
+    std::vector<std::string> Collected_;
+    Capture* Outer_;
 };
 
 // For the logger: records a message as a "log" event, or in the active capture.
-void LogMessage(const std::string& plain);
+void LogMessage(const std::string& Plain);
 
 }

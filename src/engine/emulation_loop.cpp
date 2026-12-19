@@ -21,7 +21,9 @@ struct HookRequest {
 };
 static thread_local HookRequest Request;
 
-struct TraceEntry { uint64_t Rip, Rax; };
+struct TraceEntry {
+    uint64_t Rip, Rax;
+};
 static constexpr size_t kTraceSize = 64;
 static thread_local TraceEntry Trace[kTraceSize];
 static thread_local uint64_t TraceCount = 0;
@@ -60,8 +62,8 @@ bool UnicornEmu::RunUntilReturn(uc_engine* Uc, uint64_t Rip) {
             if (Request.Stop) return false; // a handler ended the thread
             if (!Continue && Raised.IfUnhandled) Continue = Raised.IfUnhandled();
             if (!Continue) {
-                Logger::Log("{RED}Nothing handles exception 0x%08x (%s) at %s{RESET}\n", Raised.Exception->Code,
-                    NtStatusName(Raised.Exception->Code), DescribeAddress(Raised.Exception->Rip).c_str());
+                Logger::Log("{RED}Nothing handles exception 0x%08x (%s) at %s{RESET}\n", Raised.Exception->Code, NtStatusName(Raised.Exception->Code),
+                    DescribeAddress(Raised.Exception->Rip).c_str());
                 LogCpuState(Uc);
                 return false;
             }
@@ -86,9 +88,9 @@ bool UnicornEmu::RunUntilReturn(uc_engine* Uc, uint64_t Rip) {
 
 uint64_t UnicornEmu::CallGuest(uint64_t Function, const std::array<uint64_t, 4>& Args) {
     // RIP is missing on purpose: writing it would make the engine run the handler again.
-    static const int kSaved[] = { UC_X86_REG_RAX, UC_X86_REG_RBX, UC_X86_REG_RCX, UC_X86_REG_RDX, UC_X86_REG_RSI, UC_X86_REG_RDI,
-        UC_X86_REG_RBP, UC_X86_REG_RSP, UC_X86_REG_R8, UC_X86_REG_R9, UC_X86_REG_R10, UC_X86_REG_R11, UC_X86_REG_R12,
-        UC_X86_REG_R13, UC_X86_REG_R14, UC_X86_REG_R15 };
+    static const int kSaved[] = { UC_X86_REG_RAX, UC_X86_REG_RBX, UC_X86_REG_RCX, UC_X86_REG_RDX, UC_X86_REG_RSI, UC_X86_REG_RDI, UC_X86_REG_RBP,
+        UC_X86_REG_RSP, UC_X86_REG_R8, UC_X86_REG_R9, UC_X86_REG_R10, UC_X86_REG_R11, UC_X86_REG_R12, UC_X86_REG_R13, UC_X86_REG_R14,
+        UC_X86_REG_R15 };
     static const int kArgs[] = { UC_X86_REG_RCX, UC_X86_REG_RDX, UC_X86_REG_R8, UC_X86_REG_R9 };
     if (!Function) return 0;
 
@@ -157,17 +159,19 @@ void UnicornEmu::InstallCodeTrace(uc_engine* Uc) {
 }
 
 void UnicornEmu::LogCpuState(uc_engine* Uc) {
-    static const struct { const char* Name; int Register; } kRegisters[] = {
-        { "RAX", UC_X86_REG_RAX }, { "RBX", UC_X86_REG_RBX }, { "RCX", UC_X86_REG_RCX }, { "RDX", UC_X86_REG_RDX },
-        { "RSI", UC_X86_REG_RSI }, { "RDI", UC_X86_REG_RDI }, { "RSP", UC_X86_REG_RSP }, { "RBP", UC_X86_REG_RBP },
-        { "R8 ", UC_X86_REG_R8 }, { "R9 ", UC_X86_REG_R9 }, { "R10", UC_X86_REG_R10 }, { "R11", UC_X86_REG_R11 },
-        { "R12", UC_X86_REG_R12 }, { "R13", UC_X86_REG_R13 }, { "R14", UC_X86_REG_R14 }, { "R15", UC_X86_REG_R15 },
-    };
+    static const struct {
+        const char* Name;
+        int Register;
+    } kRegisters[] = { { "RAX", UC_X86_REG_RAX }, { "RBX", UC_X86_REG_RBX }, { "RCX", UC_X86_REG_RCX }, { "RDX", UC_X86_REG_RDX },
+        { "RSI", UC_X86_REG_RSI }, { "RDI", UC_X86_REG_RDI }, { "RSP", UC_X86_REG_RSP }, { "RBP", UC_X86_REG_RBP }, { "R8 ", UC_X86_REG_R8 },
+        { "R9 ", UC_X86_REG_R9 }, { "R10", UC_X86_REG_R10 }, { "R11", UC_X86_REG_R11 }, { "R12", UC_X86_REG_R12 }, { "R13", UC_X86_REG_R13 },
+        { "R14", UC_X86_REG_R14 }, { "R15", UC_X86_REG_R15 } };
     uint64_t Rip = ReadReg(Uc, UC_X86_REG_RIP), Rsp = ReadReg(Uc, UC_X86_REG_RSP);
     std::string Text = "{GRY}  RIP=" + DescribeAddress(Rip) + " RFLAGS=" + std::to_string(ReadReg(Uc, UC_X86_REG_RFLAGS));
     for (size_t I = 0; I < std::size(kRegisters); I++) {
         char Part[40];
-        snprintf(Part, sizeof(Part), "%s%s=%016llx", I % 4 ? " " : "\n  ", kRegisters[I].Name, (unsigned long long)ReadReg(Uc, kRegisters[I].Register));
+        snprintf(
+            Part, sizeof(Part), "%s%s=%016llx", I % 4 ? " " : "\n  ", kRegisters[I].Name, (unsigned long long)ReadReg(Uc, kRegisters[I].Register));
         Text += Part;
     }
     Logger::Log("%s{RESET}\n", Text.c_str());

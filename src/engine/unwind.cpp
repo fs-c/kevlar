@@ -29,15 +29,28 @@ static_assert(sizeof(UnwindInfo) == 4 && sizeof(UnwindCode) == 2);
 constexpr uint8_t kChained = 4;
 
 enum Operation : uint8_t {
-    kPushNonvolatile = 0, kAllocLarge = 1, kAllocSmall = 2, kSetFrameRegister = 3, kSaveNonvolatile = 4, kSaveNonvolatileFar = 5,
-    kEpilogue = 6, kSpare = 7, kSaveXmm = 8, kSaveXmmFar = 9, kPushMachineFrame = 10,
+    KPushNonvolatile = 0,
+    KAllocLarge = 1,
+    KAllocSmall = 2,
+    KSetFrameRegister = 3,
+    KSaveNonvolatile = 4,
+    KSaveNonvolatileFar = 5,
+    KEpilogue = 6,
+    KSpare = 7,
+    KSaveXmm = 8,
+    KSaveXmmFar = 9,
+    KPushMachineFrame = 10,
 };
 
 int SlotCount(const UnwindCode& Code) {
     switch (Code.Operation) {
-    case kAllocLarge: return Code.Info ? 3 : 2;
-    case kSaveNonvolatile: case kSaveXmm: case kEpilogue: return 2;
-    case kSaveNonvolatileFar: case kSaveXmmFar: case kSpare: return 3;
+    case KAllocLarge: return Code.Info ? 3 : 2;
+    case KSaveNonvolatile:
+    case KSaveXmm:
+    case KEpilogue: return 2;
+    case KSaveNonvolatileFar:
+    case KSaveXmmFar:
+    case KSpare: return 3;
     default: return 1;
     }
 }
@@ -62,7 +75,8 @@ bool FinishEpilogue(const Unwind::Reader& Read, const Unwind::Function& Function
         bool Wide = Code[1] == 0x81;
         Result.Rsp += Displacement(3, Wide);
         At = Wide ? 7 : 4;
-    } else if ((Code[0] & 0xFE) == 0x48 && Code[1] == 0x8D && (Code[2] & 0x38) == 0x20 && (Code[2] >> 6 == 1 || Code[2] >> 6 == 2) && (Code[2] & 7) != 4) {
+    } else if ((Code[0] & 0xFE) == 0x48 && Code[1] == 0x8D && (Code[2] & 0x38) == 0x20 && (Code[2] >> 6 == 1 || Code[2] >> 6 == 2) &&
+               (Code[2] & 7) != 4) {
         bool Wide = Code[2] >> 6 == 2;
         Result.Rsp = Register(Result, (Code[2] & 7) | (Code[0] & 1) << 3) + Displacement(3, Wide);
         At = Wide ? 7 : 4;
@@ -168,7 +182,7 @@ bool Unwind::VirtualUnwind(const Reader& Read, const Function* Function, uint64_
         if (Depth == 0) {
             bool HasFrameRegister = Info.FrameRegister && !InPrologue;
             for (int I = 0; I < Info.CodeCount; I += SlotCount(Codes[I]))
-                if (Codes[I].Operation == kSetFrameRegister && WasRun(Codes[I])) HasFrameRegister = true;
+                if (Codes[I].Operation == KSetFrameRegister && WasRun(Codes[I])) HasFrameRegister = true;
             if (HasFrameRegister) Out.Establisher = Register(Result, Info.FrameRegister) - Info.FrameOffset * 16;
             if (!InPrologue && FinishEpilogue(Read, *Function, Pc, Context)) return true;
         }
@@ -182,32 +196,33 @@ bool Unwind::VirtualUnwind(const Reader& Read, const Function* Function, uint64_
             memcpy(&Large, &Codes[I + 1], sizeof(Large));
             auto Xmm = &Result.FltSave.XmmRegisters[Code.Info];
             switch (Code.Operation) {
-            case kPushNonvolatile:
+            case KPushNonvolatile:
                 if (!ReadInto(Result.Rsp, Register(Result, Code.Info))) return false;
                 Result.Rsp += 8;
                 break;
-            case kAllocLarge: Result.Rsp += Code.Info ? Large : Small * 8ULL; break;
-            case kAllocSmall: Result.Rsp += Code.Info * 8 + 8; break;
-            case kSetFrameRegister: Result.Rsp = Register(Result, Info.FrameRegister) - Info.FrameOffset * 16; break;
-            case kSaveNonvolatile:
+            case KAllocLarge: Result.Rsp += Code.Info ? Large : Small * 8ULL; break;
+            case KAllocSmall: Result.Rsp += Code.Info * 8 + 8; break;
+            case KSetFrameRegister: Result.Rsp = Register(Result, Info.FrameRegister) - Info.FrameOffset * 16; break;
+            case KSaveNonvolatile:
                 if (!ReadInto(Out.Establisher + Small * 8ULL, Register(Result, Code.Info))) return false;
                 break;
-            case kSaveNonvolatileFar:
+            case KSaveNonvolatileFar:
                 if (!ReadInto(Out.Establisher + Large, Register(Result, Code.Info))) return false;
                 break;
-            case kSaveXmm:
+            case KSaveXmm:
                 if (!ReadInto(Out.Establisher + Small * 16ULL, *Xmm)) return false;
                 break;
-            case kSaveXmmFar:
+            case KSaveXmmFar:
                 if (!ReadInto(Out.Establisher + Large, *Xmm)) return false;
                 break;
-            case kPushMachineFrame: {
+            case KPushMachineFrame: {
                 uint64_t At = Result.Rsp + (Code.Info ? 8 : 0); // behind the error code
                 if (!ReadInto(At, Result.Rip) || !ReadInto(At + 24, Result.Rsp)) return false;
                 MachineFrame = true;
                 break;
             }
-            case kEpilogue: case kSpare: break;
+            case KEpilogue:
+            case KSpare: break;
             default: return false;
             }
         }

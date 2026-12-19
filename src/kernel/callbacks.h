@@ -23,25 +23,25 @@ enum class Kind {
     Shutdown,        // IoRegisterShutdownNotification
     Other,
 };
-const char* KindName(Kind kind);
+const char* KindName(Kind Kind);
 
 struct Registration {
     Kind Type = Kind::Other;
-    uint64_t Routine = 0;  // the pre-operation callback for Object
-    uint64_t Context = 0;  // passed to the routine where the kind has one
-    std::string Via;       // the registering function
-    uint64_t Caller = 0;   // where it was called from
+    uint64_t Routine = 0; // the pre-operation callback for Object
+    uint64_t Context = 0; // passed to the routine where the kind has one
+    std::string Via;      // the registering function
+    uint64_t Caller = 0;  // where it was called from
     // Object callbacks
     uint64_t ObjectType = 0; // the OBJECT_TYPE, e.g. the value of PsProcessType
     uint32_t Operations = 0; // OB_OPERATION_HANDLE_CREATE 1, _DUPLICATE 2
     uint64_t PostRoutine = 0;
-    uint64_t Handle = 0;     // what the driver unregisters with, if not Routine
+    uint64_t Handle = 0; // what the driver unregisters with, if not Routine
     uint64_t Calls = 0;
 };
 
-void Register(Registration registration);
+void Register(Registration Registration);
 // Removes the registrations of a kind with this routine or handle; false if there was none.
-bool Unregister(Kind type, uint64_t routineOrHandle);
+bool Unregister(Kind Type, uint64_t RoutineOrHandle);
 std::vector<Registration> List();
 
 // The events. Each returns how many callbacks ran.
@@ -51,10 +51,10 @@ struct ProcessStart {
     uint64_t CreatingPid = 4, CreatingTid = 8;
     int32_t CreationStatus = 0; // after the callbacks: an error if one of them denied the start
 };
-int ProcessStarted(ProcessStart& start);
-int ProcessEnded(uint64_t pid, uint64_t eprocess, uint64_t parentPid);
-int ThreadStarted(uint64_t pid, uint64_t tid, bool create);
-int ImageLoaded(uint64_t pid, const std::wstring& path, uint64_t base, uint64_t size, bool kernelImage);
+int ProcessStarted(ProcessStart& Start);
+int ProcessEnded(uint64_t Pid, uint64_t Eprocess, uint64_t ParentPid);
+int ThreadStarted(uint64_t Pid, uint64_t Tid, bool Create);
+int ImageLoaded(uint64_t Pid, const std::wstring& Path, uint64_t Base, uint64_t Size, bool KernelImage);
 
 // A handle to a process (or thread) is opened; the object callbacks may take away access
 // rights. They run in the process of the caller's UnicornThread::AsProcess scope, the opener.
@@ -65,7 +65,7 @@ struct HandleOpen {
     bool KernelHandle = false;
     uint32_t GrantedAccess = 0; // the result
 };
-int HandleOpened(HandleOpen& open);
+int HandleOpened(HandleOpen& Open);
 
 // summary.json: what was registered and how often it was called.
 std::string Json();

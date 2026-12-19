@@ -1,0 +1,15 @@
+# The declarations here mirror Windows and its C runtime, so they keep Windows' names
+# (dwMajorVersion, _stricmp, _LARGE_INTEGER, InterlockedAdd64). Local names follow the rest.
+InheritParentConfig: true
+CheckOptions:
+  readability-identifier-naming.StructIgnoredRegexp: '.*'
+  readability-identifier-naming.UnionIgnoredRegexp: '.*'
+  readability-identifier-naming.EnumIgnoredRegexp: '.*'
+  readability-identifier-naming.EnumConstantIgnoredRegexp: '.*'
+  readability-identifier-naming.TypedefIgnoredRegexp: '.*'
+  readability-identifier-naming.TypeAliasIgnoredRegexp: '.*'
+  readability-identifier-naming.MemberIgnoredRegexp: '.*'
+  readability-identifier-naming.FunctionIgnoredRegexp: '.*'
+  readability-identifier-naming.MacroDefinitionIgnoredRegexp: '.*'
+  readability-identifier-naming.GlobalConstantIgnoredRegexp: '.*'
+  readability-identifier-naming.ConstexprVariableIgnoredRegexp: '^[A-Z][A-Z0-9_]*$'

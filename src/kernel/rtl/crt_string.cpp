@@ -54,16 +54,20 @@ int h_swprintf_s(wchar_t* Buffer, size_t SizeOfBuffer, const wchar_t* Format, ..
     return FormatWide("swprintf_s", Buffer, SizeOfBuffer, Format, Args, std::size(Args), true);
 }
 
-errno_t h_wcscpy_s(wchar_t* dest, rsize_t dest_size, const wchar_t* src) { return wcscpy_s(UcPtr(dest), dest_size, UcPtr((wchar_t*)src)); }
+errno_t h_wcscpy_s(wchar_t* Dest, rsize_t DestSize, const wchar_t* Src) { return wcscpy_s(UcPtr(Dest), DestSize, UcPtr((wchar_t*)Src)); }
 
-errno_t h_wcscat_s(wchar_t* strDestination, size_t numberOfElements, const wchar_t* strSource) {
-    auto HostDest = UcPtr(strDestination);
-    auto HostSrc = UcPtr((wchar_t*)strSource);
-    return wcscat_s(HostDest, numberOfElements, HostSrc);
+errno_t h_wcscat_s(wchar_t* StrDestination, size_t NumberOfElements, const wchar_t* StrSource) {
+    auto HostDest = UcPtr(StrDestination);
+    auto HostSrc = UcPtr((wchar_t*)StrSource);
+    return wcscat_s(HostDest, NumberOfElements, HostSrc);
 }
 
-void h_ProbeForRead(void* address, size_t len, ULONG align) { Logger::Log("{CYN}\tProbeForRead -> {%llx}(len: %d) align: %d{RESET}\n", address, len, align); }
-void h_ProbeForWrite(void* address, size_t len, ULONG align) { Logger::Log("{CYN}\tProbeForWrite -> {%llx}(len: %d) align: %d{RESET}\n", address, len, align); }
+void h_ProbeForRead(void* Address, size_t Len, ULONG Align) {
+    Logger::Log("{CYN}\tProbeForRead -> {%llx}(len: %d) align: %d{RESET}\n", Address, Len, Align);
+}
+void h_ProbeForWrite(void* Address, size_t Len, ULONG Align) {
+    Logger::Log("{CYN}\tProbeForWrite -> {%llx}(len: %d) align: %d{RESET}\n", Address, Len, Align);
+}
 
 int h__wcsnicmp(const wchar_t* Str1, const wchar_t* Str2, uint64_t Count) {
     auto Host1 = UcPtr((wchar_t*)Str1);

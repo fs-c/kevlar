@@ -1,0 +1,3 @@
+# Copies of Windows headers, kept as they come.
+src/nt/nt_define.h
+src/nt/ntoskrnl_struct.h

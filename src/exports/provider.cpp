@@ -10,54 +10,57 @@
 
 static std::shared_mutex Lock;
 static std::unordered_map<std::string, Provider::Function> Functions; // elements never move
-struct DataExport { uint64_t Address; size_t Size; };
+struct DataExport {
+    uint64_t Address;
+    size_t Size;
+};
 static std::unordered_map<std::string, DataExport> Data;
 
-void Provider::AddFunction(const char* name, PVOID handler, Signature info) {
+void Provider::AddFunction(const char* Name, PVOID Handler, Signature Info) {
     std::unique_lock Guard(Lock);
-    Functions[name] = { handler, info };
+    Functions[Name] = { Handler, Info };
 }
 
-bool Provider::AddDataImpl(const char* name, const void* data, size_t size) {
-    uint64_t Address = UnicornMem::AllocateVariable(UnicornThread::GetCurrentEngine(), size < 0x10 ? 0x10 : size, name);
+bool Provider::AddDataImpl(const char* Name, const void* Value, size_t Size) {
+    uint64_t Address = UnicornMem::AllocateVariable(UnicornThread::GetCurrentEngine(), Size < 0x10 ? 0x10 : Size, Name);
     auto Host = UnicornMem::UcToHost(Address);
     if (!Host) {
-        Logger::Log("{RED}Cannot allocate data export %s{RESET}\n", name);
+        Logger::Log("{RED}Cannot allocate data export %s{RESET}\n", Name);
         return false;
     }
-    memcpy(Host, data, size);
+    memcpy(Host, Value, Size);
     std::unique_lock Guard(Lock);
-    Data[name] = { Address, size };
+    Data[Name] = { Address, Size };
     return true;
 }
 
-PVOID Provider::FindFunction(const std::string& name) {
+PVOID Provider::FindFunction(const std::string& Name) {
     std::shared_lock Guard(Lock);
-    auto It = Functions.find(name);
+    auto It = Functions.find(Name);
     return It == Functions.end() ? nullptr : It->second.Handler;
 }
 
-const Provider::Function* Provider::FindFunctionInfo(const std::string& name) {
+const Provider::Function* Provider::FindFunctionInfo(const std::string& Name) {
     std::shared_lock Guard(Lock);
-    auto It = Functions.find(name);
+    auto It = Functions.find(Name);
     return It == Functions.end() ? nullptr : &It->second;
 }
 
-uint64_t Provider::FindData(const std::string& name, size_t* size) {
+uint64_t Provider::FindData(const std::string& Name, size_t* Size) {
     std::shared_lock Guard(Lock);
-    auto It = Data.find(name);
+    auto It = Data.find(Name);
     if (It == Data.end()) return 0;
-    if (size) *size = It->second.Size;
+    if (Size) *Size = It->second.Size;
     return It->second.Address;
 }
 
-void Provider::SetDataAddress(const std::string& name, uint64_t address) {
+void Provider::SetDataAddress(const std::string& Name, uint64_t Address) {
     std::unique_lock Guard(Lock);
-    auto It = Data.find(name);
-    if (It != Data.end()) It->second.Address = address;
+    auto It = Data.find(Name);
+    if (It != Data.end()) It->second.Address = Address;
 }
 
-uint64_t Provider::unimplemented_stub() {
+uint64_t Provider::UnimplementedStub() {
     Logger::Log("{RED}\tImport without a handler called, returning 0{RESET}\n");
     return 0;
 }

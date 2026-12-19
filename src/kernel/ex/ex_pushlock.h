@@ -1,8 +1,6 @@
 #pragma once
 #include "nt/common.h"
-
-LONG h_KeSetEvent(_KEVENT* Event, LONG Increment, BOOLEAN Wait);
-NTSTATUS h_KeWaitForSingleObject(PVOID Object, void* WaitReason, void* WaitMode, BOOLEAN Alertable, PLARGE_INTEGER Timeout);
+#include "kernel/ke/ke_event.h"
 
 NTSTATUS h_ExpUnblockPushLock(volatile uint64_t* PushLock, PVOID WaitBlock, BOOLEAN Wait);
 NTSTATUS h_ExfUnblockPushLock(volatile uint64_t* PushLock, PVOID WaitBlock);

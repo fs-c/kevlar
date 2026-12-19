@@ -27,18 +27,18 @@ std::unordered_map<std::string, FunctionStats> Functions;
 std::map<std::string, std::map<std::string, uint64_t>> Categories;
 std::map<std::string, std::map<uint64_t, uint64_t>> AddressCategories;
 
-template <class Map> std::vector<std::pair<typename Map::key_type, uint64_t>> MostFrequent(const Map& counts) {
-    std::vector<std::pair<typename Map::key_type, uint64_t>> sorted(counts.begin(), counts.end());
-    std::stable_sort(sorted.begin(), sorted.end(), [](auto& a, auto& b) { return a.second > b.second; });
-    if (sorted.size() > kMaxListed) sorted.resize(kMaxListed);
-    return sorted;
+template <class Map> std::vector<std::pair<typename Map::key_type, uint64_t>> MostFrequent(const Map& Counts) {
+    std::vector<std::pair<typename Map::key_type, uint64_t>> Sorted(Counts.begin(), Counts.end());
+    std::stable_sort(Sorted.begin(), Sorted.end(), [](auto& A, auto& B) { return A.second > B.second; });
+    if (Sorted.size() > kMaxListed) Sorted.resize(kMaxListed);
+    return Sorted;
 }
 
-std::string ResultJson(uint64_t result, Provider::Signature::Result kind, uint64_t count) {
-    Json::Object object;
-    object.Add("ret", Json::Hex(result));
-    if (kind == Provider::Signature::Result::Status) object.Add("status", Json::String(NtStatusName((uint32_t)result)));
-    return object.Add("count", Json::Number(count)).Str();
+std::string ResultJson(uint64_t Result, Provider::Signature::Result Kind, uint64_t Count) {
+    Json::Object Object;
+    Object.Add("ret", Json::Hex(Result));
+    if (Kind == Provider::Signature::Result::Status) Object.Add("status", Json::String(NtStatusName((uint32_t)Result)));
+    return Object.Add("count", Json::Number(Count)).Str();
 }
 
 }
@@ -63,25 +63,25 @@ void Stats::Count(const std::string& Category, const std::string& Key, uint64_t 
 }
 
 std::string Stats::CallsJson() {
-    std::vector<std::pair<std::string, FunctionStats>> sorted;
+    std::vector<std::pair<std::string, FunctionStats>> Sorted;
     {
         std::lock_guard Guard(Lock);
-        sorted.assign(Functions.begin(), Functions.end());
+        Sorted.assign(Functions.begin(), Functions.end());
     }
-    std::stable_sort(sorted.begin(), sorted.end(), [](auto& a, auto& b) { return a.second.Count > b.second.Count; });
-    std::vector<std::string> items;
-    for (auto& [name, stats] : sorted) {
-        std::vector<std::string> results, callers;
-        for (auto& [result, count] : MostFrequent(stats.Results)) results.push_back(ResultJson(result, stats.Kind, count));
-        for (auto& [caller, count] : MostFrequent(stats.Callers))
-            callers.push_back(Json::Object().Add("at", Json::String(UnicornEmu::DescribeAddress(caller))).Add("count", Json::Number(count)).Str());
-        Json::Object object;
-        object.Add("fn", Json::String(name)).Add("count", Json::Number(stats.Count)).Add("handled", Json::Bool(stats.Handled));
-        if (stats.Kind != Provider::Signature::Result::None) object.Add("results", Json::Array(results));
-        object.Add("callers", Json::Array(callers)).Add("distinct_callers", Json::Number((uint64_t)stats.Callers.size()));
-        items.push_back(object.Str());
+    std::stable_sort(Sorted.begin(), Sorted.end(), [](auto& A, auto& B) { return A.second.Count > B.second.Count; });
+    std::vector<std::string> Items;
+    for (auto& [Name, Stats] : Sorted) {
+        std::vector<std::string> Results, Callers;
+        for (auto& [Result, Count] : MostFrequent(Stats.Results)) Results.push_back(ResultJson(Result, Stats.Kind, Count));
+        for (auto& [Caller, Count] : MostFrequent(Stats.Callers))
+            Callers.push_back(Json::Object().Add("at", Json::String(UnicornEmu::DescribeAddress(Caller))).Add("count", Json::Number(Count)).Str());
+        Json::Object Object;
+        Object.Add("fn", Json::String(Name)).Add("count", Json::Number(Stats.Count)).Add("handled", Json::Bool(Stats.Handled));
+        if (Stats.Kind != Provider::Signature::Result::None) Object.Add("results", Json::Array(Results));
+        Object.Add("callers", Json::Array(Callers)).Add("distinct_callers", Json::Number((uint64_t)Stats.Callers.size()));
+        Items.push_back(Object.Str());
     }
-    return Json::Array(items);
+    return Json::Array(Items);
 }
 
 void Stats::CountAt(const char* Category, uint64_t Address) {
@@ -91,17 +91,21 @@ void Stats::CountAt(const char* Category, uint64_t Address) {
 
 std::string Stats::CountsJson() {
     std::lock_guard Guard(Lock);
-    auto categories = Categories;
-    for (auto& [category, counts] : AddressCategories)
-        for (auto& [address, count] : counts) categories[category]["at " + UnicornEmu::DescribeAddress(address)] += count;
-    Json::Object object;
-    for (auto& [category, counts] : categories) {
-        std::vector<std::string> items;
-        uint64_t total = 0;
-        for (auto& [key, count] : counts) total += count;
-        for (auto& [key, count] : MostFrequent(counts))
-            items.push_back(Json::Object().Add("what", Json::String(key)).Add("count", Json::Number(count)).Str());
-        object.Add(category, Json::Object().Add("total", Json::Number(total)).Add("distinct", Json::Number((uint64_t)counts.size())).Add("top", Json::Array(items)).Str());
+    auto Merged = Categories;
+    for (auto& [Category, Counts] : AddressCategories)
+        for (auto& [Address, Count] : Counts) Merged[Category]["at " + UnicornEmu::DescribeAddress(Address)] += Count;
+    Json::Object Object;
+    for (auto& [Category, Counts] : Merged) {
+        std::vector<std::string> Items;
+        uint64_t Total = 0;
+        for (auto& [Key, Count] : Counts) Total += Count;
+        for (auto& [Key, Count] : MostFrequent(Counts))
+            Items.push_back(Json::Object().Add("what", Json::String(Key)).Add("count", Json::Number(Count)).Str());
+        Object.Add(Category, Json::Object()
+                                 .Add("total", Json::Number(Total))
+                                 .Add("distinct", Json::Number((uint64_t)Counts.size()))
+                                 .Add("top", Json::Array(Items))
+                                 .Str());
     }
-    return object.Str();
+    return Object.Str();
 }

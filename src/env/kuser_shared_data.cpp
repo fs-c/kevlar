@@ -5,23 +5,23 @@
 
 #include <cstring>
 
-template <class T> static void Put(uint8_t* page, uint32_t offset, T value) { memcpy(page + offset, &value, sizeof(value)); }
+template <class T> static void Put(uint8_t* Page, uint32_t Offset, T Value) { memcpy(Page + Offset, &Value, sizeof(Value)); }
 
-void Kusd::WriteStaticFields(uint8_t* page) {
+void Kusd::WriteStaticFields(uint8_t* Page) {
     static const wchar_t kRoot[] = L"C:\\Windows";
 
-    Put<uint32_t>(page, kTickCountMultiplier, 0x0FA00000); // 15.625 ms per tick
-    Put<uint16_t>(page, kImageNumberLow, 0x8664);          // machine types of images that can run
-    Put<uint16_t>(page, kImageNumberHigh, 0x8664);
-    memcpy(page + kNtSystemRoot, kRoot, sizeof(kRoot));
-    Put<uint32_t>(page, kNtBuildNumber, kBuildNumber);
-    Put<uint32_t>(page, kNtProductType, 1);              // NtProductWinNt
-    Put<uint8_t>(page, kProductTypeIsValid, 1);
-    Put<uint16_t>(page, kNativeProcessorArchitecture, 9); // PROCESSOR_ARCHITECTURE_AMD64
-    Put<uint32_t>(page, kNtMajorVersion, kMajorVersion);
-    Put<uint32_t>(page, kNtMinorVersion, kMinorVersion);
-    Put<uint32_t>(page, kSuiteMask, 0x110); // terminal services, single user
-    Put<int64_t>(page, kQpcFrequency, GuestClock::kQpcFrequency);
-    Put<uint32_t>(page, kActiveProcessorCount, GuestProcessorCount());
-    Put<uint8_t>(page, kActiveGroupCount, 1);
+    Put<uint32_t>(Page, kTickCountMultiplier, 0x0FA00000); // 15.625 ms per tick
+    Put<uint16_t>(Page, kImageNumberLow, 0x8664);          // machine types of images that can run
+    Put<uint16_t>(Page, kImageNumberHigh, 0x8664);
+    memcpy(Page + kNtSystemRoot, kRoot, sizeof(kRoot));
+    Put<uint32_t>(Page, kNtBuildNumber, kBuildNumber);
+    Put<uint32_t>(Page, kNtProductType, 1); // NtProductWinNt
+    Put<uint8_t>(Page, kProductTypeIsValid, 1);
+    Put<uint16_t>(Page, kNativeProcessorArchitecture, 9); // PROCESSOR_ARCHITECTURE_AMD64
+    Put<uint32_t>(Page, kNtMajorVersion, kMajorVersion);
+    Put<uint32_t>(Page, kNtMinorVersion, kMinorVersion);
+    Put<uint32_t>(Page, kSuiteMask, 0x110); // terminal services, single user
+    Put<int64_t>(Page, kQpcFrequency, GuestClock::kQpcFrequency);
+    Put<uint32_t>(Page, kActiveProcessorCount, GuestProcessorCount());
+    Put<uint8_t>(Page, kActiveGroupCount, 1);
 }

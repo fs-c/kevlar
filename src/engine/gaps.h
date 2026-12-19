@@ -17,7 +17,7 @@ enum class Kind {
     Undelivered,   // something Windows would do that never happens: APCs, callbacks, IRPs
     Missing,       // a file or module the run lacks, replaced by a stand-in
 };
-const char* KindName(Kind kind);
+const char* KindName(Kind Kind);
 
 // at for gaps that no guest code is involved in
 constexpr uint64_t kNoCode = UINT64_MAX;
@@ -25,12 +25,12 @@ constexpr uint64_t kNoCode = UINT64_MAX;
 // key names the gap and stays the same between occurrences ("NtQuerySystemInformation class
 // 0x23"); detail describes this one. at is the guest code involved; 0 means the caller of the
 // current handler.
-void Report(Kind kind, const std::string& key, const std::string& detail = "", uint64_t at = 0);
+void Report(Kind Kind, const std::string& Key, const std::string& Detail = "", uint64_t At = 0);
 
 // printf-style text for keys and details, with the conversions of Logger::Log (%ls for guest text).
-std::string Text(const char* format, ...);
+std::string Text(const char* Format, ...);
 
-std::string Json();   // for summary.json
-void LogTable();      // writes the table of gaps to the log
+std::string Json(); // for summary.json
+void LogTable();    // writes the table of gaps to the log
 
 }

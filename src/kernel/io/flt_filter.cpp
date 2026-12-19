@@ -26,8 +26,7 @@ NTSTATUS h_FltUnregisterFilter(PVOID Filter) {
     return 0;
 }
 
-void h_FltObjectDereference(PVOID Object) {
-}
+void h_FltObjectDereference(PVOID Object) {}
 
 NTSTATUS h_FltGetFilterInformation(PVOID Filter, uint32_t InfoClass, PVOID Buffer, ULONG BufSize, PULONG BytesReturned) {
     if (BytesReturned) {
@@ -57,11 +56,12 @@ PVOID h_FltGetRoutineAddress(const char* FltRoutineName) {
         Logger::Log("{YEL}FltGetRoutineAddress: (encrypted/unreadable, returning generic stub){RESET}\n");
     }
 
-    static PVOID GenericFltStub = (PVOID)(uint64_t(*)(uint64_t,uint64_t,uint64_t,uint64_t))[](uint64_t A1, uint64_t A2, uint64_t A3, uint64_t A4) -> uint64_t {
+    static PVOID GenericFltStub =
+        (PVOID)(uint64_t (*)(uint64_t, uint64_t, uint64_t, uint64_t)) [](uint64_t A1, uint64_t A2, uint64_t A3, uint64_t A4) -> uint64_t {
         Gaps::Report(Gaps::Kind::Unimplemented, "filter manager routine with an unreadable name", Gaps::Text("a1=%llx a2=%llx, returning 0", A1, A2));
         return 0;
     };
-    static std::atomic<int> FltStubCounter{0};
+    static std::atomic<int> FltStubCounter{ 0 };
     char StubName[64];
     snprintf(StubName, sizeof(StubName), "FltAutoStub_%d", FltStubCounter.fetch_add(1));
     uint64_t Sentinel = UnicornEmu::AllocateSentinel(StubName, GenericFltStub);
@@ -69,8 +69,7 @@ PVOID h_FltGetRoutineAddress(const char* FltRoutineName) {
     return (PVOID)Sentinel;
 }
 
-void h_FltSetCallbackDataDirty(PVOID Data) {
-}
+void h_FltSetCallbackDataDirty(PVOID Data) {}
 
 NTSTATUS h_FltGetDiskDeviceObject(PVOID Volume, PVOID* DiskDevice) {
     if (DiskDevice) {
@@ -97,26 +96,21 @@ NTSTATUS h_FltAllocateCallbackData(PVOID Instance, PVOID FileObject, PVOID* RetN
     return 0;
 }
 
-void h_FltFreeCallbackData(PVOID CbdData) {
-}
+void h_FltFreeCallbackData(PVOID CbdData) {}
 
-NTSTATUS h_FltPerformSynchronousIo(PVOID CbdData) {
+NTSTATUS h_FltPerformSynchronousIo(PVOID CbdData) { return 0; }
+
+NTSTATUS h_FltCancellableWaitForSingleObject(PVOID Object, PLARGE_INTEGER Timeout, PVOID CbdData) { return 0; }
+
+NTSTATUS h_FltCancellableWaitForMultipleObjects(
+    ULONG Count, PVOID* ObjectArray, uint32_t WaitType, PLARGE_INTEGER Timeout, PVOID WaitBlockArray, PVOID CbdData) {
     return 0;
 }
 
-NTSTATUS h_FltCancellableWaitForSingleObject(PVOID Object, PLARGE_INTEGER Timeout, PVOID CbdData) {
-    return 0;
-}
+NTSTATUS h_FltClose(PVOID* FileObject) { return 0; }
 
-NTSTATUS h_FltCancellableWaitForMultipleObjects(ULONG Count, PVOID* ObjectArray, uint32_t WaitType, PLARGE_INTEGER Timeout, PVOID WaitBlockArray, PVOID CbdData) {
-    return 0;
-}
-
-NTSTATUS h_FltClose(PVOID* FileObject) {
-    return 0;
-}
-
-NTSTATUS h_FltCreateFile(PVOID Filter, PVOID Instance, PHANDLE FileHandle, ACCESS_MASK DesiredAccess, PVOID ObjAttr, PVOID IoStatusBlock, PLARGE_INTEGER AllocSize, ULONG FileAttrs, ULONG ShareAccess, ULONG CreateDisp, ULONG CreateOpts, PVOID EaBuffer, ULONG EaLength, ULONG Flags) {
+NTSTATUS h_FltCreateFile(PVOID Filter, PVOID Instance, PHANDLE FileHandle, ACCESS_MASK DesiredAccess, PVOID ObjAttr, PVOID IoStatusBlock,
+    PLARGE_INTEGER AllocSize, ULONG FileAttrs, ULONG ShareAccess, ULONG CreateDisp, ULONG CreateOpts, PVOID EaBuffer, ULONG EaLength, ULONG Flags) {
     if (!ObjAttr) return STATUS_INVALID_PARAMETER;
     return OpenGuestFile("FltCreateFile", FileHandle, DesiredAccess, (OBJECT_ATTRIBUTES*)ObjAttr, IoStatusBlock, CreateDisp, CreateOpts);
 }
@@ -172,7 +166,8 @@ void h_FltReleaseFileNameInformation(PVOID FileNameInformation) {
     Logger::Log("{CYN}\tFltReleaseFileNameInformation: 0x%llx{RESET}\n", (uint64_t)(uintptr_t)FileNameInformation);
 }
 
-NTSTATUS h_FltReadFile(PVOID Instance, PVOID FileObject, PLARGE_INTEGER ByteOffset, ULONG Length, PVOID Buffer, ULONG Flags, PULONG BytesRead, PVOID TopLevelIrp) {
+NTSTATUS h_FltReadFile(
+    PVOID Instance, PVOID FileObject, PLARGE_INTEGER ByteOffset, ULONG Length, PVOID Buffer, ULONG Flags, PULONG BytesRead, PVOID TopLevelIrp) {
     auto Uc = CurrentEngine();
     if (Buffer && Length) {
         std::vector<uint8_t> Zeros(Length);
@@ -183,12 +178,12 @@ NTSTATUS h_FltReadFile(PVOID Instance, PVOID FileObject, PLARGE_INTEGER ByteOffs
     }
     auto HostRead = UcPtr(BytesRead);
     if (HostRead) *HostRead = Length;
-    Logger::Log("{CYN}\tFltReadFile: file=0x%llx len=%u flags=0x%x -> %u{RESET}\n",
-        (uint64_t)(uintptr_t)FileObject, Length, Flags, Length);
+    Logger::Log("{CYN}\tFltReadFile: file=0x%llx len=%u flags=0x%x -> %u{RESET}\n", (uint64_t)(uintptr_t)FileObject, Length, Flags, Length);
     return STATUS_SUCCESS;
 }
 
-NTSTATUS h_FltQueryInformationFile(PVOID Instance, PVOID FileObject, PVOID FileInformation, ULONG Length, ULONG FileInformationClass, PULONG ReturnLength) {
+NTSTATUS h_FltQueryInformationFile(
+    PVOID Instance, PVOID FileObject, PVOID FileInformation, ULONG Length, ULONG FileInformationClass, PULONG ReturnLength) {
     auto Uc = CurrentEngine();
     if (FileInformation && Length) {
         std::vector<uint8_t> Zeros(Length);
@@ -199,8 +194,8 @@ NTSTATUS h_FltQueryInformationFile(PVOID Instance, PVOID FileObject, PVOID FileI
     }
     auto HostRet = UcPtr(ReturnLength);
     if (HostRet) *HostRet = Length;
-    Logger::Log("{CYN}\tFltQueryInformationFile: file=0x%llx class=0x%x len=%u{RESET}\n",
-        (uint64_t)(uintptr_t)FileObject, FileInformationClass, Length);
+    Logger::Log(
+        "{CYN}\tFltQueryInformationFile: file=0x%llx class=0x%x len=%u{RESET}\n", (uint64_t)(uintptr_t)FileObject, FileInformationClass, Length);
     return STATUS_SUCCESS;
 }
 

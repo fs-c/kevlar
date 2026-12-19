@@ -25,8 +25,7 @@ inline uc_engine* CurrentEngine() { return UnicornThread::GetCurrentEngine(); }
 
 // Handlers are called with guest pointers. UcPtr() gives the host address of tracked guest
 // memory; anything else (a pointer that is a host pointer already) is returned unchanged.
-template<typename T>
-static T* UcPtr(T* MaybeUcPtr) {
+template <typename T> static T* UcPtr(T* MaybeUcPtr) {
     if (!MaybeUcPtr) return nullptr;
     auto Host = (T*)UnicornMem::UcToHost((uint64_t)MaybeUcPtr);
     return Host ? Host : MaybeUcPtr;
@@ -34,13 +33,11 @@ static T* UcPtr(T* MaybeUcPtr) {
 
 // Like UcPtr(), but copies memory that only the engine can read to LocalBuf. Returns null if
 // the address is not readable at all.
-template<typename T>
-static T* UcPtrSafe(T* MaybeUcPtr, T& LocalBuf) {
+template <typename T> static T* UcPtrSafe(T* MaybeUcPtr, T& LocalBuf) {
     if (!MaybeUcPtr) return nullptr;
     auto Host = (T*)UnicornMem::UcToHost((uint64_t)MaybeUcPtr);
     if (Host) return Host;
-    if (uc_mem_read(CurrentEngine(), (uint64_t)MaybeUcPtr, &LocalBuf, sizeof(T)) == UC_ERR_OK)
-        return &LocalBuf;
+    if (uc_mem_read(CurrentEngine(), (uint64_t)MaybeUcPtr, &LocalBuf, sizeof(T)) == UC_ERR_OK) return &LocalBuf;
     return nullptr;
 }
 

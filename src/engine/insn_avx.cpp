@@ -2,13 +2,12 @@
 
 bool TryEmulateAvx(uc_engine* Uc, const ZydisDecodedInstruction& Instr, ZydisDecodedOperand* Operands, uint64_t Rip) {
     switch (Instr.mnemonic) {
-
     case ZYDIS_MNEMONIC_VMOVDQU:
     case ZYDIS_MNEMONIC_VMOVDQA:
     case ZYDIS_MNEMONIC_VMOVAPS:
     case ZYDIS_MNEMONIC_VMOVUPS: {
-        if (Operands[0].type == ZYDIS_OPERAND_TYPE_REGISTER &&
-            Operands[0].reg.value >= ZYDIS_REGISTER_YMM0 && Operands[0].reg.value <= ZYDIS_REGISTER_YMM15) {
+        if (Operands[0].type == ZYDIS_OPERAND_TYPE_REGISTER && Operands[0].reg.value >= ZYDIS_REGISTER_YMM0 &&
+            Operands[0].reg.value <= ZYDIS_REGISTER_YMM15) {
             YMM256 Src;
             if (!ReadYmmOperand(Uc, Operands[1], Instr, Rip, Src)) return false;
             if (!WriteYmm(Uc, Operands[0].reg.value, Src)) return false;
@@ -70,8 +69,7 @@ bool TryEmulateAvx(uc_engine* Uc, const ZydisDecodedInstruction& Instr, ZydisDec
         YMM256 Src1, Src2, Dst;
         if (!ReadYmm(Uc, Operands[1].reg.value, Src1)) return false;
         if (!ReadYmmOperand(Uc, Operands[2], Instr, Rip, Src2)) return false;
-        for (int I = 0; I < 16; I++)
-            ((uint16_t*)Dst.B)[I] = (((uint16_t*)Src1.B)[I] == ((uint16_t*)Src2.B)[I]) ? 0xFFFF : 0;
+        for (int I = 0; I < 16; I++) ((uint16_t*)Dst.B)[I] = (((uint16_t*)Src1.B)[I] == ((uint16_t*)Src2.B)[I]) ? 0xFFFF : 0;
         if (!WriteYmm(Uc, Operands[0].reg.value, Dst)) return false;
         break;
     }
@@ -80,8 +78,7 @@ bool TryEmulateAvx(uc_engine* Uc, const ZydisDecodedInstruction& Instr, ZydisDec
         YMM256 Src1, Src2, Dst;
         if (!ReadYmm(Uc, Operands[1].reg.value, Src1)) return false;
         if (!ReadYmmOperand(Uc, Operands[2], Instr, Rip, Src2)) return false;
-        for (int I = 0; I < 8; I++)
-            ((uint32_t*)Dst.B)[I] = (((uint32_t*)Src1.B)[I] == ((uint32_t*)Src2.B)[I]) ? 0xFFFFFFFF : 0;
+        for (int I = 0; I < 8; I++) ((uint32_t*)Dst.B)[I] = (((uint32_t*)Src1.B)[I] == ((uint32_t*)Src2.B)[I]) ? 0xFFFFFFFF : 0;
         if (!WriteYmm(Uc, Operands[0].reg.value, Dst)) return false;
         break;
     }
@@ -99,8 +96,7 @@ bool TryEmulateAvx(uc_engine* Uc, const ZydisDecodedInstruction& Instr, ZydisDec
         YMM256 Src1, Src2, Dst;
         if (!ReadYmm(Uc, Operands[1].reg.value, Src1)) return false;
         if (!ReadYmmOperand(Uc, Operands[2], Instr, Rip, Src2)) return false;
-        for (int I = 0; I < 16; I++)
-            ((uint16_t*)Dst.B)[I] = (((int16_t*)Src1.B)[I] > ((int16_t*)Src2.B)[I]) ? 0xFFFF : 0;
+        for (int I = 0; I < 16; I++) ((uint16_t*)Dst.B)[I] = (((int16_t*)Src1.B)[I] > ((int16_t*)Src2.B)[I]) ? 0xFFFF : 0;
         if (!WriteYmm(Uc, Operands[0].reg.value, Dst)) return false;
         break;
     }
@@ -109,8 +105,7 @@ bool TryEmulateAvx(uc_engine* Uc, const ZydisDecodedInstruction& Instr, ZydisDec
         YMM256 Src1, Src2, Dst;
         if (!ReadYmm(Uc, Operands[1].reg.value, Src1)) return false;
         if (!ReadYmmOperand(Uc, Operands[2], Instr, Rip, Src2)) return false;
-        for (int I = 0; I < 8; I++)
-            ((uint32_t*)Dst.B)[I] = (((int32_t*)Src1.B)[I] > ((int32_t*)Src2.B)[I]) ? 0xFFFFFFFF : 0;
+        for (int I = 0; I < 8; I++) ((uint32_t*)Dst.B)[I] = (((int32_t*)Src1.B)[I] > ((int32_t*)Src2.B)[I]) ? 0xFFFFFFFF : 0;
         if (!WriteYmm(Uc, Operands[0].reg.value, Dst)) return false;
         break;
     }
@@ -181,7 +176,7 @@ bool TryEmulateAvx(uc_engine* Uc, const ZydisDecodedInstruction& Instr, ZydisDec
         if (!ReadYmmOperand(Uc, Operands[2], Instr, Rip, Src2)) return false;
         for (int H = 0; H < 2; H++)
             for (int I = 0; I < 8; I++) {
-                Dst.B[H * 16 + I * 2]     = Src2.B[H * 16 + I];
+                Dst.B[H * 16 + I * 2] = Src2.B[H * 16 + I];
                 Dst.B[H * 16 + I * 2 + 1] = Src1.B[H * 16 + I];
             }
         if (!WriteYmm(Uc, Operands[0].reg.value, Dst)) return false;
@@ -194,7 +189,7 @@ bool TryEmulateAvx(uc_engine* Uc, const ZydisDecodedInstruction& Instr, ZydisDec
         if (!ReadYmmOperand(Uc, Operands[2], Instr, Rip, Src2)) return false;
         for (int H = 0; H < 2; H++)
             for (int I = 0; I < 8; I++) {
-                Dst.B[H * 16 + I * 2]     = Src2.B[H * 16 + 8 + I];
+                Dst.B[H * 16 + I * 2] = Src2.B[H * 16 + 8 + I];
                 Dst.B[H * 16 + I * 2 + 1] = Src1.B[H * 16 + 8 + I];
             }
         if (!WriteYmm(Uc, Operands[0].reg.value, Dst)) return false;
@@ -207,7 +202,7 @@ bool TryEmulateAvx(uc_engine* Uc, const ZydisDecodedInstruction& Instr, ZydisDec
         if (!ReadYmmOperand(Uc, Operands[2], Instr, Rip, Src2)) return false;
         for (int H = 0; H < 2; H++)
             for (int I = 0; I < 4; I++) {
-                ((uint16_t*)Dst.B)[H * 8 + I * 2]     = ((uint16_t*)Src2.B)[H * 8 + I];
+                ((uint16_t*)Dst.B)[H * 8 + I * 2] = ((uint16_t*)Src2.B)[H * 8 + I];
                 ((uint16_t*)Dst.B)[H * 8 + I * 2 + 1] = ((uint16_t*)Src1.B)[H * 8 + I];
             }
         if (!WriteYmm(Uc, Operands[0].reg.value, Dst)) return false;
@@ -220,7 +215,7 @@ bool TryEmulateAvx(uc_engine* Uc, const ZydisDecodedInstruction& Instr, ZydisDec
         if (!ReadYmmOperand(Uc, Operands[2], Instr, Rip, Src2)) return false;
         for (int H = 0; H < 2; H++)
             for (int I = 0; I < 4; I++) {
-                ((uint16_t*)Dst.B)[H * 8 + I * 2]     = ((uint16_t*)Src2.B)[H * 8 + 4 + I];
+                ((uint16_t*)Dst.B)[H * 8 + I * 2] = ((uint16_t*)Src2.B)[H * 8 + 4 + I];
                 ((uint16_t*)Dst.B)[H * 8 + I * 2 + 1] = ((uint16_t*)Src1.B)[H * 8 + 4 + I];
             }
         if (!WriteYmm(Uc, Operands[0].reg.value, Dst)) return false;
@@ -273,8 +268,7 @@ bool TryEmulateAvx(uc_engine* Uc, const ZydisDecodedInstruction& Instr, ZydisDec
         YMM256 Src1, Src2, Dst;
         if (!ReadYmm(Uc, Operands[1].reg.value, Src1)) return false;
         if (!ReadYmmOperand(Uc, Operands[2], Instr, Rip, Src2)) return false;
-        for (int I = 0; I < 16; I++)
-            ((uint16_t*)Dst.B)[I] = ((uint16_t*)Src1.B)[I] + ((uint16_t*)Src2.B)[I];
+        for (int I = 0; I < 16; I++) ((uint16_t*)Dst.B)[I] = ((uint16_t*)Src1.B)[I] + ((uint16_t*)Src2.B)[I];
         if (!WriteYmm(Uc, Operands[0].reg.value, Dst)) return false;
         break;
     }
@@ -283,8 +277,7 @@ bool TryEmulateAvx(uc_engine* Uc, const ZydisDecodedInstruction& Instr, ZydisDec
         YMM256 Src1, Src2, Dst;
         if (!ReadYmm(Uc, Operands[1].reg.value, Src1)) return false;
         if (!ReadYmmOperand(Uc, Operands[2], Instr, Rip, Src2)) return false;
-        for (int I = 0; I < 16; I++)
-            ((uint16_t*)Dst.B)[I] = ((uint16_t*)Src1.B)[I] - ((uint16_t*)Src2.B)[I];
+        for (int I = 0; I < 16; I++) ((uint16_t*)Dst.B)[I] = ((uint16_t*)Src1.B)[I] - ((uint16_t*)Src2.B)[I];
         if (!WriteYmm(Uc, Operands[0].reg.value, Dst)) return false;
         break;
     }
@@ -293,8 +286,7 @@ bool TryEmulateAvx(uc_engine* Uc, const ZydisDecodedInstruction& Instr, ZydisDec
         YMM256 Src1, Src2, Dst;
         if (!ReadYmm(Uc, Operands[1].reg.value, Src1)) return false;
         if (!ReadYmmOperand(Uc, Operands[2], Instr, Rip, Src2)) return false;
-        for (int I = 0; I < 8; I++)
-            ((uint32_t*)Dst.B)[I] = ((uint32_t*)Src1.B)[I] + ((uint32_t*)Src2.B)[I];
+        for (int I = 0; I < 8; I++) ((uint32_t*)Dst.B)[I] = ((uint32_t*)Src1.B)[I] + ((uint32_t*)Src2.B)[I];
         if (!WriteYmm(Uc, Operands[0].reg.value, Dst)) return false;
         break;
     }
@@ -303,8 +295,7 @@ bool TryEmulateAvx(uc_engine* Uc, const ZydisDecodedInstruction& Instr, ZydisDec
         YMM256 Src1, Src2, Dst;
         if (!ReadYmm(Uc, Operands[1].reg.value, Src1)) return false;
         if (!ReadYmmOperand(Uc, Operands[2], Instr, Rip, Src2)) return false;
-        for (int I = 0; I < 8; I++)
-            ((uint32_t*)Dst.B)[I] = ((uint32_t*)Src1.B)[I] - ((uint32_t*)Src2.B)[I];
+        for (int I = 0; I < 8; I++) ((uint32_t*)Dst.B)[I] = ((uint32_t*)Src1.B)[I] - ((uint32_t*)Src2.B)[I];
         if (!WriteYmm(Uc, Operands[0].reg.value, Dst)) return false;
         break;
     }
@@ -313,8 +304,7 @@ bool TryEmulateAvx(uc_engine* Uc, const ZydisDecodedInstruction& Instr, ZydisDec
         YMM256 Src1, Src2, Dst;
         if (!ReadYmm(Uc, Operands[1].reg.value, Src1)) return false;
         if (!ReadYmmOperand(Uc, Operands[2], Instr, Rip, Src2)) return false;
-        for (int I = 0; I < 4; I++)
-            ((uint64_t*)Dst.B)[I] = ((uint64_t*)Src1.B)[I] + ((uint64_t*)Src2.B)[I];
+        for (int I = 0; I < 4; I++) ((uint64_t*)Dst.B)[I] = ((uint64_t*)Src1.B)[I] + ((uint64_t*)Src2.B)[I];
         if (!WriteYmm(Uc, Operands[0].reg.value, Dst)) return false;
         break;
     }
@@ -323,8 +313,7 @@ bool TryEmulateAvx(uc_engine* Uc, const ZydisDecodedInstruction& Instr, ZydisDec
         YMM256 Src1, Src2, Dst;
         if (!ReadYmm(Uc, Operands[1].reg.value, Src1)) return false;
         if (!ReadYmmOperand(Uc, Operands[2], Instr, Rip, Src2)) return false;
-        for (int I = 0; I < 4; I++)
-            ((uint64_t*)Dst.B)[I] = ((uint64_t*)Src1.B)[I] - ((uint64_t*)Src2.B)[I];
+        for (int I = 0; I < 4; I++) ((uint64_t*)Dst.B)[I] = ((uint64_t*)Src1.B)[I] - ((uint64_t*)Src2.B)[I];
         if (!WriteYmm(Uc, Operands[0].reg.value, Dst)) return false;
         break;
     }
@@ -333,8 +322,7 @@ bool TryEmulateAvx(uc_engine* Uc, const ZydisDecodedInstruction& Instr, ZydisDec
         YMM256 Src1, Src2, Dst;
         if (!ReadYmm(Uc, Operands[1].reg.value, Src1)) return false;
         if (!ReadYmmOperand(Uc, Operands[2], Instr, Rip, Src2)) return false;
-        for (int I = 0; I < 8; I++)
-            ((uint32_t*)Dst.B)[I] = ((uint32_t*)Src1.B)[I] * ((uint32_t*)Src2.B)[I];
+        for (int I = 0; I < 8; I++) ((uint32_t*)Dst.B)[I] = ((uint32_t*)Src1.B)[I] * ((uint32_t*)Src2.B)[I];
         if (!WriteYmm(Uc, Operands[0].reg.value, Dst)) return false;
         break;
     }
@@ -343,14 +331,12 @@ bool TryEmulateAvx(uc_engine* Uc, const ZydisDecodedInstruction& Instr, ZydisDec
         YMM256 Src1, Src2, Dst;
         if (!ReadYmm(Uc, Operands[1].reg.value, Src1)) return false;
         if (!ReadYmmOperand(Uc, Operands[2], Instr, Rip, Src2)) return false;
-        for (int I = 0; I < 16; I++)
-            ((uint16_t*)Dst.B)[I] = ((uint16_t*)Src1.B)[I] * ((uint16_t*)Src2.B)[I];
+        for (int I = 0; I < 16; I++) ((uint16_t*)Dst.B)[I] = ((uint16_t*)Src1.B)[I] * ((uint16_t*)Src2.B)[I];
         if (!WriteYmm(Uc, Operands[0].reg.value, Dst)) return false;
         break;
     }
 
-    default:
-        return false;
+    default: return false;
     }
 
     return true;

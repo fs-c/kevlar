@@ -3,18 +3,18 @@
 
 #define ADDRESS_AND_SIZE_TO_SPAN_PAGES(_Va, _Size) ((ULONG)((((ULONG_PTR)(_Va) & (PAGE_SIZE - 1)) + (_Size) + (PAGE_SIZE - 1)) >> PAGE_SHIFT))
 
-typedef ULONG PFN_COUNT;
-typedef ULONG PFN_NUMBER, *PPFN_NUMBER;
-typedef LONG SPFN_NUMBER, *PSPFN_NUMBER;
+typedef ULONG PfnCount;
+typedef ULONG PfnNumber, *PpfnNumber;
+typedef LONG SpfnNumber, *PspfnNumber;
 
 #define MDL_ALLOCATED_FIXED_SIZE 0x0008
-#define MDL_PAGES_LOCKED         0x0002
+#define MDL_PAGES_LOCKED 0x0002
 #define MDL_SOURCE_IS_NONPAGED_POOL 0x0004
-#define MDL_DESCRIBES_AWE        0x0400
+#define MDL_DESCRIBES_AWE 0x0400
 #define MDL_ALLOCATED_MUST_SUCCEED 0x2000
 
 #define PAGE_SHIFT 12
-#define PAGE_SIZE  0x1000ULL
+#define PAGE_SIZE 0x1000ULL
 
 #define BYTE_OFFSET(Va) ((ULONG)((ULONG_PTR)(Va) & (PAGE_SIZE - 1)))
 
@@ -24,9 +24,8 @@ static std::unordered_map<uint64_t, uint64_t> UsermodeMappings;
 static std::mutex UsermodeMappingLock;
 
 void MmInitializeMdl(PMDL MemoryDescriptorList, PVOID BaseVa, SIZE_T Length) {
-
-    MemoryDescriptorList->Next = (PMDL)NULL;
-    MemoryDescriptorList->Size = (USHORT)(sizeof(MDL) + (sizeof(PFN_NUMBER) * ADDRESS_AND_SIZE_TO_SPAN_PAGES(BaseVa, Length)));
+    MemoryDescriptorList->Next = (PMDL) nullptr;
+    MemoryDescriptorList->Size = (USHORT)(sizeof(MDL) + (sizeof(PfnNumber) * ADDRESS_AND_SIZE_TO_SPAN_PAGES(BaseVa, Length)));
     MemoryDescriptorList->MdlFlags = 0;
     MemoryDescriptorList->StartVa = (PVOID)PAGE_ALIGN(BaseVa);
     MemoryDescriptorList->ByteOffset = BYTE_OFFSET(BaseVa);
@@ -34,27 +33,24 @@ void MmInitializeMdl(PMDL MemoryDescriptorList, PVOID BaseVa, SIZE_T Length) {
 }
 
 PMDL NTAPI h_IoAllocateMdl(IN PVOID VirtualAddress, IN ULONG Length, IN BOOLEAN SecondaryBuffer, IN BOOLEAN ChargeQuota, IN _IRP* Irp) {
-    PMDL Mdl = NULL;
+    PMDL Mdl = nullptr;
     ULONG Flags = 0;
     ULONG Size;
 
-    if (Length & 0x80000000)
-        return NULL;
+    if (Length & 0x80000000) return nullptr;
     Size = ADDRESS_AND_SIZE_TO_SPAN_PAGES(VirtualAddress, Length);
     if (Size > 23) {
-        Size *= sizeof(PFN_NUMBER);
+        Size *= sizeof(PfnNumber);
         Size += sizeof(MDL);
-        if (Size > 0xFFFF)
-            return NULL;
+        if (Size > 0xFFFF) return nullptr;
     } else {
-        Size = (23 * sizeof(PFN_NUMBER)) + sizeof(MDL);
+        Size = (23 * sizeof(PfnNumber)) + sizeof(MDL);
         Flags |= MDL_ALLOCATED_FIXED_SIZE;
     }
 
     if (!Mdl) {
         uint64_t UcMdl = UnicornMem::AllocatePoolWithTag(CurrentEngine(), Size, 'MdlT');
-        if (!UcMdl)
-            return NULL;
+        if (!UcMdl) return nullptr;
         Mdl = (PMDL)UcMdl;
     }
 
@@ -82,9 +78,7 @@ PMDL NTAPI h_IoAllocateMdl(IN PVOID VirtualAddress, IN ULONG Length, IN BOOLEAN 
     return Mdl;
 }
 
-void h_IoFreeMdl(PMDL Mdl) {
-    UnicornMem::FreePool(CurrentEngine(), (uint64_t)Mdl);
-}
+void h_IoFreeMdl(PMDL Mdl) { UnicornMem::FreePool(CurrentEngine(), (uint64_t)Mdl); }
 
 void h_MmProbeAndLockPages(PMDL Mdl, uint32_t AccessMode, uint32_t Operation) {
     auto HostMdl = UcPtr(Mdl);
@@ -101,7 +95,8 @@ void h_MmBuildMdlForNonPagedPool(PMDL Mdl) {
     HostMdl->MdlFlags |= MDL_SOURCE_IS_NONPAGED_POOL;
 }
 
-PVOID h_MmMapLockedPagesSpecifyCache(PMDL Mdl, uint32_t AccessMode, uint32_t CacheType, PVOID RequestedAddress, ULONG BugCheckOnFailure, uint32_t Priority) {
+PVOID h_MmMapLockedPagesSpecifyCache(
+    PMDL Mdl, uint32_t AccessMode, uint32_t CacheType, PVOID RequestedAddress, ULONG BugCheckOnFailure, uint32_t Priority) {
     auto HostMdl = UcPtr(Mdl);
 
     if (AccessMode == 1) {
@@ -129,8 +124,8 @@ PVOID h_MmMapLockedPagesSpecifyCache(PMDL Mdl, uint32_t AccessMode, uint32_t Cac
             UsermodeMappings[(uint64_t)Mdl] = UsermodeAddr;
         }
 
-        Logger::Log("{GRN}MmMapLockedPagesSpecifyCache: UserMode mapping kernel 0x%llx -> usermode 0x%llx (size=0x%x){RESET}\n",
-            KernelVa, UsermodeAddr, HostMdl->ByteCount);
+        Logger::Log("{GRN}MmMapLockedPagesSpecifyCache: UserMode mapping kernel 0x%llx -> usermode 0x%llx (size=0x%x){RESET}\n", KernelVa,
+            UsermodeAddr, HostMdl->ByteCount);
 
         HostMdl->MappedSystemVa = (PVOID)UsermodeAddr;
         return (PVOID)UsermodeAddr;
@@ -156,8 +151,7 @@ void h_MmUnmapLockedPages(PVOID BaseAddress, PMDL Mdl) {
 
 PVOID h_MmGetSystemAddressForMdlSafe(PMDL Mdl, ULONG Priority) {
     auto HostMdl = UcPtr(Mdl);
-    if (HostMdl->MappedSystemVa)
-        return HostMdl->MappedSystemVa;
+    if (HostMdl->MappedSystemVa) return HostMdl->MappedSystemVa;
     return HostMdl->StartVa;
 }
 
@@ -166,47 +160,46 @@ PMDL h_MmAllocatePagesForMdl(uint64_t LowAddress, uint64_t HighAddress, uint64_t
 }
 
 PMDL h_MmAllocatePagesForMdlEx(uint64_t LowAddress, uint64_t HighAddress, uint64_t SkipBytes, SIZE_T TotalBytes, uint32_t CacheType, ULONG Flags) {
-    Logger::Log("{BLU}MmAllocatePagesForMdlEx: Low=0x%llx High=0x%llx Skip=0x%llx Size=0x%llx Cache=%u Flags=0x%x{RESET}\n",
-        LowAddress, HighAddress, SkipBytes, TotalBytes, CacheType, Flags);
+    Logger::Log("{BLU}MmAllocatePagesForMdlEx: Low=0x%llx High=0x%llx Skip=0x%llx Size=0x%llx Cache=%u Flags=0x%x{RESET}\n", LowAddress, HighAddress,
+        SkipBytes, TotalBytes, CacheType, Flags);
 
-    if (TotalBytes == 0)
-        return NULL;
+    if (TotalBytes == 0) return nullptr;
 
     uint64_t PagePoolAddr = UnicornMem::AllocatePoolWithTag(CurrentEngine(), TotalBytes, 'MdPg');
     if (!PagePoolAddr) {
         Logger::Log("{RED}MmAllocatePagesForMdlEx: page allocation failed{RESET}\n");
-        return NULL;
+        return nullptr;
     }
 
     ULONG PageCount = ADDRESS_AND_SIZE_TO_SPAN_PAGES((PVOID)PagePoolAddr, TotalBytes);
-    ULONG MdlSize = sizeof(MDL) + (PageCount * sizeof(PFN_NUMBER));
+    ULONG MdlSize = sizeof(MDL) + (PageCount * sizeof(PfnNumber));
 
     uint64_t UcMdl = UnicornMem::AllocatePoolWithTag(CurrentEngine(), MdlSize, 'MdlA');
     if (!UcMdl) {
         UnicornMem::FreePool(CurrentEngine(), PagePoolAddr);
         Logger::Log("{RED}MmAllocatePagesForMdlEx: MDL allocation failed{RESET}\n");
-        return NULL;
+        return nullptr;
     }
 
     auto HostMdl = (PMDL)UnicornMem::UcToHost(UcMdl);
     if (!HostMdl) {
         UnicornMem::FreePool(CurrentEngine(), PagePoolAddr);
         UnicornMem::FreePool(CurrentEngine(), UcMdl);
-        return NULL;
+        return nullptr;
     }
 
     MmInitializeMdl(HostMdl, (PVOID)PagePoolAddr, TotalBytes);
     HostMdl->MdlFlags |= MDL_PAGES_LOCKED;
     HostMdl->MappedSystemVa = (PVOID)PagePoolAddr;
 
-    auto PfnArray = (PPFN_NUMBER)(HostMdl + 1);
+    auto PfnArray = (PpfnNumber)(HostMdl + 1);
     uint64_t BasePageAddr = (uint64_t)PAGE_ALIGN((PVOID)PagePoolAddr);
     for (ULONG I = 0; I < PageCount; I++) {
-        PfnArray[I] = (PFN_NUMBER)((BasePageAddr + (I * PAGE_SIZE)) >> PAGE_SHIFT);
+        PfnArray[I] = (PfnNumber)((BasePageAddr + (I * PAGE_SIZE)) >> PAGE_SHIFT);
     }
 
-    Logger::Log("{GRN}MmAllocatePagesForMdlEx: MDL=0x%llx StartVa=0x%llx ByteCount=0x%x Pages=%u{RESET}\n",
-        UcMdl, (uint64_t)HostMdl->StartVa, HostMdl->ByteCount, PageCount);
+    Logger::Log("{GRN}MmAllocatePagesForMdlEx: MDL=0x%llx StartVa=0x%llx ByteCount=0x%x Pages=%u{RESET}\n", UcMdl, (uint64_t)HostMdl->StartVa,
+        HostMdl->ByteCount, PageCount);
 
     return (PMDL)UcMdl;
 }
@@ -216,15 +209,14 @@ void h_MmFreePagesFromMdl(PMDL Mdl) {
     if (!HostMdl) return;
 
     uint64_t PageAddr = (uint64_t)HostMdl->StartVa;
-    Logger::Log("{BLU}MmFreePagesFromMdl: MDL=0x%llx StartVa=0x%llx ByteCount=0x%x{RESET}\n",
-        (uint64_t)Mdl, PageAddr, HostMdl->ByteCount);
+    Logger::Log("{BLU}MmFreePagesFromMdl: MDL=0x%llx StartVa=0x%llx ByteCount=0x%x{RESET}\n", (uint64_t)Mdl, PageAddr, HostMdl->ByteCount);
 
     if (PageAddr) {
         UnicornMem::FreePool(CurrentEngine(), PageAddr);
     }
 
     HostMdl->MdlFlags &= ~MDL_PAGES_LOCKED;
-    HostMdl->StartVa = NULL;
-    HostMdl->MappedSystemVa = NULL;
+    HostMdl->StartVa = nullptr;
+    HostMdl->MappedSystemVa = nullptr;
     HostMdl->ByteCount = 0;
 }

@@ -13,19 +13,19 @@
 class Logger {
 public:
     // See FormatHost() for the supported conversions. Callers supply the newline.
-    static void Log(const char* format, ...);
+    static void Log(const char* Format, ...);
 
     // Both replace files left over from an earlier run.
-    static bool OpenFile(const std::string& path);
-    static bool OpenThreadFiles(const std::string& directory); // <directory>/threadN.log
+    static bool OpenFile(const std::string& Path);
+    static bool OpenThreadFiles(const std::string& Directory); // <directory>/threadN.log
 
-    static void MarkThreadStart(const char* reason);
-    static void MarkThreadEnd(const char* reason);
+    static void MarkThreadStart(const char* Reason);
+    static void MarkThreadEnd(const char* Reason);
 
-    static void SetConsoleEnabled(bool enabled);
-    static void SetFolding(bool enabled); // default: on
+    static void SetConsoleEnabled(bool Enabled);
+    static void SetFolding(bool Enabled); // default: on
     static void Close();
 
     // The message with colour tags replaced by ANSI codes, or removed.
-    static std::string RenderTags(const std::string& message, bool ansi);
+    static std::string RenderTags(const std::string& Message, bool Ansi);
 };

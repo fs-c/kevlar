@@ -22,8 +22,8 @@ void SetKernelEntryPoints(uc_engine* Uc, uint64_t KernelBase, const KernelEntryP
 void SetupMsrs(uc_engine* Uc);
 void SetMsr(uc_engine* Uc, uint32_t Id, uint64_t Value);
 
-void InstallCodeTrace(uc_engine* Uc);      // remembers the last instructions for LogCpuState()
-void InstallSseAlignCheck(uc_engine* Uc);  // Unicorn does not raise #GP for misaligned operands
+void InstallCodeTrace(uc_engine* Uc);     // remembers the last instructions for LogCpuState()
+void InstallSseAlignCheck(uc_engine* Uc); // Unicorn does not raise #GP for misaligned operands
 
 // Raises an exception in the guest once the calling hook returned. If no handler accepts it,
 // IfUnhandled can repair the state; the thread continues at RIP if that returns true.

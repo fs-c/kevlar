@@ -1,7 +1,9 @@
 // Imported variables and functions without a handler.
 #include "ddk.h"
 
-typedef struct LIST_ENTRY { struct LIST_ENTRY *Flink, *Blink; } LIST_ENTRY;
+typedef struct LIST_ENTRY {
+    struct LIST_ENTRY *Flink, *Blink;
+} LIST_ENTRY;
 __declspec(dllimport) ULONG NtBuildNumber;
 __declspec(dllimport) LIST_ENTRY PsLoadedModuleList;
 __declspec(dllimport) PVOID PsInitialSystemProcess;

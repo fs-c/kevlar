@@ -29,15 +29,15 @@ struct Step {
 };
 
 // Checks actions and their arguments. Sets error to "line N: ..." if the text is invalid.
-std::optional<std::vector<Step>> Parse(const std::string& text, std::string& error);
-std::optional<std::vector<Step>> ParseFile(const std::string& path, std::string& error);
+std::optional<std::vector<Step>> Parse(const std::string& Text, std::string& Error);
+std::optional<std::vector<Step>> ParseFile(const std::string& Path, std::string& Error);
 
 // The actions, with their arguments, for --help and error messages.
 std::string Help();
 
 // Runs the steps on a host thread of its own; Start() returns at once.
-void Start(std::vector<Step> steps);
-bool Finished(); // true if there is no scenario
+void Start(std::vector<Step> Steps);
+bool Finished();    // true if there is no scenario
 std::string Json(); // the outcomes, for summary.json
 
 }

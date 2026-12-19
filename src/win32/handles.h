@@ -9,7 +9,7 @@
 enum class HandleType { Thread, Event, Mutex, Semaphore, File };
 
 struct HandleObject {
-    explicit HandleObject(HandleType type) : Type(type) {}
+    explicit HandleObject(HandleType ObjectType) : Type(ObjectType) {}
     ~HandleObject();
     HandleObject(const HandleObject&) = delete;
     HandleObject& operator=(const HandleObject&) = delete;
@@ -17,14 +17,14 @@ struct HandleObject {
     const HandleType Type;
     std::mutex Lock;
     std::condition_variable Changed;
-    bool Manual = false;     // event: stays signaled after a wait
-    bool Signaled = false;   // thread, event, file
-    int64_t Count = 0;       // semaphore, or how often the owner holds the mutex
-    DWORD Owner = 0;         // mutex: thread id
-    int64_t MaxCount = 0;    // semaphore
-    int Fd = -1;             // file
-    bool Directory = false;  // file
+    bool Manual = false;    // event: stays signaled after a wait
+    bool Signaled = false;  // thread, event, file
+    int64_t Count = 0;      // semaphore, or how often the owner holds the mutex
+    DWORD Owner = 0;        // mutex: thread id
+    int64_t MaxCount = 0;   // semaphore
+    int Fd = -1;            // file
+    bool Directory = false; // file
 };
 
-HANDLE AddHandle(std::shared_ptr<HandleObject> object);
-std::shared_ptr<HandleObject> FindHandle(HANDLE h);
+HANDLE AddHandle(std::shared_ptr<HandleObject> Object);
+std::shared_ptr<HandleObject> FindHandle(HANDLE H);
