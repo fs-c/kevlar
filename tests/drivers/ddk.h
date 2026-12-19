@@ -75,6 +75,8 @@ __declspec(dllimport) PVOID MmMapLockedPagesSpecifyCache(PVOID, char AccessMode,
 __declspec(dllimport) NTSTATUS PsCreateSystemThread(HANDLE*, ULONG, PVOID, HANDLE, CLIENT_ID*, void (*)(PVOID), PVOID);
 __declspec(dllimport) NTSTATUS PsTerminateSystemThread(NTSTATUS);
 __declspec(dllimport) NTSTATUS ObReferenceObjectByHandle(HANDLE, ULONG, PVOID, UCHAR, PVOID*, PVOID);
+__declspec(dllimport) NTSTATUS ObOpenObjectByPointer(PVOID, ULONG, PVOID, ULONG, PVOID, char, HANDLE*);
+__declspec(dllimport) NTSTATUS ZwQueryInformationThread(HANDLE, ULONG, PVOID, ULONG, ULONG*);
 __declspec(dllimport) NTSTATUS ObOpenObjectByName(OBJECT_ATTRIBUTES*, PVOID Type, char Mode, PVOID AccessState, ULONG Access, PVOID, HANDLE*);
 __declspec(dllimport) NTSTATUS ObReferenceObjectByName(UNICODE_STRING*, ULONG, PVOID, ULONG, PVOID Type, char Mode, PVOID, PVOID*);
 __declspec(dllimport) NTSTATUS ZwOpenDirectoryObject(HANDLE*, ULONG, OBJECT_ATTRIBUTES*);

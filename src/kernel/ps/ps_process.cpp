@@ -3,6 +3,7 @@
 #include "engine/gaps.h"
 #include "kernel/ps/ps_process.h"
 #include "kernel/ke/ke_misc.h"
+#include "kernel/ob/ob_object.h"
 #include "engine/clock.h"
 #include "env/process_table.h"
 
@@ -63,6 +64,9 @@ uint64_t GetThreadObject(uint64_t Tid) {
     Host->Cid.UniqueThread = (HANDLE)Tid;
     Host->Tcb.Process = (_KPROCESS*)Owner;
     Host->Tcb.ApcState.Process = (_KPROCESS*)Owner;
+    Host->CreateTime.QuadPart = GuestClock::BootTime() + Process->StartedAfterBoot;
+    Host->Win32StartAddress = (PVOID)(0x7FF600000000ULL + (Process->Pid << 20) + 0x1000);
+    Host->StartAddress = Host->Win32StartAddress;
     InitListHead(Object, Host->Tcb.Header.WaitListHead, offsetof(_ETHREAD, Tcb.Header.WaitListHead));
     InitListHead(Object, Host->Tcb.ApcState.ApcListHead[0], offsetof(_ETHREAD, Tcb.ApcState.ApcListHead[0]));
     InitListHead(Object, Host->Tcb.ApcState.ApcListHead[1], offsetof(_ETHREAD, Tcb.ApcState.ApcListHead[1]));
@@ -320,8 +324,42 @@ NTSTATUS h_PsGetContextThread(PVOID Thread, PCONTEXT Context, uint8_t PreviousMo
 }
 
 NTSTATUS h_ZwQueryInformationThread(HANDLE ThreadHandle, ULONG InfoClass, PVOID Info, ULONG Length, PULONG ReturnLength) {
-    if (auto HostInfo = UcPtr(Info)) memset(HostInfo, 0, Length);
-    if (auto HostReturnLength = UcPtr(ReturnLength)) *HostReturnLength = Length;
+    auto HostInfo = UcPtr(Info);
+    auto HostReturnLength = UcPtr(ReturnLength);
+    auto HostThread = UcPtr((_ETHREAD*)ObjectFromHandle(ThreadHandle));
+    if (!HostThread) {
+        if (HostInfo) memset(HostInfo, 0, Length);
+        if (HostReturnLength) *HostReturnLength = Length;
+        Gaps::Report(Gaps::Kind::Unimplemented, Gaps::Text("ZwQueryInformationThread class %u", InfoClass),
+            Gaps::Text("thread=%p len=%u, returning zeroes", ThreadHandle, Length));
+        return STATUS_SUCCESS;
+    }
+    if (InfoClass == 9) { // ThreadQuerySetWin32StartAddress
+        if (Length < sizeof(PVOID)) {
+            if (HostReturnLength) *HostReturnLength = sizeof(PVOID);
+            return STATUS_INFO_LENGTH_MISMATCH;
+        }
+        if (!HostInfo) return STATUS_ACCESS_VIOLATION;
+        *(PVOID*)HostInfo = HostThread->Win32StartAddress;
+        if (HostReturnLength) *HostReturnLength = sizeof(PVOID);
+        return STATUS_SUCCESS;
+    }
+    if (InfoClass == 1) { // ThreadTimes: creation, exit, kernel, user
+        if (Length < 4 * sizeof(LARGE_INTEGER)) {
+            if (HostReturnLength) *HostReturnLength = 4 * sizeof(LARGE_INTEGER);
+            return STATUS_INFO_LENGTH_MISMATCH;
+        }
+        if (!HostInfo) return STATUS_ACCESS_VIOLATION;
+        auto Out = (LARGE_INTEGER*)HostInfo;
+        Out[0].QuadPart = HostThread->CreateTime.QuadPart;
+        Out[1].QuadPart = HostThread->ExitTime.QuadPart;
+        Out[2].QuadPart = 0;
+        Out[3].QuadPart = 0;
+        if (HostReturnLength) *HostReturnLength = 4 * sizeof(LARGE_INTEGER);
+        return STATUS_SUCCESS;
+    }
+    if (HostInfo) memset(HostInfo, 0, Length);
+    if (HostReturnLength) *HostReturnLength = Length;
     Gaps::Report(Gaps::Kind::Unimplemented, Gaps::Text("ZwQueryInformationThread class %u", InfoClass),
         Gaps::Text("thread=%p len=%u, returning zeroes", ThreadHandle, Length));
     return STATUS_SUCCESS;

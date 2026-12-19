@@ -8,6 +8,7 @@
 #include "kernel/io/flt_manager.h"
 #include "kernel/nt/nt_memory.h"
 #include "kernel/ob/handle_manager.h"
+#include "kernel/ob/ob_object.h"
 
 namespace {
 
@@ -274,6 +275,7 @@ NTSTATUS h_ZwDeviceIoControlFile(HANDLE FileHandle, HANDLE Event, PVOID ApcRouti
 
 NTSTATUS h_ZwClose(HANDLE Handle) {
     Logger::Log("{CYN}\tZwClose: handle=%p{RESET}\n", Handle);
+    if (CloseObjectHandle(Handle)) return STATUS_SUCCESS;
     if (uint64_t Object = FilterManager::FileObjectOf(Handle)) {
         FilterManager::Close(Object, FilterManager::Requestor::Caller()); // closes the handle too
         return STATUS_SUCCESS;

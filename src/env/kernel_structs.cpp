@@ -57,6 +57,8 @@ static void PopulateThread() {
     Thread.Tcb.ApcState.Process = (_KPROCESS*)EPROCESS_BASE_UC;
     Thread.Cid.UniqueProcess = (void*)4;
     Thread.Cid.UniqueThread = (void*)8;
+    Thread.CreateTime.QuadPart = GuestClock::BootTime();
+    Thread.Win32StartAddress = (PVOID)0xfffff80300000000ULL;
     Thread.Tcb.State = 1;
     Thread.Tcb.InitialStack = Thread.Tcb.StackBase = (void*)(STACK_BASE_UC + STACK_SIZE_UC);
     Thread.Tcb.StackLimit = (void*)STACK_BASE_UC;

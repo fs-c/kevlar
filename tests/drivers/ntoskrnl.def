@@ -32,6 +32,8 @@ EXPORTS
     PsCreateSystemThread
     PsTerminateSystemThread
     ObReferenceObjectByHandle
+    ObOpenObjectByPointer
+    ZwQueryInformationThread
     ObOpenObjectByName
     ObReferenceObjectByName
     ZwOpenDirectoryObject

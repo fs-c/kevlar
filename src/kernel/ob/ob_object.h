@@ -6,6 +6,9 @@ uint64_t h_ObfDereferenceObject(PVOID Obj);
 LONG_PTR h_ObfReferenceObject(PVOID Object);
 NTSTATUS h_ObOpenObjectByPointer(PVOID Object, ULONG HandleAttributes, PVOID PassedAccessState, ACCESS_MASK DesiredAccess, uint64_t ObjectType,
     uint64_t AccessMode, PHANDLE Handle);
+// A handle opened by ObOpenObjectByPointer or ObOpenObjectByName, and its object.
+uint64_t ObjectFromHandle(HANDLE Handle);
+bool CloseObjectHandle(HANDLE Handle);
 NTSTATUS h_ObQueryNameString(PVOID Object, PVOID ObjectNameInfo, ULONG Length, PULONG ReturnLength);
 NTSTATUS h_ObReferenceObjectByHandle(
     HANDLE Handle, ACCESS_MASK DesiredAccess, _OBJECT_TYPE* ObjectType, uint64_t AccessMode, PVOID* Object, void* HandleInformation);

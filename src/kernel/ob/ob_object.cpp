@@ -39,7 +39,22 @@ LONG_PTR h_ObfReferenceObject(PVOID Object) {
 
 NTSTATUS h_ObOpenObjectByPointer(PVOID Object, ULONG HandleAttributes, PVOID PassedAccessState, ACCESS_MASK DesiredAccess, uint64_t ObjectType,
     uint64_t AccessMode, PHANDLE Handle) {
+    if (!Object) return STATUS_INVALID_PARAMETER;
+    auto HostHandle = UcPtr(Handle);
+    if (!HostHandle) return STATUS_ACCESS_VIOLATION;
+    *HostHandle = (HANDLE)AllocateDriverHandle((uint64_t)Object);
     return STATUS_SUCCESS;
+}
+
+uint64_t ObjectFromHandle(HANDLE Handle) {
+    std::lock_guard<std::mutex> Lk(DriverHandleLock);
+    auto It = DriverHandles.find((uint64_t)(uintptr_t)Handle);
+    return It == DriverHandles.end() ? 0 : It->second;
+}
+
+bool CloseObjectHandle(HANDLE Handle) {
+    std::lock_guard<std::mutex> Lk(DriverHandleLock);
+    return DriverHandles.erase((uint64_t)(uintptr_t)Handle) > 0;
 }
 
 NTSTATUS h_ObQueryNameString(PVOID Object, PVOID ObjectNameInfo, ULONG Length, PULONG ReturnLength) {
@@ -50,15 +65,10 @@ NTSTATUS h_ObQueryNameString(PVOID Object, PVOID ObjectNameInfo, ULONG Length, P
 NTSTATUS h_ObReferenceObjectByHandle(
     HANDLE Handle, ACCESS_MASK DesiredAccess, _OBJECT_TYPE* ObjectType, uint64_t AccessMode, PVOID* Object, void* HandleInformation) {
     auto HostObject = UcPtr(Object);
-    {
-        std::lock_guard<std::mutex> Lk(DriverHandleLock);
-        auto It = DriverHandles.find((uint64_t)(uintptr_t)Handle);
-        if (It != DriverHandles.end()) {
-            *HostObject = (PVOID)It->second;
-            Logger::Log(
-                "{GRN}\tObReferenceObjectByHandle: driver handle 0x%llx -> DRIVER_OBJECT 0x%llx{RESET}\n", (uint64_t)(uintptr_t)Handle, It->second);
-            return STATUS_SUCCESS;
-        }
+    if (uint64_t Object = ObjectFromHandle(Handle)) {
+        *HostObject = (PVOID)Object;
+        Logger::Log("{GRN}\tObReferenceObjectByHandle: object handle 0x%llx -> object 0x%llx{RESET}\n", (uint64_t)(uintptr_t)Handle, Object);
+        return STATUS_SUCCESS;
     }
     if (ObjectDirectory::IsHandle(Handle)) {
         static std::mutex DirObjLock;

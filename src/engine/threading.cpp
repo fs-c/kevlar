@@ -4,6 +4,7 @@
 #include "base/events.h"
 #include "engine/memory.h"
 #include "engine/trace.h"
+#include "engine/clock.h"
 #include "env/process_table.h"
 #include "exports/ntoskrnl_provider.h"
 #include "kernel/ob/handle_manager.h"
@@ -101,6 +102,9 @@ static bool CreateEthread(uc_engine* Uc, ThreadContext* Ctx) {
     Thread.Cid.UniqueProcess = (void*)Ctx->ProcessId;
     Thread.Cid.UniqueThread = (void*)(uintptr_t)Ctx->ThreadId;
     Thread.Tcb.State = 1;
+    Thread.CreateTime.QuadPart = GuestClock::SystemTime();
+    Thread.Win32StartAddress = (PVOID)Ctx->StartRoutine;
+    Thread.StartAddress = (PVOID)Ctx->StartRoutine;
     if (System) Thread.Tcb.MiscFlags |= 0x400; // system thread
     Thread.Tcb.InitialStack = (void*)(Ctx->StackBase + Ctx->StackSize);
     Thread.Tcb.StackBase = (void*)(Ctx->StackBase + Ctx->StackSize);

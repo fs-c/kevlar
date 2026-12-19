@@ -34,6 +34,16 @@ NTSTATUS DriverEntry(PVOID driver, UNICODE_STRING* registryPath) {
     CHECK(Result == 42);
     ZwClose(handle);
 
+    PVOID systemThread = 0;
+    HANDLE systemHandle = 0;
+    ULONG64 start = 0, times[4] = { 0 };
+    ULONG returned = 0;
+    CHECK(PsLookupThreadByThreadId((HANDLE)8, &systemThread) == STATUS_SUCCESS && systemThread);
+    CHECK(ObOpenObjectByPointer(systemThread, 0, 0, 0, 0, 0, &systemHandle) == STATUS_SUCCESS && systemHandle);
+    CHECK(ZwQueryInformationThread(systemHandle, 9, &start, sizeof(start), &returned) == STATUS_SUCCESS && returned == sizeof(start) && start);
+    CHECK(ZwQueryInformationThread(systemHandle, 1, times, sizeof(times), &returned) == STATUS_SUCCESS && returned == sizeof(times) && times[0]);
+    CHECK(ZwClose(systemHandle) == STATUS_SUCCESS);
+
     static KTIMER timer;
     static KDPC dpc;
     KeInitializeTimer(&timer);
