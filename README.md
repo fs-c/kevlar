@@ -8,6 +8,8 @@ threads, timers and callbacks that it starts. Everything the driver does is logg
 It is meant for looking at what a driver does, including packed and obfuscated ones. The driver
 only gets to see emulated memory and a file system and registry in a directory of their own.
 
+Credit to "lolz5465az" for the initial version.
+
 ## Building
 
 Requirements: x86-64 Linux, CMake 3.28, clang, and Ninja or Make. The driver tests also need
