@@ -129,6 +129,23 @@ ends. Every event carries the guest thread id and the guest time in microseconds
 the same function, caller and result is recorded 20 times (`--call-events`), and counted in
 `summary.json` after that.
 
+`coverage.json` and `coverage.drcov` record which of the driver's code ran. `coverage.drcov`
+loads into IDA's Lighthouse plugin (File > Load File > Code coverage file) and other drcov
+readers, to mark the code that ran in the disassembly. `coverage.json` lists:
+
+- `origins`: what led to the code, with the number of functions and blocks each reached first.
+  The origin is `DriverEntry` or a scenario step (`scenario line 9: ioctl ...`); threads, timers
+  and APCs keep the origin of the code that started them, so a system thread that `DriverEntry`
+  created counts as `DriverEntry`.
+- `entry_points`: `DriverEntry`, dispatch routines, callbacks and thread start routines, how
+  often each ran and when first.
+- `functions`: each function that ran (from the image's unwind data), its size, how many of its
+  bytes ran, how often it was called, and the guest time, thread and origin of its first run.
+- `outside_images`: code that ran outside any mapped image, such as code in pool memory.
+
+`summary.json` has the totals. Recording costs about a quarter of the emulation speed; the guest's
+clock counts instructions, so the driver sees no difference. `--no-coverage` turns it off.
+
 Drivers that poll write the same lines over and over. In `kevlar.log`, a block of lines that
 repeats is written twice and then counted: `(the last 10 lines repeated 94 more times)`.
 `--no-fold` turns that off.

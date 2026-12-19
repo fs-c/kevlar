@@ -8,6 +8,8 @@
 #include <unordered_map>
 #include <mutex>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace IoManager {
 
@@ -21,8 +23,9 @@ struct IrpCompletionInfo {
 void Initialize();
 void Shutdown();
 
-// The driver's dispatch routines by major function ("create", "device_control", ...), as JSON,
-// and logs them.
+// The driver's dispatch routines by major function ("create", "device_control", ...).
+std::vector<std::pair<const char*, uint64_t>> DispatchRoutines();
+// The same as JSON, and logs them.
 std::string DispatchRoutinesJson();
 
 void SignalCompletion(uint64_t IrpUcAddr, NTSTATUS Status, ULONG_PTR Information);

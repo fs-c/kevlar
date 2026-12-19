@@ -110,20 +110,25 @@ uint64_t ReadDispatchRoutine(_DRIVER_OBJECT* DrvObjHost, UCHAR MajorFunction) {
     return (uint64_t)DrvObjHost->MajorFunction[MajorFunction];
 }
 
-std::string IoManager::DispatchRoutinesJson() {
+std::vector<std::pair<const char*, uint64_t>> IoManager::DispatchRoutines() {
     static const char* const kNames[28] = { "create", "create_named_pipe", "close", "read", "write", "query_information", "set_information",
         "query_ea", "set_ea", "flush_buffers", "query_volume_information", "set_volume_information", "directory_control", "file_system_control",
         "device_control", "internal_device_control", "shutdown", "lock_control", "cleanup", "create_mailslot", "query_security", "set_security",
         "power", "system_control", "device_change", "query_quota", "set_quota", "pnp" };
     auto Driver = (_DRIVER_OBJECT*)UnicornMem::UcToHost(DRIVER_OBJ_BASE_UC);
+    std::vector<std::pair<const char*, uint64_t>> Result;
+    for (UCHAR Major = 0; Driver && Major < 28; Major++)
+        if (uint64_t Routine = ReadDispatchRoutine(Driver, Major)) Result.push_back({ kNames[Major], Routine });
+    return Result;
+}
+
+std::string IoManager::DispatchRoutinesJson() {
     Json::Object Routines;
     std::string Text;
-    for (UCHAR Major = 0; Driver && Major < 28; Major++) {
-        uint64_t Routine = ReadDispatchRoutine(Driver, Major);
-        if (!Routine) continue;
+    for (auto [Name, Routine] : DispatchRoutines()) {
         auto Where = UnicornEmu::DescribeAddress(Routine);
-        Routines.Add(kNames[Major], Json::String(Where));
-        Text += std::string(Text.empty() ? "" : ", ") + kNames[Major] + " " + Where;
+        Routines.Add(Name, Json::String(Where));
+        Text += std::string(Text.empty() ? "" : ", ") + Name + " " + Where;
     }
     if (!Text.empty()) Logger::Log("{CYN}Dispatch routines: %s{RESET}\n", Text.c_str());
     return Routines.Str();

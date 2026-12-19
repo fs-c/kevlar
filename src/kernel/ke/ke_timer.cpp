@@ -1,6 +1,7 @@
 #include "kernel/ke/ke_timer.h"
 #include "kernel/ke/ke_event.h"
 #include "engine/clock.h"
+#include "engine/coverage.h"
 #include "engine/threading.h"
 
 #include <atomic>
@@ -20,6 +21,7 @@ struct ArmedTimer {
     uint64_t Generation;
     int64_t Due;    // interrupt time
     int64_t Period; // 100 ns units, 0 if the timer fires once
+    int Origin;     // of the thread that set the timer
 };
 
 static void FireTimer(const ArmedTimer& Info) {
@@ -41,6 +43,7 @@ static bool IsCurrent(const ArmedTimer& Info) {
 
 static DWORD WINAPI RunTimer(LPVOID Param) {
     std::unique_ptr<ArmedTimer> Info((ArmedTimer*)Param);
+    Coverage::SetCurrentOrigin(Info->Origin);
     for (int64_t Due = Info->Due;; Due += Info->Period) {
         bool Cancelled = GuestClock::WaitUntil(Due, [&](DWORD Ms) {
             if (Ms) Sleep(Ms);
@@ -82,7 +85,8 @@ BOOLEAN h_KeSetTimerEx(_KTIMER* Timer, LARGE_INTEGER DueTime, LONG Period, _KDPC
     HostTimer->Header.SignalState = 0;
     if (auto Handle = HandleManager::GetHandle((uintptr_t)Timer)) ResetEvent((HANDLE)Handle);
 
-    auto Info = new ArmedTimer{ Timer, Dpc, 0, GuestClock::Deadline(&DueTime), Period > 0 ? Period * 10000LL : 0 }; // Period in ms
+    auto Info =
+        new ArmedTimer{ Timer, Dpc, 0, GuestClock::Deadline(&DueTime), Period > 0 ? Period * 10000LL : 0, Coverage::CurrentOrigin() }; // Period in ms
     bool WasArmed;
     {
         std::lock_guard Guard(TimerLock);

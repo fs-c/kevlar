@@ -38,18 +38,19 @@ function(kevlar_add_driver name)
   set_property(GLOBAL APPEND PROPERTY KEVLAR_DRIVERS "${Driver}")
 endfunction()
 
-# kevlar_add_driver_test(<test> <driver> [ARGS ...] [EXIT_CODE n] [OUTPUT regex] [FILES regex])
-# OUTPUT has to match what kevlar prints.
+# kevlar_add_driver_test(<test> <driver> [ARGS ...] [EXIT_CODE n] [OUTPUT regex] [FILE name MATCHES regex...])
+# OUTPUT has to match what kevlar prints; each MATCHES regex the output file FILE.
 function(kevlar_add_driver_test test driver)
-  cmake_parse_arguments(PARSE_ARGV 2 Arg "" "EXIT_CODE;OUTPUT" "ARGS")
+  cmake_parse_arguments(PARSE_ARGV 2 Arg "" "EXIT_CODE;OUTPUT;FILE" "ARGS;MATCHES")
   if(NOT DEFINED Arg_EXIT_CODE)
     set(Arg_EXIT_CODE 0)
   endif()
   list(JOIN Arg_ARGS "|" Arguments)
+  list(JOIN Arg_MATCHES "<and>" Matches)
   add_test(NAME driver.${test}
     COMMAND "${CMAKE_COMMAND}" "-DKEVLAR=$<TARGET_FILE:kevlar>" "-DDRIVER=${CMAKE_CURRENT_BINARY_DIR}/${driver}.sys"
       "-DMODULES=${Modules}" "-DOUT=${CMAKE_CURRENT_BINARY_DIR}/out/${test}" "-DARGS=${Arguments}"
-      "-DEXIT_CODE=${Arg_EXIT_CODE}" "-DOUTPUT=${Arg_OUTPUT}" -P "${CMAKE_CURRENT_SOURCE_DIR}/run_driver.cmake")
+      "-DEXIT_CODE=${Arg_EXIT_CODE}" "-DOUTPUT=${Arg_OUTPUT}" "-DFILE=${Arg_FILE}" "-DFILE_MATCHES=${Matches}" -P "${CMAKE_CURRENT_SOURCE_DIR}/run_driver.cmake")
   set_tests_properties(driver.${test} PROPERTIES TIMEOUT 60)
 endfunction()
 
@@ -71,3 +72,10 @@ kevlar_add_driver_test(status_override status ARGS --override-status 0xC0000022)
 kevlar_add_driver_test(imports imports OUTPUT "ntoskrnl.exe!KevlarNoSuchFunction")
 kevlar_add_driver_test(scenario system ARGS --scenario ${CMAKE_CURRENT_SOURCE_DIR}/drivers/system.scenario
   OUTPUT "access 0x1fffff -> 0x1fffef.*access 0x1fffff -> 0x1fffff.*system: all checks passed")
+# Entry points are named and counted; code is attributed to the scenario step that reached it.
+kevlar_add_driver_test(coverage system ARGS --scenario ${CMAKE_CURRENT_SOURCE_DIR}/drivers/system.scenario
+  OUTPUT "Coverage: [1-9][0-9]* of [0-9]+ functions"
+  FILE coverage.json MATCHES "\"role\":\"DriverEntry\",\"executions\":1,"
+    "\"role\":\"object callback\",\"executions\":2,"
+    "\"origin\":\"scenario line 9: ioctl [^\"]*\",\"new_functions\":0,\"new_blocks\":[1-9]")
+kevlar_add_driver_test(no_coverage basic ARGS --no-coverage OUTPUT "hello from the guest")

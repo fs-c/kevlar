@@ -78,6 +78,11 @@ static const std::vector<OptionSpec>& Specs() {
                 O.Fold = false;
                 return true;
             } },
+        { "--no-coverage", nullptr, "do not record which code runs (coverage.json, coverage.drcov)",
+            [](Options& O, const std::string&) {
+                O.Coverage = false;
+                return true;
+            } },
         { "--intel", nullptr, "identify the processor as an Intel Core i9-13900K", [](Options& O, const std::string&) { return O.IntelCpu = true; } },
         { "--no-seh", nullptr, "do not dispatch exceptions to the driver's handlers",
             [](Options& O, const std::string&) {

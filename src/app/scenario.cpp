@@ -1,4 +1,5 @@
 #include "app/scenario.h"
+#include "engine/coverage.h"
 
 #include "base/events.h"
 #include "base/json.h"
@@ -373,6 +374,7 @@ void Run(std::vector<Scenario::Step> Steps) {
         Json::Object Result;
         Result.Add("line", Json::Number(Step.Line)).Add("seconds", Json::Number(Step.Seconds)).Add("step", Json::String(Words));
         std::string Summary;
+        Coverage::OriginScope Origin(Coverage::AddOrigin("scenario line " + std::to_string(Step.Line) + ": " + Words));
         RunStep(Step, Result, Summary);
         Logger::Log("{CYN}[scenario %.3gs] %s: %s{RESET}\n", Step.Seconds, Step.Action.c_str(), Summary.c_str());
         Events::Emit("scenario", Result);

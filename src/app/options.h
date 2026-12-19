@@ -19,6 +19,7 @@ struct Options {
     int LingerSeconds = 1;
     bool Json = false;      // write events.jsonl
     bool Fold = true;       // fold repeated log lines
+    bool Coverage = true;   // record which code runs
     int MaxCallEvents = 20; // per function, caller and result; 0: no limit
     bool Diagnostics = false;
     bool ModuleReads = false;

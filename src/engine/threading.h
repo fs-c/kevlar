@@ -28,6 +28,7 @@ struct ThreadContext {
     std::atomic<const char*> Outcome = nullptr; // once it ended: "returned" or "stopped"
     std::atomic<uint64_t> Result = 0;           // RAX once it ended
     bool Borrowed = false;                      // runs code for another thread, with its ETHREAD (see RunAsThread)
+    int Origin = 0;                             // what led to the thread, see Coverage
 };
 
 namespace UnicornThread {

@@ -5,6 +5,7 @@
 #include "base/json.h"
 #include "base/logger.h"
 #include "engine/clock.h"
+#include "engine/coverage.h"
 #include "engine/engine.h"
 #include "engine/gaps.h"
 #include "engine/stats.h"
@@ -31,6 +32,7 @@
 #include <csignal>
 #include <cstdio>
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <thread>
 #include <unistd.h>
@@ -70,6 +72,7 @@ static bool OpenLogs(const std::string& Directory, bool Json) {
 
 static void ApplyEngineOptions(const Options& Options, const std::string& OutputDirectory) {
     Logger::SetFolding(Options.Fold);
+    Coverage::SetEnabled(Options.Coverage);
     UnicornEmu::DiagnosticHooksEnabled = Options.Diagnostics;
     Trace::Routines.insert(Options.TracedRoutines.begin(), Options.TracedRoutines.end());
     UnicornEmu::MaxCallEvents = Options.MaxCallEvents;
@@ -108,6 +111,7 @@ static PEFile* PrepareGuest(const Options& Options, const std::string& OutputDir
     if (!CreateServiceKey(Identity)) Logger::Log("{YEL}Cannot create the driver's service key{RESET}\n");
 
     if (!UnicornEmu::MapDriverImage(Driver, DRIVER_BASE_UC)) return nullptr;
+    Coverage::SetDriver(Driver, Options.DriverPath, DRIVER_BASE_UC);
     UnicornEmu::BuildSentinelIat(Driver);
     if (!PopulateKernelStructs(Driver) || !UnicornEmu::MapKernelStructs() || !UnicornEmu::MapKuserSharedData()) return nullptr;
     UnicornEmu::InstallWatchpoints(UnicornEmu::PrimaryEngine);
@@ -144,6 +148,7 @@ static void RunDriver(const Options& Options, PEFile* Driver, const std::shared_
 
     std::thread Entry([State, Options, Driver] {
         Logger::MarkThreadStart("DriverEntry");
+        Coverage::OriginScope Origin(Coverage::AddOrigin("DriverEntry"));
         Events::SetThread(ProcessTable::List().front().Tid); // the System thread
         Logger::Log("{CYN}Starting DriverEntry at RVA 0x%llx{RESET}\n", Driver->GetEP());
         NTSTATUS Status = 0;
@@ -188,8 +193,28 @@ static void RunDriver(const Options& Options, PEFile* Driver, const std::shared_
     State->Seconds = SecondsSince(Start);
 }
 
+// The driver's entry points that the run found, by RVA, to name them in coverage.json.
+static std::map<uint64_t, std::string> EntryPointRoles(const PEFile* Driver) {
+    std::map<uint64_t, std::string> Roles;
+    auto Add = [&](uint64_t Address, const std::string& Role) {
+        if (!UnicornEmu::IsDriverAddress(Address)) return;
+        auto& Entry = Roles[Address - DRIVER_BASE_UC];
+        if (Entry.find(Role) == std::string::npos) Entry += (Entry.empty() ? "" : ", ") + Role;
+    };
+    Add(DRIVER_BASE_UC + Driver->GetEP(), "DriverEntry");
+    for (auto [Name, Routine] : IoManager::DispatchRoutines()) Add(Routine, std::string(Name) + " dispatch routine");
+    for (auto& Registration : Callbacks::List()) {
+        std::string Kind = Callbacks::KindName(Registration.Type);
+        Add(Registration.Routine, Kind + " callback");
+        Add(Registration.PostRoutine, Kind + " post-operation callback");
+    }
+    for (auto Thread : UnicornThread::List())
+        if (!Roles.contains(Thread->StartRoutine - DRIVER_BASE_UC)) Add(Thread->StartRoutine, "thread start routine");
+    return Roles;
+}
+
 // Writes summary.json: what happened, counted, for tools and agents.
-static void WriteSummary(const Options& Options, const std::string& Path, const RunResult& Result, int ExitCode) {
+static void WriteSummary(const Options& Options, const PEFile* Driver, const std::string& Path, const RunResult& Result, int ExitCode) {
     std::vector<std::string> Threads;
     for (auto Thread : UnicornThread::List()) {
         Json::Object Object;
@@ -217,6 +242,7 @@ static void WriteSummary(const Options& Options, const std::string& Path, const 
         .Add("callbacks", Callbacks::Json())
         .Add("apcs", Apcs::Json())
         .Add("scenario", Scenario::Json())
+        .Add("coverage", Coverage::Write(fs::path(Path).parent_path().string(), EntryPointRoles(Driver), LoadTime))
         .Add("calls", Stats::CallsJson())
         .Add("counts", Stats::CountsJson());
     if (FILE* File = fopen(Path.c_str(), "w")) {
@@ -261,7 +287,7 @@ static int Run(const Options& Options) {
     Callbacks::ReportUncalled();
     DeviceTracker::ReportUnused();
     int ExitCode = Result->Succeeded ? kExitSuccess : kExitDriverFailed;
-    WriteSummary(Options, OutputDirectory + "/summary.json", *Result, ExitCode); // while threads still exist
+    WriteSummary(Options, Driver, OutputDirectory + "/summary.json", *Result, ExitCode); // while threads still exist
     Gaps::LogTable();
     UnicornThread::TerminateAll();
     UnicornEmu::Shutdown();

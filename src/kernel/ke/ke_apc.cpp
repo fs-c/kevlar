@@ -3,6 +3,7 @@
 #include "base/events.h"
 #include "base/json.h"
 #include "base/logger.h"
+#include "engine/coverage.h"
 #include "engine/engine.h"
 #include "engine/gaps.h"
 #include "engine/memory.h"
@@ -177,7 +178,10 @@ BOOLEAN h_KeInsertQueueApc(_KAPC* Apc, void* SystemArgument1, void* SystemArgume
     }
     Logger::Log("{CYN}\tKeInsertQueueApc: APC %p to thread %llu, kernel routine %s{RESET}\n", Apc, Tid, UnicornEmu::DescribeAddress(Kernel).c_str());
     Pending++;
-    std::thread(Deliver, Address).detach();
+    std::thread([Address, Origin = Coverage::CurrentOrigin()] {
+        Coverage::SetCurrentOrigin(Origin);
+        Deliver(Address);
+    }).detach();
     return TRUE;
 }
 

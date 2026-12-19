@@ -1,4 +1,5 @@
 #include "engine/threading.h"
+#include "engine/coverage.h"
 #include "engine/engine.h"
 #include "base/events.h"
 #include "engine/memory.h"
@@ -35,6 +36,7 @@ static DWORD WINAPI RunThread(LPVOID Param) {
     std::unique_ptr<ThreadStartInfo> Info((ThreadStartInfo*)Param);
     auto Ctx = Info->Context;
     TlsContext = Ctx;
+    Coverage::SetCurrentOrigin(Ctx->Origin);
 
     char Reason[96];
     snprintf(
@@ -168,6 +170,7 @@ static ThreadContext* Start(uint64_t StartRoutine, std::vector<uint64_t> Args, P
         } while (ProcessTable::IsIdUsed(Ctx->ThreadId));
     }
     Ctx->StartRoutine = StartRoutine;
+    Ctx->Origin = Coverage::CurrentOrigin();
     Ctx->StackBase = NextStackAddr;
     Ctx->StackSize = THREAD_STACK_SIZE_UC;
     NextStackAddr += THREAD_STACK_SIZE_UC + 0x1000;

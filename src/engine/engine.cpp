@@ -6,6 +6,7 @@
 #include "engine/instruction_emulator.h"
 #include "engine/memory.h"
 #include "engine/clock.h"
+#include "engine/coverage.h"
 
 #include <unordered_set>
 
@@ -54,6 +55,7 @@ static void InstallHooks(uc_engine* Uc) {
     AddHook(Uc, "CPUID", UC_HOOK_INSN, (void*)Hooks::OnCpuid, kEverywhere, 0, UC_X86_INS_CPUID);
     AddHook(Uc, "RDTSC", UC_HOOK_INSN, (void*)Hooks::OnRdtsc, kEverywhere, 0, UC_X86_INS_RDTSC);
     AddHook(Uc, "RDTSCP", UC_HOOK_INSN, (void*)Hooks::OnRdtscp, kEverywhere, 0, UC_X86_INS_RDTSCP);
+    Coverage::Attach(Uc);
     if (MsrFallbackEnabled) AddHook(Uc, "MSR", UC_HOOK_CODE, (void*)Hooks::OnMsrFallback, DRIVER_BASE_UC, DRIVER_BASE_UC + DRIVER_RANGE_SIZE - 1);
     if (DiagnosticHooksEnabled) {
         InstallSseAlignCheck(Uc);
