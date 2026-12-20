@@ -3,7 +3,7 @@
 #include "kernel/ke/ke_apc.h"
 #include "nt/common.h"
 
-_ETHREAD* h_KeGetCurrentThread();
+PVOID h_KeGetCurrentThread(); // also PsGetCurrentThread
 uint64_t h_KeAreAllApcsDisabled();
 uint64_t h_KeAreApcsDisabled();
 ULONG h_KeQueryTimeIncrement();

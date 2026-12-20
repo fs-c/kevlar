@@ -7,6 +7,8 @@ void h_RtlInitAnsiString(STRING* DestinationString, const char* SourceString);
 void h_RtlFreeAnsiString(STRING* AnsiString);
 NTSTATUS h_RtlDuplicateUnicodeString(int Flags, const UNICODE_STRING* Source, UNICODE_STRING* Destination);
 void h_RtlCopyUnicodeString(PUNICODE_STRING Dest, PUNICODE_STRING Src);
+NTSTATUS h_RtlAppendUnicodeToString(PUNICODE_STRING Destination, PCWSTR Source);
+NTSTATUS h_RtlAppendUnicodeStringToString(PUNICODE_STRING Destination, PUNICODE_STRING Source);
 BOOLEAN h_RtlEqualUnicodeString(PUNICODE_STRING Str1, PUNICODE_STRING Str2, BOOLEAN CaseInsensitive);
 LONG h_RtlCompareUnicodeString(PUNICODE_STRING Str1, PUNICODE_STRING Str2, BOOLEAN CaseInsensitive);
 void h_RtlFreeUnicodeString(PUNICODE_STRING UnicodeString);

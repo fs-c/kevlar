@@ -4,7 +4,7 @@
 #include "kernel/ke/ke_event.h"
 #include "engine/clock.h"
 
-_ETHREAD* h_KeGetCurrentThread() { return UnicornThread::GetCurrentEthread(); }
+PVOID h_KeGetCurrentThread() { return (PVOID)UnicornThread::GetCurrentEthreadAddress(); }
 
 uint64_t h_KeAreAllApcsDisabled() { return 0; }
 

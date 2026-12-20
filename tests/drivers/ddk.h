@@ -17,6 +17,8 @@ typedef __WCHAR_TYPE__ WCHAR;
 #define STATUS_NO_MORE_FILES ((NTSTATUS)0x80000006)
 #define STATUS_UNSUCCESSFUL ((NTSTATUS)0xC0000001)
 #define STATUS_ACCESS_VIOLATION ((NTSTATUS)0xC0000005)
+#define STATUS_INVALID_HANDLE ((NTSTATUS)0xC0000008)
+#define STATUS_BUFFER_TOO_SMALL ((NTSTATUS)0xC0000023)
 #define STATUS_ACCESS_DENIED ((NTSTATUS)0xC0000022)
 #define STATUS_OBJECT_NAME_NOT_FOUND ((NTSTATUS)0xC0000034)
 #define STATUS_INTEGER_DIVIDE_BY_ZERO ((NTSTATUS)0xC0000094)
@@ -44,6 +46,8 @@ typedef struct {
 
 __declspec(dllimport) ULONG DbgPrint(const char*, ...);
 __declspec(dllimport) void RtlInitUnicodeString(UNICODE_STRING*, const WCHAR*);
+__declspec(dllimport) NTSTATUS RtlAppendUnicodeToString(UNICODE_STRING*, const WCHAR*);
+__declspec(dllimport) NTSTATUS RtlAppendUnicodeStringToString(UNICODE_STRING*, UNICODE_STRING*);
 __declspec(dllimport) PVOID ExAllocatePool2(ULONG64, SIZE_T, ULONG);
 __declspec(dllimport) void ExFreePoolWithTag(PVOID, ULONG);
 __declspec(dllimport) NTSTATUS ZwCreateFile(HANDLE*, ULONG, OBJECT_ATTRIBUTES*, IO_STATUS_BLOCK*, LONG64*, ULONG, ULONG, ULONG, ULONG, PVOID, ULONG);
@@ -76,6 +80,9 @@ __declspec(dllimport) NTSTATUS PsCreateSystemThread(HANDLE*, ULONG, PVOID, HANDL
 __declspec(dllimport) NTSTATUS PsTerminateSystemThread(NTSTATUS);
 __declspec(dllimport) NTSTATUS ObReferenceObjectByHandle(HANDLE, ULONG, PVOID, UCHAR, PVOID*, PVOID);
 __declspec(dllimport) NTSTATUS ObOpenObjectByPointer(PVOID, ULONG, PVOID, ULONG, PVOID, char, HANDLE*);
+__declspec(dllimport) NTSTATUS ObOpenObjectByPointerWithTag(PVOID, ULONG, PVOID, ULONG, PVOID, char, ULONG, HANDLE*);
+__declspec(dllimport) NTSTATUS ZwOpenThread(HANDLE*, ULONG, OBJECT_ATTRIBUTES*, CLIENT_ID*);
+__declspec(dllimport) PVOID PsGetCurrentThread(void);
 __declspec(dllimport) NTSTATUS ZwQueryInformationThread(HANDLE, ULONG, PVOID, ULONG, ULONG*);
 __declspec(dllimport) NTSTATUS ObOpenObjectByName(OBJECT_ATTRIBUTES*, PVOID Type, char Mode, PVOID AccessState, ULONG Access, PVOID, HANDLE*);
 __declspec(dllimport) NTSTATUS ObReferenceObjectByName(UNICODE_STRING*, ULONG, PVOID, ULONG, PVOID Type, char Mode, PVOID, PVOID*);

@@ -125,17 +125,17 @@ HANDLE h_PsGetProcessId(_EPROCESS* Process) {
 }
 
 _EPROCESS* h_PsGetCurrentProcess() {
-    auto Thread = h_KeGetCurrentThread();
+    auto Thread = UnicornThread::GetCurrentEthread();
     auto Val = (_EPROCESS*)Thread->Tcb.ApcState.Process;
     Logger::Log("{GRY}\tReturning : %llx{RESET}\n", Val);
     return Val;
 }
 
-_EPROCESS* h_PsGetCurrentThreadProcess() { return (_EPROCESS*)h_KeGetCurrentThread()->Tcb.Process; }
+_EPROCESS* h_PsGetCurrentThreadProcess() { return (_EPROCESS*)UnicornThread::GetCurrentEthread()->Tcb.Process; }
 
-HANDLE h_PsGetCurrentThreadId() { return h_KeGetCurrentThread()->Cid.UniqueThread; }
+HANDLE h_PsGetCurrentThreadId() { return UnicornThread::GetCurrentEthread()->Cid.UniqueThread; }
 
-HANDLE h_PsGetCurrentThreadProcessId() { return h_KeGetCurrentThread()->Cid.UniqueProcess; }
+HANDLE h_PsGetCurrentThreadProcessId() { return UnicornThread::GetCurrentEthread()->Cid.UniqueProcess; }
 
 bool h_PsIsProtectedProcess(_EPROCESS* Process) {
     auto HostProc = UcPtr(Process);
@@ -323,16 +323,32 @@ NTSTATUS h_PsGetContextThread(PVOID Thread, PCONTEXT Context, uint8_t PreviousMo
     return STATUS_SUCCESS;
 }
 
+// The ETHREAD that a handle names: one that ObOpenObjectByPointer or ZwOpenThread opened, one
+// from PsCreateSystemThread (the thread id) or NtCurrentThread(). 0 if it names none.
+static uint64_t ThreadFromHandle(HANDLE Handle) {
+    if (Handle == (HANDLE)-2) return UnicornThread::GetCurrentEthreadAddress();
+    if (uint64_t Object = ObjectFromHandle(Handle)) return Object;
+    if (auto Ctx = UnicornThread::FindById((uint64_t)Handle)) return Ctx->EthreadUcAddr;
+    return 0;
+}
+
 NTSTATUS h_ZwQueryInformationThread(HANDLE ThreadHandle, ULONG InfoClass, PVOID Info, ULONG Length, PULONG ReturnLength) {
     auto HostInfo = UcPtr(Info);
     auto HostReturnLength = UcPtr(ReturnLength);
-    auto HostThread = UcPtr((_ETHREAD*)ObjectFromHandle(ThreadHandle));
+    uint64_t Object = ThreadFromHandle(ThreadHandle);
+    auto HostThread = UcPtr((_ETHREAD*)Object);
     if (!HostThread) {
-        if (HostInfo) memset(HostInfo, 0, Length);
-        if (HostReturnLength) *HostReturnLength = Length;
-        Gaps::Report(Gaps::Kind::Unimplemented, Gaps::Text("ZwQueryInformationThread class %u", InfoClass),
-            Gaps::Text("thread=%p len=%u, returning zeroes", ThreadHandle, Length));
-        return STATUS_SUCCESS;
+        // A null handle is the driver's mistake, as on Windows; any other may be one that the
+        // emulation does not know.
+        if (ThreadHandle)
+            Gaps::Report(Gaps::Kind::Unimplemented, "ZwQueryInformationThread of an unknown handle",
+                Gaps::Text("handle=%p class %u, returning STATUS_INVALID_HANDLE", ThreadHandle, InfoClass));
+        else Logger::Log("{YEL}\tZwQueryInformationThread: null handle, class %u{RESET}\n", InfoClass);
+        return STATUS_INVALID_HANDLE;
+    }
+    if (HostThread->Tcb.Header.Type != 6) {
+        Logger::Log("{YEL}\tZwQueryInformationThread: handle %p names object 0x%llx, which is no thread{RESET}\n", ThreadHandle, Object);
+        return STATUS_OBJECT_TYPE_MISMATCH;
     }
     if (InfoClass == 9) { // ThreadQuerySetWin32StartAddress
         if (Length < sizeof(PVOID)) {
@@ -365,10 +381,17 @@ NTSTATUS h_ZwQueryInformationThread(HANDLE ThreadHandle, ULONG InfoClass, PVOID 
     return STATUS_SUCCESS;
 }
 
+// CLIENT_ID: UniqueProcess, UniqueThread.
 NTSTATUS h_ZwOpenThread(PHANDLE ThreadHandle, ACCESS_MASK DesiredAccess, PVOID ObjectAttributes, PVOID ClientId) {
-    if (auto HostHandle = UcPtr(ThreadHandle)) *HostHandle = (HANDLE)0x7000;
-    Gaps::Report(Gaps::Kind::Invented, "ZwOpenThread", "returning a placeholder handle");
-    return STATUS_SUCCESS;
+    auto Cid = UcPtr((_CLIENT_ID*)ClientId);
+    if (!Cid) return STATUS_INVALID_PARAMETER;
+    uint64_t Tid = (uint64_t)Cid->UniqueThread, Object = GetThreadObject(Tid);
+    auto Thread = UcPtr((_ETHREAD*)Object);
+    if (!Thread || (Cid->UniqueProcess && Cid->UniqueProcess != Thread->Cid.UniqueProcess)) {
+        Logger::Log("{YEL}\tZwOpenThread: no thread %llu in process %llu{RESET}\n", Tid, (uint64_t)Cid->UniqueProcess);
+        return STATUS_INVALID_CID;
+    }
+    return h_ObOpenObjectByPointer((PVOID)Object, 0, nullptr, DesiredAccess, 0, 0, ThreadHandle);
 }
 
 static NTSTATUS ReportSuspendCount(const char* Api, HANDLE ThreadHandle, PULONG PreviousSuspendCount) {

@@ -17,7 +17,7 @@ void h_ExAcquireFastMutexUnsafe(PFAST_MUTEX FastMutex) {
     while (WaitForSingleObject(FastMutexHandle(FastMutex), 30000) == WAIT_TIMEOUT)
         Logger::Log("{YEL}\tExAcquireFastMutex: still waiting for %p{RESET}\n", FastMutex);
     if (auto Host = UcPtr(FastMutex)) {
-        Host->Owner = (_KTHREAD*)h_KeGetCurrentThread();
+        Host->Owner = (_KTHREAD*)h_KeGetCurrentThread(); // as the guest sees it
         Host->Count--;
     }
 }

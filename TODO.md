@@ -24,6 +24,13 @@ they still leave as gaps:
 - Operations run one at a time: a pended operation is waited for, and paging I/O happens only
   when a scenario asks for it (no cache manager or memory-mapped file paging).
 
+## Memory
+
+- Every pool allocation is a Unicorn region of its own, in the engine that made it and in each
+  engine that touches it, and Unicorn rebuilds its memory map on every mapping: engines that
+  live long and allocate a lot map more and more slowly. Pool allocations in larger mapped
+  blocks would avoid that, at the cost of no longer faulting on the pages between them.
+
 ## Notes
 
 - Unmapped reads outside exception handlers still invent zero pages; deterministic and documented,

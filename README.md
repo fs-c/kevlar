@@ -22,8 +22,9 @@ ctest --test-dir build
 ```
 
 Unicorn is fetched and patched (`cmake/patches`): one patch counts executed instructions for
-the guest's clock, the other keeps memory hooks from slowing down every write. Zydis is used
-from the system if it is installed and fetched otherwise.
+the guest's clock, one keeps memory hooks from slowing down every write, one keeps
+`IA32_APIC_BASE`, and one stops mappings from slowing down, and eventually failing, once
+memory was unmapped. Zydis is used from the system if it is installed and fetched otherwise.
 
 | CMake option         | Default    | Meaning                                       |
 | -------------------- | ---------- | --------------------------------------------- |

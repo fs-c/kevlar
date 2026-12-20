@@ -86,7 +86,7 @@ static uint64_t LookupHandleTableEntry(uint64_t Table, uint64_t Handle) {
 // with the entry locked, until it returns TRUE. Bit 0 of an entry is set while it is in use and
 // not locked; the procedure unlocks it.
 BOOLEAN h_ExEnumHandleTable(PVOID HandleTable, PVOID EnumHandleProcedure, PVOID EnumParameter, PHANDLE Handle) {
-    auto Thread = h_KeGetCurrentThread();
+    auto Thread = UnicornThread::GetCurrentEthread();
     Thread->Tcb.KernelApcDisable--;
     BOOLEAN Found = FALSE;
     for (uint64_t Value = 4; !Found; Value += 4) {

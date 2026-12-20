@@ -97,6 +97,40 @@ void h_RtlCopyUnicodeString(PUNICODE_STRING Dest, PUNICODE_STRING Src) {
     HostDest->Length = CopyLen;
 }
 
+// Appends Bytes bytes of text to Dest, with a terminator if there is room for it. The text may
+// overlap Dest's buffer.
+static NTSTATUS AppendText(PUNICODE_STRING GuestDest, const wchar_t* Text, size_t Bytes, const char* Api) {
+    auto Dest = UcPtr(GuestDest);
+    if (!Dest) return STATUS_ACCESS_VIOLATION;
+    std::wstring Shown = Text ? std::wstring(Text, Bytes / sizeof(wchar_t)) : L"(null)"; // before the text may move
+    NTSTATUS Status = STATUS_SUCCESS;
+    if (Bytes) {
+        auto Buffer = UcPtr(Dest->Buffer);
+        if (Dest->Length + Bytes > Dest->MaximumLength) Status = STATUS_BUFFER_TOO_SMALL;
+        else if (!Buffer || !Text) Status = STATUS_ACCESS_VIOLATION;
+        else {
+            memmove((uint8_t*)Buffer + Dest->Length, Text, Bytes);
+            Dest->Length = (USHORT)(Dest->Length + Bytes);
+            if (Dest->Length + sizeof(wchar_t) <= Dest->MaximumLength) Buffer[Dest->Length / sizeof(wchar_t)] = 0;
+        }
+    }
+    Logger::Log("{CYN}\t%s: %ls -> 0x%08x{RESET}\n", Api, Shown.c_str(), Status);
+    return Status;
+}
+
+NTSTATUS h_RtlAppendUnicodeToString(PUNICODE_STRING Destination, PCWSTR Source) {
+    auto Text = UcPtr((PWSTR)Source);
+    // As RtlInitUnicodeString() would count it.
+    size_t Bytes = Text ? std::min<size_t>(wcslen(Text) * sizeof(wchar_t), 0xFFFC) : 0;
+    return AppendText(Destination, Text, Bytes, "RtlAppendUnicodeToString");
+}
+
+NTSTATUS h_RtlAppendUnicodeStringToString(PUNICODE_STRING Destination, PUNICODE_STRING Source) {
+    auto Src = UcPtr(Source);
+    if (!Src) return STATUS_ACCESS_VIOLATION;
+    return AppendText(Destination, Src->Length ? UcPtr(Src->Buffer) : nullptr, Src->Length, "RtlAppendUnicodeStringToString");
+}
+
 // Like the Rtl functions: the difference of the first characters that differ, else of the
 // lengths. Case is folded for ASCII only.
 template <class Char> static LONG CompareText(const Char* A, size_t LengthA, const Char* B, size_t LengthB, bool IgnoreCase) {

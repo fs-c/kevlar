@@ -88,6 +88,10 @@ static uc_engine* OpenEngine() {
         Logger::Log("{RED}uc_open failed: %s{RESET}\n", uc_strerror(Err));
         return nullptr;
     }
+    // First: the other settings initialize the engine, which allocates the code buffer at
+    // its default size (1 GiB) for every engine.
+    Err = (uc_err)uc_ctl_set_tcg_buffer_size(Uc, kTcgBufferSize);
+    if (Err != UC_ERR_OK) Logger::Log("{YEL}Cannot set the code buffer size: %s{RESET}\n", uc_strerror(Err));
     // Guest addresses are used as they are; the guest's page tables do not exist.
     Err = (uc_err)uc_ctl_tlb_mode(Uc, UC_TLB_VIRTUAL);
     if (Err != UC_ERR_OK) Logger::Log("{RED}Cannot set the TLB mode: %s{RESET}\n", uc_strerror(Err));
@@ -96,8 +100,6 @@ static uc_engine* OpenEngine() {
     auto CodePages = new std::unordered_set<uint64_t>; // engines live as long as the process
     Err = uc_hook_add(Uc, &TlbHook, UC_HOOK_TLB_FILL, (void*)OnTlbFill, CodePages, 1, 0);
     if (Err != UC_ERR_OK) Logger::Log("{RED}Cannot install the TLB hook: %s{RESET}\n", uc_strerror(Err));
-    Err = (uc_err)uc_ctl_set_tcg_buffer_size(Uc, kTcgBufferSize);
-    if (Err != UC_ERR_OK) Logger::Log("{YEL}Cannot set the code buffer size: %s{RESET}\n", uc_strerror(Err));
 
     uc_mem_map(Uc, SENTINEL_RET_ADDR, 0x1000, UC_PROT_ALL);
     return Uc;
@@ -159,7 +161,11 @@ uc_engine* UnicornEmu::CreateEngine() {
 
 uint64_t UnicornEmu::MapRegionPtr(uc_engine* Uc, uint64_t UcAddr, uint64_t Size, uint32_t Perms, void* HostPtr, const char* Name) {
     uint64_t AlignedSize = PAGE_ALIGN_UP(Size);
-    uc_err Err = uc_mem_map_ptr(Uc, UcAddr, AlignedSize, Perms, HostPtr);
+    uc_err Err;
+    {
+        std::lock_guard Guard(UcMapLock);
+        Err = uc_mem_map_ptr(Uc, UcAddr, AlignedSize, Perms, HostPtr);
+    }
     if (Err != UC_ERR_OK) {
         Logger::Log("{RED}Cannot map '%s' at 0x%llx (size 0x%llx): %s{RESET}\n", Name, UcAddr, AlignedSize, uc_strerror(Err));
         return 0;

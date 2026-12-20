@@ -2,6 +2,8 @@ LIBRARY ntoskrnl.exe
 EXPORTS
     DbgPrint
     RtlInitUnicodeString
+    RtlAppendUnicodeToString
+    RtlAppendUnicodeStringToString
     ExAllocatePool2
     ExFreePoolWithTag
     ZwCreateFile
@@ -33,6 +35,9 @@ EXPORTS
     PsTerminateSystemThread
     ObReferenceObjectByHandle
     ObOpenObjectByPointer
+    ObOpenObjectByPointerWithTag
+    ZwOpenThread
+    PsGetCurrentThread
     ZwQueryInformationThread
     ObOpenObjectByName
     ObReferenceObjectByName

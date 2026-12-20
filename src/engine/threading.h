@@ -22,6 +22,9 @@ struct ThreadContext {
     uint64_t StartRoutine = 0;
     uint64_t StackBase = 0;
     uint64_t StackSize = 0;
+    uint64_t KpcrAddr = 0;
+    uint8_t* KpcrHost = nullptr;
+    uc_context* InitialState = nullptr; // of the engine, which goes to the next thread once this one returned
     uint64_t EthreadUcAddr = 0;
     _ETHREAD* EthreadHostPtr = nullptr;
     std::atomic<bool> Running = false;          // true from creation until the start routine returned
@@ -77,6 +80,7 @@ Counts Count();
 // The thread that calls; null on the one that runs DriverEntry.
 ThreadContext* GetCurrent();
 _ETHREAD* GetCurrentEthread();
+uint64_t GetCurrentEthreadAddress(); // the guest address of the same
 uc_engine* GetCurrentEngine();
 
 }

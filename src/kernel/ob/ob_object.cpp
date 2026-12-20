@@ -39,10 +39,14 @@ LONG_PTR h_ObfReferenceObject(PVOID Object) {
 
 NTSTATUS h_ObOpenObjectByPointer(PVOID Object, ULONG HandleAttributes, PVOID PassedAccessState, ACCESS_MASK DesiredAccess, uint64_t ObjectType,
     uint64_t AccessMode, PHANDLE Handle) {
-    if (!Object) return STATUS_INVALID_PARAMETER;
+    if (!Object) {
+        Logger::Log("{YEL}\tObOpenObjectByPointer: null object{RESET}\n");
+        return STATUS_INVALID_PARAMETER;
+    }
     auto HostHandle = UcPtr(Handle);
     if (!HostHandle) return STATUS_ACCESS_VIOLATION;
     *HostHandle = (HANDLE)AllocateDriverHandle((uint64_t)Object);
+    Logger::Log("{GRY}\tObOpenObjectByPointer: object %p -> handle %p{RESET}\n", Object, *HostHandle);
     return STATUS_SUCCESS;
 }
 
@@ -65,6 +69,12 @@ NTSTATUS h_ObQueryNameString(PVOID Object, PVOID ObjectNameInfo, ULONG Length, P
 NTSTATUS h_ObReferenceObjectByHandle(
     HANDLE Handle, ACCESS_MASK DesiredAccess, _OBJECT_TYPE* ObjectType, uint64_t AccessMode, PVOID* Object, void* HandleInformation) {
     auto HostObject = UcPtr(Object);
+    if (Handle == (HANDLE)-1 || Handle == (HANDLE)-2) { // NtCurrentProcess(), NtCurrentThread()
+        bool Thread = Handle == (HANDLE)-2;
+        *HostObject = Thread ? (PVOID)UnicornThread::GetCurrentEthreadAddress() : (PVOID)UnicornThread::GetCurrentEthread()->Tcb.ApcState.Process;
+        Logger::Log("{GRY}\tObReferenceObjectByHandle: current %s -> %p{RESET}\n", Thread ? "thread" : "process", *HostObject);
+        return STATUS_SUCCESS;
+    }
     if (uint64_t Object = ObjectFromHandle(Handle)) {
         *HostObject = (PVOID)Object;
         Logger::Log("{GRN}\tObReferenceObjectByHandle: object handle 0x%llx -> object 0x%llx{RESET}\n", (uint64_t)(uintptr_t)Handle, Object);
@@ -198,12 +208,7 @@ NTSTATUS h_ObReferenceObjectByName(PUNICODE_STRING ObjectName, ULONG Attributes,
 
 NTSTATUS h_ObOpenObjectByPointerWithTag(PVOID Object, ULONG HandleAttributes, PVOID PassedAccessState, ACCESS_MASK DesiredAccess, uint64_t ObjectType,
     uint8_t AccessMode, ULONG Tag, PHANDLE Handle) {
-    Logger::Log("{CYN}\tObOpenObjectByPointerWithTag: object=%p tag=%08x{RESET}\n", Object, Tag);
-    if (Handle) {
-        auto HostHandle = UcPtr(Handle);
-        *HostHandle = nullptr;
-    }
-    return 0xC0000034;
+    return h_ObOpenObjectByPointer(Object, HandleAttributes, PassedAccessState, DesiredAccess, ObjectType, AccessMode, Handle);
 }
 
 NTSTATUS h_ZwMakeTemporaryObject(HANDLE Handle) { return STATUS_SUCCESS; }

@@ -1,6 +1,19 @@
 // Strings, pool, the driver object, files, the registry and system information.
 #include "ddk.h"
 
+static NTSTATUS Strings(void) {
+    WCHAR buffer[12];
+    UNICODE_STRING path = { 0, sizeof(buffer), buffer }, tail;
+    CHECK(RtlAppendUnicodeToString(&path, L"\\a\\") == STATUS_SUCCESS && path.Length == 6);
+    RtlInitUnicodeString(&tail, L"b.txt");
+    CHECK(RtlAppendUnicodeStringToString(&path, &tail) == STATUS_SUCCESS && path.Length == 16);
+    CHECK(buffer[3] == 'b' && buffer[7] == 't' && buffer[8] == 0); // terminated while there is room
+    CHECK(RtlAppendUnicodeToString(&path, L"01234") == STATUS_BUFFER_TOO_SMALL && path.Length == 16);
+    CHECK(RtlAppendUnicodeToString(&path, 0) == STATUS_SUCCESS && path.Length == 16);
+    CHECK(RtlAppendUnicodeToString(&path, L"0123") == STATUS_SUCCESS && path.Length == 24 && buffer[11] == '3');
+    return STATUS_SUCCESS;
+}
+
 static NTSTATUS Files(void) {
     UNICODE_STRING name;
     RtlInitUnicodeString(&name, L"\\??\\C:\\Windows\\Temp\\basic.txt");
@@ -57,7 +70,8 @@ NTSTATUS DriverEntry(UCHAR* driver, UNICODE_STRING* registryPath) {
     pool[0x2FFF] = 1;
     ExFreePoolWithTag(pool, 'tseT');
 
-    NTSTATUS status = Files();
+    NTSTATUS status = Strings();
+    if (status >= 0) status = Files();
     if (status >= 0) status = Registry(registryPath);
     if (status >= 0) status = Processes();
     return status;

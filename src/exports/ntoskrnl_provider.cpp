@@ -368,6 +368,8 @@ void NtoskrnlProvider::Initialize() {
     Provider::AddFuncImpl("CmUnRegisterCallback", h_CmUnRegisterCallback);
     Provider::AddFuncImpl("CmRegisterCallback", h_CmRegisterCallback);
     Provider::AddFuncImpl("RtlCopyUnicodeString", h_RtlCopyUnicodeString);
+    Provider::AddFuncImpl("RtlAppendUnicodeToString", h_RtlAppendUnicodeToString);
+    Provider::AddFuncImpl("RtlAppendUnicodeStringToString", h_RtlAppendUnicodeStringToString);
     Provider::AddFuncImpl("RtlEqualUnicodeString", h_RtlEqualUnicodeString);
     Provider::AddFuncImpl("RtlCompareUnicodeString", h_RtlCompareUnicodeString);
     Provider::AddFuncImpl("RtlFreeUnicodeString", h_RtlFreeUnicodeString);
@@ -431,6 +433,7 @@ void NtoskrnlProvider::Initialize() {
     Provider::AddFuncImpl("KeReleaseSpinLockFromDpcLevel", h_KeReleaseSpinLockFromDpcLevel);
     Provider::AddFuncImpl("ExAllocatePoolZero", h_ExAllocatePoolZero);
     Provider::AddFuncImpl("KeGetCurrentThread", h_KeGetCurrentThread);
+    Provider::AddFuncImpl("PsGetCurrentThread", h_KeGetCurrentThread);
     Provider::AddFuncImpl("ExfUnblockPushLock", h_ExfUnblockPushLock);
     Provider::AddFuncImpl("ExpUnblockPushLock", h_ExpUnblockPushLock);
     Provider::AddFuncImpl("ExEnumHandleTable", h_ExEnumHandleTable);

@@ -3,8 +3,10 @@
 
 static KEVENT Started, Finish, DpcRan;
 static volatile ULONG64 Result;
+static PVOID WorkerThread;
 
 static void Worker(PVOID context) {
+    WorkerThread = PsGetCurrentThread();
     KeSetEvent(&Started, 0, 0);
     KeWaitForSingleObject(&Finish, 0, 0, 0, 0);
     Result = (ULONG64)context + 1;
@@ -32,6 +34,7 @@ NTSTATUS DriverEntry(PVOID driver, UNICODE_STRING* registryPath) {
     KeSetEvent(&Finish, 0, 0);
     CHECK(KeWaitForSingleObject(thread, 0, 0, 0, &seconds) == STATUS_SUCCESS);
     CHECK(Result == 42);
+    CHECK(WorkerThread == thread);
     ZwClose(handle);
 
     PVOID systemThread = 0;
@@ -43,6 +46,22 @@ NTSTATUS DriverEntry(PVOID driver, UNICODE_STRING* registryPath) {
     CHECK(ZwQueryInformationThread(systemHandle, 9, &start, sizeof(start), &returned) == STATUS_SUCCESS && returned == sizeof(start) && start);
     CHECK(ZwQueryInformationThread(systemHandle, 1, times, sizeof(times), &returned) == STATUS_SUCCESS && returned == sizeof(times) && times[0]);
     CHECK(ZwClose(systemHandle) == STATUS_SUCCESS);
+
+    // DriverEntry runs in the system thread. NtCurrentThread() is -2; a null handle is no thread.
+    PVOID current = 0;
+    CHECK(PsGetCurrentThread() == systemThread);
+    CHECK(ObReferenceObjectByHandle((HANDLE)-2, 0, 0, 0, &current, 0) == STATUS_SUCCESS && current == systemThread);
+    CHECK(ZwQueryInformationThread((HANDLE)-2, 1, times, sizeof(times), &returned) == STATUS_SUCCESS && times[0]);
+    CHECK(ZwQueryInformationThread(0, 9, &start, sizeof(start), &returned) == STATUS_INVALID_HANDLE);
+    CHECK(ObOpenObjectByPointerWithTag(systemThread, 0, 0, 0, 0, 0, 'tseT', &systemHandle) == STATUS_SUCCESS && systemHandle);
+    CHECK(ZwClose(systemHandle) == STATUS_SUCCESS);
+    CLIENT_ID id = { 0, (HANDLE)8 };
+    OBJECT_ATTRIBUTES attributes = ObjectAttributes(0);
+    CHECK(ZwOpenThread(&systemHandle, 0x1FFFFF, &attributes, &id) == STATUS_SUCCESS);
+    CHECK(ZwQueryInformationThread(systemHandle, 9, &start, sizeof(start), &returned) == STATUS_SUCCESS && start);
+    CHECK(ZwClose(systemHandle) == STATUS_SUCCESS);
+    id.UniqueThread = (HANDLE)0x7FFC;
+    CHECK(ZwOpenThread(&systemHandle, 0x1FFFFF, &attributes, &id) < 0);
 
     static KTIMER timer;
     static KDPC dpc;

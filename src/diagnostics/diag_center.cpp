@@ -453,6 +453,11 @@ bool DiagCenter::ResolveVaToRegionName(uint64_t Va, char* OutName, size_t NameSi
         OutName[NameSize - 1] = '\0';
         return true;
     }
+    if (auto Name = UnicornMem::GetName(Va); !Name.empty()) { // thread stacks, among others
+        strncpy(OutName, Name.c_str(), NameSize - 1);
+        OutName[NameSize - 1] = '\0';
+        return true;
+    }
     OutName[0] = '\0';
     return false;
 }

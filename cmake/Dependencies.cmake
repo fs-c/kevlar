@@ -12,8 +12,9 @@ set(KEVLAR_ZYDIS_VERSION 4.1.1)
 set(KEVLAR_GTEST_VERSION 1.17.0)
 
 # --- Unicorn ----------------------------------------------------------------
-# The patches add an instruction counter, which the guest's clock is based on, and
-# let writes to mapped memory take the fast path while hooks for unmapped memory exist.
+# The patches add an instruction counter, which the guest's clock is based on, let writes
+# to mapped memory take the fast path while hooks for unmapped memory exist, keep
+# IA32_APIC_BASE, and hand out RAM block offsets without searching for gaps.
 message(STATUS "Unicorn ${KEVLAR_UNICORN_VERSION} (fetched, patched)")
 set(UNICORN_ARCH "x86" CACHE STRING "Enabled unicorn architectures" FORCE)
 set(UNICORN_BUILD_TESTS OFF CACHE BOOL "" FORCE)

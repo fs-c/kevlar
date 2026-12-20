@@ -33,6 +33,18 @@ struct ThreadStartInfo {
 };
 static auto& BorrowingThreads = *new std::vector<ThreadContext*>; // kept, as their engines are read
 
+// The engine of a thread that returned, with its stack and KPCR, waits for the next thread: an
+// engine takes a few MiB, and drivers that register callbacks get a thread for every event.
+struct SpareEngine {
+    uc_engine* Engine;
+    uc_context* InitialState; // its CPU state before it ran the first thread
+    uint64_t StackBase;
+    uint64_t KpcrAddr;
+    uint8_t* KpcrHost;
+};
+static auto& SpareEngines = *new std::vector<SpareEngine>; // guarded by ThreadLock
+static void ReleaseEngine(ThreadContext* Ctx);
+
 static DWORD WINAPI RunThread(LPVOID Param) {
     std::unique_ptr<ThreadStartInfo> Info((ThreadStartInfo*)Param);
     auto Ctx = Info->Context;
@@ -57,7 +69,8 @@ static DWORD WINAPI RunThread(LPVOID Param) {
     uc_reg_write(Ctx->Engine, UC_X86_REG_RSP, &Rsp);
 
     Logger::Log("{MAG}Thread %llu starting at 0x%llx{RESET}\n", Ctx->ThreadId, Info->StartRoutine);
-    if (Trace::IsTraced(Info->StartRoutine)) Trace::Attach(Ctx);
+    bool Traced = Trace::IsTraced(Info->StartRoutine);
+    if (Traced) Trace::Attach(Ctx);
     bool Ok = UnicornEmu::RunUntilReturn(Ctx->Engine, Info->StartRoutine);
 
     uint64_t Rax = 0;
@@ -69,6 +82,8 @@ static DWORD WINAPI RunThread(LPVOID Param) {
     Events::Emit("thread_end", Json::Object().Add("outcome", Json::String(Ctx->Outcome.load())));
     if (!Ctx->Borrowed) Ctx->EthreadHostPtr->Tcb.Header.SignalState = 1; // a thread object is signaled once the thread ends
     Ctx->Running = false;
+    // A stopped thread may have left anything behind in its engine, a traced one its hook.
+    if (Ok && !Traced) ReleaseEngine(Ctx);
     return 0;
 }
 
@@ -115,35 +130,85 @@ static bool CreateEthread(uc_engine* Uc, ThreadContext* Ctx) {
     return true;
 }
 
+// The stack is mapped in the thread's own engine only. Other engines map it when they first
+// touch it, as they do allocations: mapping every stack into every new engine made creating
+// threads slower with each thread created before.
 static bool CreateStack(ThreadContext* Ctx) {
     auto Host = _aligned_malloc(THREAD_STACK_SIZE_UC, 0x1000);
     if (!Host) return false;
     memset(Host, 0, THREAD_STACK_SIZE_UC);
-    uc_mem_map_ptr(UnicornEmu::PrimaryEngine, Ctx->StackBase, THREAD_STACK_SIZE_UC, UC_PROT_ALL, Host);
     UnicornMem::TrackExisting(Ctx->StackBase, Host, THREAD_STACK_SIZE_UC, "ThreadStack");
-    std::unique_lock Guard(UnicornEmu::RegionsLock);
-    UnicornEmu::MappedRegions.push_back({ Ctx->StackBase, THREAD_STACK_SIZE_UC, Host, "ThreadStack", UC_PROT_ALL });
-    return true;
+    std::lock_guard Guard(UnicornEmu::UcMapLock);
+    uc_err Err = uc_mem_map_ptr(Ctx->Engine, Ctx->StackBase, Ctx->StackSize, UC_PROT_ALL, Host);
+    if (Err == UC_ERR_OK) return true;
+    Logger::Log("{RED}Thread %llu: cannot map its stack at 0x%llx: %s{RESET}\n", Ctx->ThreadId, Ctx->StackBase, uc_strerror(Err));
+    return false;
 }
 
 // The KPCR is mapped in the thread's own engine only, with GS pointing to it.
-static bool CreateKpcr(ThreadContext* Ctx, uint64_t Address) {
+static bool CreateKpcr(ThreadContext* Ctx) {
     auto Host = (uint8_t*)_aligned_malloc(kKpcrSize, 0x1000);
     if (!Host) return false;
-    memset(Host, 0, kKpcrSize);
-    memcpy(Host, &FakeKPCR, sizeof(_KPCR));
-    auto Write = [Host](uint32_t Offset, uint64_t Value) { memcpy(Host + Offset, &Value, sizeof(Value)); };
-    Write(0x18, Address);             // Self
-    Write(0x20, Address + 0x180);     // CurrentPrcb
-    Write(0x188, Ctx->EthreadUcAddr); // Prcb.CurrentThread
-    uc_err Err = uc_mem_map_ptr(Ctx->Engine, Address, kKpcrSize, UC_PROT_ALL, Host);
+    uc_err Err = uc_mem_map_ptr(Ctx->Engine, Ctx->KpcrAddr, kKpcrSize, UC_PROT_ALL, Host);
     if (Err != UC_ERR_OK) {
-        Logger::Log("{RED}Thread %llu: cannot map KPCR at 0x%llx: %s{RESET}\n", Ctx->ThreadId, Address, uc_strerror(Err));
+        Logger::Log("{RED}Thread %llu: cannot map KPCR at 0x%llx: %s{RESET}\n", Ctx->ThreadId, Ctx->KpcrAddr, uc_strerror(Err));
         _aligned_free(Host);
         return false;
     }
-    uc_reg_write(Ctx->Engine, UC_X86_REG_GS_BASE, &Address);
+    Ctx->KpcrHost = Host;
     return true;
+}
+
+// Requires the ETHREAD.
+static void FillKpcr(ThreadContext* Ctx) {
+    auto Host = Ctx->KpcrHost;
+    memset(Host, 0, kKpcrSize);
+    memcpy(Host, &FakeKPCR, sizeof(_KPCR));
+    auto Write = [Host](uint32_t Offset, uint64_t Value) { memcpy(Host + Offset, &Value, sizeof(Value)); };
+    Write(0x18, Ctx->KpcrAddr);         // Self
+    Write(0x20, Ctx->KpcrAddr + 0x180); // CurrentPrcb
+    Write(0x188, Ctx->EthreadUcAddr);   // Prcb.CurrentThread
+    uc_reg_write(Ctx->Engine, UC_X86_REG_GS_BASE, &Ctx->KpcrAddr);
+}
+
+// An engine with a stack and a KPCR for the thread: a spare one, or a new one. Requires ThreadLock.
+static bool TakeEngine(ThreadContext* Ctx) {
+    Ctx->StackSize = THREAD_STACK_SIZE_UC;
+    if (!SpareEngines.empty()) {
+        auto Spare = SpareEngines.back();
+        SpareEngines.pop_back();
+        Ctx->Engine = Spare.Engine;
+        Ctx->InitialState = Spare.InitialState;
+        Ctx->StackBase = Spare.StackBase;
+        Ctx->KpcrAddr = Spare.KpcrAddr;
+        Ctx->KpcrHost = Spare.KpcrHost;
+        // As in a new engine: the CPU state, no translated code (the guest may have changed
+        // it through other engines), and a stack of zeroes.
+        uc_context_restore(Ctx->Engine, Ctx->InitialState);
+        uc_ctl_flush_tb(Ctx->Engine);
+        uc_ctl_flush_tlb(Ctx->Engine);
+        memset(UnicornMem::UcToHost(Ctx->StackBase), 0, Ctx->StackSize);
+        return true;
+    }
+    Ctx->StackBase = NextStackAddr;
+    NextStackAddr += THREAD_STACK_SIZE_UC + 0x1000;
+    Ctx->KpcrAddr = NextKpcrAddr;
+    NextKpcrAddr += kKpcrSize;
+    Ctx->Engine = UnicornEmu::CreateEngine();
+    if (!Ctx->Engine) return false;
+    if (uc_context_alloc(Ctx->Engine, &Ctx->InitialState) != UC_ERR_OK || uc_context_save(Ctx->Engine, Ctx->InitialState) != UC_ERR_OK) {
+        Logger::Log("{RED}Thread %llu: cannot save the state of its engine{RESET}\n", Ctx->ThreadId);
+        Ctx->InitialState = nullptr;
+    }
+    return CreateStack(Ctx) && CreateKpcr(Ctx);
+}
+
+static SpareEngine SpareOf(const ThreadContext* Ctx) { return { Ctx->Engine, Ctx->InitialState, Ctx->StackBase, Ctx->KpcrAddr, Ctx->KpcrHost }; }
+
+static void ReleaseEngine(ThreadContext* Ctx) {
+    if (!Ctx->InitialState) return;
+    std::lock_guard Guard(ThreadLock);
+    SpareEngines.push_back(SpareOf(Ctx));
 }
 
 // A borrowing thread takes the ETHREAD, id and process of an existing thread and points the
@@ -175,19 +240,16 @@ static ThreadContext* Start(uint64_t StartRoutine, std::vector<uint64_t> Args, P
     }
     Ctx->StartRoutine = StartRoutine;
     Ctx->Origin = Coverage::CurrentOrigin();
-    Ctx->StackBase = NextStackAddr;
-    Ctx->StackSize = THREAD_STACK_SIZE_UC;
-    NextStackAddr += THREAD_STACK_SIZE_UC + 0x1000;
-    uint64_t KpcrAddr = NextKpcrAddr;
-    NextKpcrAddr += kKpcrSize;
 
-    bool Ok = CreateStack(Ctx.get()) && (BorrowedEthread ? BorrowEthread(Ctx.get(), BorrowedEthread) : CreateEthread(CallerEngine, Ctx.get()));
-    if (Ok) Ctx->Engine = UnicornEmu::CreateEngine();
-    if (!Ok || !Ctx->Engine || !CreateKpcr(Ctx.get(), KpcrAddr)) {
+    bool Equipped = TakeEngine(Ctx.get());
+    if (!Equipped || !(BorrowedEthread ? BorrowEthread(Ctx.get(), BorrowedEthread) : CreateEthread(CallerEngine, Ctx.get()))) {
         Logger::Log("{RED}Cannot create thread %llu for routine 0x%llx{RESET}\n", Ctx->ThreadId, StartRoutine);
         // The engine is not closed: the guest's clock keeps reading its instruction counter.
+        if (Equipped && Ctx->InitialState) SpareEngines.push_back(SpareOf(Ctx.get()));
         return nullptr;
     }
+
+    FillKpcr(Ctx.get());
 
     if (auto HostOutHandle = (PHANDLE)UnicornMem::UcToHost((uint64_t)OutHandle)) *HostOutHandle = (HANDLE)(uintptr_t)Ctx->ThreadId;
     Args.resize(std::max<size_t>(Args.size(), 4));
@@ -265,5 +327,7 @@ UnicornThread::Counts UnicornThread::Count() {
 ThreadContext* UnicornThread::GetCurrent() { return TlsContext; }
 
 _ETHREAD* UnicornThread::GetCurrentEthread() { return TlsContext ? TlsContext->EthreadHostPtr : &FakeKernelThread; }
+
+uint64_t UnicornThread::GetCurrentEthreadAddress() { return TlsContext ? TlsContext->EthreadUcAddr : ETHREAD_BASE_UC; }
 
 uc_engine* UnicornThread::GetCurrentEngine() { return TlsContext ? TlsContext->Engine : UnicornEmu::PrimaryEngine; }
