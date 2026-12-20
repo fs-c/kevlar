@@ -8,7 +8,9 @@
 //
 // The driver's code is written as coverage.drcov (for IDA's Lighthouse and other drcov readers)
 // and coverage.json (per function, from the image's unwind data); code that runs outside any
-// mapped image is listed as well.
+// mapped image is listed as well. coverage.json also lists the frontier: the conditional jumps
+// that end blocks of the driver and of which only one side ever ran, with the instruction that
+// set the flags they test.
 #include <cstdint>
 #include <map>
 #include <string>

@@ -163,6 +163,11 @@ readers, to mark the code that ran in the disassembly. `coverage.json` lists:
   often each ran and when first.
 - `functions`: each function that ran (from the image's unwind data), its size, how many of its
   bytes ran, how often it was called, and the guest time, thread and origin of its first run.
+- `frontier`: conditional jumps of which only one side ran: the code on the other side
+  (`missed`) never ran at all. Each comes with the instruction before it that set the flags
+  it tests (`compare`, such as `cmp dword ptr [rcx+0x10], 0x5A5A`), how often it ran and what
+  reached it first, ordered by origin. Where a request or callback turned back is where to look
+  next. `origins` counts them per origin.
 - `outside_images`: code that ran outside any mapped image, such as code in pool memory.
 
 `summary.json` has the totals. Blocks count their own executions in the translated code, so

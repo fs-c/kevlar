@@ -49,6 +49,12 @@ names, RVAs, process IDs or scenario data in `src/` or core tests.
   live long and allocate a lot map more and more slowly. Pool allocations in larger mapped
   blocks would avoid that, at the cost of no longer faulting on the pages between them.
 
+### Exploration
+
+- The frontier lists a side of a jump as run if any path reached it, so it shows code that never
+  ran, not every jump that went one way. Obfuscators' opaque predicates are in it as well.
+  Jumps are found when blocks are translated: decoding them costs ~0.4-1 s of a 21 s startup.
+
 ### Exception Handlers
 
 - Unmapped reads outside exception handlers still invent zero pages; deterministic and documented,

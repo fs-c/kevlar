@@ -4,18 +4,29 @@
 #include "base/logger.h"
 #include "engine/clock.h"
 #include "engine/engine.h"
+#include "engine/memory.h"
 #include "engine/threading.h"
 #include "pe/pe_file.h"
+
+#include <Zydis/Zydis.h>
 
 #include <algorithm>
 #include <atomic>
 #include <cstring>
 #include <filesystem>
+#include <memory>
 #include <mutex>
 #include <unordered_map>
 #include <vector>
 
 namespace {
+
+// The conditional jump that a block of the driver ends with, as the block was last translated.
+struct Branch {
+    uint64_t Jump = 0, Target = 0, Next = 0; // the jump, where it goes, the instruction after it
+    uint64_t Compare = 0;                    // the last instruction before it in the block that sets a flag it tests; 0 if none
+    std::string JumpText, CompareText;
+};
 
 struct Block {
     uint32_t Size = 0;
@@ -23,6 +34,7 @@ struct Block {
     int64_t FirstTime = 0; // interrupt time
     uint64_t FirstThread = 0;
     int Origin = 0;
+    std::shared_ptr<const Branch> Ends; // null if the block does not end with a conditional jump
 };
 
 // The blocks that the engines of one host thread translated. Only that thread inserts them, under
@@ -49,9 +61,61 @@ thread_local int ThreadOrigin = 0;
 
 std::string DriverName;
 uint64_t DriverBase = 0, DriverSize = 0;
+const uint8_t* DriverCode = nullptr; // the mapped image
+ZydisDecoder Decoder;
+ZydisFormatter Formatter;
 std::vector<Function> Functions;                        // by Begin
 std::vector<std::pair<uint32_t, uint32_t>> RangeOwners; // range begin -> function index, sorted
 std::vector<std::pair<uint32_t, uint32_t>> RangeEnds;   // the same ranges' ends
+
+std::string Format(const ZydisDecodedInstruction& Instr, const ZydisDecodedOperand* Operands, uint64_t Address) {
+    char Text[256] = {};
+    ZydisFormatterFormatInstruction(&Formatter, &Instr, Operands, Instr.operand_count_visible, Text, sizeof(Text), Address, ZYAN_NULL);
+    return Text;
+}
+
+// Decodes a block of the driver as it is now, which is what was just translated. Code changes
+// while it is decoded only where a thread writes code that another one runs.
+std::shared_ptr<const Branch> FindBranch(uint64_t Address, uint32_t Size) {
+    if (!DriverCode || Address - DriverBase >= DriverSize || Size > DriverSize - (Address - DriverBase)) return nullptr;
+    const uint8_t* Code = DriverCode + (Address - DriverBase);
+    ZydisDecoderContext Context;
+    ZydisDecodedInstruction Instr, CompareInstr;
+    struct Seen {
+        uint32_t Offset;
+        ZydisAccessedFlagsMask Modified;
+    };
+    std::vector<Seen> Before;
+    uint32_t Offset = 0;
+    for (;;) {
+        if (!ZYAN_SUCCESS(ZydisDecoderDecodeInstruction(&Decoder, &Context, Code + Offset, Size - Offset, &Instr))) return nullptr;
+        if (Offset + Instr.length >= Size) break;
+        Before.push_back({ Offset, Instr.cpu_flags ? Instr.cpu_flags->modified : 0 });
+        Offset += Instr.length;
+    }
+    if (Instr.meta.category != ZYDIS_CATEGORY_COND_BR) return nullptr;
+    ZydisDecodedOperand Operands[ZYDIS_MAX_OPERAND_COUNT];
+    ZyanU64 Target = 0;
+    if (!ZYAN_SUCCESS(ZydisDecoderDecodeOperands(&Decoder, &Context, &Instr, Operands, Instr.operand_count)) ||
+        !ZYAN_SUCCESS(ZydisCalcAbsoluteAddress(&Instr, &Operands[0], Address + Offset, &Target)))
+        return nullptr;
+    auto Result = std::make_shared<Branch>();
+    Result->Jump = Address + Offset;
+    Result->Target = Target;
+    Result->Next = Result->Jump + Instr.length;
+    Result->JumpText = Format(Instr, Operands, Result->Jump);
+    ZydisAccessedFlagsMask Tested = Instr.cpu_flags ? Instr.cpu_flags->tested : 0;
+    for (auto It = Before.rbegin(); Tested && It != Before.rend(); ++It) {
+        if (!(It->Modified & Tested)) continue;
+        ZydisDecodedOperand CompareOperands[ZYDIS_MAX_OPERAND_COUNT];
+        if (ZYAN_SUCCESS(ZydisDecoderDecodeFull(&Decoder, Code + It->Offset, Size - It->Offset, &CompareInstr, CompareOperands))) {
+            Result->Compare = Address + It->Offset;
+            Result->CompareText = Format(CompareInstr, CompareOperands, Result->Compare);
+        }
+        break;
+    }
+    return Result;
+}
 
 bool IsHelperCode(uint64_t Address) {
     return Address - SENTINEL_BASE_UC < SENTINEL_RANGE_SIZE || Address - SYSMOD_BASE_UC < SYSMOD_RANGE_SIZE ||
@@ -64,9 +128,10 @@ bool IsHelperCode(uint64_t Address) {
 // blocks in tight loops. The time and thread of the first run are those of the translation; the
 // engine can still stop before the block runs (a thread switch), so they can be a little early.
 // A block is translated again after its code changed, and in every engine that runs it; it keeps
-// its entry, and its size is the largest.
+// its entry, its size is the largest, and the conditional jump it ends with is the latest.
 uint64_t* OnTranslate(uc_engine* Uc, uint64_t Address, uint32_t Size, void* UserData) {
     if (IsHelperCode(Address)) return nullptr;
+    auto Ends = FindBranch(Address, Size);
     if (!Mine) {
         Mine = new ThreadBlocks;
         std::lock_guard Guard(Lock);
@@ -82,6 +147,7 @@ uint64_t* OnTranslate(uc_engine* Uc, uint64_t Address, uint32_t Size, void* User
         Entry.Origin = ThreadOrigin;
     }
     if (Size > Entry.Size) std::atomic_ref<uint32_t>(Entry.Size).store(Size, std::memory_order_relaxed);
+    Entry.Ends = std::move(Ends);
     return &Entry.Count;
 }
 
@@ -148,6 +214,7 @@ std::map<uint64_t, Block> Merged() {
             auto& Joined = It->second;
             Joined.Count += Entry.Count;
             Joined.Size = std::max(Joined.Size, Entry.Size);
+            if (!Joined.Ends) Joined.Ends = Entry.Ends;
             if (Entry.FirstTime < Joined.FirstTime) {
                 Joined.FirstTime = Entry.FirstTime;
                 Joined.FirstThread = Entry.FirstThread;
@@ -193,6 +260,27 @@ bool WriteDrcov(const std::string& Path, const std::map<uint64_t, Block>& Blocks
     return fclose(File) == 0;
 }
 
+// Whether code at Address ran: as the start of a block or inside one.
+class RanCode {
+public:
+    explicit RanCode(const std::map<uint64_t, Block>& Blocks) {
+        uint64_t Reach = 0;
+        for (auto& [Address, Entry] : Blocks) {
+            if (!Entry.Count) continue;
+            Reach = std::max(Reach, Address + Entry.Size);
+            Starts_.push_back(Address);
+            Reaches_.push_back(Reach);
+        }
+    }
+    bool Contains(uint64_t Address) const {
+        auto It = std::upper_bound(Starts_.begin(), Starts_.end(), Address);
+        return It != Starts_.begin() && Reaches_[It - Starts_.begin() - 1] > Address;
+    }
+
+private:
+    std::vector<uint64_t> Starts_, Reaches_; // block starts, and the furthest end of the blocks up to each
+};
+
 std::string FirstJson(const Block& Entry, const std::vector<std::string>& Names, int64_t TimeBase) {
     return Json::Object()
         .Add("origin", Json::String(Names[Entry.Origin]))
@@ -210,6 +298,9 @@ void Coverage::SetDriver(const PEFile* Driver, const std::string& Path, uint64_t
     DriverName = std::filesystem::path(Path).filename().string();
     DriverBase = Base;
     DriverSize = Driver->GetVirtualSize();
+    DriverCode = (const uint8_t*)UnicornMem::UcToHost(Base);
+    ZydisDecoderInit(&Decoder, ZYDIS_MACHINE_MODE_LONG_64, ZYDIS_STACK_WIDTH_64);
+    ZydisFormatterInit(&Formatter, ZYDIS_FORMATTER_STYLE_INTEL);
     ReadFunctions(Driver->Image(), DriverSize);
 }
 
@@ -247,7 +338,7 @@ std::string Coverage::Write(const std::string& Directory, const std::map<uint64_
     std::vector<std::pair<uint64_t, uint64_t>> DriverRanges;
     std::vector<std::string> Outside;
     struct OriginCount {
-        uint64_t Functions = 0, Blocks = 0;
+        uint64_t Functions = 0, Blocks = 0, Frontier = 0;
     };
     std::vector<OriginCount> PerOrigin(Names.size());
     uint64_t DriverBlocks = 0, LooseBlocks = 0;
@@ -324,13 +415,40 @@ std::string Coverage::Write(const std::string& Directory, const std::map<uint64_
         FunctionItems.push_back(Item.Str());
     }
 
+    // The frontier: conditional jumps of which only one side ran, by origin and in the order
+    // they first ran. The other side is code that nothing reached.
+    RanCode Ran(Blocks);
+    std::vector<std::pair<std::pair<int, int64_t>, std::string>> Frontier;
+    for (auto& [Address, Entry] : Blocks) {
+        auto& Jump = Entry.Ends;
+        if (!Jump || !Entry.Count || Address - DriverBase >= DriverSize) continue;
+        bool Taken = Ran.Contains(Jump->Target), Next = Ran.Contains(Jump->Next);
+        if (Taken == Next) continue; // both ran, or the block stopped before its end
+        uint64_t Missed = Taken ? Jump->Next : Jump->Target;
+        int Index = FunctionAt((uint32_t)(Jump->Jump - DriverBase));
+        Json::Object Item;
+        Item.Add("rva", Json::Hex(Jump->Jump - DriverBase)).Add("instruction", Json::String(Jump->JumpText));
+        if (Jump->Compare) Item.Add("compare_rva", Json::Hex(Jump->Compare - DriverBase)).Add("compare", Json::String(Jump->CompareText));
+        Item.Add("taken", Json::Bool(Taken))
+            .Add("missed", Missed - DriverBase < DriverSize ? Json::Hex(Missed - DriverBase) : Json::String(UnicornEmu::DescribeAddress(Missed)))
+            .Add("executions", Json::Number(Entry.Count))
+            .Add("function", Index < 0 ? "null" : Json::Hex(Functions[Index].Begin))
+            .Add("first", FirstJson(Entry, Names, TimeBase));
+        Frontier.push_back({ { Entry.Origin, Entry.FirstTime }, Item.Str() });
+        PerOrigin[Entry.Origin].Frontier++;
+    }
+    std::stable_sort(Frontier.begin(), Frontier.end(), [](auto& A, auto& B) { return A.first < B.first; });
+    std::vector<std::string> FrontierItems;
+    for (auto& [Order, Item] : Frontier) FrontierItems.push_back(std::move(Item));
+
     std::vector<std::string> OriginItems;
     for (size_t I = 0; I < Names.size(); I++) {
-        if (!PerOrigin[I].Blocks && !PerOrigin[I].Functions) continue;
+        if (!PerOrigin[I].Blocks && !PerOrigin[I].Functions && !PerOrigin[I].Frontier) continue;
         OriginItems.push_back(Json::Object()
                 .Add("origin", Json::String(Names[I]))
                 .Add("new_functions", Json::Number(PerOrigin[I].Functions))
                 .Add("new_blocks", Json::Number(PerOrigin[I].Blocks))
+                .Add("frontier", Json::Number(PerOrigin[I].Frontier))
                 .Str());
     }
 
@@ -342,7 +460,8 @@ std::string Coverage::Write(const std::string& Directory, const std::map<uint64_
         .Add("blocks", Json::Number(DriverBlocks))
         .Add("bytes_run", Json::Number(BytesRun))
         .Add("blocks_without_unwind_data", Json::Number(LooseBlocks))
-        .Add("blocks_outside_images", Json::Number((uint64_t)(Blocks.size() - DriverBlocks)));
+        .Add("blocks_outside_images", Json::Number((uint64_t)(Blocks.size() - DriverBlocks)))
+        .Add("frontier", Json::Number((uint64_t)FrontierItems.size()));
 
     Json::Object Details;
     Details.Add("driver", Json::String(DriverName))
@@ -351,6 +470,7 @@ std::string Coverage::Write(const std::string& Directory, const std::map<uint64_
         .Add("origins", Json::Array(OriginItems))
         .Add("entry_points", Json::Array(EntryPoints))
         .Add("functions", Json::Array(FunctionItems))
+        .Add("frontier", Json::Array(FrontierItems))
         .Add("outside_images", Json::Array(Outside));
     std::string JsonPath = Directory + "/coverage.json", DrcovPath = Directory + "/coverage.drcov";
     bool Written = false;
@@ -361,8 +481,8 @@ std::string Coverage::Write(const std::string& Directory, const std::map<uint64_
     }
     if (!Written || !WriteDrcov(DrcovPath, Blocks)) Logger::Log("{RED}Cannot write the coverage files in %s{RESET}\n", Directory.c_str());
 
-    Logger::Log("{CYN}Coverage: %llu of %zu functions, %llu blocks, 0x%llx bytes of the driver's code (coverage.json; coverage.drcov for "
-                "Lighthouse){RESET}\n",
-        (unsigned long long)FunctionsRun, Functions.size(), (unsigned long long)DriverBlocks, (unsigned long long)BytesRun);
+    Logger::Log("{CYN}Coverage: %llu of %zu functions, %llu blocks, 0x%llx bytes of the driver's code, %zu conditional jumps that went "
+                "one way only (coverage.json; coverage.drcov for Lighthouse){RESET}\n",
+        (unsigned long long)FunctionsRun, Functions.size(), (unsigned long long)DriverBlocks, (unsigned long long)BytesRun, FrontierItems.size());
     return Totals.Add("origins", Json::Array(OriginItems)).Str();
 }
