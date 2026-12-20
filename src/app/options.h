@@ -13,6 +13,7 @@ struct Options {
     std::string ModuleDirectory = "modules";
     std::string OutputDirectory; // empty: kevlar-out/<driver>
     std::string ScenarioPath;    // empty: none
+    std::string ClientCommand;   // empty: none
     std::vector<ProcessTable::Process> Processes;
     std::vector<uint32_t> OverriddenStatuses; // DriverEntry results that count as success
     std::vector<uint64_t> TracedRoutines;     // driver RVAs

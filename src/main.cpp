@@ -173,9 +173,17 @@ static void RunDriver(const Options& Options, PEFile* Driver, const std::shared_
         State->Done = true;
     });
 
+    bool Started = false;
     for (int LastReport = 0;;) {
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
-        if (State->Done && !Scenario.empty()) Scenario::Start(std::exchange(Scenario, {}));
+        if (State->Done && !Started) {
+            Json::Object Returned;
+            Returned.Add("returned", Json::Bool(State->Returned));
+            if (State->Returned)
+                Returned.Add("status", Json::Hex((uint32_t)State->Status.load())).Add("name", Json::String(NtStatusName(State->Status)));
+            Scenario::Start(std::exchange(Scenario, {}), Options.ClientCommand, Returned.Str());
+            Started = true;
+        }
         auto Threads = UnicornThread::Count();
         bool Active = !State->Done || Threads.Running || TimerManager::PendingDpcs() || !Scenario::Finished() || Apcs::Delivering();
         if (Active) LastActive = Clock::now();

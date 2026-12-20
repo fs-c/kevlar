@@ -136,3 +136,6 @@ kevlar_add_driver_test(probes probes
   FILE summary.json MATCHES "\"probe\":\"ProbeValue return 7\",\"rva\":\"0x[0-9a-f]+\",\"runs\":1")
 kevlar_add_driver_test(probes_jump probes ARGS --at "ProbeCompare jump ProbeCompare+0xb" OUTPUT "probes: compare 1, value 1")
 kevlar_add_driver_test(probes_unknown probes ARGS --at "KevlarNoSuchExport log" EXIT_CODE 1 OUTPUT "does not export KevlarNoSuchExport")
+# A client's steps run, and it reads their outcomes; a line that is not a step is an error.
+kevlar_add_driver_test(client basic ARGS --client "sh ${CMAKE_CURRENT_SOURCE_DIR}/drivers/client.sh"
+  OUTPUT "\\[client 0s\\] process-start: pid 12288.*\\[client 0.5s\\] process-exit: 0 callbacks.*\\[client\\] line 3: unknown action nonsense.*process-exit: no such process.*\\[client\\] done")

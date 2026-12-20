@@ -19,12 +19,18 @@
 #include "win32/text.h"
 
 #include <atomic>
+#include <cerrno>
+#include <cmath>
 #include <charconv>
+#include <csignal>
+#include <fcntl.h>
 #include <fstream>
 #include <mutex>
 #include <set>
+#include <spawn.h>
 #include <sstream>
 #include <thread>
+#include <unistd.h>
 
 namespace {
 
@@ -160,7 +166,11 @@ std::string CheckStep(const Scenario::Step& Step) {
 
 std::mutex ResultLock;
 std::vector<std::string> Results;
-std::atomic<bool> Done = true;
+std::atomic<bool> Done = true, ClientDone = true;
+int64_t StartTime = 0; // when DriverEntry returned
+std::mutex StepLock;   // steps run one at a time
+std::mutex ClientLock; // for writing to the client
+int ToClient = -1;     // the client's standard input
 
 uint64_t Get(const Scenario::Step& Step, const char* Key, uint64_t Fallback) {
     auto It = Step.Named.find(Key);
@@ -475,32 +485,129 @@ void RunStep(const Scenario::Step& Step, Json::Object& Result, std::string& Summ
     }
 }
 
-void Run(std::vector<Scenario::Step> Steps) {
-    Logger::MarkThreadStart("scenario");
-    int64_t Start = GuestClock::InterruptTime();
-    for (auto& Step : Steps) {
-        int64_t Deadline = Start + (int64_t)(Step.Seconds * 10'000'000);
-        GuestClock::SleepUntil(Deadline);
-        std::string Words = Step.Action;
-        for (auto& Value : Step.Values) Words += " " + Value;
-        for (auto& [Key, Value] : Step.Named) Words += " " + Key + "=" + Value;
-        Logger::Log("{CYN}[scenario %.3gs] %s{RESET}\n", Step.Seconds, Words.c_str());
-
-        Json::Object Result;
-        Result.Add("line", Json::Number(Step.Line)).Add("seconds", Json::Number(Step.Seconds)).Add("step", Json::String(Words));
-        std::string Summary;
-        Coverage::OriginScope Origin(Coverage::AddOrigin("scenario line " + std::to_string(Step.Line) + ": " + Words));
-        RunStep(Step, Result, Summary);
-        Logger::Log("{CYN}[scenario %.3gs] %s: %s{RESET}\n", Step.Seconds, Step.Action.c_str(), Summary.c_str());
-        Events::Emit("scenario", Result);
-        std::lock_guard Guard(ResultLock);
-        Results.push_back(Result.Str());
+// Writes a line to the client, if there is one and it still reads.
+void Tell(const std::string& Line) {
+    std::lock_guard Guard(ClientLock);
+    if (ToClient < 0) return;
+    std::string Text = Line + "\n";
+    for (size_t Written = 0; Written < Text.size();) {
+        ssize_t Count = write(ToClient, Text.data() + Written, Text.size() - Written);
+        if (Count < 0 && errno == EINTR) continue;
+        if (Count <= 0) {
+            close(ToClient);
+            ToClient = -1;
+            return;
+        }
+        Written += Count;
     }
+}
+
+// An event for the client: {"event":Name, ...the members of Object}.
+std::string ClientEvent(const char* Name, const std::string& Object) {
+    return "{\"event\":" + Json::String(Name) + (Object.size() > 2 ? "," + Object.substr(1) : "}");
+}
+
+// Runs a step at its time and reports its outcome. Source is "scenario" or "client".
+void RunAt(const Scenario::Step& Step, int64_t Deadline, const char* Source) {
+    GuestClock::SleepUntil(Deadline);
+    std::string Words = Step.Action;
+    for (auto& Value : Step.Values) Words += " " + Value;
+    for (auto& [Key, Value] : Step.Named) Words += " " + Key + "=" + Value;
+    Logger::Log("{CYN}[%s %.3gs] %s{RESET}\n", Source, Step.Seconds, Words.c_str());
+
+    Json::Object Result;
+    Result.Add("source", Json::String(Source))
+        .Add("line", Json::Number(Step.Line))
+        .Add("seconds", Json::Number(Step.Seconds))
+        .Add("step", Json::String(Words));
+    std::string Summary;
+    {
+        std::lock_guard Guard(StepLock);
+        Coverage::OriginScope Origin(Coverage::AddOrigin(std::string(Source) + " line " + std::to_string(Step.Line) + ": " + Words));
+        RunStep(Step, Result, Summary);
+    }
+    Logger::Log("{CYN}[%s %.3gs] %s: %s{RESET}\n", Source, Step.Seconds, Step.Action.c_str(), Summary.c_str());
+    Events::Emit("scenario", Result);
+    Tell(ClientEvent("step", Result.Str()));
+    std::lock_guard Guard(ResultLock);
+    Results.push_back(Result.Str());
+}
+
+void Run(const std::vector<Scenario::Step>& Steps) {
+    Logger::MarkThreadStart("scenario");
+    for (auto& Step : Steps) RunAt(Step, StartTime + (int64_t)(Step.Seconds * 10'000'000), "scenario");
     Logger::Log("{CYN}[scenario] done{RESET}\n");
     Logger::MarkThreadEnd("scenario");
     Done = true;
 }
 
+// Reads the client's steps, one per line, until it closes its output. A step without a time
+// runs at once; "+N" is N seconds from now, N seconds after DriverEntry returned.
+void RunClient(int FromClient) {
+    Logger::MarkThreadStart("client");
+    FILE* Input = fdopen(FromClient, "r");
+    char* Buffer = nullptr;
+    size_t Capacity = 0;
+    for (int Number = 1; Input && getline(&Buffer, &Capacity, Input) > 0; Number++) {
+        std::string Text = Buffer;
+        auto First = Text.find_first_not_of(" \t\r\n");
+        if (First == std::string::npos || Text[First] == '#') continue;
+        bool Relative = Text[First] == '+';
+        if (!Relative && !isdigit((unsigned char)Text[First])) {
+            Text = "+0 " + Text;
+            Relative = true;
+        }
+        std::string Error;
+        auto Steps = Scenario::Parse(Text, Error);
+        if (!Steps || Steps->size() != 1) {
+            Error = Error.empty() ? "one step per line" : Error.substr(Error.find(": ") + 2);
+            Logger::Log("{RED}[client] line %d: %s{RESET}\n", Number, Error.c_str());
+            Tell(ClientEvent("error", Json::Object().Add("line", Json::Number(Number)).Add("error", Json::String(Error)).Str()));
+            continue;
+        }
+        auto Step = (*Steps)[0];
+        Step.Line = Number;
+        int64_t Now = GuestClock::InterruptTime();
+        int64_t Deadline = std::max(Now, (Relative ? Now : StartTime) + (int64_t)(Step.Seconds * 10'000'000));
+        Step.Seconds = std::floor((double)(Deadline - StartTime) / 10'000) / 1000; // in milliseconds
+        RunAt(Step, Deadline, "client");
+    }
+    free(Buffer);
+    if (Input) fclose(Input);
+    Logger::Log("{CYN}[client] done{RESET}\n");
+    Logger::MarkThreadEnd("client");
+    ClientDone = true;
+}
+
+// Starts the client with sh, connected through pipes. False if it cannot run.
+bool SpawnClient(const std::string& Command, int& FromClient) {
+    int In[2], Out[2]; // the client's standard input and output
+    if (pipe2(In, O_CLOEXEC) != 0) return false;
+    if (pipe2(Out, O_CLOEXEC) != 0) {
+        close(In[0]);
+        close(In[1]);
+        return false;
+    }
+    posix_spawn_file_actions_t Actions;
+    posix_spawn_file_actions_init(&Actions);
+    posix_spawn_file_actions_adddup2(&Actions, In[0], STDIN_FILENO);
+    posix_spawn_file_actions_adddup2(&Actions, Out[1], STDOUT_FILENO);
+    const char* Arguments[] = { "sh", "-c", Command.c_str(), nullptr };
+    pid_t Pid = 0;
+    int Error = posix_spawn(&Pid, "/bin/sh", &Actions, nullptr, (char* const*)Arguments, environ);
+    posix_spawn_file_actions_destroy(&Actions);
+    close(In[0]);
+    close(Out[1]);
+    if (Error != 0) {
+        close(In[1]);
+        close(Out[0]);
+        return false;
+    }
+    signal(SIGPIPE, SIG_IGN); // a client that quits must not end the run
+    ToClient = In[1];
+    FromClient = Out[0];
+    return true;
+}
 }
 
 std::optional<std::vector<Scenario::Step>> Scenario::Parse(const std::string& Text, std::string& Error) {
@@ -561,13 +668,25 @@ std::string Scenario::Help() {
     return Text;
 }
 
-void Scenario::Start(std::vector<Step> Steps) {
+void Scenario::Start(std::vector<Step> Steps, const std::string& Client, const std::string& DriverEntry) {
+    StartTime = GuestClock::InterruptTime();
+    if (!Client.empty()) {
+        int FromClient = -1;
+        if (SpawnClient(Client, FromClient)) {
+            Logger::Log("{CYN}[client] started: %s{RESET}\n", Client.c_str());
+            Tell(ClientEvent("driver_entry", DriverEntry));
+            ClientDone = false;
+            std::thread(RunClient, FromClient).detach();
+        } else {
+            Logger::Log("{RED}[client] cannot start %s: %s{RESET}\n", Client.c_str(), strerror(errno));
+        }
+    }
     if (Steps.empty()) return;
     Done = false;
     std::thread(Run, std::move(Steps)).detach();
 }
 
-bool Scenario::Finished() { return Done; }
+bool Scenario::Finished() { return Done && ClientDone; }
 
 std::string Scenario::Json() {
     std::lock_guard Guard(ResultLock);

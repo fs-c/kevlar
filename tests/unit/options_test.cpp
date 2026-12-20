@@ -80,7 +80,7 @@ TEST(Options, ConfigErrorsNameTheLine) {
 
 TEST(Options, ProbesTakePlaceActionAndArguments) {
     TempDir Dir;
-    WriteTextFile(Dir / "a.conf", "at Check+0x6 set zf=1 rcx=-1\n");
+    WriteTextFile(Dir / "a.conf", "at Check+0x6 set zf=1 rcx=-1\nclient python3 service.py --verbose\n");
     auto Options = Parse({ "--at", "drv+0x1234 log", "--at=0x10 jump Other", "--at", "0x20 return", "--config", Dir / "a.conf", "x.sys" });
     ASSERT_TRUE(Options);
     auto& At = Options->AtProbes;
@@ -97,6 +97,7 @@ TEST(Options, ProbesTakePlaceActionAndArguments) {
     ASSERT_EQ(At[3].Values.size(), 2u);
     EXPECT_EQ(At[3].Values[0], (std::pair<std::string, uint64_t>{ "zf", 1 }));
     EXPECT_EQ(At[3].Values[1], (std::pair<std::string, uint64_t>{ "rcx", UINT64_MAX }));
+    EXPECT_EQ(Options->ClientCommand, "python3 service.py --verbose");
 }
 
 TEST(Options, InvalidProbesSayWhy) {

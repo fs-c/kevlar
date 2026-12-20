@@ -56,6 +56,12 @@ static const std::vector<OptionSpec>& Specs() {
                 O.ScenarioPath = V;
                 return !V.empty();
             } },
+        { "--client", "COMMAND",
+            "run COMMAND with sh once DriverEntry returned: it writes scenario steps, one per line, and reads their outcomes as JSON",
+            [](Options& O, const std::string& V) {
+                O.ClientCommand = V;
+                return !V.empty();
+            } },
         { "--process", "NAME[:PID[:TID]]", "process the driver can find; repeatable",
             [](Options& O, const std::string& V) {
                 auto Process = ProcessTable::Parse(V);

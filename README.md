@@ -115,6 +115,23 @@ are cached IRPs, or fast I/O (`io=fast`, sent again as an IRP when a filter refu
 I/O (`io=paging`). `kevlar --help` lists all actions. Each step's outcome is logged as `[scenario ...]`, written to `events.jsonl`
 and listed in `summary.json` (`"scenario"`), including the data a request returned.
 
+A scenario cannot react to what the driver answers. A client can: `--client COMMAND` runs
+`COMMAND` with `sh` once `DriverEntry` returned. It writes steps to its standard output, one per
+line as in a scenario file, where `+N` counts from now and a step without a time runs at once,
+and reads one JSON object per line from its standard input: `{"event":"driver_entry",...}`
+first, then `{"event":"step",...}` with the outcome of every step, its own and the scenario's,
+and `{"event":"error","line":N,...}` for a line that is not a step. A client has to flush each
+line it writes (`print(..., flush=True)` in Python). The run goes on while its output is open:
+
+```sh
+#!/bin/sh
+read -r ready                                    # {"event":"driver_entry","returned":true,...}
+printf '%s\n' 'open \\.\Example by=0x2000'
+read -r outcome                                  # {"event":"step","source":"client",...}
+printf '%s\n' 'ioctl \\.\Example 0x222004 in=00112233 out=0x100 by=0x2000'
+read -r outcome                                  # ... "out":"..." holds what the driver returned
+```
+
 ### Gaps
 
 Where the emulation differs from Windows, it says so. Places that invent data, ignore a

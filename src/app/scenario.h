@@ -50,9 +50,14 @@ std::optional<std::vector<Step>> ParseFile(const std::string& Path, std::string&
 // The actions, with their arguments, for --help and error messages.
 std::string Help();
 
-// Runs the steps on a host thread of its own; Start() returns at once.
-void Start(std::vector<Step> Steps);
-bool Finished();    // true if there is no scenario
+// Runs the steps on a host thread of its own; Start() returns at once. A client, if given, is a
+// command that sh runs. It writes steps to its standard output, one per line as in a scenario
+// file, where "+N" counts from now and a step without a time runs at once. Its standard input gets
+// one JSON object per line: {"event":"driver_entry", ...DriverEntry's members} first, then
+// {"event":"step", ...} with the outcome of each step, its own and the scenario's, and
+// {"event":"error","line":N,...} for a line that is not a step.
+void Start(std::vector<Step> Steps, const std::string& Client = "", const std::string& DriverEntry = "{}");
+bool Finished();    // true if there is no scenario and no client, or both are done
 std::string Json(); // the outcomes, for summary.json
 
 }
