@@ -8,6 +8,7 @@
 #include "engine/coverage.h"
 #include "engine/engine.h"
 #include "engine/gaps.h"
+#include "engine/image_dump.h"
 #include "engine/probes.h"
 #include "engine/stats.h"
 #include "engine/threading.h"
@@ -313,6 +314,12 @@ static int Run(const Options& Options) {
     Events::SetClock(GuestMicroseconds);
     auto Result = std::make_shared<RunResult>();
     RunDriver(Options, Driver, Result, std::move(Scenario));
+    if (Options.DumpImage) {
+        auto Name = fs::path(Options.DriverPath).filename().string();
+        if (ImageDump::Write(Driver, Name, DRIVER_BASE_UC, OutputDirectory + "/image"))
+            Logger::Log("{CYN}The driver's image as it is now: %s/image/%s{RESET}\n", OutputDirectory.c_str(), Name.c_str());
+        else Logger::Log("{RED}Cannot write the driver's image to %s/image{RESET}\n", OutputDirectory.c_str());
+    }
     Callbacks::ReportUncalled();
     DeviceTracker::ReportUnused();
     int ExitCode = Result->Succeeded ? kExitSuccess : kExitDriverFailed;

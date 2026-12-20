@@ -115,6 +115,8 @@ static const std::vector<OptionSpec>& Specs() {
                 if (Probe) O.AtProbes.push_back(*Probe);
                 return Probe.has_value();
             } },
+        { "--dump-image", nullptr, "write the driver's image as it is at the end to image/, as a PE file for disassemblers",
+            [](Options& O, const std::string&) { return O.DumpImage = true; } },
         { "--diag", nullptr, "trace handlers, instructions and memory reads (very slow)",
             [](Options& O, const std::string&) { return O.Diagnostics = true; } },
         { "--help", nullptr, "show this text", [](Options& O, const std::string&) { return O.Help = true; } },

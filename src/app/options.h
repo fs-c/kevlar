@@ -23,6 +23,7 @@ struct Options {
     bool Json = false;      // write events.jsonl
     bool Fold = true;       // fold repeated log lines
     bool Coverage = true;   // record which code runs
+    bool DumpImage = false; // write the driver's image as it is at the end
     int MaxCallEvents = 20; // per function, caller and result; 0: no limit
     bool Diagnostics = false;
     bool ModuleReads = false;

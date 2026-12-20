@@ -213,6 +213,12 @@ repeats is written twice and then counted: `(the last 10 lines repeated 94 more 
   code hooks, so the driver's code stays unchanged and checks of its own bytes do not see them.
   `summary.json` counts how often each ran (`"probes"`), and `log` also writes `probe` events
   with all registers to `events.jsonl`.
+- `--dump-image` writes the driver's image as it is at the end of the run to `image/`, as a PE
+  file that disassemblers load: what the driver unpacked or decrypted, and the data it wrote,
+  with the sections where they lie in memory, the image base where it was mapped, and the
+  imports of the file. Load `coverage.drcov` onto it, as the module names match.
+  `image/<driver>.pointers.tsv` lists every value in the image that points to a kernel function
+  or export, including the ones the driver looked up itself.
 - `--diag` logs every call with its arguments, reads of kernel structures, and the last
   instructions before a failure. Expect it to be an order of magnitude slower; a large driver
   may not get through `DriverEntry`.

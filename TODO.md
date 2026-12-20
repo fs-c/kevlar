@@ -55,7 +55,7 @@ names, RVAs, process IDs or scenario data in `src/` or core tests.
   ran, not every jump that went one way. Obfuscators' opaque predicates are in it as well.
   Jumps are found when blocks are translated: decoding them costs ~0.4-1 s of a 21 s startup.
 - Probes (`--at`) work in the driver's image only; `return` is right only at a function's first
-  instruction.
+  instruction. `--dump-image` writes the image once, at the end of the run.
 
 ### Exception Handlers
 

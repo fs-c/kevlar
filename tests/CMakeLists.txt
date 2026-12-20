@@ -139,3 +139,4 @@ kevlar_add_driver_test(probes_unknown probes ARGS --at "KevlarNoSuchExport log" 
 # A client's steps run, and it reads their outcomes; a line that is not a step is an error.
 kevlar_add_driver_test(client basic ARGS --client "sh ${CMAKE_CURRENT_SOURCE_DIR}/drivers/client.sh"
   OUTPUT "\\[client 0s\\] process-start: pid 12288.*\\[client 0.5s\\] process-exit: 0 callbacks.*\\[client\\] line 3: unknown action nonsense.*process-exit: no such process.*\\[client\\] done")
+kevlar_add_driver_test(dump_image basic ARGS --dump-image FILE image/basic.sys.pointers.tsv MATCHES "0x[0-9a-f]+\tDbgPrint\n")
