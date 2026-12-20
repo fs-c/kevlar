@@ -1,5 +1,6 @@
 #pragma once
 // The command line and configuration files (--config), parsed into Options.
+#include "engine/probes.h"
 #include "env/process_table.h"
 
 #include <cstdint>
@@ -15,6 +16,7 @@ struct Options {
     std::vector<ProcessTable::Process> Processes;
     std::vector<uint32_t> OverriddenStatuses; // DriverEntry results that count as success
     std::vector<uint64_t> TracedRoutines;     // driver RVAs
+    std::vector<Probes::Probe> AtProbes;      // --at
     int TimeoutSeconds = 0;                   // 0: none
     int LingerSeconds = 1;
     bool Json = false;      // write events.jsonl

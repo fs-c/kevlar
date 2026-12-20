@@ -54,6 +54,8 @@ names, RVAs, process IDs or scenario data in `src/` or core tests.
 - The frontier lists a side of a jump as run if any path reached it, so it shows code that never
   ran, not every jump that went one way. Obfuscators' opaque predicates are in it as well.
   Jumps are found when blocks are translated: decoding them costs ~0.4-1 s of a 21 s startup.
+- Probes (`--at`) work in the driver's image only; `return` is right only at a function's first
+  instruction.
 
 ### Exception Handlers
 

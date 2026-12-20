@@ -167,7 +167,7 @@ readers, to mark the code that ran in the disassembly. `coverage.json` lists:
   (`missed`) never ran at all. Each comes with the instruction before it that set the flags
   it tests (`compare`, such as `cmp dword ptr [rcx+0x10], 0x5A5A`), how often it ran and what
   reached it first, ordered by origin. Where a request or callback turned back is where to look
-  next. `origins` counts them per origin.
+  next; `--at` shows the values compared there. `origins` counts them per origin.
 - `outside_images`: code that ran outside any mapped image, such as code in pool memory.
 
 `summary.json` has the totals. Blocks count their own executions in the translated code, so
@@ -187,6 +187,15 @@ repeats is written twice and then counted: `(the last 10 lines repeated 94 more 
   their own frames and the driver's code: `[trace] read 8 at ETHREAD 0x...+0x90 = 0x0 (rip
   drv+0x1234)`. Targets are named by kernel structure, allocation, export or driver section, and
   the accesses are also written to `events.jsonl` (`"access"`). It costs little, unlike `--diag`.
+- `--at "PLACE ACTION"` (repeatable) acts each time the instruction at `drv+PLACE` is about to
+  run. `PLACE` is an RVA (`0x1234`) or an export with an offset (`Export+0x10`). `log` logs the
+  instruction with the values of its operands, and for a conditional jump whether it jumps:
+  `[at 0x1234] cmp dword ptr [rcx+0x90], 0x2000: [ETHREAD+0x90] = 0x0`. `set zf=1 rcx=5`
+  sets registers (`rax` ... `r15`) and flags (`cf pf af zf sf df of`), `jump PLACE` continues
+  elsewhere, and `return VALUE` returns from a function that has just been called. Probes are
+  code hooks, so the driver's code stays unchanged and checks of its own bytes do not see them.
+  `summary.json` counts how often each ran (`"probes"`), and `log` also writes `probe` events
+  with all registers to `events.jsonl`.
 - `--diag` logs every call with its arguments, reads of kernel structures, and the last
   instructions before a failure. Expect it to be an order of magnitude slower; a large driver
   may not get through `DriverEntry`.

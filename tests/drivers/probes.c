@@ -1,5 +1,5 @@
-// Functions whose code is known byte for byte, for the frontier in coverage.json. ProbeCompare
-// is:
+// Functions whose code is known byte for byte, for probes (--at) and the frontier in
+// coverage.json. ProbeCompare is:
 //   +0x0  81 f9 5a 5a 00 00   cmp ecx, 0x5a5a
 //   +0x6  74 03               jz +0xb
 //   +0x8  31 c0               xor eax, eax

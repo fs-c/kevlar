@@ -124,8 +124,15 @@ kevlar_add_driver_test(minifilter minifilter ARGS --scenario ${CMAKE_CURRENT_SOU
   FILE summary.json MATCHES "\"data\":\"68656c6c6f\"" "\"names\":\\[\"kevlar.bak\"\\]")
 kevlar_add_driver_test(minifilter_idle minifilter_quiet OUTPUT "undelivered +file system filter callbacks")
 kevlar_add_driver_test(no_coverage basic ARGS --no-coverage OUTPUT "hello from the guest")
-# Conditional jumps that went one way only are listed with the comparison before them.
+# Conditional jumps that went one way only are listed with the comparison before them; probes
+# log an instruction's operands, change registers and flags, jump and return.
 kevlar_add_driver_test(frontier probes OUTPUT "probes: compare 0, value 1, echo 0x1.*1 conditional jumps that went one way only"
   FILE coverage.json MATCHES
     "\"instruction\":\"jz 0x[0-9A-F]+\",\"compare_rva\":\"0x[0-9a-f]+\",\"compare\":\"cmp ecx, 0x5A5A\",\"taken\":false,\"missed\":\"0x[0-9a-f]+\""
     "\"origin\":\"DriverEntry\",[^}]*\"frontier\":1")
+kevlar_add_driver_test(probes probes
+  ARGS --at "ProbeCompare log" --at "ProbeCompare+6 set zf=1" --at "ProbeCompare+6 log" --at "ProbeValue return 7" --at "ProbeEcho set rcx=0x1234"
+  OUTPUT "\\[at ProbeCompare\\] cmp ecx, 0x5A5A: ecx = 0x1 .*\\[at ProbeCompare\\+6\\] jz 0x[0-9A-F]+: jumps.*probes: compare 1, value 7, echo 0x1234"
+  FILE summary.json MATCHES "\"probe\":\"ProbeValue return 7\",\"rva\":\"0x[0-9a-f]+\",\"runs\":1")
+kevlar_add_driver_test(probes_jump probes ARGS --at "ProbeCompare jump ProbeCompare+0xb" OUTPUT "probes: compare 1, value 1")
+kevlar_add_driver_test(probes_unknown probes ARGS --at "KevlarNoSuchExport log" EXIT_CODE 1 OUTPUT "does not export KevlarNoSuchExport")

@@ -21,6 +21,9 @@ static std::optional<uint32_t> ParseNumber(std::string_view Text) {
     return Value;
 }
 
+// Why the last option value was invalid, if its parser says more than that.
+static std::string Problem;
+
 struct OptionSpec {
     const char* Name;
     const char* Argument; // null for a flag
@@ -98,6 +101,13 @@ static const std::vector<OptionSpec>& Specs() {
                 auto Rva = ParseNumber(V.starts_with("drv+") ? V.substr(4) : V);
                 if (Rva) O.TracedRoutines.push_back(*Rva);
                 return Rva.has_value();
+            } },
+        { "--at", "\"PLACE ACTION\"",
+            "at drv+PLACE (an RVA or EXPORT+OFFSET), each time it runs: log, set REG=VALUE..., jump PLACE, return [VALUE]; repeatable",
+            [](Options& O, const std::string& V) {
+                auto Probe = Probes::Parse(V, Problem);
+                if (Probe) O.AtProbes.push_back(*Probe);
+                return Probe.has_value();
             } },
         { "--diag", nullptr, "trace handlers, instructions and memory reads (very slow)",
             [](Options& O, const std::string&) { return O.Diagnostics = true; } },
@@ -185,8 +195,9 @@ static bool Parse(const std::vector<std::string>& Args, Options& Options, std::s
             Error = Name + " does not take a value";
             return false;
         }
+        Problem.clear();
         if (!Spec->Apply(Options, Value.value_or(""))) {
-            Error = "invalid value for " + Name + ": " + Value.value_or("");
+            Error = "invalid value for " + Name + ": " + Value.value_or("") + (Problem.empty() ? "" : " (" + Problem + ")");
             return false;
         }
     }

@@ -77,3 +77,35 @@ TEST(Options, ConfigErrorsNameTheLine) {
         EXPECT_NE(Error.find("a.conf:2: "), std::string::npos) << Error;
     }
 }
+
+TEST(Options, ProbesTakePlaceActionAndArguments) {
+    TempDir Dir;
+    WriteTextFile(Dir / "a.conf", "at Check+0x6 set zf=1 rcx=-1\n");
+    auto Options = Parse({ "--at", "drv+0x1234 log", "--at=0x10 jump Other", "--at", "0x20 return", "--config", Dir / "a.conf", "x.sys" });
+    ASSERT_TRUE(Options);
+    auto& At = Options->AtProbes;
+    ASSERT_EQ(At.size(), 4u);
+    EXPECT_EQ(At[0].Kind, Probes::Action::Log);
+    EXPECT_EQ(At[0].At.Offset, 0x1234u);
+    EXPECT_TRUE(At[0].At.Export.empty());
+    EXPECT_EQ(At[1].Kind, Probes::Action::Jump);
+    EXPECT_EQ(At[1].Target.Export, "Other");
+    EXPECT_EQ(At[2].Kind, Probes::Action::Return);
+    EXPECT_EQ(At[2].Result, 0u);
+    EXPECT_EQ(At[3].At.Export, "Check");
+    EXPECT_EQ(At[3].At.Offset, 6u);
+    ASSERT_EQ(At[3].Values.size(), 2u);
+    EXPECT_EQ(At[3].Values[0], (std::pair<std::string, uint64_t>{ "zf", 1 }));
+    EXPECT_EQ(At[3].Values[1], (std::pair<std::string, uint64_t>{ "rcx", UINT64_MAX }));
+}
+
+TEST(Options, InvalidProbesSayWhy) {
+    for (auto [Probe, Why] :
+        std::vector<std::pair<std::string, std::string>>{ { "0x10", "PLACE ACTION" }, { "0x10 frob", "unknown action" },
+            { "0x10 set", "unknown action" }, { "0x10 set zz=1", "REG=VALUE" }, { "0x10 set rax", "REG=VALUE" }, { "0x10 jump", "unknown action" },
+            { "0x10 jump +3", "invalid place" }, { "-1 log", "invalid place" }, { "0x10 return x", "number" }, { "0x10 log 1", "unknown action" } }) {
+        std::string Error;
+        EXPECT_FALSE(Parse({ "x.sys", "--at", Probe }, &Error)) << Probe;
+        EXPECT_NE(Error.find(Why), std::string::npos) << Probe << ": " << Error;
+    }
+}

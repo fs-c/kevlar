@@ -8,6 +8,7 @@
 #include "engine/coverage.h"
 #include "engine/engine.h"
 #include "engine/gaps.h"
+#include "engine/probes.h"
 #include "engine/stats.h"
 #include "engine/threading.h"
 #include "env/environment.h"
@@ -113,6 +114,11 @@ static PEFile* PrepareGuest(const Options& Options, const std::string& OutputDir
 
     if (!UnicornEmu::MapDriverImage(Driver, DRIVER_BASE_UC)) return nullptr;
     Coverage::SetDriver(Driver, Options.DriverPath, DRIVER_BASE_UC);
+    if (!Probes::Set(Options.AtProbes, Driver, DRIVER_BASE_UC, Error)) {
+        Logger::Log("{RED}%s{RESET}\n", Error.c_str());
+        return nullptr;
+    }
+    Probes::Attach(UnicornEmu::PrimaryEngine); // engines opened later get them when they are opened
     UnicornEmu::BuildSentinelIat(Driver);
     if (!PopulateKernelStructs(Driver) || !UnicornEmu::MapKernelStructs() || !UnicornEmu::MapKuserSharedData()) return nullptr;
     UnicornEmu::InstallWatchpoints(UnicornEmu::PrimaryEngine);
@@ -247,6 +253,7 @@ static void WriteSummary(const Options& Options, const PEFile* Driver, const std
         .Add("callbacks", Callbacks::Json())
         .Add("apcs", Apcs::Json())
         .Add("scenario", Scenario::Json())
+        .Add("probes", Probes::Summarize())
         .Add("coverage", Coverage::Write(fs::path(Path).parent_path().string(), EntryPointRoles(Driver), LoadTime))
         .Add("calls", Stats::CallsJson())
         .Add("counts", Stats::CountsJson());
