@@ -55,6 +55,9 @@ FRAME = range(-0x100000, 0x10000)  # stack offsets from the entry that facts kee
 # Triton gives these fixed results, but they depend on the processor or the time.
 UNKNOWN_RESULTS = {"cpuid", "rdtsc", "rdtscp", "rdrand", "rdseed", "rdpid", "xgetbv", "rdmsr", "rdpmc"}
 PACKED_SHIFTS = {f"ps{d}{w}" for d in ("ll", "rl", "ra") for w in "wdq"}
+STRING_OPS = ("movs", "stos", "lods", "scas", "cmps", "ins", "outs")
+MAX_REPEAT = 4096
+ROTATES = {"rol", "ror", "rcl", "rcr"}
 UNDEFINED_FLAGS = {
     **dict.fromkeys(("and", "or", "xor", "test"), ["af"]),
     **dict.fromkeys(("imul", "mul"), ["sf", "zf", "af", "pf"]),
@@ -62,6 +65,12 @@ UNDEFINED_FLAGS = {
     **dict.fromkeys(("bt", "bts", "btr", "btc"), ["of", "sf", "af", "pf"]),
     **dict.fromkeys(("div", "idiv"), FLAGS),
 }
+
+def repeats(insn):
+    """Whether an instruction is a string instruction with rep, repe or repne."""
+    words = insn.mnemonic.split()
+    return len(words) == 2 and words[0].startswith("rep") and words[1].startswith(STRING_OPS)
+
 
 def byte_range(address, size):
     """The addresses of the bytes of an access, which wrap around like the processor's."""
@@ -141,7 +150,9 @@ class Machine:
         self.image = image
         self.abstract = abstract  # which products to treat as unknown: "all", "hashes" or "none"
         self.ctx = TritonContext(ARCH.X86_64)
-        for mode in (MODE.CONSTANT_FOLDING, MODE.AST_OPTIMIZATIONS, MODE.ONLY_ON_SYMBOLIZED):
+        # Without SYMBOLIZE_INDEX_ROTATION, Triton rotates (in rol, ror, rcl, rcr, shld and shrd)
+        # by the count it has concretely, even where the count is unknown.
+        for mode in (MODE.CONSTANT_FOLDING, MODE.AST_OPTIMIZATIONS, MODE.ONLY_ON_SYMBOLIZED, MODE.SYMBOLIZE_INDEX_ROTATION):
             self.ctx.setMode(mode, True)
         self.ctx.setSolver(SOLVER.BITWUZLA)
         self.ctx.setSolverTimeout(timeout)
@@ -227,6 +238,22 @@ class Machine:
             self.ctx.symbolizeMemory(MemoryAccess(a, CPUSIZE.BYTE))
 
     def step(self, insn):
+        """Runs an instruction; string instructions with rep as often as the count says."""
+        if not repeats(insn):
+            return self.step_once(insn)
+        for _ in range(MAX_REPEAT):
+            count = self.ctx.getRegisterAst(self.ctx.registers.rcx)
+            if count.isSymbolized():
+                break
+            if count.evaluate() == 0:  # Triton leaves rip at the instruction until then
+                self.skip(insn)
+                return None
+            self.step_once(insn)
+            if insn.mnemonic.split()[-1].startswith(("cmps", "scas")):
+                break  # these stop on a comparison too
+        return self.unsupported(insn, [])
+
+    def step_once(self, insn):
         raw = insn.raw
         self.ctx.setConcreteRegisterValue(self.ctx.registers.rip, self.image.base + insn.rva)
         if insn.mnemonic in ("pop", "popfq", "ret"):
@@ -243,16 +270,11 @@ class Machine:
                 self.prepare_read(address, op.size, unknown)
             if op.access & 2 and not unknown:
                 stores.append((address, op.size))
-        if insn.mnemonic == "smsw":
-            return self.smsw(insn)
-        if insn.mnemonic == "psadbw" and all(o.type == cx.X86_OP_REG for o in raw.operands):
-            return self.psadbw(insn)
-        if insn.mnemonic in UNKNOWN_RESULTS:
+        if insn.mnemonic in UNKNOWN_RESULTS or not self.has_semantics(insn):
             return self.unsupported(insn, stores)
-        if insn.mnemonic in PACKED_SHIFTS and raw.operands[1].type != cx.X86_OP_IMM:
-            if raw.operands[1].type != cx.X86_OP_REG:
-                return self.unsupported(insn, stores)
-            return self.packed_shift(insn)
+        if self.model(insn):
+            self.undefined_flags(insn)
+            return None
         hide = self.abstract == "all" or self.abstract == "hashes" and self.multiplies_by_constant(insn)
         inst = Instruction(self.image.base + insn.rva, insn.bytes)
         if self.ctx.processing(inst) != EXCEPTION.NO_FAULT:
@@ -266,6 +288,79 @@ class Machine:
         for address, size in stores:
             self.known.update(byte_range(address, size))
         return None
+
+    def has_semantics(self, insn):
+        """Whether this file or Triton knows what an instruction does, for all values.
+
+        Triton reads one operand's worth of memory for bt* with a register bit offset, where the
+        processor goes on past it.
+        """
+        ops = insn.raw.operands
+        if insn.mnemonic in ("bt", "bts", "btr", "btc"):
+            return not (ops[0].type == cx.X86_OP_MEM and ops[1].type == cx.X86_OP_REG)
+        if insn.mnemonic in PACKED_SHIFTS:
+            return ops[1].type != cx.X86_OP_MEM
+        if insn.mnemonic in ("smsw", "psadbw"):
+            return all(op.type == cx.X86_OP_REG for op in ops)
+        return True
+
+    def model(self, insn):
+        """Runs an instruction with a model of this file, where Triton's is wrong: True if so."""
+        ops = insn.raw.operands
+        if insn.mnemonic == "smsw":
+            self.smsw(insn)
+        elif insn.mnemonic == "psadbw":
+            self.psadbw(insn)
+        elif insn.mnemonic in PACKED_SHIFTS and ops[1].type == cx.X86_OP_REG:
+            self.packed_shift(insn)
+        elif insn.mnemonic in ROTATES and ops[0].type == cx.X86_OP_REG:
+            self.rotate(insn)
+        else:
+            return False
+        return True
+
+    def flag_writes(self, nodes):
+        """createSymbolicRegisterExpression for the flags of a model, by name."""
+        inst = Instruction(0, b"")
+        for name, node in nodes.items():
+            self.ctx.createSymbolicRegisterExpression(inst, node, getattr(self.ctx.registers, name), name)
+
+    def masked_count(self, insn, bits):
+        """The count of a shift or rotate, masked as the processor does, in `bits` bits."""
+        ast, ops = self.ctx.getAstContext(), insn.raw.operands
+        mask = 0x3F if ops[0].size == 8 else 0x1F
+        if len(ops) == 1:
+            return ast.bv(1, bits)
+        if ops[-1].type == cx.X86_OP_IMM:
+            return ast.bv(ops[-1].imm & mask, bits)
+        count = self.ctx.getRegisterAst(getattr(self.ctx.registers, insn.raw.reg_name(ops[-1].reg)))
+        return ast.bvand(ast.zx(bits - 8, count), ast.bv(mask, bits))
+
+    def rotate(self, insn):
+        """rol, ror, rcl and rcr of a register: Triton's CF is wrong for ror r8 by 8 and ror r16 by
+        16, as is its result where the count is unknown without SYMBOLIZE_INDEX_ROTATION."""
+        ast = self.ctx.getAstContext()
+        dst = getattr(self.ctx.registers, insn.raw.reg_name(insn.raw.operands[0].reg))
+        n = dst.getBitSize()
+        value, cf, of = self.ctx.getRegisterAst(dst), self.ctx.getRegisterAst(self.ctx.registers.cf), self.ctx.getRegisterAst(self.ctx.registers.of)
+        through_carry = insn.mnemonic in ("rcl", "rcr")
+        width = n + 1 if through_carry else n
+        masked = self.masked_count(insn, width + 8)
+        amount = ast.bvurem(masked, ast.bv(width, width + 8))
+        amount = ast.extract(width - 1, 0, amount)
+        left = insn.mnemonic in ("rol", "rcl")
+        word = ast.concat([cf, value]) if through_carry else value
+        word = ast.bvrol(word, amount) if left else ast.bvror(word, amount)
+        result = ast.extract(n - 1, 0, word)
+        if through_carry:
+            new_cf = ast.extract(n, n, word)
+        else:
+            new_cf = ast.extract(0, 0, result) if left else ast.extract(n - 1, n - 1, result)
+        top = ast.extract(n - 1, n - 1, result)
+        new_of = ast.bvxor(top, new_cf) if left else ast.bvxor(top, ast.extract(n - 2, n - 2, result))
+        unchanged = ast.equal(masked, ast.bv(0, width + 8))
+        self.flag_writes({"cf": ast.ite(unchanged, cf, new_cf), "of": ast.ite(unchanged, of, new_of)})
+        self.write_register(insn, dst, result)
 
     def multiplies_by_constant(self, insn):
         """Whether one factor is a constant too large for an index or a flag, as in a hash."""

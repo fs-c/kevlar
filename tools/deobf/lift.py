@@ -101,7 +101,7 @@ class Segment(rj.Machine):
                 out.append((True, False, rsp, 8))
         return out
 
-    def step(self, insn):
+    def step_once(self, insn):
         self.ctx.setConcreteRegisterValue(self.ctx.registers.rip, self.image.base + insn.rva)
         accesses = self.accesses(insn)
         for reads, _, node, size in accesses:
@@ -119,13 +119,9 @@ class Segment(rj.Machine):
                 self.events.append(("load", variable.getId(), node, size))
         if insn.mnemonic in rj.UNKNOWN_RESULTS:
             raise LiftError(f"{insn.mnemonic} needs a call")
-        if insn.mnemonic == "smsw":
-            self.smsw(insn)
-        elif insn.mnemonic == "psadbw" and all(o.type == cx.X86_OP_REG for o in insn.raw.operands):
-            self.psadbw(insn)
-        elif insn.mnemonic in rj.PACKED_SHIFTS and insn.raw.operands[1].type == cx.X86_OP_REG:
-            self.packed_shift(insn)
-        else:
+        if not self.has_semantics(insn):
+            raise LiftError(f"{insn.mnemonic} {insn.ops} is not modeled")
+        if not self.model(insn):
             inst = Instruction(self.image.base + insn.rva, insn.bytes)
             if self.ctx.processing(inst) != EXCEPTION.NO_FAULT:
                 raise LiftError(f"Triton cannot run {insn.mnemonic} {insn.ops}")
