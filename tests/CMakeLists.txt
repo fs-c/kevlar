@@ -89,14 +89,17 @@ kevlar_add_driver_test(coverage system ARGS --scenario ${CMAKE_CURRENT_SOURCE_DI
   FILE coverage.json MATCHES "\"role\":\"DriverEntry\",\"executions\":1,"
     "\"role\":\"object callback\",\"executions\":2,"
     "\"origin\":\"scenario line 9: ioctl [^\"]*\",\"new_functions\":0,\"new_blocks\":[1-9]")
-# Configuration mechanism #1 and the SMBus controller's I/O BAR; ports without a device stay gaps.
+# Configuration mechanism #1, the PCI Express window and the SMBus controller's I/O BAR; ports
+# without a device stay gaps.
 kevlar_add_driver_test(pci pci OUTPUT "pci: all checks passed.*unimplemented +port I/O: 0xe000-0xefff"
-  NOT_OUTPUT "port I/O: PCI|port I/O: 0x0-0xfff")
-# Device registers behind the local APIC page and memory BARs, in every thread; the SATA task
-# file, AIDP and AHCI registers; SMBus devices. What the devices would start is reported.
+  NOT_OUTPUT "port I/O: PCI|port I/O: 0x0-0xfff|device memory")
+# Device registers behind the local APIC page and memory BARs, in every thread; the I/O APIC and
+# the HPET; the SATA task file, AIDP and AHCI registers; SMBus devices. What the devices would
+# start, and interrupts that would come, are reported.
 kevlar_add_driver_test(devices devices OUTPUT "devices: all checks passed"
   NOT_OUTPUT "device memory|FAILED|local APIC registers|SMBus devices"
-  FILE summary.json MATCHES "undelivered[^}]*interprocessor interrupts" "AHCI command lists" "ATA command 0xb0"
+  FILE summary.json MATCHES "undelivered[^}]*interprocessor interrupts" "undelivered[^}]*I/O APIC interrupts"
+    "undelivered[^}]*HPET interrupts" "AHCI command lists" "ATA command 0xb0"
     "device registers: SATA controller BAR 5")
 # Unmapped memory faults in handlers and reads zeroes outside them, every time. Physical
 # addresses of ordinary memory are not invented.

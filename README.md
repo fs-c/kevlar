@@ -271,15 +271,17 @@ are (`.clang-format-ignore`). Compiler warnings (`-Wall -Wextra`) are errors unl
   operation at a time: a filter that pends an operation is waited for. Other operations (file
   system controls, locks, EAs, ...) are never sent; registering for them is reported.
 - The PCI bus holds the devices of a typical Intel desktop chipset. Configuration space works,
-  and so do the SMBus with two DDR4 modules (SPD EEPROMs, temperature sensors), the SATA
-  controller's task file and AHCI registers with one disk, and the identification and status
-  registers of the other controllers. Device registers without a model keep what was written
+  through the ports, the HAL and the memory window that PCIEXBAR announces, and so do the SMBus
+  with two DDR4 modules (SPD EEPROMs, temperature sensors), the SATA controller's task file and
+  AHCI registers with one disk, and the identification and status registers of the other
+  controllers. Device registers without a model keep what was written
   (a gap). Nothing the devices would start runs: no DMA, AHCI command lists, USB transfers,
   management engine messages or audio codec commands (gaps).
 - Ordinary guest memory gets physical addresses that map back to the same bytes. Views of the
-  local APIC (xAPIC registers, a timer that counts but never interrupts) and of PCI memory BARs
-  reach the device registers; other physical addresses that no guest memory uses map to zero
-  pages (a gap).
+  local APIC (xAPIC registers, a timer that counts but never interrupts), the I/O APIC (all
+  entries masked), the HPET (a counter that runs with the guest's clock, timers that never
+  interrupt), PCI memory BARs and PCI Express configuration space reach the device registers;
+  other physical addresses that no guest memory uses map to zero pages (a gap).
 - Driver objects of standard drivers whose modules the run lacks (`\Driver\disk`, ...) are made
   up when first opened (a gap); their dispatch routines fail every request.
 - A read of unmapped memory raises an access violation inside an exception handler. Outside one,

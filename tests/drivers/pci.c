@@ -1,4 +1,5 @@
-// PCI configuration space through ports 0xcf8/0xcfc and the HAL, and a device behind an I/O BAR.
+// PCI configuration space through ports 0xcf8/0xcfc, the HAL and the PCI Express window, and a
+// device behind an I/O BAR.
 #include "ddk.h"
 
 #define CONFIG_ADDRESS 0xCF8
@@ -90,6 +91,21 @@ NTSTATUS DriverEntry(PVOID driver, UNICODE_STRING* registryPath) {
     CHECK(HalGetBusDataByOffset(4, 0, slot, buffer, 0, 4) == 4 && *(ULONG*)buffer == id);
     CHECK(HalGetBusDataByOffset(4, 0, 2, buffer, 0, 4) == 2 && *(USHORT*)buffer == 0xFFFF);
     CHECK(HalGetBusDataByOffset(4, 9, 0, buffer, 0, 4) == 0);
+
+    // The window that the host bridge's PCIEXBAR announces has the same registers, 4 KB a function.
+    ULONG64 pciexbar = Read32(0, 0, 0x60) | (ULONG64)Read32(0, 0, 0x64) << 32;
+    CHECK((pciexbar & 7) == 1); // enabled, 256 buses
+    volatile UCHAR* window = MmMapIoSpace(pciexbar & 0x7FF0000000ULL, 0x100000, 0);
+    CHECK(window);
+    volatile ULONG* smbusConfig = (volatile ULONG*)(window + (smbusDevice << 15) + (smbusFunction << 12));
+    CHECK(smbusConfig[0] == id && *(volatile USHORT*)((volatile UCHAR*)smbusConfig + 2) == id >> 16);
+    CHECK(*(volatile ULONG*)(window + (2 << 15)) == 0xFFFFFFFF); // the empty slot
+    ULONG smbusBar = smbusConfig[0x20 / 4];
+    smbusConfig[0x20 / 4] = 0xE000;
+    CHECK(Read32(smbusDevice, smbusFunction, 0x20) == 0xE001);
+    smbusConfig[0x20 / 4] = smbusBar;
+    CHECK(Read32(smbusDevice, smbusFunction, 0x20) == smbusBar);
+    MmUnmapIoSpace((PVOID)window, 0x100000);
 
     // BAR 4 is an I/O BAR of 32 bytes: sizing it shows that, and the old value comes back.
     ULONG bar = Read32(smbusDevice, smbusFunction, 0x20);

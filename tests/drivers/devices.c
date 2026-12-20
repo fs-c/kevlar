@@ -1,6 +1,6 @@
 // Device registers: the local APIC and PCI memory BARs mapped with MmMapIoSpace(Ex), also from
-// another thread; the SATA controller's task file, AIDP and AHCI registers; the devices on the
-// SMBus; a memory BAR whose decoding is switched off.
+// another thread; the I/O APIC and the HPET; the SATA controller's task file, AIDP and AHCI
+// registers; the devices on the SMBus; a memory BAR whose decoding is switched off.
 #include "ddk.h"
 
 #define CONFIG_ADDRESS 0xCF8
@@ -106,6 +106,43 @@ static NTSTATUS UseApic(void) {
     CHECK(KeWaitForSingleObject(&ThreadDone, 0, 0, 0, &timeout) == STATUS_SUCCESS && ApicVersionSeen == version);
     ZwClose(thread);
     MmUnmapIoSpace((PVOID)Apic, 0x1000);
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS UseIoApic(void) {
+    volatile ULONG* ioApic = MmMapIoSpace(0xFEC00000, 0x100, 0);
+    CHECK(ioApic);
+    ioApic[0] = 1; // the version register: version 0x20, 120 entries
+    ULONG version = ioApic[0x10 / 4];
+    CHECK((version & 0xFF) == 0x20 && ((version >> 16) & 0xFF) == 119);
+    ioApic[0] = 0x10; // the first redirection entry: masked
+    CHECK(ioApic[0x10 / 4] & 0x10000);
+    ioApic[0x10 / 4] = 0x30; // unmasked, vector 0x30: no device raises the line
+    CHECK(ioApic[0x10 / 4] == 0x30);
+    ioApic[0x10 / 4] = 0x10000;
+    MmUnmapIoSpace((PVOID)ioApic, 0x100);
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS UseHpet(void) {
+    volatile ULONG64* hpet = MmMapIoSpace(0xFED00000, 0x400, 0);
+    CHECK(hpet);
+    ULONG64 capabilities = hpet[0];
+    CHECK((capabilities >> 32) == 69841279 && ((capabilities >> 16) & 0xFFFF) == 0x8086 && ((capabilities >> 8) & 0x1F) == 7);
+    CHECK((capabilities & 0x2000) && (hpet[0x10 / 8] & 1)); // a 64-bit counter, running
+    // The counter runs at 14.31818 MHz with the guest's clock.
+    ULONG64 first = hpet[0xF0 / 8];
+    Sleep(10);
+    ULONG64 later = hpet[0xF0 / 8];
+    CHECK(later - first >= 143181 && later - first < 1431818);
+    // Timer 0 with its interrupt enabled: the interrupt never comes.
+    hpet[0x108 / 8] = later + 1000;
+    hpet[0x100 / 8] |= 0x4;
+    CHECK((hpet[0x100 / 8] & 0x4) && hpet[0x108 / 8] == later + 1000);
+    Sleep(1);
+    CHECK(hpet[0x20 / 8] == 0);
+    hpet[0x100 / 8] &= ~0x4ULL;
+    MmUnmapIoSpace((PVOID)hpet, 0x400);
     return STATUS_SUCCESS;
 }
 
@@ -215,6 +252,8 @@ static NTSTATUS UseXhci(void) {
 
 NTSTATUS DriverEntry(PVOID driver, UNICODE_STRING* registryPath) {
     CHECK(UseApic() == STATUS_SUCCESS);
+    CHECK(UseIoApic() == STATUS_SUCCESS);
+    CHECK(UseHpet() == STATUS_SUCCESS);
     CHECK(UseSata() == STATUS_SUCCESS);
     CHECK(UseSmbus() == STATUS_SUCCESS);
     CHECK(UseXhci() == STATUS_SUCCESS);

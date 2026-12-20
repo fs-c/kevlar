@@ -14,6 +14,7 @@ namespace {
 constexpr uint32_t kConfigSize = 0x1000; // PCI Express; mechanism #1 reaches the first 0x100
 constexpr uint16_t kConfigAddressPort = 0xCF8, kResetControlPort = 0xCF9, kConfigDataPort = 0xCFC;
 constexpr uint16_t kSubsystemVendor = 0x1458, kSubsystemId = 0x5000; // the board's vendor
+constexpr uint32_t kPciExpressBar = 0x60;                            // the host bridge's PCIEXBAR register
 
 struct Bar {
     uint32_t Size = 0; // 0: unused
@@ -395,6 +396,31 @@ bool Selected(Function*& F, uint32_t& Offset) {
     return true;
 }
 
+// Requires the lock. The window of PCI Express configuration space that the host bridge's
+// PCIEXBAR announces: 4 KB a function, 1 MB a bus. False if it is disabled.
+bool ConfigWindow(uint64_t& Base, uint64_t& Size) {
+    auto Bridge = Find(0, 0, 0);
+    if (!Bridge) return false;
+    uint64_t Bar;
+    memcpy(&Bar, Bridge->Config + kPciExpressBar, sizeof(Bar));
+    uint32_t Length = (Bar >> 1) & 3; // 256, 128 or 64 buses; 3 is reserved
+    if (!(Bar & 1) || Length == 3) return false;
+    Size = 0x10000000ULL >> Length;
+    Base = Bar & 0x7FFFFFFFFFULL & ~(Size - 1);
+    return true;
+}
+
+// Requires the lock. The function and register that an address in the configuration space
+// window reaches; F is null for one that does not exist. False outside the window.
+bool DecodingConfigWindow(uint64_t Address, Function*& F, uint32_t& Offset) {
+    uint64_t Base, Size;
+    if (!ConfigWindow(Base, Size) || Address - Base >= Size) return false;
+    uint64_t At = Address - Base;
+    F = Find((uint32_t)(At >> 20), (At >> 15) & 0x1F, (At >> 12) & 7);
+    Offset = At & (kConfigSize - 1);
+    return true;
+}
+
 }
 
 // CONFIG_ADDRESS is a dword register. Narrower accesses to its ports reach its bytes, except
@@ -466,6 +492,13 @@ bool PciBus::WritePort(uint16_t Port, int Size, uint32_t Value, uint64_t At) {
 
 bool PciBus::ReadMemory(uint64_t Address, int Size, uint32_t& Value, uint64_t At) {
     std::lock_guard Guard(Lock);
+    Function* Target;
+    uint32_t Register;
+    if (DecodingConfigWindow(Address, Target, Register)) {
+        Value = 0;
+        for (int I = 0; I < Size; I++) Value |= (uint32_t)ReadByte(Target, Register + I) << (I * 8);
+        return true;
+    }
     int BarIndex;
     uint64_t Offset;
     auto F = DecodingMemory(Address, BarIndex, Offset);
@@ -480,6 +513,12 @@ bool PciBus::ReadMemory(uint64_t Address, int Size, uint32_t& Value, uint64_t At
 
 bool PciBus::WriteMemory(uint64_t Address, int Size, uint32_t Value, uint64_t At) {
     std::lock_guard Guard(Lock);
+    Function* Target;
+    uint32_t Register;
+    if (DecodingConfigWindow(Address, Target, Register)) {
+        for (int I = 0; I < Size; I++) WriteByte(Target, Register + I, (uint8_t)(Value >> (I * 8)));
+        return true;
+    }
     int BarIndex;
     uint64_t Offset;
     auto F = DecodingMemory(Address, BarIndex, Offset);
@@ -503,6 +542,9 @@ std::string PciBus::PortOwner(uint16_t Port) {
 
 std::string PciBus::MemoryOwner(uint64_t Address) {
     std::lock_guard Guard(Lock);
+    uint64_t WindowBase, WindowSize;
+    if (ConfigWindow(WindowBase, WindowSize) && Address - WindowBase < WindowSize)
+        return Gaps::Text("PCI Express configuration space (0x%llx-0x%llx)", WindowBase, WindowBase + WindowSize - 1);
     int BarIndex;
     uint64_t Offset;
     auto F = DecodingMemory(Address, BarIndex, Offset);

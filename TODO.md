@@ -9,10 +9,11 @@ they still leave as gaps:
 
 ## Devices
 
-- Fixed chipset memory is not modelled and maps to zero pages: HPET (0xfed00000), the PCI Express
-  configuration space that PCIEXBAR announces (0xe0000000), the I/O APIC and MCHBAR.
+- The rest of the chipset's fixed memory is not modelled and maps to zero pages: MCHBAR
+  (0xfed10000), which the host bridge announces, the TPM and the firmware flash.
 - Devices start nothing: no bus master DMA, AHCI command lists, xHCI rings, management engine
-  messages, HD audio codec commands or SPI flash cycles. PIO sector reads return zeroes.
+  messages, HD audio codec commands or SPI flash cycles. PIO sector reads return zeroes. HPET
+  timers and I/O APIC entries never interrupt.
 - One local APIC for the one emulated processor, in xAPIC mode; its timer and IPIs never
   interrupt. The x2APIC MSRs (0x800-0x8ff) are not modelled.
 

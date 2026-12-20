@@ -5,6 +5,8 @@
 #include "engine/gaps.h"
 #include "engine/memory.h"
 #include "engine/threading.h"
+#include "env/hpet.h"
+#include "env/io_apic.h"
 #include "env/local_apic.h"
 #include "env/pci_bus.h"
 
@@ -101,7 +103,7 @@ std::string DeviceMemoryName(uint64_t Pa) {
     };
     static const Region kRegions[] = { { 0xA0000, 0xBFFFF, "legacy video memory" }, { 0xC0000, 0xFFFFF, "option ROMs and BIOS" },
         { 0xE0000000, 0xEFFFFFFF, "PCI Express configuration space" }, { 0xFE000000, 0xFEBFFFFF, "chipset registers" },
-        { 0xFEC00000, 0xFECFFFFF, "I/O APIC" }, { 0xFED00000, 0xFEDFFFFF, "chipset registers (HPET, TPM, MCHBAR)" },
+        { 0xFEC00000, 0xFECFFFFF, "I/O APIC" }, { 0xFED00000, 0xFEDFFFFF, "chipset registers (TPM, MCHBAR)" },
         { 0xFEE00000, 0xFEEFFFFF, "local APIC" }, { 0xFF000000, 0xFFFFFFFF, "firmware flash" } };
     if (auto Owner = PciBus::MemoryOwner(Pa); !Owner.empty()) return Owner;
     for (auto& R : kRegions)
@@ -109,18 +111,37 @@ std::string DeviceMemoryName(uint64_t Pa) {
     return Gaps::Text("0x%llx-0x%llx", Pa & ~0xFFFFFULL, Pa | 0xFFFFF);
 }
 
-// Pages with device registers behind them: the local APIC and the memory BARs of PCI functions.
-bool IsDevicePage(uint64_t Pa) { return (Pa & kPageMask) == LocalApic::kBase || !PciBus::MemoryOwner(Pa).empty(); }
+// Devices at fixed physical addresses, a page of registers each.
+struct FixedDevice {
+    uint64_t Base;
+    uint32_t (*Read)(uint32_t Offset, int Size, uint64_t At);
+    void (*Write)(uint32_t Offset, int Size, uint32_t Value, uint64_t At);
+};
+constexpr FixedDevice kFixedDevices[] = {
+    { LocalApic::kBase, LocalApic::Read, LocalApic::Write },
+    { IoApic::kBase, IoApic::Read, IoApic::Write },
+    { Hpet::kBase, Hpet::Read, Hpet::Write },
+};
+
+const FixedDevice* FixedDeviceAt(uint64_t Pa) {
+    for (auto& D : kFixedDevices)
+        if ((Pa & kPageMask) == D.Base) return &D;
+    return nullptr;
+}
+
+// Pages with device registers behind them: the APICs, the HPET, and the memory BARs of PCI
+// functions and PCI Express configuration space.
+bool IsDevicePage(uint64_t Pa) { return FixedDeviceAt(Pa) || !PciBus::MemoryOwner(Pa).empty(); }
 
 uint32_t DeviceRead(uint64_t Pa, int Size, uint64_t At) {
-    if ((Pa & kPageMask) == LocalApic::kBase) return LocalApic::Read(Pa & ~kPageMask, Size, At);
+    if (auto D = FixedDeviceAt(Pa)) return D->Read(Pa & ~kPageMask, Size, At);
     uint32_t Value;
     if (PciBus::ReadMemory(Pa, Size, Value, At)) return Value;
     return Size >= 4 ? 0xFFFFFFFF : (1u << (Size * 8)) - 1; // nothing decodes it any more: a master abort
 }
 
 void DeviceWrite(uint64_t Pa, int Size, uint32_t Value, uint64_t At) {
-    if ((Pa & kPageMask) == LocalApic::kBase) return LocalApic::Write(Pa & ~kPageMask, Size, Value, At);
+    if (auto D = FixedDeviceAt(Pa)) return D->Write(Pa & ~kPageMask, Size, Value, At);
     PciBus::WriteMemory(Pa, Size, Value, At);
 }
 
