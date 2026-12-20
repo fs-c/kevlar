@@ -23,8 +23,8 @@ ctest --test-dir build
 
 Unicorn is fetched and patched (`cmake/patches`): one patch counts executed instructions for
 the guest's clock, one keeps memory hooks from slowing down every write, one keeps
-`IA32_APIC_BASE`, and one stops mappings from slowing down, and eventually failing, once
-memory was unmapped. Zydis is used from the system if it is installed and fetched otherwise.
+`IA32_APIC_BASE`, one stops mappings from slowing down, and eventually failing, once memory
+was unmapped, and one counts executions of blocks in their translated code, for coverage. Zydis is used from the system if it is installed and fetched otherwise.
 
 | CMake option         | Default    | Meaning                                       |
 | -------------------- | ---------- | --------------------------------------------- |
@@ -165,8 +165,9 @@ readers, to mark the code that ran in the disassembly. `coverage.json` lists:
   bytes ran, how often it was called, and the guest time, thread and origin of its first run.
 - `outside_images`: code that ran outside any mapped image, such as code in pool memory.
 
-`summary.json` has the totals. Recording costs about a quarter of the emulation speed; the guest's
-clock counts instructions, so the driver sees no difference. `--no-coverage` turns it off.
+`summary.json` has the totals. Blocks count their own executions in the translated code, so
+recording costs a few percent of the emulation speed; the guest's clock counts instructions, so
+the driver sees no difference either way. `--no-coverage` turns it off.
 
 Drivers that poll write the same lines over and over. In `kevlar.log`, a block of lines that
 repeats is written twice and then counted: `(the last 10 lines repeated 94 more times)`.

@@ -25,18 +25,13 @@ struct Block {
     int Origin = 0;
 };
 
-// The blocks one host thread ran. Only that thread changes them: it inserts under the lock, which
-// Write() takes to read them, and counts without it, through a cache of the entries (which stay
-// where they are in an unordered_map).
+// The blocks that the engines of one host thread translated. Only that thread inserts them, under
+// the lock, which Write() takes to read them. The code of a block counts its executions in Count
+// without the lock (entries stay where they are in an unordered_map); an engine that a later
+// thread reuses keeps counting in the blocks of the thread that translated them.
 struct ThreadBlocks {
     std::mutex Lock;
     std::unordered_map<uint64_t, Block> Blocks;
-    struct Cached {
-        uint64_t Address = 0;
-        Block* Entry = nullptr;
-    };
-    static constexpr size_t kCacheSize = 4096;
-    Cached Cache[kCacheSize];
 };
 
 // A function of the driver: its unwind data ranges, as RVAs.
@@ -63,33 +58,31 @@ bool IsHelperCode(uint64_t Address) {
            (Address & ~0xFFFull) == SENTINEL_RET_ADDR;
 }
 
-// Counts and sizes are changed with relaxed atomic stores: only this thread writes them, and
-// Write() may read them while the thread still runs.
-void Count(Block& Entry, uint32_t Size) {
-    std::atomic_ref<uint64_t>(Entry.Count).store(Entry.Count + 1, std::memory_order_relaxed);
-    if (Size > Entry.Size) std::atomic_ref<uint32_t>(Entry.Size).store(Size, std::memory_order_relaxed);
-}
-
-void OnBlock(uc_engine* Uc, uint64_t Address, uint32_t Size, void* UserData) {
-    if (IsHelperCode(Address)) return;
+// Called when an engine translates a block, before the block first runs there: returns the
+// counter that the block's code adds 1 to whenever it starts. Counting in the translated code
+// instead of calling back on every block is what keeps coverage cheap for code that runs short
+// blocks in tight loops. The time and thread of the first run are those of the translation; the
+// engine can still stop before the block runs (a thread switch), so they can be a little early.
+// A block is translated again after its code changed, and in every engine that runs it; it keeps
+// its entry, and its size is the largest.
+uint64_t* OnTranslate(uc_engine* Uc, uint64_t Address, uint32_t Size, void* UserData) {
+    if (IsHelperCode(Address)) return nullptr;
     if (!Mine) {
         Mine = new ThreadBlocks;
         std::lock_guard Guard(Lock);
         AllThreads.push_back(Mine);
     }
-    auto& Slot = Mine->Cache[(Address ^ (Address >> 12)) & (ThreadBlocks::kCacheSize - 1)];
-    if (Slot.Address == Address && Slot.Entry) return Count(*Slot.Entry, Size);
     std::lock_guard Guard(Mine->Lock);
     auto [It, Added] = Mine->Blocks.try_emplace(Address);
     auto& Entry = It->second;
-    Slot = { Address, &Entry };
     if (Added) {
         Entry.FirstTime = GuestClock::InterruptTime();
         auto Thread = UnicornThread::GetCurrent();
         Entry.FirstThread = Thread ? Thread->ThreadId : 0;
         Entry.Origin = ThreadOrigin;
     }
-    Count(Entry, Size);
+    if (Size > Entry.Size) std::atomic_ref<uint32_t>(Entry.Size).store(Size, std::memory_order_relaxed);
+    return &Entry.Count;
 }
 
 // Reads the driver's RUNTIME_FUNCTION entries and joins chained ones (UNW_FLAG_CHAININFO) to the
@@ -222,9 +215,8 @@ void Coverage::SetDriver(const PEFile* Driver, const std::string& Path, uint64_t
 
 void Coverage::Attach(uc_engine* Uc) {
     if (!IsOn) return;
-    uc_hook Hook;
-    uc_err Err = uc_hook_add(Uc, &Hook, UC_HOOK_BLOCK, (void*)OnBlock, nullptr, 1, 0);
-    if (Err != UC_ERR_OK) Logger::Log("{RED}Cannot install the coverage hook: %s{RESET}\n", uc_strerror(Err));
+    uc_err Err = uc_kevlar_tb_counters(Uc, OnTranslate, nullptr);
+    if (Err != UC_ERR_OK) Logger::Log("{RED}Cannot install the coverage counters: %s{RESET}\n", uc_strerror(Err));
 }
 
 int Coverage::AddOrigin(const std::string& Name) {

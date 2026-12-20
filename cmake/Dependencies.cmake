@@ -14,8 +14,20 @@ set(KEVLAR_GTEST_VERSION 1.17.0)
 # --- Unicorn ----------------------------------------------------------------
 # The patches add an instruction counter, which the guest's clock is based on, let writes
 # to mapped memory take the fast path while hooks for unmapped memory exist, keep
-# IA32_APIC_BASE, and hand out RAM block offsets without searching for gaps.
+# IA32_APIC_BASE, hand out RAM block offsets without searching for gaps, and count the
+# executions of each block in its translated code (for coverage, without a block hook).
 message(STATUS "Unicorn ${KEVLAR_UNICORN_VERSION} (fetched, patched)")
+# The patches' hash is part of the patch command, so that a build directory whose sources were
+# fetched before a patch was added or changed applies it when it is configured again.
+file(GLOB KevlarUnicornPatches "${CMAKE_CURRENT_LIST_DIR}/patches/unicorn-*.patch")
+list(SORT KevlarUnicornPatches)
+set(KevlarUnicornPatchHash "")
+foreach(Patch IN LISTS KevlarUnicornPatches)
+  file(SHA256 "${Patch}" Hash)
+  string(APPEND KevlarUnicornPatchHash "${Hash}")
+endforeach()
+string(SHA256 KevlarUnicornPatchHash "${KevlarUnicornPatchHash}")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${KevlarUnicornPatches})
 set(UNICORN_ARCH "x86" CACHE STRING "Enabled unicorn architectures" FORCE)
 set(UNICORN_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(UNICORN_INSTALL OFF CACHE BOOL "" FORCE)
@@ -24,7 +36,7 @@ FetchContent_Declare(unicorn
   GIT_TAG ${KEVLAR_UNICORN_VERSION}
   GIT_SHALLOW TRUE
   PATCH_COMMAND ${CMAKE_COMMAND} -DPATCH_DIR=${CMAKE_CURRENT_LIST_DIR}/patches -DPATTERN=unicorn-*.patch
-                -P ${CMAKE_CURRENT_LIST_DIR}/ApplyPatches.cmake
+                -DPATCHES_HASH=${KevlarUnicornPatchHash} -P ${CMAKE_CURRENT_LIST_DIR}/ApplyPatches.cmake
   EXCLUDE_FROM_ALL SYSTEM)
 # Its warnings are not ours to fix.
 set(KevlarCFlags "${CMAKE_C_FLAGS}")

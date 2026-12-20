@@ -1,0 +1,146 @@
+diff --git a/include/uc_priv.h b/include/uc_priv.h
+index 5b72088..5e4df27 100644
+--- a/include/uc_priv.h
++++ b/include/uc_priv.h
+@@ -351,6 +351,8 @@ struct uc_struct {
+     /* code generation context */
+     TCGContext *tcg_ctx;
+     uint64_t *insn_counter; // Kevlar: &tcg_ctx->insn_count
++    uc_kevlar_tb_counter_t tb_counter; // Kevlar: see uc_kevlar_tb_counters()
++    void *tb_counter_user;
+     /* memory.c */
+     QTAILQ_HEAD(memory_listeners, MemoryListener) memory_listeners;
+     QTAILQ_HEAD(, AddressSpace) address_spaces;
+diff --git a/include/unicorn/unicorn.h b/include/unicorn/unicorn.h
+index 706e982..9ff017b 100644
+--- a/include/unicorn/unicorn.h
++++ b/include/unicorn/unicorn.h
+@@ -789,6 +789,36 @@ uc_err uc_ctl(uc_engine *uc, uc_control_type control, ...);
+ UNICORN_EXPORT
+ const volatile uint64_t *uc_kevlar_insn_counter(uc_engine *uc);
+ 
++/*
++ Kevlar extension: the counter of a translation block, for uc_kevlar_tb_counters().
++
++ @uc: handle returned by uc_open()
++ @address: the address of the block's first instruction
++ @size: the size of the block in bytes
++ @user_data: user_data as passed to uc_kevlar_tb_counters()
++
++ @return a counter that lives as long as the engine, or NULL to count nothing.
++*/
++typedef uint64_t *(*uc_kevlar_tb_counter_t)(uc_engine *uc, uint64_t address,
++                                             uint32_t size, void *user_data);
++
++/*
++ Kevlar extension: counts the executions of blocks without calling back. When a
++ block is translated, @callback names its counter; the code of the block then adds
++ 1 to it whenever the block starts, as UC_HOOK_BLOCK would be called. Blocks that
++ were translated before count nothing. Only the engine's thread updates the
++ counters.
++
++ @uc: handle returned by uc_open()
++ @callback: as described above; NULL stops counting in blocks translated later
++ @user_data: passed to @callback
++
++ @return UC_ERR_OK on success.
++*/
++UNICORN_EXPORT
++uc_err uc_kevlar_tb_counters(uc_engine *uc, uc_kevlar_tb_counter_t callback,
++                             void *user_data);
++
+ /*
+  Report the last error number when some API function fails.
+  Like glibc's errno, uc_errno might not retain its old value once accessed.
+diff --git a/qemu/accel/tcg/translate-all.c b/qemu/accel/tcg/translate-all.c
+index 727c3c4..379de29 100644
+--- a/qemu/accel/tcg/translate-all.c
++++ b/qemu/accel/tcg/translate-all.c
+@@ -1220,6 +1220,8 @@ void tcg_exec_init(struct uc_struct *uc, uint32_t tb_size)
+     uc->tcg_ctx->insn_count_op = NULL;
+     uc->tcg_ctx->insn_count_skip = 0;
+     uc->insn_counter = &uc->tcg_ctx->insn_count;
++    uc->tcg_ctx->tb_counter_op = NULL;
++    uc->tcg_ctx->tb_counter_sink = 0;
+     page_init(uc);
+     tb_htable_init(uc);
+     code_gen_alloc(uc, tb_size);
+diff --git a/qemu/accel/tcg/translator.c b/qemu/accel/tcg/translator.c
+index 72f21c4..9a30cdd 100644
+--- a/qemu/accel/tcg/translator.c
++++ b/qemu/accel/tcg/translator.c
+@@ -150,6 +150,15 @@ _end_loop:
+ 
+     hooked_regions_check(uc, db->tb->pc, db->tb->size);
+ 
++    /* Kevlar: the counter that gen_tb_start() adds to. */
++    if (tcg_ctx->tb_counter_op) {
++        uint64_t *counter = uc->tb_counter(uc, db->tb->pc, db->tb->size,
++                                           uc->tb_counter_user);
++        tcg_set_insn_param(tcg_ctx->tb_counter_op, 1,
++                           (TCGArg)(counter ? counter : &tcg_ctx->tb_counter_sink));
++        tcg_ctx->tb_counter_op = NULL;
++    }
++
+     if (block_hook) {
+         TCGOp *tcg_op;
+ 
+diff --git a/qemu/include/exec/gen-icount.h b/qemu/include/exec/gen-icount.h
+index d5fdfbb..10ce55e 100644
+--- a/qemu/include/exec/gen-icount.h
++++ b/qemu/include/exec/gen-icount.h
+@@ -57,6 +57,19 @@ static inline void gen_tb_start(TCGContext *tcg_ctx, TranslationBlock *tb)
+     tcg_temp_free_i64(tcg_ctx, insns);
+     tcg_temp_free_i64(tcg_ctx, count);
+     tcg_temp_free_ptr(tcg_ctx, counter);
++
++    /* Kevlar: executions of the block, see uc_kevlar_tb_counters(). */
++    tcg_ctx->tb_counter_op = NULL;
++    if (tcg_ctx->uc->tb_counter) {
++        TCGv_ptr address = tcg_const_ptr(tcg_ctx, 0);
++        TCGv_i64 executions = tcg_temp_new_i64(tcg_ctx);
++        tcg_ctx->tb_counter_op = tcg_last_op(tcg_ctx);
++        tcg_gen_ld_i64(tcg_ctx, executions, address, 0);
++        tcg_gen_addi_i64(tcg_ctx, executions, executions, 1);
++        tcg_gen_st_i64(tcg_ctx, executions, address, 0);
++        tcg_temp_free_i64(tcg_ctx, executions);
++        tcg_temp_free_ptr(tcg_ctx, address);
++    }
+ }
+ 
+ static inline void gen_tb_end(TCGContext *tcg_ctx, TranslationBlock *tb, int num_insns)
+diff --git a/qemu/include/tcg/tcg.h b/qemu/include/tcg/tcg.h
+index 535f917..e573ef6 100644
+--- a/qemu/include/tcg/tcg.h
++++ b/qemu/include/tcg/tcg.h
+@@ -694,6 +694,10 @@ struct TCGContext {
+     uint64_t insn_count;
+     TCGOp *insn_count_op;
+     int insn_count_skip; /* instructions of the block that do not run */
++    /* Kevlar: the address of the block's counter, which translator_loop() fills
++     * in, and where blocks without one count. */
++    TCGOp *tb_counter_op;
++    uint64_t tb_counter_sink;
+     /* qemu/tcg/tcg.c */
+     GHashTable *helper_table;
+     GHashTable *custom_helper_infos; // To support inline hooks.
+diff --git a/uc.c b/uc.c
+index 99ca1c2..5b2c874 100644
+--- a/uc.c
++++ b/uc.c
+@@ -2628,6 +2628,15 @@ const volatile uint64_t *uc_kevlar_insn_counter(uc_engine *uc)
+     return uc->insn_counter;
+ }
+ 
++UNICORN_EXPORT
++uc_err uc_kevlar_tb_counters(uc_engine *uc, uc_kevlar_tb_counter_t callback,
++                             void *user_data)
++{
++    uc->tb_counter = callback;
++    uc->tb_counter_user = user_data;
++    return UC_ERR_OK;
++}
++
+ UNICORN_EXPORT
+ uc_err uc_ctl(uc_engine *uc, uc_control_type control, ...)
+ {

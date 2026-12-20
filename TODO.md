@@ -5,17 +5,17 @@ names, RVAs, process IDs or scenario data in `src/` or core tests.
 
 ## Acute
 
-- `PsLookupThreadByThreadId` dominates long runs: one workload made 25.3M calls in a 180 s run
-  (99.7% of all kernel function calls), nearly all `STATUS_INVALID_CID` from one call site, a
-  scan over thread IDs. How much of the wall time goes to the call dispatch, and how much to
-  Unicorn and the driver's own loop, is not known yet: profile a running workload first
-  (`perf record -p <pid>`). Costs of every call that are known: `OnSentinelExec` copies the
-  `StubEntry`, whose `std::string Name` allocates for names over 15 characters, and
-  `Stats::RecordCall` builds a `std::string` from the name and updates three maps under one
-  global lock.
-- Startup wall time varies with the TCG code buffer size: driver initialization took ~40-70 s
-  wall with the 128 MiB buffer, and one 1 GiB run took ~45 s. The comparison was not controlled;
-  whether the buffer or another startup cost dominates is not measured.
+- Where the wall time of long runs goes, from `perf` over a 180 s run of one workload that scans
+  thread IDs with `PsLookupThreadByThreadId` (25-70M calls a run): 55% is the translated guest
+  code; 7.7% is Unicorn's `helper_check_exit_request`, which stock Unicorn calls at the start of
+  every block and after every memory access; SSE helpers (`pmovmskb`, `pshufhw`, ...) take ~4%.
+  Kernel function calls cost ~110 ns each through an import and ~170 ns through ntoskrnl's
+  export table (`OnSysModExec`), ~3% of the run. The coverage block hook took 17% (23% of the
+  throughput) before blocks counted their own executions.
+- Startup: `DriverEntry` of that workload took ~40-70 s of wall time in runs with the 128 MiB TCG
+  buffer and ~45 s in one with 1 GiB, while other runs and builds shared the two cores. Three
+  later runs with 128 MiB, one at a time, took 20-25 s each; the buffer size was not compared
+  under the same conditions.
 
 ## Notes / "Nice to Have"
 
