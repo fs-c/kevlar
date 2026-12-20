@@ -12,10 +12,15 @@ names, RVAs, process IDs or scenario data in `src/` or core tests.
   Kernel function calls cost ~110 ns each through an import and ~170 ns through ntoskrnl's
   export table (`OnSysModExec`), ~3% of the run. The coverage block hook took 17% (23% of the
   throughput) before blocks counted their own executions.
-- Startup: `DriverEntry` of that workload took ~40-70 s of wall time in runs with the 128 MiB TCG
-  buffer and ~45 s in one with 1 GiB, while other runs and builds shared the two cores. Three
-  later runs with 128 MiB, one at a time, took 20-25 s each; the buffer size was not compared
-  under the same conditions.
+- Startup is not the TCG buffer: with the workload above, one run at a time, 128 MiB and 1 GiB
+  both reach the end of `DriverEntry` after 21.3-21.4 s and run the same number of lookups
+  (31.6-31.8M in 90 s); 128 MiB never fills. Earlier runs that took 40-70 s shared the machine
+  with other runs and builds. Startup is the driver's own work: ~17% of it is SSE helpers.
+- What is left is mostly the guest's code. Overheads of the emulation that could still go:
+  Unicorn's `helper_check_exit_request` after every memory access (~8%, but memory hooks may
+  depend on stopping right after an access), the SSE helpers that QEMU calls instead of inlining
+  (~4% steady, ~17% at startup), and the per-call `StubEntry` copy and `Stats::RecordCall`
+  string and maps (~1-2%).
 
 ## Notes / "Nice to Have"
 
