@@ -1,12 +1,13 @@
 # Deobfuscation
 
 Tools for drivers whose code is obfuscated. `resolve_jumps.py` finds where computed jumps and
-calls go,
-`check_jumps.py` checks that against a KEVLAR run. Lifting to LLVM IR and the like would belong
-here too.
+calls go, and `check_jumps.py` checks that against a KEVLAR run. `lift.py` lifts a function to
+LLVM IR along those jumps, and `check_lift.py` checks that the lifted code computes what the
+driver's code does.
 
-`resolve_jumps.py` needs packages, which `mise.toml` installs into `.venv` here, apart from what
-the project needs; `check_jumps.py` only needs Python:
+The tools but `check_jumps.py` need packages, which `mise.toml` installs into `.venv` here, apart
+from what the project needs; `check_jumps.py` only needs Python. `lift.py` and `check_lift.py`
+also run LLVM's `opt`, `clang` and `ld.lld`:
 
 ```sh
 cd tools/deobf
@@ -80,8 +81,10 @@ never occurs. Running the driver tells them apart for the paths that ran.
 Targets that occur are never missing, given that the code does not change itself, that stores
 through unknown pointers do not hit the current stack frame, that CR0 has PG and PE set and that
 Triton's semantics are right. Triton's semantics were checked against Unicorn for the instruction
-forms in one protected function; the tool replaces Triton's for `smsw`, `psadbw` and packed shifts
-by a register, and forgets flags that the architecture leaves undefined.
+forms in one protected function, and with `check_lift.py` for every block of it; the tool
+replaces Triton's for `smsw`, `psadbw`, packed shifts by a register and rotates of registers,
+treats `bt*` on memory with a register offset as unknown, repeats `rep` string instructions while
+their count is known, and forgets flags that the architecture leaves undefined.
 
 ## check_jumps.py
 
@@ -98,3 +101,37 @@ A target that was seen but not found, or a one-way jump that went both ways, is 
 `resolve_jumps.py`, and the exit code is 1. A jump with two targets that went only one way may
 have a condition that did not change in that run, or a target that never occurs. Only jumps
 that ran are checked.
+
+## lift.py
+
+Lifts the function at an RVA to LLVM IR, along the jumps of a `resolve_jumps.py --json` result,
+and with `--opt` runs LLVM's `-O2` on it:
+
+```sh
+mise exec -- python lift.py --opt -o 7e940.ll ../../build/driver.sys jumps.json 0x7e940
+```
+
+Each block is run with Triton from unknown registers, and its loads, stores, registers and where
+it goes are written as IR. The registers live in a `%state` that the function takes; memory is
+addressed from `@ram`. Calls, and instructions Triton has no semantics for (`cpuid`, `vmread`,
+...), become calls that take the state. Conditional jumps branch on their condition, computed
+jumps go to their proven targets.
+
+## check_lift.py
+
+Checks `lift.py` against the driver's code: each block of a function, up to its first call, is
+lifted as a unit, compiled once as lifted and once after `opt -O2`, and run in Unicorn next to the
+original instructions, from the same random registers and memory:
+
+```sh
+mise exec -- python check_lift.py ../../build/driver.sys jumps.json 0x7e940
+```
+
+Registers, defined flags, the next address and every byte written are compared. Code that reads
+flags the architecture leaves undefined (`lahf` or `cmov` after `bsf`, `seto` after a shift by more
+than 1) may differ without either side being wrong, since processors differ there; such units
+are marked and do not fail the check. The optimized build uses LLVM's optimizer only and compiles
+its output without optimization: LLVM 23.1.5's `x86-fixup-bw-insts` miscompiles some units.
+
+For 0x7e940: 759 of 773 units checked in 8 trials each, 2 differ, both after reading an undefined
+CF; 14 fault in every trial from random registers, 5 start with a call.

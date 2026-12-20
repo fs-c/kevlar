@@ -9,5 +9,5 @@ uv = "latest"
 _.python.venv = { path = ".venv", create = true }
 
 [tasks.setup]
-description = "Install the Python packages of the deobf tools into tools/.venv"
+description = "Install the Python packages of the deobf tools into tools/deobf/.venv"
 run = "uv pip install triton-library==1.0.0rc4 capstone==5.0.9 pefile==2024.8.26 unicorn==2.1.4"

@@ -34,6 +34,7 @@ import resolve_jumps as rj
 
 REGISTERS = rj.GENERAL + ["rsp", "gs"] + rj.XMM + rj.FLAGS
 STATE_SLOT = 16  # bytes per register in the state
+NEXT = len(REGISTERS) * STATE_SLOT  # where a unit leaves the address it goes to next
 # Instructions that depend on or change the machine beyond registers and memory: calls.
 SYSTEM = {
     "str", "sldt", "sgdt", "sidt", "lgdt", "lidt", "ltr", "lldt", "in", "insb", "insw", "insd", "out", "outsb",
@@ -149,6 +150,7 @@ class Function:
     def __init__(self, image, resolver, jumps, entry):
         self.image, self.resolver, self.jumps, self.entry = image, resolver, jumps, entry
         self.lines, self.number, self.declared, self.failed = [], 0, set(), []
+        self.cut = None  # in a unit: called with the machine and the instruction that ends it
 
     def value(self):
         self.number += 1
@@ -400,6 +402,8 @@ class Function:
             if insn.mnemonic == "call" and inline is not None:
                 for inner in (insn, *inline):
                     machine.step(inner)
+            elif self.cut and (insn.mnemonic == "call" or insn.mnemonic in rj.UNKNOWN_RESULTS or insn.mnemonic in SYSTEM or insn.mnemonic.startswith("vm")):
+                return self.cut(machine, insn)
             elif insn.mnemonic == "call":
                 where = self.call_rva(insn)
                 if where is not None:
@@ -430,6 +434,8 @@ class Function:
         return None
 
     def terminate(self, leader, block, machine, last):
+        if self.cut:
+            return self.cut(machine, last)
         if block.kind == "branch":
             machine.step(last)
             rip = machine.ctx.getRegisterAst(machine.ctx.registers.rip)
@@ -469,6 +475,52 @@ class Function:
             self.segment(machine)
             self.call("unexpected_end")
             self.emit("unreachable")
+
+    def unit(self, leader):
+        """A function that runs one block up to its first call, for testing the lifter.
+
+        `void @t_LEADER(ptr %state)` changes the registers in the state as the block does, and
+        leaves the address the code goes to then at NEXT. Returns the IR, the instructions the
+        processor runs for it, counting those of inlined calls, and the declarations it needs.
+        """
+        block, ran = self.resolver.block(leader), []
+        self.lines, self.declared = [], set()
+
+        def cut(machine, insn):
+            ends = insn is block.insns[-1] and block.kind in ("branch", "jump", "ret") and insn.mnemonic != "call"
+            # The instructions the processor runs up to here: those of inlined calls too.
+            for earlier in block.insns[: block.insns.index(insn)]:
+                ran.append(earlier)
+                if earlier.mnemonic == "call" and rj.direct_target(earlier) is not None:
+                    ran.extend(self.resolver.inline(rj.direct_target(earlier)) or [])
+            if ends:
+                machine.step(insn)
+                ran.append(insn)
+                node = machine.ctx.getRegisterAst(machine.ctx.registers.rip)
+            else:
+                node = machine.ctx.getAstContext().bv(self.image.base + insn.rva, 64)
+            next_address = self.segment(machine, node)
+            self.emit(f"%next.p = getelementptr i8, ptr %state, i64 {NEXT}")
+            self.emit(f"store i64 {next_address}, ptr %next.p")
+
+        self.cut = cut
+        try:
+            if block.kind not in ("branch", "jump", "ret") and not any(i.mnemonic == "call" for i in block.insns):
+                raise LiftError(f"a block that ends in {block.kind} is not tested")
+            self.block(leader)
+        finally:
+            self.cut = None
+        body, declared = self.lines, self.declared
+        self.lines = []
+        for name in REGISTERS:
+            local, t, _ = self.slot(name)
+            self.emit(f"{local} = alloca {t}")
+        self.sync_in()
+        prologue = self.lines
+        self.lines = []
+        self.sync_out()
+        ir = "\n".join([f"define void @t_{leader:x}(ptr noalias %state) {{", "entry:", *prologue, *body, *self.lines, "  ret void", "}"])
+        return ir, ran, declared
 
     def lift(self):
         body = []
