@@ -2,7 +2,8 @@
 
 Usage: python -m deobf lift [--opt] [-o FILE] DRIVER JUMPS RVA
 
-JUMPS is a file from resolve --json that covers the function at RVA. Each block is run
+JUMPS is a file from resolve --json that covers the function at RVA, or from points -o, whose
+branches presumed to go one way go there. Each block is run
 with Triton, from unknown registers, and what it computes is written as LLVM IR: the registers
 it leaves, its stores and the address it goes to. A conditional jump becomes a branch on its
 condition, a computed jump a branch or a switch over its targets; one with two targets and a
@@ -246,8 +247,14 @@ class Function:
 
     # Blocks and where they go.
 
+    def presumed(self, leader):
+        """Where the branch or computed jump of a block goes, if points presumed it goes one way."""
+        return self.jumps.get("presumed_blocks", {}).get(hex(leader))
+
     def successors(self, leader):
         block = self.resolver.block(leader)
+        if self.presumed(leader) is not None and block.kind in ("branch", "jump"):
+            return [self.presumed(leader)]
         if block.kind == "branch":
             one = self.jumps["one_way"].get(hex(block.site))
             return [one] if one is not None else list(block.next)
@@ -600,6 +607,12 @@ class Function:
     def terminate(self, leader, block, machine, last):
         if self.cut:
             return self.cut(machine, last)
+        if block.kind in ("branch", "jump") and self.presumed(leader) is not None:
+            if block.kind == "branch":
+                machine.step(last)
+            self.segment(machine)
+            self.emit(f"br label %b_{self.presumed(leader):x}")
+            return
         if block.kind == "branch":
             machine.step(last)
             rip = machine.ctx.getRegisterAst(machine.ctx.registers.rip)

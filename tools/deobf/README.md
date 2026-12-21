@@ -139,29 +139,36 @@ What `H1` hides is a point, the value of `x` that the comparison looks for.
 
 `points` makes each conjunct of one input (a register or an 8-byte stack slot) a C function,
 checks it against `predicates.Expr` on random inputs, and runs it on every `x` with
-`|x| < 2^N` (`--bits`, 24 by default; 32 takes about 45 minutes for 0x7e940 in 16 threads):
+`|x| < 2^N` (`--bits`): by default every 32-bit value, zero- or sign-extended, which takes 30
+minutes for 0x7e940 in 16 threads; 24 bits take 30 seconds.
 
 ```sh
 mise exec -- python -m deobf points --jobs 16 -o points.json ../../build/driver.sys jumps.json
 ```
 
 ```
-0x86bc3: goes to 0xcb420 for: rax: 0x0 0x1 0x2 0x3 0x4 0x5 ...
 0x87b90: goes to 0xc0ccb for: rax: 0x0
+0xc51f3: goes to 0xc6c8d for: rbp: 0xc0000185 0xffffffffc0000185
 0x7fa81: never goes to 0x8099f: rcx: 0x0; r14: none
 ```
 
-A conjunct that values in the range satisfy is a test of its input, such as `rax == 0` or a bit
-or range test. One that none satisfies hides a point outside the range, as random as the hash's
-constants, and `points` takes the branch to never go that way. That is an assumption, not a
-proof; `-o` writes the jumps file with those branches one-way, for `lift` and `check-jumps`, and
-lists them under `"presumed"`, so that a run can test it: `check-jumps` reports a branch that
-went the way it was taken to never go.
+A conjunct that values in the range satisfy is a test of its input: `rax == 0`, a bit or range
+test, or a comparison with a constant that the hash hides, as `ebp == 0xC0000185`
+(STATUS_IO_DEVICE_ERROR) above. A hash that compares few bits matches some values by chance;
+those are marked. A conjunct that no value in the range satisfies hides a point outside it, as
+random as the hash's constants, and `points` takes the branch to never go that way. That is an
+assumption, not a proof: 24 bits miss the NTSTATUS codes and SHA-256 constants that 32 bits
+find. `-o` writes the jumps file with those branches one-way, for `lift` and `check-jumps`, and
+lists them under `"presumed"`, so that a run tests them: `check-jumps` reports a branch that
+went the way it was taken to never go. A presumption is about the block whose condition it is;
+where blocks from several leaders end with the same jump, the jump is one-way only if all of
+them are, and `"presumed_blocks"` has where each block goes, which `lift` follows.
 
-In 0x7e940, of 637 two-way branches and computed jumps, 435 have such a conjunct, 77 only tests,
-and 122 no conjunct of one input. With the 435 one-way, it lifts to 451 blocks instead of 772,
-and after `-O2` to 21k instructions instead of 80k (7k instead of 40k in the conditions). In a
-KEVLAR run, every one of those branches that ran went the way `points` expected.
+In 0x7e940, of 637 two-way branches and computed jumps, 428 have such a conjunct, 84 only tests,
+and 122 no conjunct of one input (most compare hashes of two to four values). With the 428
+presumed, it lifts to 483 blocks instead of 772, and after `-O2` to 24k instructions instead of
+80k, and 8.5k instead of 40k in the conditions. In a KEVLAR run, every presumed branch that ran
+went the way `points` expected.
 
 ## check-jumps
 
