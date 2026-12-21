@@ -163,21 +163,21 @@ matches some values by chance; those are marked. A conjunct that no value in the
 hides a point outside it, as random as the hash's constants, and `points` takes the branch to
 never go that way. That is an assumption, not a proof: 24 bits miss the NTSTATUS codes and
 SHA-256 constants that 32 bits find, and with several inputs the range is smaller still, so a
-presumption that only such conjuncts support is weaker; they are counted apart, and `"presumed"`
-lists the inputs. `-o` writes the jumps file with those branches one-way, for `lift` and
+presumption that only such conjuncts support is weaker: such a branch stays two-way, printed as
+"may never go to", unless `--multi` is given, and `"presumed"` lists the inputs. `-o` writes the jumps file with those branches one-way, for `lift` and
 `check-jumps`, and lists them under `"presumed"`, so that a run tests them: `check-jumps`
 reports a branch that went the way it was taken to never go. A presumption is about the block
 whose condition it is; where blocks from several leaders end with the same jump, the jump is
 one-way only if all of them are, and `"presumed_blocks"` has where each block goes, which `lift`
 follows.
 
-In 0x7e940, of 637 two-way branches and computed jumps, 588 are presumed one-way, 154 of them
-only through conjuncts of several inputs, 45 have only tests, and one has no conjunct that could
-be searched. With the 434 presumed through a conjunct of one input, it lifts to 23k instructions
-after `-O2` instead of 80k, and 8.3k instead of 40k in the conditions; with all 588, to 8.0k,
-and 149 in the conditions. KEVLAR runs of the driver take one path through 0x7e940, whatever r10
-or the argument registers hold at its entry: 40 presumed jumps ran there, 10 of them presumed
-through conjuncts of several inputs, and all went the way `points` expected.
+In 0x7e940, of 637 two-way branches and computed jumps, 434 are presumed one-way through a
+conjunct of one input, and 154 more with `--multi`; 45 have only tests, and one has no conjunct
+that could be searched. With the 434, it lifts to 23k instructions after `-O2` instead of 80k,
+and 8.3k instead of 40k in the conditions; with all 588, to 8.0k, and 149 in the conditions.
+KEVLAR runs of the driver take one path through 0x7e940, whatever r10 or the argument registers
+hold at its entry: 40 presumed jumps ran there, 10 of them presumed through conjuncts of several
+inputs, and all went the way `points` expected.
 
 ## check-jumps
 

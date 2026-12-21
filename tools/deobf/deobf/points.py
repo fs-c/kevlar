@@ -1,6 +1,6 @@
 """Finds the inputs for which the conditions of two-way branches hold, by searching for them.
 
-Usage: python -m deobf points [--bits N] [--multi-bits M] [--jobs N] [-o FILE] DRIVER JUMPS
+Usage: python -m deobf points [--bits N] [--multi-bits M] [--multi] [--jobs N] [-o FILE] DRIVER JUMPS
 
 JUMPS is a file from resolve --json. In the driver looked at, a condition is mostly of the form
 ((H1(x) - K1) | (H2(y) - K2) | ...) == 0, or its negation: each conjunct compares a hash of one
@@ -30,7 +30,8 @@ all of them are presumed to go one way, and "presumed_blocks" has where each blo
 lift uses.
 
 The search covers less of each input when there are several, so a presumption that rests only on
-conjuncts of several inputs is weaker; they are counted apart, and "presumed" lists the inputs.
+conjuncts of several inputs is weaker: such branches stay two-way ("may never go to") unless
+--multi is given, and "presumed" lists the inputs of the conjunct each presumption rests on.
 
 Prints a line for each branch with a conjunct that was searched, and counts. Exits with 0, or 2 if a
 file cannot be read or the C does not build or does not compute what Expr does.
@@ -336,6 +337,7 @@ def main(argv=None):
     parser.add_argument("jumps", type=Path)
     parser.add_argument("--bits", type=int, default=32)
     parser.add_argument("--multi-bits", type=int, default=26)
+    parser.add_argument("--multi", action="store_true", help="also presume through conjuncts of several inputs")
     parser.add_argument("--jobs", type=int, default=1)
     parser.add_argument("-o", "--output", type=Path)
     args = parser.parse_args(argv)
@@ -388,10 +390,13 @@ def main(argv=None):
             lines[leader] = f"random inputs go to {', '.join(hex(t) for t in found['random'])}: left two-way"
             counts["left two-way: random inputs disagree"] += 1
             continue
-        if never:
-            # The evidence is weaker when every conjunct without values has several inputs: the
-            # values searched are a smaller part of each.
-            never.sort(key=lambda c: len(c["inputs"]))
+        # The evidence is weaker when every conjunct without values has several inputs: the
+        # values searched are a smaller part of each. Only --multi presumes through those.
+        never.sort(key=lambda c: len(c["inputs"]))
+        if never and len(never[0]["inputs"]) > 1 and not args.multi:
+            lines[leader] = f"may never go to {found['goes']:#x} (several inputs; --multi presumes it): {'; '.join(described)}"
+            counts["left two-way: only conjuncts of several inputs have no values"] += 1
+        elif never:
             never_goes[leader] = (found, never[0])
             if len(never[0]["inputs"]) > 1:
                 counts["presumed only through conjuncts of several inputs"] += 1
