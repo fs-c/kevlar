@@ -6,7 +6,8 @@ Usage: lift.py [--opt] [-o FILE] DRIVER JUMPS RVA
 JUMPS is a file from resolve_jumps.py --json that covers the function at RVA. Each block is run
 with Triton, from unknown registers, and what it computes is written as LLVM IR: the registers
 it leaves, its stores and the address it goes to. A conditional jump becomes a branch on its
-condition, a computed jump a branch or a switch over its targets. Calls, and instructions whose
+condition, a computed jump a branch or a switch over its targets; one with two targets and a
+condition that resolve_jumps.py --conditions proved becomes a branch on that condition. Calls, and instructions whose
 results Triton does not know (cpuid, rdtsc, vmread, ...), become calls that take the registers.
 
 The function is `void @sub_RVA(ptr %state)`: the registers live in the state, at the offsets in
@@ -63,6 +64,7 @@ class Segment(rj.Machine):
         self.loads = {}  # variable id: index of the load in events
         self.events = []  # ("load", variable, address node, bytes), ("store", address node, value node, bytes)
         self.ctx.setConcreteRegisterValue(self.ctx.registers.gs, 0x7F0000000000)
+        self.decides = None  # what decides the computed jump that ends the block, if it is known
         for name in REGISTERS:
             reg = getattr(self.ctx.registers, name)
             self.inputs[self.ctx.symbolizeRegister(reg, name).getId()] = name
@@ -421,6 +423,9 @@ class Function:
                 machine = Segment(self.image)
             else:
                 machine.step(insn)
+                condition = self.jumps.get("conditions", {}).get(hex(leader))
+                if condition and int(condition["after"], 16) == insn.rva:
+                    machine.decides = rj.test_node(machine.ctx, condition["value"], condition["test"])
         self.terminate(leader, block, machine, last)
 
     def call_rva(self, insn):
@@ -457,6 +462,12 @@ class Function:
                 raise LiftError("jump through memory is not lifted yet")
             jump = self.jumps["jumps"].get(hex(block.site), {})
             targets, status = jump.get("targets", []), jump.get("status")
+            condition = self.jumps.get("conditions", {}).get(hex(leader))
+            if status == "proven" and condition and machine.decides is not None:
+                # The address is computed from what decides it, which is all that matters now.
+                decides = self.segment(machine, machine.decides)
+                self.emit(f"br i1 {decides}, label %b_{condition['then']:x}, label %b_{condition['else']:x}")
+                return
             target = self.segment(machine, node)
             if status == "proven" and len(targets) == 1:
                 self.emit(f"br label %b_{targets[0]:x}")

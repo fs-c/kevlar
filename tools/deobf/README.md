@@ -60,6 +60,27 @@ code that no call leads to. `--jobs N` explores from N entries at once, in separ
 `--json FILE` writes the jumps, the calls, the conditional jumps that always go one way and the
 blocks found.
 
+### Conditions
+
+Most jumps with two targets are the conditional jumps of the code before obfuscation: a hash of
+a few values ends in one bit, and a hundred or so instructions turn that bit into one of two
+addresses. Proving that the jump goes to one of them exactly when the values are, say, zero
+would need the hash inverted, which the solver cannot do. `--conditions` looks for the bit
+instead: the earliest register in the block that is nonzero, odd or negative, or flag that is
+set, after one of its instructions, exactly when the jump goes to one target. The proof treats
+products as unknown, so it holds whatever they are. `--json` writes them by block:
+
+```json
+"0x97d48": {"after": "0xc1f3f", "value": "rdi", "test": "nonzero", "then": 690291, "else": 755116}
+```
+
+`lift.py` then branches on that value, and what computed the address from it drops out; the
+hash that computes the value stays, as what it compares is not known.
+A condition holds given what is known at the start of its block, as the targets do, so it is
+not proven for blocks that other entries reach with less known: `--all` drops a condition that
+two entries found differently. With one RVA, `--jobs` looks for conditions in that many
+processes.
+
 ### Targets that never occur
 
 A jump can have more targets than occur. Each run starts with unknown values, where the real code
@@ -115,7 +136,7 @@ Each block is run with Triton from unknown registers, and its loads, stores, reg
 it goes are written as IR. The registers live in a `%state` that the function takes; memory is
 addressed from `@ram`. Calls, and instructions Triton has no semantics for (`cpuid`, `vmread`,
 ...), become calls that take the state. Conditional jumps branch on their condition, computed
-jumps go to their proven targets.
+jumps go to their proven targets, and those with a proven condition branch on it.
 
 ## check_lift.py
 

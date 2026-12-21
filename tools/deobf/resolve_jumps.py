@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Finds where the computed jumps and calls of an obfuscated driver go.
 
-Usage: resolve_jumps.py [--all] [--calls] [--jobs N] [--json FILE] [--quiet] [--timeout MS]
-                        [--limit N] DRIVER [RVA...]
+Usage: resolve_jumps.py [--all] [--calls] [--conditions] [--jobs N] [--json FILE] [--quiet]
+                        [--timeout MS] [--limit N] DRIVER [RVA...]
 
 Follows the code from each RVA, and with --all from each function in the exception directory
 (.pdata). At a jump or call to a register or to memory, it runs the basic block that computes
@@ -17,9 +17,13 @@ these assumptions: the code does not change itself, stores through unknown point
 the current stack frame, CR0 has paging and protection enabled, as in any 64-bit kernel, and
 Triton's semantics are right for the instructions involved.
 
+--conditions also looks, for each computed jump with two targets, for the value in its block
+that decides between them, and proves it (see Resolver.condition): lift.py then branches on that
+value, and the instructions that compute the address from it drop out.
+
 --calls also follows the calls, direct and resolved, to the functions they go to. --jobs
 explores from that many entries at once, in separate processes; code that several entries reach
-is then looked at once for each. --quiet leaves out the line for each jump and call, --limit
+is then looked at once for each. With one entry, --jobs looks for conditions in that many. --quiet leaves out the line for each jump and call, --limit
 stops after N blocks from one entry (with --all, --calls or --jobs) or in all. Exits with 0 if
 all jumps and calls were resolved, 1 if not and 2 if the driver cannot be read.
 """
@@ -28,6 +32,7 @@ import argparse
 import collections
 import functools
 import json
+import multiprocessing
 import random
 import struct
 import sys
@@ -45,6 +50,8 @@ MAX_BLOCK = 3000
 MAX_INLINE = 60
 MAX_CHAIN = 6
 MAX_ROUNDS = 8  # of finding Facts and looking again with them
+CONDITION_TIMEOUT = 10000  # ms: proving a condition takes longer than finding targets
+CONDITION_SAMPLES = 64
 STACK = 0x7FFF00000000
 IMPORTS = 0x7E0000000000  # made-up addresses of imported functions, by RVA of their import table slot
 CR0_SET = 0x80000001  # PG, PE
@@ -75,6 +82,17 @@ def repeats(insn):
 def byte_range(address, size):
     """The addresses of the bytes of an access, which wrap around like the processor's."""
     return [(address + offset) & 0xFFFFFFFFFFFFFFFF for offset in range(size)]
+
+
+def test_node(ctx, value, test):
+    """True when a register or flag passes a test: "nonzero", "odd", "negative" or "set"."""
+    ast = ctx.getAstContext()
+    x = ctx.getRegisterAst(getattr(ctx.registers, value))
+    top = x.getBitvectorSize() - 1
+    if test == "nonzero":
+        return ast.distinct(x, ast.bv(0, top + 1))
+    bit = {"odd": 0, "negative": top, "set": 0}[test]
+    return ast.equal(ast.extract(bit, bit, x), ast.bv(1, 1))
 
 
 class Insn:
@@ -388,6 +406,21 @@ class Machine:
         for flag in flags:
             self.forget(flag)
 
+    def tested_values(self, insn):
+        """The registers and flags an instruction writes, with the tests a condition can make of them."""
+        out = []
+        for reg in insn.raw.regs_access()[1]:
+            name = insn.raw.reg_name(reg)
+            if name in ("rflags", "eflags"):
+                out += [(flag, "set") for flag in FLAGS]
+            elif name[:3] in ("xmm", "ymm", "zmm"):
+                out.append((f"xmm{name[3:]}", "nonzero"))
+            elif name not in ("rip", "rsp", "esp", "sp", "spl"):
+                full = self.ctx.getParentRegister(getattr(self.ctx.registers, name)).getName()
+                if full in GENERAL:
+                    out += [(full, test) for test in ("nonzero", "odd", "negative")]
+        return out
+
     def skip(self, insn):
         self.ctx.setConcreteRegisterValue(self.ctx.registers.rip, self.image.base + insn.rva + insn.size)
 
@@ -546,6 +579,7 @@ class Resolver:
         self.calls, self.entries = set(), set()
         self.failed = {}  # entry: what went wrong
         self.havocked = collections.Counter()
+        self.conditions = {}  # leader of a block with a two-way computed jump: what decides it
 
     def inline(self, rva):
         """The instructions of a function without branches or calls, or None."""
@@ -631,10 +665,12 @@ class Resolver:
             targets = [t for t in targets if not machine.impossible(node, t)]
         return targets, status
 
-    def run_once(self, path, abstract, index=None):
+    def run_once(self, path, abstract, index=None, observe=None):
         """The state at the end of a path of blocks and the address that control goes to there.
 
         With index, the path ends before that instruction of its last block, a computed call.
+        observe is called with the machine and each instruction of the path once it has run,
+        other than calls.
         """
         machine = Machine(self.image, self.timeout, abstract, self.facts.get(path[0]))
         for number, leader in enumerate(path):
@@ -652,6 +688,8 @@ class Resolver:
                             machine.step(inner)
                 elif insn.mnemonic != "jmp" and not is_branch(insn):
                     machine.step(insn)
+                    if observe:
+                        observe(machine, insn)
         self.havocked.update(machine.havocked)
         insn = block.insns[stop]
         if index is None and block.kind not in ("branch", "jump"):
@@ -863,6 +901,82 @@ class Resolver:
             targets = []
         self.results[point] = targets, status
 
+    def jump_results(self):
+        """leader: (targets, status) of the computed jump that ends the block, for such blocks."""
+        last = {}
+        for leader, index in self.results:
+            last[leader] = max(index, last.get(leader, index))
+        return {leader: self.results[leader, index] for leader, index in last.items() if self.blocks[leader].kind == "jump"}
+
+    def two_way(self):
+        """The blocks that end with a computed jump that has two targets."""
+        return sorted(l for l, (targets, status) in self.jump_results().items() if status == "proven" and len(targets) == 2)
+
+    def condition(self, leader):
+        """What decides between the two targets of the computed jump at the end of a block.
+
+        In the drivers looked at, a hash of a few values ends in one bit there, and many
+        instructions compute one of the two addresses from it. This finds the earliest value in
+        the block that decides it: a register that
+        is nonzero, odd or negative, or a flag that is set, after one of its instructions. The
+        solver has to prove that the jump goes to "then" exactly when the test holds, with
+        products unknown as in run(), so that it holds whatever they are. Returns None if no
+        such value was found.
+        """
+        candidates = []
+        observe = lambda machine, insn: candidates.extend(
+            (insn.rva, value, test, test_node(machine.ctx, value, test)) for value, test in machine.tested_values(insn)
+        )
+        machine, node = self.run_once([leader], "all", observe=observe)
+        machine.ctx.setSolverTimeout(CONDITION_TIMEOUT)
+        ast = machine.ctx.getAstContext()
+        first, second = self.jump_results()[leader][0]
+        goes_first = ast.equal(node, ast.bv(first + self.image.base, 64))
+        # A model of each side, even a rare one, and random values: a test that does not give
+        # the same as the jump for all of them is not worth asking the solver about.
+        variables = list(machine.ctx.getSymbolicVariables().values())
+        samples = []
+        for side in (goes_first, ast.lnot(goes_first)):
+            model, state, _ = machine.ctx.getModel(side, True)
+            if state != SOLVER_STATE.SAT:
+                return None
+            samples.append({v.getId(): model[v.getId()].getValue() if v.getId() in model else 0 for v in variables})
+        for _ in range(CONDITION_SAMPLES):
+            samples.append({
+                v.getId(): machine.random.choice([0, 1, (1 << v.getBitSize()) - 1, machine.random.getrandbits(v.getBitSize())])
+                for v in variables
+            })
+        def holds(sample, expression):
+            for v in variables:
+                machine.ctx.setConcreteVariableValue(v, sample[v.getId()])
+            return bool(expression.evaluate())
+        sides = [holds(sample, goes_first) for sample in samples]
+        for rva, value, test, passes in candidates:
+            same = opposite = True
+            for sample, side in zip(samples, sides):
+                result = holds(sample, passes)
+                same, opposite = same and result == side, opposite and result != side
+                if not (same or opposite):
+                    break
+            for then, other, expected in ((first, second, same), (second, first, opposite)):
+                if not expected:
+                    continue
+                differs = ast.lnot(ast.iff(passes, ast.equal(node, ast.bv(then + self.image.base, 64))))
+                if machine.ctx.getModel(differs, True)[1] == SOLVER_STATE.UNSAT:
+                    return {"after": rva, "value": value, "test": test, "then": then, "else": other}
+        return None
+
+    def find_conditions(self, jobs=1):
+        """Finds the condition() of each block that ends with a two-way computed jump."""
+        leaders = self.two_way()
+        if jobs > 1:
+            CONDITIONS["resolver"] = self  # the workers are forks, with a copy of it
+            with multiprocessing.get_context("fork").Pool(jobs) as pool:
+                found = dict(pool.imap_unordered(condition_one, leaders))
+        else:
+            found = {leader: self.condition(leader) for leader in leaders}
+        self.conditions = {leader: c for leader, c in sorted(found.items()) if c}
+
     def point_insn(self, point):
         """The address and mnemonic of the instruction at a point."""
         if point not in self.point_info:
@@ -902,6 +1016,11 @@ class Resolver:
             self.sides[leader] = sorted(set(targets) | set(self.sides.get(leader, ())))
         self.calls.update(other["calls"])
         self.entries.update(other["entries"])
+        for leader, condition in other["conditions"]:
+            # Entries that reach a block can know different things there.
+            if self.conditions.get(leader, condition) != condition:
+                condition = None
+            self.conditions[leader] = condition
         self.havocked.update(other["havocked"])
 
     def found(self):
@@ -914,26 +1033,46 @@ class Resolver:
             "calls": sorted(self.calls),
             "entries": sorted(self.entries),
             "havocked": dict(self.havocked),
+            "conditions": sorted(self.conditions.items()),
         }
 
+    def proven_conditions(self):
+        """The conditions found for blocks whose jump has the two targets they decide between.
+
+        After merge(), a block can have more targets or none of its condition.
+        """
+        jumps, out = self.jump_results(), {}
+        for leader, condition in sorted(self.conditions.items()):
+            targets, status = jumps.get(leader, ([], None))
+            if condition and status == "proven" and sorted(targets) == sorted((condition["then"], condition["else"])):
+                out[leader] = condition
+        return out
 
 WORKER = {}
+CONDITIONS = {}
+
+
+def condition_one(leader):
+    """The condition of one block, in a worker process."""
+    return leader, CONDITIONS["resolver"].condition(leader)
 
 
 def explore_one(arguments):
     """Explores the code from one entry, in a worker process."""
-    path, timeout, limit, entry = arguments
+    path, timeout, limit, conditions, entry = arguments
     if WORKER.get("path") != path:
         WORKER.update(path=path, image=Image(path))
     resolver = Resolver(WORKER["image"], timeout, limit)
     try:
         resolver.explore([entry])
+        if conditions:
+            resolver.find_conditions()
     except Exception as error:  # a bug for one entry should not end the others
         return entry, None, f"{type(error).__name__}: {error}"
     return entry, resolver.found(), None
 
 
-def explore_all(path, image, entries, timeout, limit, jobs, follow_calls):
+def explore_all(path, image, entries, timeout, limit, jobs, follow_calls, conditions):
     """Explores from each entry on its own, in jobs processes, and merges what was found.
 
     Code that several entries reach is looked at once for each of them.
@@ -947,7 +1086,7 @@ def explore_all(path, image, entries, timeout, limit, jobs, follow_calls):
                 entry = todo.pop(0)  # in the order given
                 if entry not in done:
                     done.add(entry)
-                    running.add(pool.submit(explore_one, (path, timeout, limit, entry)))
+                    running.add(pool.submit(explore_one, (path, timeout, limit, conditions, entry)))
             finished, running = wait(running, return_when=FIRST_COMPLETED)
             for future in finished:
                 entry, found, error = future.result()
@@ -971,6 +1110,7 @@ def main():
     parser.add_argument("--jobs", type=int, default=1)
     parser.add_argument("--json", metavar="FILE")
     parser.add_argument("--calls", action="store_true")
+    parser.add_argument("--conditions", action="store_true")
     parser.add_argument("--quiet", action="store_true")
     parser.add_argument("--timeout", type=int, default=500)
     parser.add_argument("--limit", type=int, default=0)
@@ -985,11 +1125,13 @@ def main():
     entries = sorted(set(args.rva) | (set(sizes) if args.all else set()), key=lambda e: -sizes.get(e, 0))
     if not entries:
         parser.error("give RVAs or --all")
-    if args.jobs > 1 or args.all or args.calls:
-        resolver = explore_all(args.driver, image, entries, args.timeout, args.limit, args.jobs, args.calls)
+    if args.jobs > 1 and len(entries) > 1 or args.all or args.calls:
+        resolver = explore_all(args.driver, image, entries, args.timeout, args.limit, args.jobs, args.calls, args.conditions)
     else:
         resolver = Resolver(image, args.timeout, args.limit)
         resolver.explore(entries)
+        if args.conditions:
+            resolver.find_conditions(args.jobs)
     jumps, calls = resolver.sites("jmp"), resolver.sites("call")
     if not args.quiet:
         for site, (targets, status) in [*jumps.items(), *calls.items()]:
@@ -1003,6 +1145,9 @@ def main():
     print(f"{len(jumps)} computed jumps by number of targets: {count(jumps)}")
     print(f"{len(calls)} computed calls by number of targets: {count(calls)}")
     print(f"{len(resolver.one_way())} conditional jumps that always go the same way")
+    conditions = resolver.proven_conditions()
+    if args.conditions:
+        print(f"{len(conditions)} of {len(resolver.two_way())} blocks with a two-way computed jump have a proven condition")
     if resolver.failed:
         print(f"{len(resolver.failed)} entries failed: " + ", ".join(f"{e:#x} ({m})" for e, m in sorted(resolver.failed.items())))
     print(f"{len(resolver.calls)} called functions, instructions treated as unknown: {dict(resolver.havocked)}")
@@ -1017,6 +1162,7 @@ def main():
                     "leaders": sorted(resolver.blocks),
                     "jumps": {hex(s): {"targets": t, "status": st} for s, (t, st) in jumps.items()},
                     "indirect_calls": {hex(s): {"targets": t, "status": st} for s, (t, st) in calls.items()},
+                    "conditions": {hex(leader): {**c, "after": hex(c["after"])} for leader, c in conditions.items()},
                 },
                 file,
                 indent=1,
