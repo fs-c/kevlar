@@ -154,8 +154,25 @@ mise exec -- python -m deobf lift --opt -o 7e940.ll ../../build/driver.sys jumps
 
 Each block is run with Triton from unknown registers, and its loads, stores, registers and where
 it goes are written as IR. The registers live in a `%state` that the function takes; memory is
-addressed from `@ram`. Calls, and instructions Triton has no semantics for (`cpuid`, `vmread`,
-...), become calls that take the state. Conditional jumps branch on their condition, computed
+addressed from `@ram`. Calls, and system instructions such as `vmcall` and `wrmsr`, become calls
+that take the state; they keep rsp and gs, as callees return with the stack as they found it
+(only `swapgs`, `wrmsr` and `iretq` are taken to change them). Instructions whose results the
+processor decides become calls that take and give exactly the values the Intel SDM says they read
+and write, so that LLVM knows what they cannot touch:
+
+| Instruction                       | Call                                                       |
+| --------------------------------- | ---------------------------------------------------------- |
+| `cpuid`                           | `{i32, i32, i32, i32} @x86_cpuid(i32 eax, i32 ecx)`        |
+| `rdtsc`                           | `i64 @x86_rdtsc()`, edx:eax                                |
+| `rdtscp`                          | `{i64, i32} @x86_rdtscp()`, edx:eax and ecx                |
+| `rdmsr`, `rdpmc`, `xgetbv`        | `i64 @x86_rdmsr(i32 ecx)`, edx:eax                         |
+| `vmread`                          | `{i64, i8} @x86_vmread(i64 field)`, the value and a status |
+| `vmwrite`                         | `i8 @x86_vmwrite(i64 field, i64 value)`, a status          |
+| `str`                             | `i16 @x86_str()`                                           |
+| `lfence`, `mfence`, `sfence`, `pause` | `void @x86_lfence()`                                   |
+
+A status is 0 for VMsucceed, 1 for VMfailInvalid (CF set) and 2 for VMfailValid (ZF set);
+`vmread` writes its destination only on success. Forms with a memory operand are not lifted yet. Conditional jumps branch on their condition, computed
 jumps go to their proven targets, and those with a proven condition branch on it.
 
 The condition of each branch is computed by a function of its own, `i1 @cond_LEADER(...)`, that
@@ -175,13 +192,18 @@ the condition and that `lift` takes its value from the right place:
 mise exec -- python -m deobf check-lift ../../build/driver.sys jumps.json 0x7e940
 ```
 
+The instructions that become calls with exact inputs and results do not end a unit: both sides
+give them the same made-up results, functions of their inputs (`check_lift.HELPERS`), which
+checks that `lift` passes the right values and puts the results in the right places, though not
+that the SDM agrees on what they read and write. Calls end units, so that they keep rsp is not
+checked.
+
 Registers, defined flags, the next address and every byte written are compared. Code that reads
 flags the architecture leaves undefined (`lahf` or `cmov` after `bsf`, `seto` after a shift by more
 than 1) may differ without either side being wrong, since processors differ there; such units
 are marked and do not fail the check. The optimized build uses LLVM's optimizer only and compiles
 its output without optimization: LLVM 23.1.5's `x86-fixup-bw-insts` miscompiles some units.
 
-For 0x7e940 with its conditions: 830 of 850 units (77 of them conditions) checked in 8 trials
-each, 2 differ, both after reading an undefined CF; 20 fault in every trial from random
-registers, 5 start with a call, and 10 conditions are in blocks where a call comes before the
-jump.
+For 0x7e940 with its conditions: 836 of 855 units (83 of them conditions) checked in 8 trials
+each, 2 differ, both after reading an undefined CF; 19 fault in every trial from random
+registers, and 1 condition is in a block where a call comes before the jump.

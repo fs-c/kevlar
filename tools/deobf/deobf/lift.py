@@ -6,15 +6,18 @@ JUMPS is a file from resolve --json that covers the function at RVA. Each block 
 with Triton, from unknown registers, and what it computes is written as LLVM IR: the registers
 it leaves, its stores and the address it goes to. A conditional jump becomes a branch on its
 condition, a computed jump a branch or a switch over its targets; one with two targets and a
-condition that resolve --conditions proved becomes a branch on that condition. Calls, and
-instructions whose results Triton does not know (cpuid, rdtsc, vmread, ...), become calls that
-take the registers.
+condition that resolve --conditions proved becomes a branch on that condition. Calls become
+calls that take the registers. Instructions whose results the processor decides (cpuid, rdtsc,
+vmread, ...) become calls that take and give only the values that the Intel SDM says they read
+and write, as `{i32, i32, i32, i32} @x86_cpuid(i32 %eax, i32 %ecx)` does; the other system
+instructions (vmcall, wrmsr, ...) take the registers.
 
 The function is `void @sub_RVA(ptr %state)`: the registers live in the state, at the offsets in
-REGISTERS, and are kept in locals in between, which LLVM turns into values. Memory is addressed
-from `@ram`, so that LLVM can tell [rsp+8] from [rsp+16]. Conditions and arithmetic are as the
-processor computes them; --opt runs LLVM's -O2 on the result, which removes much of what
-obfuscation added.
+REGISTERS, and are kept in locals in between, which LLVM turns into values. rsp and gs keep their
+values across calls: callees return with the stack as they found it, and only swapgs, wrmsr and
+iretq change them. Memory is addressed from `@ram`, so that LLVM can tell [rsp+8] from
+[rsp+16]. Conditions and arithmetic are as the processor computes them; --opt runs LLVM's -O2 on
+the result, which removes much of what obfuscation added.
 
 Writes the IR to FILE or to standard output. Exits with 0 if every block was lifted, 1 if some
 were not (they call @lift_failed) and 2 if a file cannot be read.
@@ -45,11 +48,23 @@ SYSTEM = {
     "outsw", "outsd", "wrmsr", "invlpg", "invpcid", "cli", "sti", "hlt", "int", "int1", "int3", "into", "iretq",
     "swapgs", "wbinvd", "invd", "xsetbv", "clac", "stac", "lfence", "mfence", "sfence", "pause",
 }
+# Instructions that become calls with exactly their inputs and results: see Segment.helper.
+HELPERS = {"cpuid", "rdtsc", "rdtscp", "rdmsr", "rdpmc", "xgetbv", "vmread", "vmwrite", "str", "lfence", "mfence", "sfence", "pause"}
+# The 64-bit registers of the 32-bit ones.
+PARENT = {f"e{r}": f"r{r}" for r in ("ax", "bx", "cx", "dx", "si", "di", "bp", "sp")} | {f"r{i}d": f"r{i}" for i in range(8, 16)}
+# Registers that a call to the state keeps, by instruction; calls to functions keep both.
+KEEPS = {"swapgs": ("rsp",), "wrmsr": ("rsp",), "iretq": ("gs",)}
 STACK_OPS = {"push": -1, "pushfq": -1, "pop": 1, "popfq": 1, "ret": 1, "call": -1}
 
 
 class LiftError(Exception):
     pass
+
+
+def splits(insn):
+    """Whether an instruction becomes a call that takes the registers, ending a segment."""
+    m = insn.mnemonic
+    return m not in HELPERS and (m in UNKNOWN_RESULTS or m in SYSTEM or m.startswith("vm"))
 
 
 def bits(name):
@@ -65,7 +80,9 @@ class Segment(Machine):
         self.ctx.setMode(MODE.ONLY_ON_SYMBOLIZED, False)
         self.inputs = {}  # variable id: register
         self.loads = {}  # variable id: index of the load in events
-        self.events = []  # ("load", variable, address node, bytes), ("store", address node, value node, bytes)
+        # ("load", variable, address node, bytes), ("store", address node, value node, bytes),
+        # ("call", mnemonic, argument nodes, [(variable, bits) of its results])
+        self.events = []
         self.ctx.setConcreteRegisterValue(self.ctx.registers.gs, 0x7F0000000000)
         self.decides = None  # what decides the computed jump that ends the block, if it is known
         for name in REGISTERS:
@@ -109,6 +126,8 @@ class Segment(Machine):
 
     def step_once(self, insn):
         self.ctx.setConcreteRegisterValue(self.ctx.registers.rip, self.image.base + insn.rva)
+        if insn.mnemonic in HELPERS:
+            return self.helper(insn)
         accesses = self.accesses(insn)
         for reads, _, node, size in accesses:
             if not reads:
@@ -147,6 +166,63 @@ class Segment(Machine):
 
     def unsupported(self, insn, stores):
         raise LiftError(f"Triton cannot run {insn.mnemonic} {insn.ops}")
+
+    def helper(self, insn):
+        """An instruction whose results the processor decides, as a call: it takes exactly the
+        values the instruction reads and gives those it writes (Intel SDM, 64-bit mode).
+
+        rdtsc, rdmsr, xgetbv and rdpmc give edx:eax as one i64. vmread and vmwrite give a status:
+        0 for VMsucceed, 1 for VMfailInvalid (CF set), 2 for VMfailValid (ZF set); the other
+        status flags are cleared, and vmread writes its destination only on success.
+        """
+        ast, ops, m = self.ctx.getAstContext(), insn.raw.operands, insn.mnemonic
+        if any(op.type != cx.X86_OP_REG for op in ops):
+            raise LiftError(f"{m} {insn.ops} with memory is not lifted yet")
+        reg = lambda name: getattr(self.ctx.registers, name)
+        value = lambda name: self.ctx.getRegisterAst(reg(name))
+        low = lambda name: ast.extract(31, 0, value(name))
+        operand = lambda op: insn.raw.reg_name(op.reg)
+        if m in ("vmread", "vmwrite") and (len(ops) != 2 or any(op.size != 8 for op in ops)):
+            raise LiftError(f"{m} {insn.ops} is not lifted")
+        arguments, results = {
+            "cpuid": lambda: ([low("rax"), low("rcx")], [32, 32, 32, 32]),
+            "rdtsc": lambda: ([], [64]),
+            "rdtscp": lambda: ([], [64, 32]),
+            "rdmsr": lambda: ([low("rcx")], [64]),
+            "rdpmc": lambda: ([low("rcx")], [64]),
+            "xgetbv": lambda: ([low("rcx")], [64]),
+            "vmread": lambda: ([value(operand(ops[1]))], [64, 8]),
+            "vmwrite": lambda: ([value(operand(op)) for op in ops], [8]),
+            "str": lambda: ([], [16]),
+        }.get(m, lambda: ([], []))()
+        out = [ast.variable(self.ctx.newSymbolicVariable(n, f"{m}.{i}")) for i, n in enumerate(results)]
+        self.events.append(("call", m, arguments, [(o.getSymbolicVariable().getId(), n) for o, n in zip(out, results)]))
+        zx32 = lambda node: ast.zx(32, node)
+        writes = {}
+        if m == "cpuid":
+            writes = {name: zx32(o) for name, o in zip(("rax", "rbx", "rcx", "rdx"), out)}
+        elif m in ("rdtsc", "rdtscp", "rdmsr", "rdpmc", "xgetbv"):
+            writes = {"rax": zx32(ast.extract(31, 0, out[0])), "rdx": zx32(ast.extract(63, 32, out[0]))}
+            if m == "rdtscp":
+                writes["rcx"] = zx32(out[1])
+        elif m in ("vmread", "vmwrite"):
+            status = out[-1]
+            bit = lambda n: ast.ite(ast.equal(status, ast.bv(n, 8)), ast.bv(1, 1), ast.bv(0, 1))
+            writes = {"cf": bit(1), "zf": bit(2), **{f: ast.bv(0, 1) for f in ("pf", "af", "sf", "of")}}
+            if m == "vmread":
+                dest = operand(ops[0])
+                writes[dest] = ast.ite(ast.equal(status, ast.bv(0, 8)), out[0], value(dest))
+        elif m == "str":
+            dest = reg(operand(ops[0]))
+            full = self.ctx.getParentRegister(dest).getName()
+            if dest.getBitSize() == 16:
+                writes[full] = ast.concat([ast.extract(63, 16, value(full)), out[0]])
+            else:
+                writes[full] = ast.zx(48, out[0])
+        inst = Instruction(self.image.base + insn.rva, insn.bytes)
+        for name, node in writes.items():
+            self.ctx.createSymbolicRegisterExpression(inst, node, reg(name), m)
+        self.skip(insn)
 
 
 class Function:
@@ -393,21 +469,23 @@ class Function:
             self.emit(f"{v}.p = getelementptr i8, ptr %state, i64 {offset}")
             self.emit(f"store {t} {v}, ptr {v}.p")
 
-    def sync_in(self):
+    def sync_in(self, keep=()):
         for name in REGISTERS:
+            if name in keep:
+                continue
             local, t, offset = self.slot(name)
             v = self.value()
             self.emit(f"{v}.p = getelementptr i8, ptr %state, i64 {offset}")
             self.emit(f"{v} = load {t}, ptr {v}.p")
             self.emit(f"store {t} {v}, ptr {local}")
 
-    def call(self, name, *arguments):
-        """A call that may read and change all registers and memory."""
+    def call(self, name, *arguments, keep=("rsp", "gs")):
+        """A call that may read and change all registers and memory, but for those it keeps."""
         self.sync_out()
         args = "".join(f", i64 {a}" for a in arguments)
         self.declare(f"declare void @{name}(ptr{', i64' * len(arguments)})")
         self.emit(f"call void @{name}(ptr %state{args})")
-        self.sync_in()
+        self.sync_in(keep)
 
     # Segments: instructions between calls.
 
@@ -424,7 +502,24 @@ class Function:
             self.emit(f"{v} = load {t}, ptr {local}")
             names[variable] = v
         for event in machine.events:
-            if event[0] == "load":
+            if event[0] == "call":
+                _, mnemonic, arguments, results = event
+                values = [f"i{n.getBitvectorSize()} {self.expression(n, names, memo)}" for n in arguments]
+                types = [f"i{n}" for _, n in results]
+                ret = "void" if not types else types[0] if len(types) == 1 else "{" + ", ".join(types) + "}"
+                parameters = ", ".join(v.split()[0] for v in values)
+                self.declare(f"declare {ret} @x86_{mnemonic}({parameters}) nounwind willreturn memory(inaccessiblemem: readwrite)")
+                if ret == "void":
+                    self.emit(f"call void @x86_{mnemonic}({', '.join(values)})")
+                    continue
+                v = self.value()
+                self.emit(f"{v} = call {ret} @x86_{mnemonic}({', '.join(values)})")
+                if len(types) == 1:
+                    names[results[0][0]] = v
+                for number, (variable, _) in enumerate(results if len(types) > 1 else []):
+                    self.emit(f"{v}.{number} = extractvalue {ret} {v}, {number}")
+                    names[variable] = f"{v}.{number}"
+            elif event[0] == "load":
                 _, variable, node, size = event
                 address = self.expression(node, names, memo)
                 v = self.value()
@@ -468,7 +563,7 @@ class Function:
             if insn.mnemonic == "call" and inline is not None:
                 for inner in (insn, *inline):
                     machine.step(inner)
-            elif self.cut and (insn.mnemonic == "call" or insn.mnemonic in UNKNOWN_RESULTS or insn.mnemonic in SYSTEM or insn.mnemonic.startswith("vm")):
+            elif self.cut and (insn.mnemonic == "call" or splits(insn)):
                 return self.cut(machine, insn)
             elif insn.mnemonic == "call":
                 where = self.call_rva(insn)
@@ -481,9 +576,9 @@ class Function:
                 else:
                     raise LiftError("call through memory is not lifted yet")
                 machine = Segment(self.image)
-            elif insn.mnemonic in UNKNOWN_RESULTS or insn.mnemonic in SYSTEM or insn.mnemonic.startswith("vm"):
+            elif splits(insn):
                 self.segment(machine)
-                self.call(f"x86_{insn.mnemonic}")
+                self.call(f"x86_{insn.mnemonic}", keep=KEEPS.get(insn.mnemonic, ("rsp", "gs")))
                 machine = Segment(self.image)
             else:
                 machine.step(insn)

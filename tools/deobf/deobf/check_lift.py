@@ -9,6 +9,11 @@ registers and memory, and the results are compared: the registers, the flags tha
 where the code goes next and every byte written. A block with a condition from resolve
 --conditions is also a unit c_LEADER that goes where the condition says.
 
+Instructions that lift turns into calls with exactly their inputs and results (cpuid, rdtsc,
+vmread, ...) do not end a unit: both sides give them the results of HELPERS, made-up functions of
+their inputs, which checks that lift passes the right values and puts the results in the right
+places. That the SDM says they read and write those values is not checked.
+
 Memory is the driver's image, with import table slots holding the addresses lift gives
 imports, and pages of random bytes wherever else the code reads or writes. smsw reads the same
 CR0 on both sides. Registers are random: some point into memory, some are small, some are any
@@ -28,6 +33,7 @@ import argparse
 import collections
 import json
 import random
+import re
 import struct
 import subprocess
 import sys
@@ -60,9 +66,101 @@ CAPSTONE_FLAGS = {  # flag: (bits that define it, bits that leave it undefined)
     )
     for name in EFLAGS
 }
-# What the compiled units may call: the CR0 that smsw reads, and memset and memcpy, which LLVM
-# may make of stores.
+M32, M64 = 0xFFFFFFFF, 0xFFFFFFFFFFFFFFFF
+# Made-up results of the instructions lift turns into calls with exact inputs and results, from
+# those inputs; RUNTIME computes the same. vmread and vmwrite give each status for some inputs.
+HELPERS = {
+    "cpuid": lambda a, c: (a * 3 + c & M32, a ^ c ^ 0x9E3779B9, c + 0x1234567 & M32, a - c & M32),
+    "rdtsc": lambda: (0x1122334455667788,),
+    "rdtscp": lambda: (0x1122334455667788, 0xABCDEF01),
+    "rdmsr": lambda c: (c * 0x100000001 ^ 0x5A5A5A5A00000000,),
+    "rdpmc": lambda c: (c * 3,),
+    "xgetbv": lambda c: (c + 0x700000007,),
+    "vmread": lambda f: (f * 7 + 1 & M64, f % 3),
+    "vmwrite": lambda f, v: ((f ^ v) % 3,),
+    "str": lambda: (0x40,),
+}
+# What the compiled units may call: the CR0 that smsw reads, the instructions in HELPERS and
+# fences, and memset and memcpy, which LLVM may make of stores.
 RUNTIME = """
+define {i32, i32, i32, i32} @x86_cpuid(i32 %a, i32 %c) {
+  %a3 = mul i32 %a, 3
+  %eax = add i32 %a3, %c
+  %x = xor i32 %a, %c
+  %ebx = xor i32 %x, 2654435769
+  %ecx = add i32 %c, 19088743
+  %edx = sub i32 %a, %c
+  %r0 = insertvalue {i32, i32, i32, i32} poison, i32 %eax, 0
+  %r1 = insertvalue {i32, i32, i32, i32} %r0, i32 %ebx, 1
+  %r2 = insertvalue {i32, i32, i32, i32} %r1, i32 %ecx, 2
+  %r3 = insertvalue {i32, i32, i32, i32} %r2, i32 %edx, 3
+  ret {i32, i32, i32, i32} %r3
+}
+
+define i64 @x86_rdtsc() {
+  ret i64 1234605616436508552
+}
+
+define {i64, i32} @x86_rdtscp() {
+  ret {i64, i32} {i64 1234605616436508552, i32 2882400001}
+}
+
+define i64 @x86_rdmsr(i32 %c) {
+  %z = zext i32 %c to i64
+  %m = mul i64 %z, 4294967297
+  %r = xor i64 %m, 6510615553911029760
+  ret i64 %r
+}
+
+define i64 @x86_rdpmc(i32 %c) {
+  %z = zext i32 %c to i64
+  %r = mul i64 %z, 3
+  ret i64 %r
+}
+
+define i64 @x86_xgetbv(i32 %c) {
+  %z = zext i32 %c to i64
+  %r = add i64 %z, 30064771079
+  ret i64 %r
+}
+
+define {i64, i8} @x86_vmread(i64 %f) {
+  %f7 = mul i64 %f, 7
+  %v = add i64 %f7, 1
+  %s64 = urem i64 %f, 3
+  %s = trunc i64 %s64 to i8
+  %r0 = insertvalue {i64, i8} poison, i64 %v, 0
+  %r1 = insertvalue {i64, i8} %r0, i8 %s, 1
+  ret {i64, i8} %r1
+}
+
+define i8 @x86_vmwrite(i64 %f, i64 %v) {
+  %x = xor i64 %f, %v
+  %s64 = urem i64 %x, 3
+  %s = trunc i64 %s64 to i8
+  ret i8 %s
+}
+
+define i16 @x86_str() {
+  ret i16 64
+}
+
+define void @x86_lfence() {
+  ret void
+}
+
+define void @x86_mfence() {
+  ret void
+}
+
+define void @x86_sfence() {
+  ret void
+}
+
+define void @x86_pause() {
+  ret void
+}
+
 define i64 @x86_read_value() {
   %v = load i64, ptr inttoptr (i64 STATE to ptr)
   ret i64 %v
@@ -246,8 +344,15 @@ def run_original(image, leader, ran, state, memory):
             uc.reg_write(uc_reg, CR0 & ((1 << (8 * reg.size)) - 1) & 0xFFFFFFFF)
         pending.clear()
 
+    helpers = {image.base + insn.rva: insn for insn in ran if insn.mnemonic in lift.HELPERS}
+
     def code(uc, address, size, data):
         fix_smsw()
+        if address in helpers and address != last[0]:
+            last[0], last[1] = address, last[1] + 1
+            run_helper(uc, helpers[address])
+            uc.reg_write(ux.UC_X86_REG_RIP, address + helpers[address].size)  # Unicorn decodes vmread as 2 bytes
+            return
         if address == last[0] and address in repeats:
             return  # another round of a rep instruction, which Unicorn counts each time
         last[0], last[1] = address, last[1] + 1
@@ -269,6 +374,42 @@ def run_original(image, leader, ran, state, memory):
     out.update({name: eflags >> bit & 1 for name, bit in EFLAGS.items()})
     out["next"] = uc.reg_read(ux.UC_X86_REG_RIP)
     return out, uc, written
+
+
+def run_helper(uc, insn):
+    """What an instruction in HELPERS does, with the made-up results of HELPERS."""
+    reg = lambda name: getattr(ux, f"UC_X86_REG_{name.upper()}")
+    read = lambda name: uc.reg_read(reg(name))
+    m, ops = insn.mnemonic, insn.raw.operands
+    name = lambda op: insn.raw.reg_name(op.reg)
+    if m not in HELPERS:
+        return  # fences
+    if m == "cpuid":
+        for r, v in zip(("rax", "rbx", "rcx", "rdx"), HELPERS[m](read("rax") & M32, read("rcx") & M32)):
+            uc.reg_write(reg(r), v)
+    elif m in ("rdtsc", "rdtscp", "rdmsr", "rdpmc", "xgetbv"):
+        results = HELPERS[m](*([] if m.startswith("rdtsc") else [read("rcx") & M32]))
+        uc.reg_write(reg("rax"), results[0] & M32)
+        uc.reg_write(reg("rdx"), results[0] >> 32)
+        if m == "rdtscp":
+            uc.reg_write(reg("rcx"), results[1])
+    elif m in ("vmread", "vmwrite"):
+        if m == "vmread":
+            value, status = HELPERS[m](read(name(ops[1])))
+            if status == 0:
+                uc.reg_write(reg(name(ops[0])), value)
+        else:
+            status, = HELPERS[m](read(name(ops[0])), read(name(ops[1])))
+        eflags = read("eflags") & ~sum(1 << bit for bit in EFLAGS.values())
+        eflags |= {0: 0, 1: 1 << EFLAGS["cf"], 2: 1 << EFLAGS["zf"]}[status]
+        uc.reg_write(ux.UC_X86_REG_EFLAGS, eflags)
+    elif m == "str":
+        selector, = HELPERS[m]()
+        dest = name(ops[0])
+        if ops[0].size == 2:
+            uc.reg_write(reg(dest), selector)
+        else:  # zero-extended into the whole register; Unicorn keeps the upper half of eax
+            uc.reg_write(reg(lift.PARENT.get(dest, dest)), selector)
 
 
 def run_lifted(program, symbol, state, memory):
@@ -328,7 +469,8 @@ def differences(want, got, undefined, memory):
 def build(units, directory):
     """Compiles the units without and with optimization; their code, and symbol addresses."""
     declared = set().union(*(declared for _, _, _, declared in units.values()))
-    module = "\n".join(["@ram = external global [0 x i8]", *sorted(d for d in declared if "@x86_read_value" not in d), RUNTIME])
+    defined = set(re.findall(r"^define [^@]*(@[\w.]+)\(", RUNTIME, re.M))
+    module = "\n".join(["@ram = external global [0 x i8]", *sorted(d for d in declared if re.search(r"@[\w.]+", d).group(0) not in defined), RUNTIME])
     module += "\n".join(ir for _, ir, _, _ in units.values()) + "\n"
     (directory / "units.ll").write_text(module, encoding="utf-8")
     # -O2 is LLVM's optimizer on the IR, as lift --opt runs it, and then code generation
