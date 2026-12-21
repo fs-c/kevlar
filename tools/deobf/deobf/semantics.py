@@ -290,7 +290,11 @@ class Machine:
             flags = [] if one else ["of"]
             if name in ("shl", "shr", "sar", "shld", "shrd"):
                 flags.append("af")
-            if name in ("rol", "ror") and not (ops[-1].type == cx.X86_OP_IMM and 0 < ops[-1].imm < ops[0].size * 8):
+            # rotate() gives CF as the SDM does, for every count: when the masked count is not 0,
+            # the bit rotated in last, even when the rotation is by a multiple of the size (ror
+            # bl, 0x10 sets CF to bit 7 of bl). Triton, which runs rotates of memory, gets it
+            # wrong for those counts.
+            if name in ("rol", "ror") and ops[0].type != cx.X86_OP_REG and not (ops[-1].type == cx.X86_OP_IMM and 0 < ops[-1].imm < ops[0].size * 8):
                 flags.append("cf")
         else:
             flags = UNDEFINED_FLAGS.get(name, [])
