@@ -334,7 +334,7 @@ def build(units, directory):
     # -O2 is LLVM's optimizer on the IR, as lift --opt runs it, and then code generation
     # without optimization: the backend's optimizations are not what is being checked (and
     # LLVM 23's x86-fixup-bw-insts drops the upper bits of a register in t_a7ed4).
-    subprocess.run(["opt", "-O2", "-o", directory / "units-O2.bc", directory / "units.ll"], check=True)
+    subprocess.run(["opt", "-O2", "--vectorize-slp=false", "--vectorize-loops=false", "-o", directory / "units-O2.bc", directory / "units.ll"], check=True)
     programs = {}
     for level, source in (("0", "units.ll"), ("2", "units-O2.bc")):
         obj, elf = directory / f"units-O{level}.o", directory / f"units-O{level}.elf"

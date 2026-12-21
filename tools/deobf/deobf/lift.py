@@ -23,6 +23,7 @@ were not (they call @lift_failed) and 2 if a file cannot be read.
 import argparse
 import collections
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -155,6 +156,7 @@ class Function:
         self.image, self.resolver, self.jumps, self.entry = image, resolver, jumps, entry
         self.lines, self.number, self.declared, self.failed = [], 0, set(), []
         self.cut = None  # in a unit: called with the machine and the instruction that ends it
+        self.conditions = {}  # body of an outlined condition: its name
 
     def value(self):
         self.number += 1
@@ -323,6 +325,60 @@ class Function:
             raise LiftError(f"expression {node.getType()} is not lifted")
         return out
 
+    def outlined(self, node, names, memo, leader):
+        """The value of a condition, computed by a function of its own.
+
+        The function, `i1 @cond_LEADER(...)`, takes the values the condition reads (registers and
+        loads at the start of the segment, results of instructions) and touches nothing else, so
+        that a decompiler shows the condition as one call. Conditions that compute the same
+        thing from their arguments share one function.
+        """
+        found, seen, stack = {}, set(), [node]
+        while stack:
+            n = stack.pop()
+            if n.getType() == AST_NODE.REFERENCE:
+                e = n.getSymbolicExpression()
+                if e.getId() not in seen:
+                    seen.add(e.getId())
+                    stack.append(e.getAst())
+            elif n.getType() == AST_NODE.VARIABLE:
+                found[n.getSymbolicVariable().getId()] = n
+            elif n.isSymbolized() and n.getHash() not in seen:
+                seen.add(n.getHash())
+                stack += n.getChildren()
+        variables = sorted(found)
+        arguments = [self.expression(found[v], names, memo) for v in variables]  # made-up ones too
+        types = [f"i{found[v].getBitvectorSize()}" for v in variables]
+        lines, self.lines = self.lines, []
+        result = self.expression(node, {v: f"%a{i}" for i, v in enumerate(variables)}, {})
+        body, self.lines = self.lines, lines
+        # Name the values in order, so that the same computation reads the same.
+        numbers = {}
+        rename = lambda m: numbers.setdefault(m.group(0), f"%t{len(numbers)}")
+        text = re.sub(r"%v\d+", rename, "\n".join(body + [f"  ret i1 {result}"]))
+        if text not in self.conditions:
+            name = f"@cond_{leader:x}"
+            self.conditions[text] = name
+            parameters = ", ".join(f"{t} %a{i}" for i, t in enumerate(types))
+            self.declare(f"define internal i1 {name}({parameters}) noinline nounwind willreturn memory(none) {{\nentry:\n{text}\n}}")
+        v = self.value()
+        self.emit(f"{v} = call i1 {self.conditions[text]}({', '.join(f'{t} {a}' for t, a in zip(types, arguments))})")
+        return v
+
+    def condition_of(self, node, taken, fallthrough):
+        """The condition of rip = ite(condition, taken, fallthrough), and whether it is negated."""
+        while node.getType() == AST_NODE.REFERENCE:
+            node = node.getSymbolicExpression().getAst()
+        if node.getType() != AST_NODE.ITE:
+            return None
+        condition, then, other = node.getChildren()
+        if then.isSymbolized() or other.isSymbolized():
+            return None
+        to = {then.evaluate(), other.evaluate()}
+        if to != {self.image.base + taken, self.image.base + fallthrough}:
+            return None
+        return condition, then.evaluate() != self.image.base + taken
+
     # Registers.
 
     def slot(self, name):
@@ -355,10 +411,11 @@ class Function:
 
     # Segments: instructions between calls.
 
-    def segment(self, machine, end=None):
+    def segment(self, machine, end=None, outline=None):
         """Writes what a Segment did: its loads and stores in order, then the registers it leaves.
 
-        end, a Triton expression, is emitted too, before the registers change, and returned.
+        end, a Triton expression, is emitted too, before the registers change, and returned; with
+        outline (the block's leader), end is a condition, computed by a function of its own.
         """
         names, memo = {}, {}
         for variable, name in machine.inputs.items():
@@ -380,7 +437,12 @@ class Function:
                 p = self.value()
                 self.emit(f"{p} = getelementptr i8, ptr @ram, i64 {address}")
                 self.emit(f"store i{size * 8} {data}, ptr {p}, align 1")
-        result = self.expression(end, names, memo) if end is not None else None
+        if end is None:
+            result = None
+        elif outline is not None:
+            result = self.outlined(end, names, memo, outline)
+        else:
+            result = self.expression(end, names, memo)
         outputs = []
         for name in REGISTERS:
             node = machine.ctx.getRegisterAst(getattr(machine.ctx.registers, name))
@@ -452,6 +514,13 @@ class Function:
                 self.emit(f"br label %b_{one:x}")
                 return
             taken, fallthrough = block.next
+            found = self.condition_of(rip, taken, fallthrough)
+            if found is not None:
+                condition, negated = found
+                v = self.segment(machine, condition, outline=leader)
+                first, second = (fallthrough, taken) if negated else (taken, fallthrough)
+                self.emit(f"br i1 {v}, label %b_{first:x}, label %b_{second:x}")
+                return
             target = self.segment(machine, rip)
             v = self.value()
             self.emit(f"{v} = icmp eq i64 {target}, {self.image.base + taken}")
@@ -467,7 +536,7 @@ class Function:
             condition = self.jumps.get("conditions", {}).get(hex(leader))
             if status == "proven" and condition and machine.decides is not None:
                 # The address is computed from what decides it, which is all that matters now.
-                decides = self.segment(machine, machine.decides)
+                decides = self.segment(machine, machine.decides, outline=leader)
                 self.emit(f"br i1 {decides}, label %b_{condition['then']:x}, label %b_{condition['else']:x}")
                 return
             target = self.segment(machine, node)
@@ -510,19 +579,29 @@ class Function:
                     ran.extend(self.resolver.inline(direct_target(earlier)) or [])
             if decided and not ends:
                 raise LiftError("the unit ends before the jump that its condition decides")
+            choice = None  # (condition, address if it holds, address if not)
             if ends:
                 machine.step(insn)
                 ran.append(insn)
                 node = machine.ctx.getRegisterAst(machine.ctx.registers.rip)
                 if decided:
-                    condition, ast = self.jumps["conditions"][hex(leader)], machine.ctx.getAstContext()
+                    condition = self.jumps["conditions"][hex(leader)]
                     if machine.decides is None:
                         raise LiftError("the value of the condition does not reach the jump")
-                    to = lambda target: ast.bv(self.image.base + target, 64)
-                    node = ast.ite(machine.decides, to(condition["then"]), to(condition["else"]))
+                    choice = (machine.decides, condition["then"], condition["else"])
+                elif block.kind == "branch":
+                    taken, fallthrough = block.next
+                    found = self.condition_of(node, taken, fallthrough)
+                    if found is not None:
+                        choice = (found[0], *((fallthrough, taken) if found[1] else (taken, fallthrough)))
             else:
                 node = machine.ctx.getAstContext().bv(self.image.base + insn.rva, 64)
-            next_address = self.segment(machine, node)
+            if choice is not None:
+                holds = self.segment(machine, choice[0], outline=leader)
+                next_address = self.value()
+                self.emit(f"{next_address} = select i1 {holds}, i64 {self.image.base + choice[1]}, i64 {self.image.base + choice[2]}")
+            else:
+                next_address = self.segment(machine, node)
             self.emit(f"%next.p = getelementptr i8, ptr %state, i64 {NEXT}")
             self.emit(f"store i64 {next_address}, ptr %next.p")
 
@@ -602,7 +681,9 @@ def main(argv=None):
     function = Function(image, Resolver(image, 500, propagate=False), jumps, args.rva)
     ir = function.lift()
     if args.opt:
-        ir = subprocess.run(["opt", "-S", "-O2", "-"], input=ir, capture_output=True, text=True, check=True).stdout
+        # Without vectorizing: the SLP vectorizer turns independent 64-bit arithmetic, such as
+        # the hashes of opaque predicates, into SSE code that is much harder to read.
+        ir = subprocess.run(["opt", "-S", "-O2", "--vectorize-slp=false", "--vectorize-loops=false", "-"], input=ir, capture_output=True, text=True, check=True).stdout
     if args.output:
         args.output.write_text(ir, encoding="utf-8")
     else:

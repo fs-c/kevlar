@@ -145,7 +145,8 @@ that ran are checked.
 ## lift
 
 Lifts the function at an RVA to LLVM IR, along the jumps of a `resolve --json` result,
-and with `--opt` runs LLVM's `-O2` on it:
+and with `--opt` runs LLVM's `-O2` on it, without its vectorizers (they turn 64-bit arithmetic into
+SSE code that is much harder to read):
 
 ```sh
 mise exec -- python -m deobf lift --opt -o 7e940.ll ../../build/driver.sys jumps.json 0x7e940
@@ -156,6 +157,10 @@ it goes are written as IR. The registers live in a `%state` that the function ta
 addressed from `@ram`. Calls, and instructions Triton has no semantics for (`cpuid`, `vmread`,
 ...), become calls that take the state. Conditional jumps branch on their condition, computed
 jumps go to their proven targets, and those with a proven condition branch on it.
+
+The condition of each branch is computed by a function of its own, `i1 @cond_LEADER(...)`, that
+takes the values it reads and touches nothing else, so that a decompiler shows it as one call.
+Conditions that compute the same thing from their arguments share one function.
 
 ## check-lift
 
