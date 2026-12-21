@@ -1,6 +1,6 @@
 """Finds the inputs for which the conditions of two-way branches hold, by searching for them.
 
-Usage: python -m deobf points [--bits N] [--jobs N] [-o FILE] DRIVER JUMPS
+Usage: python -m deobf points [--bits N] [--multi-bits M] [--jobs N] [-o FILE] DRIVER JUMPS
 
 JUMPS is a file from resolve --json. In the driver looked at, a condition is mostly of the form
 ((H1(x) - K1) | (H2(y) - K2) | ...) == 0, or its negation: each conjunct compares a hash of one
@@ -10,13 +10,16 @@ either: some x may well have H1(x) == K1. What H1 hides is a point, the x that t
 looks for.
 
 For each branch, and each computed jump with a condition from resolve --conditions, this takes
-the side of its condition that splits into such conjuncts, makes each conjunct with one input (a
-register, or an 8-byte stack slot) a C function, checks that against predicates.Expr on random
-inputs, and runs it on every x with |x| < 2^N, as a 64-bit two's complement value: with the
-default of 32, every 32-bit value, zero- or sign-extended, which covers NTSTATUS codes. A conjunct
-that some x satisfies is a test of x, such as a bit test, and the values found are printed. One
-that none satisfies hides a point outside that range: a value as random as the constants of the
-hash, which the code never has. The branch is then taken to never go that way.
+the side of its condition that splits into such conjuncts, makes each conjunct a C function of
+its inputs (registers, and 8-byte words of memory, such as stack slots), checks that against
+predicates.Expr on random inputs, and runs it on 2^(N+1) values: with one input, every x with
+|x| < 2^N, as a 64-bit two's complement value (--bits, by default 32: every 32-bit value, zero-
+or sign-extended, which covers NTSTATUS codes); with several, 2^(M+1) values (--multi-bits, by
+default 26), every value of the inputs of a byte or less and the bits left shared out between
+the wider ones, such as |x|, |y| < 2^13. A conjunct that some values satisfy is a test, such as
+a bit test or x == y, and the values found are printed. One that none satisfies hides a point
+outside them: values as random as the constants of the hash, which the code never has. The
+branch is then taken to never go that way.
 
 That is an assumption, not a proof: the point exists, or may, and the code could have it.
 Running the driver tests it: check-jumps reports a branch that went the way it was taken to
@@ -26,7 +29,10 @@ can end with the same jump; the file has one entry for each jump, which is one-w
 all of them are presumed to go one way, and "presumed_blocks" has where each block goes, which
 lift uses.
 
-Prints a line for each branch with a conjunct of one input, and counts. Exits with 0, or 2 if a
+The search covers less of each input when there are several, so a presumption that rests only on
+conjuncts of several inputs is weaker; they are counted apart, and "presumed" lists the inputs.
+
+Prints a line for each branch with a conjunct that was searched, and counts. Exits with 0, or 2 if a
 file cannot be read or the C does not build or does not compute what Expr does.
 """
 
@@ -49,6 +55,8 @@ from .semantics import STACK, test_node
 
 SAMPLES = 8  # random inputs on which the C has to compute what Expr does
 MAX_HITS = 4  # inputs found per conjunct and thread
+MAX_INPUTS = 8
+MIN_BITS = 6  # of each input wider than a byte, below which a conjunct is not searched
 
 
 def plain(node):
@@ -82,18 +90,20 @@ def condition(resolver, leader):
 
 
 def leaf_maker(expr):
-    """The leaf callback of predicates.from_triton that makes each 8-byte stack slot one input."""
-    slots = {}
+    """The leaf callback of predicates.from_triton that makes the bytes Triton reads from memory
+    one input for each 8 aligned bytes: a stack slot, or what a pointer points to."""
+    words = {}
 
     def leaf(variable, width):
         address = variable.getOrigin()
-        if variable.getType() == SYMBOLIC.MEMORY_VARIABLE and abs(address - STACK) < 0x1000000 and width == 8:
+        if variable.getType() == SYMBOLIC.MEMORY_VARIABLE and width == 8:
             base = address & ~7
-            if base not in slots:
-                slots[base] = expr.make("var", 64, ("slot", base))
-                expr.variables[slots[base]] = ("slot", base - STACK)
+            if base not in words:
+                words[base] = expr.make("var", 64, ("memory", base))
+                on_stack = abs(base - STACK) < 0x1000000
+                expr.variables[words[base]] = ("slot", base - STACK) if on_stack else ("memory", base)
             low = (address - base) * 8
-            return expr.make("extract", 8, low + 7, low, slots[base])
+            return expr.make("extract", 8, low + 7, low, words[base])
         n = expr.make("var", width, variable.getId())
         expr.variables[n] = ("register", variable.getOrigin()) if variable.getType() == SYMBOLIC.REGISTER_VARIABLE else ("variable", variable.getId())
         return n
@@ -108,6 +118,8 @@ def input_name(machine, facts, kind, where):
         # Offsets from rsp at the start of the block; STACK stands for it unless facts know rsp.
         offset = where - facts.rsp if facts is not None and facts.rsp is not None else where
         return f"[rsp{offset:+#x}]"
+    if kind == "memory":
+        return "[pointer]"  # an address Triton chose for an unknown pointer: it means nothing
     return f"v{where}"
 
 
@@ -140,22 +152,30 @@ def examine(resolver, leader):
     facts = resolver.facts.get(leader)
     conjuncts = []
     for part, value in parts:
-        inputs = expr.inputs(part)
-        entry = {"inputs": sorted(input_name(machine, facts, *expr.variables[i]) for i in inputs)}
-        if len(inputs) == 1:
-            (var,) = inputs
-            try:
-                entry["c"] = predicates.to_c(expr, part, "F")
-            except predicates.Unsolved as error:
-                entry["why"] = str(error)
+        inputs = sorted(expr.inputs(part), key=lambda i: (expr.width(i), str(expr.variables[i])))
+        entry = {"inputs": [input_name(machine, facts, *expr.variables[i]) for i in inputs]}
+        if not inputs or len(inputs) > MAX_INPUTS:
+            entry["why"] = f"{len(inputs)} inputs"
+            conjuncts.append(entry)
+            continue
+        try:
+            entry["c"] = predicates.to_c(expr, part, "F", inputs)
+        except predicates.Unsolved as error:
+            entry["why"] = str(error)
+            conjuncts.append(entry)
+            continue
+        widths = [expr.width(i) for i in inputs]
+        known, _ = expr.known[part]
+        samples = []
+        for number in range(SAMPLES + 3):
+            if number < SAMPLES:
+                xs = [rng.getrandbits(w) for w in widths]
             else:
-                width = expr.width(var)
-                known, _ = expr.known[part]
-                entry["free_bits"] = max(expr.width(part), 1) - bin(known).count("1")
-                entry["hash"] = any(expr.nodes[n][0] == "mul" for n in expr.symbolic_nodes(part))
-                xs = [rng.getrandbits(width) for _ in range(SAMPLES)] + [0, 1, predicates.mask(width)]
-                entry.update(target=value, width=width, result_width=expr.width(part),
-                             samples=[(x, expr.evaluate(part, {var: x})) for x in xs])
+                xs = [[0, 1, predicates.mask(w)][number - SAMPLES] & predicates.mask(w) for w in widths]
+            samples.append((xs, expr.evaluate(part, dict(zip(inputs, xs)))))
+        entry.update(target=value, widths=widths, result_width=expr.width(part), samples=samples,
+                     free_bits=max(expr.width(part), 1) - bin(known).count("1"),
+                     hash=any(expr.nodes[n][0] == "mul" for n in expr.symbolic_nodes(part)))
         conjuncts.append(entry)
     return {
         "kind": resolver.blocks[leader].kind,
@@ -167,6 +187,31 @@ def examine(resolver, leader):
     }
 
 
+def domains(widths, bits):
+    """(first value, how many) for each input: 2^(bits + 1) values in all, two's complement
+    values around 0, as many bits of them for each input that is wider than a byte, and all
+    values of inputs of a byte or less. None if that leaves too few for the wide ones."""
+    narrow = sum(w for w in widths if w <= 8)
+    wide = [w for w in widths if w > 8]
+    each = (bits + 1 - narrow) // len(wide) if wide else 0
+    if wide and each < MIN_BITS:
+        return None
+    out = []
+    for w in widths:
+        if w <= 8 or each >= w:
+            out.append((0, 1 << w))
+        else:
+            out.append(((-(1 << (each - 1))) & predicates.mask(min(w, 64)), 1 << each))
+    return out
+
+
+def describe(domain, widths):
+    parts = []
+    for (first, count), w in zip(domain, widths):
+        parts.append(f"all {w}-bit values" if first == 0 and count == 1 << w else f"|v| < 2^{count.bit_length() - 2}")
+    return ", ".join(parts)
+
+
 HARNESS = r"""
 #include <pthread.h>
 #include <stdint.h>
@@ -174,42 +219,61 @@ HARNESS = r"""
 #include <stdlib.h>
 typedef unsigned __int128 u128;
 %(functions)s
-static int (*const holds[])(uint64_t) = { %(holds)s };
-static const unsigned widths[] = { %(widths)s };
-enum { THREADS = %(threads)d, HITS = %(hits)d };
-static int current; static uint64_t start, count;
-static uint64_t found[THREADS][HITS]; static int found_count[THREADS];
+static int (*const holds[])(const u128 *) = { %(holds)s };
+enum { THREADS = %(threads)d, HITS = %(hits)d, INPUTS = %(inputs)d, N = %(n)d };
+static const int inputs[N] = { %(counts)s };
+static const unsigned widths[N][INPUTS] = { %(widths)s };
+static const uint64_t firsts[N][INPUTS] = { %(firsts)s }, sizes[N][INPUTS] = { %(sizes)s };
+static int current;
+static u128 found[THREADS][HITS][INPUTS]; static int found_count[THREADS];
+
+static u128 input(int k, uint64_t i) {  /* the i-th value of input k: first + i, two's complement */
+  unsigned w = widths[current][k];
+  int64_t x = (int64_t)(firsts[current][k] + i);
+  u128 v = (u128)(__int128)x;  /* sign-extended, for inputs wider than 64 bits */
+  return w >= 128 ? v : v & (((u128)1 << w) - 1);
+}
 
 static void *search(void *argument) {
   long thread = (long)argument;
-  uint64_t m = widths[current] >= 64 ? ~0ULL : (1ULL << widths[current]) - 1;
-  for (uint64_t i = thread; i < count; i += THREADS) {
-    uint64_t x = (start + i) & m;
-    if (holds[current](x) && found_count[thread] < HITS) found[thread][found_count[thread]++] = x;
+  uint64_t total = 1;
+  for (int k = 0; k < inputs[current]; k++) total *= sizes[current][k];
+  u128 v[INPUTS];
+  for (uint64_t i = thread; i < total; i += THREADS) {
+    uint64_t rest = i;
+    for (int k = 0; k < inputs[current]; k++) { v[k] = input(k, rest %% sizes[current][k]); rest /= sizes[current][k]; }
+    if (holds[current](v) && found_count[thread] < HITS) {
+      for (int k = 0; k < inputs[current]; k++) found[thread][found_count[thread]][k] = v[k];
+      found_count[thread]++;
+    }
   }
   return 0;
 }
 
 int main(int argc, char **argv) {
-  if (argc == 2) {  /* "values": lines "function x", the value of each */
-    int i; unsigned long long x;
-    while (scanf("%%d %%llu", &i, &x) == 2) {
-      u128 v = 0;
+  if (argc == 2) {  /* "values": lines "function high low high low ...", the value of each */
+    int i;
+    while (scanf("%%d", &i) == 1) {
+      u128 v[INPUTS] = {0}, r = 0;
+      for (int k = 0; k < inputs[i]; k++) { unsigned long long h, l; scanf("%%llu %%llu", &h, &l); v[k] = (u128)h << 64 | l; }
       switch (i) { %(cases)s }
-      printf("%%llu %%llu\n", (unsigned long long)(v >> 64), (unsigned long long)v);
+      printf("%%llu %%llu\n", (unsigned long long)(r >> 64), (unsigned long long)r);
     }
     return 0;
   }
-  /* START COUNT: for each function, the inputs from START on, COUNT of them, that satisfy it */
-  start = strtoull(argv[1], 0, 0); count = strtoull(argv[2], 0, 0);
-  for (current = 0; current < %(n)d; current++) {
+  for (current = 0; current < N; current++) {  /* the inputs in the domains that satisfy each */
     pthread_t threads[THREADS];
     for (long t = 0; t < THREADS; t++) { found_count[t] = 0; pthread_create(&threads[t], 0, search, (void *)t); }
     for (int t = 0; t < THREADS; t++) pthread_join(threads[t], 0);
     printf("%%d", current);
     for (int t = 0; t < THREADS; t++)
-      for (int k = 0; k < found_count[t]; k++) printf(" %%llu", (unsigned long long)found[t][k]);
+      for (int h = 0; h < found_count[t]; h++) {
+        printf(" ");
+        for (int k = 0; k < inputs[current]; k++)
+          printf("%%s%%llx:%%llx", k ? "," : "", (unsigned long long)(found[t][h][k] >> 64), (unsigned long long)found[t][h][k]);
+      }
     printf("\n");
+    fflush(stdout);
   }
   return 0;
 }
@@ -220,19 +284,24 @@ class BuildError(Exception):
     pass
 
 
-def search(conjuncts, bits, threads, directory):
-    """The inputs found for each conjunct (dicts from examine) with |x| < 2^bits."""
+def search(conjuncts, threads, directory):
+    """The inputs found for each conjunct (dicts from examine, with "domain"), as tuples."""
     functions, holds, cases = [], [], []
+    pad = lambda values: "{" + ", ".join(values + ["0"] * (MAX_INPUTS - len(values))) + "}"
     for i, c in enumerate(conjuncts):
         rw = c["result_width"]
         t = "u128" if rw > 64 else "uint64_t" if rw else "int"
         target = f"(((u128){c['target'] >> 64:#x}ULL << 64) | {c['target'] & predicates.mask(64):#x}ULL)" if rw > 64 else f"{c['target']:#x}ULL"
-        functions.append(c["c"].replace(" F(", f" F{i}(") + f"static int H{i}(uint64_t x) {{ return F{i}(x) == ({t}){target}; }}\n")
+        functions.append(c["c"].replace(" F(", f" F{i}(") + f"static int H{i}(const u128 *v) {{ return F{i}(v) == ({t}){target}; }}\n")
         holds.append(f"H{i}")
-        cases.append(f"case {i}: v = F{i}(x); break;")
+        cases.append(f"case {i}: r = F{i}(v); break;")
     source = HARNESS % {
         "functions": "\n".join(functions), "holds": ", ".join(holds), "n": len(conjuncts), "threads": threads,
-        "hits": MAX_HITS, "widths": ", ".join(str(c["width"]) for c in conjuncts), "cases": " ".join(cases),
+        "hits": MAX_HITS, "inputs": MAX_INPUTS, "counts": ", ".join(str(len(c["widths"])) for c in conjuncts),
+        "widths": ", ".join(pad([str(w) for w in c["widths"]]) for c in conjuncts),
+        "firsts": ", ".join(pad([f"{f:#x}ULL" for f, _ in c["domain"]]) for c in conjuncts),
+        "sizes": ", ".join(pad([f"{n:#x}ULL" for _, n in c["domain"]]) for c in conjuncts),
+        "cases": " ".join(cases),
     }
     (directory / "points.c").write_text(source, encoding="utf-8")
     program = directory / "points"
@@ -241,20 +310,23 @@ def search(conjuncts, bits, threads, directory):
     except subprocess.CalledProcessError as error:
         raise BuildError(f"the search does not build: {error}") from error
     # The C has to compute what Expr does, or what it finds means nothing.
-    lines = "".join(f"{i} {x}\n" for i, c in enumerate(conjuncts) for x, _ in c["samples"])
+    lines = "".join(
+        f"{i} " + " ".join(f"{x >> 64} {x & predicates.mask(64)}" for x in xs) + "\n"
+        for i, c in enumerate(conjuncts) for xs, _ in c["samples"]
+    )
     values = iter(subprocess.run([program, "values"], input=lines, capture_output=True, text=True, check=True).stdout.split("\n"))
     for i, c in enumerate(conjuncts):
-        for x, want in c["samples"]:
+        for xs, want in c["samples"]:
             high, low = map(int, next(values).split())
             got = (high << 64 | low) & (predicates.mask(c["result_width"]) if c["result_width"] else 1)
             if got != want:
-                raise BuildError(f"the C of conjunct {i} gives {got:#x} for {x:#x}, Expr {want:#x}")
+                raise BuildError(f"the C of conjunct {i} gives {got:#x} for {[hex(x) for x in xs]}, Expr {want:#x}")
     hits = collections.defaultdict(set)
-    for start in (0, (1 << 64) - (1 << bits)):
-        out = subprocess.run([program, str(start), str(1 << bits)], capture_output=True, text=True, check=True).stdout
-        for line in out.splitlines():
-            index, *xs = line.split()
-            hits[int(index)].update(int(x) for x in xs)
+    out = subprocess.run([program], capture_output=True, text=True, check=True).stdout
+    for line in out.splitlines():
+        index, *found = line.split()
+        for tuple_ in found:
+            hits[int(index)].add(tuple(int(h, 16) << 64 | int(l, 16) for h, l in (v.split(":") for v in tuple_.split(","))))
     return [sorted(hits[i]) for i in range(len(conjuncts))]
 
 
@@ -263,6 +335,7 @@ def main(argv=None):
     parser.add_argument("driver")
     parser.add_argument("jumps", type=Path)
     parser.add_argument("--bits", type=int, default=32)
+    parser.add_argument("--multi-bits", type=int, default=26)
     parser.add_argument("--jobs", type=int, default=1)
     parser.add_argument("-o", "--output", type=Path)
     args = parser.parse_args(argv)
@@ -276,49 +349,56 @@ def main(argv=None):
     leaders = sorted(set(l for l, s in resolver.sides.items() if len(s) > 1) | set(resolver.two_way()))
     examined = dict(zip(leaders, parallel_map(examine, resolver, leaders, args.jobs)))
     # Each distinct conjunct is searched once.
-    distinct, places = {}, collections.defaultdict(list)
+    distinct = {}
     for leader, found in examined.items():
         for c in (found or {}).get("conjuncts", []):
             if "c" in c:
-                key = (c["c"], c["target"], c["result_width"])
-                distinct.setdefault(key, c)
-                places[key].append(leader)
+                c["domain"] = domains(c["widths"], args.bits if len(c["widths"]) == 1 else args.multi_bits)
+                c["key"] = (c["c"], c["target"], c["result_width"])
+                if c["domain"] is not None:
+                    distinct.setdefault(c["key"], c)
     keys = list(distinct)
     try:
         with tempfile.TemporaryDirectory() as directory:
-            hits = search([distinct[k] for k in keys], args.bits, max(args.jobs, 1), Path(directory))
+            hits = search([distinct[k] for k in keys], max(args.jobs, 1), Path(directory))
     except BuildError as error:
         print(error, file=sys.stderr)
         return 2
-    found_for = {k: h for k, h in zip(keys, hits)}
+    found_for = dict(zip(keys, hits))
     lines, never_goes, counts = {}, {}, collections.Counter()  # never_goes: leader: (found, conjunct)
     for leader, found in sorted(examined.items()):
         if not found:
             continue
-        searched = [c for c in found["conjuncts"] if "c" in c]
+        searched = [c for c in found["conjuncts"] if c.get("domain")]
         if not searched:
-            counts["no conjunct of one input"] += 1
+            counts["no conjunct searched"] += 1
             continue
-        never = [c for c in searched if not found_for[(c["c"], c["target"], c["result_width"])]]
+        never = [c for c in searched if not found_for[c["key"]]]
         described = []
         for c in searched:
-            xs = found_for[(c["c"], c["target"], c["result_width"])]
-            text = " ".join(hex(x) for x in xs[:6]) + (" ..." if len(xs) > 6 else "") if xs else "none"
+            xs = found_for[c["key"]]
+            show = (lambda t: hex(t[0])) if len(c["inputs"]) == 1 else (lambda t: "(" + ", ".join(hex(x) for x in t) + ")")
+            text = " ".join(show(t) for t in xs[:6]) + (" ..." if len(xs) > 6 else "") if xs else "none"
             if xs and c["hash"] and c["free_bits"] <= args.bits + 8:
-                # A hash of so few bits matches some x in the range by chance.
+                # A hash of so few bits matches some values in the domain by chance.
                 text += f" (compares {c['free_bits']} bits: may be chance)"
-            described.append(f"{c['inputs'][0]}: {text}")
+            described.append(f"{', '.join(c['inputs'])}: {text}")
         if never and found["random"] != [found["other"]]:
             # Random inputs should take the other side; if not, something here is wrong.
             lines[leader] = f"random inputs go to {', '.join(hex(t) for t in found['random'])}: left two-way"
             counts["left two-way: random inputs disagree"] += 1
             continue
         if never:
+            # The evidence is weaker when every conjunct without values has several inputs: the
+            # values searched are a smaller part of each.
+            never.sort(key=lambda c: len(c["inputs"]))
             never_goes[leader] = (found, never[0])
+            if len(never[0]["inputs"]) > 1:
+                counts["presumed only through conjuncts of several inputs"] += 1
             lines[leader] = f"never goes to {found['goes']:#x}: {'; '.join(described)}"
         else:
             lines[leader] = f"goes to {found['goes']:#x} for: {'; '.join(described)}"
-            counts["every conjunct of one input has values"] += 1
+            counts["every conjunct searched has values"] += 1
     # The jumps file has one entry for each jump instruction, and blocks from different
     # leaders can end with the same one: it goes one way only if all of them are presumed to.
     by_site = collections.defaultdict(list)
@@ -334,12 +414,13 @@ def main(argv=None):
             continue
         presumed[hex(found["site"])] = {
             "leaders": [hex(l) for l in sharing], "kind": found["kind"], "never": found["goes"],
-            "keep": found["other"], "input": c["inputs"][0], "target": hex(c["target"]), "searched": f"|x| < 2^{args.bits}",
+            "keep": found["other"], "inputs": c["inputs"], "target": hex(c["target"]),
+            "searched": describe(c["domain"], c["widths"]),
         }
     for leader, line in sorted(lines.items()):
         print(f"{leader:#x}: {line}")
-    print(f"{len(examined)} two-way branches and jumps, {len(keys)} distinct conjuncts of one input searched with "
-          f"|x| < 2^{args.bits}: {dict(counts)}", file=sys.stderr)
+    print(f"{len(examined)} two-way branches and jumps, {len(keys)} distinct conjuncts searched, 2^{args.bits + 1} "
+          f"values each, 2^{args.multi_bits + 1} for several inputs: {dict(counts)}", file=sys.stderr)
     if args.output:
         out = dict(jumps)
         out["one_way"], out["jumps"] = dict(jumps["one_way"]), {k: dict(v) for k, v in jumps["jumps"].items()}

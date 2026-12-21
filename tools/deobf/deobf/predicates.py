@@ -24,8 +24,8 @@ none of them satisfies the predicate, it can never hold; if one does, the predic
 those inputs, which then are what a comparison of the code before obfuscation compared with.
 
 In the driver looked at, this solves few of the real conjuncts: most hashes have steps that are
-not affine (t * rol(t, 32), sums of two chains of one input). to_c writes a conjunct of one
-input as C, which points.py runs on a range of inputs instead.
+not affine (t * rol(t, 32), sums of two chains of one input). to_c writes a conjunct as C, a
+function of its inputs, which points.py runs on a range of them instead.
 """
 
 import random
@@ -786,16 +786,16 @@ def c_type(width):
     return "uint64_t" if width <= 64 else "u128"
 
 
-def to_c(expr, root, name):
-    """C for root as `TYPE name(uint64_t x)`, a function of its one input; the C evaluates as
-    evaluate() does. Raises Unsolved for operations it has no C for."""
-    inputs = expr.inputs(root)
-    if len(inputs) != 1:
-        raise Unsolved("not one input")
-    (var,) = inputs
-    if expr.width(var) > 64:
-        raise Unsolved("an input wider than 64 bits")
-    lines, names = [], {var: "x"}
+def to_c(expr, root, name, inputs):
+    """C for root as `TYPE name(const u128 *v)`, a function of its inputs, the variable nodes in
+    inputs, whose values are v[0], v[1], ...; the C evaluates as evaluate() does. Raises
+    Unsolved for operations it has no C for."""
+    if any(expr.width(i) > 128 for i in inputs):
+        raise Unsolved("an input wider than 128 bits")
+    lines, names = [], {}
+    for k, var in enumerate(inputs):
+        names[var] = f"x{k}"
+        lines.append(f"  {c_type(expr.width(var))} x{k} = ({c_type(expr.width(var))})v[{k}];")
     order = list(reversed(expr.symbolic_nodes(root)))  # children first
     for node in order:
         if node in names:
@@ -856,7 +856,7 @@ def to_c(expr, root, name):
         names[node] = v
         lines.append(f"  {'int' if not width else t} {v} = {'' if not width else '(' + t + ')('}{body}{'' if not width else f') & {m}'};")
     rt = "int" if not expr.width(root) else c_type(expr.width(root))
-    return f"static inline {rt} {name}(uint64_t x) {{\n" + "\n".join(lines) + f"\n  return {names[root]};\n}}\n"
+    return f"static inline {rt} {name}(const u128 *v) {{\n" + "\n".join(lines) + f"\n  return {names[root]};\n}}\n"
 
 
 def const(expr, node):
