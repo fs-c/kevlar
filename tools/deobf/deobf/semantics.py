@@ -67,7 +67,10 @@ class Machine:
         self.havocked = collections.Counter()
         for name in GENERAL + XMM + FLAGS:
             self.forget(name)
+        # Where rsp is not known from the entry, STACK stands for an unknown frame: its offsets
+        # are not offsets from the entry, so facts() does not report them.
         self.ctx.setConcreteRegisterValue(self.ctx.registers.rsp, STACK)
+        self.framed = facts is not None and facts.rsp is not None
         if facts:
             self.assume(facts)
 
@@ -93,7 +96,7 @@ class Machine:
             if not node.isSymbolized():
                 registers.append((name, node.evaluate()))
         rsp = self.ctx.getRegisterAst(self.ctx.registers.rsp)
-        if rsp.isSymbolized():
+        if rsp.isSymbolized() or not self.framed:
             return Facts(tuple(registers), None, ())
         stack = []
         for address in sorted(self.known):

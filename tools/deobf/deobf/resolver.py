@@ -259,24 +259,30 @@ class Resolver:
     def find_facts(self):
         """The Facts at the start of each block, from all blocks that lead there.
 
-        Starts from the entries and iterates until nothing changes. A block that nothing found
-        leads to starts with nothing known.
+        Starts from the entries and iterates until nothing changes. A block that cannot be
+        reached from them starts with nothing known.
         """
+        # Only blocks that can be reached from an entry lead anywhere: a block that a side
+        # found impossible left behind does not.
+        reached, stack = set(), sorted(self.entries & self.blocks.keys())
+        while stack:
+            leader = stack.pop()
+            if leader not in reached:
+                reached.add(leader)
+                stack += [t for t in self.successors(leader) if t in self.blocks]
         before = collections.defaultdict(set)
-        for leader in self.blocks:
+        for leader in reached:
             for target in self.successors(leader):
                 if target in self.blocks:
                     before[target].add(leader)
         unknown = Facts((), None, ())
-        start, end = {}, {}
+        start = {leader: unknown for leader in self.blocks if leader not in reached}
+        end = {}
         queue = collections.deque(sorted(self.entries & self.blocks.keys()))
-        queue += sorted(leader for leader in self.blocks if not before[leader] and leader not in self.entries)
         while queue:
             leader = queue.popleft()
             if leader in self.entries:
                 facts = ENTRY
-            elif not before[leader]:
-                facts = unknown
             else:
                 ways = [end[p] for p in before[leader] if p in end]
                 facts = ways[0]
@@ -305,8 +311,8 @@ class Resolver:
 
     def last_point(self, leader):
         """Where run_once() should stop to see the whole block: before its last instruction."""
-        block = self.blocks[leader]
-        return len(block.insns) - 1 if block.insns[-1].mnemonic == "call" else None
+        insns = self.block(leader).insns
+        return len(insns) - 1 if insns[-1].mnemonic == "call" else None
 
     def refine(self, pending):
         """Finds the Facts and looks again at what they could change. True if something did."""
