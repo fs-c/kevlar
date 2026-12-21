@@ -4,6 +4,7 @@ Commands:
   resolve      find where computed jumps and calls go, and what decides them (resolve.py)
   lift         lift a function to LLVM IR along what resolve found (lift.py)
   check-lift   check lifted code against the driver's code in Unicorn (check_lift.py)
+  check-frame  check that a function's own stack frame computes what the shared one does (check_frame.py)
   points       search for the inputs that conditions compare hashes of (points.py)
   check-jumps  check what resolve found against a KEVLAR run (check_jumps.py; Python only)
 
@@ -13,7 +14,7 @@ Commands:
 import importlib
 import sys
 
-COMMANDS = {"resolve": "resolve", "lift": "lift", "check-lift": "check_lift", "check-jumps": "check_jumps", "points": "points"}
+COMMANDS = {"resolve": "resolve", "lift": "lift", "check-lift": "check_lift", "check-frame": "check_frame", "check-jumps": "check_jumps", "points": "points"}
 
 
 def main():

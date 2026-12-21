@@ -201,6 +201,31 @@ exit:
   ret ptr %to
 }
 
+define ptr @memmove(ptr %to, ptr %from, i64 %size) #0 {
+entry:
+  %t = ptrtoint ptr %to to i64
+  %f = ptrtoint ptr %from to i64
+  %ahead = sub i64 %t, %f
+  %overlaps = icmp ult i64 %ahead, %size
+  br i1 %overlaps, label %back, label %forward
+forward:
+  %r = call ptr @memcpy(ptr %to, ptr %from, i64 %size)
+  ret ptr %to
+back:
+  %j = phi i64 [ %size, %entry ], [ %k, %body ]
+  %done = icmp eq i64 %j, 0
+  br i1 %done, label %exit, label %body
+body:
+  %k = sub i64 %j, 1
+  %q = getelementptr i8, ptr %from, i64 %k
+  %byte = load volatile i8, ptr %q
+  %p = getelementptr i8, ptr %to, i64 %k
+  store volatile i8 %byte, ptr %p
+  br label %back
+exit:
+  ret ptr %to
+}
+
 attributes #0 = { "no-builtins" }
 """.replace("STATE", str(STATE + lift.NEXT + 8))
 

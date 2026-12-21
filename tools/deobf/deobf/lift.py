@@ -1,6 +1,6 @@
 """Lifts a function of an obfuscated driver to LLVM IR, along the jumps that resolve found.
 
-Usage: python -m deobf lift [--opt] [-o FILE] DRIVER JUMPS RVA
+Usage: python -m deobf lift [--opt] [--shared-frame] [-o FILE] DRIVER JUMPS RVA
 
 JUMPS is a file from resolve --json that covers the function at RVA, or from points -o, whose
 branches presumed to go one way go there. Each block is run
@@ -20,6 +20,12 @@ iretq change them. Memory is addressed from `@ram`, so that LLVM can tell [rsp+8
 [rsp+16]. Conditions and arithmetic are as the processor computes them; --opt runs LLVM's -O2 on
 the result, which removes much of what obfuscation added.
 
+The stack below rsp at the entry is the function's own: an alloca, `%frame`, where no address of
+it leaves the function (see Frame), so that LLVM can drop the stores to it that nothing reads.
+Calls see the OUTGOING bytes above their rsp, copied to @ram before and back after; that is the
+Windows x64 ABI's assumption, and check-frame tests the rest. --shared-frame keeps the frame in
+@ram. rep movs and rep stos with a known count are one memmove or memset, taking DF to be 0.
+
 Writes the IR to FILE or to standard output. Exits with 0 if every block was lifted, 1 if some
 were not (they call @lift_failed) and 2 if a file cannot be read.
 """
@@ -36,9 +42,10 @@ import pefile
 from capstone import x86_const as cx
 from triton import AST_NODE, EXCEPTION, MODE, Instruction, MemoryAccess
 
+from . import analysis
 from .image import Image, direct_target
 from .resolver import Resolver
-from .semantics import FLAGS, GENERAL, IMPORTS, Machine, UNKNOWN_RESULTS, XMM, test_node
+from .semantics import FLAGS, GENERAL, IMPORTS, Machine, UNKNOWN_RESULTS, XMM, repeats, test_node
 
 REGISTERS = GENERAL + ["rsp", "gs"] + XMM + FLAGS
 STATE_SLOT = 16  # bytes per register in the state
@@ -56,6 +63,48 @@ PARENT = {f"e{r}": f"r{r}" for r in ("ax", "bx", "cx", "dx", "si", "di", "bp", "
 # Registers that a call to the state keeps, by instruction; calls to functions keep both.
 KEEPS = {"swapgs": ("rsp",), "wrmsr": ("rsp",), "iretq": ("gs",)}
 STACK_OPS = {"push": -1, "pushfq": -1, "pop": 1, "popfq": 1, "ret": 1, "call": -1}
+
+
+def strip(node):
+    while node.getType() == AST_NODE.REFERENCE:
+        node = node.getSymbolicExpression().getAst()
+    return node
+
+
+def affine(node):
+    """A 64-bit Triton expression as ({term: coefficient}, constant), modulo 2^64, where the
+    terms are variables and the hashes of subexpressions that are not sums."""
+    node = strip(node)
+    kind = node.getType()
+    if kind == AST_NODE.BV:
+        return {}, node.evaluate()
+    if kind in (AST_NODE.BVADD, AST_NODE.BVSUB):
+        (a, x), (b, y) = (affine(child) for child in node.getChildren())
+        sign = 1 if kind == AST_NODE.BVADD else -1
+        terms = dict(a)
+        for term, coefficient in b.items():
+            terms[term] = (terms.get(term, 0) + sign * coefficient) % 2**64
+        return {t: c for t, c in terms.items() if c}, (x + sign * y) % 2**64
+    if kind == AST_NODE.VARIABLE:
+        return {("variable", node.getSymbolicVariable().getId()): 1}, 0
+    return {("node", node.getHash()): 1}, 0
+
+
+def offset_from(node, variable):
+    """c if a 64-bit expression is the variable plus the constant c (signed), else None."""
+    terms, constant = affine(node)
+    if terms != {("variable", variable): 1}:
+        return None
+    return constant - 2**64 if constant >= 2**63 else constant
+
+
+def difference(a, b):
+    """a - b as a signed constant, if it is one, else None."""
+    (ta, ca), (tb, cb) = affine(a), affine(b)
+    if ta != tb:
+        return None
+    d = (ca - cb) % 2**64
+    return d - 2**64 if d >= 2**63 else d
 
 
 class LiftError(Exception):
@@ -168,6 +217,59 @@ class Segment(Machine):
     def unsupported(self, insn, stores):
         raise LiftError(f"Triton cannot run {insn.mnemonic} {insn.ops}")
 
+    def step(self, insn):
+        if repeats(insn) and self.block_move(insn):
+            return None
+        return super().step(insn)
+
+    def block_move(self, insn):
+        """rep movs and rep stos with a known count as one copy or fill: True if so.
+
+        Copies forward, as DF = 0 says (lift takes DF to be 0, as the Windows x64 ABI does at
+        calls). That is memmove but where the destination starts inside the source, which is not
+        made one copy; neither is a fill of a value whose bytes differ.
+        """
+        words = insn.mnemonic.split()
+        if words[0] != "rep" or not words[1].startswith(("movs", "stos")):
+            return False
+        regs = self.ctx.registers
+        count = self.ctx.getRegisterAst(regs.rcx)
+        if count.isSymbolized() or insn.raw.operands[0].mem.base != cx.X86_REG_RDI:
+            return False
+        if words[1].startswith("movs") and insn.raw.operands[1].mem.base != cx.X86_REG_RSI:
+            return False
+        size = insn.raw.operands[0].size
+        total = count.evaluate() * size
+        ast = self.ctx.getAstContext()
+        rdi = self.ctx.getRegisterAst(regs.rdi)
+        if words[1].startswith("movs"):
+            rsi = self.ctx.getRegisterAst(regs.rsi)
+            apart = difference(rdi, rsi)
+            if apart is None or 0 < apart < total:
+                return False
+            if total:
+                self.events.append(("copy", rdi, rsi, total))
+            self.set_register(regs.rsi, ast.bvadd(rsi, ast.bv(total, 64)))
+        else:
+            value = self.ctx.getRegisterAst(regs.rax)
+            byte = ast.extract(7, 0, value)
+            if size > 1:
+                if value.isSymbolized():
+                    return False
+                v = value.evaluate() & ((1 << size * 8) - 1)
+                if v != (v & 0xFF) * int.from_bytes(b"\x01" * size, "little"):
+                    return False
+            if total:
+                self.events.append(("fill", rdi, byte, total))
+        self.set_register(regs.rdi, ast.bvadd(rdi, ast.bv(total, 64)))
+        self.set_register(regs.rcx, ast.bv(0, 64))
+        self.skip(insn)
+        return True
+
+    def set_register(self, reg, node):
+        self.ctx.setConcreteRegisterValue(reg, node.evaluate())
+        self.ctx.assignSymbolicExpressionToRegister(self.ctx.newSymbolicExpression(node), reg)
+
     def helper(self, insn):
         """An instruction whose results the processor decides, as a call: it takes exactly the
         values the instruction reads and gives those it writes (Intel SDM, 64-bit mode).
@@ -226,6 +328,177 @@ class Segment(Machine):
         self.skip(insn)
 
 
+OUTGOING = 0x100  # bytes above its rsp that a callee may read and write: home space, stack arguments
+
+
+class Frame:
+    """The function's stack frame, below rsp at its entry, as an alloca of its own.
+
+    Memory is @ram, and a call may read and write all of it, so LLVM keeps every store to the
+    stack that a call could see, which is every store before a call. The frame is the
+    function's own, though: a callee sees the stack above its rsp, its arguments
+    (OUTGOING bytes, by the Windows x64 ABI), and what pointers it is given lead to. Where no
+    address of the frame leaves the function, in a register at a call or stored outside the
+    frame, the frame is an alloca, the arguments are copied to @ram before each call and back
+    after it, and LLVM removes the stores that nothing reads.
+
+    Before lift writes IR, it runs every block to find out (analysing): which registers may
+    hold an address of the frame at the start of each block, and at what offset from rsp at
+    the entry, if one; which bytes of the frame may hold one; whether one escapes; and how deep
+    the frame goes. rsp at the start of a block is what resolve's facts say, if they know it.
+    Values computed with other than + and - (and select, masks and extensions) are taken not to
+    be addresses: obfuscation hashes rsp, but does not use the result as a pointer.
+    """
+
+    def __init__(self, facts):
+        self.facts = facts
+        self.analysing = True
+        self.lowest = 0  # the lowest byte accessed, from rsp at the entry
+        self.size = 0
+        self.escapes = False
+        self.spilled = set()  # bytes of the frame that may hold an address of it
+        self.derived_in = {}  # leader: {register: offset from rsp at the entry, or None}
+        self.changed = False
+        self.derived = {}  # at the current point: register: offset, or None
+        self.loads = {}  # variable of a load: (offset of its address or None, whether it may be in the frame)
+
+    @property
+    def rsp(self):
+        return self.derived.get("rsp")
+
+    def start(self, leader):
+        facts = self.facts.get(leader)
+        self.derived = dict(self.derived_in.get(leader, {}))
+        self.derived["rsp"] = facts.rsp if facts is not None else None
+        self.loads = {}
+
+    def end(self, successors):
+        """Hands what holds at the end of a block on to the blocks it goes to."""
+        if not self.analysing:
+            return
+        out = {r: o for r, o in self.derived.items() if r != "rsp"}
+        for leader in successors:
+            known = self.derived_in.setdefault(leader, {})
+            for r, o in out.items():
+                if r not in known:
+                    known[r] = o
+                    self.changed = True
+                elif known[r] != o and known[r] is not None:
+                    known[r] = None
+                    self.changed = True
+
+    def offset(self, machine, node):
+        """An address as an offset from rsp at the entry, where it is one."""
+        terms, constant = affine(node)
+        if len(terms) != 1:
+            return None
+        ((kind, ident), coefficient), = terms.items()
+        if kind != "variable" or coefficient != 1:
+            return None
+        base = self.derived.get(machine.inputs.get(ident), None) if ident in machine.inputs else None
+        if base is None:
+            return None
+        c = constant - 2**64 if constant >= 2**63 else constant
+        return base + c
+
+    def is_derived(self, machine, node, memo=None):
+        """Whether an expression may be an address in the frame."""
+        memo = {} if memo is None else memo
+        node = strip(node)
+        key = node.getHash()
+        if key in memo:
+            return memo[key]
+        memo[key] = False
+        kind, kids = node.getType(), node.getChildren()
+        if kind == AST_NODE.VARIABLE:
+            ident = node.getSymbolicVariable().getId()
+            if ident in machine.inputs:
+                result = machine.inputs[ident] in self.derived
+            elif ident in self.loads:
+                offset, size, maybe = self.loads[ident]
+                result = (any(b in self.spilled for b in range(offset, offset + size)) if offset is not None
+                          else maybe and bool(self.spilled))
+            else:
+                result = False
+        elif kind in (AST_NODE.BVADD, AST_NODE.BVAND, AST_NODE.BVOR):
+            result = any(self.is_derived(machine, k, memo) for k in kids)
+        elif kind == AST_NODE.BVSUB:
+            result = self.is_derived(machine, kids[0], memo)
+        elif kind == AST_NODE.ITE:
+            result = self.is_derived(machine, kids[1], memo) or self.is_derived(machine, kids[2], memo)
+        elif kind in (AST_NODE.ZX, AST_NODE.SX, AST_NODE.EXTRACT):
+            result = self.is_derived(machine, kids[-1], memo)
+        else:
+            result = False
+        memo[key] = result
+        return result
+
+    def access(self, machine, node, size, variable=None):
+        """Where an access goes: ("frame", offset), ("ram", None) or ("either", None)."""
+        offset = self.offset(machine, node)
+        derived = offset is not None or self.is_derived(machine, node)
+        if variable is not None:
+            self.loads[variable] = (offset, size, derived)
+        if offset is not None and offset < 0:
+            self.lowest = min(self.lowest, offset)
+            return "frame", offset
+        if offset is not None or not derived:
+            return "ram", None
+        return "either", None
+
+    def mark(self, offset, size):
+        new = set(range(offset, offset + size)) - self.spilled
+        if new:
+            self.spilled |= new
+            self.changed = True
+
+    def escape(self):
+        if not self.escapes:
+            self.escapes = self.changed = True
+
+    def store(self, machine, node, value, size):
+        """A store of an address of the frame keeps it in the frame or lets it escape."""
+        if not self.analysing or not self.is_derived(machine, value):
+            return
+        pointee = self.offset(machine, value)
+        if pointee is not None and pointee >= 0:
+            return  # an address of the caller's stack, not of the frame
+        offset = self.offset(machine, node)
+        if offset is not None and offset + size <= 0:
+            self.mark(offset, size)
+        else:
+            self.escape()
+
+    def copy(self, machine, to, source, size):
+        if not self.analysing:
+            return
+        source_offset = self.offset(machine, source)
+        if source_offset is not None:
+            holds = any(b in self.spilled for b in range(source_offset, source_offset + size))
+        else:
+            holds = self.is_derived(machine, source) and bool(self.spilled)
+        if holds:
+            offset = self.offset(machine, to)
+            if offset is not None and offset + size <= 0:
+                self.mark(offset, size)
+            else:
+                self.escape()
+
+    def after(self, machine):
+        """The registers at the end of a segment."""
+        derived = {}
+        for name in REGISTERS:
+            node = machine.ctx.getRegisterAst(getattr(machine.ctx.registers, name))
+            if self.is_derived(machine, node):
+                derived[name] = self.offset(machine, node)
+        self.derived = derived
+
+    def call(self):
+        """At a call: an address of the frame in a register escapes."""
+        if self.analysing and any(r != "rsp" and (o is None or o < 0) for r, o in self.derived.items()):
+            self.escape()
+
+
 class Function:
     """LLVM IR for one function, built block by block."""
 
@@ -234,6 +507,8 @@ class Function:
         self.lines, self.number, self.declared, self.failed = [], 0, set(), []
         self.cut = None  # in a unit: called with the machine and the instruction that ends it
         self.conditions = {}  # body of an outlined condition: its name
+        self.frame = None  # a Frame while lift writes the whole function with a frame of its own
+        self.frame_size = 0  # of the frame of its own that the last lift gave the function
 
     def value(self):
         self.number += 1
@@ -468,6 +743,44 @@ class Function:
         index = REGISTERS.index(name)
         return f"%slot.{name}", f"i{bits(name)}", index * STATE_SLOT
 
+    def pointer(self, machine, node, size, names, memo, variable=None):
+        """A pointer to the memory that an access at a Triton address goes to."""
+        where, offset = ("ram", None) if self.frame is None else self.frame.access(machine, node, size, variable)
+        v = self.value()
+        if where == "frame":
+            if offset + size > 0:
+                raise LiftError("an access crosses the top of the frame")
+            self.emit(f"{v} = getelementptr i8, ptr %frame, i64 {offset + self.frame.size}")
+            return v
+        address = self.expression(node, names, memo)
+        self.emit(f"{v}.r = getelementptr i8, ptr @ram, i64 {address}")
+        if where == "ram":
+            return f"{v}.r"
+        # An address that may or may not be in the frame, as with a pointer from an earlier
+        # block whose offset differs between the ways in.
+        self.emit(f"{v}.o = sub i64 {address}, %frame.base")
+        self.emit(f"{v}.in = icmp ult i64 {v}.o, {self.frame.size}")
+        self.emit(f"{v}.f = getelementptr i8, ptr %frame, i64 {v}.o")
+        self.emit(f"{v} = select i1 {v}.in, ptr {v}.f, ptr {v}.r")
+        return v
+
+    def frame_copy(self, out):
+        """Copies the stack a callee may see to @ram (out) or back. All of the frame where rsp is
+        not known."""
+        frame = self.frame
+        if frame is None or frame.analysing:
+            return
+        low, high = (-frame.size, 0) if frame.rsp is None else (max(frame.rsp, -frame.size), min(frame.rsp + OUTGOING, 0))
+        if high <= low:
+            return
+        v = self.value()
+        self.emit(f"{v}.a = add i64 %rsp.entry, {low}")
+        self.emit(f"{v}.r = getelementptr i8, ptr @ram, i64 {v}.a")
+        self.emit(f"{v}.f = getelementptr i8, ptr %frame, i64 {low + frame.size}")
+        to, source = (f"{v}.r", f"{v}.f") if out else (f"{v}.f", f"{v}.r")
+        self.declare("declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)")
+        self.emit(f"call void @llvm.memcpy.p0.p0.i64(ptr align 1 {to}, ptr align 1 {source}, i64 {high - low}, i1 false)")
+
     def sync_out(self):
         for name in REGISTERS:
             local, t, offset = self.slot(name)
@@ -488,11 +801,15 @@ class Function:
 
     def call(self, name, *arguments, keep=("rsp", "gs")):
         """A call that may read and change all registers and memory, but for those it keeps."""
+        if self.frame is not None:
+            self.frame.call()
+        self.frame_copy(out=True)
         self.sync_out()
         args = "".join(f", i64 {a}" for a in arguments)
         self.declare(f"declare void @{name}(ptr{', i64' * len(arguments)})")
         self.emit(f"call void @{name}(ptr %state{args})")
         self.sync_in(keep)
+        self.frame_copy(out=False)
 
     # Segments: instructions between calls.
 
@@ -528,17 +845,28 @@ class Function:
                     names[variable] = f"{v}.{number}"
             elif event[0] == "load":
                 _, variable, node, size = event
-                address = self.expression(node, names, memo)
+                p = self.pointer(machine, node, size, names, memo, variable)
                 v = self.value()
-                self.emit(f"{v}.p = getelementptr i8, ptr @ram, i64 {address}")
-                self.emit(f"{v} = load i{size * 8}, ptr {v}.p, align 1")
+                self.emit(f"{v} = load i{size * 8}, ptr {p}, align 1")
                 names[variable] = v
-            else:
+            elif event[0] == "store":
                 _, node, value, size = event
-                address, data = self.expression(node, names, memo), self.expression(value, names, memo)
-                p = self.value()
-                self.emit(f"{p} = getelementptr i8, ptr @ram, i64 {address}")
-                self.emit(f"store i{size * 8} {data}, ptr {p}, align 1")
+                if self.frame is not None:
+                    self.frame.store(machine, node, value, size)
+                p = self.pointer(machine, node, size, names, memo)
+                self.emit(f"store i{size * 8} {self.expression(value, names, memo)}, ptr {p}, align 1")
+            elif event[0] == "copy":
+                _, to, source, size = event
+                if self.frame is not None:
+                    self.frame.copy(machine, to, source, size)
+                to, source = self.pointer(machine, to, size, names, memo), self.pointer(machine, source, size, names, memo)
+                self.declare("declare void @llvm.memmove.p0.p0.i64(ptr, ptr, i64, i1)")
+                self.emit(f"call void @llvm.memmove.p0.p0.i64(ptr align 1 {to}, ptr align 1 {source}, i64 {size}, i1 false)")
+            else:
+                _, to, byte, size = event
+                to = self.pointer(machine, to, size, names, memo)
+                self.declare("declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)")
+                self.emit(f"call void @llvm.memset.p0.i64(ptr align 1 {to}, i8 {self.expression(byte, names, memo)}, i64 {size}, i1 false)")
         if end is None:
             result = None
         elif outline is not None:
@@ -554,6 +882,8 @@ class Function:
         for name, v in outputs:
             local, t, _ = self.slot(name)
             self.emit(f"store {t} {v}, ptr {local}")
+        if self.frame is not None:
+            self.frame.after(machine)
         return result
 
     def block(self, leader):
@@ -561,6 +891,13 @@ class Function:
         block = self.resolver.block(leader)
         machine = Segment(self.image)
         last = block.insns[-1]
+        if self.frame is not None:
+            self.frame.start(leader)
+            if self.frame.rsp is not None:
+                # What resolve's facts say rsp is here, so that LLVM knows it too.
+                v = self.value()
+                self.emit(f"{v} = add i64 %rsp.entry, {self.frame.rsp}")
+                self.emit(f"store i64 {v}, ptr %slot.rsp")
         body = block.insns if block.kind not in ("branch", "jump", "ret") else block.insns[:-1]
         for insn in body:
             if insn.mnemonic == "jmp":
@@ -593,6 +930,8 @@ class Function:
                 if condition and int(condition["after"], 16) == insn.rva:
                     machine.decides = test_node(machine.ctx, condition["value"], condition["test"])
         self.terminate(leader, block, machine, last)
+        if self.frame is not None:
+            self.frame.end(self.successors(leader))
 
     def call_rva(self, insn):
         """Where a call goes, if that is one place."""
@@ -732,7 +1071,33 @@ class Function:
         ir = "\n".join([f"define void @{'c' if decided else 't'}_{leader:x}(ptr noalias %state) {{", "entry:", *prologue, *body, *self.lines, "  ret void", "}"])
         return ir, ran, declared
 
-    def lift(self):
+    def analyse_frame(self):
+        """Runs every block until what Frame finds holds: a Frame, or None if the frame escapes."""
+        frame = self.frame = Frame(self.resolver.facts)
+        saved = set(self.declared), dict(self.conditions), self.number, list(self.failed)
+        try:
+            while True:
+                frame.changed = False
+                for leader in self.blocks():
+                    self.lines = []
+                    try:
+                        self.block(leader)
+                    except LiftError:
+                        pass
+                if not frame.changed or frame.escapes:
+                    break
+        finally:
+            self.declared, self.conditions, self.number, self.failed = saved
+            self.lines = []
+            self.frame = None
+        if frame.escapes or frame.lowest == 0:
+            return None
+        frame.analysing = False
+        frame.size = -frame.lowest + 15 & ~15
+        return frame
+
+    def lift(self, own_frame=True):
+        self.frame = self.analyse_frame() if own_frame else None
         body = []
         for leader in self.blocks():
             self.lines = []
@@ -750,6 +1115,14 @@ class Function:
             local, t, _ = self.slot(name)
             self.emit(f"{local} = alloca {t}")
         self.sync_in()
+        if self.frame is not None:
+            # The frame starts as what is in memory there.
+            self.emit(f"%rsp.entry = load i64, ptr %slot.rsp")
+            self.emit(f"%frame = alloca [{self.frame.size} x i8], align 16")
+            self.emit(f"%frame.base = sub i64 %rsp.entry, {self.frame.size}")
+            self.emit("%frame.ram = getelementptr i8, ptr @ram, i64 %frame.base")
+            self.emit(f"call void @llvm.memcpy.p0.p0.i64(ptr align 16 %frame, ptr align 1 %frame.ram, i64 {self.frame.size}, i1 false)")
+            self.declare("declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)")
         prologue = self.lines
         out = [
             "; lifted by deobf lift",
@@ -769,6 +1142,8 @@ class Function:
         ]
         if not any("declare void @lift_failed" in d for d in self.declared):
             out.append("declare void @lift_failed(ptr, i64)")
+        self.frame_size = self.frame.size if self.frame is not None else 0
+        self.frame = None
         return "\n".join(out) + "\n"
 
 
@@ -779,6 +1154,7 @@ def main(argv=None):
     parser.add_argument("rva", type=lambda v: int(v, 16))
     parser.add_argument("-o", "--output", type=Path)
     parser.add_argument("--opt", action="store_true")
+    parser.add_argument("--shared-frame", action="store_true", help="keep the stack frame in @ram, where calls see all of it")
     args = parser.parse_args(argv)
     try:
         image = Image(args.driver)
@@ -786,8 +1162,10 @@ def main(argv=None):
     except (OSError, ValueError, pefile.PEFormatError) as error:
         print(error, file=sys.stderr)
         return 2
-    function = Function(image, Resolver(image, 500, propagate=False), jumps, args.rva)
-    ir = function.lift()
+    # resolve's facts, which say where rsp is, are only in files that it wrote since they have a version.
+    resolver = analysis.load(image, args.jumps) if "version" in jumps else Resolver(image, 500, propagate=False)
+    function = Function(image, resolver, jumps, args.rva)
+    ir = function.lift(own_frame=not args.shared_frame)
     if args.opt:
         # Without vectorizing: the SLP vectorizer turns independent 64-bit arithmetic, such as
         # the hashes of opaque predicates, into SSE code that is much harder to read.

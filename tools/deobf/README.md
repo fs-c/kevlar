@@ -4,10 +4,10 @@ Tools for drivers whose code is obfuscated, as commands of the Python package `d
 `resolve` finds where computed jumps and calls go, and `check-jumps` checks that against a
 KEVLAR run. `points` searches for the values that hashed conditions look for. `lift` lifts a
 function to LLVM IR along the jumps, and `check-lift` checks that the lifted code computes what
-the driver's code does.
+the driver's code does; `check-frame` checks the stack frame that `lift` gives the function.
 
 The commands but `check-jumps` need packages, which `mise.toml` installs into `.venv` here, apart
-from what the project needs; `check-jumps` only needs Python. `lift` and `check-lift` also run
+from what the project needs; `check-jumps` only needs Python. `lift`, `check-lift` and `check-frame` also run
 LLVM's `opt`, `clang` and `ld.lld`:
 
 ```sh
@@ -231,6 +231,45 @@ jumps go to their proven targets, and those with a proven condition branch on it
 The condition of each branch is computed by a function of its own, `i1 @cond_LEADER(...)`, that
 takes the values it reads and touches nothing else, so that a decompiler shows it as one call.
 Conditions that compute the same thing from their arguments share one function.
+
+`rep movs` and `rep stos` with a known count become one `memmove` or `memset` (DF is taken to be
+0, as the ABI has it at calls). 0x7e940 calls a stub around each of its calls that copies its
+216 bytes of stack arguments on with `rep movsb`, which was 430 loads and stores a time.
+
+The stack below rsp at the entry is the function's own, an alloca `%frame`, so that LLVM can drop
+the stores to it that nothing reads (`--shared-frame` keeps it in `@ram`). Before it writes IR,
+`lift` runs every block to find out where addresses of the frame go: which registers and stack
+slots hold one, at what offset from rsp at the entry, as far as `+` and `-` keep a value an address
+(obfuscation hashes rsp, but does not use the result as a pointer). rsp at the start of each block
+is what resolve's facts say. If an address of the frame is in a register at a call, or stored
+outside the frame, the frame stays in `@ram`. Otherwise a call sees the 0x100 bytes above its rsp
+(home space and arguments), copied to `@ram` before it and back after it: that callees touch no
+more of the caller's stack is the Windows x64 ABI's assumption. An access whose address may or
+may not be in the frame, such as a pointer whose offset differs between the ways into a block,
+goes where its address says at run time.
+
+In 0x7e940 with all 588 presumptions, the main function has 8.0k instructions after `-O2`
+without either, 3.8k with the copies as `memmove`, and 2.7k with the frame its own (232 stores
+instead of 2.2k). Without presumptions the frame grows it from 68k to 83k: LLVM keeps the stack
+slots in values, and in 680 blocks they meet in 26k phis.
+
+## check-frame
+
+Checks that the function's own frame computes what the shared one does. It lifts the function
+both ways, compiles each as lifted and after `-O2`, and runs all four in Unicorn from the same
+random registers and memory (every register and every 8 bytes of memory an address that can be
+mapped, so that the function's chains of pointers do not fault). Callees are stubs that do what
+the ABI allows them: read the registers and the 0x100 bytes above rsp, log a hash of them, and
+write the home space, the volatile registers and what rcx points to. The runs have to agree on
+the registers, the calls with their arguments and every byte written outside the frame.
+
+```sh
+mise exec -- python -m deobf check-frame ../../build/driver.sys points.json 0x7e940
+```
+
+It only tests the frame against the ABI's assumption, not the assumption: a callee that reads more
+of its caller's stack would see stale bytes. For 0x7e940, 32 of 32 trials agree, with and without
+presumptions; without the copies around calls, all of them differ.
 
 ## check-lift
 
