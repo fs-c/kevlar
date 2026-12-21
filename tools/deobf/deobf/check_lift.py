@@ -1,18 +1,19 @@
-#!/usr/bin/env python3
-"""Checks that lift.py's code computes what the driver's code computes.
+"""Checks that lift's code computes what the driver's code computes.
 
-Usage: check_lift.py [--trials N] [--seed N] [--keep DIR] DRIVER JUMPS RVA
+Usage: python -m deobf check-lift [--trials N] [--seed N] [--keep DIR] DRIVER JUMPS RVA
 
 Each block of the function at RVA, up to its first call, is lifted as a function of its own
-(lift.py's units) and compiled with clang twice: as lifted, and after LLVM's -O2 on the IR. Unicorn then runs
-the original instructions and both compiled units from the same random registers and memory, and
-the results are compared: the registers, the flags that are defined, where the code goes next and
-every byte written.
+(lift's units) and compiled with clang twice: as lifted, and after LLVM's -O2 on the IR.
+Unicorn then runs the original instructions and both compiled units from the same random
+registers and memory, and the results are compared: the registers, the flags that are defined,
+where the code goes next and every byte written. A block with a condition from resolve
+--conditions is also a unit c_LEADER that goes where the condition says.
 
-Memory is the driver's image, with import table slots holding the addresses lift.py gives
+Memory is the driver's image, with import table slots holding the addresses lift gives
 imports, and pages of random bytes wherever else the code reads or writes. smsw reads the same
 CR0 on both sides. Registers are random: some point into memory, some are small, some are any
-64-bit value. Trials where the original code faults are run again with new values.
+64-bit value. Where JUMPS has the facts that hold at the start of a block, the registers and
+stack hold them. Trials where the original code faults are run again with new values.
 
 Flags that the architecture leaves undefined (after bsf, imul, shifts by more than 1, ...) are
 not compared. Code that reads them, as lahf, seto or cmov do, may still differ: processors, and
@@ -38,8 +39,10 @@ from capstone import x86_const as cx
 from unicorn import UC_ARCH_X86, UC_HOOK_CODE, UC_HOOK_MEM_UNMAPPED, UC_HOOK_MEM_WRITE, UC_MODE_64, UC_PROT_ALL, Uc, UcError
 from unicorn import x86_const as ux
 
-import lift
-import resolve_jumps as rj
+from . import analysis, lift, semantics
+from .image import Image, byte_range
+from .resolver import Resolver
+from .semantics import FLAGS, GENERAL, IMPORTS, UNDEFINED_FLAGS, XMM
 
 PAGE = 0x1000
 CODE = 0x10000000  # where the compiled units are linked
@@ -109,15 +112,20 @@ class Memory:
 
     def __init__(self, image, seed):
         self.image, self.seed = image, seed
+        self.fixed = {}  # address: byte, where it is not random
 
     def page(self, address):
         rva = address - self.image.base
         if 0 <= rva < len(self.image.data):
             data = bytearray(self.image.data[rva : rva + PAGE].ljust(PAGE, b"\0"))
             for slot in range(max(rva, self.image.imports.start), min(rva + PAGE, self.image.imports.stop), 8):
-                data[slot - rva : slot - rva + 8] = struct.pack("<Q", rj.IMPORTS + slot)
+                data[slot - rva : slot - rva + 8] = struct.pack("<Q", IMPORTS + slot)
             return bytes(data)
-        return random.Random(self.seed * 0x10000000000000 + address).randbytes(PAGE)
+        data = bytearray(random.Random(self.seed * 0x10000000000000 + address).randbytes(PAGE))
+        for at in range(address, address + PAGE):
+            if at in self.fixed:
+                data[at - address] = self.fixed[at]
+        return bytes(data)
 
     def attach(self, uc):
         def unmapped(uc, access, address, size, value, data):
@@ -146,7 +154,7 @@ def machine(memory):
     written = set()
 
     def write(uc, access, address, size, value, data):
-        written.update(rj.byte_range(address, size))
+        written.update(byte_range(address, size))
 
     uc.hook_add(UC_HOOK_MEM_WRITE, write)
     return uc, written
@@ -161,12 +169,22 @@ def random_state(rng):
             return rng.randrange(0x10000)
         return rng.getrandbits(64)
 
-    state = {name: value() for name in rj.GENERAL}
+    state = {name: value() for name in GENERAL}
     state["rsp"] = 0x7FFF00100000 + rng.randrange(0x1000) * 16
     state["gs"] = rng.randrange(0x100000000000, 0x700000000000) & ~0xFFF
-    state.update({name: rng.getrandbits(128) for name in rj.XMM})
-    state.update({name: rng.getrandbits(1) for name in rj.FLAGS})
+    state.update({name: rng.getrandbits(128) for name in XMM})
+    state.update({name: rng.getrandbits(1) for name in FLAGS})
     return state
+
+
+def assume(state, memory, facts):
+    """Makes a random state one that the resolver's facts at the start of the block allow."""
+    if facts is None:
+        return
+    state.update(dict(facts.registers))
+    if facts.rsp is not None:
+        entry = state["rsp"] - facts.rsp  # where rsp was at the function's entry
+        memory.fixed.update({entry + offset: byte for offset, byte in facts.stack})
 
 
 SHIFTS = {"shl", "sal", "shr", "sar", "shld", "shrd"}
@@ -202,7 +220,7 @@ def undefined_flags(ran, reads=None):
         if reads is not None and tested & out:
             reads.append((insn, sorted(tested & out)))
         for name, (defines, undefines) in CAPSTONE_FLAGS.items():
-            if eflags & undefines or name in rj.UNDEFINED_FLAGS.get(insn.mnemonic, ()) or name in shift_undefined(insn):
+            if eflags & undefines or name in UNDEFINED_FLAGS.get(insn.mnemonic, ()) or name in shift_undefined(insn):
                 out.add(name)
             elif eflags & defines:
                 out.discard(name)
@@ -212,9 +230,9 @@ def undefined_flags(ran, reads=None):
 def run_original(image, leader, ran, state, memory):
     """The registers and next address after the original code ran, or None if it faulted."""
     uc, written = machine(memory)
-    for name in rj.GENERAL + ["rsp"]:
+    for name in GENERAL + ["rsp"]:
         uc.reg_write(getattr(ux, f"UC_X86_REG_{name.upper()}"), state[name])
-    for name in rj.XMM:
+    for name in XMM:
         uc.reg_write(getattr(ux, f"UC_X86_REG_{name.upper()}"), state[name])
     uc.reg_write(ux.UC_X86_REG_EFLAGS, 2 | sum(state[name] << bit for name, bit in EFLAGS.items()))
     uc.msr_write(GS_BASE, state["gs"])
@@ -238,14 +256,14 @@ def run_original(image, leader, ran, state, memory):
         elif address in smsw:
             pending.append(smsw[address])
 
-    repeats = {image.base + insn.rva for insn in ran if rj.repeats(insn)}
+    repeats = {image.base + insn.rva for insn in ran if semantics.repeats(insn)}
     uc.hook_add(UC_HOOK_CODE, code)
     try:
         uc.emu_start(image.base + leader, 0)
     except UcError:
         return None
     fix_smsw()
-    out = {name: uc.reg_read(getattr(ux, f"UC_X86_REG_{name.upper()}")) for name in rj.GENERAL + ["rsp"] + rj.XMM}
+    out = {name: uc.reg_read(getattr(ux, f"UC_X86_REG_{name.upper()}")) for name in GENERAL + ["rsp"] + XMM}
     out["gs"] = uc.msr_read(GS_BASE)
     eflags = uc.reg_read(ux.UC_X86_REG_EFLAGS)
     out.update({name: eflags >> bit & 1 for name, bit in EFLAGS.items()})
@@ -309,11 +327,11 @@ def differences(want, got, undefined, memory):
 
 def build(units, directory):
     """Compiles the units without and with optimization; their code, and symbol addresses."""
-    declared = set().union(*(declared for _, _, declared in units.values()))
+    declared = set().union(*(declared for _, _, _, declared in units.values()))
     module = "\n".join(["@ram = external global [0 x i8]", *sorted(d for d in declared if "@x86_read_value" not in d), RUNTIME])
-    module += "\n".join(ir for ir, _, _ in units.values()) + "\n"
+    module += "\n".join(ir for _, ir, _, _ in units.values()) + "\n"
     (directory / "units.ll").write_text(module, encoding="utf-8")
-    # -O2 is LLVM's optimizer on the IR, as lift.py --opt runs it, and then code generation
+    # -O2 is LLVM's optimizer on the IR, as lift --opt runs it, and then code generation
     # without optimization: the backend's optimizations are not what is being checked (and
     # LLVM 23's x86-fixup-bw-insts drops the upper bits of a register in t_a7ed4).
     subprocess.run(["opt", "-O2", "-o", directory / "units-O2.bc", directory / "units.ll"], check=True)
@@ -342,33 +360,37 @@ def load_elf(path):
     return {"segments": segments, "symbols": symbols}
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="deobf check-lift", description=__doc__.split("\n")[0])
     parser.add_argument("driver")
     parser.add_argument("jumps", type=Path)
     parser.add_argument("rva", type=lambda v: int(v, 16))
     parser.add_argument("--trials", type=int, default=8)
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--keep", type=Path, help="write the units and builds to this directory")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     try:
-        image = rj.Image(args.driver)
+        image = Image(args.driver)
         jumps = json.loads(args.jumps.read_text(encoding="utf-8"))
+        # The facts at the start of each block, which conditions need, are only in files that
+        # resolve wrote since they have a version.
+        resolver = analysis.load(image, args.jumps) if "version" in jumps else Resolver(image, 500, propagate=False)
     except (OSError, ValueError, pefile.PEFormatError) as error:
         print(error, file=sys.stderr)
         return 2
-    function = lift.Function(image, rj.Resolver(image, 500, propagate=False), jumps, args.rva)
-    units, skipped = {}, collections.Counter()
+    function = lift.Function(image, resolver, jumps, args.rva)
+    units, skipped = {}, collections.Counter()  # symbol: leader, IR, instructions, declarations
     for leader in function.blocks():
-        try:
-            ir, ran, declared = function.unit(leader)
-        except lift.LiftError as error:
-            skipped[str(error)] += 1
-            continue
-        if ran:
-            units[leader] = (ir, ran, declared)
-        else:
-            skipped["starts with a call"] += 1
+        for decided in (False, True) if hex(leader) in jumps.get("conditions", {}) else (False,):
+            try:
+                ir, ran, declared = function.unit(leader, decided)
+            except lift.LiftError as error:
+                skipped[str(error)] += 1
+                continue
+            if ran:
+                units[f"{'c' if decided else 't'}_{leader:x}"] = (leader, ir, ran, declared)
+            else:
+                skipped["starts with a call"] += 1
     with tempfile.TemporaryDirectory() as temporary:
         directory = args.keep or Path(temporary)
         directory.mkdir(parents=True, exist_ok=True)
@@ -381,41 +403,39 @@ def main():
     rng = random.Random(args.seed)
     counts, differing = collections.Counter(), {}
     reads_undefined = {}
-    for leader, (_, ran, _) in units.items():
+    for symbol, (leader, _, ran, _) in units.items():
         reads = []
         undefined = undefined_flags(ran, reads)
         if reads:
-            reads_undefined[leader] = reads
+            reads_undefined[symbol] = reads
         trials = 0
         for attempt in range(args.trials * 4):
-            if trials == args.trials or leader in differing:
+            if trials == args.trials or symbol in differing:
                 break
             state, memory = random_state(rng), Memory(image, rng.getrandbits(32))
+            assume(state, memory, resolver.facts.get(leader))
             want = run_original(image, leader, ran, state, memory)
             if want is None:
                 continue
             trials += 1
             for level, program in programs.items():
-                got = run_lifted(program, f"t_{leader:x}", state, memory)
+                got = run_lifted(program, symbol, state, memory)
                 found = [got] if isinstance(got, str) else differences(want, got, undefined, memory)
                 if found:
-                    differing[leader] = (level, found, state)
+                    differing[symbol] = (level, found, state)
                     break
         counts["checked" if trials else "original always faulted"] += 1
         counts["trials"] += trials
-    explained = {leader for leader in differing if leader in reads_undefined}
-    for leader, (level, found, state) in sorted(differing.items()):
+        counts["conditions"] += symbol.startswith("c_")
+    explained = {symbol for symbol in differing if symbol in reads_undefined}
+    for symbol, (level, found, state) in sorted(differing.items()):
         note = ""
-        if leader in explained:
-            insn, flags = reads_undefined[leader][0]
+        if symbol in explained:
+            insn, flags = reads_undefined[symbol][0]
             note = f" [reads undefined {', '.join(flags)} at {insn.rva:#x} {insn.mnemonic}]"
-        print(f"{leader:#x} (-O{level}, {len(units[leader][1])} instructions): {'; '.join(found[:4])}{note}")
-    print(f"{len(units)} units: {counts['checked']} checked in {counts['trials']} trials, {len(differing)} differ "
-          f"({len(explained)} of them after reading flags the architecture leaves undefined, of "
-          f"{len(reads_undefined)} that do), {counts['original always faulted']} faulted every time; "
-          f"not units: {dict(skipped)}", file=sys.stderr)
+        print(f"{symbol} (-O{level}, {len(units[symbol][2])} instructions): {'; '.join(found[:4])}{note}")
+    print(f"{len(units)} units ({counts['conditions']} of them conditions): {counts['checked']} checked in "
+          f"{counts['trials']} trials, {len(differing)} differ ({len(explained)} of them after reading flags the "
+          f"architecture leaves undefined, of {len(reads_undefined)} that do), "
+          f"{counts['original always faulted']} faulted every time; not units: {dict(skipped)}", file=sys.stderr)
     return int(bool(set(differing) - explained))
-
-
-if __name__ == "__main__":
-    sys.exit(main())

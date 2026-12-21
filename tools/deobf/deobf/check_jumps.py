@@ -1,11 +1,10 @@
-#!/usr/bin/env python3
-"""Checks what resolve_jumps.py found against a KEVLAR run of the driver.
+"""Checks what resolve found against a KEVLAR run of the driver.
 
-Usage: check_jumps.py probes JUMPS [-o FILE]
-       check_jumps.py compare [--json] JUMPS RUN
+Usage: python -m deobf check-jumps probes JUMPS [-o FILE]
+       python -m deobf check-jumps compare [--json] JUMPS RUN
 
 probes writes a KEVLAR config file (--config) with a probe that logs each jump of JUMPS, a file
-from resolve_jumps.py --json: the computed jumps and calls to registers and the conditional jumps
+from resolve --json: the computed jumps and calls to registers and the conditional jumps
 it found to go only one way. Run KEVLAR with it and --json, as in
 
     kevlar --config probes.conf --json --out RUN driver.sys
@@ -32,7 +31,7 @@ TRANSFER = re.compile(r"(?:jmp|call) (r\w+)$")
 
 def write_probes(jumps, out):
     sites = list(jumps["jumps"]) + list(jumps.get("indirect_calls", {})) + list(jumps["one_way"])
-    out.write("# from check_jumps.py probes: log every jump that resolve_jumps.py found\n")
+    out.write("# from check-jumps probes: log every jump that resolve found\n")
     for site in sites:
         out.write(f"at {site} log\n")
     return len(sites)
@@ -119,8 +118,8 @@ def print_text(result):
             print(f"  {item['site']}: found {' '.join(item['found'])}, seen {item['seen']}")
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="deobf check-jumps", description=__doc__.split("\n")[0])
     commands = parser.add_subparsers(dest="command", required=True)
     probes = commands.add_parser("probes")
     probes.add_argument("jumps", type=Path)
@@ -129,7 +128,7 @@ def main():
     check.add_argument("--json", action="store_true")
     check.add_argument("jumps", type=Path)
     check.add_argument("run", type=Path)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     try:
         jumps = json.loads(args.jumps.read_text(encoding="utf-8"))
         if args.command == "probes":
@@ -151,6 +150,3 @@ def main():
         print_text(result)
     return int(bool(result["wrong_targets"] or result["wrong_one_way"]))
 
-
-if __name__ == "__main__":
-    sys.exit(main())

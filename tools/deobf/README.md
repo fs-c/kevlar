@@ -1,23 +1,32 @@
 # Deobfuscation
 
-Tools for drivers whose code is obfuscated. `resolve_jumps.py` finds where computed jumps and
-calls go, and `check_jumps.py` checks that against a KEVLAR run. `lift.py` lifts a function to
-LLVM IR along those jumps, and `check_lift.py` checks that the lifted code computes what the
-driver's code does.
+Tools for drivers whose code is obfuscated, as commands of the Python package `deobf/`.
+`resolve` finds where computed jumps and calls go, and `check-jumps` checks that against a
+KEVLAR run. `lift` lifts a function to LLVM IR along those jumps, and `check-lift` checks that
+the lifted code computes what the driver's code does.
 
-The tools but `check_jumps.py` need packages, which `mise.toml` installs into `.venv` here, apart
-from what the project needs; `check_jumps.py` only needs Python. `lift.py` and `check_lift.py`
-also run LLVM's `opt`, `clang` and `ld.lld`:
+The commands but `check-jumps` need packages, which `mise.toml` installs into `.venv` here, apart
+from what the project needs; `check-jumps` only needs Python. `lift` and `check-lift` also run
+LLVM's `opt`, `clang` and `ld.lld`:
 
 ```sh
 cd tools/deobf
 mise trust && mise install && mise run setup
-mise exec -- python resolve_jumps.py ../../build/driver.sys 0x7e940
+mise exec -- python -m deobf resolve ../../build/driver.sys 0x7e940
 ```
 
-Each script's docstring has its full usage.
+`python -m deobf COMMAND --help` gives a command's options, and its module's docstring its full
+usage. The other modules are what the commands share:
 
-## resolve_jumps.py
+| Module         | What it has                                                                   |
+| -------------- | ----------------------------------------------------------------------------- |
+| `image`        | the driver's image and its instructions                                       |
+| `semantics`    | running instructions with Triton, and our semantics where Triton's are wrong  |
+| `resolver`     | exploring the code: blocks, targets, sides of branches, facts                 |
+| `conditions`   | what decides a computed jump with two targets                                 |
+| `analysis`     | the file `resolve --json` writes, and loading a `Resolver` back from it       |
+
+## resolve
 
 Finds where the computed jumps and calls of an obfuscated driver go. Some protectors replace every
 branch with code that computes a target address from opaque predicates and junk arithmetic, then
@@ -32,7 +41,7 @@ enough, it adds the blocks that lead there. Conditional jumps get the same check
 can never be taken.
 
 ```sh
-mise exec -- python resolve_jumps.py --json jumps.json ../../build/driver.sys 0x7e940
+mise exec -- python -m deobf resolve --json jumps.json ../../build/driver.sys 0x7e940
 ```
 
 prints one line per jump and call, and counts at the end:
@@ -58,28 +67,38 @@ code that no call leads to. `--jobs N` explores from N entries at once, in separ
 | `solver gave up`            | the solver timed out (`--timeout`, in ms)                        |
 
 `--json FILE` writes the jumps, the calls, the conditional jumps that always go one way and the
-blocks found.
+conditions, which the other commands read, and under `"analysis"` the rest of what was found,
+facts included, so that the tools can go on from it without exploring again (`analysis.load`).
 
 ### Conditions
 
-Most jumps with two targets are the conditional jumps of the code before obfuscation: a hash of
-a few values ends in one bit, and a hundred or so instructions turn that bit into one of two
-addresses. Proving that the jump goes to one of them exactly when the values are, say, zero
+In the driver looked at, most jumps with two targets look like the conditional jumps of the
+code before obfuscation: a hash of a few values ends in one bit, and a hundred or so
+instructions turn that bit into one of two addresses. Proving that the jump goes to one of them exactly when the values are, say, zero
 would need the hash inverted, which the solver cannot do. `--conditions` looks for the bit
 instead: the earliest register in the block that is nonzero, odd or negative, or flag that is
 set, after one of its instructions, exactly when the jump goes to one target. The proof treats
 products as unknown, so it holds whatever they are. `--json` writes them by block:
 
 ```json
-"0x97d48": {"after": "0xc1f3f", "value": "rdi", "test": "nonzero", "then": 690291, "else": 755116}
+"0x97d48": {"after": "0xc1f3f", "value": "zf", "test": "set", "then": 756140, "else": 687223}
 ```
 
-`lift.py` then branches on that value, and what computed the address from it drops out; the
+`lift` then branches on that value, and what computed the address from it drops out; the
 hash that computes the value stays, as what it compares is not known.
-A condition holds given what is known at the start of its block, as the targets do, so it is
-not proven for blocks that other entries reach with less known: `--all` drops a condition that
-two entries found differently. With one RVA, `--jobs` looks for conditions in that many
-processes.
+A condition holds given what is known at the start of its block (the facts), as the targets
+do. Other entries can reach a block knowing less, so with `--all` a condition is kept only if
+every entry that reached the block found the same one. With one RVA, `--jobs` looks for
+conditions in that many processes.
+
+### Exact products
+
+`--exact` looks again at each branch and computed jump that can go more than one way, with
+exact products and 10 s for each side. The solver mostly times out with them, so it is slow:
+11 minutes for 0x7e940 in 16 processes. Where it rules a side out, the code is explored again
+with fewer ways in, as facts can grow. In 0x7e940, 16 conditional jumps then go one way instead
+of 11, and one more computed jump has one target; most of the rest time out on one side, which
+looks like opaque predicates that the solver cannot prove.
 
 ### Targets that never occur
 
@@ -90,7 +109,7 @@ The same happens where the tool forgets a value on purpose:
 - **Products.** Conditions compare hashes, and the solver cannot invert multiplications, so it
   first runs with every product unknown, then with only products by large constants unknown.
   Exact values are only used to rule out targets where a jump has three or more, because the
-  solver nearly always times out on them.
+  solver nearly always times out on them, and with `--exact`.
 - **Instructions it does not model:** `rdtscp`, `cpuid`, `vmread` and the like, and calls.
   Their results are unknown.
 
@@ -102,34 +121,34 @@ never occurs. Running the driver tells them apart for the paths that ran.
 Targets that occur are never missing, given that the code does not change itself, that stores
 through unknown pointers do not hit the current stack frame, that CR0 has PG and PE set and that
 Triton's semantics are right. Triton's semantics were checked against Unicorn for the instruction
-forms in one protected function, and with `check_lift.py` for every block of it; the tool
+forms in one protected function, and with `check-lift` for every block of it; the tool
 replaces Triton's for `smsw`, `psadbw`, packed shifts by a register and rotates of registers,
 treats `bt*` on memory with a register offset as unknown, repeats `rep` string instructions while
 their count is known, and forgets flags that the architecture leaves undefined.
 
-## check_jumps.py
+## check-jumps
 
-Checks what `resolve_jumps.py --json` found against a KEVLAR run. It writes a config file with a
+Checks what `resolve --json` found against a KEVLAR run. It writes a config file with a
 probe at each jump, and then compares what the probes saw with what was found:
 
 ```sh
-python3 check_jumps.py probes jumps.json -o probes.conf
+python3 -m deobf check-jumps probes jumps.json -o probes.conf
 kevlar --config probes.conf --json --out run driver.sys
-python3 check_jumps.py compare jumps.json run
+python3 -m deobf check-jumps compare jumps.json run
 ```
 
 A target that was seen but not found, or a one-way jump that went both ways, is a mistake of
-`resolve_jumps.py`, and the exit code is 1. A jump with two targets that went only one way may
+`resolve`, and the exit code is 1. A jump with two targets that went only one way may
 have a condition that did not change in that run, or a target that never occurs. Only jumps
 that ran are checked.
 
-## lift.py
+## lift
 
-Lifts the function at an RVA to LLVM IR, along the jumps of a `resolve_jumps.py --json` result,
+Lifts the function at an RVA to LLVM IR, along the jumps of a `resolve --json` result,
 and with `--opt` runs LLVM's `-O2` on it:
 
 ```sh
-mise exec -- python lift.py --opt -o 7e940.ll ../../build/driver.sys jumps.json 0x7e940
+mise exec -- python -m deobf lift --opt -o 7e940.ll ../../build/driver.sys jumps.json 0x7e940
 ```
 
 Each block is run with Triton from unknown registers, and its loads, stores, registers and where
@@ -138,14 +157,17 @@ addressed from `@ram`. Calls, and instructions Triton has no semantics for (`cpu
 ...), become calls that take the state. Conditional jumps branch on their condition, computed
 jumps go to their proven targets, and those with a proven condition branch on it.
 
-## check_lift.py
+## check-lift
 
-Checks `lift.py` against the driver's code: each block of a function, up to its first call, is
+Checks `lift` against the driver's code: each block of a function, up to its first call, is
 lifted as a unit, compiled once as lifted and once after `opt -O2`, and run in Unicorn next to the
-original instructions, from the same random registers and memory:
+original instructions, from the same random registers and memory. With a file from `resolve
+--json`, the registers and stack hold the facts known at the start of each block, and each block
+with a condition is a second unit, `c_LEADER`, that goes where its condition says; that checks
+the condition and that `lift` takes its value from the right place:
 
 ```sh
-mise exec -- python check_lift.py ../../build/driver.sys jumps.json 0x7e940
+mise exec -- python -m deobf check-lift ../../build/driver.sys jumps.json 0x7e940
 ```
 
 Registers, defined flags, the next address and every byte written are compared. Code that reads
@@ -154,5 +176,7 @@ than 1) may differ without either side being wrong, since processors differ ther
 are marked and do not fail the check. The optimized build uses LLVM's optimizer only and compiles
 its output without optimization: LLVM 23.1.5's `x86-fixup-bw-insts` miscompiles some units.
 
-For 0x7e940: 759 of 773 units checked in 8 trials each, 2 differ, both after reading an undefined
-CF; 14 fault in every trial from random registers, 5 start with a call.
+For 0x7e940 with its conditions: 830 of 850 units (77 of them conditions) checked in 8 trials
+each, 2 differ, both after reading an undefined CF; 20 fault in every trial from random
+registers, 5 start with a call, and 10 conditions are in blocks where a call comes before the
+jump.

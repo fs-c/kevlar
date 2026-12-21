@@ -1,14 +1,14 @@
-#!/usr/bin/env python3
-"""Lifts a function of an obfuscated driver to LLVM IR, along the jumps that resolve_jumps.py found.
+"""Lifts a function of an obfuscated driver to LLVM IR, along the jumps that resolve found.
 
-Usage: lift.py [--opt] [-o FILE] DRIVER JUMPS RVA
+Usage: python -m deobf lift [--opt] [-o FILE] DRIVER JUMPS RVA
 
-JUMPS is a file from resolve_jumps.py --json that covers the function at RVA. Each block is run
+JUMPS is a file from resolve --json that covers the function at RVA. Each block is run
 with Triton, from unknown registers, and what it computes is written as LLVM IR: the registers
 it leaves, its stores and the address it goes to. A conditional jump becomes a branch on its
 condition, a computed jump a branch or a switch over its targets; one with two targets and a
-condition that resolve_jumps.py --conditions proved becomes a branch on that condition. Calls, and instructions whose
-results Triton does not know (cpuid, rdtsc, vmread, ...), become calls that take the registers.
+condition that resolve --conditions proved becomes a branch on that condition. Calls, and
+instructions whose results Triton does not know (cpuid, rdtsc, vmread, ...), become calls that
+take the registers.
 
 The function is `void @sub_RVA(ptr %state)`: the registers live in the state, at the offsets in
 REGISTERS, and are kept in locals in between, which LLVM turns into values. Memory is addressed
@@ -31,9 +31,11 @@ import pefile
 from capstone import x86_const as cx
 from triton import AST_NODE, EXCEPTION, MODE, Instruction, MemoryAccess
 
-import resolve_jumps as rj
+from .image import Image, direct_target
+from .resolver import Resolver
+from .semantics import FLAGS, GENERAL, IMPORTS, Machine, UNKNOWN_RESULTS, XMM, test_node
 
-REGISTERS = rj.GENERAL + ["rsp", "gs"] + rj.XMM + rj.FLAGS
+REGISTERS = GENERAL + ["rsp", "gs"] + XMM + FLAGS
 STATE_SLOT = 16  # bytes per register in the state
 NEXT = len(REGISTERS) * STATE_SLOT  # where a unit leaves the address it goes to next
 # Instructions that depend on or change the machine beyond registers and memory: calls.
@@ -50,10 +52,10 @@ class LiftError(Exception):
 
 
 def bits(name):
-    return 1 if name in rj.FLAGS else 128 if name.startswith("xmm") else 64
+    return 1 if name in FLAGS else 128 if name.startswith("xmm") else 64
 
 
-class Segment(rj.Machine):
+class Segment(Machine):
     """Runs instructions from unknown registers and records the loads and stores they do."""
 
     def __init__(self, image):
@@ -113,14 +115,14 @@ class Segment(rj.Machine):
             address = node.evaluate()
             rva = address - self.image.base
             if not node.isSymbolized() and rva in self.image.imports and size == 8:
-                self.ctx.setConcreteMemoryValue(MemoryAccess(address, 8), rj.IMPORTS + rva)
+                self.ctx.setConcreteMemoryValue(MemoryAccess(address, 8), IMPORTS + rva)
             elif not node.isSymbolized() and self.image.is_constant(rva):
                 self.ctx.setConcreteMemoryAreaValue(address, self.image.data[rva : rva + size])
             else:
                 variable = self.ctx.symbolizeMemory(MemoryAccess(address, size), "load")
                 self.loads[variable.getId()] = len(self.events)
                 self.events.append(("load", variable.getId(), node, size))
-        if insn.mnemonic in rj.UNKNOWN_RESULTS:
+        if insn.mnemonic in UNKNOWN_RESULTS:
             raise LiftError(f"{insn.mnemonic} needs a call")
         if not self.has_semantics(insn):
             raise LiftError(f"{insn.mnemonic} {insn.ops} is not modeled")
@@ -215,10 +217,10 @@ class Function:
 
         def binary(op):
             a = e(kids[0])
-            for child in kids[1:]:
+            for number, child in enumerate(kids[1:], 1):
                 b = e(child)
-                self.emit(f"{out}.{id(child)} = {op} {t} {a}, {b}")
-                a = f"{out}.{id(child)}"
+                self.emit(f"{out}.{number} = {op} {t} {a}, {b}")
+                a = f"{out}.{number}"
             self.emit(f"{out} = add {t} {a}, 0")
             return out
 
@@ -399,12 +401,12 @@ class Function:
         for insn in body:
             if insn.mnemonic == "jmp":
                 continue
-            target = rj.direct_target(insn) if insn.mnemonic == "call" else None
+            target = direct_target(insn) if insn.mnemonic == "call" else None
             inline = self.resolver.inline(target) if target is not None else None
             if insn.mnemonic == "call" and inline is not None:
                 for inner in (insn, *inline):
                     machine.step(inner)
-            elif self.cut and (insn.mnemonic == "call" or insn.mnemonic in rj.UNKNOWN_RESULTS or insn.mnemonic in SYSTEM or insn.mnemonic.startswith("vm")):
+            elif self.cut and (insn.mnemonic == "call" or insn.mnemonic in UNKNOWN_RESULTS or insn.mnemonic in SYSTEM or insn.mnemonic.startswith("vm")):
                 return self.cut(machine, insn)
             elif insn.mnemonic == "call":
                 where = self.call_rva(insn)
@@ -417,7 +419,7 @@ class Function:
                 else:
                     raise LiftError("call through memory is not lifted yet")
                 machine = Segment(self.image)
-            elif insn.mnemonic in rj.UNKNOWN_RESULTS or insn.mnemonic in SYSTEM or insn.mnemonic.startswith("vm"):
+            elif insn.mnemonic in UNKNOWN_RESULTS or insn.mnemonic in SYSTEM or insn.mnemonic.startswith("vm"):
                 self.segment(machine)
                 self.call(f"x86_{insn.mnemonic}")
                 machine = Segment(self.image)
@@ -425,12 +427,12 @@ class Function:
                 machine.step(insn)
                 condition = self.jumps.get("conditions", {}).get(hex(leader))
                 if condition and int(condition["after"], 16) == insn.rva:
-                    machine.decides = rj.test_node(machine.ctx, condition["value"], condition["test"])
+                    machine.decides = test_node(machine.ctx, condition["value"], condition["test"])
         self.terminate(leader, block, machine, last)
 
     def call_rva(self, insn):
         """Where a call goes, if that is one place."""
-        target = rj.direct_target(insn)
+        target = direct_target(insn)
         if target is not None:
             return target
         site = self.jumps.get("indirect_calls", {}).get(hex(insn.rva), {})
@@ -487,12 +489,14 @@ class Function:
             self.call("unexpected_end")
             self.emit("unreachable")
 
-    def unit(self, leader):
+    def unit(self, leader, decided=False):
         """A function that runs one block up to its first call, for testing the lifter.
 
         `void @t_LEADER(ptr %state)` changes the registers in the state as the block does, and
         leaves the address the code goes to then at NEXT. Returns the IR, the instructions the
         processor runs for it, counting those of inlined calls, and the declarations it needs.
+        With decided, it is `@c_LEADER`, and the address is the one the block's condition
+        decides on, from the value that resolve --conditions found.
         """
         block, ran = self.resolver.block(leader), []
         self.lines, self.declared = [], set()
@@ -502,12 +506,20 @@ class Function:
             # The instructions the processor runs up to here: those of inlined calls too.
             for earlier in block.insns[: block.insns.index(insn)]:
                 ran.append(earlier)
-                if earlier.mnemonic == "call" and rj.direct_target(earlier) is not None:
-                    ran.extend(self.resolver.inline(rj.direct_target(earlier)) or [])
+                if earlier.mnemonic == "call" and direct_target(earlier) is not None:
+                    ran.extend(self.resolver.inline(direct_target(earlier)) or [])
+            if decided and not ends:
+                raise LiftError("the unit ends before the jump that its condition decides")
             if ends:
                 machine.step(insn)
                 ran.append(insn)
                 node = machine.ctx.getRegisterAst(machine.ctx.registers.rip)
+                if decided:
+                    condition, ast = self.jumps["conditions"][hex(leader)], machine.ctx.getAstContext()
+                    if machine.decides is None:
+                        raise LiftError("the value of the condition does not reach the jump")
+                    to = lambda target: ast.bv(self.image.base + target, 64)
+                    node = ast.ite(machine.decides, to(condition["then"]), to(condition["else"]))
             else:
                 node = machine.ctx.getAstContext().bv(self.image.base + insn.rva, 64)
             next_address = self.segment(machine, node)
@@ -530,7 +542,7 @@ class Function:
         prologue = self.lines
         self.lines = []
         self.sync_out()
-        ir = "\n".join([f"define void @t_{leader:x}(ptr noalias %state) {{", "entry:", *prologue, *body, *self.lines, "  ret void", "}"])
+        ir = "\n".join([f"define void @{'c' if decided else 't'}_{leader:x}(ptr noalias %state) {{", "entry:", *prologue, *body, *self.lines, "  ret void", "}"])
         return ir, ran, declared
 
     def lift(self):
@@ -553,7 +565,7 @@ class Function:
         self.sync_in()
         prologue = self.lines
         out = [
-            "; lifted by lift.py",
+            "; lifted by deobf lift",
             "@ram = external global [0 x i8]",
             *sorted(self.declared),
             "",
@@ -573,21 +585,21 @@ class Function:
         return "\n".join(out) + "\n"
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="deobf lift", description=__doc__.split("\n")[0])
     parser.add_argument("driver")
     parser.add_argument("jumps", type=Path)
     parser.add_argument("rva", type=lambda v: int(v, 16))
     parser.add_argument("-o", "--output", type=Path)
     parser.add_argument("--opt", action="store_true")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     try:
-        image = rj.Image(args.driver)
+        image = Image(args.driver)
         jumps = json.loads(args.jumps.read_text(encoding="utf-8"))
     except (OSError, ValueError, pefile.PEFormatError) as error:
         print(error, file=sys.stderr)
         return 2
-    function = Function(image, rj.Resolver(image, 500, propagate=False), jumps, args.rva)
+    function = Function(image, Resolver(image, 500, propagate=False), jumps, args.rva)
     ir = function.lift()
     if args.opt:
         ir = subprocess.run(["opt", "-S", "-O2", "-"], input=ir, capture_output=True, text=True, check=True).stdout
@@ -599,6 +611,3 @@ def main():
     print(f"{len(function.blocks())} blocks, {len(function.failed)} not lifted: {dict(reasons)}", file=sys.stderr)
     return int(bool(function.failed))
 
-
-if __name__ == "__main__":
-    sys.exit(main())

@@ -1,0 +1,27 @@
+"""Usage: python -m deobf COMMAND [ARGS...]
+
+Commands:
+  resolve      find where computed jumps and calls go, and what decides them (resolve.py)
+  lift         lift a function to LLVM IR along what resolve found (lift.py)
+  check-lift   check lifted code against the driver's code in Unicorn (check_lift.py)
+  check-jumps  check what resolve found against a KEVLAR run (check_jumps.py; Python only)
+
+`python -m deobf COMMAND --help` describes one.
+"""
+
+import importlib
+import sys
+
+COMMANDS = {"resolve": "resolve", "lift": "lift", "check-lift": "check_lift", "check-jumps": "check_jumps"}
+
+
+def main():
+    if len(sys.argv) < 2 or sys.argv[1] not in COMMANDS:
+        print(__doc__, file=sys.stderr)
+        return 0 if len(sys.argv) > 1 and sys.argv[1] in ("-h", "--help") else 2
+    # Imported here: check-jumps has to work without the other commands' packages.
+    module = importlib.import_module(f".{COMMANDS[sys.argv[1]]}", __package__)
+    return module.main(sys.argv[2:])
+
+
+sys.exit(main())

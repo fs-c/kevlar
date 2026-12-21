@@ -1,0 +1,66 @@
+"""What the resolver found, as a JSON file that the other commands read.
+
+The file has the jumps, calls and conditions that lift and check-jumps use, and under "analysis"
+everything else that Resolver needs to go on without exploring again: blocks, results, sides,
+facts and the conditions of each block.
+"""
+
+import json
+
+from .conditions import proven
+from .resolver import Block, Resolver
+from .semantics import Facts
+
+VERSION = 2
+
+
+def save(resolver, path):
+    jumps, calls = resolver.sites("jmp"), resolver.sites("call")
+    found = resolver.found()
+    data = {
+        "version": VERSION,
+        "entries": sorted(resolver.entries),
+        "failed": {hex(e): m for e, m in sorted(resolver.failed.items())},
+        "calls": sorted(resolver.calls),
+        "one_way": {hex(s): t for s, t in resolver.one_way().items()},
+        "leaders": sorted(resolver.blocks),
+        "jumps": {hex(s): {"targets": t, "status": st} for s, (t, st) in jumps.items()},
+        "indirect_calls": {hex(s): {"targets": t, "status": st} for s, (t, st) in calls.items()},
+        "conditions": {hex(leader): {**c, "after": hex(c["after"])} for leader, c in proven(resolver).items()},
+        "analysis": {key: found[key] for key in ("blocks", "points", "results", "sides", "conditions", "facts", "exactly", "havocked")},
+    }
+    with open(path, "w", encoding="utf-8") as file:
+        json.dump(data, file, indent=1)
+
+
+def facts_from(value):
+    if value is None:
+        return None
+    registers, rsp, stack = value
+    return Facts(tuple(map(tuple, registers)), rsp, tuple(map(tuple, stack)))
+
+
+def load(image, path, timeout=500):
+    """A Resolver as it was when the file was saved. Its blocks are decoded again when used."""
+    with open(path, encoding="utf-8") as file:
+        data = json.load(file)
+    if data.get("version") != VERSION:
+        raise ValueError(f"{path} is not from this version of resolve: run it again")
+    found = data["analysis"]
+    resolver = Resolver(image, timeout)
+    for leader, kind, site, successors in found["blocks"]:
+        resolver.blocks[leader] = Block(None, kind, site, tuple(successors))
+    resolver.point_info = {tuple(point): tuple(info) for point, info in found["points"]}
+    resolver.results = {tuple(point): (targets, status) for point, (targets, status) in found["results"]}
+    resolver.sides = {leader: targets for leader, targets in found["sides"]}
+    resolver.conditions = dict(found["conditions"])
+    resolver.facts = {leader: facts_from(f) for leader, f in found["facts"] if f is not None}
+    resolver.exactly = set(found["exactly"])
+    resolver.havocked.update(found["havocked"])
+    resolver.calls, resolver.entries = set(data["calls"]), set(data["entries"])
+    resolver.failed = {int(e, 16): m for e, m in data["failed"].items()}
+    for leader in resolver.blocks:
+        for target in resolver.successors(leader):
+            resolver.add(leader, target)
+    resolver.queue.clear()
+    return resolver
