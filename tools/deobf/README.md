@@ -2,8 +2,9 @@
 
 Tools for drivers whose code is obfuscated, as commands of the Python package `deobf/`.
 `resolve` finds where computed jumps and calls go, and `check-jumps` checks that against a
-KEVLAR run. `lift` lifts a function to LLVM IR along those jumps, and `check-lift` checks that
-the lifted code computes what the driver's code does.
+KEVLAR run. `points` searches for the values that hashed conditions look for. `lift` lifts a
+function to LLVM IR along the jumps, and `check-lift` checks that the lifted code computes what
+the driver's code does.
 
 The commands but `check-jumps` need packages, which `mise.toml` installs into `.venv` here, apart
 from what the project needs; `check-jumps` only needs Python. `lift` and `check-lift` also run
@@ -25,6 +26,7 @@ usage. The other modules are what the commands share:
 | `resolver`     | exploring the code: blocks, targets, sides of branches, facts                 |
 | `conditions`   | what decides a computed jump with two targets                                 |
 | `analysis`     | the file `resolve --json` writes, and loading a `Resolver` back from it       |
+| `predicates`   | conditions as expression DAGs: conjuncts, solving affine steps, C for them    |
 
 ## resolve
 
@@ -125,6 +127,41 @@ forms in one protected function, and with `check-lift` for every block of it; th
 replaces Triton's for `smsw`, `psadbw`, packed shifts by a register and rotates of registers,
 treats `bt*` on memory with a register offset as unknown, repeats `rep` string instructions while
 their count is known, and forgets flags that the architecture leaves undefined.
+
+## points
+
+Searches for the inputs that the conditions of two-way branches look for. In the driver looked
+at, most conditions are `((H1(x) - K1) | (H2(y) - K2) | ...) == 0` or its negation: each
+conjunct compares a hash of one value with a constant. The hashes (with steps such as
+`t * rol(t, 32)`, and xxHash's constants) are neither invertible nor one-to-one, so the solver
+cannot decide them, and no proof could rule the conjunct out: some `x` may have `H1(x) == K1`.
+What `H1` hides is a point, the value of `x` that the comparison looks for.
+
+`points` makes each conjunct of one input (a register or an 8-byte stack slot) a C function,
+checks it against `predicates.Expr` on random inputs, and runs it on every `x` with
+`|x| < 2^N` (`--bits`, 24 by default; 32 takes about 45 minutes for 0x7e940 in 16 threads):
+
+```sh
+mise exec -- python -m deobf points --jobs 16 -o points.json ../../build/driver.sys jumps.json
+```
+
+```
+0x86bc3: goes to 0xcb420 for: rax: 0x0 0x1 0x2 0x3 0x4 0x5 ...
+0x87b90: goes to 0xc0ccb for: rax: 0x0
+0x7fa81: never goes to 0x8099f: rcx: 0x0; r14: none
+```
+
+A conjunct that values in the range satisfy is a test of its input, such as `rax == 0` or a bit
+or range test. One that none satisfies hides a point outside the range, as random as the hash's
+constants, and `points` takes the branch to never go that way. That is an assumption, not a
+proof; `-o` writes the jumps file with those branches one-way, for `lift` and `check-jumps`, and
+lists them under `"presumed"`, so that a run can test it: `check-jumps` reports a branch that
+went the way it was taken to never go.
+
+In 0x7e940, of 637 two-way branches and computed jumps, 435 have such a conjunct, 77 only tests,
+and 122 no conjunct of one input. With the 435 one-way, it lifts to 451 blocks instead of 772,
+and after `-O2` to 21k instructions instead of 80k (7k instead of 40k in the conditions). In a
+KEVLAR run, every one of those branches that ran went the way `points` expected.
 
 ## check-jumps
 

@@ -1,0 +1,867 @@
+"""Deciding predicates that compare hashes of a block's inputs with constants.
+
+The obfuscated code guards its branches with predicates of the form
+
+    ((H1(x) - K1) | (H2(x) - K2) | ...) == 0
+
+where each H is a chain of mixing steps over an input: xor with a constant, multiplication by
+an odd constant, rotates, xors of rotations of one value, interleaved with SIMD instructions
+that compute constants. A solver times out on them. Here they are decided by solving instead:
+
+- The Triton expression becomes an Expr DAG, which folds constants, tracks known bits (which
+  removes most of the SIMD junk) and applies a few rewrites (x > x, (a | b) - (a & b), rotates
+  written as two shifts).
+- The predicate is split into conjuncts, conditions that each have to hold for it to hold.
+- A conjunct T == K is solved by peeling T: down to the next node D that every path from T to
+  an input passes through, T is a function f(D), and if f is affine over GF(2) (xor, shifts,
+  rotates, and/or with constants) or over the integers mod 2^n (add, sub, multiplication by
+  constants), all its solutions for D follow from linear algebra. Then D == each solution is
+  solved the same way, down to the inputs.
+- Each assignment of the inputs found that way is checked against the whole predicate.
+
+The solutions found are all there are: each step is either solved exactly or gives up. So if
+none of them satisfies the predicate, it can never hold; if one does, the predicate holds for
+those inputs, which then are what a comparison of the code before obfuscation compared with.
+
+In the driver looked at, this solves few of the real conjuncts: most hashes have steps that are
+not affine (t * rol(t, 32), sums of two chains of one input). to_c writes a conjunct of one
+input as C, which points.py runs on a range of inputs instead.
+"""
+
+import random
+
+from triton import AST_NODE
+
+MAX_KERNEL = 10  # solutions of one step that are enumerated: 2^MAX_KERNEL
+MAX_SOLUTIONS = 1 << 12
+
+LOGICAL = 0  # width of a truth value
+
+
+def mask(width):
+    return (1 << width) - 1
+
+
+def rotl(value, amount, width):
+    amount %= width
+    return ((value << amount) | (value >> (width - amount))) & mask(width) if amount else value
+
+
+def signed(value, width):
+    return value - (1 << width) if value >> (width - 1) & 1 else value
+
+
+class Expr:
+    """A DAG of bitvector operations, hash-consed, simplified as it is built.
+
+    A node is an index into self.nodes: (op, width, args), where args are node indices, but
+    for the integer parameters of extract, zx, sx and of constants. Truth values have width 0.
+    """
+
+    def __init__(self):
+        self.nodes, self.index, self.known = [], {}, []  # known: (bits known, their values)
+        self.variables = {}  # node: Triton symbolic variable
+
+    # Building.
+
+    def make(self, op, width, *args):
+        key = (op, width, args)
+        if key in self.index:
+            return self.index[key]
+        node = self.simplify(op, width, args)
+        if node is not None:
+            return node
+        self.index[key] = len(self.nodes)
+        self.nodes.append(key)
+        self.known.append(self.known_bits(op, width, args))
+        known, value = self.known[-1]
+        if width and known == mask(width):
+            return self.const(value, width)  # every bit is known
+        if not width and known:
+            return self.const(value, 0)
+        return self.index[key]
+
+    def const(self, value, width):
+        key = ("const", width, (value & mask(width) if width else int(bool(value)),))
+        if key not in self.index:
+            self.index[key] = len(self.nodes)
+            self.nodes.append(key)
+            self.known.append((mask(width) if width else 1, key[2][0]))
+        return self.index[key]
+
+    def is_const(self, node):
+        return self.nodes[node][0] == "const"
+
+    def value(self, node):
+        return self.nodes[node][2][0]
+
+    def width(self, node):
+        return self.nodes[node][1]
+
+    def simplify(self, op, width, args):
+        """A node equal to (op, width, args) that already exists or is simpler, or None."""
+        if op not in ("const", "var", "extract", "zx", "sx") and args and all(self.is_const(a) for a in args):
+            return self.const(self.evaluate_op(op, width, args, [self.value(a) for a in args]), width)
+        c = lambda n: self.is_const(n)
+        if op in ("eq", "uge", "ule", "sge", "sle") and len(args) == 2 and args[0] == args[1]:
+            return self.const(1, 0)
+        if op in ("ne", "ugt", "ult", "sgt", "slt") and len(args) == 2 and args[0] == args[1]:
+            return self.const(0, 0)
+        if op in ("xor", "sub") and args[0] == args[1]:
+            return self.const(0, width)
+        if op in ("and", "or") and args[0] == args[1]:
+            return args[0]
+        if op == "ite":
+            if c(args[0]):
+                return args[1] if self.value(args[0]) else args[2]
+            if args[1] == args[2]:
+                return args[1]
+        if op in ("add", "xor", "or", "sub") and c(args[1]) and self.value(args[1]) == 0:
+            return args[0]
+        if op in ("add", "xor", "or") and c(args[0]) and self.value(args[0]) == 0:
+            return args[1]
+        if op == "and" and any(c(a) and self.value(a) == 0 for a in args):
+            return self.const(0, width)
+        if op == "mul" and c(args[1]) and self.value(args[1]) == 1:
+            return args[0]
+        if op in ("shl", "lshr", "rol", "ror") and c(args[1]) and self.value(args[1]) % (width if op in ("rol", "ror") else 1 << 64) == 0:
+            return args[0]
+        if op == "zx" and args[0] == 0:
+            return args[1]
+        if op == "extract" and args[0] == self.width(args[2]) - 1 and args[1] == 0:
+            return args[2]
+        if op == "extract":
+            hi, lo, x = args
+            xop, _, xargs = self.nodes[x]
+            if xop == "zx" and hi < self.width(xargs[1]):
+                return self.make("extract", width, hi, lo, xargs[1])
+            if xop == "zx" and lo >= self.width(xargs[1]):
+                return self.const(0, width)
+            if xop == "extract":
+                return self.make("extract", width, hi + xargs[1], lo + xargs[1], xargs[2])
+            if xop == "concat":  # the part it takes, if it is one
+                top = self.width(x)
+                for part in xargs:
+                    bottom = top - self.width(part)
+                    if bottom <= lo and hi < top:
+                        return self.make("extract", width, hi - bottom, lo - bottom, part)
+                    top = bottom
+        # ite(c, A, B) == K with constants: c, not c, or a constant.
+        if op in ("eq", "ne") and c(args[1]) and self.nodes[args[0]][0] == "ite":
+            cond, a, b = self.nodes[args[0]][2]
+            if c(a) and c(b) and self.value(a) != self.value(b):
+                k = self.value(args[1])
+                if k not in (self.value(a), self.value(b)):
+                    return self.const(op == "ne", 0)
+                holds = k == self.value(a)
+                return cond if holds == (op == "eq") else self.make("lnot", 0, cond)
+        if op == "lnot" and self.nodes[args[0]][0] == "lnot":
+            return self.nodes[args[0]][2][0]
+        # Consecutive parts of one value, put together again, are that part of it.
+        if op == "concat":
+            parts = [self.nodes[a] for a in args]
+            if all(p[0] == "extract" for p in parts) and len({p[2][2] for p in parts}) == 1:
+                hi, lo = parts[0][2][0], parts[-1][2][1]
+                if all(parts[k][2][1] == parts[k + 1][2][0] + 1 for k in range(len(parts) - 1)):
+                    return self.make("extract", width, hi, lo, parts[0][2][2])
+        # (a | b) - (a & b) and (a | b) ^ (a & b) are a ^ b.
+        if op in ("sub", "xor") and self.nodes[args[0]][0] == "or" and self.nodes[args[1]][0] == "and":
+            if sorted(self.nodes[args[0]][2]) == sorted(self.nodes[args[1]][2]):
+                return self.make("xor", width, *self.nodes[args[0]][2])
+        # (y >> a) | (y << b) with a + b = width is a rotate.
+        if op == "or" and len(args) == 2:
+            ops = {self.nodes[a][0]: self.nodes[a][2] for a in args}
+            if set(ops) == {"lshr", "shl"}:
+                (y1, a), (y2, b) = ops["lshr"], ops["shl"]
+                if y1 == y2 and c(a) and c(b) and self.value(a) + self.value(b) == width:
+                    return self.make("rol", width, y1, b)
+        return None
+
+    def known_bits(self, op, width, args):
+        """Bits of a new node that are the same whatever the inputs: (which, their values)."""
+        m = mask(width) if width else 1
+        k = lambda n: self.known[n]
+        if op == "var":
+            return 0, 0
+        if op == "and":
+            (k1, v1), (k2, v2) = k(args[0]), k(args[1])
+            known = (k1 & k2) | (k1 & ~v1) | (k2 & ~v2)
+            return known & m, v1 & v2 & known & m
+        if op == "or":
+            (k1, v1), (k2, v2) = k(args[0]), k(args[1])
+            known = (k1 & k2) | (k1 & v1) | (k2 & v2)
+            return known & m, (v1 | v2) & known & m
+        if op == "xor":
+            (k1, v1), (k2, v2) = k(args[0]), k(args[1])
+            return k1 & k2, (v1 ^ v2) & k1 & k2
+        if op == "not":
+            k1, v1 = k(args[0])
+            return k1, ~v1 & k1 & m
+        if op in ("shl", "lshr", "rol", "ror") and self.is_const(args[1]):
+            k1, v1 = k(args[0])
+            s = self.value(args[1])
+            if op == "shl":
+                return ((k1 << s) | ((1 << s) - 1)) & m if s < width else m, (v1 << s) & m if s < width else 0
+            if op == "lshr":
+                return (k1 >> s) | (m ^ (m >> s)) if s < width else m, v1 >> s if s < width else 0
+            s = s % width if op == "rol" else (width - s % width) % width
+            return rotl(k1, s, width), rotl(v1, s, width)
+        if op == "extract":
+            hi, lo, x = args
+            k1, v1 = k(x)
+            return (k1 >> lo) & m, (v1 >> lo) & m
+        if op == "zx":
+            k1, v1 = k(args[1])
+            return k1 | (m ^ mask(self.width(args[1]))), v1
+        if op == "concat":
+            known = value = 0
+            for part in args:
+                kp, vp = k(part)
+                known, value = known << self.width(part) | kp, value << self.width(part) | vp
+            return known, value
+        if op == "ite":
+            (k1, v1), (k2, v2) = k(args[1]), k(args[2])
+            known = k1 & k2 & ~(v1 ^ v2)
+            return known & m, v1 & known & m
+        if op == "eq":  # different where both are known: false
+            (k1, v1), (k2, v2) = k(args[0]), k(args[1])
+            return (1, 0) if k1 & k2 & (v1 ^ v2) else (0, 0)
+        if op == "ne":
+            (k1, v1), (k2, v2) = k(args[0]), k(args[1])
+            return (1, 1) if k1 & k2 & (v1 ^ v2) else (0, 0)
+        if op == "mul" or op == "add" or op == "sub":  # the low bits, while both are known
+            (k1, v1), (k2, v2) = k(args[0]), k(args[1])
+            low = 0
+            while low < width and (k1 & k2) >> low & 1:
+                low += 1
+            if op == "mul":  # and the trailing zeros of either factor
+                z = lambda kk, vv: next((i for i in range(width) if not (kk >> i & 1) or vv >> i & 1), width)
+                zeros = min(z(k1, v1) + z(k2, v2), width)
+                if zeros > low:
+                    return mask(zeros), 0
+            low_mask = mask(low)
+            return low_mask, self.evaluate_op(op, width, args, [v1 & low_mask, v2 & low_mask]) & low_mask
+        return 0, 0
+
+    # Evaluating.
+
+    def evaluate_op(self, op, width, args, values):
+        m = mask(width) if width else 1
+        if op == "const":
+            return args[0]
+        if op == "add":
+            return sum(values) & m
+        if op == "sub":
+            return (values[0] - values[1]) & m
+        if op == "mul":
+            out = 1
+            for v in values:
+                out *= v
+            return out & m
+        if op == "and":
+            out = m
+            for v in values:
+                out &= v
+            return out
+        if op == "or":
+            out = 0
+            for v in values:
+                out |= v
+            return out
+        if op == "xor":
+            out = 0
+            for v in values:
+                out ^= v
+            return out
+        if op == "not":
+            return ~values[0] & m
+        if op == "neg":
+            return -values[0] & m
+        if op == "shl":
+            return (values[0] << values[1]) & m if values[1] < width else 0
+        if op == "lshr":
+            return values[0] >> values[1] if values[1] < width else 0
+        if op == "ashr":
+            return (signed(values[0], width) >> min(values[1], width)) & m
+        if op == "rol":
+            return rotl(values[0], values[1], width)
+        if op == "ror":
+            return rotl(values[0], (width - values[1] % width) % width, width)
+        if op == "extract":
+            hi, lo, _ = args
+            return (values[2] >> lo) & m
+        if op == "zx":
+            return values[1]
+        if op == "sx":
+            inner = self.width(args[1])
+            return signed(values[1], inner) & m
+        if op == "concat":
+            out = 0
+            for part, v in zip(args, values):
+                out = out << self.width(part) | v
+            return out
+        if op == "ite":
+            return values[1] if values[0] else values[2]
+        if op in ("nand", "nor", "xnor"):
+            inner = {"nand": "and", "nor": "or", "xnor": "xor"}[op]
+            return ~self.evaluate_op(inner, width, args, values) & m
+        if op == "smod":  # the sign of the divisor
+            a, b = values
+            if not b:
+                return a
+            sa, sb = signed(a, width), signed(b, width)
+            r = abs(sa) % abs(sb)
+            if r and (sa < 0) != (sb < 0):
+                r = abs(sb) - r
+            return (r if sb > 0 else -r) & m
+        if op in ("udiv", "urem", "sdiv", "srem"):
+            a, b = values
+            if op == "udiv":
+                return a // b if b else m
+            if op == "urem":
+                return a % b if b else a
+            sa, sb = signed(a, width), signed(b, width)
+            if op == "sdiv":
+                return (abs(sa) // abs(sb) * (1 if (sa < 0) == (sb < 0) else -1)) & m if sb else (1 if sa < 0 else m)
+            return (abs(sa) % abs(sb) * (1 if sa >= 0 else -1)) & m if sb else a
+        w = self.width(args[0]) if args and op not in ("not", "land", "lor", "lnot") else 0
+        compare = {
+            "eq": lambda a, b: a == b, "ne": lambda a, b: a != b,
+            "ult": lambda a, b: a < b, "ule": lambda a, b: a <= b, "ugt": lambda a, b: a > b, "uge": lambda a, b: a >= b,
+            "slt": lambda a, b: signed(a, w) < signed(b, w), "sle": lambda a, b: signed(a, w) <= signed(b, w),
+            "sgt": lambda a, b: signed(a, w) > signed(b, w), "sge": lambda a, b: signed(a, w) >= signed(b, w),
+        }
+        if op in compare:
+            return int(compare[op](*values))
+        if op == "lnot":
+            return int(not values[0])
+        if op == "land":
+            return int(all(values))
+        if op == "lor":
+            return int(any(values))
+        raise ValueError(f"cannot evaluate {op}")
+
+    def evaluate(self, root, inputs, overrides=None):
+        """The value of root, given variable node: value and, if given, node: value."""
+        memo = dict(overrides or {})
+        memo.update(inputs)
+        stack = [root]
+        while stack:
+            node = stack[-1]
+            if node in memo:
+                stack.pop()
+                continue
+            op, width, args = self.nodes[node]
+            children = self.children(node)
+            pending = [c for c in children if c not in memo]
+            if pending:
+                stack += pending
+                continue
+            stack.pop()
+            if op == "var":
+                raise ValueError("an input has no value")
+            values = [memo[a] if i in self.child_positions(op, args) else a for i, a in enumerate(args)]
+            memo[node] = self.evaluate_op(op, width, args, values)
+        return memo[root]
+
+    def child_positions(self, op, args):
+        if op in ("const", "var"):
+            return ()
+        if op == "extract":
+            return (2,)
+        if op in ("zx", "sx"):
+            return (1,)
+        return range(len(args))
+
+    def children(self, node):
+        op, _, args = self.nodes[node]
+        return [args[i] for i in self.child_positions(op, args)]
+
+    # Structure.
+
+    def inputs(self, root):
+        """The variable nodes that root depends on."""
+        seen, stack, out = set(), [root], set()
+        while stack:
+            node = stack.pop()
+            if node in seen:
+                continue
+            seen.add(node)
+            if self.nodes[node][0] == "var":
+                out.add(node)
+            stack += self.children(node)
+        return out
+
+    def symbolic_nodes(self, root):
+        """The nodes under root that depend on an input, in an order where parents come first."""
+        order, state = [], {}
+        stack = [(root, False)]
+        depends = {}
+        while stack:
+            node, done = stack.pop()
+            if done:
+                depends[node] = self.nodes[node][0] == "var" or any(depends[c] for c in self.children(node))
+                order.append(node)
+                continue
+            if node in state:
+                continue
+            state[node] = True
+            stack.append((node, True))
+            stack += [(c, False) for c in self.children(node) if c not in state]
+        return [n for n in reversed(order) if depends[n]]
+
+    def next_dominator(self, root):
+        """The node nearest to root, other than root, that every path from root to an input
+        passes through, or None if no single node does."""
+        order = self.symbolic_nodes(root)
+        position = {n: i for i, n in enumerate(order)}
+        parents = {n: [] for n in order}
+        for n in order:
+            for c in self.children(n):
+                if c in parents:
+                    parents[c].append(n)
+        idom = {root: root}
+
+        def intersect(a, b):
+            while a != b:
+                while position[a] > position[b]:
+                    a = idom[a]
+                while position[b] > position[a]:
+                    b = idom[b]
+            return a
+
+        for n in order[1:]:
+            ps = [p for p in parents[n] if p in idom]
+            d = ps[0]
+            for p in ps[1:]:
+                d = intersect(d, p)
+            idom[n] = d
+        leaves = [n for n in order if self.nodes[n][0] == "var"]
+        d = leaves[0]
+        for leaf in leaves[1:]:
+            d = intersect(d, leaf)
+        # d dominates every input; the chain from it up to root has the dominators.
+        chain = [d]
+        while chain[-1] != root:
+            chain.append(idom[chain[-1]])
+        return chain[-2] if len(chain) > 1 else None
+
+    def segment(self, root, bottom):
+        """The nodes from root down to bottom, not bottom: those under root that depend on it."""
+        order = self.symbolic_nodes(root)  # parents first
+        reaches = {}
+        for node in reversed(order):
+            reaches[node] = node == bottom or any(reaches.get(c, False) for c in self.children(node))
+        return {n for n in order if reaches[n] and n != bottom}
+
+    def algebra(self, root, bottom):
+        """"gf2" or "ring" if root is an affine function of bottom over GF(2) or over the
+        integers mod 2^n, going by the operations between them, else None."""
+        segment = self.segment(root, bottom)
+        possible = {"gf2", "ring"}
+        for node in segment:
+            op, _, args = self.nodes[node]
+            symbolic = [c for c in self.children(node) if c == bottom or c in segment]
+            constant_rest = all(self.is_const(c) for c in self.children(node) if c not in symbolic)
+            if op == "shl" and self.is_const(args[1]):
+                fits = {"gf2", "ring"}  # a product by a power of 2
+            elif op == "not":
+                fits = {"gf2", "ring"}  # -x - 1
+            elif op in ("xor", "concat") and constant_rest:
+                fits = {"gf2"}
+            elif op in ("extract", "zx") or op in ("rol", "ror", "lshr", "ashr") and self.is_const(args[1]):
+                fits = {"gf2"}
+            elif op in ("and", "or") and len(symbolic) == 1 and constant_rest:
+                fits = {"gf2"}
+            elif op in ("add", "sub", "neg"):
+                fits = {"ring"}
+            elif op == "mul" and len(symbolic) == 1 and constant_rest:
+                fits = {"ring"}
+            else:
+                return None
+            possible &= fits
+            if not possible:
+                return None
+        return "gf2" if "gf2" in possible else "ring"
+
+
+def from_triton(expr, root, leaf=None):
+    """The Expr node of a Triton AST; leaf, if given, makes the node of a symbolic variable."""
+    names = {
+        AST_NODE.BVADD: "add", AST_NODE.BVSUB: "sub", AST_NODE.BVMUL: "mul", AST_NODE.BVAND: "and",
+        AST_NODE.BVOR: "or", AST_NODE.BVXOR: "xor", AST_NODE.BVNOT: "not", AST_NODE.BVNEG: "neg",
+        AST_NODE.BVSHL: "shl", AST_NODE.BVLSHR: "lshr", AST_NODE.BVASHR: "ashr", AST_NODE.BVROL: "rol",
+        AST_NODE.BVROR: "ror", AST_NODE.CONCAT: "concat", AST_NODE.ITE: "ite", AST_NODE.EQUAL: "eq",
+        AST_NODE.DISTINCT: "ne", AST_NODE.BVULT: "ult", AST_NODE.BVULE: "ule", AST_NODE.BVUGT: "ugt",
+        AST_NODE.BVUGE: "uge", AST_NODE.BVSLT: "slt", AST_NODE.BVSLE: "sle", AST_NODE.BVSGT: "sgt",
+        AST_NODE.BVSGE: "sge", AST_NODE.LNOT: "lnot", AST_NODE.LAND: "land", AST_NODE.LOR: "lor",
+        AST_NODE.BVUDIV: "udiv", AST_NODE.BVUREM: "urem", AST_NODE.BVSDIV: "sdiv", AST_NODE.BVSREM: "srem",
+        AST_NODE.BVSMOD: "smod", AST_NODE.BVNAND: "nand", AST_NODE.BVNOR: "nor", AST_NODE.BVXNOR: "xnor",
+    }
+    memo = {}
+    stack = [root]
+    while stack:
+        node = stack[-1]
+        key = node.getHash() if node.getType() != AST_NODE.REFERENCE else ("ref", node.getSymbolicExpression().getId())
+        if key in memo:
+            stack.pop()
+            continue
+        t = node.getType()
+        if t == AST_NODE.REFERENCE:
+            inner = node.getSymbolicExpression().getAst()
+            ikey = inner.getHash() if inner.getType() != AST_NODE.REFERENCE else ("ref", inner.getSymbolicExpression().getId())
+            if ikey not in memo:
+                stack.append(inner)
+                continue
+            memo[key] = memo[ikey]
+            stack.pop()
+            continue
+        width = 0 if node.isLogical() else node.getBitvectorSize()
+        if t == AST_NODE.BV:
+            memo[key] = expr.const(node.evaluate(), width)
+            stack.pop()
+            continue
+        if t == AST_NODE.VARIABLE:
+            v = node.getSymbolicVariable()
+            if leaf is not None:
+                n = leaf(v, width)
+            else:
+                n = expr.make("var", width, v.getId())
+                expr.variables[n] = v
+            memo[key] = n
+            stack.pop()
+            continue
+        children = node.getChildren()
+        if t in (AST_NODE.EXTRACT, AST_NODE.ZX, AST_NODE.SX):
+            symbolic = children[-1:]
+        else:
+            symbolic = children
+        pending = []
+        for c in symbolic:
+            ckey = c.getHash() if c.getType() != AST_NODE.REFERENCE else ("ref", c.getSymbolicExpression().getId())
+            if ckey not in memo:
+                pending.append(c)
+        if pending:
+            stack += pending
+            continue
+        stack.pop()
+        get = lambda c: memo[c.getHash() if c.getType() != AST_NODE.REFERENCE else ("ref", c.getSymbolicExpression().getId())]
+        if t == AST_NODE.EXTRACT:
+            memo[key] = expr.make("extract", width, children[0].getInteger(), children[1].getInteger(), get(children[2]))
+        elif t in (AST_NODE.ZX, AST_NODE.SX):
+            memo[key] = expr.make("zx" if t == AST_NODE.ZX else "sx", width, children[0].getInteger(), get(children[1]))
+        elif t in (AST_NODE.BVROL, AST_NODE.BVROR) and children[1].getType() == AST_NODE.INTEGER:
+            memo[key] = expr.make(names[t], width, get(children[0]), expr.const(children[1].getInteger(), width))
+        elif t in names:
+            args = [get(c) for c in children]
+            op = names[t]
+            # Operations with more than two operands are folded from the left.
+            if op in ("add", "mul", "and", "or", "xor") and len(args) > 2:
+                n = args[0]
+                for a in args[1:]:
+                    n = expr.make(op, width, n, a)
+                memo[key] = n
+            else:
+                memo[key] = expr.make(op, width, *args)
+        else:
+            raise ValueError(f"no Expr for {node}")
+    k = root.getHash() if root.getType() != AST_NODE.REFERENCE else ("ref", root.getSymbolicExpression().getId())
+    return memo[k]
+
+
+# Solving.
+
+
+class Unsolved(Exception):
+    pass
+
+
+def bit_matrix(function, w_in, w_out):
+    """The rows of M and the constant c of a GF(2)-affine function f(y) = M y ^ c."""
+    base = function(0)
+    columns = [function(1 << i) ^ base for i in range(w_in)]
+    rows = [sum((column >> j & 1) << i for i, column in enumerate(columns)) for j in range(w_out)]
+    return rows, base
+
+
+def eliminate(rows, rhs, width):
+    """All y of width bits with parity(rows[j] & y) == bit j of rhs for each j."""
+    pivots = []  # (bit, row, rhs bit), reduced against each other
+    for j, row in enumerate(rows):
+        b = rhs >> j & 1
+        for bit, prow, pb in pivots:
+            if row >> bit & 1:
+                row ^= prow
+                b ^= pb
+        if row:
+            bit = row.bit_length() - 1
+            pivots = [(pbit, prow ^ row, pb ^ b) if prow >> bit & 1 else (pbit, prow, pb) for pbit, prow, pb in pivots]
+            pivots.append((bit, row, b))
+        elif b:
+            return []  # 0 = 1: no solution
+    pivot_bits = {bit for bit, _, _ in pivots}
+    free = [i for i in range(width) if i not in pivot_bits]
+    if len(free) > MAX_KERNEL:
+        raise Unsolved(f"{len(free)} bits are free")
+    out = []
+    for choice in range(1 << len(free)):
+        y = 0
+        for n, i in enumerate(free):
+            y |= (choice >> n & 1) << i
+        for bit, row, b in pivots:  # each pivot row has no other pivot bit
+            if (bin(row & ~(1 << bit) & y).count("1") & 1) ^ b:
+                y |= 1 << bit
+        out.append(y)
+    return out
+
+
+def solve_gf2(expr, root, bottom, target):
+    """The values of bottom for which root, a GF(2)-affine function of it, is target."""
+    rows, base = bit_matrix(lambda y: expr.evaluate(root, {}, {bottom: y}), expr.width(bottom), expr.width(root))
+    return eliminate(rows, target ^ base, expr.width(bottom))
+
+
+def solve_ring(expr, root, bottom, target):
+    """The values of bottom for which root, a function a*y + b mod 2^n of it, is target."""
+    width = expr.width(root)
+    if expr.width(bottom) != width:
+        raise Unsolved("an affine function over the integers of a value of another width")
+    m = mask(width)
+    b = expr.evaluate(root, {}, {bottom: 0})
+    a = (expr.evaluate(root, {}, {bottom: 1}) - b) & m
+    rhs = (target - b) & m
+    if a == 0:
+        if rhs:
+            return []
+        raise Unsolved("does not depend on its input")
+    zeros = (a & -a).bit_length() - 1
+    if rhs & mask(zeros):
+        return []
+    if zeros > MAX_KERNEL:
+        raise Unsolved(f"{zeros} bits are free")
+    part = width - zeros
+    y0 = (rhs >> zeros) * pow(a >> zeros, -1, 1 << part) & mask(part)
+    return [y0 + (k << part) for k in range(1 << zeros)]
+
+
+def solve(expr, root, target, depth=0):
+    """All assignments of the inputs under root that make it target, as dicts var node: value.
+
+    Raises Unsolved where a step is not affine.
+    """
+    if depth > 500:
+        raise Unsolved("too deep")
+    op = expr.nodes[root][0]
+    if op == "var":
+        return [{root: target}]
+    if op == "const":
+        return [{}] if expr.value(root) == target else []
+    bottom = expr.next_dominator(root)
+    if bottom is None:
+        return solve_inputs(expr, root, target)
+    kind = expr.algebra(root, bottom)
+    if kind is None:
+        raise Unsolved(f"{op} at depth {depth} is not affine in what it depends on")
+    values = (solve_gf2 if kind == "gf2" else solve_ring)(expr, root, bottom, target)
+    out = []
+    for value in values:
+        out += solve(expr, bottom, value, depth + 1)
+        if len(out) > MAX_SOLUTIONS:
+            raise Unsolved("too many solutions")
+    for assignment in out:  # checks the algebra above; a mistake there is a bug
+        if expr.evaluate(root, assignment) != target:
+            raise AssertionError(f"solving {op} gave a wrong value")
+    return out
+
+
+def solve_inputs(expr, root, target):
+    """Assignments of the inputs of root, a GF(2)-affine function of all of them, for target."""
+    inputs = sorted(expr.inputs(root))
+    for node in expr.symbolic_nodes(root):
+        op, _, args = expr.nodes[node]
+        constant_rest = sum(1 for c in expr.children(node) if not expr.is_const(c)) == 1
+        if op in ("var", "xor", "not", "extract", "concat", "zx"):
+            continue
+        if op in ("rol", "ror", "shl", "lshr", "ashr") and expr.is_const(args[1]):
+            continue
+        if op in ("and", "or") and constant_rest:
+            continue
+        raise Unsolved(f"{op} of several inputs")
+    widths = [expr.width(i) for i in inputs]
+    offsets = [sum(widths[:k]) for k in range(len(widths))]
+    value_of = lambda y: {i: y >> o & mask(w) for i, o, w in zip(inputs, offsets, widths)}
+    rows, base = bit_matrix(lambda y: expr.evaluate(root, value_of(y)), sum(widths), expr.width(root))
+    return [value_of(y) for y in eliminate(rows, target ^ base, sum(widths))]
+
+
+# Deciding.
+
+
+def conjuncts(expr, formula):
+    """Pairs (node, value) such that formula implies node == value for each."""
+    op, _, args = expr.nodes[formula]
+    if op == "land":
+        return [p for a in args for p in conjuncts(expr, a)]
+    if op == "eq" and expr.is_const(args[1]):
+        return equal_parts(expr, args[0], expr.value(args[1]))
+    if op == "eq" and expr.is_const(args[0]):
+        return equal_parts(expr, args[1], expr.value(args[0]))
+    if op == "eq":
+        return equal_parts(expr, expr.make("xor", expr.width(args[0]), args[0], args[1]), 0)
+    return []
+
+
+def equal_parts(expr, node, value):
+    op, width, args = expr.nodes[node]
+    if value == 0 and op == "or":
+        return [p for a in args for p in equal_parts(expr, a, 0)]
+    if value == 0 and op in ("xor", "sub") and len(args) == 2:
+        a, b = args
+        if expr.is_const(b):
+            return equal_parts(expr, a, expr.value(b))
+        if expr.is_const(a):
+            return equal_parts(expr, b, expr.value(a) if op == "xor" else expr.value(a))
+    if op == "xor" and len(args) == 2 and expr.is_const(args[1]):
+        return equal_parts(expr, args[0], value ^ expr.value(args[1]))
+    if op == "add" and len(args) == 2 and expr.is_const(args[1]):
+        return equal_parts(expr, args[0], (value - expr.value(args[1])) & mask(width))
+    if op == "ite":  # 1-bit flags are ite(c, 1, 0)
+        cond, a, b = args
+        if expr.is_const(a) and expr.is_const(b) and expr.value(a) != expr.value(b):
+            if value == expr.value(a):
+                return conjuncts(expr, cond)
+    return [(node, value)]
+
+
+def decide(formula_ast):
+    """Whether a Triton formula can hold: ("never", None, why), ("holds", inputs, why) with
+    the Triton variables and values that make it hold, or (None, None, why) if undecided."""
+    expr = Expr()
+    return decide_node(expr, from_triton(expr, formula_ast))
+
+
+def negation(expr, formula):
+    op, _, args = expr.nodes[formula]
+    if op == "lnot":
+        return args[0]
+    if op == "ne":
+        return expr.make("eq", 0, *args)
+    return expr.make("lnot", 0, formula)
+
+
+def decide_sides(formula_ast):
+    """decide() of a formula and of its negation."""
+    expr = Expr()
+    formula = from_triton(expr, formula_ast)
+    return decide_node(expr, formula), decide_node(expr, negation(expr, formula))
+
+
+def decide_node(expr, formula):
+    if expr.is_const(formula):
+        return ("holds" if expr.value(formula) else "never"), {}, "constant"
+    inputs = expr.inputs(formula)
+    tried = []
+    for node, value in sorted(conjuncts(expr, formula), key=lambda p: len(expr.inputs(p[0]))):
+        try:
+            solutions = solve(expr, node, value)
+        except Unsolved as error:
+            tried.append(str(error))
+            continue
+        if not solutions:
+            return "never", None, "a conjunct has no solution"
+        if any(set(s) != inputs for s in solutions):
+            tried.append("a conjunct does not fix every input")
+            continue
+        for s in solutions:
+            if expr.evaluate(formula, s):
+                return "holds", {expr.variables[n]: v for n, v in s.items()}, f"{len(solutions)} solutions"
+        return "never", None, f"none of the {len(solutions)} solutions of a conjunct satisfies the rest"
+    return None, None, "; ".join(tried) or "no conjuncts"
+
+
+# Searching.
+
+
+def c_type(width):
+    return "uint64_t" if width <= 64 else "u128"
+
+
+def to_c(expr, root, name):
+    """C for root as `TYPE name(uint64_t x)`, a function of its one input; the C evaluates as
+    evaluate() does. Raises Unsolved for operations it has no C for."""
+    inputs = expr.inputs(root)
+    if len(inputs) != 1:
+        raise Unsolved("not one input")
+    (var,) = inputs
+    if expr.width(var) > 64:
+        raise Unsolved("an input wider than 64 bits")
+    lines, names = [], {var: "x"}
+    order = list(reversed(expr.symbolic_nodes(root)))  # children first
+    for node in order:
+        if node in names:
+            continue
+        op, width, args = expr.nodes[node]
+        w = width or 1
+        t, m = c_type(w), f"(({c_type(w)})-1 >> {(128 if w > 64 else 64) - w})"
+        ref = lambda n: names[n] if n in names else const(expr, n)
+        kids = [ref(c) for c in expr.children(node)]
+        kw = [expr.width(c) or 1 for c in expr.children(node)]
+        s = lambda v, bits: f"(({'__int128' if bits > 64 else 'int64_t'})(({c_type(bits)}){v} << {(128 if bits > 64 else 64) - bits}) >> {(128 if bits > 64 else 64) - bits})"
+        if op in ("add", "sub", "mul", "and", "or", "xor"):
+            sym = {"add": "+", "sub": "-", "mul": "*", "and": "&", "or": "|", "xor": "^"}[op]
+            body = f"({t})(" + f" {sym} ".join(f"({t}){k}" for k in kids) + ")"
+        elif op == "not":
+            body = f"~({t}){kids[0]}"
+        elif op == "neg":
+            body = f"-({t}){kids[0]}"
+        elif op in ("shl", "lshr"):
+            sym = "<<" if op == "shl" else ">>"
+            body = f"(({kids[1]}) < {w} ? ({t})(({t}){kids[0]} {sym} ({kids[1]})) : 0)"
+        elif op == "ashr":
+            body = f"({t})({s(kids[0], w)} >> (({kids[1]}) < {w} ? ({kids[1]}) : {w - 1}))"
+        elif op in ("rol", "ror"):
+            r = f"(({kids[1]}) % {w})" if op == "rol" else f"(({w} - ({kids[1]}) % {w}) % {w})"
+            body = f"({r} ? ({t})((({t}){kids[0]} << {r}) | (({t}){kids[0]} & {m}) >> ({w} - {r})) : ({t}){kids[0]})"
+        elif op == "extract":
+            body = f"({t})(({c_type(kw[0])}){kids[0]} >> {args[1]})"
+        elif op == "zx":
+            body = f"({t}){kids[0]}"
+        elif op == "sx":
+            body = f"({t}){s(kids[0], kw[0])}"
+        elif op == "concat":
+            body, shift = "0", 0
+            for part, pw in zip(reversed(kids), reversed(kw)):
+                body = f"({body} | ({t})({t}){part} << {shift})" if shift else f"({t}){part}"
+                shift += pw
+        elif op == "ite":
+            body = f"({kids[0]} ? ({t}){kids[1]} : ({t}){kids[2]})"
+        elif op in ("eq", "ne", "ult", "ule", "ugt", "uge"):
+            sym = {"eq": "==", "ne": "!=", "ult": "<", "ule": "<=", "ugt": ">", "uge": ">="}[op]
+            body = f"({kids[0]} {sym} {kids[1]})"
+        elif op in ("slt", "sle", "sgt", "sge"):
+            sym = {"slt": "<", "sle": "<=", "sgt": ">", "sge": ">="}[op]
+            body = f"({s(kids[0], kw[0])} {sym} {s(kids[1], kw[1])})"
+        elif op == "lnot":
+            body = f"(!{kids[0]})"
+        elif op in ("land", "lor"):
+            body = "(" + (" && " if op == "land" else " || ").join(kids) + ")"
+        elif op in ("udiv", "urem"):
+            body = f"(({kids[1]}) ? ({t})(({t}){kids[0]} {'/' if op == 'udiv' else '%'} ({t}){kids[1]}) : {m if op == 'udiv' else kids[0]})"
+        elif op == "smod":
+            a, b = s(kids[0], w), s(kids[1], w)
+            body = f"(({kids[1]}) ? ({t})({a} % {b} && (({a} % {b} < 0) != ({b} < 0)) ? {a} % {b} + {b} : {a} % {b}) : ({t}){kids[0]})"
+        else:
+            raise Unsolved(f"no C for {op}")
+        v = f"v{len(names)}"
+        names[node] = v
+        lines.append(f"  {'int' if not width else t} {v} = {'' if not width else '(' + t + ')('}{body}{'' if not width else f') & {m}'};")
+    rt = "int" if not expr.width(root) else c_type(expr.width(root))
+    return f"static inline {rt} {name}(uint64_t x) {{\n" + "\n".join(lines) + f"\n  return {names[root]};\n}}\n"
+
+
+def const(expr, node):
+    """C for a node that depends on no input."""
+    value = expr.value(node) if expr.is_const(node) else expr.evaluate(node, {})
+    if expr.width(node) > 64:
+        return f"(((u128){value >> 64:#x}ULL << 64) | {value & mask(64):#x}ULL)"
+    return f"{value:#x}ULL"
