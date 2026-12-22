@@ -11,7 +11,7 @@ from capstone import x86_const as cx
 from triton import SOLVER_STATE, MemoryAccess
 
 from .image import Image, direct_target, is_branch, is_chunk_call
-from .semantics import CALLEE_SAVED, ENTRY, Facts, Machine
+from .semantics import CALLEE_SAVED, ENTRY, FLAGS, GENERAL, XMM, Facts, Machine
 
 DONE = ("proven", "import")
 MAX_BLOCK = 3000
@@ -53,6 +53,7 @@ class Resolver:
         self.settled_with = {}  # point: the Facts that settle used last, None where no entry reached it
         self.reached = set()  # the blocks that find_facts reached from the entries
         self.sided_reached = set()  # branches whose sides refine found where they were reached
+        self.summaries_of_loops = {}  # leader: loop_summary()
         self.starts = None  # the functions of the unwind data
         self.summaries = summaries  # what callees are proved to do; made when first needed
 
@@ -191,13 +192,20 @@ class Resolver:
         machine = Machine(self.image, self.timeout, abstract, self.facts.get(path[0]))
         return machine, self.run_path(machine, path, index, observe, free)
 
-    def run_path(self, machine, path, index=None, observe=None, free=False):
+    def run_path(self, machine, path, index=None, observe=None, free=False, loops=True):
         """Runs a path of blocks on a machine, as run_once: the address that control goes to.
-        The machine's path requires that each block goes on to the next (see run)."""
+        The machine's path requires that each block goes on to the next (see run). A loop that
+        it enters and leaves (one block that loop_summary describes, once on the path) is run
+        until it leaves, unless not loops."""
         for number, leader in enumerate(path):
             block = self.block(leader)
             last = number == len(path) - 1
             stop = index if last and index is not None else len(block.insns) - 1
+            # A loop that the path enters and leaves runs until it leaves (see run_loop).
+            if (loops and not last and path[number + 1] != leader and (number == 0 or path[number - 1] != leader)
+                    and not (free and number == len(path) - 2) and (summary := self.loop_summary(leader)) is not None):
+                self.run_loop(machine, leader, summary, path[number + 1])
+                continue
             for position, insn in enumerate(block.insns[: stop if last else len(block.insns) - 1]):
                 if insn.mnemonic == "call":
                     target = direct_target(insn)
@@ -315,6 +323,8 @@ class Resolver:
             longer, grew = [], False
             for path in paths:
                 before = self.edges[path[0]]
+                if path[0] in before and self.loop_summary(path[0]) is not None:
+                    before = before - {path[0]}  # run_loop runs it until it leaves
                 if not before or path[0] in self.entries:
                     longer.append(path)
                     continue
@@ -397,7 +407,8 @@ class Resolver:
                 if not ways:
                     return None
                 for q in ways:
-                    targets = self.unrolled(q, p, leader, longest)
+                    # Paths already run a loop that loop_summary describes until it leaves.
+                    targets = self.unrolled(q, p, leader, longest) if self.loop_summary(p) is None else None
                     if targets is not None:
                         found |= targets
                         continue
@@ -469,7 +480,7 @@ class Resolver:
         (the passes before that go round whatever the unknown values are), and whether it then
         leaves for certain; (None, False) past MAX_PASSES."""
         machine = Machine(self.image, self.timeout, "none", self.facts.get(way))
-        rip = self.run_path(machine, [way, loop])
+        rip = self.run_path(machine, [way, loop], loops=False)
         for passes in range(1, MAX_PASSES + 1):
             if rip is None or rip.isSymbolized() or rip.evaluate() != self.image.base + loop:
                 return passes, rip is not None and not rip.isSymbolized()
@@ -486,9 +497,9 @@ class Resolver:
         again = ast.equal(rip, ast.bv(self.image.base + loop, 64))
         after = machine.registers()
         machine.set_registers(start)
-        now = self.run_path(machine, [loop, leader])
+        now = self.run_path(machine, [loop, leader], loops=False)
         machine.set_registers(after)
-        later = self.run_path(machine, [loop, leader])
+        later = self.run_path(machine, [loop, leader], loops=False)
         if now is None or later is None:
             return False
         values = [ast.bv(self.image.base + t, 64) for t in targets]
@@ -496,6 +507,128 @@ class Resolver:
                           *[ast.distinct(later, v) for v in values]])
         _, state, _ = machine.ctx.getModel(query, True)
         return state == SOLVER_STATE.UNSAT
+
+    def loop_summary(self, leader):
+        """What a block that branches back to itself keeps from pass to pass, where it calls
+        nothing and leaves rsp as it is: (the registers it writes, the sums and differences of
+        two of them that a pass keeps, as (op, a, b), whether it may write memory); None for
+        other blocks.
+        Proven from unknown registers, so for every state; the protector's addition keeps a + c
+        (`while (c) { s = a ^ c; c = (a & c) << 1; a = s; }`)."""
+        if leader in self.summaries_of_loops:
+            return self.summaries_of_loops[leader]
+        self.summaries_of_loops[leader] = None
+        block = self.block(leader)
+        if block.kind != "branch" or leader not in block.next:
+            return None
+        if any(insn.mnemonic in ("call", "push", "pushfq", "enter") for insn in block.insns):
+            return None
+        machine = Machine(self.image, self.timeout, "none")
+        names = GENERAL + XMM + FLAGS
+        regs = lambda: {n: machine.ctx.getSymbolicRegister(getattr(machine.ctx.registers, n)) for n in names}
+        before = {n: machine.ctx.getRegisterAst(getattr(machine.ctx.registers, n)) for n in names}
+        ids = {n: e and e.getId() for n, e in regs().items()}
+        rsp = machine.ctx.getRegisterAst(machine.ctx.registers.rsp)
+        try:
+            self.run_path(machine, [leader])
+        except Exception:  # noqa: BLE001 -- no summary
+            return None
+        if machine.stack_offset(machine.ctx.getRegisterAst(machine.ctx.registers.rsp)) != machine.stack_offset(rsp):
+            return None
+        written = [n for n, e in regs().items() if (e and e.getId()) != ids[n]]
+        after = {n: machine.ctx.getRegisterAst(getattr(machine.ctx.registers, n)) for n in names}
+        ast = machine.ctx.getAstContext()
+        general = [n for n in written if n in GENERAL]
+        kept = []
+        for i, a in enumerate(general):
+            for b in general[i + 1 :]:
+                for op in ("add", "sub", "rsub"):
+                    value = lambda r: combine(ast, op, r[a], r[b])
+                    _, state, _ = machine.ctx.getModel(ast.distinct(value(after), value(before)), True)
+                    if state == SOLVER_STATE.UNSAT:
+                        kept.append((op, a, b))
+        self.summaries_of_loops[leader] = (tuple(written), tuple(kept), self.writes_memory(leader))
+        return self.summaries_of_loops[leader]
+
+    def run_loop(self, machine, leader, summary, exit_to):
+        """Runs a loop on a machine until it leaves to exit_to, as the path requires: pass by
+        pass while the solver says where each pass goes (a mask that doubles until it is zero
+        goes round 64 times); from the first pass that can go either way, as its summary: the
+        registers it writes are unknown but for what it keeps, which holds of every state at
+        its head (enter_loop), and one more pass leaves (leave_loop)."""
+        ast = machine.ctx.getAstContext()
+        loop = ast.bv(self.image.base + leader, 64)
+        for _ in range(MAX_PASSES):
+            rip = self.run_path(machine, [leader])
+            if not rip.isSymbolized():
+                if rip.evaluate() != self.image.base + leader:
+                    machine.require(rip, self.image.base + exit_to)
+                    return
+                continue
+            states = [machine.ctx.getModel(machine.query(side), True)[1] for side in (ast.equal(rip, loop), ast.distinct(rip, loop))]
+            if states[0] == SOLVER_STATE.UNSAT and states[1] == SOLVER_STATE.SAT:
+                machine.require(rip, self.image.base + exit_to)
+                return
+            if states[1] == SOLVER_STATE.UNSAT and states[0] == SOLVER_STATE.SAT:
+                machine.path.append(ast.equal(rip, loop))
+                continue
+            break
+        # The state is at the head, or has left: the summary covers both, as what the loop
+        # keeps was the same a pass before.
+        values = self.enter_loop(machine, summary)
+        rip = self.run_path(machine, [leader])
+        machine.require(rip, self.image.base + exit_to)
+        self.leave_loop(machine, summary, values)
+
+    def enter_loop(self, machine, summary):
+        """Puts a machine at the head of a loop from where it enters it into any state that the
+        loop can be in there (see loop_summary): the registers it writes are unknown, but for
+        what it keeps, and so is the stack where it may write memory. The values kept, as nodes."""
+        written, kept, memory = summary
+        ast = machine.ctx.getAstContext()
+        reg = lambda n: machine.ctx.getRegisterAst(getattr(machine.ctx.registers, n))
+        values = [combine(ast, op, reg(a), reg(b)) for op, a, b in kept]
+        for name in written:
+            machine.forget(name)
+        if memory:
+            machine.forget_memory()
+        for (op, a, b), value in zip(kept, values):
+            machine.path.append(ast.equal(combine(ast, op, reg(a), reg(b)), value))
+        return values
+
+    def leave_loop(self, machine, summary, values):
+        """Once a pass from enter_loop's state left the loop: each register it writes that the
+        path proves to be one of the values kept, 0, or a register before it, is that."""
+        written = summary[0]
+        ast = machine.ctx.getAstContext()
+        variables = list(machine.ctx.getSymbolicVariables().values())
+        saved = {v.getId(): machine.ctx.getConcreteVariableValue(v) for v in variables}
+        model, state, _ = machine.ctx.getModel(machine.query(ast.equal(ast.bvtrue(), ast.bvtrue())), True)
+        if state != SOLVER_STATE.SAT:
+            return
+        for number, value in model.items():
+            machine.ctx.setConcreteVariableValue(machine.ctx.getSymbolicVariable(number), value.getValue())
+        candidates = [*values, ast.bv(0, 64)]
+        found = {}
+        for name in written:
+            if name not in GENERAL:
+                continue
+            node = machine.ctx.getRegisterAst(getattr(machine.ctx.registers, name))
+            if not node.isSymbolized():
+                continue
+            for candidate in candidates:
+                if candidate.evaluate() == node.evaluate():
+                    found[name] = (node, candidate)
+                    break
+            candidates.append(node)
+        for v in variables:  # the concrete values that addresses were computed from
+            machine.ctx.setConcreteVariableValue(v, saved[v.getId()])
+        for name, (node, candidate) in found.items():
+            _, state, _ = machine.ctx.getModel(machine.query(ast.distinct(node, candidate)), True)
+            if state == SOLVER_STATE.UNSAT:
+                reg = getattr(machine.ctx.registers, name)
+                machine.ctx.setConcreteRegisterValue(reg, candidate.evaluate())
+                machine.ctx.assignSymbolicExpressionToRegister(machine.ctx.newSymbolicExpression(candidate), reg)
 
     def writes_memory(self, leader):
         """Whether a block has an instruction that may write memory."""
@@ -573,14 +706,16 @@ class Resolver:
                     before[target].add(leader)
         start = {leader: UNREACHED for leader in self.blocks if leader not in reached}
         self.reached = reached
-        end = {}
+        # A loop that run_loop runs gives its exit what it gives from the ways into it: out.
+        end, out = {}, {}
+        way = lambda p, t: out[p] if p in out and t != p else end[p]
         queue = collections.deque(sorted(self.entries & self.blocks.keys()))
         while queue:
             leader = queue.popleft()
             if leader in self.entries:
                 facts = ENTRY
             else:
-                ways = [end[p] for p in before[leader] if p in end]
+                ways = [way(p, leader) for p in before[leader] if p in end]
                 facts = ways[0]
                 for other in ways[1:]:
                     facts = facts.join(other)
@@ -590,8 +725,24 @@ class Resolver:
             self.facts[leader] = facts
             machine, _ = self.run_once([leader], "all", self.last_point(leader))
             facts_after = machine.facts()
-            if end.get(leader) != facts_after:
-                end[leader] = facts_after
+            changed = end.get(leader) != facts_after
+            end[leader] = facts_after
+            exits = [t for t in self.successors(leader) if t != leader]
+            if leader in self.successors(leader) and len(exits) == 1 and self.loop_summary(leader) is not None:
+                into = [way(p, leader) for p in before[leader] if p != leader and p in end]
+                entry = ENTRY if leader in self.entries else into[0] if into else None
+                for other in into[1:] if entry is not ENTRY else into:
+                    entry = entry.join(other)
+                if entry is not None:
+                    machine = Machine(self.image, self.timeout, "all", entry)
+                    try:
+                        self.run_loop(machine, leader, self.loop_summary(leader), exits[0])
+                        left = machine.facts()
+                    except Exception:  # noqa: BLE001 -- a pass from facts as any block
+                        left = facts_after
+                    changed |= out.get(leader) != left
+                    out[leader] = left
+            if changed:
                 queue += [t for t in self.successors(leader) if t in self.blocks]
         self.facts = start
 
@@ -857,6 +1008,10 @@ SHARED = {}
 
 
 UNREACHED = Facts((), None, ())  # what find_facts gives a block that no entry reaches
+
+
+def combine(ast, op, a, b):
+    return ast.bvadd(a, b) if op == "add" else ast.bvsub(a, b) if op == "sub" else ast.bvsub(b, a)
 
 
 def call_shared(item):

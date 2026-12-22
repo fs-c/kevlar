@@ -118,25 +118,35 @@ jump is followed into the function as one within it, which sees more of it.
 
 The protector adds with a loop that carries until nothing is left to carry
 (`while (c) { s = a ^ c; c = (a & c) << 1; a = s; }`, about 30 copies of one shape in the
-driver), and Facts join its iterations, so what decides a jump after it is lost, though every
-way through gives the same target. Where a jump cannot be proven otherwise and a block that
-branches back to itself and writes no memory leads to it, `resolve` first unrolls the loop
+driver), and goes through the bits of a value with a mask that doubles until it is zero. Facts
+join the passes of a loop, so what decides a jump after it is lost, though every way through
+gives the same target.
+
+A path that enters and leaves a loop (a block that branches back to itself, calls nothing and
+leaves rsp as it is) runs it until it leaves (`Resolver.run_loop`), and paths do not go round
+it themselves. It runs pass by pass while the solver says where each pass goes: a mask that
+starts at 1 goes round 64 times. From the first pass that can go either way, it runs the
+loop's summary (`loop_summary`): the registers that a pass writes are unknown but for the sums
+and differences of two of them that a pass keeps, proven from unknown registers and so for
+every state at the head (the addition keeps a + c), and the stack where it may write memory;
+one more pass leaves, and a register that the path then proves to be a value kept, 0 or
+another register is that (a + c, where c is 0). The exit of such a loop gets its Facts from that
+too, from the ways into the loop.
+
+Where a jump cannot be proven so and a loop of another kind leads to it, `resolve` unrolls it
 along each way in: at each pass, the solver says whether it can leave there (then the targets
 of leaving there are proven along that path) and whether it can go round once more; where it
-provably cannot within 256 passes, that covers every way out. The protector's additions of
-constants go round exactly 64 times, and those of unknown values at most 64. Otherwise it
-proves the jump by induction: the targets hold where the loop can first leave (along paths,
-the base; the passes before that go round for certain), and if leaving it from some state goes
-to them, so does leaving it after one more iteration from that state, for any state that the
-loop's Facts allow (the step, one solver query over the two runs from the same registers). The
-thunk 0x2118996 is proven so (its `jmp rbx` goes to 0x15f7c), and with it 342 blocks of the
-thread routine instead of 7. Its base needs values that the thread routine sets before the
-call, so the thunk alone is not proven.
+provably cannot within 256 passes, that covers every way out. Otherwise it proves the jump by
+induction: the targets hold where the loop can first leave (along paths, the base; the passes
+before that go round for certain), and if leaving it from some state goes to them, so does
+leaving it after one more iteration from that state, for any state that the loop's Facts
+allow (the step, one solver query over the two runs from the same registers). The thunk
+0x2118996 is proven so (its `jmp rbx` goes to 0x15f7c), and with it 342 blocks of the thread
+routine instead of 7.
 
-Where loops follow each other, what the last one needs may have been computed by the ones
-before it from unknown values, which Facts cannot hold, and paths do not reach back through
-them: in 0x172ad, four additions of unknown values feed the jump at 0x20a372c, which is not
-proven.
+In 0x172ad, six loops of both kinds lead to the jump at 0x20cde0c. Run so, its target depends
+only on r8 at the entry, through a hash: the solver finds 0x210d44b and does not finish
+proving that there is no other (an opaque predicate on a register, as `points` presumes).
 
 ### Paths
 
@@ -168,7 +178,7 @@ in KEVLAR's run) is assumed to give back what the Windows x64 calling convention
 keeps: rbx, rbp, rsi, rdi, r12-r15 and xmm6-15 (`CALLEE_SAVED`). `summaries.assumed` lists the
 callees whose answer rests on that, and `lift` checks it after each such call. 0x15f7c is
 still not proved: on another way that returns it calls the protected 0x172ad, whose jump at
-0x20a372c is not proven (see Loops).
+0x20cde0c is not proven (see Loops).
 
 ### Conditions
 
