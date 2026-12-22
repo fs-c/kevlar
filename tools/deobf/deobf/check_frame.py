@@ -1,10 +1,11 @@
-"""Checks that lift's own stack frame computes what the shared one does, over a whole function.
+"""Checks that lift's own stack frame, and its outlining, compute what the shared frame does.
 
 Usage: python -m deobf check-frame [--trials N] [--seed N] [--keep DIR] DRIVER JUMPS RVA
 
 lift gives a function a stack frame of its own (see lift.Frame), unless --shared-frame: that
 rests on resolve's facts about rsp and on what lift finds about where addresses of the frame go.
-This lifts the function both ways, compiles each without and with LLVM's -O2, and runs them in
+This lifts the function both ways, compiles each as lifted, after LLVM's -O2, and after -O2 and
+the pass deobf-sinks (what lift --opt does), and runs them in
 Unicorn from the same random registers and memory, as check-lift does with blocks, but with
 every general register and every 8 bytes of memory an address that can be mapped. Callees are
 stubs that do what the Windows x64 ABI allows them: they read the registers and the OUTGOING
@@ -12,7 +13,7 @@ bytes above rsp, log a hash of them, and write the home space, the volatile regi
 memory rcx points to, if it looks like a pointer. The runs have to agree on the registers they
 leave, the calls they make with what arguments, and every byte written outside the frame.
 
-A run that faults, or takes too long, in all four builds is counted, not compared. Prints the
+A run that faults, or takes too long, in all six builds is counted, not compared. Prints the
 trials that differ, and counts. Exits with 0 if none differ, 1 if some do, and 2 if a file cannot
 be read, the function's frame is not its own (nothing to check), or the builds fail.
 """
@@ -30,7 +31,7 @@ from pathlib import Path
 
 import pefile
 
-from . import analysis, lift
+from . import analysis, lift, plugin
 from .check_lift import HARNESS, PAGE, RUNTIME, Memory, load_elf, random_state, run_lifted
 from .image import Image
 from .resolver import Resolver
@@ -52,6 +53,10 @@ void stub(unsigned char *state, u64 tag) {
   if (rcx >= 0x100000000000ULL && rcx < 0x700000000000ULL) *(volatile u64 *)(rcx & ~7ULL) = h;
   R(%(rax)d) = h; R(%(rcx)d) = h * 3; R(%(rdx)d) = h * 5; R(%(r8)d) = h * 7;
   R(%(r9)d) = h * 9; R(%(r10)d) = h * 11; R(%(r11)d) = h * 13;
+}
+void note(u64 tag) {
+  if (ncalls < 4096) calls[ncalls] = tag;
+  ncalls++;
 }
 """
 
@@ -78,18 +83,21 @@ def pointer_state(rng):
 
 
 def stubs(declared):
-    """IR for the functions the lift calls and nothing defines: void @f(ptr, i64...)."""
+    """IR for the functions the lift calls and nothing defines: void @f(ptr, i64...), which
+    run stub with the state, and void @f(i64...), which only log."""
     out = []
     for name, parameters in declared:
-        args = [f"i64 %a{i}" for i in range(len(parameters) - 1)]
+        state = bool(parameters) and parameters[0].split()[0] == "ptr"
+        args = [f"i64 %a{i}" for i in range(len(parameters) - state)]
         tag = zlib.crc32(name.encode())
-        out.append(f"define void @{name}(ptr %s{''.join(', ' + a for a in args)}) {{")
+        head = ", ".join((["ptr %s"] if state else []) + args)
+        out.append(f"define void @{name}({head}) {{")
         value = str(tag)
         for i in range(len(args)):
             out.append(f"  %t{i} = xor i64 {value}, %a{i}")
             value = f"%t{i}"
-        out += [f"  call void @stub(ptr %s, i64 {value})", "  ret void", "}"]
-    return "\n".join(out + ["declare void @stub(ptr, i64)"])
+        out += [f"  call void @{'stub' if state else 'note'}({'ptr %s, ' if state else ''}i64 {value})", "  ret void", "}"]
+    return "\n".join(out + ["declare void @stub(ptr, i64)", "declare void @note(i64)"])
 
 
 def build(ir, directory, name):
@@ -110,15 +118,16 @@ def build(ir, directory, name):
     (directory / f"{name}.ll").write_text(module, encoding="utf-8")
     offsets = {r: lift.REGISTERS.index(r) for r in ("rax", "rcx", "rdx", "r8", "r9", "r10", "r11", "rsp")}
     (directory / "stubs.c").write_text(STUBS % {**offsets, "slot": lift.STATE_SLOT, "outgoing": lift.OUTGOING}, encoding="utf-8")
-    subprocess.run(["opt", "-O2", "--vectorize-slp=false", "--vectorize-loops=false", "-o", directory / f"{name}-O2.bc", directory / f"{name}.ll"], check=True)
+    (directory / f"{name}-O2.ll").write_text(plugin.optimize(module, outline=False), encoding="utf-8")
+    (directory / f"{name}-sinks.ll").write_text(plugin.optimize(module), encoding="utf-8")
     common = ["clang", "-c", "-O0", "-Wno-override-module", "-fno-pic", "-ffreestanding", "--target=x86_64-unknown-linux-gnu", "-march=x86-64"]
     subprocess.run([*common, "-o", directory / "stubs.o", directory / "stubs.c"], check=True)
     programs = {}
-    for level, source in (("0", f"{name}.ll"), ("2", f"{name}-O2.bc")):
-        obj, elf = directory / f"{name}-O{level}.o", directory / f"{name}-O{level}.elf"
-        subprocess.run([*common, "-o", obj, directory / source], check=True)
+    for level in ("", "-O2", "-sinks"):
+        obj, elf = directory / f"{name}{level}.o", directory / f"{name}{level}.elf"
+        subprocess.run([*common, "-o", obj, directory / f"{name}{level}.ll"], check=True)
         subprocess.run(["ld.lld", "-static", "-nostdlib", f"-Ttext={HARNESS[0]:#x}", "--defsym=ram=0", "-e", "0", "-o", elf, obj, directory / "stubs.o"], check=True)
-        programs[f"{name} -O{level}"] = load_elf(elf)
+        programs[f"{name} {level.strip('-') or 'as lifted'}"] = load_elf(elf)
     return programs
 
 
@@ -176,7 +185,7 @@ def main(argv=None):
             problems = []
             for label, (got, program, memory) in list(results.items())[1:]:
                 if isinstance(want, str) or isinstance(got, str):
-                    problems.append(f"{label}: {got if isinstance(got, str) else 'ran'}, shared -O0: {want if isinstance(want, str) else 'ran'}")
+                    problems.append(f"{label}: {got if isinstance(got, str) else 'ran'}, shared as lifted: {want if isinstance(want, str) else 'ran'}")
                     continue
                 regs = [n for n in lift.REGISTERS if want[0][n] != got[0][n]]
                 if regs:

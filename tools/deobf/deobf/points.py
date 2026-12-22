@@ -27,7 +27,7 @@ never go. -o writes JUMPS with those branches as one-way, for lift and check-jum
 them under "presumed" with the conjunct and the range searched. Blocks from different leaders
 can end with the same jump; the file has one entry for each jump, which is one-way only where
 all of them are presumed to go one way, and "presumed_blocks" has where each block goes, which
-lift uses.
+lift uses: it keeps the condition, and stops where the presumption fails.
 
 The search covers less of each input when there are several, so a presumption that rests only on
 conjuncts of several inputs is weaker: such branches stay two-way ("may never go to") unless
@@ -435,8 +435,6 @@ def main(argv=None):
                 out["one_way"][site] = p["keep"]
             else:
                 out["jumps"][site]["targets"] = [p["keep"]]
-                for leader in p["leaders"]:
-                    out["conditions"].pop(leader, None)
         out["presumed"] = presumed
         # By block, for lift: a block's condition is presumed for the paths through it.
         out["presumed_blocks"] = {hex(leader): found["other"] for leader, (found, _) in sorted(never_goes.items())}

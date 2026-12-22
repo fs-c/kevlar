@@ -1,9 +1,11 @@
 """Lifts a function of an obfuscated driver to LLVM IR, along the jumps that resolve found.
 
-Usage: python -m deobf lift [--opt] [--shared-frame] [-o FILE] DRIVER JUMPS RVA
+Usage: python -m deobf lift [--opt] [--no-outline] [--shared-frame] [-o FILE] DRIVER JUMPS RVA
 
-JUMPS is a file from resolve --json that covers the function at RVA, or from points -o, whose
-branches presumed to go one way go there. Each block is run
+JUMPS is a file from resolve --json that covers the function at RVA, or from points -o. A branch
+that points presumes to go one way is still a branch on its condition, but its other side goes
+to a block presumed_LEADER that calls @presumption_failed(LEADER) and returns: where the
+presumption does not hold, the lifted code says so and stops. Each block is run
 with Triton, from unknown registers, and what it computes is written as LLVM IR: the registers
 it leaves, its stores and the address it goes to. A conditional jump becomes a branch on its
 condition, a computed jump a branch or a switch over its targets; one with two targets and a
@@ -26,6 +28,12 @@ Calls see the OUTGOING bytes above their rsp, copied to @ram before and back aft
 Windows x64 ABI's assumption, and check-frame tests the rest. --shared-frame keeps the frame in
 @ram. rep movs and rep stos with a known count are one memmove or memset, taking DF to be 0.
 
+After -O2, --opt runs the pass deobf-sinks (passes/Sinks.cpp, built on demand into .build/):
+what only feeds the stores of registers to the state, or a branch's condition, moves into
+functions of its own, `@regs_BLOCK_N(ptr %state, ...)` and `i1 @check_BLOCK(...)`, so that the
+function shows what it does, and the hash junk that the registers and conditions carry is one
+call. --no-outline leaves it in the function.
+
 Writes the IR to FILE or to standard output. Exits with 0 if every block was lifted, 1 if some
 were not (they call @lift_failed) and 2 if a file cannot be read.
 """
@@ -42,7 +50,7 @@ import pefile
 from capstone import x86_const as cx
 from triton import AST_NODE, EXCEPTION, MODE, Instruction, MemoryAccess
 
-from . import analysis
+from . import analysis, plugin
 from .image import Image, direct_target
 from .resolver import Resolver
 from .semantics import FLAGS, GENERAL, IMPORTS, Machine, UNKNOWN_RESULTS, XMM, repeats, test_node
@@ -509,6 +517,7 @@ class Function:
         self.conditions = {}  # body of an outlined condition: its name
         self.frame = None  # a Frame while lift writes the whole function with a frame of its own
         self.frame_size = 0  # of the frame of its own that the last lift gave the function
+        self.stops = set()  # leaders of blocks whose presumed branch or jump may go the other way
 
     def value(self):
         self.number += 1
@@ -926,12 +935,26 @@ class Function:
                 machine = Segment(self.image)
             else:
                 machine.step(insn)
-                condition = self.jumps.get("conditions", {}).get(hex(leader))
-                if condition and int(condition["after"], 16) == insn.rva:
+                condition = self.condition_for(leader)
+                if condition and condition["after"] == insn.rva:
                     machine.decides = test_node(machine.ctx, condition["value"], condition["test"])
         self.terminate(leader, block, machine, last)
         if self.frame is not None:
             self.frame.end(self.successors(leader))
+
+    def condition_for(self, leader):
+        """The condition that resolve --conditions proved for a block's computed jump, or None:
+        from JUMPS, or from the resolver, as points -o leaves it out for the jumps it presumes."""
+        condition = self.jumps.get("conditions", {}).get(hex(leader)) or getattr(self.resolver, "conditions", {}).get(leader)
+        if condition is None:
+            return None
+        after = condition["after"]
+        return {**condition, "after": int(after, 16) if isinstance(after, str) else after}
+
+    def stop(self, leader):
+        """The label of the block where a presumption of points fails."""
+        self.stops.add(leader)
+        return f"%presumed_{leader:x}"
 
     def call_rva(self, insn):
         """Where a call goes, if that is one place."""
@@ -946,16 +969,15 @@ class Function:
     def terminate(self, leader, block, machine, last):
         if self.cut:
             return self.cut(machine, last)
-        if block.kind in ("branch", "jump") and self.presumed(leader) is not None:
-            if block.kind == "branch":
-                machine.step(last)
-            self.segment(machine)
-            self.emit(f"br label %b_{self.presumed(leader):x}")
-            return
+        keep = self.presumed(leader) if block.kind in ("branch", "jump") else None
+        # A block that points presumed goes one way still computes where it goes, and the other
+        # way stops the function at presumed_LEADER: the lift says where it does not cover the
+        # code, instead of taking the presumption for a fact.
+        label = lambda t: f"%b_{t:x}" if keep is None or t == keep else self.stop(leader)
         if block.kind == "branch":
             machine.step(last)
             rip = machine.ctx.getRegisterAst(machine.ctx.registers.rip)
-            one = self.jumps["one_way"].get(hex(block.site))
+            one = self.jumps["one_way"].get(hex(block.site)) if keep is None else None
             if one is not None:
                 self.segment(machine)
                 self.emit(f"br label %b_{one:x}")
@@ -966,12 +988,12 @@ class Function:
                 condition, negated = found
                 v = self.segment(machine, condition, outline=leader)
                 first, second = (fallthrough, taken) if negated else (taken, fallthrough)
-                self.emit(f"br i1 {v}, label %b_{first:x}, label %b_{second:x}")
+                self.emit(f"br i1 {v}, label {label(first)}, label {label(second)}")
                 return
             target = self.segment(machine, rip)
             v = self.value()
             self.emit(f"{v} = icmp eq i64 {target}, {self.image.base + taken}")
-            self.emit(f"br i1 {v}, label %b_{taken:x}, label %b_{fallthrough:x}")
+            self.emit(f"br i1 {v}, label {label(taken)}, label {label(fallthrough)}")
         elif block.kind == "jump":
             op = last.raw.operands[0]
             if op.type == cx.X86_OP_REG:
@@ -980,14 +1002,18 @@ class Function:
                 raise LiftError("jump through memory is not lifted yet")
             jump = self.jumps["jumps"].get(hex(block.site), {})
             targets, status = jump.get("targets", []), jump.get("status")
-            condition = self.jumps.get("conditions", {}).get(hex(leader))
-            if status == "proven" and condition and machine.decides is not None:
+            condition = self.condition_for(leader)
+            if (status == "proven" or keep is not None) and condition and machine.decides is not None:
                 # The address is computed from what decides it, which is all that matters now.
                 decides = self.segment(machine, machine.decides, outline=leader)
-                self.emit(f"br i1 {decides}, label %b_{condition['then']:x}, label %b_{condition['else']:x}")
+                self.emit(f"br i1 {decides}, label {label(condition['then'])}, label {label(condition['else'])}")
                 return
             target = self.segment(machine, node)
-            if status == "proven" and len(targets) == 1:
+            if keep is not None:
+                v = self.value()
+                self.emit(f"{v} = icmp eq i64 {target}, {self.image.base + keep}")
+                self.emit(f"br i1 {v}, label %b_{keep:x}, label {self.stop(leader)}")
+            elif status == "proven" and len(targets) == 1:
                 self.emit(f"br label %b_{targets[0]:x}")
             elif status == "proven":
                 cases = " ".join(f"i64 {self.image.base + t}, label %b_{t:x}" for t in targets)
@@ -1097,6 +1123,7 @@ class Function:
         return frame
 
     def lift(self, own_frame=True):
+        self.stops = set()
         self.frame = self.analyse_frame() if own_frame else None
         body = []
         for leader in self.blocks():
@@ -1110,6 +1137,10 @@ class Function:
                 self.emit("unreachable")
             body.append(f"b_{leader:x}:")
             body += self.lines
+        for leader in sorted(self.stops):
+            body += [f"presumed_{leader:x}:", f"  call void @presumption_failed(i64 {leader})", "  ret void"]
+        if self.stops:
+            self.declare("declare void @presumption_failed(i64)")
         self.lines = []
         for name in REGISTERS:
             local, t, _ = self.slot(name)
@@ -1155,6 +1186,7 @@ def main(argv=None):
     parser.add_argument("-o", "--output", type=Path)
     parser.add_argument("--opt", action="store_true")
     parser.add_argument("--shared-frame", action="store_true", help="keep the stack frame in @ram, where calls see all of it")
+    parser.add_argument("--no-outline", action="store_true", help="with --opt, leave what only feeds the state and branches in the function")
     args = parser.parse_args(argv)
     try:
         image = Image(args.driver)
@@ -1167,9 +1199,7 @@ def main(argv=None):
     function = Function(image, resolver, jumps, args.rva)
     ir = function.lift(own_frame=not args.shared_frame)
     if args.opt:
-        # Without vectorizing: the SLP vectorizer turns independent 64-bit arithmetic, such as
-        # the hashes of opaque predicates, into SSE code that is much harder to read.
-        ir = subprocess.run(["opt", "-S", "-O2", "--vectorize-slp=false", "--vectorize-loops=false", "-"], input=ir, capture_output=True, text=True, check=True).stdout
+        ir = plugin.optimize(ir, outline=not args.no_outline)
     if args.output:
         args.output.write_text(ir, encoding="utf-8")
     else:

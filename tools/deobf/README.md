@@ -8,7 +8,8 @@ the driver's code does; `check-frame` checks the stack frame that `lift` gives t
 
 The commands but `check-jumps` need packages, which `mise.toml` installs into `.venv` here, apart
 from what the project needs; `check-jumps` only needs Python. `lift`, `check-lift` and `check-frame` also run
-LLVM's `opt`, `clang` and `ld.lld`:
+LLVM's `opt`, `clang` and `ld.lld`, and `lift --opt` builds an LLVM pass with `clang++` and
+`llvm-config` (LLVM's headers):
 
 ```sh
 cd tools/deobf
@@ -169,7 +170,9 @@ presumption that only such conjuncts support is weaker: such a branch stays two-
 reports a branch that went the way it was taken to never go. A presumption is about the block
 whose condition it is; where blocks from several leaders end with the same jump, the jump is
 one-way only if all of them are, and `"presumed_blocks"` has where each block goes, which `lift`
-follows.
+follows. `lift` keeps the condition of a presumed branch: its other side calls
+`@presumption_failed(LEADER)` and returns, so that the lifted code says where it stops being
+the driver's.
 
 In 0x7e940, of 637 two-way branches and computed jumps, 435 are presumed one-way through a
 conjunct of one input, and 153 more with `--multi`; 45 have only tests, and one has no conjunct
@@ -232,6 +235,15 @@ The condition of each branch is computed by a function of its own, `i1 @cond_LEA
 takes the values it reads and touches nothing else, so that a decompiler shows it as one call.
 Conditions that compute the same thing from their arguments share one function.
 
+After `-O2`, `--opt` runs `deobf-sinks`, an LLVM pass in `passes/Sinks.cpp` that `lift` builds
+into `.build/` with `clang++` and `llvm-config` the first time. Most junk that is left only
+feeds a sink: the registers stored to the state at calls and returns, or a branch's condition.
+Whatever has no side effect, cannot trap, reads no memory and is used only by such sinks moves
+into a function of its own: the stores in a row become `call @regs_BLOCK_N(ptr %state, ...)`,
+and a condition of more than four instructions `call i1 @check_BLOCK(...)`. The functions
+compute exactly what the instructions did, at the sink; `--no-outline` leaves them where they
+were.
+
 `rep movs` and `rep stos` with a known count become one `memmove` or `memset` (DF is taken to be
 0, as the ABI has it at calls). 0x7e940 calls a stub around each of its calls that copies its
 216 bytes of stack arguments on with `rep movsb`, which was 430 loads and stores a time.
@@ -262,7 +274,8 @@ phis cost what the stores saved.
 ## check-frame
 
 Checks that the function's own frame computes what the shared one does. It lifts the function
-both ways, compiles each as lifted and after `-O2`, and runs all four in Unicorn from the same
+both ways, compiles each as lifted, after `-O2`, and after `-O2` and `deobf-sinks` (below), and
+runs all six in Unicorn from the same
 random registers and memory (every register and every 8 bytes of memory an address that can be
 mapped, so that the function's chains of pointers do not fault). Callees are stubs that do what
 the ABI allows them: read the registers and the 0x100 bytes above rsp, log a hash of them, and
