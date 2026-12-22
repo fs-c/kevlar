@@ -36,11 +36,11 @@ OWN_FRAME = 0x100000  # how far below rsp at its entry a callee's frame may reac
 
 
 class Summaries:
-    def __init__(self, image, timeout=60):
-        self.image, self.timeout = image, timeout
+    def __init__(self, image, timeout=60, presume=None):
+        self.image, self.timeout, self.presume = image, timeout, presume
         self.known = {}  # (question, rva): (bool, why not)
         self.explored = {}  # rva: (resolver, leaders of the blocks that can reach a ret) or (None, why not)
-        self.assumed = set()  # callees whose preserved() rests on CALLEE_SAVED for some call
+        self.assumed = set()  # callees whose preserved() rests on CALLEE_SAVED for some call, or on a presumption
 
     def preserves(self, rva):
         """Whether the callee at rva returns with rsp, gs and DF as it found them: (bool, why not)."""
@@ -68,7 +68,8 @@ class Summaries:
         if calls is False:
             return frozenset(), why
         # The resolver took a call to an unknown place to keep CALLEE_SAVED (Resolver.call_effects).
-        if any(callee == "unknown" or callee in self.assumed for _, _, callee in calls):
+        # Or it presumed where a jump goes (Resolver.presume).
+        if any(callee == "unknown" or callee in self.assumed for _, _, callee in calls) or resolver.presumptions():
             self.assumed.add(rva)
         kept = set(KEPT)
         for leader in sorted(returning):
@@ -92,7 +93,7 @@ class Summaries:
     def explore(self, rva):
         if rva in self.explored:
             return self.explored[rva]
-        resolver = Resolver(self.image, self.timeout, LIMIT, summaries=self)
+        resolver = Resolver(self.image, self.timeout, LIMIT, summaries=self, presume=self.presume)
         try:
             resolver.explore([rva])
         except Exception as error:  # noqa: BLE001 -- any failure means not proved

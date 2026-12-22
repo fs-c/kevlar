@@ -1,7 +1,8 @@
 """Finds where the computed jumps and calls of an obfuscated driver go.
 
 Usage: python -m deobf resolve [--all] [--calls] [--exact] [--conditions] [--jobs N] [--json FILE]
-                               [--quiet] [--timeout MS] [--limit N] DRIVER [RVA...]
+                               [--quiet] [--timeout MS] [--limit N] [--presume] [--presume-multi]
+                               DRIVER [RVA...]
 
 Follows the code from each RVA, and with --all from each function in the exception directory
 (.pdata). At a jump or call to a register or to memory, it runs the basic block that computes
@@ -27,12 +28,20 @@ explores from that many entries at once, in separate processes; code that severa
 is then looked at once for each. With one entry, --jobs does --exact and --conditions in that
 many. --quiet leaves out the line for each jump and call, --limit stops after N blocks from one
 entry (with --all, --calls or --jobs) or in all. --json writes what was found for the other
-commands (see analysis.py). Exits with 0 if all jumps and calls were resolved, 1 if not and 2 if
+commands (see analysis.py).
+
+--presume takes a computed jump that cannot be proven to go where every one of 2^33 values of
+its one input goes, along the paths into it (points.presume_jump), --presume-multi also where
+it has several inputs; summaries then rest on those presumptions too, for callees. That is an
+assumption, as points makes: the JSON lists them as points -o does, lift checks each where the
+jump is and the registers that such a callee gives back after each call of it, and stops where
+one does not hold. Exits with 0 if all jumps and calls were resolved, 1 if not and 2 if
 the driver cannot be read.
 """
 
 import argparse
 import collections
+import os
 import sys
 
 import pefile
@@ -56,6 +65,8 @@ def main(argv=None):
     parser.add_argument("--quiet", action="store_true")
     parser.add_argument("--timeout", type=int, default=500)
     parser.add_argument("--limit", type=int, default=0)
+    parser.add_argument("--presume", action="store_true", help="presume targets that resolve cannot prove (points.presume_jump)")
+    parser.add_argument("--presume-multi", action="store_true", help="also where the target depends on several inputs")
     args = parser.parse_args(argv)
     try:
         image = Image(args.driver)
@@ -68,10 +79,12 @@ def main(argv=None):
     if not entries:
         parser.error("give RVAs or --all")
     options = {"exact": args.exact, "conditions": args.conditions}
+    if args.presume or args.presume_multi:
+        options["presume"] = {"bits": 32, "multi_bits": 26, "multi": args.presume_multi, "threads": max(1, (os.cpu_count() or 1) // args.jobs)}
     if args.jobs > 1 and len(entries) > 1 or args.all or args.calls:
         resolver = explore_all(args.driver, image, entries, args.timeout, args.limit, args.jobs, args.calls, options)
     else:
-        resolver = Resolver(image, args.timeout, args.limit)
+        resolver = Resolver(image, args.timeout, args.limit, presume=options.pop("presume", None))
         resolver.explore(entries)
         resolver.finish(**options, jobs=args.jobs)
     jumps, calls = resolver.sites("jmp"), resolver.sites("call")
@@ -91,6 +104,12 @@ def main(argv=None):
         print(f"{len(resolver.exactly)} branches and jumps looked at again with exact products")
     if args.conditions:
         print(f"{len(proven(resolver))} of {len(resolver.two_way())} blocks with a two-way computed jump have a proven condition")
+    if resolver.presume is not None:
+        presumed = resolver.presumptions()
+        print(f"{len(presumed)} computed jumps whose target is presumed, checked by lift: "
+              + ", ".join(f"{resolver.blocks[l].site:#x} to {p['target']:#x} ({'; '.join(p['inputs'])})" for l, p in presumed.items()))
+        assumed = sorted(resolver.summaries.assumed) if resolver.summaries else []
+        print(f"{len(assumed)} callees whose summary rests on an assumption, checked after calls: " + " ".join(map(hex, assumed)))
     if resolver.failed:
         print(f"{len(resolver.failed)} entries failed: " + ", ".join(f"{e:#x} ({m})" for e, m in sorted(resolver.failed.items())))
     print(f"{len(resolver.calls)} called functions, instructions treated as unknown: {dict(resolver.havocked)}")

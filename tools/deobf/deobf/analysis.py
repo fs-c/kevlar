@@ -28,8 +28,17 @@ def save(resolver, path):
         "jumps": {hex(s): {"targets": t, "status": st} for s, (t, st) in jumps.items()},
         "indirect_calls": {hex(s): {"targets": t, "status": st} for s, (t, st) in calls.items()},
         "conditions": {hex(leader): {**c, "after": hex(c["after"])} for leader, c in proven(resolver).items()},
-        "analysis": {key: found[key] for key in ("blocks", "points", "results", "sides", "conditions", "facts", "exactly", "havocked", "tailcalls")},
+        "analysis": {key: found[key] for key in ("blocks", "points", "results", "sides", "conditions", "facts", "exactly", "havocked", "tailcalls", "presumed")},
     }
+    if resolver.presume is not None:
+        # As points -o writes its presumptions, for lift, which checks them, and points.
+        presumed = resolver.presumptions()
+        data["presume"] = resolver.presume
+        data["presumed_blocks"] = {hex(leader): p["target"] for leader, p in presumed.items()}
+        data["presumed"] = {
+            hex(resolver.blocks[leader].site): {"leaders": [hex(leader)], "kind": "jump", "keep": p["target"], **{k: v for k, v in p.items() if k != "target"}}
+            for leader, p in presumed.items()
+        }
     with open(path, "w", encoding="utf-8") as file:
         json.dump(data, file, indent=1)
 
@@ -48,7 +57,8 @@ def load(image, path, timeout=500):
     if data.get("version") != VERSION:
         raise ValueError(f"{path} is not from this version of resolve: run it again")
     found = data["analysis"]
-    resolver = Resolver(image, timeout)
+    resolver = Resolver(image, timeout, presume=data.get("presume"))
+    resolver.presumed = {leader: p for leader, p in found.get("presumed", ())}
     for leader, kind, site, successors in found["blocks"]:
         resolver.blocks[leader] = Block(None, kind, site, tuple(successors))
     resolver.point_info = {tuple(point): tuple(info) for point, info in found["points"]}

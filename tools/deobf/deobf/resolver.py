@@ -32,8 +32,11 @@ class Resolver:
     that index of the block, a jump at its end or a call inside it.
     """
 
-    def __init__(self, image, timeout, limit=0, propagate=True, summaries=None):
+    def __init__(self, image, timeout, limit=0, propagate=True, summaries=None, presume=None):
         self.image, self.timeout, self.limit, self.propagate = image, timeout, limit, propagate
+        self.presume = presume  # options of points.presume_jump, if resolve() may presume targets
+        self.presumed = {}  # leader of a block whose jump's target resolve() presumed: what of it
+        self.presuming = False  # whether resolve() presumes now (explore, once nothing else changes)
         self.point_info = {}  # point: (rva, mnemonic) of its instruction
         self.facts = {}  # leader: Facts at its start, from the blocks that lead there
         self.used = {}  # point or leader of a conditional jump: the Facts its result was found with
@@ -152,7 +155,7 @@ class Resolver:
     def callee_effects(self, target):
         if self.summaries is None:
             from .summaries import Summaries
-            self.summaries = Summaries(self.image, self.timeout)
+            self.summaries = Summaries(self.image, self.timeout, self.presume)
         return not self.summaries.writes_only_own_frame(target)[0], self.summaries.preserved(target)[0]
 
     def run(self, path, index=None, free=False):
@@ -356,6 +359,12 @@ class Resolver:
             induced = self.induct(leader, longest)
             if induced is not None:
                 return induced, "proven"
+        if index is None and self.presuming and self.block(leader).kind == "jump":
+            from .points import presume_jump
+            presumed = presume_jump(self, leader, self.presume)
+            if presumed is not None:
+                self.presumed[leader] = presumed[1]
+                return presumed[0], "proven"
         return [], status
 
     def prove_paths(self, suffix, longest, free=False):
@@ -667,10 +676,27 @@ class Resolver:
                 self.settle(point, pending)
             if not self.queue and (len(self.blocks), len(pending)) == before:
                 if not self.propagate or rounds == MAX_ROUNDS or not self.refine(pending):
-                    break
-                rounds += 1
+                    if not self.presume_pending(pending):
+                        break
+                else:
+                    rounds += 1
         if rounds == MAX_ROUNDS:
             self.forget_facts(pending)
+            self.presume_pending(pending)
+
+    def presume_pending(self, pending):
+        """Settles the computed jumps that are not proven once more, presuming where they go
+        (see resolve), once nothing else changes. True if that found blocks to follow."""
+        if self.presume is None or not pending:
+            return False
+        blocks = len(self.blocks)
+        self.presuming = True
+        try:
+            for point in sorted(pending):
+                self.settle(point, pending)
+        finally:
+            self.presuming = False
+        return any(leader not in self.blocks for leader in self.queue) or len(self.blocks) != blocks
 
     def successors(self, leader):
         """Where a block can go, as far as is known."""
@@ -984,6 +1010,7 @@ class Resolver:
         self.havocked.update(other["havocked"])
         for leader, (callee, back) in other["tailcalls"]:
             self.tailcalls[leader] = callee, back
+        self.presumed.update(other.get("presumed", ()))
 
     def found(self):
         """What explore() found, in a form that merge() takes and processes can pass."""
@@ -999,7 +1026,13 @@ class Resolver:
             "facts": [(leader, self.facts.get(leader)) for leader in sorted(self.blocks)],
             "exactly": sorted(self.exactly),
             "tailcalls": sorted((leader, list(call)) for leader, call in self.tailcalls.items()),
+            "presumed": sorted(self.presumed.items()),
         }
+
+    def presumptions(self):
+        """The targets that resolve() presumed and that are still all a jump goes to: leader: record."""
+        jumps = self.jump_results()
+        return {leader: p for leader, p in sorted(self.presumed.items()) if jumps.get(leader, ([], None))[0] == [p["target"]]}
 
 
 
@@ -1032,10 +1065,10 @@ def explore_one(arguments):
     path, timeout, limit, options, entry = arguments
     if WORKER.get("path") != path:
         WORKER.update(path=path, image=Image(path))
-    resolver = Resolver(WORKER["image"], timeout, limit)
+    resolver = Resolver(WORKER["image"], timeout, limit, presume=options.get("presume"))
     try:
         resolver.explore([entry])
-        resolver.finish(**options)
+        resolver.finish(**{k: v for k, v in options.items() if k != "presume"})
     except Exception as error:  # a bug for one entry should not end the others
         return entry, None, f"{type(error).__name__}: {error}"
     return entry, resolver.found(), None
@@ -1046,7 +1079,7 @@ def explore_all(path, image, entries, timeout, limit, jobs, follow_calls, option
 
     Code that several entries reach is looked at once for each of them.
     """
-    resolver = Resolver(image, timeout, limit)
+    resolver = Resolver(image, timeout, limit, presume=options.get("presume"))
     done, todo, started = set(), list(entries), time.time()
     with ProcessPoolExecutor(jobs) as pool:
         running = set()

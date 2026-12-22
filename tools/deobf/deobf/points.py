@@ -121,7 +121,8 @@ def input_name(machine, facts, kind, where):
         return f"[rsp{offset:+#x}]"
     if kind == "memory":
         return "[pointer]"  # an address Triton chose for an unknown pointer: it means nothing
-    return f"v{where}"
+    alias = machine.ctx.getSymbolicVariable(where).getAlias()
+    return alias.removeprefix("entry_") if alias else f"v{where}"
 
 
 def examine(resolver, leader):
@@ -331,6 +332,82 @@ def search(conjuncts, threads, directory):
     return [sorted(hits[i]) for i in range(len(conjuncts))]
 
 
+MAX_PRESUME_CHAIN = 24  # blocks of the paths along which presume_jump looks at a jump
+SEARCHED = {}  # (C, widths, domain): what search() found, for each process
+
+
+def presume_jump(resolver, leader, options):
+    """Where the computed jump at the end of a block goes, presumed as main presumes a branch
+    goes one way: ([target], record), or None.
+
+    resolve() cannot prove a target where it is an opaque value: in the driver looked at, one
+    that a sum such as a(x) * K + b(x) makes the same whatever x, which neither the solver nor
+    Expr sees. Along each path of the shortest length at which the address depends on at most
+    one input (several with options["multi"]), random inputs and 0, 1 and -1 have to give one
+    address, and none of 2^(bits + 1) values of the input, searched as main searches a conjunct,
+    may give another. Where one does, the jump is not presumed: it does go elsewhere.
+
+    An assumption, as main's: lift checks it (presumed_blocks) and stops where it fails.
+    """
+    for length in range(1, MAX_PRESUME_CHAIN + 1):
+        paths = resolver.paths(leader, length)
+        if paths is None:
+            return None
+        found = [examine_target(resolver, leader, path, options) for path in paths]
+        if any(f is None for f in found):
+            continue
+        keys = [(c["c"], tuple(c["widths"]), tuple(c["domain"])) for _, c in found]
+        todo = {k: c for k, (_, c) in zip(keys, found) if k not in SEARCHED}
+        if todo:
+            with tempfile.TemporaryDirectory() as directory:
+                for k, hits in zip(todo, search(list(todo.values()), options.get("threads", 1), Path(directory))):
+                    SEARCHED[k] = hits
+        if any(SEARCHED[k] for k in keys):
+            return None
+        targets = sorted({t for t, _ in found})
+        if len(targets) != 1:
+            return None  # one jump goes to one place
+        inputs = sorted({", ".join(c["inputs"]) for _, c in found})
+        return targets, {"target": targets[0], "paths": len(paths), "length": length, "inputs": inputs,
+                         "searched": sorted({describe(c["domain"], c["widths"]) for _, c in found})}
+    return None
+
+
+def examine_target(resolver, leader, path, options):
+    """(the address that random inputs give, a conjunct for search() that holds where an input
+    gives another) for the computed jump at the end of a path, or None."""
+    machine, node = resolver.run_once(path, "none")
+    expr = predicates.Expr()
+    root = predicates.from_triton(expr, node, leaf_maker(expr))
+    inputs = sorted(expr.inputs(root), key=lambda i: (expr.width(i), str(expr.variables[i])))
+    if not inputs or len(inputs) > MAX_INPUTS or (len(inputs) > 1 and not options.get("multi")):
+        return None
+    widths = [expr.width(i) for i in inputs]
+    domain = domains(widths, options.get("bits", 32) if len(inputs) == 1 else options.get("multi_bits", 26))
+    if domain is None:
+        return None
+    rng = random.Random(leader)
+    tries = [[rng.getrandbits(w) for w in widths] for _ in range(SAMPLES * 8)]
+    tries += [[v & predicates.mask(w) for w in widths] for v in (0, 1, -1)]
+    went = {expr.evaluate(root, dict(zip(inputs, xs))) for xs in tries}
+    if len(went) != 1:
+        return None
+    address = went.pop()
+    if not resolver.image.is_code(address - resolver.image.base):
+        return None
+    elsewhere = expr.make("ne", 0, root, expr.const(address, expr.width(root)))
+    try:
+        c = predicates.to_c(expr, elsewhere, "F", inputs)
+    except predicates.Unsolved:
+        return None
+    facts = resolver.facts.get(path[0])
+    return address - resolver.image.base, {
+        "c": c, "target": 1, "widths": widths, "result_width": 0, "domain": domain,
+        "inputs": [input_name(machine, facts, *expr.variables[i]) for i in inputs],
+        "samples": [(xs, expr.evaluate(elsewhere, dict(zip(inputs, xs)))) for xs in tries[:SAMPLES] + tries[-3:]],
+    }
+
+
 def settle_presumed(resolver, out):
     """Settles again, along the ways that the presumptions leave, the computed jumps that were
     not proven, and puts those that are now in out["jumps"] with "presumes": true.
@@ -476,9 +553,10 @@ def main(argv=None):
                 out["one_way"][site] = p["keep"]
             else:
                 out["jumps"][site]["targets"] = [p["keep"]]
-        out["presumed"] = presumed
+        out["presumed"] = {**jumps.get("presumed", {}), **presumed}  # resolve --presume's too
         # By block, for lift: a block's condition is presumed for the paths through it.
-        out["presumed_blocks"] = {hex(leader): found["other"] for leader, (found, _) in sorted(never_goes.items())}
+        out["presumed_blocks"] = {**jumps.get("presumed_blocks", {}),
+                                  **{hex(leader): found["other"] for leader, (found, _) in sorted(never_goes.items())}}
         settle_presumed(resolver, out)
         args.output.write_text(json.dumps(out, indent=1), encoding="utf-8")
     return 0

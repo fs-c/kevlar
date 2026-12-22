@@ -237,6 +237,23 @@ replaces Triton's for `smsw`, `psadbw`, packed shifts by a register and rotates 
 treats `bt*` on memory with a register offset as unknown, repeats `rep` string instructions while
 their count is known, and forgets flags that the architecture leaves undefined.
 
+### Presumed targets (experimental)
+
+`--presume` adds presumptions, off by default. Once nothing else changes, `explore` settles the
+jumps that are not proven once more with `points.presume_jump`: along the paths into the jump,
+at the shortest length where its address depends on one input (several with `--presume-multi`),
+random inputs and 0, 1, -1 must give one address, and a compiled search must find no value of
+2^33 that gives another. That covers what neither the solver nor `Expr` can prove: 0x172ad's
+jump at 0x20cde0c goes to 0x210d44b through `a(x) * 0x127c8c3b + b(x) + 0x3bd9c2a6`, which is
+the same for every r8 at the entry (the search takes 12 s). Summaries rest on them too, for
+callees (`summaries.assumed`). The JSON lists them as `points -o` does (`presumed_blocks`,
+`presumed`, and `presume` for lift's summaries), and lift checks each.
+
+Known problems: exploring 0x172ad so takes 21 minutes instead of 82 s, as paths through the
+bit loops run again and again; after the last refine its jump is back to "depends on unknown
+values", with the presumed target kept and still listed. The next jump, 0x203c202, is neither
+proven nor presumed.
+
 ## points
 
 Searches for the inputs that the conditions of two-way branches look for. In the driver looked
@@ -442,6 +459,7 @@ compare equals its 64-bit constant. For 0x7e940 its main function has 2.4k instr
 | What                                                         | How                                     |
 | ------------------------------------------------------------ | --------------------------------------- |
 | a branch that `points` presumed one-way                      | checked: `@presumption_failed(LEADER)`  |
+| `resolve --presume`: a computed jump's one target, and what a callee gives back where that rests on one | checked: `@presumption_failed(LEADER)`, and after the call: `@assumption_failed(SITE)` |
 | a callee keeps rsp and gs and leaves DF clear                 | proved (`summaries`), else checked: `@assumption_failed(SITE)` |
 | a call to an unknown place keeps rbx, rbp, rsi, rdi, r12-r15, xmm6-15, as resolve takes it | checked after the call and after calls whose summary rests on it: `@assumption_failed(SITE)` |
 | DF is clear at the entry                                     | checked: `@assumption_failed(ENTRY)`    |
