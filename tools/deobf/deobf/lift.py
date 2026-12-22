@@ -579,7 +579,7 @@ class Function:
             variable = node.getSymbolicVariable()
             if variable.getId() not in names:  # made up by a model of an instruction, like cr0
                 t, label = f"i{variable.getBitSize()}", variable.getAlias() or variable.getComment() or "value"
-                self.declare(f"declare {t} @x86_read_{label}()")
+                self.declare(f"declare {t} @x86_read_{label}() nounwind willreturn memory(inaccessiblemem: read)")
                 v = self.value()
                 self.emit(f"{v} = call {t} @x86_read_{label}()")
                 names[variable.getId()] = v

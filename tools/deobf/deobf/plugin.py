@@ -1,20 +1,24 @@
-"""The LLVM pass plugin in passes/, built on demand into .build/ with clang++ and llvm-config."""
+"""The LLVM pass plugins in passes/, built on demand into .build/ with clang++ and llvm-config."""
 
 import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-SOURCE = ROOT / "passes" / "Sinks.cpp"
-BUILT = ROOT / ".build" / "sinks.so"
+
+
+def build(name):
+    """The path of the plugin built from passes/NAME.cpp, built if it is older than its source."""
+    source, built = ROOT / "passes" / f"{name}.cpp", ROOT / ".build" / f"{name.lower()}.so"
+    if not built.exists() or built.stat().st_mtime < source.stat().st_mtime:
+        built.parent.mkdir(exist_ok=True)
+        flags = subprocess.run(["llvm-config", "--cxxflags"], capture_output=True, text=True, check=True).stdout.split()
+        subprocess.run(["clang++", "-shared", "-fPIC", "-O2", *flags, "-o", built, source], check=True)
+    return built
 
 
 def sinks():
-    """The path of the plugin with the pass deobf-sinks, built if it is older than its source."""
-    if not BUILT.exists() or BUILT.stat().st_mtime < SOURCE.stat().st_mtime:
-        BUILT.parent.mkdir(exist_ok=True)
-        flags = subprocess.run(["llvm-config", "--cxxflags"], capture_output=True, text=True, check=True).stdout.split()
-        subprocess.run(["clang++", "-shared", "-fPIC", "-O2", *flags, "-o", BUILT, SOURCE], check=True)
-    return BUILT
+    """The plugin with the pass deobf-sinks."""
+    return build("Sinks")
 
 
 def optimize(ir, outline=True):

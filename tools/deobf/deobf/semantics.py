@@ -327,7 +327,7 @@ class Machine:
         ast = self.ctx.getAstContext()
         bits = reg.getBitSize()
         self.ctx.setConcreteRegisterValue(reg, 0x80050033 & ((1 << bits) - 1))
-        value = ast.variable(self.ctx.newSymbolicVariable(bits))
+        value = ast.variable(self.ctx.newSymbolicVariable(bits, f"cr0_{bits}"))
         node = ast.bvor(value, ast.bv(CR0_SET & ((1 << bits) - 1), bits))
         if bits == 64:
             node = ast.bvand(node, ast.bv(0xFFFFFFFF, 64))  # the upper half is reserved and 0

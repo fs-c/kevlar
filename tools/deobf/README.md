@@ -29,7 +29,8 @@ usage. The other modules are what the commands share:
 | `analysis`     | the file `resolve --json` writes, and loading a `Resolver` back from it       |
 | `predicates`   | conditions as expression DAGs: conjuncts, solving affine steps, C for them    |
 | `summaries`    | proving that a callee returns with rsp, gs and DF as it found them            |
-| `plugin`       | building and running the LLVM pass in `passes/`                               |
+| `plugin`       | building and running the LLVM passes in `passes/`                             |
+| `origins`      | where the conditions of presumed branches come from                           |
 
 ## resolve
 
@@ -183,6 +184,36 @@ that could be searched. With the 435, it lifts to 475 blocks instead of 771, and
 instructions and 139 in the conditions. KEVLAR runs of the driver take one path through 0x7e940,
 whatever r10 or the argument registers hold at its entry: 40 presumed jumps ran there, 10 of
 them presumed through conjuncts of several inputs, and all went the way `points` expected.
+
+### What the presumed conditions are
+
+Where `predicates.solve` gets through every step of a conjunct (55 of the single-input
+conjuncts of 0x7e940's presumed branches), it has exactly one solution: the conjunct is
+`x == c`. For some, `c` is 0; for the others, it is a 64-bit constant that looks random, such as
+`rdx == 0x9ea0ea4650820d07` at 0xb49e1 or `rbx == 0xaf7a81e0f8fc40b6` at 0xba1e5. So a
+presumed branch is not dead: it goes the other way when its input has that value. The hashes
+of the other conjuncts have a step that mixes the same value two ways, such as
+`(t*c1 + (t*c1 >> 29)) ^ (t*c2 + rol(t*c3, 21))` (278 of them), which the solver cannot invert,
+so for those `c` is not known.
+
+## origins
+
+Where the condition of each presumed branch comes from: lifts the function, runs `-O2`, and
+then the LLVM pass `deobf-origins` (`passes/Origins.cpp`), which follows the condition back
+through values, phis and memory (with MemorySSA and alias analysis: a load reads every store
+that may write there and what was there before) to what the function does not compute itself.
+
+```sh
+mise exec -- python -m deobf origins ../../build/driver.sys points.json 0x7e940
+```
+
+For 0x7e940 with `--multi`, 82 of 147 presumed branches come from one or two registers at the
+entry, and some from rsp too (rax, rcx, rdx, r8 to r11, rsp), and the other 65 from nearly
+everything, as they meet values from many ways in phis. The only call of 0x7e940 is at 0x1423, in
+the function at 0x13e5, after `mov rax, [0x2a138]; xor rax, rsp`: rax at the entry is the stack
+cookie, random at each boot, xor rsp, and r10 and r11 are what that function's caller left. So
+the callers cannot decide these conditions either: what decides them is random or arbitrary, and
+the branches go the other way exactly when it equals a 64-bit constant.
 
 ## check-jumps
 

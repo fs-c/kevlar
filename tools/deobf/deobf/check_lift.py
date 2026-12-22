@@ -165,7 +165,17 @@ define void @x86_pause() {
   ret void
 }
 
-define i64 @x86_read_value() {
+define i16 @x86_read_cr0_16() {
+  %v = load i16, ptr inttoptr (i64 STATE to ptr)
+  ret i16 %v
+}
+
+define i32 @x86_read_cr0_32() {
+  %v = load i32, ptr inttoptr (i64 STATE to ptr)
+  ret i32 %v
+}
+
+define i64 @x86_read_cr0_64() {
   %v = load i64, ptr inttoptr (i64 STATE to ptr)
   ret i64 %v
 }
