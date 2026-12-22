@@ -196,6 +196,21 @@ of the other conjuncts have a step that mixes the same value two ways, such as
 `(t*c1 + (t*c1 >> 29)) ^ (t*c2 + rol(t*c3, 21))` (278 of them), which the solver cannot invert,
 so for those `c` is not known.
 
+`lift` makes each conjunct that `predicates.solve` inverts the equalities of its inputs with its
+solutions (`predicates.equalities`; `--keep-hashes` leaves them): exact, as `solve` finds every
+solution, and checked against the original on the solutions and on random inputs. In 0x7e940 it
+rewrites 84 conditions, but only 7 lose all their hashes, so the code they need hardly shrinks:
+the main function keeps its size, the conditions shrink by 0.1%.
+
+The conjuncts it cannot invert (745 of them over all presumed blocks) all have the same shape:
+two different chains of products, rotations and shifts of the same input, each through a step
+such as `t * rol(t, 32)`, added to a rotation or shift of themselves and xored together:
+`(A(x) + rol(A(x), k)) ^ (B(x) + (B(x) >> m))`. Where `solve` does find `c`, it is often a
+`movabs` right before the hash (`movabs rcx, c; sub rbx, rcx`): the condition is `x == c`,
+hashed as `H(x - c) == H(0)`. For the others, no immediate of the block is a solution: `c` is
+only in the constant compared with. Finding it would take a search of all 2^64 inputs per
+conjunct, and proving that it is the only solution as much again.
+
 ## origins
 
 Where the condition of each presumed branch comes from: lifts the function, runs `-O2`, and

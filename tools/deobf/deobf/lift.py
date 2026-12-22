@@ -1,6 +1,6 @@
 """Lifts a function of an obfuscated driver to LLVM IR, along the jumps that resolve found.
 
-Usage: python -m deobf lift [--opt] [--no-outline] [--own-frame] [-o FILE] DRIVER JUMPS RVA
+Usage: python -m deobf lift [--opt] [--no-outline] [--own-frame] [--keep-hashes] [-o FILE] DRIVER JUMPS RVA
 
 JUMPS is a file from resolve --json that covers the function at RVA, or from points -o. A branch
 that points presumes to go one way is still a branch on its condition, but its other side goes
@@ -53,7 +53,7 @@ import pefile
 from capstone import x86_const as cx
 from triton import AST_NODE, EXCEPTION, MODE, Instruction, MemoryAccess
 
-from . import analysis, plugin
+from . import analysis, plugin, predicates
 from .image import Image, direct_target
 from .resolver import Resolver
 from .summaries import Summaries
@@ -526,6 +526,7 @@ class Function:
         self.frame_size = 0  # of the frame of its own that the last lift gave the function
         self.stops = set()  # leaders of blocks whose presumed branch or jump may go the other way
         self.summaries = Summaries(image)
+        self.equalities = True  # conditions whose hashes predicates.solve inverts compare their inputs
 
     def value(self):
         self.number += 1
@@ -925,6 +926,8 @@ class Function:
         if end is None:
             result = None
         elif outline is not None:
+            if self.equalities:
+                end = predicates.equalities(machine.ctx, end) or end
             result = self.outlined(end, names, memo, outline)
         else:
             result = self.expression(end, names, memo)
@@ -1237,6 +1240,7 @@ def main(argv=None):
     parser.add_argument("rva", type=lambda v: int(v, 16))
     parser.add_argument("-o", "--output", type=Path)
     parser.add_argument("--opt", action="store_true")
+    parser.add_argument("--keep-hashes", action="store_true", help="leave conditions as they are, where solving their hashes would make them equalities")
     parser.add_argument("--own-frame", action="store_true", help="give the function a frame of its own: assumes the Windows x64 ABI at calls")
     parser.add_argument("--no-outline", action="store_true", help="with --opt, leave what only feeds the state and branches in the function")
     args = parser.parse_args(argv)
@@ -1249,6 +1253,7 @@ def main(argv=None):
     # resolve's facts, which say where rsp is, are only in files that it wrote since they have a version.
     resolver = analysis.load(image, args.jumps) if "version" in jumps else Resolver(image, 500, propagate=False)
     function = Function(image, resolver, jumps, args.rva)
+    function.equalities = not args.keep_hashes
     ir = function.lift(own_frame=args.own_frame)
     if args.opt:
         ir = plugin.optimize(ir, outline=not args.no_outline)

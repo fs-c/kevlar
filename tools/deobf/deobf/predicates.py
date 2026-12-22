@@ -485,8 +485,11 @@ class Expr:
         return "gf2" if "gf2" in possible else "ring"
 
 
-def from_triton(expr, root, leaf=None):
-    """The Expr node of a Triton AST; leaf, if given, makes the node of a symbolic variable."""
+def from_triton(expr, root, leaf=None, origin=None):
+    """The Expr node of a Triton AST; leaf, if given, makes the node of a symbolic variable.
+
+    origin, if given, gets for each Expr node made a Triton node that computes the same.
+    """
     names = {
         AST_NODE.BVADD: "add", AST_NODE.BVSUB: "sub", AST_NODE.BVMUL: "mul", AST_NODE.BVAND: "and",
         AST_NODE.BVOR: "or", AST_NODE.BVXOR: "xor", AST_NODE.BVNOT: "not", AST_NODE.BVNEG: "neg",
@@ -565,7 +568,11 @@ def from_triton(expr, root, leaf=None):
                 memo[key] = expr.make(op, width, *args)
         else:
             raise ValueError(f"no Expr for {node}")
+        if origin is not None:
+            origin.setdefault(memo[key], node)
     k = root.getHash() if root.getType() != AST_NODE.REFERENCE else ("ref", root.getSymbolicExpression().getId())
+    if origin is not None:
+        origin.setdefault(memo[k], root)
     return memo[k]
 
 
@@ -777,6 +784,78 @@ def decide_node(expr, formula):
                 return "holds", {expr.variables[n]: v for n, v in s.items()}, f"{len(solutions)} solutions"
         return "never", None, f"none of the {len(solutions)} solutions of a conjunct satisfies the rest"
     return None, None, "; ".join(tried) or "no conjuncts"
+
+
+# Rewriting.
+
+MAX_EQUALITIES = 8  # solutions of a conjunct that become equalities
+CHECKS = 64  # random inputs on which a rewritten formula must agree with the original
+
+
+def equalities(ctx, formula_ast):
+    """A Triton formula that holds exactly where formula_ast does, in which each conjunct that
+    solve() inverts is the equalities of its inputs with its solutions (False if it has none),
+    or None if no conjunct is inverted.
+
+    A condition such as `((H1(x) - K1) | (H2(y) - K2)) == 0` becomes `x == c1 && H2(y) == K2`,
+    where c1 is the one x with H1(x) == K1: exactly the same, since solve() finds every
+    solution, and checked on the solutions and on random inputs.
+    """
+    expr, origin = Expr(), {}
+    root = from_triton(expr, formula_ast, origin=origin)
+    for side, negated in ((root, False), (negation(expr, root), True)):
+        parts = conjuncts(expr, side)
+        if parts:
+            break
+    else:
+        return None
+    ast = ctx.getAstContext()
+    terms, solved, checks, changed = [], [], [], False
+    for part, value in parts:
+        inputs = expr.inputs(part)
+        try:
+            solutions = solve(expr, part, value) if inputs else None
+        except Unsolved:
+            solutions = None
+        if solutions is not None and len(solutions) <= MAX_EQUALITIES and all(set(a) == inputs for a in solutions):
+            ways = [ast.land(equal) if len(equal) > 1 else equal[0]
+                    for equal in ([ast.equal(ast.variable(expr.variables[n]), ast.bv(v, expr.width(n))) for n, v in sorted(a.items())] for a in solutions)]
+            terms.append(ast.lor(ways) if len(ways) > 1 else ways[0] if ways else ast.equal(ast.bv(0, 1), ast.bv(1, 1)))
+            solved += solutions
+            checks.append((part, value, terms[-1]))
+            changed = True
+        elif part in origin:
+            terms.append(ast.equal(origin[part], ast.bv(value, expr.width(part))))
+        else:
+            return None  # a conjunct that is not a node of the formula: left as it is
+    if not changed:
+        return None
+    out = terms[0] if len(terms) == 1 else ast.land(terms)
+    if negated:
+        out = ast.lnot(out)
+    _check(ctx, expr, formula_ast, out, checks, solved)
+    return out
+
+
+def _check(ctx, expr, before, after, checks, solved):
+    """Raises AssertionError where the rewritten formula and the original differ, or a rewritten
+    conjunct and the original one, on random inputs and on the solutions."""
+    nodes = sorted(expr.variables)
+    saved = {n: ctx.getConcreteVariableValue(expr.variables[n]) for n in nodes}
+    rng = random.Random(0)
+    try:
+        for fixed in [{} for _ in range(CHECKS)] + solved:
+            values = {n: fixed.get(n, rng.getrandbits(expr.variables[n].getBitSize())) for n in nodes}
+            for n in nodes:
+                ctx.setConcreteVariableValue(expr.variables[n], values[n])
+            if bool(before.evaluate()) != bool(after.evaluate()):
+                raise AssertionError("a rewritten condition differs from the original")
+            for part, value, term in checks:
+                if (expr.evaluate(part, values) == value) != bool(term.evaluate()):
+                    raise AssertionError("a rewritten conjunct differs from the original")
+    finally:
+        for n in nodes:
+            ctx.setConcreteVariableValue(expr.variables[n], saved[n])
 
 
 # Searching.
