@@ -78,6 +78,8 @@ static void ApplyEngineOptions(const Options& Options, const std::string& Output
     Coverage::SetEnabled(Options.Coverage);
     UnicornEmu::DiagnosticHooksEnabled = Options.Diagnostics;
     Trace::Routines.insert(Options.TracedRoutines.begin(), Options.TracedRoutines.end());
+    Record::Requests = Options.Recordings;
+    Record::Directory = OutputDirectory;
     UnicornEmu::MaxCallEvents = Options.MaxCallEvents;
     UnicornEmu::ModuleReadLoggingEnabled = Options.ModuleReads;
     UnicornEmu::IntelCpuSpoofEnabled = Options.IntelCpu;

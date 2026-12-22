@@ -67,6 +67,11 @@ target_link_libraries(kevlar_core PUBLIC kevlar_unicorn Zydis::Zydis Threads::Th
 add_executable(kevlar src/main.cpp)
 target_link_libraries(kevlar PRIVATE kevlar_core kevlar_warnings)
 
+# Where the values in a recording (--record) come from.
+add_executable(kevlar-provenance tools/provenance/provenance.cpp)
+target_link_libraries(kevlar-provenance PRIVATE Zydis::Zydis kevlar_warnings)
+target_compile_options(kevlar-provenance PRIVATE -O2)
+
 if(KEVLAR_BUILD_TESTS)
   enable_testing()
   add_subdirectory(tests)

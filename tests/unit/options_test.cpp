@@ -110,3 +110,19 @@ TEST(Options, InvalidProbesSayWhy) {
         EXPECT_NE(Error.find(Why), std::string::npos) << Probe << ": " << Error;
     }
 }
+
+TEST(Options, RecordingsTakeRoutinePlaceAndCount) {
+    auto Options = Parse({ "--record", "0x6cc4 drv+0x13e5", "--record=0x10 0x20 3", "x.sys" });
+    ASSERT_TRUE(Options);
+    auto& Asked = Options->Recordings;
+    ASSERT_EQ(Asked.size(), 2u);
+    EXPECT_EQ(Asked[0].Routine, 0x6cc4u);
+    EXPECT_EQ(Asked[0].Place, 0x13e5u);
+    EXPECT_EQ(Asked[0].Count, 1u);
+    EXPECT_EQ(Asked[1].Count, 3u);
+    for (auto Text : { "0x10", "0x10 0x20 0", "0x10 x", "0x10 0x20 3 4" }) {
+        std::string Error;
+        EXPECT_FALSE(Parse({ "x.sys", "--record", Text }, &Error)) << Text;
+        EXPECT_NE(Error.find("ROUTINE PLACE"), std::string::npos) << Text << ": " << Error;
+    }
+}

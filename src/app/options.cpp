@@ -115,6 +115,14 @@ static const std::vector<OptionSpec>& Specs() {
                 if (Probe) O.AtProbes.push_back(*Probe);
                 return Probe.has_value();
             } },
+        { "--record", "\"ROUTINE PLACE [COUNT]\"",
+            "write the instructions and memory accesses of a thread that starts at drv+ROUTINE, until drv+PLACE runs COUNT times, to "
+            "record-<thread>.bin; repeatable",
+            [](Options& O, const std::string& V) {
+                auto Request = Record::Parse(V, Problem);
+                if (Request) O.Recordings.push_back(*Request);
+                return Request.has_value();
+            } },
         { "--dump-image", nullptr, "write the driver's image as it is at the end to image/, as a PE file for disassemblers",
             [](Options& O, const std::string&) { return O.DumpImage = true; } },
         { "--diag", nullptr, "trace handlers, instructions and memory reads (very slow)",

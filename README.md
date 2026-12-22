@@ -213,6 +213,20 @@ repeats is written twice and then counted: `(the last 10 lines repeated 94 more 
   code hooks, so the driver's code stays unchanged and checks of its own bytes do not see them.
   `summary.json` counts how often each ran (`"probes"`), and `log` also writes `probe` events
   with all registers to `events.jsonl`.
+- `--record "ROUTINE PLACE [COUNT]"` (repeatable) records a guest thread that starts at
+  `drv+ROUTINE`, from its start until `drv+PLACE` is about to run for the `COUNT`th time (1 by
+  default): each instruction of the driver it runs and each memory access go to
+  `record-<thread>.bin` (format in `src/engine/record.h`), with all registers where it calls
+  out of the driver and comes back. It is slow and large: the thread that DriverEntry of the
+  reference driver starts runs 1.25 billion instructions before it first gets to `drv+0x13e5`,
+  5 minutes and 12.7 GB. `kevlar-provenance RECORD [--slice FILE] [REGISTER...]` (built next
+  to `kevlar`) follows the registers at its end back to where their values enter: registers at
+  the thread's start, memory that the thread did not write, results of kernel functions and of
+  instructions such as `rdtsc` or `smsw`, constants, and volatile registers (`rax rcx rdx r8-r11
+  xmm0-5`) that a kernel function kept, which KEVLAR's handlers do and Windows need not. It is a
+  dynamic slice: it holds for that run, and arithmetic that mixes values in and out again (as
+  the protector's does) shows up as a dependence. `--slice` writes the instructions it went
+  through.
 - `--dump-image` writes the driver's image as it is at the end of the run to `image/`, as a PE
   file that disassemblers load: what the driver unpacked or decrypted, and the data it wrote,
   with the sections where they lie in memory, the image base where it was mapped, and the

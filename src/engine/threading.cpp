@@ -3,6 +3,7 @@
 #include "engine/engine.h"
 #include "base/events.h"
 #include "engine/memory.h"
+#include "engine/record.h"
 #include "engine/trace.h"
 #include "engine/clock.h"
 #include "env/process_table.h"
@@ -71,7 +72,9 @@ static DWORD WINAPI RunThread(LPVOID Param) {
     Logger::Log("{MAG}Thread %llu starting at 0x%llx{RESET}\n", Ctx->ThreadId, Info->StartRoutine);
     bool Traced = Trace::IsTraced(Info->StartRoutine);
     if (Traced) Trace::Attach(Ctx);
+    Traced |= Record::Attach(Ctx);
     bool Ok = UnicornEmu::RunUntilReturn(Ctx->Engine, Info->StartRoutine);
+    Record::Finish(Ctx);
 
     uint64_t Rax = 0;
     uc_reg_read(Ctx->Engine, UC_X86_REG_RAX, &Rax);
