@@ -171,13 +171,13 @@ whose condition it is; where blocks from several leaders end with the same jump,
 one-way only if all of them are, and `"presumed_blocks"` has where each block goes, which `lift`
 follows.
 
-In 0x7e940, of 637 two-way branches and computed jumps, 434 are presumed one-way through a
-conjunct of one input, and 154 more with `--multi`; 45 have only tests, and one has no conjunct
-that could be searched. With the 434, it lifts to 23k instructions after `-O2` instead of 80k,
-and 8.3k instead of 40k in the conditions; with all 588, to 8.0k, and 149 in the conditions.
-KEVLAR runs of the driver take one path through 0x7e940, whatever r10 or the argument registers
-hold at its entry: 40 presumed jumps ran there, 10 of them presumed through conjuncts of several
-inputs, and all went the way `points` expected.
+In 0x7e940, of 637 two-way branches and computed jumps, 435 are presumed one-way through a
+conjunct of one input, and 153 more with `--multi`; 45 have only tests, and one has no conjunct
+that could be searched. With the 435, it lifts to 475 blocks instead of 771, and after `-O2` to
+16k instructions, and 7.8k in the conditions instead of 40k; with all 588, to 203 blocks, 2.7k
+instructions and 139 in the conditions. KEVLAR runs of the driver take one path through 0x7e940,
+whatever r10 or the argument registers hold at its entry: 40 presumed jumps ran there, 10 of
+them presumed through conjuncts of several inputs, and all went the way `points` expected.
 
 ## check-jumps
 
@@ -248,10 +248,16 @@ more of the caller's stack is the Windows x64 ABI's assumption. An access whose 
 may not be in the frame, such as a pointer whose offset differs between the ways into a block,
 goes where its address says at run time.
 
-In 0x7e940 with all 588 presumptions, the main function has 8.0k instructions after `-O2`
-without either, 3.8k with the copies as `memmove`, and 2.7k with the frame its own (232 stores
-instead of 2.2k). Without presumptions the frame grows it from 68k to 83k: LLVM keeps the stack
-slots in values, and in 680 blocks they meet in 26k phis.
+In 0x7e940, the main function has after `-O2`:
+
+| Presumed          | Before | Copies as `memmove` | Frame its own                       |
+| ----------------- | ------ | ------------------- | ----------------------------------- |
+| none              | 80k    | 68k                 | 83k: the slots meet in 26k phis     |
+| 435 (one input)   | 23k    | 16.3k               | 16.2k: 481 stores instead of 888    |
+| 588 (`--multi`)   | 8.0k   | 3.8k                | 2.7k: 232 stores instead of 2.2k    |
+
+LLVM keeps the frame's slots in values, which helps where few blocks meet; where many do, the
+phis cost what the stores saved.
 
 ## check-frame
 
