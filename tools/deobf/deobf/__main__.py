@@ -5,6 +5,7 @@ Commands:
   lift         lift a function to LLVM IR along what resolve found (lift.py)
   check-lift   check lifted code against the driver's code in Unicorn (check_lift.py)
   check-frame  check that a function's own stack frame computes what the shared one does (check_frame.py)
+  frame-claims find where a function's own frame accesses go that lift cannot tell, by running it (frame_claims.py)
   points       search for the inputs that conditions compare hashes of (points.py)
   origins      where the conditions of presumed branches come from (origins.py)
   check-jumps  check what resolve found against a KEVLAR run (check_jumps.py; Python only)
@@ -15,7 +16,7 @@ Commands:
 import importlib
 import sys
 
-COMMANDS = {"resolve": "resolve", "lift": "lift", "check-lift": "check_lift", "check-frame": "check_frame", "check-jumps": "check_jumps", "points": "points", "origins": "origins"}
+COMMANDS = {"resolve": "resolve", "lift": "lift", "check-lift": "check_lift", "check-frame": "check_frame", "frame-claims": "frame_claims", "check-jumps": "check_jumps", "points": "points", "origins": "origins"}
 
 
 def main():

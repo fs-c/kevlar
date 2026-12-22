@@ -1,10 +1,11 @@
 """Checks that lift's own stack frame, and its outlining, compute what the shared frame does.
 
-Usage: python -m deobf check-frame [--trials N] [--seed N] [--keep DIR] DRIVER JUMPS RVA
+Usage: python -m deobf check-frame [--trials N] [--seed N] [--keep DIR] [--frame-claims FILE] DRIVER JUMPS RVA
 
 lift --own-frame gives a function a stack frame of its own (see lift.Frame): that rests on the
 ABI's assumption, on resolve's facts about rsp and on what lift finds about where addresses of
-the frame go.
+the frame go (with --frame-claims, also on lift's checked claims of where accesses and values
+whose place it cannot tell go: a run where one fails stops there, and differs).
 This lifts the function both ways, compiles each as lifted, after LLVM's -O2, and after -O2 and
 the pass deobf-sinks (what lift --opt does), and runs them in
 Unicorn from the same random registers and memory, as check-lift does with blocks, but with
@@ -146,6 +147,7 @@ def main(argv=None):
     parser.add_argument("--trials", type=int, default=32)
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--keep", type=Path, help="write the builds to this directory")
+    parser.add_argument("--frame-claims", type=Path, metavar="FILE", help="lift the own frame with these claims (lift --frame-claims)")
     args = parser.parse_args(argv)
     try:
         image = Image(args.driver)
@@ -156,6 +158,8 @@ def main(argv=None):
         return 2
     shared = lift.Function(image, resolver, jumps, args.rva).lift(own_frame=False)
     function = lift.Function(image, resolver, jumps, args.rva)
+    if args.frame_claims:
+        function.frame_claims = lift.load_claims(args.frame_claims)
     own = function.lift(own_frame=True)
     if not function.frame_size:
         print("the function's frame is not its own: nothing to check", file=sys.stderr)

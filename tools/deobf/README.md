@@ -428,13 +428,29 @@ its entry, and a block that leaves DF set or unknown is not lifted.
 
 `--own-frame` gives the function a frame of its own: the stack below rsp at the entry is an
 alloca `%frame`, so that LLVM can drop the stores to it that nothing reads. Before it writes IR,
-`lift` runs every block to find out where addresses of the frame go: which registers and stack
-slots hold one, at what offset from rsp at the entry, as far as `+` and `-` keep a value an
-address. If an address of the frame is in a register at a call, or stored outside the frame, the
-frame stays in `@ram`. Otherwise a call sees the 0x100 bytes above its rsp, copied to `@ram`
-before it and back after it. This rests on assumptions the default does not make: that callees
-touch no more of the caller's stack (the Windows x64 ABI), that resolve's facts give rsp, and that
-the hashes of rsp that obfuscation computes are not pointers.
+`lift` runs every block until nothing changes, to find out at the start of each block which
+registers and 8-byte stack slots may hold an address of the stack, and at what offset from rsp at
+the entry where it is the same on every way in. A store to a slot replaces what it held; a store
+to an address that may or may not be in the frame makes every slot that held an address one that
+may hold any; where the ways in differ, or only one of them has an address there, the offset is
+not known. Addresses are followed through `+` and `-`, through xmm registers, and through terms
+that the solver proves to be one constant (the opaque constants the protector adds to them). If
+an address of the frame is in a register at a call, or stored outside the frame, the frame stays
+in `@ram`. Otherwise a call sees the 0x100 bytes above its rsp, copied to `@ram` before it and back
+after it, and an access that may or may not be in the frame, at an offset not known, chooses at
+run time. This rests on assumptions the default does not make: that callees touch no more of the
+caller's stack (the Windows x64 ABI), that resolve's facts give rsp, and that the hashes of rsp
+that obfuscation computes are not pointers.
+
+The protector adds values computed from the hashes of earlier blocks to addresses of the stack,
+so some offsets cannot be followed: in 0x13e5, 8 accesses and the values a few registers hold. An
+access that chooses at run time makes LLVM keep every store to the frame, and such a value that
+leaves the frame makes it escape. `frame-claims` (below) runs the function to find where they go,
+and `--frame-claims FILE` takes that to hold: an access outside the frame, or at one offset, and a
+value that leaves the frame not an address in it. Each claim is checked where it is made, and the
+function stops at `@assumption_failed(LEADER)` where one fails (unchecked with `--trusted`). A
+check that something is outside the frame needs only the address or value, which the code needs
+anyway, so it keeps nothing alive; a check of an offset keeps the address's computation.
 
 In 0x7e940, the main function has after `-O2`:
 
@@ -465,6 +481,7 @@ compare equals its 64-bit constant. For 0x7e940 its main function has 2.4k instr
 | DF is clear at the entry                                     | checked: `@assumption_failed(ENTRY)`    |
 | the targets of computed jumps                                | proved by `resolve`, else a `switch` to `%unknown` or `@jump_unresolved` |
 | `--own-frame`: callees touch 0x100 bytes of the caller's stack, rsp is what resolve's facts say, hashes of rsp are no pointers | assumed |
+| `--frame-claims`: where accesses and values of the stack whose offset `lift` cannot follow go, as `frame-claims` found in runs | checked: `@assumption_failed(LEADER)` |
 
 ## check-frame
 
@@ -485,6 +502,27 @@ mise exec -- python -m deobf check-frame ../../build/driver.sys points.json 0x7e
 It only tests the frame against the ABI's assumption, not the assumption: a callee that reads more
 of its caller's stack would see stale bytes. For 0x7e940, 32 of 32 trials agree, with and without
 presumptions; without the copies around calls, all of them differ.
+
+## frame-claims
+
+Finds where the accesses and values of a function's own frame go that `lift --own-frame` cannot
+follow: it lifts the function with a probe at each, compiles it, and runs it in Unicorn from
+random registers and memory, as `check-frame` does. An access that every run found outside the
+frame, or at one offset, gets that claim; one that no run made gets none and still chooses at run
+time; a value that leaves the frame and that a run found to be an address in it lets the frame
+escape. This is evidence from runs, not a proof, which is why `lift` checks each claim.
+
+```sh
+mise exec -- python -m deobf frame-claims ../../build/driver.sys points.json 0x7e940 -o claims.json
+mise exec -- python -m deobf lift ../../build/driver.sys points.json 0x7e940 --own-frame --frame-claims claims.json
+```
+
+For 0x7e940 as a function of its own, 10 of the 18 accesses `lift` cannot place ran, all outside
+its frame (in its caller's, at rsp+40 to +66 at the entry, or in memory from random pointers);
+with those claims `check-frame --frame-claims` agrees in 32 of 32 trials. In 0x13e5 (the stub
+with 0x7e940 as its chunk), the 5 that ran are at one offset each inside the frame (-158 to -184),
+and rcx at the call at 0xd1f14 is the address of a local (-184), given to a kernel routine: the
+frame escapes there, as it should.
 
 ## check-lift
 
