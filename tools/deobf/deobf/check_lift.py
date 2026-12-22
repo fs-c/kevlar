@@ -97,6 +97,10 @@ define {i32, i32, i32, i32} @x86_cpuid(i32 %a, i32 %c) {
   ret {i32, i32, i32, i32} %r3
 }
 
+define i1 @x86_df() {
+  ret i1 0
+}
+
 define i64 @x86_rdtsc() {
   ret i64 1234605616436508552
 }

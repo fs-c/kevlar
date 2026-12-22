@@ -28,6 +28,8 @@ usage. The other modules are what the commands share:
 | `conditions`   | what decides a computed jump with two targets                                 |
 | `analysis`     | the file `resolve --json` writes, and loading a `Resolver` back from it       |
 | `predicates`   | conditions as expression DAGs: conjuncts, solving affine steps, C for them    |
+| `summaries`    | proving that a callee returns with rsp, gs and DF as it found them            |
+| `plugin`       | building and running the LLVM pass in `passes/`                               |
 
 ## resolve
 
@@ -248,17 +250,23 @@ were.
 0, as the ABI has it at calls). 0x7e940 calls a stub around each of its calls that copies its
 216 bytes of stack arguments on with `rep movsb`, which was 430 loads and stores a time.
 
-The stack below rsp at the entry is the function's own, an alloca `%frame`, so that LLVM can drop
-the stores to it that nothing reads (`--shared-frame` keeps it in `@ram`). Before it writes IR,
+Calls keep rsp and gs: the code after a call goes on with the values from before it. Where
+`summaries` proves that the callee returns with them as it found them (every returning path
+followed, no instruction that changes gs or DF, rsp back at each `ret`, and the same of every
+callee it calls), that is a fact. Elsewhere it is checked after the call: where the state's rsp
+or gs differ, or DF is set, the function stops at `@assumption_failed(SITE)`. DF is not in the
+state; `i1 @x86_df()` reads it. Each block is lifted with DF clear, so the function checks DF at
+its entry, and a block that leaves DF set or unknown is not lifted.
+
+`--own-frame` gives the function a frame of its own: the stack below rsp at the entry is an
+alloca `%frame`, so that LLVM can drop the stores to it that nothing reads. Before it writes IR,
 `lift` runs every block to find out where addresses of the frame go: which registers and stack
-slots hold one, at what offset from rsp at the entry, as far as `+` and `-` keep a value an address
-(obfuscation hashes rsp, but does not use the result as a pointer). rsp at the start of each block
-is what resolve's facts say. If an address of the frame is in a register at a call, or stored
-outside the frame, the frame stays in `@ram`. Otherwise a call sees the 0x100 bytes above its rsp
-(home space and arguments), copied to `@ram` before it and back after it: that callees touch no
-more of the caller's stack is the Windows x64 ABI's assumption. An access whose address may or
-may not be in the frame, such as a pointer whose offset differs between the ways into a block,
-goes where its address says at run time.
+slots hold one, at what offset from rsp at the entry, as far as `+` and `-` keep a value an
+address. If an address of the frame is in a register at a call, or stored outside the frame, the
+frame stays in `@ram`. Otherwise a call sees the 0x100 bytes above its rsp, copied to `@ram`
+before it and back after it. This rests on assumptions the default does not make: that callees
+touch no more of the caller's stack (the Windows x64 ABI), that resolve's facts give rsp, and that
+the hashes of rsp that obfuscation computes are not pointers.
 
 In 0x7e940, the main function has after `-O2`:
 
@@ -268,12 +276,24 @@ In 0x7e940, the main function has after `-O2`:
 | 435 (one input)   | 23k    | 16.3k               | 16.2k: 481 stores instead of 888    |
 | 588 (`--multi`)   | 8.0k   | 3.8k                | 2.7k: 232 stores instead of 2.2k    |
 
-LLVM keeps the frame's slots in values, which helps where few blocks meet; where many do, the
-phis cost what the stores saved.
+With the frame its own, but copied whole around calls instead of 0x100 bytes, there is little
+left to gain: 3.8k and 20.3k instead of 2.8k and 17.5k (with `deobf-sinks`), against 4.2k and
+18.3k with the shared frame.
+
+### What a lift rests on
+
+| What                                                         | How                                     |
+| ------------------------------------------------------------ | --------------------------------------- |
+| a branch that `points` presumed one-way                      | checked: `@presumption_failed(LEADER)`  |
+| a callee keeps rsp and gs and leaves DF clear                 | proved (`summaries`), else checked: `@assumption_failed(SITE)` |
+| DF is clear at the entry                                     | checked: `@assumption_failed(ENTRY)`    |
+| the targets of computed jumps                                | proved by `resolve`, else a `switch` to `%unknown` or `@jump_unresolved` |
+| `--own-frame`: callees touch 0x100 bytes of the caller's stack, rsp is what resolve's facts say, hashes of rsp are no pointers | assumed |
 
 ## check-frame
 
-Checks that the function's own frame computes what the shared one does. It lifts the function
+Checks that `--own-frame` computes what the shared frame does, and that `deobf-sinks` does not
+change what the code computes. It lifts the function
 both ways, compiles each as lifted, after `-O2`, and after `-O2` and `deobf-sinks` (below), and
 runs all six in Unicorn from the same
 random registers and memory (every register and every 8 bytes of memory an address that can be

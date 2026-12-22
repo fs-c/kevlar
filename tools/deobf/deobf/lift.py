@@ -1,6 +1,6 @@
 """Lifts a function of an obfuscated driver to LLVM IR, along the jumps that resolve found.
 
-Usage: python -m deobf lift [--opt] [--no-outline] [--shared-frame] [-o FILE] DRIVER JUMPS RVA
+Usage: python -m deobf lift [--opt] [--no-outline] [--own-frame] [-o FILE] DRIVER JUMPS RVA
 
 JUMPS is a file from resolve --json that covers the function at RVA, or from points -o. A branch
 that points presumes to go one way is still a branch on its condition, but its other side goes
@@ -17,16 +17,19 @@ instructions (vmcall, wrmsr, ...) take the registers.
 
 The function is `void @sub_RVA(ptr %state)`: the registers live in the state, at the offsets in
 REGISTERS, and are kept in locals in between, which LLVM turns into values. rsp and gs keep their
-values across calls: callees return with the stack as they found it, and only swapgs, wrmsr and
-iretq change them. Memory is addressed from `@ram`, so that LLVM can tell [rsp+8] from
+values across calls (checked where not proved, below); swapgs, wrmsr and iretq change them as
+the SDM says. Memory is addressed from `@ram`, so that LLVM can tell [rsp+8] from
 [rsp+16]. Conditions and arithmetic are as the processor computes them; --opt runs LLVM's -O2 on
 the result, which removes much of what obfuscation added.
 
-The stack below rsp at the entry is the function's own: an alloca, `%frame`, where no address of
-it leaves the function (see Frame), so that LLVM can drop the stores to it that nothing reads.
-Calls see the OUTGOING bytes above their rsp, copied to @ram before and back after; that is the
-Windows x64 ABI's assumption, and check-frame tests the rest. --shared-frame keeps the frame in
-@ram. rep movs and rep stos with a known count are one memmove or memset, taking DF to be 0.
+Calls keep rsp and gs, and DF is clear in each block. A callee that summaries does not prove
+to keep them is checked after the call, and DF at the entry: where they do not hold, the
+function stops at @assumption_failed(SITE). With --own-frame, the stack below rsp at the entry
+is an alloca, `%frame`, where no address of it leaves the function (see Frame), so that LLVM can
+drop the stores to it that nothing reads; calls see the OUTGOING bytes above their rsp, copied
+to and from @ram: that is the Windows x64 ABI's assumption, which the default does not make, and
+check-frame tests the rest. By default the frame is in @ram. rep movs and rep stos with a known
+count are one memmove or memset, as DF is clear.
 
 After -O2, --opt runs the pass deobf-sinks (passes/Sinks.cpp, built on demand into .build/):
 what only feeds the stores of registers to the state, or a branch's condition, moves into
@@ -53,6 +56,7 @@ from triton import AST_NODE, EXCEPTION, MODE, Instruction, MemoryAccess
 from . import analysis, plugin
 from .image import Image, direct_target
 from .resolver import Resolver
+from .summaries import Summaries
 from .semantics import FLAGS, GENERAL, IMPORTS, Machine, UNKNOWN_RESULTS, XMM, repeats, test_node
 
 REGISTERS = GENERAL + ["rsp", "gs"] + XMM + FLAGS
@@ -241,6 +245,9 @@ class Segment(Machine):
         if words[0] != "rep" or not words[1].startswith(("movs", "stos")):
             return False
         regs = self.ctx.registers
+        df = self.ctx.getRegisterAst(regs.df)
+        if df.isSymbolized() or df.evaluate():
+            return False
         count = self.ctx.getRegisterAst(regs.rcx)
         if count.isSymbolized() or insn.raw.operands[0].mem.base != cx.X86_REG_RDI:
             return False
@@ -340,7 +347,7 @@ OUTGOING = 0x100  # bytes above its rsp that a callee may read and write: home s
 
 
 class Frame:
-    """The function's stack frame, below rsp at its entry, as an alloca of its own.
+    """With --own-frame: the function's stack frame, below rsp at its entry, as an alloca of its own.
 
     Memory is @ram, and a call may read and write all of it, so LLVM keeps every store to the
     stack that a call could see, which is every store before a call. The frame is the
@@ -518,6 +525,7 @@ class Function:
         self.frame = None  # a Frame while lift writes the whole function with a frame of its own
         self.frame_size = 0  # of the frame of its own that the last lift gave the function
         self.stops = set()  # leaders of blocks whose presumed branch or jump may go the other way
+        self.summaries = Summaries(image)
 
     def value(self):
         self.number += 1
@@ -808,8 +816,13 @@ class Function:
             self.emit(f"{v} = load {t}, ptr {v}.p")
             self.emit(f"store {t} {v}, ptr {local}")
 
-    def call(self, name, *arguments, keep=("rsp", "gs")):
-        """A call that may read and change all registers and memory, but for those it keeps."""
+    def call(self, name, *arguments, keep=("rsp", "gs"), site=None):
+        """A call that may read and change all registers and memory, but for those it keeps.
+
+        With site, the RVA of the call, that the callee kept them, and left DF clear, is not
+        known: it is checked after the call, and where it does not hold the function stops at
+        @assumption_failed(site).
+        """
         if self.frame is not None:
             self.frame.call()
         self.frame_copy(out=True)
@@ -819,6 +832,36 @@ class Function:
         self.emit(f"call void @{name}(ptr %state{args})")
         self.sync_in(keep)
         self.frame_copy(out=False)
+        if site is not None:
+            self.check_kept(site, keep)
+
+    def check_kept(self, site, keep):
+        """Stops the function where a callee changed rsp or gs, or left DF set."""
+        bad = []
+        for name in keep:
+            local, t, offset = self.slot(name)
+            v = self.value()
+            self.emit(f"{v}.p = getelementptr i8, ptr %state, i64 {offset}")
+            self.emit(f"{v}.s = load {t}, ptr {v}.p")
+            self.emit(f"{v}.k = load {t}, ptr {local}")
+            self.emit(f"{v} = icmp ne {t} {v}.s, {v}.k")
+            bad.append(v)
+        bad.append(self.df_set())
+        while len(bad) > 1:
+            v = self.value()
+            self.emit(f"{v} = or i1 {bad.pop()}, {bad.pop()}")
+            bad.append(v)
+        label = self.value()[1:]
+        self.emit(f"br i1 {bad[0]}, label %{label}.stop, label %{label}.ok")
+        self.lines += [f"{label}.stop:", f"  call void @assumption_failed(i64 {site})", "  ret void", f"{label}.ok:"]
+        self.declare("declare void @assumption_failed(i64)")
+
+    def df_set(self):
+        """DF, which the state does not hold, as the processor has it."""
+        self.declare("declare i1 @x86_df() nounwind willreturn memory(inaccessiblemem: read)")
+        v = self.value()
+        self.emit(f"{v} = call i1 @x86_df()")
+        return v
 
     # Segments: instructions between calls.
 
@@ -828,6 +871,9 @@ class Function:
         end, a Triton expression, is emitted too, before the registers change, and returned; with
         outline (the block's leader), end is a condition, computed by a function of its own.
         """
+        df = machine.ctx.getRegisterAst(machine.ctx.registers.df)
+        if df.isSymbolized() or df.evaluate():
+            raise LiftError("the code leaves DF set or unknown, and lift takes it to be clear at each block")
         names, memo = {}, {}
         for variable, name in machine.inputs.items():
             local, t, _ = self.slot(name)
@@ -922,16 +968,17 @@ class Function:
                 where = self.call_rva(insn)
                 if where is not None:
                     self.segment(machine)
-                    self.call(f"sub_{where:x}")
+                    self.call(f"sub_{where:x}", site=None if self.summaries.preserves(where)[0] else insn.rva)
                 elif insn.raw.operands[0].type == cx.X86_OP_REG:
                     reg = getattr(machine.ctx.registers, insn.raw.reg_name(insn.raw.operands[0].reg))
-                    self.call("call_indirect", self.segment(machine, machine.ctx.getRegisterAst(reg)))
+                    self.call("call_indirect", self.segment(machine, machine.ctx.getRegisterAst(reg)), site=insn.rva)
                 else:
                     raise LiftError("call through memory is not lifted yet")
                 machine = Segment(self.image)
             elif splits(insn):
                 self.segment(machine)
-                self.call(f"x86_{insn.mnemonic}", keep=KEEPS.get(insn.mnemonic, ("rsp", "gs")))
+                # swapgs, wrmsr and iretq change what the SDM says; others (vmcall, ...) are checked.
+                self.call(f"x86_{insn.mnemonic}", keep=KEEPS.get(insn.mnemonic, ("rsp", "gs")), site=None if insn.mnemonic in KEEPS else insn.rva)
                 machine = Segment(self.image)
             else:
                 machine.step(insn)
@@ -1122,7 +1169,7 @@ class Function:
         frame.size = -frame.lowest + 15 & ~15
         return frame
 
-    def lift(self, own_frame=True):
+    def lift(self, own_frame=False):
         self.stops = set()
         self.frame = self.analyse_frame() if own_frame else None
         body = []
@@ -1154,6 +1201,11 @@ class Function:
             self.emit("%frame.ram = getelementptr i8, ptr @ram, i64 %frame.base")
             self.emit(f"call void @llvm.memcpy.p0.p0.i64(ptr align 16 %frame, ptr align 1 %frame.ram, i64 {self.frame.size}, i1 false)")
             self.declare("declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)")
+        # Each block starts with DF clear, as lift follows it: so must the function.
+        df = self.df_set()
+        self.emit(f"br i1 {df}, label %df_set, label %start")
+        self.lines += ["df_set:", f"  call void @assumption_failed(i64 {self.entry})", "  ret void", "start:"]
+        self.declare("declare void @assumption_failed(i64)")
         prologue = self.lines
         out = [
             "; lifted by deobf lift",
@@ -1185,7 +1237,7 @@ def main(argv=None):
     parser.add_argument("rva", type=lambda v: int(v, 16))
     parser.add_argument("-o", "--output", type=Path)
     parser.add_argument("--opt", action="store_true")
-    parser.add_argument("--shared-frame", action="store_true", help="keep the stack frame in @ram, where calls see all of it")
+    parser.add_argument("--own-frame", action="store_true", help="give the function a frame of its own: assumes the Windows x64 ABI at calls")
     parser.add_argument("--no-outline", action="store_true", help="with --opt, leave what only feeds the state and branches in the function")
     args = parser.parse_args(argv)
     try:
@@ -1197,7 +1249,7 @@ def main(argv=None):
     # resolve's facts, which say where rsp is, are only in files that it wrote since they have a version.
     resolver = analysis.load(image, args.jumps) if "version" in jumps else Resolver(image, 500, propagate=False)
     function = Function(image, resolver, jumps, args.rva)
-    ir = function.lift(own_frame=not args.shared_frame)
+    ir = function.lift(own_frame=args.own_frame)
     if args.opt:
         ir = plugin.optimize(ir, outline=not args.no_outline)
     if args.output:

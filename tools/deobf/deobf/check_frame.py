@@ -2,8 +2,9 @@
 
 Usage: python -m deobf check-frame [--trials N] [--seed N] [--keep DIR] DRIVER JUMPS RVA
 
-lift gives a function a stack frame of its own (see lift.Frame), unless --shared-frame: that
-rests on resolve's facts about rsp and on what lift finds about where addresses of the frame go.
+lift --own-frame gives a function a stack frame of its own (see lift.Frame): that rests on the
+ABI's assumption, on resolve's facts about rsp and on what lift finds about where addresses of
+the frame go.
 This lifts the function both ways, compiles each as lifted, after LLVM's -O2, and after -O2 and
 the pass deobf-sinks (what lift --opt does), and runs them in
 Unicorn from the same random registers and memory, as check-lift does with blocks, but with
