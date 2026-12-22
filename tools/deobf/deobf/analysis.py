@@ -11,7 +11,7 @@ from .conditions import proven
 from .resolver import Block, Resolver
 from .semantics import Facts
 
-VERSION = 2
+VERSION = 3  # 3: rsp is an offset from a stack variable, Facts have pointers
 
 
 def save(resolver, path):
@@ -28,7 +28,7 @@ def save(resolver, path):
         "jumps": {hex(s): {"targets": t, "status": st} for s, (t, st) in jumps.items()},
         "indirect_calls": {hex(s): {"targets": t, "status": st} for s, (t, st) in calls.items()},
         "conditions": {hex(leader): {**c, "after": hex(c["after"])} for leader, c in proven(resolver).items()},
-        "analysis": {key: found[key] for key in ("blocks", "points", "results", "sides", "conditions", "facts", "exactly", "havocked")},
+        "analysis": {key: found[key] for key in ("blocks", "points", "results", "sides", "conditions", "facts", "exactly", "havocked", "tailcalls")},
     }
     with open(path, "w", encoding="utf-8") as file:
         json.dump(data, file, indent=1)
@@ -37,8 +37,8 @@ def save(resolver, path):
 def facts_from(value):
     if value is None:
         return None
-    registers, rsp, stack, *kept = value
-    return Facts(tuple(map(tuple, registers)), rsp, tuple(map(tuple, stack)), tuple(map(tuple, kept[0])) if kept else ())
+    registers, rsp, stack, kept, pointers = value
+    return Facts(tuple(map(tuple, registers)), rsp, tuple(map(tuple, stack)), tuple(map(tuple, kept)), tuple(map(tuple, pointers)))
 
 
 def load(image, path, timeout=500):
@@ -57,6 +57,7 @@ def load(image, path, timeout=500):
     resolver.conditions = dict(found["conditions"])
     resolver.facts = {leader: facts_from(f) for leader, f in found["facts"] if f is not None}
     resolver.exactly = set(found["exactly"])
+    resolver.tailcalls = {leader: tuple(call) for leader, call in found["tailcalls"]}
     resolver.chunked = any(kind == "chunk" for _, kind, _, _ in found["blocks"])
     resolver.returns = {site + 5 for _, kind, site, _ in found["blocks"] if kind == "chunk"}  # call rel32
     resolver.havocked.update(found["havocked"])

@@ -9,7 +9,9 @@ writes_only_own_frame(): that a callee writes no memory but its own frame, below
 entry. The resolver then keeps what it knows of the caller's stack across the call, such as a
 return address that a chunk of the caller returns to (see Resolver.returns_within).
 
-preserved(): the registers that a callee gives back as it found them, on every way that returns
+preserved(): the registers that a callee gives back as it found them, on every way that returns,
+where calls to places that are not known keep CALLEE_SAVED (an assumption, checked in the lift;
+assumed lists the callees whose answer rests on it)
 (the protector's chunks keep what the function they belong to keeps, so that is all that a call
 of a function keeps, see Machine.call). Facts follow the values that the registers had at the
 entry (Facts.kept).
@@ -38,6 +40,7 @@ class Summaries:
         self.image, self.timeout = image, timeout
         self.known = {}  # (question, rva): (bool, why not)
         self.explored = {}  # rva: (resolver, leaders of the blocks that can reach a ret) or (None, why not)
+        self.assumed = set()  # callees whose preserved() rests on CALLEE_SAVED for some call
 
     def preserves(self, rva):
         """Whether the callee at rva returns with rsp, gs and DF as it found them: (bool, why not)."""
@@ -61,9 +64,12 @@ class Summaries:
         resolver, returning = self.explore(rva)
         if resolver is None:
             return frozenset(), returning
-        calls, why = self.calls_on_returning_ways(resolver, returning, lambda target: (True, None))
+        calls, why = self.calls_on_returning_ways(resolver, returning, lambda target: (True, None), unknown=True)
         if calls is False:
             return frozenset(), why
+        # The resolver took a call to an unknown place to keep CALLEE_SAVED (Resolver.call_effects).
+        if any(callee == "unknown" or callee in self.assumed for _, _, callee in calls):
+            self.assumed.add(rva)
         kept = set(KEPT)
         for leader in sorted(returning):
             block = resolver.blocks[leader]
@@ -111,9 +117,10 @@ class Summaries:
             self.explored[rva] = resolver, returning
         return self.explored[rva]
 
-    def calls_on_returning_ways(self, resolver, returning, question):
+    def calls_on_returning_ways(self, resolver, returning, question, unknown=False):
         """[(block, insn, callee, or None where it is inlined)] for the calls on returning ways,
-        and None; or False and why the question does not hold for one of them."""
+        and None; or False and why the question does not hold for one of them. With unknown,
+        a call that does not go to one known place is let through, with "unknown" for callee."""
         jumps, calls = resolver.sites("jmp"), resolver.sites("call")
         out = []
         for leader in sorted(returning):
@@ -122,6 +129,12 @@ class Summaries:
                 targets, status = jumps.get(block.site, ([], None))
                 if status != "proven":
                     return False, f"the jump at {block.site:#x} is {status}"
+            if leader in resolver.tailcalls:
+                callee = resolver.tailcalls[leader][0]
+                ok, why = question(callee)
+                if not ok:
+                    return False, f"the jump at {block.site:#x} to {callee:#x}: {why}"
+                out.append((leader, block.insns[-1], callee))
             for insn in block.insns:
                 if insn.mnemonic != "call" or block.kind == "chunk" and insn is block.insns[-1]:
                     continue
@@ -132,6 +145,9 @@ class Summaries:
                 if target is None:
                     targets, status = calls.get(insn.rva, ([], None))
                     if status != "proven" or len(targets) != 1:
+                        if unknown:
+                            out.append((leader, insn, "unknown"))
+                            continue
                         return False, f"the call at {insn.rva:#x} goes to {status or 'an unknown place'}"
                     target = targets[0]
                 ok, why = question(target)
@@ -163,8 +179,7 @@ class Summaries:
                 if facts is None or facts.rsp is None:
                     return False, f"rsp is not known at {leader:#x}"
                 machine, _ = resolver.run_once([leader], "none")
-                rsp = machine.ctx.getRegisterAst(machine.ctx.registers.rsp)
-                if rsp.isSymbolized() or rsp.evaluate() != STACK:
+                if machine.stack_offset(machine.ctx.getRegisterAst(machine.ctx.registers.rsp)) != 0:
                     return False, f"rsp at the ret at {last.rva:#x} is not where it was at the entry"
         return True, None
 
@@ -205,7 +220,7 @@ class Summaries:
         writes = []
         if insn.mnemonic in ("push", "pushfq", "call"):
             rsp = machine.ctx.getRegisterAst(machine.ctx.registers.rsp)
-            if rsp.isSymbolized():
+            if machine.stack_offset(rsp) is None:
                 return f"rsp is not known at {insn.rva:#x}"
             writes.append((rsp.evaluate() - 8, 8))
         operands = insn.raw.operands

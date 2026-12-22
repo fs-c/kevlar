@@ -108,19 +108,52 @@ the registers they saved and jump to the start of an ordinary function, which re
 stub (in the thread routine 0x1a0f967, `call 0x2118996; jmp r12` jumps to 0x15f7c). Of the 400
 such X in that routine, 283 end with a `ret` and most of the rest are thunks.
 
+A proven jump to the start of a function of the unwind data, with the address that such a call
+pushed on top of the stack, is a tail call: `resolve` runs it as a call of that function (what
+summaries prove it gives back) that returns there, and `lift` makes it a call and a branch. Only
+where the callee is proved to give back the register that the stub then jumps through: else the
+jump is followed into the function as one within it, which sees more of it.
+
 ### Loops
 
 The protector adds with a loop that carries until nothing is left to carry
 (`while (c) { s = a ^ c; c = (a & c) << 1; a = s; }`, about 30 copies of one shape in the
 driver), and Facts join its iterations, so what decides a jump after it is lost, though every
 way through gives the same target. Where a jump cannot be proven otherwise and a block that
-branches back to itself and writes no memory leads to it, `resolve` proves it by induction: the
-targets hold when the loop is left right after it is entered (along paths, the base), and if
-leaving it from some state goes to them, so does leaving it after one more iteration from that
-state, for any state that the loop's Facts allow (the step, one solver query over the two runs
-from the same registers). The thunk 0x2118996 is proven so (its `jmp rbx` goes to 0x15f7c),
-and with it 342 blocks of the thread routine instead of 7. Its base needs values that the
-thread routine sets before the call, so the thunk alone is not proven.
+branches back to itself and writes no memory leads to it, `resolve` first unrolls the loop
+along each way in: at each pass, the solver says whether it can leave there (then the targets
+of leaving there are proven along that path) and whether it can go round once more; where it
+provably cannot within 256 passes, that covers every way out. The protector's additions of
+constants go round exactly 64 times, and those of unknown values at most 64. Otherwise it
+proves the jump by induction: the targets hold where the loop can first leave (along paths,
+the base; the passes before that go round for certain), and if leaving it from some state goes
+to them, so does leaving it after one more iteration from that state, for any state that the
+loop's Facts allow (the step, one solver query over the two runs from the same registers). The
+thunk 0x2118996 is proven so (its `jmp rbx` goes to 0x15f7c), and with it 342 blocks of the
+thread routine instead of 7. Its base needs values that the thread routine sets before the
+call, so the thunk alone is not proven.
+
+Where loops follow each other, what the last one needs may have been computed by the ones
+before it from unknown values, which Facts cannot hold, and paths do not reach back through
+them: in 0x172ad, four additions of unknown values feed the jump at 0x20a372c, which is not
+proven.
+
+### Paths
+
+A path of blocks is run with what its first block's Facts say, and each block on it has to go
+on to the next one: the condition of its branch, the target of its computed jump or its `ret`
+is required to be that block (the machine's `path`, part of each solver query). Targets are
+those of the executions that take the path, and a path that none takes has none.
+
+### The stack
+
+rsp is a variable (`stack`, the value it has at the entry) plus an offset, not a number, and an
+address is on the stack where it is that variable plus a constant (`Machine.stack_offset`):
+the driver computes with its stack addresses as data (0x172ad mixes the bits of `rsp+0x4a0`
+into a hash), and what resolve proves has to hold wherever the stack is. Facts keep such
+addresses as offsets (`pointers`: which register or stack slot holds which). Resolving 0x13e5,
+0x7e940 and the thread routine with the stack at 0x7fff00000000, 0x7fff00123450 and
+0xffffd30c4a7e9f70 the old way, with the stack a number, gave the same targets everywhere.
 
 ### What callees give back
 
@@ -129,8 +162,13 @@ Facts also follow the values that registers had at the entry (`kept`: which regi
 gives back as it found them, and a call forgets all registers but those (and memory, unless the
 callee is proved to write only its own frame). `__security_check_cookie` (0x253f0) gives back
 all but rcx, 0x25680 the callee-saved ones and r10, r11, xmm1-15. The proof needs every way that
-returns: 0x15f7c is not proved, as one of them calls ntoskrnl.exe+0x91f1f0 through a pointer
-that the driver found by reading the kernel's headers (in KEVLAR's run).
+returns. A call to a place that resolve does not know as one place of the driver (0x15f7c calls
+ntoskrnl.exe+0x91f1f0 through a pointer that the driver found by reading the kernel's headers,
+in KEVLAR's run) is assumed to give back what the Windows x64 calling convention says a callee
+keeps: rbx, rbp, rsi, rdi, r12-r15 and xmm6-15 (`CALLEE_SAVED`). `summaries.assumed` lists the
+callees whose answer rests on that, and `lift` checks it after each such call. 0x15f7c is
+still not proved: on another way that returns it calls the protected 0x172ad, whose jump at
+0x20a372c is not proven (see Loops).
 
 ### Conditions
 
@@ -181,8 +219,9 @@ never occurs. Running the driver tells them apart for the paths that ran.
 ### Assumptions
 
 Targets that occur are never missing, given that the code does not change itself, that stores
-through unknown pointers do not hit the current stack frame, that CR0 has PG and PE set and that
-Triton's semantics are right. Triton's semantics were checked against Unicorn for the instruction
+through unknown pointers do not hit the current stack frame, that CR0 has PG and PE set, that a
+call to a place that resolve does not know gives back `CALLEE_SAVED` (checked in the lift) and
+that Triton's semantics are right. Triton's semantics were checked against Unicorn for the instruction
 forms in one protected function, and with `check-lift` for every block of it; the tool
 replaces Triton's for `smsw`, `psadbw`, packed shifts by a register and rotates of registers,
 treats `bt*` on memory with a register offset as unknown, repeats `rep` string instructions while
@@ -394,6 +433,7 @@ compare equals its 64-bit constant. For 0x7e940 its main function has 2.4k instr
 | ------------------------------------------------------------ | --------------------------------------- |
 | a branch that `points` presumed one-way                      | checked: `@presumption_failed(LEADER)`  |
 | a callee keeps rsp and gs and leaves DF clear                 | proved (`summaries`), else checked: `@assumption_failed(SITE)` |
+| a call to an unknown place keeps rbx, rbp, rsi, rdi, r12-r15, xmm6-15, as resolve takes it | checked after the call and after calls whose summary rests on it: `@assumption_failed(SITE)` |
 | DF is clear at the entry                                     | checked: `@assumption_failed(ENTRY)`    |
 | the targets of computed jumps                                | proved by `resolve`, else a `switch` to `%unknown` or `@jump_unresolved` |
 | `--own-frame`: callees touch 0x100 bytes of the caller's stack, rsp is what resolve's facts say, hashes of rsp are no pointers | assumed |

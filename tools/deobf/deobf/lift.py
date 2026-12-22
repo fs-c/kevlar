@@ -24,7 +24,11 @@ the result, which removes much of what obfuscation added.
 
 Calls keep rsp and gs, and DF is clear in each block. A callee that summaries does not prove
 to keep them is checked after the call, and DF at the entry: where they do not hold, the
-function stops at @assumption_failed(SITE). With --own-frame, the stack below rsp at the entry
+function stops at @assumption_failed(SITE). So are the registers that resolve took a callee to
+give back on the assumption that a call to a place it does not know keeps CALLEE_SAVED: after
+such a call, and after a call of a function that summaries proves to give them back on that
+assumption. A jump that resolve found to be a tail call (Resolver.tail_call_of) is a call of the
+function it goes to, and then a branch to where that returns. With --own-frame, the stack below rsp at the entry
 is an alloca, `%frame`, where no address of it leaves the function (see Frame), so that LLVM can
 drop the stores to it that nothing reads; calls see the OUTGOING bytes above their rsp, copied
 to and from @ram: that is the Windows x64 ABI's assumption, which the default does not make, and
@@ -57,7 +61,7 @@ from . import analysis, plugin, predicates
 from .image import Image, direct_target
 from .resolver import Resolver
 from .summaries import Summaries
-from .semantics import FLAGS, GENERAL, IMPORTS, Machine, UNKNOWN_RESULTS, XMM, repeats, test_node
+from .semantics import CALLEE_SAVED, FLAGS, GENERAL, IMPORTS, Machine, UNKNOWN_RESULTS, XMM, repeats, test_node
 
 REGISTERS = GENERAL + ["rsp", "gs"] + XMM + FLAGS
 STATE_SLOT = 16  # bytes per register in the state
@@ -552,6 +556,8 @@ class Function:
         if block.kind == "branch":
             one = self.jumps["one_way"].get(hex(block.site))
             return [one] if one is not None else list(block.next)
+        if block.kind == "jump" and leader in self.resolver.tailcalls:
+            return [self.resolver.tailcalls[leader][1]]
         if block.kind in ("jump", "ret"):
             jump = self.jumps["jumps"].get(hex(block.site), {})
             return jump.get("targets", []) if jump.get("status") in ("proven", "returns") else []
@@ -974,10 +980,13 @@ class Function:
                 where = self.call_rva(insn)
                 if where is not None:
                     self.segment(machine)
-                    self.call(f"sub_{where:x}", site=None if self.summaries.preserves(where)[0] else insn.rva)
+                    keep, site = self.callee_checks(where, insn.rva)
+                    self.call(f"sub_{where:x}", keep=keep, site=site)
                 elif insn.raw.operands[0].type == cx.X86_OP_REG:
                     reg = getattr(machine.ctx.registers, insn.raw.reg_name(insn.raw.operands[0].reg))
-                    self.call("call_indirect", self.segment(machine, machine.ctx.getRegisterAst(reg)), site=insn.rva)
+                    # resolve took the callee to keep CALLEE_SAVED: checked.
+                    keep = ("rsp", "gs") + tuple(r for r in CALLEE_SAVED if r in REGISTERS)
+                    self.call("call_indirect", self.segment(machine, machine.ctx.getRegisterAst(reg)), keep=keep, site=insn.rva)
                 else:
                     raise LiftError("call through memory is not lifted yet")
                 machine = Segment(self.image)
@@ -994,6 +1003,18 @@ class Function:
         self.terminate(leader, block, machine, last)
         if self.frame is not None:
             self.frame.end(self.successors(leader))
+
+    def callee_checks(self, where, site):
+        """(keep, site) for self.call of the function at where: what is checked after the call.
+        rsp, gs and DF where summaries does not prove that it keeps them; and the registers it
+        gives back, where that rests on CALLEE_SAVED for a call of its own (summaries.assumed),
+        as resolve took them to be kept."""
+        keep, checked = ("rsp", "gs"), not self.summaries.preserves(where)[0]
+        kept, _ = self.summaries.preserved(where)
+        if where in self.summaries.assumed:
+            keep += tuple(r for r in sorted(kept) if r in REGISTERS and r not in keep)
+            checked = True
+        return keep, site if checked else None
 
     def condition_for(self, leader):
         """The condition that resolve --conditions proved for a block's computed jump, or None:
@@ -1048,6 +1069,15 @@ class Function:
             v = self.value()
             self.emit(f"{v} = icmp eq i64 {target}, {self.image.base + taken}")
             self.emit(f"br i1 {v}, label {label(taken)}, label {label(fallthrough)}")
+        elif block.kind == "jump" and leader in self.resolver.tailcalls:
+            # A jump to the start of a function with the address that the call of a chunk
+            # pushed on top of the stack: a call of it, which returns there.
+            callee, back = self.resolver.tailcalls[leader]
+            machine.move_rsp(8)  # the callee's ret pops it
+            self.segment(machine)
+            keep, site = self.callee_checks(callee, last.rva)
+            self.call(f"sub_{callee:x}", keep=keep, site=site)
+            self.emit(f"br label %b_{back:x}")
         elif block.kind == "jump":
             op = last.raw.operands[0]
             if op.type == cx.X86_OP_REG:

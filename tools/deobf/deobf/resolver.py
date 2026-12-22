@@ -11,12 +11,13 @@ from capstone import x86_const as cx
 from triton import SOLVER_STATE, MemoryAccess
 
 from .image import Image, direct_target, is_branch, is_chunk_call
-from .semantics import ENTRY, STACK, Facts, Machine
+from .semantics import CALLEE_SAVED, ENTRY, Facts, Machine
 
 DONE = ("proven", "import")
 MAX_BLOCK = 3000
 MAX_INLINE = 60
 MAX_CHAIN = 6
+MAX_PASSES = 256  # passes of a loop that induct() unrolls before it can leave
 MAX_ROUNDS = 8  # of finding Facts and looking again with them
 EXACT_TIMEOUT = 10000  # ms, for each side of a branch with exact products
 
@@ -48,6 +49,11 @@ class Resolver:
         self.exactly = set()  # leaders whose branch or jump was settled with exact products
         self.chunked = False  # whether a block calls a chunk: then a ret may return within the function
         self.returns = set()  # the addresses that calls of chunks push
+        self.tailcalls = {}  # leader of a block whose jump is a call: (callee, where it returns to)
+        self.settled_with = {}  # point: the Facts that settle used last, None where no entry reached it
+        self.reached = set()  # the blocks that find_facts reached from the entries
+        self.sided_reached = set()  # branches whose sides refine found where they were reached
+        self.starts = None  # the functions of the unwind data
         self.summaries = summaries  # what callees are proved to do; made when first needed
 
     def inline(self, rva):
@@ -125,17 +131,20 @@ class Resolver:
         if facts is None or facts.rsp is None:
             return not proven
         machine, _ = self.run_once([leader], "all")  # with the ret: it pops the return address
-        rsp = machine.ctx.getRegisterAst(machine.ctx.registers.rsp)
-        return rsp.isSymbolized() or not machine.framed or rsp.evaluate() != STACK + 8
+        offset = machine.stack_offset(machine.ctx.getRegisterAst(machine.ctx.registers.rsp))
+        return offset is None or not machine.framed or offset != 8
 
     def call_effects(self, leader, index, insn):
         """What a call may change, as Machine.call takes it: whether memory (its callee is not
-        proved to write only its own frame), and the registers it is proved to give back."""
+        proved to write only its own frame), and the registers it is proved to give back. A
+        callee that is not one known place of the driver (a kernel function, or one that a
+        pointer the driver computes says) is assumed to give back the registers that the
+        calling convention says it keeps (CALLEE_SAVED): lift checks it after the call."""
         target = direct_target(insn)
         if target is None:
             targets, status = self.results.get((leader, index), ([], None))
             if status != "proven" or len(targets) != 1:
-                return True, ()
+                return True, CALLEE_SAVED
             target = targets[0]
         return self.callee_effects(target)
 
@@ -145,8 +154,10 @@ class Resolver:
             self.summaries = Summaries(self.image, self.timeout)
         return not self.summaries.writes_only_own_frame(target)[0], self.summaries.preserved(target)[0]
 
-    def run(self, path, index=None):
-        """The targets of a path of blocks: of its last jump, or of the call at index of the last block.
+    def run(self, path, index=None, free=False):
+        """The targets of a path of blocks: of its last jump, or of the call at index of the last block,
+        where control goes along the path; with free, where it goes along it but for the last
+        step, into the last block, which it is not known to take.
 
         Products are treated as unknown at first: conditions compare hashes, which solvers cannot
         invert. That can only add targets, so a proof still holds, and targets that the exact
@@ -154,7 +165,7 @@ class Resolver:
         """
         first = None
         for abstract in ("all", "hashes", "none"):
-            machine, node = self.run_once(path, abstract, index)
+            machine, node = self.run_once(path, abstract, index, free=free)
             targets, status = machine.targets(node)
             if status in ("proven", "import", "not code"):
                 break
@@ -166,11 +177,11 @@ class Resolver:
         for abstract in ("hashes", "none"):
             if len(targets) < (2 if abstract == "hashes" else 3):
                 break
-            machine, node = self.run_once(path, abstract, index)
+            machine, node = self.run_once(path, abstract, index, free=free)
             targets = [t for t in targets if not machine.impossible(node, t)]
         return targets, status
 
-    def run_once(self, path, abstract, index=None, observe=None):
+    def run_once(self, path, abstract, index=None, observe=None, free=False):
         """The state at the end of a path of blocks and the address that control goes to there.
 
         With index, the path ends before that instruction of its last block, a computed call.
@@ -178,10 +189,11 @@ class Resolver:
         other than calls.
         """
         machine = Machine(self.image, self.timeout, abstract, self.facts.get(path[0]))
-        return machine, self.run_path(machine, path, index, observe)
+        return machine, self.run_path(machine, path, index, observe, free)
 
-    def run_path(self, machine, path, index=None, observe=None):
-        """Runs a path of blocks on a machine, as run_once: the address that control goes to."""
+    def run_path(self, machine, path, index=None, observe=None, free=False):
+        """Runs a path of blocks on a machine, as run_once: the address that control goes to.
+        The machine's path requires that each block goes on to the next (see run)."""
         for number, leader in enumerate(path):
             block = self.block(leader)
             last = number == len(path) - 1
@@ -202,6 +214,20 @@ class Resolver:
                         observe(machine, insn)
             if not last and block.kind in ("chunk", "ret"):
                 machine.step(block.insns[-1])  # the call pushes, the ret pops
+            if not last and not (free and number == len(path) - 2) and leader not in self.tailcalls:
+                follow = self.image.base + path[number + 1]
+                if block.kind == "branch":
+                    machine.step(block.insns[-1])
+                    machine.require(machine.ctx.getRegisterAst(machine.ctx.registers.rip), follow)
+                elif block.kind == "jump":
+                    machine.require(self.target_ast(machine, block.insns[-1]), follow)
+                elif block.kind == "ret":
+                    machine.require(machine.ctx.getRegisterAst(machine.ctx.registers.rip), follow)
+            if leader in self.tailcalls and (not last or index is None):
+                returns = self.tail_call(machine, leader)
+                if last:
+                    self.havocked.update(machine.havocked)
+                    return returns
         self.havocked.update(machine.havocked)
         insn = block.insns[stop]
         if index is None and block.kind == "ret" and self.chunked:
@@ -219,6 +245,48 @@ class Resolver:
             machine.step(insn)
             return machine.ctx.getRegisterAst(machine.ctx.registers.rip)
         return self.target_ast(machine, insn)
+
+    def tail_call(self, machine, leader):
+        """What the jump of a block that tailcalls has does: the callee runs, and returns to
+        where the call that entered the chunk would have. That address, as a node."""
+        callee, back = self.tailcalls[leader]
+        memory, keep = self.callee_effects(callee)
+        machine.call(memory=memory, keep=keep)
+        machine.move_rsp(8)  # its ret pops
+        return machine.ctx.getAstContext().bv(self.image.base + back, 64)
+
+    def tail_call_of(self, leader, targets):
+        """Where the jump that ends a block goes to the start of another function with the address
+        that a call of a chunk of this one pushed on top of the stack: it is a call of that
+        function, which returns there (a thunk: it computes where the stub goes on, and jumps to
+        what the stub calls). That address, or None; and None where the stub goes on through a
+        register (jmp REG) that the callee is not proved to give back: the jump is followed as
+        one within the function then, which sees more of it."""
+        if self.blocks[leader].kind != "jump" or len(targets) != 1 or not self.returns:
+            return None
+        if self.starts is None:
+            self.starts = set(self.image.functions())
+        callee = targets[0]
+        facts = self.facts.get(leader)
+        if callee not in self.starts or callee in self.entries or facts is None or facts.rsp is None:
+            return None
+        machine, _ = self.run_once([leader], "all")
+        if machine.stack_offset(machine.ctx.getRegisterAst(machine.ctx.registers.rsp)) is None or not machine.framed:
+            return None
+        rsp = machine.ctx.getRegisterAst(machine.ctx.registers.rsp)
+        machine.prepare_read(rsp.evaluate(), 8, False)
+        top = machine.ctx.getMemoryAst(MemoryAccess(rsp.evaluate(), 8))
+        if top.isSymbolized() or top.evaluate() - self.image.base not in self.returns:
+            return None
+        back = top.evaluate() - self.image.base
+        last = self.image.insn(back)
+        while last is not None and last.mnemonic not in ("jmp", "ret") and not is_branch(last) and last.mnemonic != "call":
+            last = self.image.insn(last.rva + last.size)
+        if last is not None and last.mnemonic == "jmp" and last.raw.operands[0].type == cx.X86_OP_REG:
+            register = last.raw.reg_name(last.raw.operands[0].reg)
+            if register not in self.callee_effects(callee)[1]:
+                return None
+        return back
 
     def target_ast(self, machine, insn):
         """The address that a jump or call to a register or to memory goes to."""
@@ -280,16 +348,16 @@ class Resolver:
                 return induced, "proven"
         return [], status
 
-    def prove_paths(self, suffix, longest):
+    def prove_paths(self, suffix, longest, free=False):
         """The targets of the jump that ends a path of blocks, along each way to its first block
-        of up to longest blocks in all; None where one way is not proven."""
+        of up to longest blocks in all; None where one way is not proven. free as in run."""
         for length in range(1, max(longest - len(suffix) + 1, 0) + 1):
             paths = self.paths(suffix[0], length)
             if paths is None:
                 return None
             found = set()
             for path in paths:
-                targets, status = self.run(path + suffix[1:])
+                targets, status = self.run(path + suffix[1:], free=free)
                 if status not in DONE:
                     break
                 found.update(targets)
@@ -306,7 +374,12 @@ class Resolver:
         one that branches back to itself and writes no memory, the targets that leaving it from
         a state gives hold on the ways into the loop (the base), and still hold after one more
         iteration from any state that the loop's Facts allow, where it goes round (the step):
-        so they hold wherever it leaves. The other ways in are proven along paths.
+        so they hold wherever it leaves. The base starts where the loop can first leave: where
+        it goes round for certain on the first passes (a count it keeps), those cannot leave.
+        Where it then leaves for certain too, from every way in, the base is all there is: no
+        step. Before all that, each way in is unrolled (see unrolled): where the loop provably
+        stops going round, that covers every way out without a step. The other ways in are
+        proven along paths.
         """
         before = self.edges.get(leader, set())
         if not before or leader in self.entries:
@@ -315,7 +388,7 @@ class Resolver:
                  and p in self.successors(p) and not self.writes_memory(p)]
         if not loops:
             return None
-        found = set()
+        found, stepped = set(), set()
         for p in before:
             if p in loops:
                 if p in self.entries:
@@ -324,7 +397,17 @@ class Resolver:
                 if not ways:
                     return None
                 for q in ways:
-                    targets = self.prove_paths([q, p, leader], longest + 1)
+                    targets = self.unrolled(q, p, leader, longest)
+                    if targets is not None:
+                        found |= targets
+                        continue
+                    passes, leaves = self.certain_passes(q, p)
+                    if passes is None:
+                        return None
+                    if not leaves:
+                        stepped.add(p)
+                    # Into leader free: the step takes the base to hold where the loop does not leave.
+                    targets = self.prove_paths([q] + [p] * passes + [leader], longest + passes, free=not leaves)
                     if targets is None:
                         return None
                     found |= targets
@@ -335,10 +418,63 @@ class Resolver:
                 found |= targets
         if not found:
             return None
-        for p in loops:
+        for p in stepped:
             if not self.step_keeps(p, leader, found):
                 return None
         return sorted(found)
+
+    def unrolled(self, way, loop, leader, longest):
+        """The targets of the jump that ends leader, which a loop leads to, along each way of up
+        to longest blocks into the loop from way and then round it: where each pass can leave
+        and the loop provably cannot go round more than MAX_PASSES times. None where a way out
+        is not proven, or the loop may go round more often."""
+        for length in range(1, max(longest - 2, 0) + 1):
+            paths = self.paths(way, length)
+            if paths is None:
+                return None
+            found = set()
+            for path in paths:
+                targets = self.unroll(path, loop, leader)
+                if targets is None:
+                    break
+                found |= targets
+            else:
+                return found
+        return None
+
+    def unroll(self, path, loop, leader):
+        """As unrolled, for one way into the loop: a path of blocks that ends where it enters."""
+        found = set()
+        for passes in range(1, MAX_PASSES + 1):
+            machine, rip = self.run_once(path + [loop] * passes, "none")
+            if rip is None:
+                return None
+            ast = machine.ctx.getAstContext()
+            again = ast.equal(rip, ast.bv(self.image.base + loop, 64))
+            states = [machine.ctx.getModel(machine.query(side), True)[1] for side in (ast.lnot(again), again)]
+            if any(state not in (SOLVER_STATE.SAT, SOLVER_STATE.UNSAT) for state in states):
+                return None
+            leaves, goes_round = (state == SOLVER_STATE.SAT for state in states)
+            if leaves:
+                targets, status = self.run(path + [loop] * passes + [leader])
+                if status not in DONE:
+                    return None
+                found.update(targets)
+            if not goes_round:
+                return found
+        return None
+
+    def certain_passes(self, way, loop):
+        """How many passes a loop entered from a block makes before it can leave, at least one
+        (the passes before that go round whatever the unknown values are), and whether it then
+        leaves for certain; (None, False) past MAX_PASSES."""
+        machine = Machine(self.image, self.timeout, "none", self.facts.get(way))
+        rip = self.run_path(machine, [way, loop])
+        for passes in range(1, MAX_PASSES + 1):
+            if rip is None or rip.isSymbolized() or rip.evaluate() != self.image.base + loop:
+                return passes, rip is not None and not rip.isSymbolized()
+            rip = self.run_path(machine, [loop])
+        return None, False
 
     def step_keeps(self, loop, leader, targets):
         """Whether, from any state that the Facts of loop allow, where leaving it would go to one
@@ -408,6 +544,8 @@ class Resolver:
         block = self.blocks[leader]
         if block.kind == "branch":
             return self.sides.get(leader, block.next)
+        if block.kind == "jump" and leader in self.tailcalls:
+            return [self.tailcalls[leader][1]]
         if block.kind in ("jump", "ret"):
             return self.results.get((leader, len(self.block(leader).insns) - 1), ([], None))[0]
         if block.kind == "chunk":
@@ -433,8 +571,8 @@ class Resolver:
             for target in self.successors(leader):
                 if target in self.blocks:
                     before[target].add(leader)
-        unknown = Facts((), None, ())
-        start = {leader: unknown for leader in self.blocks if leader not in reached}
+        start = {leader: UNREACHED for leader in self.blocks if leader not in reached}
+        self.reached = reached
         end = {}
         queue = collections.deque(sorted(self.entries & self.blocks.keys()))
         while queue:
@@ -477,9 +615,13 @@ class Resolver:
         self.find_facts()
         changed = False
         points = [p for leader in self.blocks for p in self.points(leader)]
+        # Facts get weaker as more ways lead to a block: what was proven with them is looked at
+        # again, also one target or one side. What it gives is added to what was found: the ways
+        # only grow, so the Facts only get weaker and settle. Only what was found before the
+        # block was reached, with nothing known, may shrink.
         for point in points:
             old = self.results.get(point)
-            if old and old[1] in DONE and len(old[0]) < 2 or self.used.get(point) == self.facts.get(point[0]):
+            if self.used.get(point) == self.facts.get(point[0]):
                 continue
             if point[0] in self.exactly and self.blocks[point[0]].kind == "jump" and point == max(self.points(point[0])):
                 continue
@@ -489,10 +631,16 @@ class Resolver:
             if old is None or (sorted(old[0]), old[1]) != (sorted(new[0]), new[1]):
                 changed = True
         for leader, sides in list(self.sides.items()):
-            if len(sides) < 2 or self.used.get(leader) == self.facts.get(leader) or leader in self.exactly:
+            if self.used.get(leader) == self.facts.get(leader) or leader in self.exactly:
                 continue
+            before = leader in self.sided_reached
             self.used[leader] = self.facts.get(leader)
-            if len(self.branch(leader, self.blocks[leader])) < 2:
+            found = self.branch(leader, self.blocks[leader])
+            if leader in self.reached:
+                self.sided_reached.add(leader)
+            if before:
+                found = self.sides[leader] = sorted(set(found) | set(sides))
+            if sorted(found) != sorted(sides):
                 changed = True
         if changed:
             self.edges = collections.defaultdict(set)
@@ -519,8 +667,32 @@ class Resolver:
         return {site: next(iter(t)) for site, t in sorted(sides.items()) if len(t) == 1}
 
     def settle(self, point, pending, longest=MAX_CHAIN):
+        """Settles a jump or computed call: its targets in results, and in pending if it is not
+        proven. Once found with Facts of a block that an entry reaches, what it gives is added:
+        targets to the targets found before, and a status that is not proven stays so (solver
+        timeouts make it vary), as refine needs."""
+        old, before = self.results.get(point), self.settled_with.get(point)
+        self.settled_with[point] = self.facts.get(point[0]) if point[0] in self.reached else None
+        self.settle_once(point, pending, longest)
+        if old is not None and before is not None and point in self.results:
+            targets, status = self.results[point]
+            status = status if old[1] in DONE or status not in DONE else old[1]
+            self.results[point] = sorted(set(old[0]) | set(targets)), status
+            if status not in DONE:
+                pending.add(point)
+
+    def settle_once(self, point, pending, longest=MAX_CHAIN):
         leader, index = point
+        if leader in self.tailcalls:
+            pending.discard(point)
+            return
         targets, status = self.resolve(point, longest)
+        if status == "proven" and (back := self.tail_call_of(leader, targets)) is not None:
+            self.tailcalls[leader] = targets[0], back
+            pending.discard(point)
+            self.add(leader, back)
+            self.results[point] = targets, status
+            return
         # Once a ret is taken to return within, it stays so: the Facts that showed it depend on
         # where it goes, and would otherwise go back and forth.
         within = self.results.get(point, (None, None))[1] == "returns" or self.returns_within(leader, proven=True)
@@ -659,6 +831,8 @@ class Resolver:
                 condition = None
             self.conditions[leader] = condition
         self.havocked.update(other["havocked"])
+        for leader, (callee, back) in other["tailcalls"]:
+            self.tailcalls[leader] = callee, back
 
     def found(self):
         """What explore() found, in a form that merge() takes and processes can pass."""
@@ -673,12 +847,16 @@ class Resolver:
             "conditions": sorted(self.conditions.items()),
             "facts": [(leader, self.facts.get(leader)) for leader in sorted(self.blocks)],
             "exactly": sorted(self.exactly),
+            "tailcalls": sorted((leader, list(call)) for leader, call in self.tailcalls.items()),
         }
 
 
 
 WORKER = {}
 SHARED = {}
+
+
+UNREACHED = Facts((), None, ())  # what find_facts gives a block that no entry reaches
 
 
 def call_shared(item):
