@@ -5,7 +5,7 @@ import collections
 import random
 
 from capstone import x86_const as cx
-from triton import ARCH, CPUSIZE, EXCEPTION, MODE, SOLVER, SOLVER_STATE, Instruction, MemoryAccess, TritonContext
+from triton import AST_NODE, ARCH, CPUSIZE, EXCEPTION, MODE, SOLVER, SOLVER_STATE, Instruction, MemoryAccess, TritonContext
 
 from .image import byte_range
 
@@ -74,36 +74,85 @@ class Machine:
         if facts:
             self.assume(facts)
 
+    def registers(self):
+        """The registers as they are now, for set_registers."""
+        saved = {}
+        for name in GENERAL + [x.replace("xmm", "zmm") for x in XMM] + FLAGS + ["rsp", "df"]:
+            reg = getattr(self.ctx.registers, name)
+            saved[name] = self.ctx.getRegisterAst(reg), self.ctx.getConcreteRegisterValue(reg)
+        return saved
+
+    def set_registers(self, saved):
+        """Puts the registers back as registers() had them; memory stays as it is."""
+        for name, (node, value) in saved.items():
+            reg = getattr(self.ctx.registers, name)
+            self.ctx.setConcreteRegisterValue(reg, value)
+            self.ctx.assignSymbolicExpressionToRegister(self.ctx.newSymbolicExpression(node), reg)
+
     def assume(self, facts):
         """Starts from values known to hold at the start of a block."""
         for name, value in facts.registers:
             reg = getattr(self.ctx.registers, name)
             self.ctx.setConcreteRegisterValue(reg, value)
             self.ctx.concretizeRegister(reg)
-        if facts.rsp is None:
-            return
-        self.ctx.setConcreteRegisterValue(self.ctx.registers.rsp, STACK + facts.rsp)
-        for offset, value in facts.stack:
-            self.ctx.setConcreteMemoryValue(STACK + offset, value)
-            self.ctx.concretizeMemory(STACK + offset)
-            self.known.add(STACK + offset)
+        if facts.rsp is not None:
+            self.ctx.setConcreteRegisterValue(self.ctx.registers.rsp, STACK + facts.rsp)
+            for offset, value in facts.stack:
+                self.ctx.setConcreteMemoryValue(STACK + offset, value)
+                self.ctx.concretizeMemory(STACK + offset)
+                self.known.add(STACK + offset)
+        ast = self.ctx.getAstContext()
+        entries = {}
+        for location, name in facts.kept:
+            if not isinstance(location, str) and facts.rsp is None:
+                continue
+            bits = 128 if name.startswith("xmm") else 64
+            if name not in entries:
+                variable = self.ctx.newSymbolicVariable(bits, f"entry_{name}")
+                value = 0x100000000000 + (self.random.getrandbits(40) << 4) if bits == 64 else self.random.getrandbits(128)
+                entries[name] = ast.variable(variable), value  # the node first: the value goes to it
+                self.ctx.setConcreteVariableValue(variable, value)
+            node, value = entries[name]
+            if isinstance(location, str):
+                if location.startswith("xmm"):
+                    reg = getattr(self.ctx.registers, location.replace("xmm", "zmm"))
+                    node = ast.zx(512 - bits, node)
+                else:
+                    reg = getattr(self.ctx.registers, location)
+                self.ctx.setConcreteRegisterValue(reg, value)
+                self.ctx.assignSymbolicExpressionToRegister(self.ctx.newSymbolicExpression(node), reg)
+            else:
+                address = STACK + location
+                self.ctx.setConcreteMemoryAreaValue(address, value.to_bytes(bits // 8, "little"))
+                self.ctx.assignSymbolicExpressionToMemory(self.ctx.newSymbolicExpression(node), MemoryAccess(address, bits // 8))
+                self.known.update(range(address, address + bits // 8))
 
     def facts(self):
         """The values that are known now: constants, whatever the unknown values were."""
-        registers = []
+        registers, kept = [], []
         for name in GENERAL + XMM + FLAGS:
             node = self.ctx.getRegisterAst(getattr(self.ctx.registers, name))
             if not node.isSymbolized():
                 registers.append((name, node.evaluate()))
+            elif name in KEPT and (entry := entry_of(node, 128 if name.startswith("xmm") else 64)) is not None:
+                kept.append((name, entry))
         rsp = self.ctx.getRegisterAst(self.ctx.registers.rsp)
         if rsp.isSymbolized() or not self.framed:
-            return Facts(tuple(registers), None, ())
+            return Facts(tuple(registers), None, (), tuple(kept))
         stack = []
         for address in sorted(self.known):
             node = self.ctx.getMemoryAst(MemoryAccess(address, CPUSIZE.BYTE))
             if address - STACK in FRAME and not node.isSymbolized():
                 stack.append((address - STACK, node.evaluate()))
-        return Facts(tuple(registers), rsp.evaluate() - STACK, tuple(stack))
+        for address in sorted(self.known):
+            if (address - STACK) % 8 or address - STACK not in FRAME:
+                continue
+            for size in (8, 16):
+                if all(a in self.known for a in range(address, address + size)):
+                    node = self.ctx.getMemoryAst(MemoryAccess(address, size))
+                    if node.isSymbolized() and (entry := entry_of(node, size * 8)) is not None:
+                        kept.append((address - STACK, entry))
+        return Facts(tuple(registers), rsp.evaluate() - STACK, tuple(stack), tuple(sorted(kept, key=repr)))
 
     def forget(self, name):
         """Makes a register unknown."""
@@ -391,15 +440,17 @@ class Machine:
                 self.ctx.symbolizeMemory(MemoryAccess(a, CPUSIZE.BYTE))
         self.skip(insn)
 
-    def call(self, memory=True):
+    def call(self, memory=True, keep=()):
         """What a call to a function may have changed.
 
-        That is every register but rsp: protected functions do not keep the ones that the calling
-        convention says they keep, and some return values in them; and, unless not memory (the
-        callee is proved to write only its own frame), the stack.
+        That is every register but rsp and those in keep (that the callee is proved to give back
+        as it found them): protected functions do not keep the ones that the calling convention
+        says they keep, and some return values in them; and, unless not memory (the callee is
+        proved to write only its own frame), the stack.
         """
         for name in GENERAL + XMM + FLAGS:
-            self.forget(name)
+            if name not in keep:
+                self.forget(name)
         if memory:
             self.forget_memory()
 
@@ -438,16 +489,67 @@ class Machine:
         return self.ctx.getModel(ast.equal(node, ast.bv(target + self.image.base, 64)), True)[1] == SOLVER_STATE.UNSAT
 
 
-class Facts(collections.namedtuple("Facts", "registers rsp stack")):
+class Facts(collections.namedtuple("Facts", "registers rsp stack kept", defaults=((),))):
     """Values known at the start of a block: (register, value) pairs, rsp as an offset from its
-    value at the entry, or None, and (offset, byte) pairs of the stack at such offsets."""
+    value at the entry, or None, and (offset, byte) pairs of the stack at such offsets.
+
+    kept: (location, register) pairs, where the location (a register, or a stack offset as in
+    stack, of 8 bytes for a general register and 16 for an xmm one) holds the value that the
+    register had at the entry, whatever it was: so a callee can be proved to give a register
+    back as it found it (see summaries.preserved).
+    """
 
     def join(self, other):
         """What holds on both ways in."""
         registers = tuple(sorted(set(self.registers) & set(other.registers)))
+        kept = set(self.kept) & set(other.kept)
         if self.rsp != other.rsp or self.rsp is None:
-            return Facts(registers, None, ())
-        return Facts(registers, self.rsp, tuple(sorted(set(self.stack) & set(other.stack))))
+            return Facts(registers, None, (), tuple(sorted(k for k in kept if isinstance(k[0], str))))
+        stack = tuple(sorted(set(self.stack) & set(other.stack)))
+        return Facts(registers, self.rsp, stack, tuple(sorted(kept, key=repr)))
 
 
-ENTRY = Facts((), 0, ())  # at an entry nothing is known; offsets count from there
+KEPT = GENERAL + XMM  # the registers whose values at the entry Facts follow
+ENTRY = Facts((), 0, (), tuple((name, name) for name in KEPT))  # nothing else known; offsets count from there
+
+
+def entry_of(node, bits=None, depth=0):
+    """The register whose value at the entry a node is (see Machine.assume), or None."""
+    while node.getType() == AST_NODE.REFERENCE:
+        node = node.getSymbolicExpression().getAst()
+    kind = node.getType()
+    if kind == AST_NODE.VARIABLE:
+        variable = node.getSymbolicVariable()
+        alias = variable.getAlias()
+        if alias.startswith("entry_") and (bits is None or variable.getBitSize() == bits):
+            return alias[len("entry_"):]
+        return None
+    if depth > 6:
+        return None
+    children = node.getChildren()
+    if kind == AST_NODE.ZX:
+        return entry_of(children[1], bits, depth + 1) if bits is None else None
+    if kind == AST_NODE.EXTRACT:
+        high, low = children[0].getInteger(), children[1].getInteger()
+        if low == 0:
+            return entry_of(children[2], high + 1, depth + 1)
+        return None
+    if kind == AST_NODE.CONCAT:
+        # The bytes of one value, as memory gives them back: extracts of it, from the top down.
+        width = sum(c.getBitvectorSize() for c in children)
+        top, found = width, None
+        for child in children:
+            while child.getType() == AST_NODE.REFERENCE:
+                child = child.getSymbolicExpression().getAst()
+            if child.getType() != AST_NODE.EXTRACT:
+                return None
+            high, low, inner = child.getChildren()
+            if high.getInteger() != top - 1:
+                return None
+            top = low.getInteger()
+            name = entry_of(inner, width, depth + 1)
+            if name is None or found not in (None, name):
+                return None
+            found = name
+        return found if top == 0 else None
+    return None

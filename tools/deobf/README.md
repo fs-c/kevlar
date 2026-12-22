@@ -28,7 +28,7 @@ usage. The other modules are what the commands share:
 | `conditions`   | what decides a computed jump with two targets                                 |
 | `analysis`     | the file `resolve --json` writes, and loading a `Resolver` back from it       |
 | `predicates`   | conditions as expression DAGs: conjuncts, solving affine steps, C for them    |
-| `summaries`    | proving that a callee returns with rsp, gs and DF as it found them            |
+| `summaries`    | proving what a callee keeps: rsp, gs, DF, registers, the caller's stack       |
 | `plugin`       | building and running the LLVM passes in `passes/`                             |
 | `origins`      | where the conditions of presumed branches come from                           |
 
@@ -102,6 +102,35 @@ presumption fails, it has stopped before.
 
 0x13e5 lifted so (with the presumptions of 0x7e940 carried over) is 206 blocks, and its main
 function the size of 0x7e940's, plus the prologue, the epilogue and the dispatch of the `ret`.
+
+Not every `call X; jmp REG` enters a body chunk: many X are thunks, which compute REG, put back
+the registers they saved and jump to the start of an ordinary function, which returns to the
+stub (in the thread routine 0x1a0f967, `call 0x2118996; jmp r12` jumps to 0x15f7c). Of the 400
+such X in that routine, 283 end with a `ret` and most of the rest are thunks.
+
+### Loops
+
+The protector adds with a loop that carries until nothing is left to carry
+(`while (c) { s = a ^ c; c = (a & c) << 1; a = s; }`, about 30 copies of one shape in the
+driver), and Facts join its iterations, so what decides a jump after it is lost, though every
+way through gives the same target. Where a jump cannot be proven otherwise and a block that
+branches back to itself and writes no memory leads to it, `resolve` proves it by induction: the
+targets hold when the loop is left right after it is entered (along paths, the base), and if
+leaving it from some state goes to them, so does leaving it after one more iteration from that
+state, for any state that the loop's Facts allow (the step, one solver query over the two runs
+from the same registers). The thunk 0x2118996 is proven so (its `jmp rbx` goes to 0x15f7c),
+and with it 342 blocks of the thread routine instead of 7. Its base needs values that the
+thread routine sets before the call, so the thunk alone is not proven.
+
+### What callees give back
+
+Facts also follow the values that registers had at the entry (`kept`: which register or 8- or
+16-byte stack slot holds which one), so `summaries.preserved` proves the registers that a callee
+gives back as it found them, and a call forgets all registers but those (and memory, unless the
+callee is proved to write only its own frame). `__security_check_cookie` (0x253f0) gives back
+all but rcx, 0x25680 the callee-saved ones and r10, r11, xmm1-15. The proof needs every way that
+returns: 0x15f7c is not proved, as one of them calls ntoskrnl.exe+0x91f1f0 through a pointer
+that the driver found by reading the kernel's headers (in KEVLAR's run).
 
 ### Conditions
 

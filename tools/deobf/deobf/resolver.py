@@ -6,8 +6,9 @@ import sys
 import time
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 
+from capstone import CS_AC_WRITE
 from capstone import x86_const as cx
-from triton import MemoryAccess
+from triton import SOLVER_STATE, MemoryAccess
 
 from .image import Image, direct_target, is_branch, is_chunk_call
 from .semantics import ENTRY, STACK, Facts, Machine
@@ -114,30 +115,35 @@ class Resolver:
         if block.kind == "jump" or block.kind == "ret" and self.returns_within(leader):
             yield leader, len(block.insns) - 1
 
-    def returns_within(self, leader):
+    def returns_within(self, leader, proven=False):
         """Whether the ret that ends a block may go somewhere other than to the function's caller:
-        where the function calls chunks, unless the facts put rsp back where it was at the entry."""
+        where the function calls chunks, unless the facts put rsp back where it was at the entry.
+        With proven, whether the facts show that it does: rsp is not where it was."""
         if not self.chunked:
             return False
         facts = self.facts.get(leader)
         if facts is None or facts.rsp is None:
-            return True
-        machine, _ = self.run_once([leader], "all")
+            return not proven
+        machine, _ = self.run_once([leader], "all")  # with the ret: it pops the return address
         rsp = machine.ctx.getRegisterAst(machine.ctx.registers.rsp)
-        return rsp.isSymbolized() or not machine.framed or rsp.evaluate() != STACK
+        return rsp.isSymbolized() or not machine.framed or rsp.evaluate() != STACK + 8
 
-    def callee_keeps_stack(self, leader, index, insn):
-        """Whether the callee of a call provably writes no memory outside its own frame."""
+    def call_effects(self, leader, index, insn):
+        """What a call may change, as Machine.call takes it: whether memory (its callee is not
+        proved to write only its own frame), and the registers it is proved to give back."""
         target = direct_target(insn)
         if target is None:
             targets, status = self.results.get((leader, index), ([], None))
             if status != "proven" or len(targets) != 1:
-                return False
+                return True, ()
             target = targets[0]
+        return self.callee_effects(target)
+
+    def callee_effects(self, target):
         if self.summaries is None:
             from .summaries import Summaries
             self.summaries = Summaries(self.image, self.timeout)
-        return self.summaries.writes_only_own_frame(target)[0]
+        return not self.summaries.writes_only_own_frame(target)[0], self.summaries.preserved(target)[0]
 
     def run(self, path, index=None):
         """The targets of a path of blocks: of its last jump, or of the call at index of the last block.
@@ -172,6 +178,10 @@ class Resolver:
         other than calls.
         """
         machine = Machine(self.image, self.timeout, abstract, self.facts.get(path[0]))
+        return machine, self.run_path(machine, path, index, observe)
+
+    def run_path(self, machine, path, index=None, observe=None):
+        """Runs a path of blocks on a machine, as run_once: the address that control goes to."""
         for number, leader in enumerate(path):
             block = self.block(leader)
             last = number == len(path) - 1
@@ -181,7 +191,8 @@ class Resolver:
                     target = direct_target(insn)
                     body = self.inline(target) if target is not None else None
                     if body is None:
-                        machine.call(memory=not self.callee_keeps_stack(leader, position, insn))
+                        memory, keep = self.call_effects(leader, position, insn)
+                        machine.call(memory=memory, keep=keep)
                     else:
                         for inner in (insn, *body):
                             machine.step(inner)
@@ -198,16 +209,16 @@ class Resolver:
             machine.prepare_read(machine.ctx.getConcreteRegisterValue(machine.ctx.registers.rsp), 8, False)
             node = machine.ctx.getMemoryAst(MemoryAccess(machine.ctx.getConcreteRegisterValue(machine.ctx.registers.rsp), 8))
             machine.step(insn)
-            return machine, node
+            return node
         if index is None and block.kind == "chunk":
             machine.step(insn)
-            return machine, None
+            return None
         if index is None and block.kind not in ("branch", "jump"):
-            return machine, None
+            return None
         if block.kind == "branch" and index is None:
             machine.step(insn)
-            return machine, machine.ctx.getRegisterAst(machine.ctx.registers.rip)
-        return machine, self.target_ast(machine, insn)
+            return machine.ctx.getRegisterAst(machine.ctx.registers.rip)
+        return self.target_ast(machine, insn)
 
     def target_ast(self, machine, insn):
         """The address that a jump or call to a register or to memory goes to."""
@@ -226,16 +237,22 @@ class Resolver:
             self.queue.append(target)
 
     def paths(self, leader, length):
-        """Paths of length blocks that end with leader, or None if one starts at an entry."""
+        """Paths of up to length blocks that end with leader, or None if none can be that long.
+
+        A path that starts at an entry, or at a block that nothing leads to, goes no further
+        back: the Facts at its first block cover all the ways in, as for any path.
+        """
         paths = [[leader]]
         for _ in range(length - 1):
-            longer = []
+            longer, grew = [], False
             for path in paths:
                 before = self.edges[path[0]]
                 if not before or path[0] in self.entries:
-                    return None
+                    longer.append(path)
+                    continue
                 longer += [[p, *path] for p in before]
-            if len(longer) > 16:
+                grew = True
+            if not grew or len(longer) > 16:
                 return None
             paths = longer
         return paths
@@ -257,7 +274,102 @@ class Resolver:
                     break
             else:
                 return sorted(found), status
+        if index is None:
+            induced = self.induct(leader, longest)
+            if induced is not None:
+                return induced, "proven"
         return [], status
+
+    def prove_paths(self, suffix, longest):
+        """The targets of the jump that ends a path of blocks, along each way to its first block
+        of up to longest blocks in all; None where one way is not proven."""
+        for length in range(1, max(longest - len(suffix) + 1, 0) + 1):
+            paths = self.paths(suffix[0], length)
+            if paths is None:
+                return None
+            found = set()
+            for path in paths:
+                targets, status = self.run(path + suffix[1:])
+                if status not in DONE:
+                    break
+                found.update(targets)
+            else:
+                return found
+        return None
+
+    def induct(self, leader, longest=MAX_CHAIN):
+        """The targets of the jump that ends a block that a loop leads to, by induction, or None.
+
+        Facts join the iterations of a loop, and may keep nothing of what decides the jump after
+        it, though each way through proves the same targets: the protector's addition, which
+        carries until nothing is left to carry, loses what it adds. For each block before this
+        one that branches back to itself and writes no memory, the targets that leaving it from
+        a state gives hold on the ways into the loop (the base), and still hold after one more
+        iteration from any state that the loop's Facts allow, where it goes round (the step):
+        so they hold wherever it leaves. The other ways in are proven along paths.
+        """
+        before = self.edges.get(leader, set())
+        if not before or leader in self.entries:
+            return None
+        loops = [p for p in before if p != leader and p in self.blocks and self.blocks[p].kind == "branch"
+                 and p in self.successors(p) and not self.writes_memory(p)]
+        if not loops:
+            return None
+        found = set()
+        for p in before:
+            if p in loops:
+                if p in self.entries:
+                    return None
+                ways = [q for q in self.edges.get(p, set()) if q != p]
+                if not ways:
+                    return None
+                for q in ways:
+                    targets = self.prove_paths([q, p, leader], longest + 1)
+                    if targets is None:
+                        return None
+                    found |= targets
+            else:
+                targets = self.prove_paths([p, leader], longest)
+                if targets is None:
+                    return None
+                found |= targets
+        if not found:
+            return None
+        for p in loops:
+            if not self.step_keeps(p, leader, found):
+                return None
+        return sorted(found)
+
+    def step_keeps(self, loop, leader, targets):
+        """Whether, from any state that the Facts of loop allow, where leaving it would go to one
+        of targets and the loop goes round, leaving after one more iteration does too."""
+        machine = Machine(self.image, self.timeout, "none", self.facts.get(loop))
+        ast = machine.ctx.getAstContext()
+        start = machine.registers()
+        rip = self.run_path(machine, [loop])
+        again = ast.equal(rip, ast.bv(self.image.base + loop, 64))
+        after = machine.registers()
+        machine.set_registers(start)
+        now = self.run_path(machine, [loop, leader])
+        machine.set_registers(after)
+        later = self.run_path(machine, [loop, leader])
+        if now is None or later is None:
+            return False
+        values = [ast.bv(self.image.base + t, 64) for t in targets]
+        query = ast.land([again, ast.lor([ast.equal(now, v) for v in values]) if len(values) > 1 else ast.equal(now, values[0]),
+                          *[ast.distinct(later, v) for v in values]])
+        _, state, _ = machine.ctx.getModel(query, True)
+        return state == SOLVER_STATE.UNSAT
+
+    def writes_memory(self, leader):
+        """Whether a block has an instruction that may write memory."""
+        for insn in self.block(leader).insns:
+            if insn.mnemonic in ("push", "call", "pushfq", "enter") or insn.mnemonic.startswith(("stos", "movs", "rep")):
+                return True
+            for op in insn.raw.operands:
+                if op.type == cx.X86_OP_MEM and op.access & CS_AC_WRITE and insn.mnemonic != "lea":
+                    return True
+        return False
 
     def explore(self, entries):
         """Follows the code from entries. Calls are not followed; their targets are in calls."""
@@ -409,7 +521,10 @@ class Resolver:
     def settle(self, point, pending, longest=MAX_CHAIN):
         leader, index = point
         targets, status = self.resolve(point, longest)
-        if status not in DONE and self.blocks[leader].kind == "ret" and self.returns:
+        # Once a ret is taken to return within, it stays so: the Facts that showed it depend on
+        # where it goes, and would otherwise go back and forth.
+        within = self.results.get(point, (None, None))[1] == "returns" or self.returns_within(leader, proven=True)
+        if status not in DONE and self.blocks[leader].kind == "ret" and self.returns and within:
             # Where a chunk returns is not known: lift compares what the ret pops with the
             # addresses that calls of chunks push, and goes on where it says if none is it.
             targets, status = sorted(self.returns), "returns"

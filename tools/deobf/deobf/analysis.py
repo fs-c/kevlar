@@ -37,8 +37,8 @@ def save(resolver, path):
 def facts_from(value):
     if value is None:
         return None
-    registers, rsp, stack = value
-    return Facts(tuple(map(tuple, registers)), rsp, tuple(map(tuple, stack)))
+    registers, rsp, stack, *kept = value
+    return Facts(tuple(map(tuple, registers)), rsp, tuple(map(tuple, stack)), tuple(map(tuple, kept[0])) if kept else ())
 
 
 def load(image, path, timeout=500):

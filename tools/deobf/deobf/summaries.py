@@ -9,7 +9,12 @@ writes_only_own_frame(): that a callee writes no memory but its own frame, below
 entry. The resolver then keeps what it knows of the caller's stack across the call, such as a
 return address that a chunk of the caller returns to (see Resolver.returns_within).
 
-Both look only at the paths that can return: the resolver follows every jump of the callee (all
+preserved(): the registers that a callee gives back as it found them, on every way that returns
+(the protector's chunks keep what the function they belong to keeps, so that is all that a call
+of a function keeps, see Machine.call). Facts follow the values that the registers had at the
+entry (Facts.kept).
+
+All look only at the paths that can return: the resolver follows every jump of the callee (all
 computed jumps proven), and every call on them goes to a callee that is proved the same (or to
 one that resolve inlines). Paths that cannot return (a bugcheck, int3) are not looked at.
 """
@@ -20,7 +25,7 @@ from capstone import x86_const as cx
 
 from .image import direct_target
 from .resolver import Resolver
-from .semantics import STACK, Machine
+from .semantics import KEPT, STACK, Machine, entry_of
 
 CHANGES_GS_OR_DF = {"swapgs", "wrmsr", "iretq", "iret", "std", "popf", "popfq", "sysret", "sysexit"}
 LIMIT = 400  # blocks of a callee that are followed; a bigger one is not proved
@@ -42,6 +47,34 @@ class Summaries:
         """Whether the callee at rva writes only below rsp at its entry, on every way that
         returns: (bool, why not)."""
         return self.answer("own frame", rva, self.prove_own_frame)
+
+    def preserved(self, rva):
+        """The registers that the callee at rva gives back as it found them, on every way that
+        returns: (frozenset of names, why not all)."""
+        key = ("preserved", rva)
+        if key not in self.known:
+            self.known[key] = (frozenset(), "calls itself")  # while it is looked at
+            self.known[key] = self.prove_preserved(rva)
+        return self.known[key]
+
+    def prove_preserved(self, rva):
+        resolver, returning = self.explore(rva)
+        if resolver is None:
+            return frozenset(), returning
+        calls, why = self.calls_on_returning_ways(resolver, returning, lambda target: (True, None))
+        if calls is False:
+            return frozenset(), why
+        kept = set(KEPT)
+        for leader in sorted(returning):
+            block = resolver.blocks[leader]
+            if block.kind != "ret" or resolver.returns_within(leader):
+                continue
+            machine, _ = resolver.run_once([leader], "all")
+            for name in list(kept):
+                node = machine.ctx.getRegisterAst(getattr(machine.ctx.registers, name))
+                if entry_of(node, 128 if name.startswith("xmm") else 64) != name:
+                    kept.discard(name)
+        return frozenset(kept), None if kept == set(KEPT) else f"not {', '.join(sorted(set(KEPT) - kept))}"
 
     def answer(self, question, rva, prove):
         key = (question, rva)
@@ -154,7 +187,7 @@ class Summaries:
                 target = direct_target(insn) if insn.mnemonic == "call" else None
                 inline = resolver.inline(target) if target is not None else None
                 if insn.mnemonic == "call" and inline is None:
-                    machine.call(memory=False)  # its callee is proved above to write only its own frame
+                    machine.call(memory=False, keep=self.preserved(target)[0])  # proved above to write only its own frame
                     continue
                 for step in (insn, *(inline or ())):
                     bad = self.write_outside(machine, step)
