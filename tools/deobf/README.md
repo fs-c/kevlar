@@ -326,6 +326,12 @@ With the frame its own, but copied whole around calls instead of 0x100 bytes, th
 left to gain: 3.8k and 20.3k instead of 2.8k and 17.5k (with `deobf-sinks`), against 4.2k and
 18.3k with the shared frame.
 
+`--trusted FILE` also writes the lift that takes the presumptions to hold, unchecked: presumed
+branches go only the presumed way, and a comment at the top lists them. It equals the driver
+only on runs where none of them goes the other way, that is where none of the values they
+compare equals its 64-bit constant. For 0x7e940 its main function has 2.4k instructions with
+`--multi` and 13.5k by default, against 4.2k and 18.4k with the presumptions checked.
+
 ### What a lift rests on
 
 | What                                                         | How                                     |

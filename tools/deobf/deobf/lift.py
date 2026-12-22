@@ -1,6 +1,6 @@
 """Lifts a function of an obfuscated driver to LLVM IR, along the jumps that resolve found.
 
-Usage: python -m deobf lift [--opt] [--no-outline] [--own-frame] [--keep-hashes] [-o FILE] DRIVER JUMPS RVA
+Usage: python -m deobf lift [--opt] [--no-outline] [--own-frame] [--keep-hashes] [--trusted FILE] [-o FILE] DRIVER JUMPS RVA
 
 JUMPS is a file from resolve --json that covers the function at RVA, or from points -o. A branch
 that points presumes to go one way is still a branch on its condition, but its other side goes
@@ -527,6 +527,7 @@ class Function:
         self.stops = set()  # leaders of blocks whose presumed branch or jump may go the other way
         self.summaries = Summaries(image)
         self.equalities = True  # conditions whose hashes predicates.solve inverts compare their inputs
+        self.trusted = False  # presumed branches go only the presumed way, instead of being checked
 
     def value(self):
         self.number += 1
@@ -1002,9 +1003,10 @@ class Function:
         return {**condition, "after": int(after, 16) if isinstance(after, str) else after}
 
     def stop(self, leader):
-        """The label of the block where a presumption of points fails."""
+        """The label of the block where a presumption of points fails; with trusted, the
+        presumed side's, as the presumption is taken to hold."""
         self.stops.add(leader)
-        return f"%presumed_{leader:x}"
+        return f"%b_{self.presumed(leader):x}" if self.trusted else f"%presumed_{leader:x}"
 
     def call_rva(self, insn):
         """Where a call goes, if that is one place."""
@@ -1187,9 +1189,9 @@ class Function:
                 self.emit("unreachable")
             body.append(f"b_{leader:x}:")
             body += self.lines
-        for leader in sorted(self.stops):
+        for leader in sorted(self.stops) if not self.trusted else []:
             body += [f"presumed_{leader:x}:", f"  call void @presumption_failed(i64 {leader})", "  ret void"]
-        if self.stops:
+        if self.stops and not self.trusted:
             self.declare("declare void @presumption_failed(i64)")
         self.lines = []
         for name in REGISTERS:
@@ -1240,6 +1242,7 @@ def main(argv=None):
     parser.add_argument("rva", type=lambda v: int(v, 16))
     parser.add_argument("-o", "--output", type=Path)
     parser.add_argument("--opt", action="store_true")
+    parser.add_argument("--trusted", type=Path, metavar="FILE", help="also write the lift that takes the presumptions to hold, unchecked, to FILE")
     parser.add_argument("--keep-hashes", action="store_true", help="leave conditions as they are, where solving their hashes would make them equalities")
     parser.add_argument("--own-frame", action="store_true", help="give the function a frame of its own: assumes the Windows x64 ABI at calls")
     parser.add_argument("--no-outline", action="store_true", help="with --opt, leave what only feeds the state and branches in the function")
@@ -1257,6 +1260,16 @@ def main(argv=None):
     ir = function.lift(own_frame=args.own_frame)
     if args.opt:
         ir = plugin.optimize(ir, outline=not args.no_outline)
+    if args.trusted:
+        function.trusted = True
+        trusted = function.lift(own_frame=args.own_frame)
+        if args.opt:
+            trusted = plugin.optimize(trusted, outline=not args.no_outline)
+        presumed = sorted(function.stops)
+        note = [f"; Takes {len(presumed)} presumptions of points to hold, unchecked: this equals the driver only on runs",
+                "; where none of these branches goes the other way (each compares a value with a 64-bit constant):"]
+        note += ["; " + " ".join(f"{leader:#x}" for leader in presumed[i : i + 12]) for i in range(0, len(presumed), 12)]
+        args.trusted.write_text("\n".join(note) + "\n" + trusted, encoding="utf-8")
     if args.output:
         args.output.write_text(ir, encoding="utf-8")
     else:
