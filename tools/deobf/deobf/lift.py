@@ -552,9 +552,11 @@ class Function:
         if block.kind == "branch":
             one = self.jumps["one_way"].get(hex(block.site))
             return [one] if one is not None else list(block.next)
-        if block.kind == "jump":
+        if block.kind in ("jump", "ret"):
             jump = self.jumps["jumps"].get(hex(block.site), {})
-            return jump.get("targets", []) if jump.get("status") == "proven" else []
+            return jump.get("targets", []) if jump.get("status") in ("proven", "returns") else []
+        if block.kind == "chunk":
+            return list(block.next)
         return []
 
     def blocks(self):
@@ -957,7 +959,7 @@ class Function:
                 v = self.value()
                 self.emit(f"{v} = add i64 %rsp.entry, {self.frame.rsp}")
                 self.emit(f"store i64 {v}, ptr %slot.rsp")
-        body = block.insns if block.kind not in ("branch", "jump", "ret") else block.insns[:-1]
+        body = block.insns if block.kind not in ("branch", "jump", "ret", "chunk") else block.insns[:-1]
         for insn in body:
             if insn.mnemonic == "jmp":
                 continue
@@ -1073,11 +1075,36 @@ class Function:
             else:
                 self.call("jump_unresolved" if status != "import" else "tail_call", target)
                 self.emit("ret void")
+        elif block.kind == "ret" and hex(block.site) in self.jumps["jumps"]:
+            # A chunk returns within the function: to where the call that entered it pushed.
+            jump = self.jumps["jumps"][hex(block.site)]
+            targets, status = jump.get("targets", []), jump.get("status")
+            machine.step(last)
+            target = self.segment(machine, machine.ctx.getRegisterAst(machine.ctx.registers.rip))
+            if status == "proven" and len(targets) == 1:
+                self.emit(f"br label %b_{targets[0]:x}")
+            elif status in ("proven", "returns"):
+                # With returns, the ret may also go elsewhere: there, as the processor does.
+                other = "unknown" if status == "proven" else self.value()[1:] + ".elsewhere"
+                cases = " ".join(f"i64 {self.image.base + t}, label %b_{t:x}" for t in targets)
+                self.emit(f"switch i64 {target}, label %{other} [ {cases} ]")
+                if status == "returns":
+                    self.lines.append(f"{other}:")
+                    self.call("jump_unresolved", target)
+                    self.emit("ret void")
+            else:
+                self.call("jump_unresolved", target)
+                self.emit("ret void")
         elif block.kind == "ret":
             machine.step(last)
             self.segment(machine)
             self.sync_out()
             self.emit("ret void")
+        elif block.kind == "chunk":
+            # The call enters a chunk of the function's body: it pushes the address to return to.
+            machine.step(last)
+            self.segment(machine)
+            self.emit(f"br label %b_{block.next[0]:x}")
         else:
             self.segment(machine)
             self.call("unexpected_end")

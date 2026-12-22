@@ -582,7 +582,7 @@ def main(argv=None):
             return 2
 
     rng = random.Random(args.seed)
-    counts, differing = collections.Counter(), {}
+    counts, differing, faulted = collections.Counter(), {}, []
     reads_undefined = {}
     for symbol, (leader, _, ran, _) in units.items():
         reads = []
@@ -606,6 +606,8 @@ def main(argv=None):
                     differing[symbol] = (level, found, state)
                     break
         counts["checked" if trials else "original always faulted"] += 1
+        if not trials:
+            faulted.append(symbol)
         counts["trials"] += trials
         counts["conditions"] += symbol.startswith("c_")
     explained = {symbol for symbol in differing if symbol in reads_undefined}
@@ -619,4 +621,6 @@ def main(argv=None):
           f"{counts['trials']} trials, {len(differing)} differ ({len(explained)} of them after reading flags the "
           f"architecture leaves undefined, of {len(reads_undefined)} that do), "
           f"{counts['original always faulted']} faulted every time; not units: {dict(skipped)}", file=sys.stderr)
+    if faulted:
+        print(f"faulted every time: {' '.join(sorted(faulted))}", file=sys.stderr)
     return int(bool(set(differing) - explained))

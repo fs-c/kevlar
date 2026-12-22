@@ -76,6 +76,33 @@ code that no call leads to. `--jobs N` explores from N entries at once, in separ
 conditions, which the other commands read, and under `"analysis"` the rest of what was found,
 facts included, so that the tools can go on from it without exploring again (`analysis.load`).
 
+### Chunks
+
+The protector splits a function into a stub that keeps the compiler's prologue and epilogue,
+and chunks of its body in the protected sections, which the stub enters with `call CHUNK`
+right before `jmp REG`: the chunk returns with `ret`, and leaves in REG where the stub goes on,
+normally its epilogue. In the driver looked at, 0x13e5 is such a stub: prologue, `call
+0x7e940; jmp r14`, and the epilogue at 0x1415 (`mov rsp, r11; pop r14; ret`), which is where
+`jmp r14` went in each of 2,092 runs in KEVLAR. The unwind data lists the chunks as functions
+(0x7e940 to 0xd68c3), 3,702 of the 4,325 entries. Stubs nest: 0x13e5 is entered the same way
+or by a `jmp` from protected code (0x233b35d, in the system thread that DriverEntry starts at
+0x6cc4), so the boundary that Windows calls with its calling convention is higher up.
+
+`resolve` follows such a call into the chunk as part of the function (block kind `chunk`),
+pushing the return address as the call does. A `ret` is then a computed jump where rsp may not
+be back at the function's entry: where the facts prove where it returns, that is its target;
+otherwise its targets are the addresses that calls of chunks push (status `returns`), and
+`lift` compares what the `ret` pops with them and goes on at the popped address where it is
+none of them, as the processor does. To keep the return address known across a call, the
+callee has to be proved to write nothing but its own frame (`summaries`; the stack-cookie check
+is, `sub_25680` writes through pointers and is not). `points -o` settles again, along the ways
+that its presumptions leave, the jumps that were not proven (`"presumes": true`): `jmp r14` in
+0x13e5 goes to 0x1415 along them. That is sound for the lifted code either way: where a
+presumption fails, it has stopped before.
+
+0x13e5 lifted so (with the presumptions of 0x7e940 carried over) is 206 blocks, and its main
+function the size of 0x7e940's, plus the prologue, the epilogue and the dispatch of the `ret`.
+
 ### Conditions
 
 In the driver looked at, most jumps with two targets look like the conditional jumps of the

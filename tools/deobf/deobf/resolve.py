@@ -96,4 +96,4 @@ def main(argv=None):
     print(f"{len(resolver.calls)} called functions, instructions treated as unknown: {dict(resolver.havocked)}")
     if args.json:
         analysis.save(resolver, args.json)
-    return int(bool(resolver.failed) or any(s not in DONE for _, s in [*jumps.values(), *calls.values()]))
+    return int(bool(resolver.failed) or any(s not in (*DONE, "returns") for _, s in [*jumps.values(), *calls.values()]))

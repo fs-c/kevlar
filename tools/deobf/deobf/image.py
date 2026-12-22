@@ -78,3 +78,13 @@ def direct_target(insn):
 
 def is_branch(insn):
     return insn.mnemonic.startswith(("j", "loop"))
+
+
+def is_chunk_call(image, insn):
+    """Whether a call is how protected code enters a chunk of a function's body: `call CHUNK`
+    right before `jmp REG`, where the chunk leaves in REG where to go on. Following it into the
+    chunk, with the return address pushed as the call does, lifts what the processor runs."""
+    if direct_target(insn) is None:
+        return False
+    after = image.insn(insn.rva + insn.size)
+    return after is not None and after.mnemonic == "jmp" and after.raw.operands[0].type == cx.X86_OP_REG

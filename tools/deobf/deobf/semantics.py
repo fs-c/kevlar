@@ -391,15 +391,17 @@ class Machine:
                 self.ctx.symbolizeMemory(MemoryAccess(a, CPUSIZE.BYTE))
         self.skip(insn)
 
-    def call(self):
+    def call(self, memory=True):
         """What a call to a function may have changed.
 
         That is every register but rsp: protected functions do not keep the ones that the calling
-        convention says they keep, and some return values in them.
+        convention says they keep, and some return values in them; and, unless not memory (the
+        callee is proved to write only its own frame), the stack.
         """
         for name in GENERAL + XMM + FLAGS:
             self.forget(name)
-        self.forget_memory()
+        if memory:
+            self.forget_memory()
 
     def targets(self, node):
         """All values of an expression as RVAs, and whether the solver proved there are no more."""

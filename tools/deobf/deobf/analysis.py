@@ -15,7 +15,8 @@ VERSION = 2
 
 
 def save(resolver, path):
-    jumps, calls = resolver.sites("jmp"), resolver.sites("call")
+    # A ret that a chunk returns from within the function is a computed jump too.
+    jumps, calls = {**resolver.sites("jmp"), **resolver.sites("ret")}, resolver.sites("call")
     found = resolver.found()
     data = {
         "version": VERSION,
@@ -56,6 +57,8 @@ def load(image, path, timeout=500):
     resolver.conditions = dict(found["conditions"])
     resolver.facts = {leader: facts_from(f) for leader, f in found["facts"] if f is not None}
     resolver.exactly = set(found["exactly"])
+    resolver.chunked = any(kind == "chunk" for _, kind, _, _ in found["blocks"])
+    resolver.returns = {site + 5 for _, kind, site, _ in found["blocks"] if kind == "chunk"}  # call rel32
     resolver.havocked.update(found["havocked"])
     resolver.calls, resolver.entries = set(data["calls"]), set(data["entries"])
     resolver.failed = {int(e, 16): m for e, m in data["failed"].items()}

@@ -1,61 +1,88 @@
-"""What is proved about a callee: that it returns with rsp, gs and DF as it found them.
+"""What is proved about callees.
 
-lift keeps rsp and gs across a call, and takes DF to be 0 after it. Where this proves that the
-callee does so, that is a fact; where it does not, lift checks after the call that it is so,
-and stops where it is not (see lift.Function.call).
+preserves(): that a callee returns with rsp, gs and DF as it found them. lift keeps rsp and gs
+across a call, and takes DF to be 0 after it. Where this proves that the callee does so, that is
+a fact; where it does not, lift checks after the call that it is so, and stops where it is not
+(see lift.Function.call).
 
-A callee preserves them if, on every path that can return: the resolver follows every jump (all
-computed jumps proven), every call goes to a callee that preserves them in turn (or to one that
-resolve inlines), no instruction changes gs or DF (swapgs, wrmsr, iretq, std, popf, ...), and
-rsp at each `ret` is where it was at the entry, with no bytes popped after the return address.
-Paths that cannot return (a bugcheck, int3) are not looked at.
+writes_only_own_frame(): that a callee writes no memory but its own frame, below rsp at its
+entry. The resolver then keeps what it knows of the caller's stack across the call, such as a
+return address that a chunk of the caller returns to (see Resolver.returns_within).
+
+Both look only at the paths that can return: the resolver follows every jump of the callee (all
+computed jumps proven), and every call on them goes to a callee that is proved the same (or to
+one that resolve inlines). Paths that cannot return (a bugcheck, int3) are not looked at.
 """
 
 import collections
 
+from capstone import x86_const as cx
+
 from .image import direct_target
 from .resolver import Resolver
-from .semantics import STACK
+from .semantics import STACK, Machine
 
 CHANGES_GS_OR_DF = {"swapgs", "wrmsr", "iretq", "iret", "std", "popf", "popfq", "sysret", "sysexit"}
 LIMIT = 400  # blocks of a callee that are followed; a bigger one is not proved
+READ_ONLY = {"cmp", "test", "lea", "nop", "bt", "ucomiss", "ucomisd", "comiss", "comisd", "ptest"}
+OWN_FRAME = 0x100000  # how far below rsp at its entry a callee's frame may reach
 
 
 class Summaries:
     def __init__(self, image, timeout=60):
         self.image, self.timeout = image, timeout
-        self.known = {}  # rva: (preserves, why not)
+        self.known = {}  # (question, rva): (bool, why not)
+        self.explored = {}  # rva: (resolver, leaders of the blocks that can reach a ret) or (None, why not)
 
     def preserves(self, rva):
         """Whether the callee at rva returns with rsp, gs and DF as it found them: (bool, why not)."""
-        if rva not in self.known:
-            self.known[rva] = (False, "calls itself")  # while it is looked at
-            self.known[rva] = self.prove(rva)
-        return self.known[rva]
+        return self.answer("preserves", rva, self.prove_preserves)
 
-    def prove(self, rva):
-        resolver = Resolver(self.image, self.timeout, LIMIT)
+    def writes_only_own_frame(self, rva):
+        """Whether the callee at rva writes only below rsp at its entry, on every way that
+        returns: (bool, why not)."""
+        return self.answer("own frame", rva, self.prove_own_frame)
+
+    def answer(self, question, rva, prove):
+        key = (question, rva)
+        if key not in self.known:
+            self.known[key] = (False, "calls itself")  # while it is looked at
+            self.known[key] = prove(rva)
+        return self.known[key]
+
+    def explore(self, rva):
+        if rva in self.explored:
+            return self.explored[rva]
+        resolver = Resolver(self.image, self.timeout, LIMIT, summaries=self)
         try:
             resolver.explore([rva])
         except Exception as error:  # noqa: BLE001 -- any failure means not proved
-            return False, f"exploring it failed: {error}"
+            self.explored[rva] = None, f"exploring it failed: {error}"
+            return self.explored[rva]
         if len(resolver.blocks) >= LIMIT:
-            return False, f"more than {LIMIT} blocks"
-        jumps = resolver.sites("jmp")
-        calls = resolver.sites("call")
-        # The blocks from which a ret can be reached.
+            self.explored[rva] = None, f"more than {LIMIT} blocks"
+            return self.explored[rva]
         before = collections.defaultdict(set)
         for leader in resolver.blocks:
             for target in resolver.successors(leader):
                 before[target].add(leader)
-        returning, stack = set(), [l for l, b in resolver.blocks.items() if b.kind == "ret"]
+        returning, stack = set(), [l for l, b in resolver.blocks.items() if b.kind == "ret" and not resolver.returns_within(l)]
         while stack:
             leader = stack.pop()
             if leader not in returning:
                 returning.add(leader)
                 stack += before[leader]
         if not returning:
-            return False, "it does not return"
+            self.explored[rva] = None, "it does not return"
+        else:
+            self.explored[rva] = resolver, returning
+        return self.explored[rva]
+
+    def calls_on_returning_ways(self, resolver, returning, question):
+        """[(block, insn, callee, or None where it is inlined)] for the calls on returning ways,
+        and None; or False and why the question does not hold for one of them."""
+        jumps, calls = resolver.sites("jmp"), resolver.sites("call")
+        out = []
         for leader in sorted(returning):
             block = resolver.blocks[leader]
             if block.kind == "jump":
@@ -63,24 +90,39 @@ class Summaries:
                 if status != "proven":
                     return False, f"the jump at {block.site:#x} is {status}"
             for insn in block.insns:
-                if insn.mnemonic in CHANGES_GS_OR_DF:
-                    return False, f"{insn.mnemonic} at {insn.rva:#x}"
-                if insn.mnemonic != "call":
+                if insn.mnemonic != "call" or block.kind == "chunk" and insn is block.insns[-1]:
                     continue
                 target = direct_target(insn)
                 if target is not None and resolver.inline(target) is not None:
-                    if any(i.mnemonic in CHANGES_GS_OR_DF for i in resolver.inline(target)):
-                        return False, f"the call at {insn.rva:#x}"
+                    out.append((leader, insn, None))
                     continue
                 if target is None:
                     targets, status = calls.get(insn.rva, ([], None))
                     if status != "proven" or len(targets) != 1:
                         return False, f"the call at {insn.rva:#x} goes to {status or 'an unknown place'}"
                     target = targets[0]
-                ok, why = self.preserves(target)
+                ok, why = question(target)
                 if not ok:
                     return False, f"the call at {insn.rva:#x} to {target:#x}: {why}"
-            if block.kind == "ret":
+                out.append((leader, insn, target))
+        return out, None
+
+    def prove_preserves(self, rva):
+        resolver, returning = self.explore(rva)
+        if resolver is None:
+            return False, returning
+        calls, why = self.calls_on_returning_ways(resolver, returning, self.preserves)
+        if calls is False:
+            return False, why
+        for _, insn, target in calls:
+            if target is None and any(i.mnemonic in CHANGES_GS_OR_DF for i in resolver.inline(direct_target(insn))):
+                return False, f"the call at {insn.rva:#x}"
+        for leader in sorted(returning):
+            block = resolver.blocks[leader]
+            for insn in block.insns:
+                if insn.mnemonic in CHANGES_GS_OR_DF:
+                    return False, f"{insn.mnemonic} at {insn.rva:#x}"
+            if block.kind == "ret" and not resolver.returns_within(leader):
                 last = block.insns[-1]
                 if last.ops.strip() not in ("", "0"):
                     return False, f"{last.mnemonic} {last.ops} at {last.rva:#x} pops its arguments"
@@ -92,3 +134,59 @@ class Summaries:
                 if rsp.isSymbolized() or rsp.evaluate() != STACK:
                     return False, f"rsp at the ret at {last.rva:#x} is not where it was at the entry"
         return True, None
+
+    def prove_own_frame(self, rva):
+        resolver, returning = self.explore(rva)
+        if resolver is None:
+            return False, returning
+        calls, why = self.calls_on_returning_ways(resolver, returning, self.writes_only_own_frame)
+        if calls is False:
+            return False, why
+        for leader in sorted(returning):
+            facts = resolver.facts.get(leader)
+            if facts is None or facts.rsp is None:
+                return False, f"rsp is not known at {leader:#x}"
+            block = resolver.blocks[leader]
+            machine = Machine(self.image, self.timeout, "all", facts)
+            for insn in block.insns:
+                if insn is block.insns[-1] and block.kind in ("branch", "jump") or insn.mnemonic == "jmp":
+                    continue
+                target = direct_target(insn) if insn.mnemonic == "call" else None
+                inline = resolver.inline(target) if target is not None else None
+                if insn.mnemonic == "call" and inline is None:
+                    machine.call(memory=False)  # its callee is proved above to write only its own frame
+                    continue
+                for step in (insn, *(inline or ())):
+                    bad = self.write_outside(machine, step)
+                    if bad:
+                        return False, bad
+                    machine.step(step)
+        return True, None
+
+    def write_outside(self, machine, insn):
+        """Why an instruction may write memory outside the frame below rsp at the entry, or None.
+
+        Any memory operand counts as written but the sources of instructions that write a
+        register, and those of instructions that only compare.
+        """
+        writes = []
+        if insn.mnemonic in ("push", "pushfq", "call"):
+            rsp = machine.ctx.getRegisterAst(machine.ctx.registers.rsp)
+            if rsp.isSymbolized():
+                return f"rsp is not known at {insn.rva:#x}"
+            writes.append((rsp.evaluate() - 8, 8))
+        operands = insn.raw.operands
+        for number, op in enumerate(operands):
+            if op.type != cx.X86_OP_MEM or insn.mnemonic in READ_ONLY or insn.mnemonic.startswith("prefetch"):
+                continue
+            if number > 0 and operands[0].type == cx.X86_OP_REG and not insn.mnemonic.startswith(("xchg", "xadd", "cmpxchg")):
+                continue  # a source
+            machine.ctx.setConcreteRegisterValue(machine.ctx.registers.rip, self.image.base + insn.rva)
+            address, unknown = machine.address(insn, op.mem)
+            if unknown:
+                return f"{insn.mnemonic} {insn.ops} at {insn.rva:#x} writes where an unknown value says"
+            writes.append((address, op.size))
+        for address, size in writes:
+            if not (STACK - OWN_FRAME <= address and address + size <= STACK):
+                return f"{insn.mnemonic} {insn.ops} at {insn.rva:#x} writes outside its own frame"
+        return None

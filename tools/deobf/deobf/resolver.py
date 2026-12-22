@@ -9,8 +9,8 @@ from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from capstone import x86_const as cx
 from triton import MemoryAccess
 
-from .image import Image, direct_target, is_branch
-from .semantics import ENTRY, Facts, Machine
+from .image import Image, direct_target, is_branch, is_chunk_call
+from .semantics import ENTRY, STACK, Facts, Machine
 
 DONE = ("proven", "import")
 MAX_BLOCK = 3000
@@ -30,7 +30,7 @@ class Resolver:
     that index of the block, a jump at its end or a call inside it.
     """
 
-    def __init__(self, image, timeout, limit=0, propagate=True):
+    def __init__(self, image, timeout, limit=0, propagate=True, summaries=None):
         self.image, self.timeout, self.limit, self.propagate = image, timeout, limit, propagate
         self.point_info = {}  # point: (rva, mnemonic) of its instruction
         self.facts = {}  # leader: Facts at its start, from the blocks that lead there
@@ -45,6 +45,9 @@ class Resolver:
         self.havocked = collections.Counter()
         self.conditions = {}  # leader of a block that ends with a computed jump: what decides it, or None
         self.exactly = set()  # leaders whose branch or jump was settled with exact products
+        self.chunked = False  # whether a block calls a chunk: then a ret may return within the function
+        self.returns = set()  # the addresses that calls of chunks push
+        self.summaries = summaries  # what callees are proved to do; made when first needed
 
     def inline(self, rva):
         """The instructions of a function without branches or calls, or None."""
@@ -84,6 +87,11 @@ class Resolver:
             elif is_branch(insn):
                 kind, successors = "branch", (direct_target(insn), rva)
                 break
+            elif insn.mnemonic == "call" and is_chunk_call(self.image, insn):
+                kind, successors = "chunk", (direct_target(insn),)
+                self.chunked = True
+                self.returns.add(rva)
+                break
             elif insn.mnemonic == "ret":
                 kind = "ret"
                 break
@@ -103,8 +111,33 @@ class Resolver:
         for index, insn in enumerate(block.insns):
             if insn.mnemonic == "call" and direct_target(insn) is None:
                 yield leader, index
-        if block.kind == "jump":
+        if block.kind == "jump" or block.kind == "ret" and self.returns_within(leader):
             yield leader, len(block.insns) - 1
+
+    def returns_within(self, leader):
+        """Whether the ret that ends a block may go somewhere other than to the function's caller:
+        where the function calls chunks, unless the facts put rsp back where it was at the entry."""
+        if not self.chunked:
+            return False
+        facts = self.facts.get(leader)
+        if facts is None or facts.rsp is None:
+            return True
+        machine, _ = self.run_once([leader], "all")
+        rsp = machine.ctx.getRegisterAst(machine.ctx.registers.rsp)
+        return rsp.isSymbolized() or not machine.framed or rsp.evaluate() != STACK
+
+    def callee_keeps_stack(self, leader, index, insn):
+        """Whether the callee of a call provably writes no memory outside its own frame."""
+        target = direct_target(insn)
+        if target is None:
+            targets, status = self.results.get((leader, index), ([], None))
+            if status != "proven" or len(targets) != 1:
+                return False
+            target = targets[0]
+        if self.summaries is None:
+            from .summaries import Summaries
+            self.summaries = Summaries(self.image, self.timeout)
+        return self.summaries.writes_only_own_frame(target)[0]
 
     def run(self, path, index=None):
         """The targets of a path of blocks: of its last jump, or of the call at index of the last block.
@@ -143,12 +176,12 @@ class Resolver:
             block = self.block(leader)
             last = number == len(path) - 1
             stop = index if last and index is not None else len(block.insns) - 1
-            for insn in block.insns[: stop if last else len(block.insns) - 1]:
+            for position, insn in enumerate(block.insns[: stop if last else len(block.insns) - 1]):
                 if insn.mnemonic == "call":
                     target = direct_target(insn)
                     body = self.inline(target) if target is not None else None
                     if body is None:
-                        machine.call()
+                        machine.call(memory=not self.callee_keeps_stack(leader, position, insn))
                     else:
                         for inner in (insn, *body):
                             machine.step(inner)
@@ -156,8 +189,19 @@ class Resolver:
                     machine.step(insn)
                     if observe:
                         observe(machine, insn)
+            if not last and block.kind in ("chunk", "ret"):
+                machine.step(block.insns[-1])  # the call pushes, the ret pops
         self.havocked.update(machine.havocked)
         insn = block.insns[stop]
+        if index is None and block.kind == "ret" and self.chunked:
+            machine.ctx.setConcreteRegisterValue(machine.ctx.registers.rip, self.image.base + insn.rva)
+            machine.prepare_read(machine.ctx.getConcreteRegisterValue(machine.ctx.registers.rsp), 8, False)
+            node = machine.ctx.getMemoryAst(MemoryAccess(machine.ctx.getConcreteRegisterValue(machine.ctx.registers.rsp), 8))
+            machine.step(insn)
+            return machine, node
+        if index is None and block.kind == "chunk":
+            machine.step(insn)
+            return machine, None
         if index is None and block.kind not in ("branch", "jump"):
             return machine, None
         if block.kind == "branch" and index is None:
@@ -229,7 +273,7 @@ class Resolver:
                 block = self.block(leader)
                 for target in self.branch(leader, block):
                     self.add(leader, target)
-                for insn in block.insns:
+                for insn in block.insns[:-1] if block.kind == "chunk" else block.insns:
                     if insn.mnemonic == "call" and (target := direct_target(insn)) is not None:
                         if self.inline(target) is None:
                             self.calls.add(target)
@@ -252,8 +296,10 @@ class Resolver:
         block = self.blocks[leader]
         if block.kind == "branch":
             return self.sides.get(leader, block.next)
-        if block.kind == "jump":
+        if block.kind in ("jump", "ret"):
             return self.results.get((leader, len(self.block(leader).insns) - 1), ([], None))[0]
+        if block.kind == "chunk":
+            return list(block.next)
         return []
 
     def find_facts(self):
@@ -311,8 +357,8 @@ class Resolver:
 
     def last_point(self, leader):
         """Where run_once() should stop to see the whole block: before its last instruction."""
-        insns = self.block(leader).insns
-        return len(insns) - 1 if insns[-1].mnemonic == "call" else None
+        block = self.block(leader)
+        return len(block.insns) - 1 if block.insns[-1].mnemonic == "call" and block.kind != "chunk" else None
 
     def refine(self, pending):
         """Finds the Facts and looks again at what they could change. True if something did."""
@@ -363,6 +409,15 @@ class Resolver:
     def settle(self, point, pending, longest=MAX_CHAIN):
         leader, index = point
         targets, status = self.resolve(point, longest)
+        if status not in DONE and self.blocks[leader].kind == "ret" and self.returns:
+            # Where a chunk returns is not known: lift compares what the ret pops with the
+            # addresses that calls of chunks push, and goes on where it says if none is it.
+            targets, status = sorted(self.returns), "returns"
+            for target in targets:
+                self.add(leader, target)
+            pending.add(point)
+            self.results[point] = targets, status
+            return
         if status in DONE:
             pending.discard(point)
             for target in targets:
@@ -380,7 +435,7 @@ class Resolver:
         last = {}
         for leader, index in self.results:
             last[leader] = max(index, last.get(leader, index))
-        return {leader: self.results[leader, index] for leader, index in last.items() if self.blocks[leader].kind == "jump"}
+        return {leader: self.results[leader, index] for leader, index in last.items() if self.blocks[leader].kind in ("jump", "ret")}
 
     def two_way(self):
         """The blocks that end with a computed jump that has two targets."""

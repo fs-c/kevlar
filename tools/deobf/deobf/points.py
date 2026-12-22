@@ -51,7 +51,7 @@ from triton import AST_NODE, SYMBOLIC
 
 from . import analysis, predicates
 from .image import Image
-from .resolver import parallel_map
+from .resolver import DONE, parallel_map
 from .semantics import STACK, test_node
 
 SAMPLES = 8  # random inputs on which the C has to compute what Expr does
@@ -331,6 +331,47 @@ def search(conjuncts, threads, directory):
     return [sorted(hits[i]) for i in range(len(conjuncts))]
 
 
+def settle_presumed(resolver, out):
+    """Settles again, along the ways that the presumptions leave, the computed jumps that were
+    not proven, and puts those that are now in out["jumps"] with "presumes": true.
+
+    Sound for lift whether it checks the presumptions or trusts them: where one fails, the
+    lifted code has stopped before it gets there. Returns the sites it settled.
+    """
+    presumed = {int(leader, 16): keep for leader, keep in out.get("presumed_blocks", {}).items()}
+    for leader, keep in presumed.items():
+        block = resolver.blocks.get(leader)
+        if block is None:
+            continue
+        if block.kind == "branch":
+            resolver.sides[leader] = [keep]
+        else:
+            resolver.results[leader, len(resolver.block(leader).insns) - 1] = [keep], "proven"
+    reached, stack = set(), sorted(resolver.entries & resolver.blocks.keys())
+    while stack:
+        leader = stack.pop()
+        if leader not in reached:
+            reached.add(leader)
+            stack += [t for t in resolver.successors(leader) if t in resolver.blocks]
+    open_points = [p for p, (_, status) in resolver.results.items() if status not in DONE and p[0] in reached and p[0] not in presumed]
+    if not open_points:
+        return []
+    # The ways into each block that the presumptions leave, for the paths that resolve() runs.
+    resolver.edges = collections.defaultdict(set)
+    for leader in reached:
+        for target in resolver.successors(leader):
+            resolver.edges[target].add(leader)
+    resolver.find_facts()
+    settled = []
+    for point in open_points:
+        targets, status = resolver.resolve(point)
+        rva, mnemonic = resolver.point_insn(point)
+        if status == "proven" and mnemonic != "call":
+            out["jumps"][hex(rva)] = {"targets": targets, "status": status, "presumes": True}
+            settled.append(rva)
+    return settled
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="deobf points", description=__doc__.split("\n")[0])
     parser.add_argument("driver")
@@ -438,5 +479,6 @@ def main(argv=None):
         out["presumed"] = presumed
         # By block, for lift: a block's condition is presumed for the paths through it.
         out["presumed_blocks"] = {hex(leader): found["other"] for leader, (found, _) in sorted(never_goes.items())}
+        settle_presumed(resolver, out)
         args.output.write_text(json.dumps(out, indent=1), encoding="utf-8")
     return 0
