@@ -57,7 +57,8 @@ STACK = 0x30000000  # the stack the compiled units run on
 HARNESS = (CODE, STACK + 0x100000)
 RETURN = STACK + 0x100000 - 0x1000  # a unit returns here, where nothing is mapped to run
 CR0 = 0x80050033
-GS_BASE = 0xC0000101
+FS_BASE, GS_BASE = 0xC0000100, 0xC0000101
+FS = 0x123456780000  # the base of fs
 EFLAGS = {"cf": 0, "pf": 2, "af": 4, "zf": 6, "sf": 7, "of": 11}
 CAPSTONE_FLAGS = {  # flag: (bits that define it, bits that leave it undefined)
     name: (
@@ -67,6 +68,9 @@ CAPSTONE_FLAGS = {  # flag: (bits that define it, bits that leave it undefined)
     for name in EFLAGS
 }
 M32, M64 = 0xFFFFFFFF, 0xFFFFFFFFFFFFFFFF
+# What mov reads from control, debug and segment registers: (value, bits).
+SPECIAL = {f"cr{n}": (0x1000 * n + CR0, 64) for n in (0, 2, 3, 4, 8)} | {f"dr{n}": (0xD000 + n, 64) for n in range(8)}
+SPECIAL |= {name: (0x8008 + 8 * n, 16) for n, name in enumerate(semantics.SELECTORS)}
 # Made-up results of the instructions lift turns into calls with exact inputs and results, from
 # those inputs; RUNTIME computes the same. vmread and vmwrite give each status for some inputs.
 HELPERS = {
@@ -242,6 +246,8 @@ exit:
 
 attributes #0 = { "no-builtins" }
 """.replace("STATE", str(STATE + lift.NEXT + 8))
+RUNTIME += "".join(f"\ndefine i{bits} @x86_read_{name}() {{\n  ret i{bits} {value}\n}}\n" for name, (value, bits) in SPECIAL.items())
+RUNTIME += f"\ndefine i64 @x86_read_fs_base() {{\n  ret i64 {FS}\n}}\n"
 
 
 class Memory:
@@ -373,6 +379,7 @@ def run_original(image, leader, ran, state, memory):
         uc.reg_write(getattr(ux, f"UC_X86_REG_{name.upper()}"), state[name])
     uc.reg_write(ux.UC_X86_REG_EFLAGS, 2 | sum(state[name] << bit for name, bit in EFLAGS.items()))
     uc.msr_write(GS_BASE, state["gs"])
+    uc.msr_write(FS_BASE, FS)
     smsw = {image.base + insn.rva: insn for insn in ran if insn.mnemonic == "smsw"}
     pending, last = [], [None, 0]  # the address before, and instructions run
 
@@ -383,7 +390,7 @@ def run_original(image, leader, ran, state, memory):
             uc.reg_write(uc_reg, CR0 & ((1 << (8 * reg.size)) - 1) & 0xFFFFFFFF)
         pending.clear()
 
-    helpers = {image.base + insn.rva: insn for insn in ran if insn.mnemonic in lift.HELPERS}
+    helpers = {image.base + insn.rva: insn for insn in ran if insn.mnemonic in lift.HELPERS or semantics.special_move(insn)}
 
     def code(uc, address, size, data):
         fix_smsw()
@@ -421,6 +428,12 @@ def run_helper(uc, insn):
     read = lambda name: uc.reg_read(reg(name))
     m, ops = insn.mnemonic, insn.raw.operands
     name = lambda op: insn.raw.reg_name(op.reg)
+    if m == "mov":
+        value, _ = SPECIAL[semantics.special_move(insn)[1]]
+        if ops[0].size == 2:
+            uc.reg_write(reg(name(ops[0])), value & 0xFFFF)
+        else:  # zero-extended into the whole register
+            uc.reg_write(reg(lift.PARENT.get(name(ops[0]), name(ops[0]))), value & (1 << 8 * ops[0].size) - 1)
     if m not in HELPERS:
         return  # fences
     if m == "cpuid":

@@ -19,11 +19,12 @@ FLAGS = ["cf", "pf", "af", "zf", "sf", "of"]
 XMM = [f"xmm{i}" for i in range(16)]
 FRAME = range(-0x100000, 0x10000)  # stack offsets from the entry that facts keep
 # Triton gives these fixed results, but they depend on the processor or the time.
-UNKNOWN_RESULTS = {"cpuid", "rdtsc", "rdtscp", "rdrand", "rdseed", "rdpid", "xgetbv", "rdmsr", "rdpmc"}
+UNKNOWN_RESULTS = {"cpuid", "rdtsc", "rdtscp", "rdrand", "rdseed", "rdpid", "xgetbv", "rdmsr", "rdpmc", "stmxcsr"}
 PACKED_SHIFTS = {f"ps{d}{w}" for d in ("ll", "rl", "ra") for w in "wdq"}
 STRING_OPS = ("movs", "stos", "lods", "scas", "cmps", "ins", "outs")
 MAX_REPEAT = 4096
 ROTATES = {"rol", "ror", "rcl", "rcr"}
+SELECTORS = ("cs", "ds", "es", "fs", "gs", "ss")
 HIGH_BYTES = ("ah", "bh", "ch", "dh")
 SETS_PARITY = {"adc", "add", "and", "cmp", "cmpxchg", "dec", "inc", "neg", "or", "sar", "sbb", "shl", "shr", "sub", "test", "xadd", "xor"}
 UNDEFINED_FLAGS = {
@@ -39,6 +40,19 @@ def repeats(insn):
     """Whether an instruction is a string instruction with rep, repe or repne."""
     words = insn.mnemonic.split()
     return len(words) == 2 and words[0].startswith("rep") and words[1].startswith(STRING_OPS)
+
+
+def special_move(insn):
+    """("read" or "write", register) for a mov from or to a control, debug or segment register,
+    else None."""
+    if insn.mnemonic != "mov":
+        return None
+    for number, op in enumerate(insn.raw.operands):
+        if op.type == cx.X86_OP_REG:
+            name = insn.raw.reg_name(op.reg)
+            if name in SELECTORS or name[:2] in ("cr", "dr") and name[2:].isdigit():
+                return ("read" if number else "write"), name
+    return None
 
 
 def test_node(ctx, value, test):
@@ -68,6 +82,7 @@ class Machine:
         self.random = random.Random(1)
         self.known = set()  # stack bytes that were written or given a symbol
         self.havocked = collections.Counter()
+        self.wide = {}  # xmm register: how many bits of its zmm register the run has written
         for name in GENERAL + XMM + FLAGS:
             self.forget(name)
         # rsp is the stack variable plus an offset, not a number: the driver computes with the
@@ -363,7 +378,7 @@ class Machine:
                 self.prepare_read(address, op.size, unknown)
             if op.access & 2 and not unknown:
                 stores.append((address, op.size))
-        if insn.mnemonic in UNKNOWN_RESULTS or not self.has_semantics(insn):
+        if insn.mnemonic in UNKNOWN_RESULTS or not self.has_semantics(insn) or not self.knows_wide(insn):
             return self.unsupported(insn, stores)
         if self.model(insn):
             self.undefined_flags(insn)
@@ -435,6 +450,26 @@ class Machine:
             if reg.getBitSize() == 128:
                 self.write_register(insn, reg, ast.zx(64, ast.extract(63, 0, self.ctx.getRegisterAst(reg))))
 
+    def knows_wide(self, insn):
+        """Whether the run has written what an instruction reads of ymm and zmm registers above
+        their xmm part, which is all that is followed from block to block; notes what it writes."""
+        if insn.mnemonic == "vzeroupper":
+            self.wide.clear()
+            return True
+        written, known = {}, True
+        for number, op in enumerate(insn.raw.operands):
+            name = insn.raw.reg_name(op.reg) if op.type == cx.X86_OP_REG else ""
+            if name[:3] in ("ymm", "zmm"):
+                bits = 256 if name[0] == "y" else 512
+                if number or op.access & 1 or not op.access:
+                    known &= self.wide.get(f"xmm{name[3:]}", 0) >= bits
+                if number == 0:
+                    written[f"xmm{name[3:]}"] = bits
+            elif number == 0 and name[:3] == "xmm" and insn.mnemonic[0] == "v":
+                written[name] = 0  # it clears the rest, which Triton may not do
+        self.wide.update(written if known else {})
+        return known
+
     def has_semantics(self, insn):
         """Whether this file or Triton knows what an instruction does, for all values.
 
@@ -455,6 +490,15 @@ class Machine:
         ops = insn.raw.operands
         if insn.mnemonic == "smsw":
             self.smsw(insn)
+        elif insn.mnemonic == "vzeroupper":
+            self.skip(insn)
+        elif (special := special_move(insn)) is not None:
+            if ops[0].type == cx.X86_OP_MEM:
+                return False
+            if special[0] == "read":
+                self.read_special(insn, special[1])
+            else:
+                self.skip(insn)
         elif insn.mnemonic == "psadbw":
             self.psadbw(insn)
         elif insn.mnemonic in PACKED_SHIFTS and ops[1].type == cx.X86_OP_REG:
@@ -556,6 +600,20 @@ class Machine:
     def skip(self, insn):
         self.ctx.setConcreteRegisterValue(self.ctx.registers.rip, self.image.base + insn.rva + insn.size)
 
+    def read_special(self, insn, name):
+        """mov from a control, debug or segment register: nothing is known of its value, but
+        for bits of cr0. A selector is 16 bits, zero-extended into a larger register."""
+        ast = self.ctx.getAstContext()
+        reg = getattr(self.ctx.registers, insn.raw.reg_name(insn.raw.operands[0].reg))
+        node = self.special_value(name, 16 if name in SELECTORS else 64)
+        if name == "cr0":
+            node = ast.bvand(ast.bvor(node, ast.bv(CR0_SET, 64)), ast.bv(0xFFFFFFFF, 64))
+        size = reg.getBitSize()
+        self.write_register(insn, reg, ast.zx(size - node.getBitvectorSize(), node) if size > node.getBitvectorSize() else node)
+
+    def special_value(self, name, bits):
+        return self.ctx.getAstContext().variable(self.ctx.newSymbolicVariable(bits, f"{name}_{bits}"))
+
     def smsw(self, insn):
         op = insn.raw.operands[0]
         if op.type != cx.X86_OP_REG:
@@ -638,6 +696,7 @@ class Machine:
         below rsp, where the callee's frame was.
         """
         rsp = self.ctx.getRegisterAst(self.ctx.registers.rsp)
+        self.wide.clear()
         for name in GENERAL + XMM + FLAGS:
             if name not in keep:
                 self.forget(name)

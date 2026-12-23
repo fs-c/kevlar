@@ -61,7 +61,7 @@ from . import abi, analysis, plugin, predicates
 from .image import Image, direct_target
 from .resolver import Resolver
 from .summaries import Summaries
-from .semantics import CALLEE_SAVED, FLAGS, GENERAL, IMPORTS, Machine, UNKNOWN_RESULTS, XMM, repeats, test_node
+from .semantics import CALLEE_SAVED, FLAGS, GENERAL, IMPORTS, Machine, SELECTORS, UNKNOWN_RESULTS, XMM, repeats, special_move, test_node
 
 REGISTERS = GENERAL + ["rsp", "gs"] + XMM + FLAGS
 STATE_SLOT = 16  # bytes per register in the state
@@ -71,6 +71,8 @@ SYSTEM = {
     "str", "sldt", "sgdt", "sidt", "lgdt", "lidt", "ltr", "lldt", "in", "insb", "insw", "insd", "out", "outsb",
     "outsw", "outsd", "wrmsr", "invlpg", "invpcid", "cli", "sti", "hlt", "int", "int1", "int3", "into", "iretq",
     "swapgs", "wbinvd", "invd", "xsetbv", "clac", "stac", "lfence", "mfence", "sfence", "pause",
+    "clts", "ldmxcsr", "ud2", "vmcall", "vmclear", "vmfunc", "vmlaunch", "vmload", "vmmcall", "vmptrld", "vmptrst",
+    "vmread", "vmresume", "vmrun", "vmsave", "vmwrite", "vmxoff", "vmxon",
 }
 # Instructions that become calls with exactly their inputs and results: see Segment.helper.
 HELPERS = {"cpuid", "rdtsc", "rdtscp", "rdmsr", "rdpmc", "xgetbv", "vmread", "vmwrite", "str", "lfence", "mfence", "sfence", "pause"}
@@ -136,7 +138,8 @@ class LiftError(Exception):
 def splits(insn):
     """Whether an instruction becomes a call that takes the registers, ending a segment."""
     m = insn.mnemonic
-    return m not in HELPERS and (m in UNKNOWN_RESULTS or m in SYSTEM or m.startswith("vm"))
+    special = special_move(insn) if m == "mov" else None
+    return m not in HELPERS and (m in UNKNOWN_RESULTS or m in SYSTEM or special is not None and special[0] == "write")
 
 
 def bits(name):
@@ -157,6 +160,9 @@ class Segment(Machine):
         self.events = []
         self.sites = []  # the RVA of the instruction of each event
         self.ctx.setConcreteRegisterValue(self.ctx.registers.gs, 0x7F0000000000)
+        # The base of fs is not in the state: it is what @x86_read_fs_base() gives.
+        self.ctx.setConcreteRegisterValue(self.ctx.registers.fs, 0x7E8000000000)
+        self.ctx.symbolizeRegister(self.ctx.registers.fs, "fs_base")
         self.decides = None  # what decides the computed jump that ends the block, if it is known
         for name in REGISTERS:
             reg = getattr(self.ctx.registers, name)
@@ -230,7 +236,13 @@ class Segment(Machine):
                 self.load(node, size)
         if insn.mnemonic in UNKNOWN_RESULTS:
             raise LiftError(f"{insn.mnemonic} needs a call")
+        if splits(insn):
+            raise LiftError(f"{insn.mnemonic} {insn.ops} needs a call")
         if not self.has_semantics(insn):
+            raise LiftError(f"{insn.mnemonic} {insn.ops} is not modeled")
+        if not self.knows_wide(insn):
+            raise LiftError(f"{insn.mnemonic} {insn.ops} reads the upper half of a register from before the block")
+        if special_move(insn) is not None and accesses:
             raise LiftError(f"{insn.mnemonic} {insn.ops} is not modeled")
         if not self.model(insn):
             inst = self.process(insn)
@@ -249,6 +261,12 @@ class Segment(Machine):
             if writes:
                 value = self.ctx.getMemoryAst(MemoryAccess(node.evaluate(), size))
                 self.events.append(("store", node, value, size))
+
+    def special_value(self, name, bits):
+        """A read of a control, debug or segment register, in order with what may change it."""
+        value = self.ctx.getAstContext().variable(self.ctx.newSymbolicVariable(bits, f"read_{name}"))
+        self.events.append(("call", f"read_{name}", [], [(value.getSymbolicVariable().getId(), bits)]))
+        return value
 
     def unsupported(self, insn, stores):
         raise LiftError(f"Triton cannot run {insn.mnemonic} {insn.ops}")
@@ -1228,6 +1246,18 @@ class Function:
                         self.by_convention.add(insn.rva)
                         sync = abi.AT_CALL
                     self.call("call_indirect", self.segment(machine, machine.target(insn)), insn.rva, keep=keep, site=insn.rva, sync=sync)
+                machine = Segment(self.image)
+            elif splits(insn) and insn.mnemonic == "mov":
+                # It changes the register, and maybe what memory is, but nothing in the state.
+                _, name = special_move(insn)
+                source = insn.raw.operands[1]
+                if name in ("fs", "gs") or source.type != cx.X86_OP_REG:
+                    raise LiftError(f"{insn.mnemonic} {insn.ops} is not modeled")
+                node = machine.ctx.getRegisterAst(getattr(machine.ctx.registers, insn.raw.reg_name(source.reg)))
+                size = 16 if name in SELECTORS else 64
+                ast = machine.ctx.getAstContext()
+                node = node if size == 64 else ast.zx(48, ast.extract(15, 0, node))
+                self.call(f"x86_write_{name}", self.segment(machine, node), keep=tuple(REGISTERS))
                 machine = Segment(self.image)
             elif splits(insn):
                 self.segment(machine)

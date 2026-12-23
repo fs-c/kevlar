@@ -18,7 +18,6 @@ from deobf.image import Image
 from deobf.resolver import Resolver
 
 BACK = 0x5A5A5A5A0000  # where the functions of a program return to
-FS_BASE = 0xC0000100
 PRESERVED = ("rbx", "rbp", "rsi", "rdi", "r12", "r13", "r14", "r15", "rsp")
 # What a lift calls where it does not cover the code: the run faults there.
 # A jump_unresolved to where the function returns to is its return.
@@ -187,7 +186,7 @@ def run_function(image, rva, state, memory, went=None, limit=2_000_000):
         uc.reg_write(getattr(ux, f"UC_X86_REG_{name.upper()}"), state[name])
     uc.reg_write(ux.UC_X86_REG_EFLAGS, 2 | sum(state[name] << bit for name, bit in check_lift.EFLAGS.items()))
     uc.msr_write(check_lift.GS_BASE, state["gs"])
-    uc.msr_write(FS_BASE, 0x123456780000)
+    uc.msr_write(check_lift.FS_BASE, check_lift.FS)
     if went:
         last = [None]
 

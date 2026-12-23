@@ -13,11 +13,6 @@ from support import function
 
 FORMS = (Path(__file__).parent / "forms.txt").read_text(encoding="utf-8").splitlines()
 SIZE = 24
-# Wrong as of b1b9f19, each checked against a processor or the SDM: (pattern, example, why).
-KNOWN = [
-    (r"mov r\w+, [cd]r\d", "mov rax, cr4", "control and debug registers read as 0, a constant"),
-    (r"mov \w+, [fg]s$", "mov ax, gs", "the selector is taken from the segment's base"),
-]
 
 
 def differing(program, lines):
@@ -33,14 +28,6 @@ def differing(program, lines):
 
 @pytest.mark.parametrize("start", range(0, len(FORMS), SIZE))
 def test_forms(program, start):
-    lines = [f for f in FORMS[start : start + SIZE] if not any(re.match(pattern, f) for pattern, _, _ in KNOWN)]
-    if lines:
-        found, checked = differing(program, lines)
-        assert not found
-        assert checked
-
-
-@pytest.mark.parametrize("line", [pytest.param(line, marks=pytest.mark.xfail(strict=True, reason=why)) for _, line, why in KNOWN])
-def test_known(program, line):
-    found, checked = differing(program, [line])
+    found, checked = differing(program, FORMS[start : start + SIZE])
     assert not found
+    assert checked

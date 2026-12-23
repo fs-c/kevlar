@@ -200,7 +200,6 @@ def test_system_call_result_is_unknown(program, instruction):
     assert p.targets(p.resolve("f"), "site") == ({"one", "two"}, "proven")
 
 
-@wrong("the constant that Triton has for it")
 def test_control_register_is_unknown(program):
     p = program(function("f", "mov rax, cr4\n test eax, eax\nsite: jz zero\n mov eax, 1\n ret\nzero: mov eax, 2\n ret"))
     assert not p.resolve("f")["one_way"]
@@ -216,6 +215,11 @@ def test_read_only_data_is_known(program):
     p = program(function("f", "mov eax, dword ptr [rip + value]\n test eax, eax\nsite: jz zero\n mov eax, 1\n ret\nzero: mov eax, 2\n ret") + ".section .rdata,\"dr\"\nvalue: .long 4\n")
     assert p.resolve("f")["one_way"] == {hex(p.symbols["site"]): p.symbols["site"] + 2}
     agrees(p, "f")
+
+
+def test_ymm_from_another_block_is_unknown(program):
+    p = program(function("f", "vpxor ymm0, ymm0, ymm0\n vmovdqu ymm0, ymmword ptr [rcx]\n test r8, r8\n je .La\n inc r8\n.La: vextracti128 xmm1, ymm0, 1\n movq rax, xmm1\n test eax, eax\nsite: jz zero\n mov eax, 1\n ret\nzero: mov eax, 2\n ret"))
+    assert not p.resolve("f")["one_way"]
 
 
 @wrong("read as zeros, like the sections that a packer fills in later")
@@ -234,11 +238,18 @@ def test_data_that_is_not_in_the_file_is_unknown(program, tmp_path):
 # What lift must do right or refuse.
 
 
-@wrong("the base of fs is left out")
 def test_fs(program):
     p = program(function("f", "mov rax, qword ptr fs:[0x28]\n ret"))
     p.resolve("f")
     agrees(p, "f")
+
+
+@pytest.mark.parametrize("instruction", ["mov cr3, rcx", "mov dr7, rcx", "mov ds, cx", "clts"])
+def test_change_of_a_system_register_is_lifted(program, instruction):
+    p = program(function("f", f"{instruction}\n mov eax, 1\n ret"))
+    p.resolve("f")
+    name = "clts" if instruction == "clts" else "write_" + instruction.split()[1].strip(",")
+    assert f"call void @x86_{name}(" in p.lifted("f")
 
 
 def test_gs(program):
@@ -247,7 +258,6 @@ def test_gs(program):
     agrees(p, "f")
 
 
-@wrong("taken for a system instruction by its first letters, without its operands")
 def test_avx_move_is_lifted_or_refused(program):
     p = program(function("f", "vmovdqu ymm0, ymmword ptr [rcx]\n vmovdqu ymmword ptr [rdx], ymm0\n ret"))
     p.resolve("f")
@@ -257,7 +267,6 @@ def test_avx_move_is_lifted_or_refused(program):
     assert function_.failed or "x86_vmovdqu" not in ir
 
 
-@wrong("the state has only the lower halves of ymm registers")
 def test_ymm_across_blocks_is_refused(program):
     p = program(function("f", "vpxor ymm0, ymm0, ymmword ptr [rcx]\n test r8, r8\n je .La\n inc r8\n.La: vextracti128 xmm1, ymm0, 1\n movq rax, xmm1\n ret"))
     p.resolve("f")
@@ -272,7 +281,6 @@ def test_block_copy(program):
     agrees(p, "f", trials=10)
 
 
-@wrong("refused, so a function that has one in a path that never runs does not lift completely")
 def test_ud2_is_lifted(program):
     p = program(function("f", "test ecx, ecx\n js never\n mov eax, 1\n ret\nnever: ud2"))
     p.resolve("f")

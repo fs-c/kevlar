@@ -1485,3 +1485,11 @@ neg ch
 popcnt ax, bx
 popcnt eax, dword ptr [rcx]
 movq xmm3, xmm3
+mov eax, fs
+mov rcx, ds
+mov dx, ss
+mov r8d, cs
+mov r9, dr6
+mov rax, qword ptr fs:[0x28]
+mov eax, dword ptr fs:[rcx + 8]
+mov qword ptr fs:[rdx], rax
