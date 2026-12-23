@@ -98,7 +98,6 @@ def test_chunk(program):
     agrees(p, "f")
 
 
-@wrong("a result from before the facts were known stays: 0x1428 in 0x13e5 of driver.sys")
 def test_return_of_a_function_with_chunks(program):
     p = program(
         function("f", "sub rsp, 0x20\n call chunk\n jmp r8\n int3\nback: add rsp, 0x20\nend: ret")

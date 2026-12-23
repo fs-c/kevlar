@@ -952,7 +952,7 @@ class Resolver:
     def refine(self, pending):
         """Finds the Facts and looks again at what they could change. True if something did."""
         self.find_facts()
-        changed = False
+        changed = self.drop_returns(pending)
         points = [p for leader in self.blocks for p in self.points(leader)]
         # Facts get weaker as more ways lead to a block: what was proven with them is looked at
         # again, also one target or one side. What it gives is added to what was found: the ways
@@ -987,6 +987,17 @@ class Resolver:
                 for target in self.successors(leader):
                     self.add(leader, target)
         return changed or bool(self.queue)
+
+    def drop_returns(self, pending):
+        """Drops what was found for a ret before the Facts showed that it returns to the
+        function's caller: it is no jump then. True if there was one."""
+        stale = [point for point, (_, status) in self.results.items()
+                 if self.blocks[point[0]].kind == "ret" and status not in (*DONE, "returns") and not self.returns_within(point[0])]
+        for point in stale:
+            for known in (self.results, self.used, self.settled_with):
+                known.pop(point, None)
+            pending.discard(point)
+        return bool(stale)
 
     def branch(self, leader, block):
         """The sides of a conditional jump that can be reached."""
