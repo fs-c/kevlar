@@ -64,7 +64,8 @@ mise run baseline
 python tests/baseline.py accept --reason "vmcall changes registers" .build/quick.json
 ```
 
-`record --set full` looks at the large functions too, which takes long.
+`record --set full` looks at the slow functions, up to 782 blocks, which takes minutes, and
+`--set huge` at two more ways into the largest one.
 
 ## resolve
 

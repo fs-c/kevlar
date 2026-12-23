@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Compares what deobf finds in the real samples between two versions of it.
 
-Usage: baseline.py record [--set quick|full] [--code DIR] [--jobs N] [--repeat N] -o FILE
+Usage: baseline.py record [--set quick|full|huge] [--code DIR] [--jobs N] [--repeat N] -o FILE
        baseline.py compare OLD NEW
        baseline.py accept --reason WHY NEW
 
 record runs resolve and then check-lift on each function that samples/samples.json lists in a
-set, and writes what they found to FILE. With --code, it runs the deobf package in DIR, such as
+set, the slowest first, and writes what they found to FILE. quick has many small functions, full
+the slow ones, and huge two that take as long as the largest of full and reach nothing that it
+does not, but from other entries. With --code, it runs the deobf package in DIR, such as
 that of a worktree of another commit. resolve stops its solver by the clock, so what it finds can
 depend on how busy the machine is: record does everything --repeat times (2), and where the
 results differ, the site is unstable, which compare counts but does not judge.
@@ -38,7 +40,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SAMPLES = ROOT / "samples"
-LIMITS = {"quick": 45, "full": 1500}  # seconds for resolve, and for check-lift, of one function
+LIMITS = {"quick": 45, "full": 1500, "huge": 1500}  # seconds for resolve, and for check-lift, of one function
 OPEN = "open"
 
 
@@ -65,8 +67,9 @@ def run(code, limit, *arguments):
     return done.returncode, done.stdout, time.time() - started
 
 
-def look_at(code, path, rva, limit):
+def look_at(code, path, rva, limit, lift_jobs):
     """What deobf finds in one function."""
+    parallel = ["--jobs", lift_jobs] if lift_jobs > 1 and '"--jobs"' in (code / "deobf/check_lift.py").read_text(encoding="utf-8") else []
     with tempfile.TemporaryDirectory() as directory:
         out = Path(directory) / "jumps.json"
         status, text, seconds = run(code, limit, "resolve", "--quiet", "--json", out, path, rva)
@@ -74,7 +77,7 @@ def look_at(code, path, rva, limit):
             return {"finished": False, "why": "timeout" if status is None else text.strip().splitlines()[-1:], "seconds": round(seconds, 1)}
         found = json.loads(out.read_text(encoding="utf-8"))
         sites = {s: [j["status"], sorted(j["targets"])] for kind in ("jumps", "indirect_calls") for s, j in found[kind].items()}
-        status, text, lift_seconds = run(code, limit, "check-lift", "--trials", "4", path, out, rva)
+        status, text, lift_seconds = run(code, limit, "check-lift", "--trials", "4", *parallel, path, out, rva)
     # A unit that differs after reading an undefined flag is not a mistake (see check_lift.py).
     differ = [m.group(1) for m in re.finditer(r"^([tc]_[0-9a-f]+) \((?!.*\[reads undefined)", text, re.M)]
     checked = re.search(r"(\d+) checked in", text)
@@ -100,9 +103,13 @@ def record(args):
     manifest = json.loads((SAMPLES / "samples.json").read_text(encoding="utf-8"))
     code = args.code.resolve()
     work = [(name, sample(name, entry), rva) for name, entry in manifest.items() for rva in entry.get("functions", {}).get(args.set, [])]
+    # The slowest first, by the accepted baseline, so that none of them is left for the end.
+    accepted = SAMPLES / "baselines" / f"{args.set}.json"
+    known = json.loads(accepted.read_text(encoding="utf-8"))["functions"] if accepted.exists() else {}
+    work.sort(key=lambda w: -known.get(f"{w[0]} {w[2]}", {}).get("seconds", 1e9))
     runs = collections.defaultdict(list)
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
-        futures = {pool.submit(look_at, code, path, rva, args.limit or LIMITS[args.set]): (name, rva) for _ in range(args.repeat) for name, path, rva in work}
+        futures = {pool.submit(look_at, code, path, rva, args.limit or LIMITS[args.set], 1 if args.set == "quick" else 6): (name, rva) for _ in range(args.repeat) for name, path, rva in work}
         for number, future in enumerate(concurrent.futures.as_completed(futures), 1):
             name, rva = futures[future]
             runs[f"{name} {rva}"].append(future.result())

@@ -1,6 +1,6 @@
 """Checks that lift's code computes what the driver's code computes.
 
-Usage: python -m deobf check-lift [--trials N] [--seed N] [--keep DIR] DRIVER JUMPS RVA
+Usage: python -m deobf check-lift [--trials N] [--seed N] [--jobs N] [--keep DIR] DRIVER JUMPS RVA
 
 Each block of the function at RVA, up to its first call, is lifted as a function of its own
 (lift's units) and compiled with clang twice: as lifted, and after LLVM's -O2 on the IR.
@@ -25,13 +25,15 @@ not compared. Code that reads them, as lahf, seto or cmov do, may still differ: 
 Unicorn, choose their values differently, and the lifted code takes Triton's. Such units are
 marked.
 
-Prints each unit that differs, and counts. Exits with 0 if no unit differs but for undefined
+--jobs runs the units in that many processes. What a unit starts from depends on --seed and on the
+unit alone. Prints each unit that differs, and counts. Exits with 0 if no unit differs but for undefined
 flags, 1 if some do and 2 if a file cannot be read or the units do not build.
 """
 
 import argparse
 import collections
 import json
+import multiprocessing
 import random
 import re
 import struct
@@ -469,11 +471,14 @@ def run_lifted(program, symbol, state, memory):
     uc, written = machine(memory)
     for address, data in program["segments"]:
         start, end = address & ~(PAGE - 1), (address + len(data) + PAGE - 1) & ~(PAGE - 1)
-        for page in range(start, end, PAGE):
-            try:
-                uc.mem_map(page, PAGE, UC_PROT_ALL)
-            except UcError:
-                pass
+        try:  # in one piece: page by page takes longer than running the unit
+            uc.mem_map(start, end - start, UC_PROT_ALL)
+        except UcError:  # a page is that of the segment before, too
+            for page in range(start, end, PAGE):
+                try:
+                    uc.mem_map(page, PAGE, UC_PROT_ALL)
+                except UcError:
+                    pass
         uc.mem_write(address, data)
     uc.mem_map(STATE, 0x10000, UC_PROT_ALL)
     uc.mem_map(STACK, 0x100000 - 0x1000, UC_PROT_ALL)
@@ -554,6 +559,34 @@ def load_elf(path):
     return {"segments": segments, "symbols": symbols}
 
 
+ATTEMPTS = 32  # for each trial, as the original code faults from many random states
+TRIED = {}  # what the processes of try_unit share, as they are forks
+
+
+def try_unit(symbol):
+    """Runs a unit and the original code from the same random states: (trials, what differs in
+    the last one: (level, differences, state), or None, reads of undefined flags)."""
+    image, resolver, units, programs, args = (TRIED[k] for k in ("image", "resolver", "units", "programs", "args"))
+    leader, _, ran, _ = units[symbol]
+    rng, reads, trials = random.Random(f"{args.seed} {symbol}"), [], 0
+    undefined = undefined_flags(ran, reads)
+    for _ in range(args.trials * ATTEMPTS):
+        if trials == args.trials:
+            break
+        state, memory = random_state(rng), Memory(image, rng.getrandbits(32))
+        assume(state, memory, resolver.facts.get(leader))
+        want = run_original(image, leader, ran, state, memory)
+        if want is None:
+            continue
+        trials += 1
+        for level, program in programs.items():
+            got = run_lifted(program, symbol, state, memory)
+            found = [got] if isinstance(got, str) else differences(want, got, undefined, memory)
+            if found:
+                return trials, (level, found, state), [(insn.rva, insn.mnemonic, flags) for insn, flags in reads]
+    return trials, None, [(insn.rva, insn.mnemonic, flags) for insn, flags in reads]
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="deobf check-lift", description=__doc__.split("\n")[0])
     parser.add_argument("driver")
@@ -561,6 +594,7 @@ def main(argv=None):
     parser.add_argument("rva", type=lambda v: int(v, 16))
     parser.add_argument("--trials", type=int, default=8)
     parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--jobs", type=int, default=1)
     parser.add_argument("--keep", type=Path, help="write the units and builds to this directory")
     args = parser.parse_args(argv)
     try:
@@ -594,30 +628,18 @@ def main(argv=None):
             print(f"building the units failed: {error}", file=sys.stderr)
             return 2
 
-    rng = random.Random(args.seed)
-    counts, differing, faulted = collections.Counter(), {}, []
-    reads_undefined = {}
-    for symbol, (leader, _, ran, _) in units.items():
-        reads = []
-        undefined = undefined_flags(ran, reads)
+    counts, differing, faulted, reads_undefined = collections.Counter(), {}, [], {}
+    TRIED.update(image=image, resolver=resolver, units=units, programs=programs, args=args)
+    if args.jobs > 1:
+        with multiprocessing.get_context("fork").Pool(args.jobs) as pool:
+            tried = pool.map(try_unit, units, chunksize=4)
+    else:
+        tried = [try_unit(symbol) for symbol in units]
+    for symbol, (trials, differs, reads) in zip(units, tried):
+        if differs:
+            differing[symbol] = differs
         if reads:
             reads_undefined[symbol] = reads
-        trials = 0
-        for attempt in range(args.trials * 4):
-            if trials == args.trials or symbol in differing:
-                break
-            state, memory = random_state(rng), Memory(image, rng.getrandbits(32))
-            assume(state, memory, resolver.facts.get(leader))
-            want = run_original(image, leader, ran, state, memory)
-            if want is None:
-                continue
-            trials += 1
-            for level, program in programs.items():
-                got = run_lifted(program, symbol, state, memory)
-                found = [got] if isinstance(got, str) else differences(want, got, undefined, memory)
-                if found:
-                    differing[symbol] = (level, found, state)
-                    break
         counts["checked" if trials else "original always faulted"] += 1
         if not trials:
             faulted.append(symbol)
@@ -627,8 +649,8 @@ def main(argv=None):
     for symbol, (level, found, state) in sorted(differing.items()):
         note = ""
         if symbol in explained:
-            insn, flags = reads_undefined[symbol][0]
-            note = f" [reads undefined {', '.join(flags)} at {insn.rva:#x} {insn.mnemonic}]"
+            rva, mnemonic, flags = reads_undefined[symbol][0]
+            note = f" [reads undefined {', '.join(flags)} at {rva:#x} {mnemonic}]"
         print(f"{symbol} (-O{level}, {len(units[symbol][2])} instructions): {'; '.join(found[:4])}{note}")
     print(f"{len(units)} units ({counts['conditions']} of them conditions): {counts['checked']} checked in "
           f"{counts['trials']} trials, {len(differing)} differ ({len(explained)} of them after reading flags the "

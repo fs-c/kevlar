@@ -653,6 +653,8 @@ class Resolver:
             for b in general[i + 1 :]:
                 for op in ("add", "sub", "rsub"):
                     value = lambda r: combine(ast, op, r[a], r[b])
+                    if value(after).evaluate() != value(before).evaluate():
+                        continue  # not for the values that the registers have here
                     _, state, _ = machine.ctx.getModel(ast.distinct(value(after), value(before)), True)
                     if state == SOLVER_STATE.UNSAT:
                         kept.append((op, a, b))
