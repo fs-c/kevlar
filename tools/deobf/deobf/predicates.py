@@ -300,6 +300,13 @@ class Expr:
             flipped |= self.value(flip) << bottom
             op, _, args = self.nodes[x]
             sources.add((args[2], args[1] - bottom) if op == "extract" else (x, -bottom))
+        if len(sources) > 1:  # parts of a value that was rotated are ones of the value, too
+            for source, low in sorted(sources):
+                op, size, args = self.nodes[source]
+                if op == "rol" and self.is_const(args[1]) and 0 <= low <= size - width:
+                    if all(low == other if x == source else x == args[0] and (other + self.value(args[1]) - low) % size == 0 for x, other in sources):
+                        sources = {(source, low)}
+                        break
         if len(sources) != 1:
             return None
         (source, low), = sources
@@ -861,6 +868,19 @@ def linear(expr, root):
         bit_terms[term] = bit
         return {term: 1} if n < other else total(width, (1, {None: bit}), (-1, {term: 1}))
 
+    def of_and(width, x):
+        """(within, apart): the numbers of sums whose bits include those of x, and of ones that
+        have none of them. x can be a & b, or b - (a & b), which is b & ~a."""
+        within, apart = set(), set()
+        for term, coefficient in x.items():
+            if isinstance(term, tuple) and term[0] == "and":
+                if x == {term: 1}:
+                    within.update(term[1:])
+                elif coefficient == mask(width) and (rest := number(width, total(width, (1, x), (1, {term: 1})))) in term[1:]:
+                    within.add(rest)
+                    apart.update({number(width, {term: 1}), *term[1:]} - {rest})
+        return within, apart
+
     def both(width, x, y):
         """x & y."""
         ones = {None: mask(width)}
@@ -876,6 +896,10 @@ def linear(expr, root):
                 if bits.bit_count() > width // 2:  # or x less the rest
                     return total(width, (1, one), (-1, both(width, one, {None: ~bits & mask(width)} if ~bits & mask(width) else {})))
                 return total(width, *((1, one_bit(width, one, 1 << i)) for i in range(width) if bits >> i & 1))
+        for one, other in ((x, y), (y, x)):
+            (within, apart), other = of_and(width, one), number(width, other)
+            if other in within or other in apart:
+                return one if other in within else {}
         for one, other in ((x, y), (y, x)):  # of a value and its complement, one is used
             complement = total(width, (-1, one), (-1, {None: 1}))
             if complement == other:

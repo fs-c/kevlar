@@ -95,6 +95,19 @@ def test_condition_that_hangs_on_one_bit():
     assert expr.settled(expr.make("eq", 0, bit, eight)) is None
 
 
+def test_parts_of_a_mask_and_of_a_rotate():
+    e = Expr()
+    x, y = e.make("var", 64, 1), e.make("var", 64, 2)
+    shared = e.make("and", 64, x, y)
+    rest = e.make("sub", 64, y, shared)
+    assert linear(e, e.make("sub", 64, e.make("xor", 64, shared, rest), y)) == {}
+    assert linear(e, e.make("sub", 64, e.make("xor", 64, y, rest), shared)) == {}
+    turned = e.make("rol", 64, x, e.const(40, 64))
+    low = e.make("xor", 16, e.make("and", 16, e.make("extract", 16, 39, 24, x), e.const(0xFFFE, 16)), e.const(1, 16))
+    split = e.make("concat", 64, e.make("extract", 48, 63, 16, turned), low)
+    assert split == e.make("or", 64, turned, e.const(1, 64))
+
+
 class Plain(Expr):
     """Nodes as they are given, so that evaluate() shows what they mean without any rule."""
 
