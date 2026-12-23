@@ -18,6 +18,8 @@ MAX_BLOCK = 3000  # instructions, but for direct jumps: the entry of a program c
 MAX_INLINE = 60
 MAX_CHAIN = 6
 MAX_PASSES = 256  # passes of a loop that induct() unrolls before it can leave
+MAX_SOLVED = 72  # passes that run_loop() asks the solver about: a mask or a carry is gone after 64
+MAX_SOLVED_AGAIN = 16  # the same, for a loop that went round more often once: it counts
 MAX_ROUNDS = 8  # of finding Facts and looking again with them
 EXACT_TIMEOUT = 10000  # ms, for each side of a branch with exact products
 
@@ -62,6 +64,8 @@ class Resolver:
         self.reached = set()  # the blocks that find_facts reached from the entries
         self.sided_reached = set()  # branches whose sides refine found where they were reached
         self.summaries_of_loops = {}  # leader: loop_summary()
+        self.afters = {}  # what facts_after() depends on: what it gave
+        self.long_loops = set()  # the loops that run_loop left after MAX_SOLVED passes
         self.starts = None  # the functions of the unwind data
         self.summaries = summaries  # what callees are proved to do; made when first needed
 
@@ -666,22 +670,33 @@ class Resolver:
         pass while the solver says where each pass goes (a mask that doubles until it is zero
         goes round 64 times); from the first pass that can go either way, as its summary: the
         registers it writes are unknown but for what it keeps, which holds of every state at
-        its head (enter_loop), and one more pass leaves (leave_loop)."""
+        its head (enter_loop), and one more pass leaves (leave_loop). So it is, too, after
+        MAX_SOLVED passes that the solver had to decide: a copy of a large block of unknown size
+        goes round thousands of times for certain, and unrolling those shows nothing."""
         ast = machine.ctx.getAstContext()
         loop = ast.bv(self.image.base + leader, 64)
+        solve = lambda side: machine.ctx.getModel(machine.query(side), True)[1]
+        possible, solved = False, 0  # whether some state is known to take the path so far
         for _ in range(MAX_PASSES):
+            if solved == (MAX_SOLVED_AGAIN if leader in self.long_loops else MAX_SOLVED):
+                self.long_loops.add(leader)
+                break
             rip = self.run_path(machine, [leader])
             if not rip.isSymbolized():
                 if rip.evaluate() != self.image.base + leader:
                     machine.require(rip, self.image.base + exit_to)
                     return
                 continue
-            states = [machine.ctx.getModel(machine.query(side), True)[1] for side in (ast.equal(rip, loop), ast.distinct(rip, loop))]
-            if states[0] == SOLVER_STATE.UNSAT and states[1] == SOLVER_STATE.SAT:
+            solved += 1
+            leaves = solve(ast.distinct(rip, loop))
+            # Where it cannot leave, all states that take the path go round.
+            goes_round = SOLVER_STATE.SAT if possible and leaves == SOLVER_STATE.UNSAT else solve(ast.equal(rip, loop))
+            if goes_round == SOLVER_STATE.UNSAT and leaves == SOLVER_STATE.SAT:
                 machine.require(rip, self.image.base + exit_to)
                 return
-            if states[1] == SOLVER_STATE.UNSAT and states[0] == SOLVER_STATE.SAT:
+            if leaves == SOLVER_STATE.UNSAT and goes_round == SOLVER_STATE.SAT:
                 machine.path.append(ast.equal(rip, loop))
+                possible = True
                 continue
             break
         # The state is at the head, or has left: the summary covers both, as what the loop
@@ -919,8 +934,7 @@ class Resolver:
                 continue
             start[leader] = facts
             self.facts[leader] = facts
-            machine, _ = self.run_once([leader], "all", self.last_point(leader))
-            facts_after = machine.facts()
+            facts_after = self.facts_after(leader)
             changed = end.get(leader) != facts_after
             end[leader] = facts_after
             exits = [t for t in self.successors(leader) if t != leader]
@@ -930,17 +944,40 @@ class Resolver:
                 for other in into[1:] if entry is not ENTRY else into:
                     entry = entry.join(other)
                 if entry is not None:
-                    machine = Machine(self.image, self.timeout, "all", entry)
-                    try:
-                        self.run_loop(machine, leader, self.loop_summary(leader), exits[0])
-                        left = machine.facts()
-                    except Exception:  # noqa: BLE001 -- a pass from facts as any block
-                        left = facts_after
+                    left = self.facts_left(leader, entry, exits[0]) or facts_after
                     changed |= out.get(leader) != left
                     out[leader] = left
             if changed:
                 queue += [t for t in self.successors(leader) if t in self.blocks]
         self.facts = start
+
+    def facts_after(self, leader):
+        """The Facts at the end of a block, from those at its start. Looked up where nothing that
+        they depend on has changed: each round looks at all blocks, and few of them change."""
+        insns = self.block(leader).insns
+        effects = tuple(
+            self.call_effects(leader, position, insn)
+            for position, insn in enumerate(insns)
+            if insn.mnemonic == "call" and ((target := direct_target(insn)) is None or self.inline(target) is None))
+        tail = (self.tailcalls[leader], self.callee_effects(self.tailcalls[leader][0])) if leader in self.tailcalls else None
+        key = (leader, self.facts[leader], effects, tail, self.chunked)
+        if key not in self.afters:
+            machine, _ = self.run_once([leader], "all", self.last_point(leader))
+            self.afters[key] = machine.facts()
+        return self.afters[key]
+
+    def facts_left(self, leader, entry, exit_to):
+        """The Facts where a loop that loop_summary describes leaves, entered with the Facts
+        entry; None where that fails. A loop calls nothing, so they depend on nothing else."""
+        key = ("left", leader, entry, exit_to)
+        if key not in self.afters:
+            machine = Machine(self.image, self.timeout, "all", entry)
+            try:
+                self.run_loop(machine, leader, self.loop_summary(leader), exit_to)
+                self.afters[key] = machine.facts()
+            except Exception:  # noqa: BLE001 -- a pass from facts as any block
+                self.afters[key] = None
+        return self.afters[key]
 
     def forget_facts(self, pending):
         """Finds again without Facts what was found with them, as they did not settle."""

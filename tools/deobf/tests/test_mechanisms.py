@@ -80,6 +80,25 @@ def test_loops(program, body):
     agrees(p, "f")
 
 
+def test_loop_of_64_passes_that_the_solver_decides(program):  # the lowest bit is set, so it leaves with 0 after 64
+    p = program(function("f", "lea r8, [rip + there]\n mov r9, rcx\n or r9, 1\nloop: add r9, r9\n jne loop\nafter: add r8, r9\nsite: jmp r8\nthere: ret"))
+    resolver = Resolver(p.image, 5000)
+    machine, _ = resolver.run_once([p.symbols[n] for n in ("f", "loop", "after")], "none")
+    assert not resolver.long_loops and len(machine.path) == 64  # each pass: the summary was not needed
+    assert p.targets(p.resolve("f"), "site") == ({"there"}, "proven")
+    agrees(p, "f")
+
+
+def test_long_copy_is_not_unrolled(program):  # it goes round 0x1000 times at least, and the solver can tell for each
+    p = program(function("f", "lea r11, [rip + there]\n cmp r8, 0x100000\n jb there\nloop: mov rax, [rdx]\n mov [rcx], rax\n add rcx, 0x100\n add rdx, 0x100\n sub r8, 0x100\n cmp r8, 0x100\n jae loop\nafter: xor r11, r8\n xor r11, r8\nsite: jmp r11\nthere: ret"))
+    resolver = Resolver(p.image, 500)
+    path = [p.symbols[n] for n in ("f", "loop", "after")]
+    for _ in range(2):
+        assert resolver.run_afresh(path) == ([p.symbols["there"]], "proven")
+    assert resolver.long_loops == {p.symbols["loop"]}
+    assert p.targets(p.resolve("f"), "site") == ({"there"}, "proven")
+
+
 def test_carry_of_an_unknown_value(program):  # the target is rcx + there - rcx, added in loops
     adds = "{0}: mov r10, r8\n xor r10, r9\n and r9, r8\n add r9, r9\n mov r8, r10\n test r9, r9\n jne {0}\n"
     p = program(function("f", "lea r8, [rip + there]\n sub r8, rcx\n mov r9, rcx\n" + adds.format("one") + "site: jmp r8\nthere: mov eax, 3\n ret"))
