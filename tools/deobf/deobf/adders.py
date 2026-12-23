@@ -1,0 +1,153 @@
+"""Sums that a function computes with their carries, in a function lifted for reading (read.py).
+
+The protector writes a + b as a loop: `while (a & b) a, b = a ^ b, (a & b) << 1`. LLVM takes a round
+or more out of it, and does not see that it is a sum. Two facts say so: where nothing is carried,
+a ^ b is a + b, and no round of the loop changes a + b.
+"""
+
+import collections
+import re
+
+from .linear import Expressions
+from .locals import SERIAL, split_function
+
+NAME = r"%[\w.$-]+"
+EDGE = re.compile(rf"\s+br i1 ({NAME}), label %([\w.$-]+), label %([\w.$-]+)")
+ALL = 2**64 - 1
+
+
+def sums(ir, name):
+    """(the IR with sums in place of what adds with carries, how many)"""
+    before, lines, after = split_function(ir, name)
+    expressions, tag, changed = Expressions(lines), next(SERIAL), 0
+    definitions, blocks, home = expressions.definitions, blocks_of(lines), {}
+    for block, numbers in blocks.items():
+        for n in numbers:
+            if m := re.match(rf"\s+({NAME}) = ", lines[n]):
+                home[m[1]] = block
+    ways = collections.defaultdict(set)  # {block: those that go to it}
+    for block, numbers in blocks.items():
+        for n in numbers:
+            if re.match(r"\s+(br|switch|i\d+ -?\d+, label)\b", lines[n]):
+                for to in re.findall(r"label %([\w.$-]+)", lines[n]):
+                    ways[to].add(block)
+    xors = collections.defaultdict(list)
+    for v, e in definitions.items():
+        if m := re.match(rf"xor i64 ({NAME}), ({NAME})$", e):
+            xors[home.get(v), frozenset(m.groups())].append(v)
+    added = collections.defaultdict(list)  # {line: lines to add before it}
+    for block, numbers in blocks.items():
+        edge = next((m for n in numbers if (m := EDGE.match(lines[n]))), None)
+        found = edge and no_carry(expressions, edge[1])
+        if not found:
+            continue
+        a, b, mask, equal = found
+        out, back = (edge[2], edge[3]) if equal else (edge[3], edge[2])
+        if out == back or out == block:
+            continue
+        for x in xors[block, frozenset((a, b))]:
+            number, last = next(SERIAL), next(n for n in numbers if EDGE.match(lines[n]))
+            if back == block:
+                start = loop_start(expressions, lines, blocks, block, a, b, x)
+                if start and (mask & 1 or start[2] or never_both_odd(expressions, *start[:2], block)):
+                    first = next(k for k, n in enumerate(numbers) if " = phi " not in lines[n] and not re.match(r"[\w.$-]+:|\s*;|\s*$", lines[n]))
+                    names = [f"%adder{tag}.{number}.{k}" for k in range(2)]
+                    phis = [f"  {v} = phi i64 " + ", ".join(f"[ {w}, %{p} ]" if p != block else f"[ {v}, %{p} ]" for w, p in every) for v, every in zip(names, start[:2])]
+                    one = names[1]
+                    if start[2]:
+                        phis.append(f"  {one}.twice = shl i64 {one}, 1")
+                        one += ".twice"
+                    added[numbers[first]] += [*phis, f"  %adder{tag}.{number} = add i64 {names[0]}, {one}"]
+                    replace(lines, [n for other, those in blocks.items() if other != block for n in those], x, f"%adder{tag}.{number}")
+                    lines[last] = f"  br i1 true, label %{out}, label %{block}"
+                    changed += 1
+                continue
+            if not mask & 1 and both_odd(expressions, a, b):
+                continue
+            uses = [n for n in blocks[out] if (" = phi " in lines[n] and re.search(rf"\[ {re.escape(x)}, %{re.escape(block)} \]", lines[n])) or (ways[out] == {block} and " = phi " not in lines[n] and re.search(rf"{re.escape(x)}(?![\w.$-])", lines[n]))]
+            if uses:
+                for n in uses:
+                    if " = phi " in lines[n]:
+                        lines[n] = lines[n].replace(f"[ {x}, %{block} ]", f"[ %adder{tag}.{number}, %{block} ]")
+                    else:
+                        replace(lines, [n], x, f"%adder{tag}.{number}")
+                added[last].append(f"  %adder{tag}.{number} = add i64 {a}, {b}")
+                changed += 1
+    out = []
+    for n, line in enumerate(lines):
+        out += [*added.get(n, ()), line]
+    return before + "\n".join(out) + "\n" + after, changed
+
+
+def blocks_of(lines):
+    """{label: the numbers of its lines}"""
+    blocks, block = {}, "entry"
+    for n, line in enumerate(lines):
+        if m := re.match(r"([\w.$-]+):", line):
+            block = m[1]
+        if not line.startswith(("define", "}")):
+            blocks.setdefault(block, []).append(n)
+    return blocks
+
+
+def replace(lines, numbers, old, new):
+    pattern = re.compile(rf"{re.escape(old)}(?![\w.$-])")
+    for n in numbers:
+        lines[n] = pattern.sub(new, lines[n])
+
+
+def no_carry(expressions, condition):
+    """(a, b, the bits, whether it holds if so) for a condition that no bit of a & b is carried."""
+    m = re.match(rf"icmp (eq|ne) i64 ({NAME}), 0$", expressions.definitions.get(condition, ""))
+    v, mask = (m[2], ALL) if m else (None, 0)
+    while v:
+        e = expressions.definitions.get(v, "")
+        if s := re.match(rf"shl (?:nuw |nsw )*i64 ({NAME}), 1$", e):
+            v, mask = s[1], mask >> 1
+        elif s := re.match(rf"and i64 ({NAME}), (-?\d+)$", e):
+            v, mask = s[1], mask & int(s[2]) % 2**64
+        elif s := re.match(rf"and i64 ({NAME}), ({NAME})$", e):
+            return (s[1], s[2], mask, m[1] == "eq") if (mask | 1 << 63 | 1) == ALL else None
+        else:
+            return None
+    return None
+
+
+def loop_start(expressions, lines, blocks, block, a, b, x):
+    """(what a starts from, what b does, whether twice that) if a block is such a loop, and nothing
+    but x of it is used after it; each is [(value, the block it comes from)]."""
+    definitions = expressions.definitions
+    ways = lambda v: re.findall(r"\[ (\S+), %([\w.$-]+) \]", definitions.get(v, "")) if definitions.get(v, "").startswith("phi i64") else []
+    carried = {v for n in blocks[block] if (m := re.match(rf"\s+({NAME}) = and i64 (\S+), (\S+)$", lines[n])) and {m[2], m[3]} == {a, b} for v in [m[1]]}
+    for one, other in ((a, b), (b, a)):
+        twice = re.match(rf"shl (?:nuw |nsw )*i64 ({NAME}), 1$", definitions.get(other, ""))
+        first, second = ways(one), ways(twice[1] if twice else other)
+        after = dict((p, v) for v, p in second).get(block)
+        doubled = re.match(rf"shl (?:nuw |nsw )*i64 ({NAME}), 1$", definitions.get(after, "")) if after else None
+        if dict((p, v) for v, p in first).get(block) == x and after and (after in carried if twice else doubled and doubled[1] in carried):
+            break
+    else:
+        return None
+    own = {m[1] for n in blocks[block] if (m := re.match(rf"\s+({NAME}) = ", lines[n]))} - {x}
+    if any(re.search(r"\b(store|call|load)\b", lines[n]) for n in blocks[block]):
+        return None
+    for label, numbers in blocks.items():
+        if label != block and any(not own.isdisjoint(re.findall(NAME, lines[n])) for n in numbers):
+            return None
+    return first, second, bool(twice)
+
+
+def both_odd(expressions, a, b):
+    """Whether both of two values may be odd: LLVM leaves out the test of a bit that it knows."""
+    if any(re.fullmatch(r"-?\d+", v) and int(v) % 2 == 0 for v in (a, b)):
+        return False
+    probe = "%both.odd"
+    expressions.definitions[probe], expressions.parsed[probe] = "both odd", ((lambda x, y: x & y & 1), [a, b], 64, 64)
+    out = expressions.always(probe) != 0
+    del expressions.definitions[probe], expressions.parsed[probe]
+    return out
+
+
+def never_both_odd(expressions, first, second, block):
+    second = {p: v for v, p in second}
+    return all(p == block or not both_odd(expressions, v, second[p]) for v, p in first)

@@ -1,0 +1,169 @@
+"""What `read` makes of small functions: that it shows what they do, and does what they do."""
+
+import re
+
+import pytest
+from obfuscate import FUNCTIONS, TRANSFORMS, arguments, obfuscate
+from support import Program, function
+
+from deobf import adders, linear, plugin, structs
+
+SIMPLE = [t for t in TRANSFORMS if t not in ("masks", "loops", "shared")]
+CASES = [(seed, name, SIMPLE) for seed in range(3) for name in FUNCTIONS]
+# Seeds that rules of read got wrong once: hashes that shared code makes, comparisons within sums.
+CASES += [(seed, name, TRANSFORMS) for seed, name in ((5, "scan"), (7, "divide"), (4, "choose"), (0, "rewrite"), (1, "caller"), (13, "scan"), (13, "divide"), (15, "divide"), (18, "weigh"), (18, "caller"))]
+
+
+def same(p, name, **options):
+    differ, ran = p.runs_as_read(name, **options)
+    assert ran and not differ, differ
+
+
+@pytest.mark.parametrize("seed, name, transforms", [pytest.param(*c, id=f"{c[1]}-{c[0]}-{len(c[2])}") for c in CASES])
+def test_obfuscated(tmp_path, seed, name, transforms):
+    same(Program(tmp_path, obfuscate(seed, transforms)[0]), name, trials=20, arguments=arguments, seed=seed)
+
+
+def test_choose_is_as_in_the_source(tmp_path):
+    text = Program(tmp_path, obfuscate(1, SIMPLE)[0]).shown("choose")
+    for part in ("rcx == rdx", "(rcx & 7) == 3", "rdx * 3", "== 5", "(s64)rcx < rdx", "> 9", "*(u8 *)(r8 + 1) > 0x64"):
+        assert part in text
+    assert "goto" not in text and "frame" not in text
+
+
+# A function that has a callee fill a buffer, and gives another one what it made of it.
+BUFFERS = """push rbx
+ sub rsp, 0x60
+ mov rbx, rcx
+ mov dword ptr [rsp + 0x20], 0x400000
+ lea rax, [rsp + 0x30]
+ mov [rsp + 0x28], rax
+ lea rcx, [rsp + 0x20]
+ mov rdx, rbx
+ call fill
+ movzx eax, word ptr [rsp + 0x20]
+ mov byte ptr [rsp + rax + 0x30], 7
+ lea rcx, [rsp + 0x30]
+ lea edx, [rax + 1]
+ mov r8, rbx
+ call use
+ add rsp, 0x60
+ pop rbx
+ ret"""
+FILL = "mov word ptr [rcx], 5\n mov rax, [rcx + 8]\n mov [rax], rdx\n ret"
+USE = "movzx eax, byte ptr [rcx + 5]\n add rax, [rcx]\n shl rax, 8\n add rax, rdx\n mov [r8], rax\n ret"
+
+
+def test_buffers_that_calls_get(program, tmp_path):
+    p = program(function("f", BUFFERS) + function("fill", FILL) + function("use", USE))
+    same(p, "f", arguments=lambda rng: {"rcx": rng.randrange(0x100000000000, 0x700000000000) & ~0xFFF})
+    through = BUFFERS.replace("call fill", "call [rip + fill]").replace("call use", "call [rip + use]")
+    p = program(function("f", through) + ".data\nfill: .quad 0\nuse: .quad 0")
+    fields = structs.load("struct _STRING {\n  USHORT Length; //0x0\n  USHORT MaximumLength; //0x2\n  CHAR* Buffer; //0x8\n};")
+    text = p.shown("f", {"fill": "RtlUnicodeStringToAnsiString", "use": "Report"}, structs=fields)
+    assert "STRING local_48;" in text
+    assert "local_48.MaximumLength = 0x40;" in text
+    assert "local_48.Buffer = local_38;" in text
+    assert "local_38[local_48.Length] = 7;" in text or re.search(r"length = local_48\.Length;\n\s+local_38\[length\] = 7;", text)
+
+
+def test_globals_and_fields(program):
+    p = program(function("f", "mov rax, [rip + object]\n lea rcx, [rip + g]\n cmp [rax + 0x18], rcx\n sete al\n movzx eax, al\n mov [rip + flag], al\n ret") + function("g", "ret")
+                + ".data\nobject: .quad 0\nflag: .byte 0")
+    fields = structs.load("struct _THING {\n  struct _LIST_ENTRY Links; //0x0\n  VOID (*Handlers[4])(ULONG a); //0x10\n};")
+    text = p.shown("f", {"object": "g_Thing", "flag": "g_Ours", "g": "Handler"}, {"object": "THING *"}, fields)
+    assert "THING *thing = g_Thing;" in text or "g_Thing->Handlers[1] == Handler" in text
+    assert "->Handlers[1] == Handler" in text and "g_Ours = " in text
+
+
+HASH = "mov rax, {0}\n movabs r10, 0x9E3779B97F4A7C15\n imul rax, r10\n mov r11, rax\n shr r11, 29\n xor rax, r11\n movabs r10, 0xBF58476D1CE4E5B9\n imul rax, r10\n mov r11, rax\n shr r11, 32\n xor rax, r11\n"
+
+
+def hash_of(x):
+    x = x * 0x9E3779B97F4A7C15 % 2**64
+    x = (x ^ x >> 29) * 0xBF58476D1CE4E5B9 % 2**64
+    return x ^ x >> 32
+
+
+def test_hash_of_an_argument_is_solved(program):
+    p = program(function("f", HASH.format("rcx") + f" movabs r10, {hash_of(77)}\n cmp rax, r10\n mov eax, 1\n je .L\n lea rax, [rcx + 2]\n.L: ret"))
+    ir, presumed = p.read("f")
+    assert not presumed and "mul" not in ir
+    assert "rcx == 0x4d" in p.shown("f")
+    same(p, "f", arguments=lambda rng: {"rcx": rng.choice([77, 78, rng.getrandbits(64)])}, trials=12)
+
+
+def test_hash_of_what_is_left_is_presumed(program):  # r11 is nothing that a caller gives
+    p = program(function("f", HASH.format("r11") + " movabs r10, 0x1234567890ABCDEF\n cmp rax, r10\n je .L\n lea rax, [rcx + 2]\n ret\n.L: mov eax, 1\n ret"))
+    ir, presumed = p.read("f")
+    assert presumed and "mul" not in ir and " br " not in ir
+
+
+def test_hash_that_cannot_be_solved_is_kept(program):  # x * rol(x, 32) has no inverse here; rcx is used
+    body = "mov rax, rcx\n rol rax, 32\n imul rax, rcx\n" + HASH.format("rax") + " movabs r10, 0x1234567890ABCDEF\n cmp rax, r10\n je .L\n lea rax, [rcx + 2]\n ret\n.L: mov eax, 1\n ret"
+    ir, presumed = program(function("f", body)).read("f")
+    assert not presumed and " br " in ir or "select" in ir
+
+
+FUNCTION = "define i64 @sub_1000(i64 %rcx, i64 %rdx, i64 %r8, i64 %r9) {{\nentry:\n{}\n  ret i64 %out\n}}\n"
+
+
+def test_sum_hidden_in_masks():  # x + y = (x ^ y) + 2 * (x & y), with noise
+    body = "  %a = xor i64 %rcx, %rdx\n  %b = and i64 %rcx, %rdx\n  %c = shl i64 %b, 1\n  %d = add i64 %a, %c\n  %e = and i64 %d, %r9\n  %f = or i64 %d, %r9\n  %g = add i64 %e, %f\n  %h = sub i64 %g, %r9\n  %out = add i64 %h, 58"
+    ir, changed = linear.simplify(FUNCTION.format(body), "sub_1000")
+    assert changed == 1 and "mul i64 %rcx, 1" in ir and "mul i64 %rdx, 1" in ir and "r9" not in ir.split("%out = ")[1]
+
+
+def test_sum_with_a_term_for_one_value_is_none():  # rcx + rdx, but for rcx == 0x1234567812345678
+    body = "  %is = icmp eq i64 %rcx, 1311768465173141112\n  %a = xor i64 %rcx, %rdx\n  %b = and i64 %rcx, %rdx\n  %c = shl i64 %b, 1\n  %d = add i64 %a, %c\n  %e = select i1 %is, i64 5, i64 0\n  %f = xor i64 %e, 7\n  %g = xor i64 %f, 7\n  %out = add i64 %d, %g"
+    assert linear.simplify(FUNCTION.format(body), "sub_1000")[1] == 0
+
+
+ADDER = """define i64 @sub_1000(i64 %rcx, i64 %rdx, i64 %r8, i64 %r9) {{
+entry:
+  br label %loop
+loop:
+  %a = phi i64 [ {a}, %entry ], [ %x, %loop ]
+  %b = phi i64 [ {b}, %entry ], [ %next, %loop ]
+  %c = and i64 %a, %b
+  %x = xor i64 %a, %b
+  %next = shl i64 %c, 1
+  %left = and i64 %c, {mask}
+  %done = icmp eq i64 %left, 0
+  br i1 %done, label %out, label %loop
+out:
+  ret i64 %{result}
+}}
+"""
+
+
+@pytest.mark.parametrize("a, b, mask, result, is_sum", [
+    ("%rcx", "%rdx", 2**63 - 1, "x", True),
+    ("%rcx", "40", 2**63 - 2, "x", True),  # bit 0 is of no matter: one of them is even
+    ("%rcx", "%rdx", 2**63 - 2, "x", False),  # it stops too early if both are odd
+    ("%rcx", "%rdx", 2**62 - 1, "x", False),
+    ("%rcx", "%rdx", 2**63 - 1, "a", False),  # what it was a round before
+], ids=["whole", "even", "odd", "bit", "other"])
+def test_sum_with_carries(a, b, mask, result, is_sum):
+    ir, changed = adders.sums(ADDER.format(a=a, b=b, mask=mask, result=result), "sub_1000")
+    assert bool(changed) == is_sum
+    if is_sum:
+        assert re.search(r"add i64 (%rcx, (%rdx|40)|%rdx, %rcx)", plugin.optimize(ir, outline=False)) and "phi" not in plugin.optimize(ir, outline=False)
+
+
+@pytest.mark.parametrize("body, wanted", [
+    ("  %d = sub i64 %rcx, %rdx\n  %x = xor i64 %rcx, %rdx\n  %y = xor i64 %d, %rcx\n  %z = and i64 %x, %y\n  %s = xor i64 %z, %d\n  %c = icmp slt i64 %s, 0", "icmp slt i64 %rcx, %rdx"),
+    ("  %d = sub i64 1000, %rcx\n  %s = or i64 %d, %rcx\n  %c = icmp sgt i64 %s, -1", "icmp ule i64 %rcx, 1000|icmp ult i64 %rcx, 1001|icmp uge i64 1000, %rcx"),
+], ids=["signed", "unsigned"])
+def test_comparison_from_flags(body, wanted):
+    ir, changed = linear.comparisons(FUNCTION.format(body + "\n  %out = zext i1 %c to i64"), "sub_1000")
+    assert changed == 1 and re.search(wanted, ir), ir
+
+
+def test_structures():
+    text = "struct _IN {\n  ULONG A; //0x0\n  VOID* B; //0x8\n};\nstruct _OUT {\n  UCHAR Bit : 1; //0x0\n  UCHAR Whole; //0x0\n  union {\n    ULONG X; //0x4\n    USHORT Y; //0x4\n  };\n  struct _IN In[2]; //0x8\n  struct _IN* Next; //0x28\n};\ntypedef struct _PLAIN {\n  USHORT Length;\n  PWSTR Buffer;\n} PLAIN;"
+    s = structs.load(text)
+    find = lambda *a: (structs.find(s, *a) or [None])[0]
+    assert [find("OUT", 0, 1), find("OUT", 4, 4), find("OUT", 4, 2)] == ["Whole", "X", "Y"]
+    assert [find("OUT", 0x20, 8), find("OUT", 0x18, None), find("OUT", 0x28, 8), find("PLAIN", 8, 8)] == ["In[1].B", "In[1]", "Next", "Buffer"]
+    assert find("OUT", 0x100, 8) is None

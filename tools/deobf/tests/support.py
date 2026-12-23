@@ -13,7 +13,7 @@ import pefile
 from unicorn import UC_HOOK_CODE, UcError
 from unicorn import x86_const as ux
 
-from deobf import analysis, check_lift, lift
+from deobf import analysis, check_lift, lift, read, show
 from deobf.image import Image
 from deobf.resolver import Resolver
 
@@ -86,6 +86,48 @@ class Program:
         ir = function.lift(own_frame=own_frame)
         assert not function.failed, f"blocks that were not lifted: {function.failed}"
         return ir
+
+    def read(self, name, names=None):
+        """The IR of a function for reading, from what resolve() found for it, or finds now."""
+        path = self.directory / f"{name}.json"
+        if not path.exists():
+            self.resolve(name)
+        jumps = json.loads(path.read_text(encoding="utf-8"))
+        names = {self.symbols[label]: text for label, text in (names or {}).items()}
+        reader, ir, presumed = read.read(self.image, path, jumps, self.symbols[name], names)
+        assert not reader.failed, f"blocks that were not lifted: {reader.failed}"
+        return ir, presumed
+
+    def shown(self, name, names=None, types=None, structs=None):
+        """The C-like code of a function."""
+        symbols = {self.symbols[label]: text for label, text in (names or {}).items()}
+        types = {self.symbols[label]: text for label, text in (types or {}).items()}
+        return show.Printer(self.read(name, names)[0], f"sub_{self.symbols[name]:x}", self.image, symbols, types, structs).show()
+
+    def runs_as_read(self, name, trials=6, arguments=None, seed=1, returns=True):
+        """As runs_as_lifted, of the IR for reading: only the result and the memory have to agree.
+        What it says is left over in a register is a value that nothing leaves. returns: whether the
+        function has a result, which the IR then may not drop."""
+        irs, todo = {}, [self.symbols[name]]
+        while todo:
+            rva = todo.pop()
+            if rva not in irs:
+                irs[rva] = self.read(self.label(rva))[0]
+                todo += [int(c, 16) for c in re.findall(r"call i64 \(\.\.\.\) @sub_([0-9a-f]+)\(", irs[rva])]
+        program, symbol = compile_read(irs, self.directory, self.symbols[name]), f"run_{self.symbols[name]:x}"
+        rng, out, ran = random.Random(seed), [], 0
+        nothing = "ret i64 poison" in irs[self.symbols[name]] or "ret i64 undef" in irs[self.symbols[name]]
+        if nothing and returns:
+            out.append("the result is gone")
+        for _ in range(trials):
+            state, memory = start_state(self.image, rng, arguments)
+            want = run_function(self.image, self.symbols[name], state, memory)
+            if want is None:
+                continue
+            ran += 1
+            got = check_lift.run_lifted(program, symbol, state, memory)
+            out += [got] if isinstance(got, str) else outcome_differs(want, got, memory, state["rsp"], () if nothing else ("rax",))
+        return out, ran
 
     def runs_as_lifted(self, name, trials=6, arguments=None, own_frame=False, seed=1):
         """Runs the function and its lift, as it is and after -O2, from the same random states:
@@ -167,6 +209,51 @@ def compile_lifts(irs, directory, entry):
         subprocess.run(["ld.lld", "-static", "-nostdlib", f"-Ttext={check_lift.CODE:#x}", "--defsym=ram=0", "-e", "0", "-o", elf, obj], check=True)
         programs[level] = check_lift.load_elf(elf)
     return programs
+
+
+# What stands for the values that the IR for reading says nothing of: none that a program has.
+LEFT = """define i{0} @{1}.i{0}(i64 %a{2}) noinline {{
+  %x = mul i64 %a, 7046029254386353131
+  %z = xor i64 %x, 6510615555426900570
+  %stack = icmp eq i64 %a, {5}
+  %y = select i1 %stack, i64 {6}, i64 %z
+  %r = {3}
+  ret i{0} {4}
+}}"""
+
+
+COPIES = """define ptr @memcpy(ptr %to, ptr %from, i64 %n) noinline {{
+  call void asm sideeffect "rep movsb", "{{di}},{{si}},{{cx}},~{{memory}},~{{dirflag}}"(ptr %to, ptr %from, i64 %n)
+  ret ptr %to
+}}
+define ptr @memset(ptr %to, i32 %with, i64 %n) noinline {{
+  call void asm sideeffect "rep stosb", "{{di}},{{ax}},{{cx}},~{{memory}},~{{dirflag}}"(ptr %to, i32 %with, i64 %n)
+  ret ptr %to
+}}""".format()
+
+
+def compile_read(irs, directory, entry):
+    """A program with run_ENTRY, which takes the state that a lift does and calls the function."""
+    index = {name: lift.REGISTERS.index(name) * lift.STATE_SLOT for name in ("rcx", "rdx", "r8", "r9", "rax")}
+    loads = "\n".join(f"  %{n}.p = getelementptr i8, ptr %state, i64 {index[n]}\n  %{n} = load i64, ptr %{n}.p" for n in ("rcx", "rdx", "r8", "r9"))
+    runtime = [f"declare i64 @sub_{entry:x}(i64, i64, i64, i64)", "declare void @llvm.trap()", COPIES, "@uninitialized = constant [65536 x i8] c\"" + "\\A5" * 65536 + "\"",
+               f"define void @run_{entry:x}(ptr %state) {{\n{loads}\n  %r = call i64 @sub_{entry:x}(i64 %rcx, i64 %rdx, i64 %r8, i64 %r9)\n"
+               f"  %rax.p = getelementptr i8, ptr %state, i64 {index['rax']}\n  store i64 %r, ptr %rax.p\n  ret void\n}}"]
+    for bits in (1, 64, 128):
+        turn = "add i64 %y, 0" if bits == 64 else f"{'trunc' if bits == 1 else 'zext'} i64 %y to i{bits}"
+        rsp = lift.REGISTERS.index("rsp"), check_lift.STACK + 0x60008  # what is left of the stack in the IR works
+        runtime += [LEFT.format(bits, "at_entry", "", turn, "%r", *rsp), LEFT.format(bits, "left_by_call", ", i64 %b", turn, "%r", -1, 0)]
+    ends = {"jump_unresolved": "ptr, i64, i64", "lift_failed": "ptr, i64", "unexpected_target": "ptr", "touches_locals": "ptr"}
+    runtime += [f"define void @{n}({p}) {{\n  {'ret void' if n == 'touches_locals' else 'call void @llvm.trap()'}\n{'' if n == 'touches_locals' else '  unreachable' + chr(10)}}}" for n, p in ends.items()]
+    objects = []
+    for number, text in enumerate(["\n".join(runtime), *irs.values()]):
+        source, obj = directory / f"read-{number}.ll", directory / f"read-{number}.o"
+        source.write_text(text + "\n", encoding="utf-8")
+        subprocess.run(["clang", "-c", "-O0", "-Wno-override-module", "-fno-pic", "-ffreestanding", "--target=x86_64-unknown-linux-gnu", "-march=x86-64", "-o", obj, source], check=True)
+        objects.append(obj)
+    elf = directory / "read.elf"
+    subprocess.run(["ld.lld", "-static", "-nostdlib", f"-Ttext={check_lift.CODE:#x}", "--defsym=ram=0", "-e", "0", "-o", elf, *objects], check=True)
+    return check_lift.load_elf(elf)
 
 
 def start_state(image, rng, arguments=None):

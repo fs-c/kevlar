@@ -1,0 +1,842 @@
+"""Prints the LLVM IR of a function lifted for reading (read.py) as C-like code.
+
+It is for people, and compiles nowhere: types are those of the accesses, `name` stands for the
+address that has the name, and a cast is left out where only the width of a value changes. Control
+flow follows the dominator tree: blocks nest in the branches that lead to them, and what several
+branches lead to comes after them, with a goto where the end of a branch does not get there.
+"""
+
+import re
+from collections import defaultdict, namedtuple
+
+from . import lift, structs as structures
+from .locals import split_function
+
+# What the kernel's routines give back and take, as far as it helps to read a call.
+SIGNATURES = {
+    "RtlUnicodeStringToAnsiString": ("NTSTATUS", ("STRING *", "UNICODE_STRING *", "BOOLEAN")), "MmIsAddressValid": ("BOOLEAN", ("VOID *",)),
+    "IoGetCurrentProcess": ("EPROCESS *", ()), "ObReferenceObjectByHandle": ("NTSTATUS", ("HANDLE", "ULONG", "OBJECT_TYPE *", "UCHAR", "VOID **", "VOID *")),
+    "ProbeForRead": ("VOID", ("VOID *", "SIZE_T", "ULONG")), "ProbeForWrite": ("VOID", ("VOID *", "SIZE_T", "ULONG")),
+    "KeStackAttachProcess": ("VOID", ("EPROCESS *", "KAPC_STATE *")), "KeUnstackDetachProcess": ("VOID", ("KAPC_STATE *",)),
+    "MmCopyVirtualMemory": ("NTSTATUS", ("EPROCESS *", "VOID *", "EPROCESS *", "VOID *", "SIZE_T", "UCHAR", "SIZE_T *")),
+    "memset": ("VOID *", ("VOID *", "ULONG", "SIZE_T")), "memcpy": ("VOID *", ("VOID *", "VOID *", "SIZE_T")), "__security_check_cookie": ("VOID", ("ULONG64",)),
+    "ObfDereferenceObject": ("VOID", ("VOID *",)), "ExAllocatePool": ("VOID *", ("ULONG", "SIZE_T")), "ExFreePoolWithTag": ("VOID", ("VOID *", "ULONG")),
+}
+MAJOR = {0: "IRP_MJ_CREATE", 2: "IRP_MJ_CLOSE", 3: "IRP_MJ_READ", 4: "IRP_MJ_WRITE", 14: "IRP_MJ_DEVICE_CONTROL", 15: "IRP_MJ_INTERNAL_DEVICE_CONTROL"}
+BINARY = {"add": ("+", 9), "sub": ("-", 9), "mul": ("*", 10), "udiv": ("/", 10), "sdiv": ("/", 10), "urem": ("%", 10), "srem": ("%", 10),
+          "shl": ("<<", 8), "lshr": (">>", 8), "ashr": (">>", 8), "and": ("&", 5), "xor": ("^", 4), "or": ("|", 3)}
+COMPARE = {"eq": "==", "ne": "!=", "ult": "<", "ule": "<=", "ugt": ">", "uge": ">=", "slt": "<", "sle": "<=", "sgt": ">", "sge": ">="}
+OPPOSITE = {"eq": "ne", "ult": "uge", "ule": "ugt", "slt": "sge", "sle": "sgt"}
+OPPOSITE |= {b: a for a, b in OPPOSITE.items()}
+FLAGS = r"(?:nuw |nsw |disjoint |exact |nneg |samesign |inbounds |nusw )*"
+RAM = re.compile(r"getelementptr (?:inbounds |nuw |nusw )*\(i8, ptr @ram, i64 (-?\d+)\)")
+TOKEN = r"(?:[%@][\w.$+-]+|-?\d+|true|false|undef|poison|null)"
+MOST = 14  # operations in one expression
+ATOM = 12  # what binds tightest
+
+Op = namedtuple("Op", "kind type args extra")
+
+
+def parse(text):
+    """One instruction without its result."""
+    text = re.sub(r"range\([^)]*\) |^(?:tail |musttail |notail )", "", RAM.sub(r"@ram+\1", text)).split(", !")[0]
+    if m := re.match(rf"getelementptr {FLAGS}(\S+|\[\d+ x i8\]), ptr ({TOKEN}), (?:i64 0, )?i64 ({TOKEN})$", text):
+        size = 1 if m[1] == "i8" or m[1].startswith("[") else int(m[1][1:]) // 8 if re.fullmatch(r"i\d+", m[1]) else None
+        return Op("address", "ptr", (m[2], m[3]), size) if size else Op("raw", "ptr", (), text)
+    if m := re.match(rf"load (?:volatile )?(i\d+|ptr), ptr ({TOKEN}),", text + ","):
+        return Op("load", m[1], (m[2],), None)
+    if m := re.match(rf"store (?:volatile )?(i\d+|ptr) ({TOKEN}), ptr ({TOKEN}),", text + ","):
+        return Op("store", m[1], (m[3], m[2]), None)
+    if m := re.match(rf"icmp {FLAGS}(\w+) (\S+) ({TOKEN}), ({TOKEN})$", text):
+        return Op("icmp", m[2], (m[3], m[4]), m[1])
+    if (m := re.match(rf"(\w+) {FLAGS}(i\d+) ({TOKEN}), ({TOKEN})$", text)) and m[1] in BINARY:
+        return Op("binary", m[2], (m[3], m[4]), m[1])
+    if m := re.match(rf"(zext|sext|trunc|ptrtoint|inttoptr|bitcast) {FLAGS}(\S+) ({TOKEN}) to (\S+)$", text):
+        return Op(m[1], m[4], (m[3],), m[2])
+    if m := re.match(rf"select i1 ({TOKEN}), (\S+) ({TOKEN}), \S+ ({TOKEN})$", text):
+        return Op("select", m[2], (m[1], m[3], m[4]), None)
+    if m := re.match(rf"freeze (\S+) ({TOKEN})$", text):
+        return Op("freeze", m[1], (m[2],), None)
+    if m := re.match(r"phi (\S+) (.*)$", text):
+        ways = re.findall(rf"\[ ({TOKEN}), %([\w.$-]+) \]", m[2])
+        return Op("phi", m[1], tuple(v for v, _ in ways), [b for _, b in ways])
+    if m := re.match(r"call (\S+) (?:\(.*?\) )?@\"?([\w.!?$]+)\"?\((.*)\)", text):
+        parts = [p.split() for p in m[3].split(", ")] if m[3] else []
+        return Op("call", m[1], tuple(p[-1] for p in parts), (m[2], [p[0] for p in parts]))
+    return Op("raw", "", (), text)
+
+
+def camel(name):
+    name = re.sub(r"\[.*", "", name.split(".")[-1].split("->")[-1])
+    name = re.sub(r"^(g_|&)", "", name)
+    return name[:1].lower() + name[1:] if re.fullmatch(r"\w+", name) and not re.match(r"[\da-f]+$", name) else ""
+
+
+class Printer:
+    def __init__(self, ir, function, image=None, names=None, types=None, structs=None):
+        self.name, self.image, self.names, self.structs = function, image, names or {}, structs or {}
+        self.types = types or {}  # {rva: the type of a global, or the parameters of a function}
+        before, lines, _ = split_function(ir, function)
+        self.blocks, self.ops, self.where, self.ends = {}, {}, {}, {}
+        block = "entry"
+        lines = iter(lines)
+        for line in lines:
+            if m := re.match(r"([\w.$-]+):", line):
+                block = m[1]
+            self.blocks.setdefault(block, [])
+            if not line.startswith("  "):
+                continue
+            text = line.strip()
+            if text.startswith("switch") and "]" not in text:
+                for more in lines:
+                    text += " " + more.strip()
+                    if "]" in more:
+                        break
+            if re.match(r"(br|ret|switch|unreachable)\b", text):
+                self.ends[block] = text
+                continue
+            if "@uninitialized" in text or "@llvm.lifetime" in text:
+                continue
+            m = re.match(r"(%[\w.$-]+) = (.*)$", text)
+            key = m[1] if m else f"!{block}.{len(self.blocks[block])}"
+            op = parse(m[2] if m else text)
+            if op.kind == "raw" and (a := re.match(r"alloca \[(\d+) x i8\]", op.extra)):
+                op = Op("local", "ptr", (), int(a[1]))
+            self.ops[key] = op
+            self.where[key] = block, len(self.blocks[block])
+            self.blocks[block].append(key)
+        self.flow()
+        self.memo, self.types_of, self.labels, self.taken = {}, {}, set(), set()
+        self.open = None
+        self.type_locals()
+        self.plan()
+
+    # Control flow
+
+    def flow(self):
+        self.next = {b: list(dict.fromkeys(re.findall(r"label %([\w.$-]+)", e))) for b, e in self.ends.items()}
+        order, seen, stack = [], {"entry"}, [("entry", iter(self.next.get("entry", ())))]
+        while stack:
+            for b in stack[-1][1]:
+                if b not in seen:
+                    seen.add(b)
+                    stack.append((b, iter(self.next.get(b, ()))))
+                    break
+            else:
+                order.append(stack.pop()[0])
+        order.reverse()
+        self.order = {b: i for i, b in enumerate(order)}
+        self.before = defaultdict(list)
+        for b in order:
+            for to in self.next.get(b, ()):
+                self.before[to].append(b)
+        above, changed = {"entry": "entry"}, True
+        while changed:
+            changed = False
+            for b in order[1:]:
+                new = None
+                for p in self.before[b]:
+                    if p in above:
+                        new = p if new is None else new
+                        while new != p:
+                            while self.order[new] > self.order[p]:
+                                new = above[new]
+                            while self.order[p] > self.order[new]:
+                                p = above[p]
+                if above.get(b) != new:
+                    above[b], changed = new, True
+        self.above, self.below = above, defaultdict(list)
+        for b in order[1:]:
+            self.below[above[b]].append(b)
+        self.loops = defaultdict(set)
+        for b in order:
+            for to in self.next.get(b, ()):
+                if self.dominates(to, b):
+                    body, stack = self.loops[to], [b]
+                    body.add(to)
+                    while stack:
+                        if (x := stack.pop()) not in body:
+                            body.add(x)
+                            stack += self.before[x]
+
+    def dominates(self, a, b):
+        while self.order[b] > self.order[a]:
+            b = self.above[b]
+        return a == b
+
+    def merges(self, b):
+        return sum(not self.dominates(b, p) for p in self.before[b]) > 1
+
+    # Addresses and types
+
+    def linear(self, v):
+        """({value: factor}, constant) of a 64-bit integer."""
+        if re.fullmatch(r"-?\d+", v):
+            return {}, int(v)
+        op = self.ops.get(v)
+        if op and op.kind == "binary" and op.type == "i64":
+            a, b = op.args
+            if op.extra in ("add", "sub"):
+                (x, c), (y, d) = self.linear(a), self.linear(b)
+                sign, out = 1 if op.extra == "add" else -1, dict(x)
+                for t, f in y.items():
+                    out[t] = out.get(t, 0) + sign * f
+                return {t: f for t, f in out.items() if f}, c + sign * d
+            if op.extra in ("shl", "mul") and re.fullmatch(r"\d+", b) and int(b) < (64 if op.extra == "shl" else 2**16):
+                x, c = self.linear(a)
+                by = 2 ** int(b) if op.extra == "shl" else int(b)
+                return {t: f * by for t, f in x.items()}, c * by
+        return {v: 1}, 0
+
+    def address(self, p):
+        """(base, {value: factor}, constant) of a pointer: the base is @ram, a local or a value."""
+        if p.startswith("@ram"):
+            return "@ram", {}, int(p[5:]) if "+" in p else 0
+        op = self.ops.get(p)
+        if op and op.kind == "address":
+            base, terms, constant = self.address(op.args[0])
+            more, by = self.linear(op.args[1])
+            terms = dict(terms)
+            for t, f in more.items():
+                terms[t] = terms.get(t, 0) + f * op.extra
+            return base, terms, constant + by * op.extra
+        if op and op.kind == "inttoptr":
+            terms, constant = self.linear(op.args[0])
+            return "@ram", terms, constant
+        return p, {}, 0
+
+    def rva(self, n):
+        n %= 2**64
+        return n - self.image.base if self.image and 0x1000 <= n - self.image.base < len(self.image.data) else None
+
+    def pointee(self, v):
+        """The structure that a value points to, if that is known."""
+        if v not in self.types_of:
+            self.types_of[v], t, op = None, None, self.ops.get(v)
+            if op is None and v[1:] in lift_arguments:
+                params = self.parameters()
+                number = lift_arguments.index(v[1:])
+                t = params[number] if number < len(params) else None
+            elif op and op.kind == "load" and op.type == "i64":
+                base, terms, constant = self.address(op.args[0])
+                if base == "@ram" and not terms and (rva := self.rva(constant)) is not None:
+                    t = self.types.get(rva)
+                elif found := self.field(base, terms, constant, 8):
+                    t = f"{found[1].type} *" if found[1].pointer else None
+            elif op and op.kind == "call":
+                t = SIGNATURES.get(op.extra[0], (None,))[0]
+            elif op and op.kind == "phi":
+                every = {self.pointee(a) for a in op.args if a.startswith("%") and a != v}
+                t = f"{every.pop()} *" if len(every) == 1 and None not in every else None
+            elif op and op.kind in ("inttoptr", "ptrtoint", "freeze"):
+                self.types_of[v] = self.pointee(op.args[0])
+                return self.types_of[v]
+            m = re.match(r"(?:struct )?_?(\w+) ?\*\s*\w*$", t or "")
+            self.types_of[v] = m[1] if m and m[1] in self.structs else None
+        return self.types_of[v]
+
+    def parameters(self):
+        text = self.types.get(int(self.name[4:], 16)) if self.name.startswith("sub_") else None
+        return [p.strip() for p in text.strip("()").split(",")] if text else []
+
+    def type_locals(self):
+        self.locals = {v: None for v, op in self.ops.items() if op.kind == "local"}
+        for op in self.ops.values():
+            if op.kind == "call":
+                for a, t in zip(op.args, SIGNATURES.get(op.extra[0], (None, ()))[1]):
+                    base, terms, constant = self.address(a)
+                    m = re.match(r"(\w+) \*$", t)
+                    if base in self.locals and not terms and not constant and m and m[1] in self.structs:
+                        self.locals[base] = m[1]
+
+    def field(self, base, terms, constant, size):
+        """(text, Field) if an address is in a structure: `driver->DriverName`, `string.Length`."""
+        if base in self.locals:
+            found = not terms and self.locals[base] and structures.find(self.structs, self.locals[base], constant, size)
+            return (f"{base[1:]}.{found[0]}", found[1]) if found else None
+        typed = [t for t, f in terms.items() if f == 1 and self.pointee(t)] if base == "@ram" else []
+        if len(typed) != 1:
+            return None
+        owner, rest = typed[0], {t: f for t, f in terms.items() if t != typed[0]}
+        if not rest:
+            found = structures.find(self.structs, self.pointee(owner), constant, size)
+            if not found:
+                return None
+            text = re.sub(r"^MajorFunction\[(\d+)\]", lambda m: f"MajorFunction[{MAJOR.get(int(m[1]), m[1])}]", found[0])
+            return f"{self.text(owner, ATOM)}->{text}", found[1]
+        found = structures.find(self.structs, self.pointee(owner), constant, size)
+        if found and found[1].count and re.fullmatch(r"\w+\[\d+\]", found[0]) and all(f % found[1].size == 0 for f in rest.values()):
+            index = int(found[0].split("[")[1][:-1])
+            text = self.sum({t: f // found[1].size for t, f in rest.items()}, index)[0]
+            return f"{self.text(owner, ATOM)}->{found[1].name}[{text}]", found[1]
+        return None
+
+    # What becomes a variable
+
+    def operands(self, key):
+        """The values that the text of an instruction shows, with addresses and sums taken apart."""
+        op = self.ops[key]
+        if op.kind in ("load", "store"):
+            out = self.parts(op.args[0]) + ([w for w in self.shown(op.args[1])] if op.kind == "store" else [])
+        elif op.kind == "call":
+            out = [w for a, t in zip(op.args, op.extra[1]) for w in (self.parts(a) if t == "ptr" else self.shown(a))]
+        elif op.kind == "address":
+            out = self.parts(key)
+        elif op.kind in ("ptrtoint",):
+            out = self.parts(op.args[0])
+        elif op.type == "i64" and op.kind == "binary" and list(self.linear(key)[0]) != [key]:
+            out = list(self.linear(key)[0])
+        else:
+            out = [w for a in op.args for w in self.shown(a)]
+        return [v for v in out if v.startswith("%")]
+
+    def parts(self, p):
+        base, terms, _ = self.address(p)
+        return [base, *terms] if base.startswith("%") and base not in self.locals else list(terms)
+
+    def shown(self, v):
+        return [v] if v.startswith("%") else []
+
+    def effect(self, key):
+        op = self.ops[key]
+        return op.kind == "store" or op.kind == "raw" or op.kind == "call" and not op.extra[0].startswith(("at_entry.", "left_by_call.", "llvm."))
+
+    def clobbers(self, key, load):
+        op, other = self.ops[key], self.address(self.ops[load].args[0])
+        if op.kind != "store":
+            return not (other[0] == "@ram" and op.kind == "call" and not self.effect(key))
+        base, terms, constant = self.address(op.args[0])
+        if (base in self.locals or other[0] in self.locals) and base != other[0]:
+            return False
+        if terms == other[1] and base == other[0]:
+            size = max(width(op.type), width(self.ops[load].type))
+            return abs(constant - other[2]) < size
+        return True
+
+    def plan(self):
+        """Which values are written where they are used, and which get a variable."""
+        users, wanted, stack = defaultdict(list), set(), []
+        for key in self.ops:
+            if self.effect(key):
+                stack.append(key)
+        for b, text in self.ends.items():
+            if b in self.order:
+                for v in dict.fromkeys(re.findall(r"%[\w.$-]+", re.sub(r"label %[\w.$-]+", "", text))):
+                    users[v].append(("end", b))
+                    stack.append(v)
+        while stack:
+            key = stack.pop()
+            if key in wanted or key not in self.ops:
+                continue
+            wanted.add(key)
+            op = self.ops[key]
+            if op.kind == "phi":
+                for a, b in zip(op.args, op.extra):
+                    if a.startswith("%"):
+                        users[a].append(("end", b))
+                        stack.append(a)
+                continue
+            for v in self.operands(key):
+                users[v].append(("use", key))
+                stack.append(v)
+        self.wanted, self.users, self.inline, at, weight = wanted, users, set(), {}, {}
+        for b, keys in self.blocks.items():
+            for i in range(len(keys) - 1, -1, -1):
+                key = keys[i]
+                op = self.ops[key]
+                if key not in wanted or op.kind in ("phi", "store", "raw", "local"):
+                    at[key] = b, i
+                    continue
+                uses, spot = users[key], None
+                if len(uses) == 1:
+                    kind, user = uses[0]
+                    spot = (user, len(self.blocks[user])) if kind == "end" else at.get(user, self.where[user])
+                pure = op.kind != "load" and not self.effect(key)
+                if pure:
+                    fine = len(uses) == 1 and (spot[0] == b or not self.loops) or self.trivial(key)
+                elif spot is None or spot[0] != b:
+                    fine = False
+                else:
+                    between = [k for k in keys[i + 1 : spot[1]] if k in wanted]
+                    if op.kind == "load":
+                        fine = not any(self.effect(k) and self.clobbers(k, key) for k in between) and op.type != "i1"
+                    else:
+                        fine = spot[1] == len(keys) and not any(self.effect(k) or self.ops[k].kind == "load" for k in between) and "phi" not in {self.ops[u].kind for _, u in uses if u in self.ops}
+                        fine = fine and self.decides(key)
+                if fine:
+                    self.inline.add(key)
+                at[key] = spot if fine and spot else (b, i)
+        for keys in self.blocks.values():  # expressions that get too long
+            for key in keys:
+                if key in wanted:
+                    weight[key] = 1 + sum(weight.get(v, 1) for v in self.operands(key) if v in self.inline)
+                    if weight[key] > MOST and key in self.inline and self.ops[key].kind not in ("address",):
+                        self.inline.discard(key)
+        self.variables = {}
+        for v in (v for keys in self.blocks.values() for v in keys if v in wanted and v.startswith("%")):
+            if v not in self.inline and self.ops[v].kind != "local":
+                self.variables[v] = None
+
+    def decides(self, key):
+        """Whether a call has no use but in the condition of a branch."""
+        while self.users[key] and self.users[key][0][0] == "use":
+            key = self.users[key][0][1]
+        return bool(self.users[key]) and self.ends.get(self.users[key][0][1], "").startswith("br i1")
+
+    def trivial(self, key):
+        op = self.ops[key]
+        if op.kind == "call":
+            return True  # at_entry and left_by_call
+        if op.kind in ("address", "ptrtoint", "inttoptr", "freeze") or op.type == "i64" and op.kind == "binary" and list(self.linear(key)[0]) != [key]:
+            return len(self.operands(key)) <= 1
+        return op.kind in ("trunc", "zext")
+
+    def variable(self, v):
+        if self.variables.get(v) is None:
+            op, name = self.ops[v], ""
+            if op.kind == "load":
+                name = camel(self.access(op.args[0], width(op.type)))
+            elif op.kind == "call":
+                name = "status" if SIGNATURES.get(op.extra[0], ("",))[0] == "NTSTATUS" else "result"
+            elif op.kind in ("select", "zext"):  # a field, or nothing
+                inner = [self.ops[a] for a in op.args if a in self.inline]
+                while inner and inner[-1].kind in ("zext", "select"):
+                    inner = [self.ops[a] for a in inner[-1].args if a in self.inline]
+                name = camel(self.access(inner[-1].args[0], width(inner[-1].type))) if inner and inner[-1].kind == "load" else ""
+            elif op.kind == "phi" and all(re.fullmatch(r"\d+", a) for a in op.args):
+                name = "index"
+            name, number = name or "v", 1
+            base = name
+            while name in self.taken or name == "v":
+                number += 1
+                name = f"{base}{number - 1 if base == 'v' else '_' + str(number)}"
+            self.taken.add(name)
+            self.variables[v] = name
+        return self.variables[v]
+
+    # Text
+
+    def constant(self, text, t="i64", signed=True):
+        if not re.fullmatch(r"-?\d+", text):
+            return {"undef": "?", "poison": "?", "null": "0"}.get(text, text)
+        n, bits = int(text), int(t[1:]) if re.fullmatch(r"i\d+", t) else 64
+        if bits == 64 and (rva := self.rva(n)) is not None:
+            return self.place(rva)
+        if signed and -4096 < n < 0:
+            return str(n) if n > -10 else f"-{hex(-n)}"
+        n %= 2**bits
+        return str(n) if n < 10 else hex(n)
+
+    def place(self, rva):
+        name = self.names.get(rva)
+        code = self.image.is_code(rva)
+        return (name or f"sub_{rva:x}") if code else "&" + (name or f"g_{rva:x}")
+
+    def text(self, v, least=0, t="i64", signed=True):
+        """A value, in parentheses if it binds less than `least`."""
+        text, binds = self.value(v, t) if signed or v.startswith("%") else (self.constant(v, t, False), ATOM)
+        return f"({text})" if binds < least else text
+
+    def sum(self, terms, constant):
+        parts = []
+        for v, f in sorted(terms.items(), key=lambda t: t[1] < 0):
+            f = f - 2**64 if f >= 2**63 else f
+            text = self.text(v, 10 if abs(f) == 1 else 11)
+            parts.append(("- " if f < 0 else "+ ") + (text if abs(f) == 1 else f"{text} * {abs(f) if abs(f) < 10 else hex(abs(f))}"))
+        constant = (constant + 2**63) % 2**64 - 2**63
+        rva = self.rva(constant)
+        if rva is not None:
+            parts.insert(0, "+ " + self.place(rva))
+        elif constant or not parts:
+            small = abs(constant) < 2**63
+            parts.append(("- " if constant < 0 else "+ ") + self.constant(str(abs(constant) if small else constant), "i64"))
+        text = " ".join(parts)
+        return (text[2:] if text.startswith("+ ") else "-" + text[2:]), 9 if len(parts) > 1 or text.startswith("-") else 10 if "*" in text else ATOM
+
+    def access(self, p, size):
+        """What is at an address."""
+        base, terms, constant = self.address(p)
+        if base == "@ram" and not terms and (rva := self.rva(constant)) is not None:
+            place = self.place(rva)
+            return place[1:] if place.startswith("&") else f"*(u{size * 8} *){place}"
+        if found := self.field(base, terms, constant, size):
+            return found[0]
+        if base in self.locals and size == 1:
+            return f"{base[1:]}[{self.sum(terms, constant)[0]}]"
+        return f"*(u{size * 8} *){self.pointer(p, 11)}"
+
+    def pointer(self, p, least=0):
+        base, terms, constant = self.address(p)
+        if base in self.locals:
+            if not terms and not constant:
+                return ("&" if self.locals[base] else "") + base[1:]
+            if found := self.field(base, terms, constant, None):
+                return "&" + found[0]
+            return f"&{base[1:]}[{self.sum(terms, constant)[0]}]"
+        if base != "@ram":
+            text, binds = self.value(base)
+            if terms or constant:
+                text, binds = f"{text} + {self.sum(terms, constant)[0]}", 9
+        elif terms and (found := self.field(base, terms, constant, None)):
+            return "&" + found[0]
+        else:
+            text, binds = self.sum(terms, constant)
+        return f"({text})" if binds < least else text
+
+    def value(self, v, t="i64"):
+        if not v.startswith("%"):
+            text = self.constant(v, t)
+            return text, 9 if text.startswith("-") else ATOM
+        if v not in self.ops:
+            return v[1:], ATOM
+        if v in self.locals:
+            return self.pointer(v), 11
+        if v not in self.inline:
+            return self.variable(v), ATOM
+        return self.expression(v)
+
+    def expression(self, v):
+        """(what an instruction computes, how tightly it binds)"""
+        op = self.ops[v]
+        if op.kind == "load":
+            text = self.access(op.args[0], width(op.type))
+            return text, 11 if text.startswith("*") else ATOM
+        if op.kind == "address":
+            return self.pointer(v), 9
+        if op.kind == "call":
+            return self.called(op), ATOM
+        if op.kind in ("ptrtoint", "inttoptr", "freeze", "bitcast"):
+            return (self.pointer(op.args[0]), 9) if op.kind == "ptrtoint" else self.value(op.args[0])
+        if op.kind == "zext":
+            return self.value(op.args[0], op.extra)
+        if op.kind == "sext":
+            return f"(s{op.type[1:]})(s{op.extra[1:]}){self.text(op.args[0], 11, op.extra)}", 11
+        if op.kind == "trunc":
+            if self.bits(op.args[0]) <= int(op.type[1:]):
+                return self.value(op.args[0])
+            return f"(u{op.type[1:]}){self.text(op.args[0], 11)}", 11
+        if op.kind == "select":
+            return f"{self.condition(op.args[0], least=2)} ? {self.text(op.args[1], 2, op.type)} : {self.text(op.args[2], 2, op.type)}", 1
+        if op.kind == "icmp" or op.type == "i1":
+            self.open, before = v, self.open  # its own text, also where it has a variable
+            text = self.condition(v)
+            self.open = before
+            return text, 2
+        if op.kind == "binary":
+            if op.type == "i64":
+                terms, constant = self.linear(v)
+                if list(terms) != [v]:
+                    if any(f == 1 and self.pointee(t) for t, f in terms.items()) and (found := self.field("@ram", terms, constant, None)):
+                        return "&" + found[0], 11
+                    return self.sum(terms, constant)
+            sign, binds = BINARY[op.extra]
+            a, b = op.args
+            if op.extra == "xor" and b == "-1":
+                return "~" + self.text(a, 11, op.type), 11
+            if op.extra == "add" and re.fullmatch(r"-\d+", b):
+                sign, b = "-", b[1:]
+            cast = f"(s{op.type[1:]})" if op.extra in ("ashr", "sdiv", "srem") else ""
+            return f"{cast}{self.text(a, 11 if cast else binds, op.type)} {sign} {self.text(b, binds + 1, op.type, op.extra not in ('and', 'or', 'xor'))}", binds
+        return f"/* {op.extra} */", ATOM
+
+    def status(self, v):
+        """The call whose NTSTATUS a value is, if it is one."""
+        op = self.ops.get(v)
+        while op and op.kind in ("trunc", "freeze") and v in self.inline:
+            v, op = op.args[0], self.ops.get(op.args[0])
+        return v if op and op.kind == "call" and SIGNATURES.get(op.extra[0], ("",))[0] == "NTSTATUS" else None
+
+    def bits(self, v):
+        """How many bits a value has in C, as far as that is less than its type."""
+        op = self.ops.get(v)
+        if op and op.kind == "call":
+            return {"BOOLEAN": 8, "NTSTATUS": 32}.get(SIGNATURES.get(op.extra[0], ("",))[0], 64)
+        return int(op.extra[1:]) if op and op.kind == "zext" else 64
+
+    def condition(self, v, negate=False, least=0):
+        """A condition, or its opposite."""
+        op = self.ops.get(v)
+        text, binds = None, ATOM
+        if v in ("true", "false"):
+            text = str((v == "true") != negate).lower()
+        elif op and op.kind == "icmp" and (v in self.inline or v == self.open):
+            how, (a, b) = OPPOSITE[op.extra] if negate else op.extra, op.args
+            signed = how[0] == "s"
+            if how == "sgt" and b == "-1":
+                how, b = "sge", "0"
+            elif how == "slt" and b == "1":
+                how, b = "sle", "0"
+            left = self.ops.get(a)
+            while left and left.kind == "trunc" and a in self.inline and self.bits(left.args[0]) <= int(left.type[1:]):
+                a, left = left.args[0], self.ops.get(left.args[0])
+            sign = left and left.kind == "binary" and left.extra == "and" and a in self.inline and b == "0" and how in ("eq", "ne")
+            sign = sign and left.type != "i1" and re.fullmatch(r"-?\d+", left.args[1])
+            sign = sign and int(left.args[1]) % 2 ** int(left.type[1:]) in (2 ** (int(left.type[1:]) - 1), 2**31 if self.status(left.args[0]) else None)
+            whole = left.args[0] if sign else a if how in ("slt", "sge") and b == "0" else None
+            if whole and self.status(whole):
+                text, binds = ("" if how in ("eq", "sge") else "!") + f"NT_SUCCESS({self.text(self.status(whole))})", 11
+            elif sign:
+                text, binds = f"(s{left.type[1:]}){self.text(whole, 11, left.type)} {'>=' if how == 'eq' else '<'} 0", 7
+            elif b == "0" and how in ("eq", "ne") and left and (left.kind == "call" or op.type == "i1"):
+                text = ("!" if how == "eq" else "") + self.text(a, 11, op.type)
+                binds = 11
+            else:
+                cast = f"(s{op.type[1:]})" if signed and not (left and left.kind == "call" and self.bits(a) == int(op.type[1:])) else ""
+                text = f"{cast}{self.text(a, 11 if cast else 8, op.type)} {COMPARE[how]} {self.text(b, 8, op.type, signed)}"
+                binds = 7 if how not in ("eq", "ne") else 6
+        elif op and op.kind == "binary" and op.type == "i1" and (v in self.inline or v == self.open):
+            a, b = op.args
+            if op.extra == "xor" and b == "true":
+                return self.condition(a, not negate, least)
+            if op.extra in ("and", "or"):
+                also = (op.extra == "and") != negate
+                binds = 3 if also else 2
+                text = f"{self.condition(a, negate, binds)} {'&&' if also else '||'} {self.condition(b, negate, binds)}"
+        elif op and op.kind == "select" and op.type == "i1" and (v in self.inline or v == self.open) and (op.args[1] == "true" or op.args[2] == "false"):
+            also = (op.args[2] == "false") != negate
+            binds = 3 if also else 2
+            text = f"{self.condition(op.args[0], negate, binds)} {'&&' if also else '||'} {self.condition(op.args[2 if op.args[1] == 'true' else 1], negate, binds)}"
+        if text is None:
+            if op and (v in self.inline or v == self.open) and op.kind == "binary" and op.type == "i1":
+                sign, _ = BINARY[op.extra]
+                text, binds = f"{self.condition(op.args[0], least=6)} {sign} {self.condition(op.args[1], least=6)}", 3
+            elif op and (v in self.inline or v == self.open) and op.kind == "trunc":
+                text, binds = f"{self.text(op.args[0], 6)} & 1", 5
+            elif op and (v in self.inline or v == self.open) and op.kind not in ("icmp",):
+                text, binds = self.expression(v)
+            else:
+                text, binds = self.variable(v) if op else v[1:], ATOM
+            if negate:
+                text, binds = f"!({text})" if binds < 11 else f"!{text}", 11
+        return f"({text})" if binds < least else text
+
+    def called(self, op):
+        name, kinds = op.extra
+        if m := re.match(r"(at_entry|left_by_call)\.", name):
+            register = lift.REGISTERS[int(op.args[-1])]
+            return f"{register}_{'at_entry' if m[1] == 'at_entry' else 'left_by_call'}"
+        arguments = [self.pointer(a) if t == "ptr" and a != "null" else self.text(a, t=t) for a, t in zip(op.args, kinds)]
+        if name == "call_pointer":
+            return f"(*{arguments[0]})({', '.join(arguments[2:])})"
+        if name == "llvm.memcpy.p0.p0.i64" or name == "llvm.memmove.p0.p0.i64" or name == "llvm.memset.p0.i64":
+            return f"{name.split('.')[1]}({', '.join(arguments[:3])})"
+        if name == "jump_unresolved":
+            return f"jump_unresolved({arguments[1]}, {arguments[2]})"
+        return f"{name}({', '.join(arguments)})"
+
+    # Statements
+
+    def store(self, op):
+        p, v = op.args
+        size = width(op.type)
+        base, terms, constant = self.address(p)
+        kind = self.locals.get(base)
+        if kind and not terms and re.fullmatch(r"-?\d+", v) and not structures.find(self.structs, kind, constant, size):
+            out, at, n = [], 0, int(v) % 2 ** (8 * size)
+            while at < size:
+                found = next((f for s in (8, 4, 2, 1) if s <= size - at and (f := structures.find(self.structs, kind, constant + at, s))), None)
+                if not found:
+                    break
+                out.append(f"{base[1:]}.{found[0]} = {self.constant(str(n >> 8 * at & 2 ** (8 * found[1].size) - 1), 'i32')};")
+                at += found[1].size
+            if at == size:
+                return out
+        return [f"{self.access(p, size)} = {self.text(v, t=op.type)};"]
+
+    def copy(self, key):
+        """(to, from, bytes) of a store of what a load just before gives, else None."""
+        op = self.ops[key]
+        source = self.ops.get(op.args[1]) if op.kind == "store" else None
+        return (op.args[0], source.args[0], width(op.type)) if source and source.kind == "load" and op.args[1] in self.inline else None
+
+    def statements(self, block):
+        out, copied = [], None
+        for key in self.blocks[block]:
+            op = self.ops[key]
+            if key not in self.wanted or key in self.inline or op.kind in ("phi", "local"):
+                continue
+            copied_now = self.copy(key)
+            if copied and copied_now:
+                to, source, size = copied
+                (a, b, c), (d, e, f) = self.address(to), self.address(source)
+                if (a, b, c + size) == self.address(copied_now[0]) and (d, e, f + size) == self.address(copied_now[1]):
+                    copied = to, source, size + copied_now[2]
+                    out[-1] = f"memcpy({self.pointer(to)}, {self.pointer(source)}, {self.constant(str(copied[2]), 'i32')});"
+                    continue
+            copied = copied_now
+            if copied and copied[2] == 16:
+                out.append(f"memcpy({self.pointer(copied[0])}, {self.pointer(copied[1])}, 0x10);")
+            elif op.kind == "store":
+                out += self.store(op)
+            elif op.kind == "raw":
+                out.append(f"{key + ' = ' if key.startswith('%') else ''}{op.extra};  // not understood")
+            elif op.kind == "call" and not (key.startswith("%") and self.users[key]):
+                out.append(self.called(op) + ";")
+            else:
+                text = self.expression(key)[0] if op.kind != "call" else self.called(op)
+                out.append(f"{self.declared(key)} = {text};")
+        return out
+
+    def declared(self, v):
+        kind = self.pointee(v)
+        op = self.ops[v]
+        if op.kind == "call" and self.bits(v) < 64:
+            return f"{SIGNATURES[op.extra[0]][0]} {self.variable(v)}"
+        bits = 1 if op.kind == "icmp" else width(op.type) * 8 if op.type != "i1" else 1
+        return (f"{kind} *" if kind else "bool " if bits == 1 else f"u{bits} ") + self.variable(v)
+
+    def edge(self, source, to):
+        """The assignments that a jump makes."""
+        moves = []
+        for key in self.blocks[to]:
+            op = self.ops[key]
+            if op.kind == "phi" and key in self.wanted and source in op.extra:
+                v = op.args[op.extra.index(source)]
+                if v != key and v not in ("undef", "poison"):
+                    moves.append((key, v))
+        out, late = [], []
+        written = set()
+        for key, v in moves:
+            reads = {v, *self.reads(v)}
+            text = self.text(v, t=self.ops[key].type) if self.ops[key].type != "ptr" else self.pointer(v)
+            if reads & written:
+                out.insert(0, f"u64 {self.variable(key)}_next = {text};")
+                late.append(f"{self.variable(key)} = {self.variable(key)}_next;")
+            else:
+                out.append(f"{self.variable(key)} = {text};")
+                written.add(key)
+        return out + late
+
+    def reads(self, v):
+        return {w for o in self.operands(v) for w in (o, *(self.reads(o) if o in self.inline else ()))} if v in self.inline else set()
+
+    # Structure
+
+    def jump(self, source, to, follow, loop):
+        """(lines, whether they leave) for a jump."""
+        if self.returns(to):
+            _, t, v = self.ends[to].split()
+            if v in self.blocks[to]:  # it returns what depends on the way there
+                v = self.ops[v].args[self.ops[v].extra.index(source)]
+            return ["return;" if v in ("poison", "undef") else f"return {self.text(v, t=t)};"], True
+        lines = self.edge(source, to)
+        if self.dominates(to, source) or self.merges(to):
+            if to == follow:
+                return lines, False
+            if loop and to == loop[0]:
+                return [*lines, "continue;"], True
+            if loop and to == loop[1]:
+                return [*lines, "break;"], True
+            self.labels.add(to)
+            return [*lines, f"goto L_{to.removeprefix('b_')};"], True
+        more, leaves = self.tree(to, follow, loop)
+        return lines + more, leaves
+
+    def returns(self, block):
+        """Whether a block does nothing but return, which is then written where a jump to it is."""
+        m = re.match(r"ret \S+ (\S+)$", self.ends.get(block, ""))
+        keys = [k for k in self.blocks[block] if k in self.wanted]
+        return bool(m) and block not in self.loops and self.merges(block) and (not keys or keys == [m[1]] and self.ops[m[1]].kind == "phi")
+
+    def tree(self, block, follow, loop):
+        after = sorted((b for b in self.below[block] if self.merges(b) and not self.returns(b)), key=self.order.get)
+        if block not in self.loops:
+            return self.chain(block, after, follow, loop)
+        inside = [b for b in after if b in self.loops[block]]
+        outside = [b for b in after if b not in self.loops[block]]
+        then = outside[0] if outside else follow
+        lines, _ = self.chain(block, inside, block, (block, then))
+        lines, leaves = ["for (;;) {", *indent(lines), "}"], not outside and follow is None
+        for number, b in enumerate(outside):
+            more, leaves = self.tree(b, outside[number + 1] if number + 1 < len(outside) else follow, loop)
+            lines += [("label", b), *more]
+        return lines, leaves
+
+    def chain(self, block, after, follow, loop):
+        lines, leaves = self.body(block, after[0] if after else follow, loop)
+        for number, b in enumerate(after):
+            more, leaves = self.tree(b, after[number + 1] if number + 1 < len(after) else follow, loop)
+            lines += [("label", b), *more]
+        return lines, leaves
+
+    def body(self, block, follow, loop):
+        lines, end = self.statements(block), self.ends.get(block, "unreachable")
+        if m := re.match(r"br label %(\S+)$", end):
+            more, leaves = self.jump(block, m[1], follow, loop)
+            return lines + more, leaves
+        if m := re.match(r"br i1 (\S+), label %([\w.$-]+), label %([\w.$-]+)", end):
+            if m[2] == m[3]:
+                more, leaves = self.jump(block, m[2], follow, loop)
+                return lines + more, leaves
+            (a, a_leaves), (b, b_leaves) = self.jump(block, m[2], follow, loop), self.jump(block, m[3], follow, loop)
+            negate = not a or (b_leaves and (not a_leaves or len(b) < len(a)) and bool(b))
+            if negate:
+                a, a_leaves, b, b_leaves = b, b_leaves, a, a_leaves
+            if not a:
+                return lines, False
+            if b and not a_leaves and self.condition(m[1], negate).startswith("!") and not self.condition(m[1], not negate).startswith("!"):
+                a, a_leaves, b, b_leaves, negate = b, b_leaves, a, a_leaves, not negate
+            lines += [f"if ({self.condition(m[1], negate)}) {{", *indent(a), "}"]
+            if a_leaves:
+                return lines + b, b_leaves
+            if b:
+                if b[0] != ("label",) and isinstance(b[0], str) and b[0].startswith("if (") and b[-1] == "}" and sum(isinstance(l, str) and l == "}" for l in b) == 1:
+                    lines[-1:] = [f"}} else {b[0]}", *b[1:]]
+                else:
+                    lines[-1:] = ["} else {", *indent(b), "}"]
+            return lines, a_leaves and b_leaves
+        if m := re.match(rf"switch (\S+) ({TOKEN}), label %(\S+) \[(.*)\]", end):
+            lines.append(f"switch ({self.text(m[2], t=m[1])}) {{")
+            ways = defaultdict(list)
+            for n, to in re.findall(r"i\d+ (-?\d+), label %([\w.$-]+)", m[4]):
+                ways[to].append(n)
+            everyone = True
+            inner = None if loop is None else (loop[0], None)  # `break` would leave the switch
+            for to, numbers in [*ways.items(), (m[3], None)]:
+                more, leaves = self.jump(block, to, follow, inner)
+                everyone &= leaves
+                if numbers is None and not more:
+                    continue
+                lines += [f"case {self.constant(n, m[1])}:" for n in numbers or ()] + (["default:"] if numbers is None else [])
+                lines += indent(more if leaves else [*more, "break;"])
+            return [*lines, "}"], everyone
+        if m := re.match(rf"ret (\S+) ({TOKEN})", end):
+            return [*lines, "return;" if m[2] in ("poison", "undef") else f"return {self.text(m[2], t=m[1])};"], True
+        return ([*lines, "return;"] if end == "ret void" else [*lines, "unreachable;"]), True
+
+    def show(self):
+        lines, _ = self.tree("entry", None, None)
+        if lines and lines[-1] == "return;":
+            lines.pop()
+            if lines and not isinstance(lines[-1], str) and lines[-1][1] in self.labels:
+                lines.append("return;")
+        params = self.parameters() or [f"u64 {v}" for v in lift_arguments]
+        used = {v[1:] for v in self.users if v[1:] in lift_arguments}
+        params = params[: max((lift_arguments.index(v) + 1 for v in used), default=0) if not self.parameters() else None]
+        void = all(not re.match(r"ret \S+ (?!poison|undef)", e) for b, e in self.ends.items() if b in self.order)
+        rva = int(self.name[4:], 16) if self.name.startswith("sub_") else None
+        out = [f"{'void' if void else 'u64'} {self.names.get(rva, self.name)}({', '.join(params) or 'void'})", "{"]
+        for v, kind in self.locals.items():
+            out.append(f"    {kind} {v[1:]};" if kind else f"    u8 {v[1:]}[{hex(self.ops[v].extra)}];")
+        phis = [v for v in self.variables if self.ops[v].kind == "phi" and self.variables[v]]
+        out += [f"    {self.declared(v)};" for v in phis]
+        if len(out) > 2:
+            out.append("")
+        for line in indent(lines):
+            text, depth = (line, 0) if isinstance(line, str) else (line, 0)
+            if isinstance(text, str):
+                out.append(text)
+            elif text[1] in self.labels:
+                out.append(f"{text[2][:-4]}L_{text[1].removeprefix('b_')}:")
+        return "\n".join([*out, "}"]) + "\n"
+
+
+lift_arguments = ("rcx", "rdx", "r8", "r9")
+
+
+def width(t):
+    return 8 if t == "ptr" else max(int(t[1:]) // 8, 1)
+
+
+def indent(lines):
+    return ["    " + l if isinstance(l, str) else ("label", l[1], "    " + (l[2] if len(l) > 2 else "")) for l in lines]

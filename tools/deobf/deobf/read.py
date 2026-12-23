@@ -1,6 +1,11 @@
 """Writes a function for reading: what it does, without what only the obfuscation needs.
 
-Usage: python -m deobf read [--names FILE]... [--ir] [-o FILE] DRIVER JUMPS RVA
+Usage: python -m deobf read [--names FILE]... [--structs FILE]... [--ir] [-o FILE] DRIVER JUMPS RVA
+
+It starts from the lift, and unlike `lift` drops and presumes things: that calls follow the calling
+convention, that a test of a hash fails, that arithmetic which gives a sum for all values tried is
+that sum, that a callee touches no locals but those that it is given. The output begins with what
+it presumed. Do not take it for a proof, and do not run it.
 """
 
 import argparse
@@ -11,19 +16,14 @@ from pathlib import Path
 
 import pefile
 
-from . import abi, analysis, junk, lift, linear, locals, plugin
+from . import abi, adders, analysis, junk, lift, linear, locals, plugin, show, structs
 from .image import Image
 from .semantics import CALLEE_SAVED
 
 HIDDEN = {"__security_check_cookie"}  # calls that say nothing of what the function is for
 ROUNDS = 8  # of moving the stack to locals
 ARGUMENTS = ("rcx", "rdx", "r8", "r9")
-# How many arguments the kernel's routines take.
-ARITY = {
-    "RtlUnicodeStringToAnsiString": 3, "MmIsAddressValid": 1, "IoGetCurrentProcess": 0, "ObReferenceObjectByHandle": 6,
-    "ProbeForRead": 3, "ProbeForWrite": 3, "KeStackAttachProcess": 2, "KeUnstackDetachProcess": 1, "MmCopyVirtualMemory": 7,
-    "memset": 3, "memcpy": 3, "__security_check_cookie": 1, "ObfDereferenceObject": 1, "ExAllocatePool": 2, "ExFreePoolWithTag": 2,
-}
+ARITY = {name: len(takes) for name, (_, takes) in show.SIGNATURES.items()}
 
 
 class Reader(lift.Function):
@@ -114,6 +114,9 @@ class Reader(lift.Function):
             f"define i64 @sub_{self.entry:x}({', '.join(f'i64 %{r}' for r in ARGUMENTS)}) {{", "entry:", *self.lines,
             f"  br label %b_{self.entry:x}", *body, "unknown:", "  call void @unexpected_target(ptr %state)", "  unreachable", "}"]) + "\n"
 
+    def jumps_here(self):
+        return list(self.blocks())
+
     def terminate(self, leader, block, machine, last):
         if block.kind == "ret" and hex(block.site) not in self.jumps["jumps"]:
             machine.step(last)
@@ -129,33 +132,87 @@ RSP = f"@at_entry.i64(i64 {lift.REGISTERS.index('rsp')})"
 
 
 def simplify(ir, entry):
-    """(the IR for reading after LLVM, with the stack as local variables, the tests taken to fail)"""
-    name, presumed = f"sub_{entry:x}", []
-    ir = plugin.optimize(ir, outline=False)
-    frame, reloads = lambda ir: locals.to_frame(ir, name, RSP), lambda ir: locals.reloads(ir, name, RSP)
-    tests = lambda ir: junk.tests(ir, name, presumed)
-    sums, arguments = lambda ir: linear.simplify(ir, name), lambda ir: junk.arguments(ir, name)
-    for steps in ((frame, reloads, tests, sums) * ROUNDS, (lambda ir: locals.split(ir, name, RSP), sums, tests, arguments)):
-        quiet = 0
-        for step in steps:
-            ir, changed = step(ir)
-            quiet = 0 if changed else quiet + 1
-            if changed:
-                ir = plugin.optimize(ir, outline=False)
-            elif quiet == 4:
-                break
-    return ir, presumed
+    """(the IR for reading after LLVM, {block: what the tests in it that are taken to fail are of})
+
+    Registers for arguments that hashes are of may be no arguments, but what the caller left. They
+    are taken to be that if then nothing uses them in the end.
+    """
+    name, presumed = f"sub_{entry:x}", {}
+    base = settle(plugin.optimize(ir, outline=False), name, presumed, ())
+    spare = junk.undecided(base, name)
+    while spare:
+        also = {b: set(v) for b, v in presumed.items()}
+        out = finish(settle(base, name, also, spare), name, also, spare)
+        body = "\n".join(line for line in locals.split_function(out, name)[1] if not line.startswith("define"))
+        used = {r for r in spare if re.search(rf"%{r}\b", body)}
+        if not used:
+            return out, also
+        spare = spare - used
+    return finish(base, name, presumed, ()), presumed
+
+
+def settle(ir, name, presumed, spare):
+    """The IR after the steps that make room for each other, until none changes it."""
+    steps = (lambda ir: locals.to_frame(ir, name, RSP), lambda ir: locals.reloads(ir, name, RSP),
+             lambda ir: junk.tests(ir, name, presumed, spare), lambda ir: adders.sums(ir, name), lambda ir: linear.simplify(ir, name))
+    return run(ir, steps * ROUNDS, len(steps))
+
+
+def finish(ir, name, presumed, spare):
+    """The IR with local variables in place of the frame, and without what they leave of no use."""
+    steps = (lambda ir: locals.split(ir, name, RSP), lambda ir: linear.simplify(ir, name), lambda ir: junk.tests(ir, name, presumed, spare),
+             lambda ir: junk.arguments(ir, name), lambda ir: junk.result(ir, name), lambda ir: junk.choices(ir, name), lambda ir: linear.comparisons(ir, name))
+    return run(ir, steps, len(steps))
+
+
+def run(ir, steps, most):
+    quiet = 0
+    for step in steps:
+        ir, changed = step(ir)
+        quiet = 0 if changed else quiet + 1
+        if changed:
+            ir = plugin.optimize(ir, outline=False)
+        elif quiet == most:
+            break
+    return ir
+
+
+def read(image, path, jumps, entry, names):
+    """(the Reader, the IR for reading, the tests presumed)"""
+    reader = Reader(image, analysis.load(image, path), jumps, entry, names)
+    ir, presumed = simplify(reader.for_reading(), entry)
+    reader.pointers = pointers(image, ir)
+    if reader.pointers:  # again, now that it is known what the computed calls call, and so take
+        ir, presumed = simplify(reader.for_reading(), entry)
+    return reader, ir, presumed
 
 
 def load_names(paths):
-    """{rva: name} from files with a line `0xRVA<TAB>NAME` for each."""
-    out = {}
+    """({rva: name}, {rva: type}) from files with a line `0xRVA<TAB>NAME[<TAB>TYPE]` for each. The type
+    of a global is such as `DRIVER_OBJECT *`, that of a function is that of its parameters."""
+    out, types = {}, {}
     for path in paths:
         for line in Path(path).read_text(encoding="utf-8").splitlines():
             if line.strip() and not line.startswith("#"):
-                rva, name = line.split("\t")[:2]
+                rva, name, *more = line.split("\t")
                 out[int(rva, 16)] = name
-    return out
+                if more and more[0].strip():
+                    types[int(rva, 16)] = more[0].strip()
+    return out, types
+
+
+def heading(entry, reader, ir, presumed):
+    """What the output rests on, as comments."""
+    out = [f"// {len(reader.jumps_here())} blocks of the function at {entry:#x}, for reading: not proved to be the same."]
+    if presumed:
+        out.append(f"// Presumed to fail, for each is of a hash of what a register or the stack is left with: the tests in {', '.join(b.replace('b_', '0x') for b in presumed)}.")
+    if reader.failed:
+        out.append(f"// Not lifted: {', '.join(f'{site:#x} ({why})' for site, why in reader.failed)}.")
+    if n := len(re.findall(r"call void @touches_locals\(", ir)):
+        out.append(f"// {n} addresses are not understood, and may be of local variables.")
+    if n := len(re.findall(r"call void @jump_unresolved\(", ir)):
+        out.append(f"// {n} jumps are not resolved.")
+    return "\n".join(out) + "\n"
 
 
 def main(argv=None):
@@ -163,22 +220,21 @@ def main(argv=None):
     parser.add_argument("driver")
     parser.add_argument("jumps", type=Path)
     parser.add_argument("rva", type=lambda v: int(v, 16))
-    parser.add_argument("--names", type=Path, action="append", default=[], metavar="FILE", help="names of functions and globals, `0xRVA<TAB>NAME` a line, as KEVLAR's --dump-image writes them; repeatable")
+    parser.add_argument("--names", type=Path, action="append", default=[], metavar="FILE", help="names of functions and globals, `0xRVA<TAB>NAME[<TAB>TYPE]` a line, as KEVLAR's --dump-image writes them; repeatable")
+    parser.add_argument("--structs", type=Path, action="append", default=[], metavar="FILE", help="C structures with the offsets of their fields, like src/nt/ntoskrnl_struct.h; repeatable")
     parser.add_argument("--ir", action="store_true", help="write the LLVM IR instead")
     parser.add_argument("-o", "--output", type=Path)
     args = parser.parse_args(argv)
     try:
         image = Image(args.driver)
         jumps = json.loads(args.jumps.read_text(encoding="utf-8"))
-        names = load_names(args.names)
+        names, types = load_names(args.names)
+        fields = {k: v for path in args.structs for k, v in structs.load(path.read_text(encoding="utf-8")).items()}
     except (OSError, ValueError, pefile.PEFormatError) as error:
         print(error, file=sys.stderr)
         return 2
-    reader = Reader(image, analysis.load(image, args.jumps), jumps, args.rva, names)
-    ir = reader.for_reading()
-    reader.pointers = pointers(image, simplify(ir, args.rva)[0])
-    ir, presumed = simplify(reader.for_reading(), args.rva)
-    text = ir
+    reader, ir, presumed = read(image, args.jumps, jumps, args.rva, names)
+    text = ir if args.ir else heading(args.rva, reader, ir, presumed) + show.Printer(ir, f"sub_{args.rva:x}", image, names, types, fields).show()
     if args.output:
         args.output.write_text(text, encoding="utf-8")
     else:

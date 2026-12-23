@@ -15,8 +15,10 @@ more of the frame than the buffers it is given.
 """
 
 import functools
+import itertools
 import re
 
+SERIAL = itertools.count()  # for names that no step before gave
 DEFINITION = re.compile(r"^\s+(%[\w.$-]+) = (.*)$")
 FRAME = 0x4000  # bytes below rsp at the entry
 ABOVE = 0x28  # and above it: the return address, and where a function may save its arguments
@@ -39,7 +41,7 @@ class Addresses:
         self.lines = lines
         self.definitions = dict(m.groups() for line in lines if (m := DEFINITION.match(line)))
         self.rsp = {v for v, e in self.definitions.items() if rsp in e}
-        self.memo = {}
+        self.memo, self.places = {}, {}
 
     def integer(self, v):
         """(terms, constant) of a 64-bit integer."""
@@ -58,18 +60,18 @@ class Addresses:
 
     def pointer(self, p):
         """(base, terms, constant) of a pointer."""
-        if p not in self.memo:
-            self.memo[p] = p, (), 0
+        if p not in self.places:
+            self.places[p] = p, (), 0
             m = re.match(r"getelementptr (?:inbounds |nuw |nusw )*(\[\d+ x i8\]|i\d+), ptr (\S+), (?:i64 0, )?i64 (\S+)$", self.definitions.get(p, ""))
             if m:
                 base, terms, constant = self.pointer(m[2])
                 more, by = self.integer(m[3])
                 if m[1].startswith("i") and m[1] != "i8":
                     if more:
-                        return self.memo[p]
+                        return self.places[p]
                     by *= WIDTH[m[1]]
-                self.memo[p] = base, terms + more, constant + by
-        return self.memo[p]
+                self.places[p] = base, terms + more, constant + by
+        return self.places[p]
 
     def of_rsp(self, terms, constant):
         """(terms but rsp at the entry, offset), or None if it is not one of the frame's addresses."""
@@ -146,6 +148,9 @@ def lowest(lines, addresses):
                 if re.match(r"(add|sub|or disjoint) ", addresses.definitions.get(v, "")):
                     found = addresses.of_rsp(*addresses.integer(v))
                     low = min(low, found[1]) if found else low
+            for p in re.findall(r"ptr (?:nonnull |captures\(none\) )*(%[\w.$-]+)", line) if " call i64 (...) " in line else ():
+                base, _, constant = addresses.pointer(p)
+                low = min(low, constant - FRAME) if base in STACK else low
     return low
 
 
@@ -153,7 +158,7 @@ def to_frame(ir, name, rsp):
     """(the IR with what is at rsp + constant in %frame, how much changed)"""
     before, lines, after = split_function(ir, name)
     lines = [line for line in lines if "@touches_locals(" not in line]
-    addresses, out, changed = Addresses(lines, rsp), [], 0
+    addresses, out, changed, tag = Addresses(lines, rsp), [], 0, next(SERIAL)
     low = lowest(lines, addresses)
     used = {p for line in lines if " getelementptr " not in line for p in re.findall(r"ptr [^,()]*(%[\w.$-]+)", line)}
     for line in lines:
@@ -170,8 +175,8 @@ def to_frame(ir, name, rsp):
             if found:
                 p = "%scratch" if found[1] < low else "%frame"
                 for number, term in enumerate(found[0]):
-                    out.append(f"  %x.{m[1][1:]}.{number} = getelementptr i8, ptr {p}, i64 {term}")
-                    p = f"%x.{m[1][1:]}.{number}"
+                    out.append(f"  %x{tag}.{m[1][1:]}.{number} = getelementptr i8, ptr {p}, i64 {term}")
+                    p = f"%x{tag}.{m[1][1:]}.{number}"
                 line = f"  {m[1]} = getelementptr i8, ptr {p}, i64 {found[1] + FRAME}"
                 changed += base == "@ram" or m[1] in used and base != ("%scratch" if found[1] < low else "%frame")
         elif " call i64 (...) " in line:
@@ -181,7 +186,7 @@ def to_frame(ir, name, rsp):
                 t, *_, v = part.split()
                 found = addresses.of_rsp(*addresses.integer(v)) if t == "i64" else None
                 if found:
-                    pointer, base = f"%arg{len(out)}.{number}", "%frame"
+                    pointer, base = f"%arg{tag}.{len(out)}.{number}", "%frame"
                     for k, term in enumerate(found[0]):
                         out.append(f"  {pointer}.{k} = getelementptr i8, ptr {base}, i64 {term}")
                         base = f"{pointer}.{k}"
@@ -197,7 +202,7 @@ def to_frame(ir, name, rsp):
     for stack in STACK:
         if not any(f" {stack} = alloca" in line for line in out):
             out[at:at] = [f"  {stack} = alloca [{FRAME + ABOVE} x i8], align 16", f"  call void @llvm.memcpy.p0.p0.i64(ptr align 16 {stack}, ptr align 1 @uninitialized, i64 {FRAME + ABOVE}, i1 false)"]
-    return before + "\n".join(out) + "\n" + after, changed
+    return (before + "\n".join(out) + "\n" + after, changed) if changed else (ir, 0)
 
 
 def reloads(ir, name, rsp):
@@ -262,6 +267,7 @@ def split(ir, name, rsp):
             buffers[-1][1] = max(buffers[-1][1], start + size)
         else:
             buffers.append([start, start + size])
+    tag = next(SERIAL)
     out, whole_addresses = [], Addresses(lines, rsp)
     for line in lines:
         if "@touches_locals(" in line:
@@ -272,7 +278,7 @@ def split(ir, name, rsp):
             home = next((b for b in buffers if b[0] <= at < b[1]), None)
             base, terms, offset = addresses.pointer(m[4])
             if home and base == "%frame" and any(b[0] <= offset < b[1] for b in buffers):
-                p = f"%q.{len(out)}"
+                p = f"%q{tag}.{len(out)}"
                 out += [f"  {p}.p = getelementptr i8, ptr %local_{FRAME - home[0]:x}, i64 {at - home[0]}", f"  {p} = ptrtoint ptr {p}.p to i64"]
                 line = f"{m[1]}{p}{m[3]}"
         m = DEFINITION.match(line)
@@ -282,8 +288,8 @@ def split(ir, name, rsp):
             if home:
                 p = f"%local_{FRAME - home[0]:x}"
                 for number, term in enumerate(terms):
-                    out.append(f"  %y.{m[1][1:]}.{number} = getelementptr i8, ptr {p}, i64 {term}")
-                    p = f"%y.{m[1][1:]}.{number}"
+                    out.append(f"  %y{tag}.{m[1][1:]}.{number} = getelementptr i8, ptr {p}, i64 {term}")
+                    p = f"%y{tag}.{m[1][1:]}.{number}"
                 line = f"  {m[1]} = getelementptr i8, ptr {p}, i64 {offset - home[0]}"
         out.append(line)
     at = next(i for i, l in enumerate(out) if l.startswith("entry:")) + 1
@@ -298,7 +304,7 @@ def smaller(line, addresses, number):
     m = re.search(r"call void @llvm\.mem(?:cpy|move)\.p0\.p0\.i64\(ptr[^,]* (%\S+), ptr[^,]* (%\S+), i64 (\d+), i1 false\)", line)
     if not m or int(m[3]) % 8 or int(m[3]) > 0x800 or any(addresses.pointer(p)[0] != "%frame" for p in m.groups()[:2]):
         return [line]
-    tag, loads, stores = "s." + m[1][1:] + f".{number}", [], []
+    tag, loads, stores = f"s{next(SERIAL)}.{number}", [], []
     (_, _, to), (_, _, source) = addresses.pointer(m[1]), addresses.pointer(m[2])
     for k in range(0, int(m[3]), 8):
         loads += [f"  %{tag}.{k}.p = getelementptr i8, ptr %frame, i64 {source + k}", f"  %{tag}.{k} = load i64, ptr %{tag}.{k}.p, align 1"]

@@ -4,14 +4,20 @@ The protector writes a + b + 58 as a hundred operations of &, |, ^, ~ and * by c
 evaluates such an expression with chosen values of what it is computed from, takes it to be
 constant + factor * input + ..., and where that gives the same as the expression for TRIALS random
 values of the inputs, puts it in its place. That is a test and no proof; an expression that such
-code hides and that differs from a sum for few values only would be missed.
+code hides and that differs from a sum for few values only would be missed. Random values hardly
+ever make `x == 5` true: a comparison in it that was the same for all of them has to be able to be
+either, with the sum still right: with inputs that make it so, if any are found, else for both
+values that it may have.
+
+comparisons() finds in the same way what the sign of an expression tells: the flags after `cmp a, b`
+are arithmetic in the lift, such as the highest bit of ((a - b ^ a) & (a ^ b)) ^ a - b for a < b.
 """
 
 import itertools
 import random
 import re
 
-from .locals import DEFINITION, Addresses, split_function
+from .locals import DEFINITION, SERIAL, Addresses, split_function
 
 TRIALS = 200
 LEAST = 6  # operations that an expression has to have for this to look at it
@@ -40,21 +46,24 @@ def to_signed(v, n):
 
 
 class Expressions:
-    def __init__(self, lines):
+    def __init__(self, lines, evaluated=None):
+        """evaluated: whether to go into a comparison, given its name."""
         self.definitions = dict(m.groups() for line in lines if (m := DEFINITION.match(line)))
+        self.evaluated = evaluated or (lambda v: v not in self.free)
+        self.free = set()  # comparisons that count as inputs, which are 0 or 1
         self.parsed = {}
 
     def parse(self, v):
         """(what gives the value from those of its operands, operands, width), or None for an input."""
         if v not in self.parsed:
-            e, out = self.definitions.get(v, ""), None
+            e, out = re.sub(r"range\([^)]*\) ", "", self.definitions.get(v, "")), None
             if m := OPERATION.match(e):
                 f, n = BINARY[m[1]], int(m[2])
                 out = (lambda a, b: f(a, b, n)), m.groups()[2:], n, n
             elif m := CAST.match(e):
                 n, to = int(m[2]), int(m[4])
                 out = (lambda a: to_signed(a, n) if m[1] == "sext" else a), (m[3],), to, n
-            elif m := ICMP.match(e):
+            elif (m := ICMP.match(e)) and self.evaluated(v):
                 c, n = COMPARE[m[1]], int(m[2])
                 out = (lambda a, b: int(c(a, b, n))), m.groups()[2:], 1, n
             elif m := SELECT.match(e):
@@ -105,13 +114,31 @@ class Expressions:
             out += found
         return out or None
 
+    def width_of(self, v):
+        """The bits of a value's type."""
+        parsed, e = self.parse(v), self.definitions.get(v, "")
+        if parsed:
+            return parsed[2]
+        m = re.match(r"(?:tail )?(?:phi|load|call|freeze|select i1 \S+,|\w+) (?:nuw |nsw |disjoint |exact |nneg )*i(\d+)\b", e)
+        return 1 if e.startswith("icmp") else int(e.rsplit(" to i", 1)[1]) if " to i" in e else int(m[1]) if m else 64
+
+    def as_wide(self, v, prefix, out):
+        """An input as 64 bits."""
+        if (n := self.width_of(v)) == 64:
+            return v
+        out.append(f"  {prefix}.w = zext i{n} {v} to i64")
+        return f"{prefix}.w"
+
     def value(self, operations, root, given):
+        return self.values_of(operations, given)[root]
+
+    def values_of(self, operations, given):
         values = dict(given)
         for v in operations:
             f, operands, n, wide = self.parse(v)
             mask = 2**wide - 1
             values[v] = f(*[values[o] if o.startswith("%") else {"true": 1, "false": 0}.get(o) if o in ("true", "false") else int(o) & mask for o in operands]) & (2**n - 1)
-        return values[root]
+        return values
 
     def values(self, inputs, rng):
         """Random values that the inputs may have."""
@@ -155,11 +182,87 @@ class Expressions:
             else:
                 return None
         constant = (start - sum(factors[v] * values[v] for v in factors)) % 2**64
+        compared = {v: set() for v in operations if self.definitions.get(v, "").startswith("icmp")}
         for number in range(TRIALS):
-            result, values = at(self.values(found, rng))
+            given = self.values(found, rng)
+            every = self.values_of(operations, given)
+            result, values = every[root], {**given, **{v: every[v] if v in every else self.value(o[0], v, given) for v, o in orders.items()}}
             if result != (constant + sum(factors[v] * values[v] for v in factors)) % 2**64:
                 return None
+            for v, seen in compared.items():
+                seen.add(every[v])
+        same = set()
+        for v, seen in compared.items():
+            if len(seen) == 1 and not self.random(v) and not self.constant(v):
+                other = self.flipped(v, seen.pop(), rng)
+                if other is None:
+                    same.add(v)
+                for number in range(8 if other else 0):
+                    result, values = at({**self.values(found, rng), **other})
+                    if result != (constant + sum(factors[v] * values[v] for v in factors)) % 2**64:
+                        return None
+        if same:
+            self.set_free(same)
+            again = self.sum(root, derived)
+            self.set_free(set())
+            return again and self.sum_of_kept(again, (constant, {v: f for v, f in factors.items() if f}))
         return constant, {v: f for v, f in factors.items() if f}
+
+    def constant(self, v):
+        """Whether a condition is the same for all values of the few bits that it depends on."""
+        narrow = [w for w in self.order(v)[0] if w != v and re.match(r"trunc ", self.definitions[w]) and self.parse(w)[2] <= 8]
+        operations, inputs = self.order(v, narrow)
+        widths = [self.width_of(w) for w in inputs]
+        if sum(widths) > 12:
+            return False
+        seen = set()
+        for bits in range(2 ** sum(widths)):
+            given = {}
+            for w, n in zip(inputs, widths):
+                given[w], bits = bits % 2**n, bits >> n
+            seen.add(self.value(operations, v, given))
+        return len(seen) == 1
+
+    def flipped(self, v, value, rng):
+        """Values of the inputs of a comparison that make it differ from a value, or None."""
+        operations, inputs = self.order(v)
+        numbers = {int(c) for w in operations for c in re.findall(r"(?<![\w%.])-?\d+(?![\w.])", self.definitions[w])}
+        special = sorted({m + by for k in (0, 2**63, *numbers) for m in (k, -k) for by in (-2, -1, 0, 1, 2)})
+        for number in range(TRIALS * 2):
+            about = rng.choice(special)
+            given = self.values(inputs, rng)
+            for w in inputs:
+                if not self.choices(w) and rng.random() < 0.8:
+                    given[w] = (about if rng.random() < 0.5 else rng.choice(special)) % 2 ** self.width(w)
+            if self.value(operations, v, given) != value:
+                return given
+        return None
+
+    def depends(self, v, on):
+        """Whether a value changes with some of its inputs, the others being the same."""
+        operations, inputs = self.order(v)
+        rng = random.Random(1)
+        for number in range(TRIALS):
+            given = self.values(inputs, rng)
+            other = self.values(inputs, rng)
+            if self.value(operations, v, given) != self.value(operations, v, {**given, **{w: other[w] for w in on}}):
+                return True
+        return False
+
+    def set_free(self, comparisons):
+        for v in self.free | comparisons:
+            self.parsed.pop(v, None)
+        self.free = self.free | comparisons if comparisons else set()
+
+    def sum_of_kept(self, one, other):
+        return one if one == other else None
+
+    def random(self, v):
+        """Whether a comparison is of the size of a hash: that hardly ever is small, or large."""
+        m = ICMP.match(self.definitions[v])
+        if m[1] in ("eq", "ne"):
+            return False
+        return any(re.match(r"mul (?:nuw |nsw )*i64 \S+, -?\d{11,}$", self.definitions.get(w, "")) for o in m.groups()[2:] for w in self.order(o)[0])
 
     def small(self, root):
         """Values that a sum may be of, computed from few others: like a length of 16 bits."""
@@ -187,7 +290,7 @@ def simplify(ir, name):
             expressions.definitions["%chain." + p[1:]] = "chain"
             expressions.parsed["%chain." + p[1:]] = (lambda *a: sum(a)), terms, 64, 64
             wanted.append("%chain." + p[1:])
-    found = {}
+    found, tag = {}, next(SERIAL)
     for v in dict.fromkeys(wanted):
         if expressions.parse(v) is None or len(expressions.order(v)[0]) < LEAST:
             continue
@@ -205,7 +308,8 @@ def simplify(ir, name):
             constant, factors = found[chain]
             last, by = chains[m[1]]
             for number, (v, factor) in enumerate(factors.items()):
-                p = f"%sum.{m[1][1:]}.{number}"
+                p = f"%sum{tag}.{m[1][1:]}.{number}"
+                v = expressions.as_wide(v, p, out)
                 out += [f"  {p}.f = mul i64 {v}, {factor if factor < 2**63 else factor - 2**64}", f"  {p} = getelementptr i8, ptr {last}, i64 {p}.f"]
                 last = p
             total = (constant + by) % 2**64
@@ -214,9 +318,78 @@ def simplify(ir, name):
             constant, factors = found[m[1]]
             last = str(constant if constant < 2**63 else constant - 2**64)
             for number, (v, factor) in enumerate(factors.items()):
-                p = f"%sum.{m[1][1:]}.{number}"
+                p = f"%sum{tag}.{m[1][1:]}.{number}"
+                v = expressions.as_wide(v, p, out)
                 out += [f"  {p}.f = mul i64 {v}, {factor if factor < 2**63 else factor - 2**64}", f"  {p} = add i64 {p}.f, {last}"]
                 last = p
             line = f"  {m[1]} = add i64 {last}, 0"
         out.append(line)
     return before + "\n".join(out) + "\n" + after, len(found)
+
+
+NEAR = 160  # sets of values that a comparison is tried with
+MOST_VALUES = 24  # that it may be of
+
+
+def comparison(expressions, x, n):
+    """(operator, a, b) if the sign of x, of n bits, is set where a is less than b, else None; for
+    `not less`, the operator is that of b and a."""
+    operations, inputs = expressions.order(x)
+    if len(operations) < 2 or not 0 < len(inputs) <= 4:
+        return None
+    sized = {v: expressions.width_of(v) for v in (*inputs, *operations)}
+    values = [v for v in (*inputs, *operations) if v != x and sized[v] == n][:MOST_VALUES]
+    numbers = {int(c) for v in operations for c in re.findall(r"(?<![\w%.])-?\d+(?![\w.])", expressions.definitions[v])}
+    numbers = sorted({(m + by) % 2**n for k in numbers for m in (k, -k) for by in (-1, 0, 1)} | {0}, key=lambda k: min(k, 2**n - k))[:MOST_VALUES]
+    rng, columns, signs = random.Random(1), {v: [] for v in values}, []
+    for number in range(NEAR):
+        given, pool = {}, [rng.getrandbits(64), rng.getrandbits(8), 2**63, 2 ** (n - 1), *numbers]
+        about = rng.choice(pool)
+        for v in inputs:
+            few = expressions.choices(v)
+            given[v] = (rng.choice(few) if few else rng.choice((about, about, rng.choice(pool), rng.getrandbits(64))) + rng.randrange(-2, 3)) % 2 ** sized[v]
+        found = expressions.values_of(operations, given)
+        signs.append(found[x] >> (n - 1) & 1)
+        for v in values:
+            columns[v].append(found[v])
+    if len(set(signs)) == 1:
+        return None
+    columns |= {str(to_signed(k, n)): [k] * NEAR for k in numbers}
+    for a, b in itertools.permutations(columns, 2):
+        if a.startswith("%") or b.startswith("%"):
+            for how in ("ult", "slt"):
+                less = [int(COMPARE[how](p, q, n)) for p, q in zip(columns[a], columns[b])]
+                if less == signs:
+                    return how, a, b
+                if all(p != q for p, q in zip(less, signs)):
+                    return how[0] + "ge", a, b
+    return None
+
+
+def comparisons(ir, name):
+    """(the IR with comparisons in place of the arithmetic of their flags, how many)"""
+    before, lines, after = split_function(ir, name)
+    expressions, found, out, tag = Expressions(lines), {}, [], next(SERIAL)
+    for line in lines:
+        m = re.match(r"\s+(%[\w.$-]+) = icmp (slt|sgt) i(\d+) (%[\w.$-]+), (0|-1)$", line)
+        shift = re.match(r"\s+(%[\w.$-]+) = lshr (?:exact )?i(\d+) (%[\w.$-]+), (\d+)$", line)
+        if m and (m[2] == "slt") == (m[5] == "0"):
+            x, n, negative = m[4], int(m[3]), m[2] == "slt"
+        elif shift and int(shift[4]) == int(shift[2]) - 1:
+            x, n, negative = shift[3], int(shift[2]), True
+        else:
+            out.append(line)
+            continue
+        if x not in found:
+            found[x] = comparison(expressions, x, n)
+        if found[x] is None:
+            out.append(line)
+            continue
+        how, a, b = found[x]
+        if not negative:
+            how = {"ult": "uge", "slt": "sge", "uge": "ult", "sge": "slt"}[how]
+        v = m[1] if m else shift[1]
+        out.append(f"  {v if m else f'%is{tag}.{v[1:]}'} = icmp {how} i{n} {a}, {b}")
+        if shift:
+            out.append(f"  {v} = zext i1 %is{tag}.{v[1:]} to i{n}")
+    return before + "\n".join(out) + "\n" + after, sum(a != b for a, b in zip(lines, out)) and sum(f is not None for f in found.values())
