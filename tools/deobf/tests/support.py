@@ -187,15 +187,18 @@ def run_function(image, rva, state, memory, went=None, limit=2_000_000):
     uc.reg_write(ux.UC_X86_REG_EFLAGS, 2 | sum(state[name] << bit for name, bit in check_lift.EFLAGS.items()))
     uc.msr_write(check_lift.GS_BASE, state["gs"])
     uc.msr_write(check_lift.FS_BASE, check_lift.FS)
-    if went:
-        last = [None]
+    last = [None]
 
-        def step(uc, address, size, data):
-            if last[0] in went:
-                went[last[0]].add(address - image.base)
-            last[0] = address - image.base
+    def step(uc, address, size, data):
+        before = last[0] is not None and image.insn(last[0])
+        if before and before.mnemonic == "smsw":  # the CR0 that the lift reads: Unicorn's has no PG
+            op = before.raw.operands[0]
+            uc.reg_write(getattr(ux, f"UC_X86_REG_{before.raw.reg_name(op.reg).upper()}"), check_lift.CR0 & (1 << 8 * op.size) - 1)
+        last[0] = address - image.base
+        if went and before and before.rva in went:
+            went[before.rva].add(address - image.base)
 
-        uc.hook_add(UC_HOOK_CODE, step)
+    uc.hook_add(UC_HOOK_CODE, step)
     try:
         uc.emu_start(image.base + rva, BACK, count=limit)
     except UcError:

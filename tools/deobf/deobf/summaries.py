@@ -205,7 +205,7 @@ class Summaries:
                 if facts is None or facts.rsp is None:
                     return False, f"rsp is not known at {leader:#x}"
                 machine, _ = resolver.run_once([leader], "none")
-                if machine.stack_offset(machine.ctx.getRegisterAst(machine.ctx.registers.rsp)) != 0:
+                if machine.stack_offset(machine.ctx.getRegisterAst(machine.ctx.registers.rsp)) != 8:  # the ret ran
                     return False, f"rsp at the ret at {last.rva:#x} is not where it was at the entry"
         return True, None
 

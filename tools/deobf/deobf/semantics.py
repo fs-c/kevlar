@@ -460,6 +460,8 @@ class Machine:
     def knows_wide(self, insn):
         """Whether the run has written what an instruction reads of ymm and zmm registers above
         their xmm part, which is all that is followed from block to block; notes what it writes."""
+        if insn.mnemonic[0] != "v":
+            return True
         if insn.mnemonic == "vzeroupper":
             self.wide.clear()
             return True
@@ -472,7 +474,7 @@ class Machine:
                     known &= self.wide.get(f"xmm{name[3:]}", 0) >= bits
                 if number == 0:
                     written[f"xmm{name[3:]}"] = bits
-            elif number == 0 and name[:3] == "xmm" and insn.mnemonic[0] == "v":
+            elif number == 0 and name[:3] == "xmm":
                 written[name] = 0  # it clears the rest, which Triton may not do
         self.wide.update(written if known else {})
         return known

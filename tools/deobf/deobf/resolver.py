@@ -51,6 +51,7 @@ class Resolver:
         self.conditions = {}  # leader of a block that ends with a computed jump: what decides it, or None
         self.exactly = set()  # leaders whose branch or jump was settled with exact products
         self.chunked = False  # whether a block calls a chunk: then a ret may return within the function
+        self.elsewhere = {}  # leader of a block that ends with a ret: (Facts, targets of its calls, what returns_within found)
         self.returns = set()  # the addresses that calls of chunks push
         self.tailcalls = {}  # leader of a block whose jump is a call: (callee, where it returns to)
         self.partly = True  # whether explore() goes on along the ways of jumps that settle_partly finds
@@ -132,16 +133,20 @@ class Resolver:
 
     def returns_within(self, leader, proven=False):
         """Whether the ret that ends a block may go somewhere other than to the function's caller:
-        where the function calls chunks, unless the facts put rsp back where it was at the entry.
-        With proven, whether the facts show that it does: rsp is not where it was."""
-        if not self.chunked:
-            return False
+        where the facts say that rsp is not where it was at the entry (code can push an address
+        and return to it), and where they do not say and the function calls chunks. With proven,
+        only the former."""
         facts = self.facts.get(leader)
         if facts is None or facts.rsp is None:
-            return not proven
-        machine, _ = self.run_once([leader], "all")  # with the ret: it pops the return address
-        offset = machine.stack_offset(machine.ctx.getRegisterAst(machine.ctx.registers.rsp))
-        return offset is None or not machine.framed or offset != 8
+            return self.chunked and not proven
+        calls = tuple(self.results.get((leader, i), ((), None)) for i, insn in enumerate(self.block(leader).insns[:-1]) if insn.mnemonic == "call")
+        known = self.elsewhere.get(leader)
+        if known is None or known[0] != facts or known[1] != calls:
+            machine, _ = self.run_once([leader], "all")  # with the ret: it pops the return address
+            offset = machine.stack_offset(machine.ctx.getRegisterAst(machine.ctx.registers.rsp))
+            pops = self.block(leader).insns[-1].raw.operands
+            known = self.elsewhere[leader] = facts, calls, offset is None or not machine.framed or offset != 8 + (pops[0].imm if pops else 0)
+        return known[2]
 
     def returns_of(self, leader):
         """Where the ret that ends a block may return to, if it is that of a chunk: after the
@@ -285,7 +290,7 @@ class Resolver:
                     return returns
         self.havocked.update(machine.havocked)
         insn = block.insns[stop]
-        if index is None and block.kind == "ret" and self.chunked:
+        if index is None and block.kind == "ret":
             machine.ctx.setConcreteRegisterValue(machine.ctx.registers.rip, self.image.base + insn.rva)
             machine.prepare_read(machine.ctx.getConcreteRegisterValue(machine.ctx.registers.rsp), 8, False)
             node = machine.ctx.getMemoryAst(MemoryAccess(machine.ctx.getConcreteRegisterValue(machine.ctx.registers.rsp), 8))
@@ -993,7 +998,8 @@ class Resolver:
         """Drops what was found for a ret before the Facts showed that it returns to the
         function's caller: it is no jump then. True if there was one."""
         stale = [point for point, (_, status) in self.results.items()
-                 if self.blocks[point[0]].kind == "ret" and status not in (*DONE, "returns") and not self.returns_within(point[0])]
+                 if self.blocks[point[0]].kind == "ret" and self.point_insn(point)[1].startswith("ret")
+                 and status not in (*DONE, "returns") and not self.returns_within(point[0])]
         for point in stale:
             for known in (self.results, self.used, self.settled_with):
                 known.pop(point, None)

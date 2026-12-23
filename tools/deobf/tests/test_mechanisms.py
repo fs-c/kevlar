@@ -9,6 +9,7 @@ from support import function
 
 from deobf import analysis, lift, resolve
 from deobf.image import Image
+from deobf.resolver import Resolver
 
 
 def wrong(why):
@@ -104,6 +105,31 @@ def test_return_of_a_function_with_chunks(program):
         function("f", "sub rsp, 0x20\n call chunk\n jmp r8\n int3\nback: add rsp, 0x20\nend: ret")
         + function("chunk", "lea r8, [rip + back]\n lea eax, [rcx + 2*rcx]\n ret"))
     assert p.targets(p.resolve("f"), "end") is None
+
+
+def test_facts_settle_with_an_open_call_before_a_return(program):
+    """What is found again in each round must not count as a change: after MAX_ROUNDS, the facts are dropped."""
+    p = program(function("f", "push rbx\n sub rsp, 0x20\n test ecx, ecx\n je .La\n inc ecx\n.La: call qword ptr [r9]\n add rsp, 0x20\n pop rbx\n ret"))
+    resolver = Resolver(p.image, 500)
+    rounds, refine = [], resolver.refine
+    resolver.refine = lambda pending: rounds.append(refine(pending)) or rounds[-1]
+    resolver.explore([p.symbols["f"]])
+    assert rounds[-1] is False and len(rounds) < 4
+
+
+def test_return_to_a_pushed_address(program):
+    p = program(function("f", "push rbx\n lea rbx, [rip + back]\n push rbx\n jmp shared\nback: add eax, 1\n pop rbx\n ret\nshared: lea eax, [rcx + 2*rcx]\nsite: ret"))
+    assert p.targets(p.resolve("f"), "site") == ({"back"}, "proven")
+    agrees(p, "f")
+
+
+def test_callee_that_returns_to_a_pushed_address(program):
+    """It gives rsp back, which the call needs no check for."""
+    p = program(function("f", "sub rsp, 0x28\n call g\n add rsp, 0x28\n ret")
+                + function("g", "lea r10, [rip + back]\n push r10\n jmp shared\nback: add eax, 1\n ret\nshared: lea eax, [rcx + 2*rcx]\n ret"))
+    p.resolve("f")
+    agrees(p, "f")
+    assert p.lifted("f").count("@assumption_failed(") == 2  # declared, and for DF at the entry
 
 
 THUNK = (function("f", "push r12\n sub rsp, 0x20\nenter: call thunk\nsite: jmp r12\n int3\nback: add eax, 5\n add rsp, 0x20\n pop r12\n ret")
