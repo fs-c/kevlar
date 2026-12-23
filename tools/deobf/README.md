@@ -127,7 +127,7 @@ at those behind it: `--patience S` ends that S seconds after starting from an en
 | --------------------------- | ---------------------------------------------------------------- |
 | `proven`                    | it goes to one of these targets and nowhere else                 |
 | `import`                    | a call or tail call through the import table                     |
-| `pointer`                   | a tail call through a pointer kept in a global, or that a call returned |
+| `pointer`                   | a tail call through a pointer kept in a global, that a call returned, or that a register had at the entry |
 | `not code`                  | the only value it can have is outside the driver's code          |
 | `depends on unknown values` | the targets depend on values from before the paths it looked at  |
 | `partial`                   | it goes to one of these targets, or to a place that is not known: some ways into the block prove them (or `feedback` found them), and `lift` compares the address with them |
@@ -142,7 +142,9 @@ wherever it goes, the function ends there and its caller goes on. The driver loo
 kernel routines it looked up in a table in `.data` and jumps through it (`add rsp, 0x48; jmp
 [KeReleaseMutex]`); a quarter of the jumps that `--all` had left open were these, and 148 of its
 945 incomplete entries had no others. Or it jumps to what a call has just returned, once it has
-freed its frame (`call FIND; add rsp, 0x38; jmp rax`). `summaries` takes them for returns, of a callee that is not
+freed its frame (`call FIND; add rsp, 0x38; jmp rax`). Or it is a piece that several functions
+share, which gives all registers back and jumps to the one that each of them put an address in
+(`push rax; ...; pop rax; jmp rdi`): on its own it goes to no place that is known. `summaries` takes them for returns, of a callee that is not
 known.
 
 ### Chunks

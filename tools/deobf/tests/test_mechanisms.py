@@ -45,7 +45,7 @@ def test_two_targets_and_their_condition(program):
 
 
 def test_unknown_target_stays_open(program):
-    p = program(function("f", "site: jmp rcx"))
+    p = program(function("f", "mov rcx, qword ptr [rcx]\nsite: jmp rcx"))
     assert p.targets(p.resolve("f"), "site") == (set(), "depends on unknown values")
 
 
@@ -173,6 +173,17 @@ def test_tail_call_to_what_a_call_returned(program):
     p = program(function("f", "call find\n nop\nsite: jmp rax") + find)
     assert p.targets(p.resolve("f"), "site")[1] != "pointer"
     p = program(function("f", "sub rsp, 0x38\n call find\n nop\nsite: jmp rax") + find)
+    assert p.targets(p.resolve("f"), "site")[1] != "pointer"
+
+
+def test_shared_piece_goes_where_a_register_says(program):
+    piece = "push rax\n push rdi\n sub rsp, 0x20\n test ecx, ecx\n jne other\n xor edi, edi\nother: add rsp, 0x20\n{0} pop rax\nsite: jmp rdi"
+    p = program(function("f", piece.format(" pop rdi\n")))
+    assert p.targets(p.resolve("f"), "site") == (set(), "pointer")
+    # With its frame still there, it may go on in the function, and what it changed is not what it was given.
+    p = program(function("f", piece.format("")))
+    assert p.targets(p.resolve("f"), "site")[1] != "pointer"
+    p = program(function("f", piece.format(" pop rdi\n add rdi, 8\n")))
     assert p.targets(p.resolve("f"), "site")[1] != "pointer"
 
 

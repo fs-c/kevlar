@@ -11,7 +11,7 @@ from capstone import x86_const as cx
 from triton import AST_NODE, SOLVER_STATE, MemoryAccess
 
 from .image import Image, direct_target, is_branch, is_chunk_call
-from .semantics import CALLEE_SAVED, ENTRY, FLAGS, GENERAL, LEAVES, XMM, Facts, Machine
+from .semantics import CALLEE_SAVED, ENTRY, FLAGS, GENERAL, LEAVES, XMM, Facts, Machine, entry_of
 
 DONE = ("proven", "import", "pointer")
 MAX_BLOCK = 3000  # instructions, but for direct jumps: the entry of a program can be a chain of 65536
@@ -346,6 +346,17 @@ class Resolver:
         if where is None or not self.image.flags(where) or self.image.is_constant(where) or where in self.image.imports:
             return False
         return self.at_entry_rsp(leader)
+
+    def leaves_to_given(self, leader):
+        """Whether the jump that ends a block leaves the function to an address that a register
+        had at the entry: the protector's functions share pieces that keep all registers, and
+        then go where the register that each function gives says. Not where the same jump is
+        known to go on in the function from another block."""
+        if self.block(leader).kind != "jump" or not self.at_entry_rsp(leader):
+            return False
+        if any(self.blocks[l].site == self.blocks[leader].site and found for (l, _), (found, _) in self.results.items() if l in self.blocks):
+            return False
+        return entry_of(self.run_once([leader], "all")[1], 64) is not None
 
     def leaves_to_returned(self, leader, longest=4):
         """Whether the jump that ends a block leaves the function to an address that a call
@@ -854,9 +865,10 @@ class Resolver:
 
     def settle_partly(self, pending):
         """Takes what is known of the computed jumps that are not proven, once nothing else
-        changes: the targets of the ways into the block along which they are. The status is
-        "partial": lift compares the address with the targets, and stops where it is none of
-        them. True if that found a target."""
+        changes: that they leave to an address from the entry, which could go on in the function
+        of a caller, so summaries do not count on it, or the targets of the ways into the block
+        along which they are. Then the status is "partial": lift compares the address with the
+        targets, and stops where it is none of them. True if that found a target."""
         changed = False
         late = self.patience is not None and time.time() - self.started > self.patience
         for leader, index in sorted(pending) if self.partly and not late else []:
@@ -864,6 +876,9 @@ class Resolver:
                 continue
             known = self.partial.get(leader, [])
             targets = sorted(self.proven_ways(leader) | set(known))
+            if not targets and self.leaves_to_given(leader):
+                self.results[leader, index] = [], "pointer"
+                pending.discard((leader, index))
             if targets != known:
                 self.partial[leader] = targets
                 self.results[leader, index] = targets, "partial"
