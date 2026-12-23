@@ -34,7 +34,7 @@ from capstone import x86_const as cx
 from triton import AST_NODE
 
 from .image import direct_target
-from .resolver import Resolver
+from .resolver import DONE, Resolver
 from .semantics import CALLEE_SAVED, FLAGS, GENERAL, KEPT, STACK, XMM, Machine, entry_of
 
 REGISTER_NAMES = GENERAL + ["rsp", "gs"] + XMM + FLAGS  # as lift.REGISTERS
@@ -107,6 +107,7 @@ class Summaries:
         if rva in self.explored:
             return self.explored[rva]
         resolver = Resolver(self.image, self.timeout, LIMIT, summaries=self, presume=self.presume)
+        resolver.partly = False  # every jump has to be proven here
         try:
             resolver.explore([rva])
         except Exception as error:  # noqa: BLE001 -- any failure means not proved
@@ -120,6 +121,8 @@ class Summaries:
             for target in resolver.successors(leader):
                 before[target].add(leader)
         ends = tail_jumps(resolver)
+        # A jump that may go to a place that is not known may return from there.
+        ends |= {l for l, (_, status) in resolver.jump_results().items() if status not in DONE and resolver.blocks[l].kind == "jump"}
         returning, stack = set(), [l for l, b in resolver.blocks.items() if b.kind == "ret" and not resolver.returns_within(l) or l in ends]
         while stack:
             leader = stack.pop()
