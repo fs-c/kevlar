@@ -88,7 +88,7 @@ def test_loop_of_64_passes_that_the_solver_decides(program):  # the lowest bit i
     resolver.enter_loop = None  # the summary is not needed
     machine, _ = resolver.run_once([p.symbols[n] for n in ("f", "loop", "after")], "none")
     assert not resolver.long_loops and passes.count([p.symbols["loop"]]) == 64
-    assert len(machine.path) == 2  # what a pass is shown to do is not added to it
+    assert len(machine.path) == 64  # with what each pass was proved to do, which helps to solve what follows
     assert p.targets(p.resolve("f"), "site") == ({"there"}, "proven")
     agrees(p, "f")
 

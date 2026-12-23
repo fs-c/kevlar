@@ -736,6 +736,9 @@ class Resolver:
         # What the rest of the path says is not needed: without it more is possible, at most.
         solve = lambda side: machine.ctx.getModel(ast.land([ast.equal(ast.bvtrue(), ast.bvtrue()), *machine.related(rip), side]), True)[1]
         possible, solved = False, 0  # whether some state is known to take the path so far
+        # What the passes were proved to do. It follows from the path, and would only make the
+        # queries here longer, but later ones, of where a jump goes, are solved faster with it.
+        proved = []
         for _ in range(MAX_PASSES):
             if solved == (MAX_SOLVED_AGAIN if leader in self.long_loops else MAX_SOLVED):
                 self.long_loops.add(leader)
@@ -743,6 +746,7 @@ class Resolver:
             rip = self.run_path(machine, [leader])
             if not rip.isSymbolized():
                 if rip.evaluate() != self.image.base + leader:
+                    machine.path += proved
                     machine.require(rip, self.image.base + exit_to)
                     return
                 continue
@@ -751,12 +755,15 @@ class Resolver:
             # Where it cannot leave, all states that take the path go round.
             goes_round = SOLVER_STATE.SAT if possible and leaves == SOLVER_STATE.UNSAT else solve(ast.equal(rip, loop))
             if goes_round == SOLVER_STATE.UNSAT and leaves == SOLVER_STATE.SAT:
+                machine.path += proved
                 machine.require(rip, self.image.base + exit_to)
                 return
             if leaves == SOLVER_STATE.UNSAT and goes_round == SOLVER_STATE.SAT:
-                possible = True  # and the path says already that it goes round
+                proved.append(ast.equal(rip, loop))
+                possible = True
                 continue
             break
+        machine.path += proved
         # The state is at the head, or has left: the summary covers both, as what the loop
         # keeps was the same a pass before.
         values = self.enter_loop(machine, summary)
