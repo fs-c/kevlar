@@ -55,7 +55,7 @@ from pathlib import Path
 
 import pefile
 from capstone import x86_const as cx
-from triton import AST_NODE, EXCEPTION, MODE, SOLVER_STATE, Instruction, MemoryAccess
+from triton import AST_NODE, MODE, SOLVER_STATE, Instruction, MemoryAccess
 
 from . import abi, analysis, plugin, predicates
 from .image import Image, direct_target
@@ -233,8 +233,8 @@ class Segment(Machine):
         if not self.has_semantics(insn):
             raise LiftError(f"{insn.mnemonic} {insn.ops} is not modeled")
         if not self.model(insn):
-            inst = Instruction(self.image.base + insn.rva, insn.bytes)
-            if self.ctx.processing(inst) != EXCEPTION.NO_FAULT:
+            inst = self.process(insn)
+            if inst is None:
                 raise LiftError(f"Triton cannot run {insn.mnemonic} {insn.ops}")
             # Accesses that were not foreseen would read made-up values or lose stores.
             for kind, seen, foreseen in (

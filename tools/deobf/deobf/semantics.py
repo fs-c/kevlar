@@ -1,5 +1,6 @@
 """Symbolic execution of the driver's instructions with Triton, and where Triton's semantics are
-replaced by our own: rotates, rep, smsw, psadbw, packed shifts and undefined flags."""
+replaced by our own: rotates, rep, smsw, psadbw, packed shifts, undefined flags, and what
+Machine.correct lists."""
 
 import collections
 import random
@@ -23,6 +24,8 @@ PACKED_SHIFTS = {f"ps{d}{w}" for d in ("ll", "rl", "ra") for w in "wdq"}
 STRING_OPS = ("movs", "stos", "lods", "scas", "cmps", "ins", "outs")
 MAX_REPEAT = 4096
 ROTATES = {"rol", "ror", "rcl", "rcr"}
+HIGH_BYTES = ("ah", "bh", "ch", "dh")
+SETS_PARITY = {"adc", "add", "and", "cmp", "cmpxchg", "dec", "inc", "neg", "or", "sar", "sbb", "shl", "shr", "sub", "test", "xadd", "xor"}
 UNDEFINED_FLAGS = {
     **dict.fromkeys(("and", "or", "xor", "test"), ["af"]),
     **dict.fromkeys(("imul", "mul"), ["sf", "zf", "af", "pf"]),
@@ -366,8 +369,7 @@ class Machine:
             self.undefined_flags(insn)
             return None
         hide = self.abstract == "all" or self.abstract == "hashes" and self.multiplies_by_constant(insn)
-        inst = Instruction(self.image.base + insn.rva, insn.bytes)
-        if self.ctx.processing(inst) != EXCEPTION.NO_FAULT:
+        if self.process(insn) is None:
             self.unsupported(insn, stores)
         elif insn.mnemonic in ("imul", "mul") and hide:
             for reg in raw.regs_access()[1]:
@@ -378,6 +380,60 @@ class Machine:
         for address, size in stores:
             self.known.update(byte_range(address, size))
         return None
+
+    def process(self, insn):
+        """Runs an instruction with Triton, and puts right what it gets wrong. Triton's
+        Instruction, or None where it cannot run it."""
+        ops = insn.raw.operands
+        high = insn.mnemonic in SETS_PARITY and ops[0].type == cx.X86_OP_REG and insn.raw.reg_name(ops[0].reg) in HIGH_BYTES
+        before = self.compared(insn) if high else None
+        inst = Instruction(self.image.base + insn.rva, insn.bytes)
+        if self.ctx.processing(inst) != EXCEPTION.NO_FAULT:
+            return None
+        self.correct(insn, high, before)
+        return inst
+
+    def compared(self, insn):
+        """What an instruction that only compares a register sets the flags from, and PF before
+        an instruction: nodes."""
+        ast, ops = self.ctx.getAstContext(), insn.raw.operands
+        value = lambda name: self.ctx.getRegisterAst(getattr(self.ctx.registers, name))
+        result, first = None, value(insn.raw.reg_name(ops[0].reg))
+        if insn.mnemonic in ("cmp", "test"):
+            if ops[1].type == cx.X86_OP_REG:
+                second = value(insn.raw.reg_name(ops[1].reg))
+            elif ops[1].type == cx.X86_OP_IMM:
+                second = ast.bv(ops[1].imm & 0xFF, 8)
+            else:
+                second = self.ctx.getMemoryAst(MemoryAccess(self.address(insn, ops[1].mem)[0], 1))
+            result = ast.bvsub(first, second) if insn.mnemonic == "cmp" else ast.bvand(first, second)
+        elif insn.mnemonic == "cmpxchg":
+            result = ast.bvsub(value("al"), first)
+        return result, value("pf")
+
+    def correct(self, insn, high, before):
+        """Triton takes PF from the low byte of the whole register where the result is in ah,
+        bh, ch or dh; keeps the upper half of the register for movsd from memory and movq
+        between registers, which clear it; and leaves the flags as they are for popcnt."""
+        ast, ops, regs = self.ctx.getAstContext(), insn.raw.operands, self.ctx.registers
+        if high:
+            result, parity = before
+            if result is None:
+                result = self.ctx.getRegisterAst(getattr(regs, insn.raw.reg_name(ops[0].reg)))
+            even = ast.bv(1, 1)
+            for bit in range(8):
+                even = ast.bvxor(even, ast.extract(bit, bit, result))
+            if insn.mnemonic in ("sar", "shl", "shr"):
+                even = ast.ite(ast.equal(self.masked_count(insn, 8), ast.bv(0, 8)), parity, even)
+            self.flag_writes({"pf": even})
+        elif insn.mnemonic == "popcnt":
+            result = self.ctx.getRegisterAst(getattr(regs, insn.raw.reg_name(ops[0].reg)))
+            zero = ast.ite(ast.equal(result, ast.bv(0, result.getBitvectorSize())), ast.bv(1, 1), ast.bv(0, 1))
+            self.flag_writes({"zf": zero, **{f: ast.bv(0, 1) for f in FLAGS if f != "zf"}})
+        elif (insn.mnemonic, ops[1].type if len(ops) == 2 else None) in (("movsd", cx.X86_OP_MEM), ("movq", cx.X86_OP_REG)) and ops[0].type == cx.X86_OP_REG:
+            reg = getattr(regs, insn.raw.reg_name(ops[0].reg))
+            if reg.getBitSize() == 128:
+                self.write_register(insn, reg, ast.zx(64, ast.extract(63, 0, self.ctx.getRegisterAst(reg))))
 
     def has_semantics(self, insn):
         """Whether this file or Triton knows what an instruction does, for all values.
@@ -424,7 +480,7 @@ class Machine:
         if ops[-1].type == cx.X86_OP_IMM:
             return ast.bv(ops[-1].imm & mask, bits)
         count = self.ctx.getRegisterAst(getattr(self.ctx.registers, insn.raw.reg_name(ops[-1].reg)))
-        return ast.bvand(ast.zx(bits - 8, count), ast.bv(mask, bits))
+        return ast.bvand(ast.zx(bits - 8, count) if bits > 8 else count, ast.bv(mask, bits))
 
     def rotate(self, insn):
         """rol, ror, rcl and rcr of a register: Triton's CF is wrong for ror r8 by 8 and ror r16 by

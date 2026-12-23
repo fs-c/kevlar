@@ -15,10 +15,6 @@ FORMS = (Path(__file__).parent / "forms.txt").read_text(encoding="utf-8").splitl
 SIZE = 24
 # Wrong as of b1b9f19, each checked against a processor or the SDM: (pattern, example, why).
 KNOWN = [
-    (r"(adc|add|and|dec|inc|neg|or|sar|sbb|shl|shr|sub|xadd|xor|cmp|test|cmpxchg) [abcd]h\b", "add ah, 0x35", "PF is not that of the result in a high byte register"),
-    (r"movsd xmm\d+, qword ptr", "movsd xmm0, qword ptr [rdx]", "the upper half is kept, not cleared"),
-    (r"movq xmm\d+, xmm", "movq xmm0, xmm1", "the upper half is kept, not cleared"),
-    (r"popcnt", "popcnt rax, rbx", "the flags are kept"),
     (r"mov r\w+, [cd]r\d", "mov rax, cr4", "control and debug registers read as 0, a constant"),
     (r"mov \w+, [fg]s$", "mov ax, gs", "the selector is taken from the segment's base"),
 ]

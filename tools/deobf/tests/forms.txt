@@ -1390,7 +1390,6 @@ shl ah, 1
 shl ah, 3
 shl al, 6
 shl ax, 1
-shl bh, cl
 shl esi, cl
 shl r12, cl
 shl r14, 0xb
@@ -1470,3 +1469,19 @@ xor rcx, rdx
 xor si, 8
 xorps xmm1, xmm1
 xorps xmm1, xmm2
+sar ah, cl
+shl bh, cl
+shr ch, cl
+shr dh, 0x20
+cmp ch, byte ptr [rdx]
+test dh, byte ptr [rdx]
+test ah, ah
+cmp ah, bl
+cmpxchg bh, cl
+cmpxchg ah, ch
+xadd bh, ah
+adc dh, byte ptr [rcx]
+neg ch
+popcnt ax, bx
+popcnt eax, dword ptr [rcx]
+movq xmm3, xmm3
