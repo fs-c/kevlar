@@ -114,6 +114,12 @@ def test_sum_hidden_in_masks():  # x + y = (x ^ y) + 2 * (x & y), with noise
     assert changed == 1 and "mul i64 %rcx, 1" in ir and "mul i64 %rdx, 1" in ir and "r9" not in ir.split("%out = ")[1]
 
 
+def test_short_address_hidden_in_masks():  # (rcx ^ ~0x60) + (2 * rcx | 0xc0) + 1 = rcx + 0x60
+    body = "  %a = xor i64 %rcx, -97\n  %b = shl i64 %rcx, 1\n  %c = or i64 %b, 192\n  %p = getelementptr i8, ptr @ram, i64 %a\n  %q = getelementptr i8, ptr %p, i64 %c\n  %r = getelementptr i8, ptr %q, i64 1\n  %out = load i64, ptr %r"
+    ir, changed = linear.simplify("@ram = external global [0 x i8]\n" + FUNCTION.format(body), "sub_1000")
+    assert changed == 1 and re.search(r"%r = getelementptr i8, ptr %\S+, i64 96$", ir, re.M) and "mul i64 %rcx, 1" in ir
+
+
 def test_sum_with_a_term_for_one_value_is_none():  # rcx + rdx, but for rcx == 0x1234567812345678
     body = "  %is = icmp eq i64 %rcx, 1311768465173141112\n  %a = xor i64 %rcx, %rdx\n  %b = and i64 %rcx, %rdx\n  %c = shl i64 %b, 1\n  %d = add i64 %a, %c\n  %e = select i1 %is, i64 5, i64 0\n  %f = xor i64 %e, 7\n  %g = xor i64 %f, 7\n  %out = add i64 %d, %g"
     assert linear.simplify(FUNCTION.format(body), "sub_1000")[1] == 0

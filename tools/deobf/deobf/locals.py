@@ -333,7 +333,7 @@ def split(ir, name, rsp):
         m = re.search(r" call i64 \(\.\.\.\) @\"?([\w.!?$]+)\"?\((.*)\)", line)
         if not m:
             continue
-        parts = m[2].split(", ")
+        parts = m[2].split(", ") if m[2] else []
         for number, part in enumerate(parts):
             base, terms, offset = addresses.pointer(part.split()[-1])
             if part.startswith("ptr") and base == "%frame" and not terms and 0 <= offset < FRAME + ABOVE:

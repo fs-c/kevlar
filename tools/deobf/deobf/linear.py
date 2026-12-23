@@ -21,6 +21,7 @@ from .locals import DEFINITION, SERIAL, Addresses, split_function
 
 TRIALS = 200
 LEAST = 6  # operations that an expression has to have for this to look at it
+LEAST_ADDRESS = 4  # and an address: one that is not understood keeps all that is on the stack
 MOST_INPUTS = 10
 WIDTHS = re.compile(r"i(\d+)")
 BINARY = {
@@ -292,7 +293,7 @@ def simplify(ir, name):
             wanted.append("%chain." + p[1:])
     found, tag = {}, next(SERIAL)
     for v in dict.fromkeys(wanted):
-        if expressions.parse(v) is None or len(expressions.order(v)[0]) < LEAST:
+        if expressions.parse(v) is None or len(expressions.order(v)[0]) < (LEAST_ADDRESS if v.startswith("%chain.") else LEAST):
             continue
         small = expressions.small(v)
         for derived in itertools.chain([()], ((s,) for s in small), itertools.combinations(small, 2)):
