@@ -457,6 +457,17 @@ after it, and an access that may or may not be in the frame, at an offset not kn
 run time. This rests on assumptions the default does not make: that callees touch no more of the
 caller's stack (the Windows x64 ABI), and that resolve's facts give rsp.
 
+`--lend-frame` keeps the frame its own where a call is given an address of it in a register
+(0x13e5 gives `&local`, entry-184, to a kernel routine at 0xd1f14): such a call sees all of the
+frame, copied to `@ram` before it and back after it, may leave addresses of the frame in any of its
+slots, and gives back registers that may hold one (`memset` gives back what it was given). This
+assumes what the ABI does not say: that the callee leaves no address of the frame in memory
+outside it, that is keeps none after it returns. 0x13e5 needs claims as well (`frame-claims
+--lend-frame`): with them, and its presumptions trusted, its main function has 2016 instructions
+after `-O2` (3719 in all), against 2394 (4236) with the shared frame; checked, 3780 (24.4k) against
+4177 (22.9k). `check-frame --lend-frame --frame-claims` agrees in 32 of 32 trials. 0x7e940 still
+escapes: it stores a byte of a value that may be an address of the frame outside it.
+
 The protector adds values computed from the hashes of earlier blocks to addresses of the stack,
 so some offsets cannot be followed: in 0x13e5, 8 accesses and the values a few registers hold. An
 access that chooses at run time makes LLVM keep every store to the frame, and such a value that
@@ -497,6 +508,7 @@ compare equals its 64-bit constant. For 0x7e940 its main function has 2.4k instr
 | DF is clear at the entry                                     | checked: `@assumption_failed(ENTRY)`    |
 | the targets of computed jumps                                | proved by `resolve`, else a `switch` to `%unknown` or `@jump_unresolved` |
 | `--own-frame`: callees touch 0x100 bytes of the caller's stack, rsp is what resolve's facts say | assumed |
+| `--lend-frame`: a callee given an address of the frame keeps none after it returns | assumed |
 | `--frame-claims`: where accesses and values of the stack whose offset `lift` cannot follow go, as `frame-claims` found in runs | checked: `@assumption_failed(LEADER)` |
 
 ## check-frame

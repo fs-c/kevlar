@@ -1,6 +1,6 @@
 """Lifts a function of an obfuscated driver to LLVM IR, along the jumps that resolve found.
 
-Usage: python -m deobf lift [--opt] [--no-outline] [--own-frame] [--keep-hashes] [--trusted FILE] [-o FILE] DRIVER JUMPS RVA
+Usage: python -m deobf lift [--opt] [--no-outline] [--own-frame] [--lend-frame] [--keep-hashes] [--trusted FILE] [-o FILE] DRIVER JUMPS RVA
 
 JUMPS is a file from resolve --json that covers the function at RVA, or from points -o. A branch
 that points presumes to go one way is still a branch on its condition, but its other side goes
@@ -394,10 +394,18 @@ class Frame:
     the frame costs nothing that the code does not need: the address or value. Accesses that no
     run made stay "either". With probe (frame_claims), every such access and value is claimed
     to be outside the frame for the analysis, and lift writes probes of them instead of checks.
+
+    With lend (lift --lend-frame), an address of the frame in a register at a call does not make
+    it escape: the callee sees all of the frame, copied to @ram before the call and back after it,
+    may leave addresses of it in any slot, and gives back registers that may hold one (memset
+    gives back what it was given). This assumes that it leaves none in memory outside the frame,
+    that is that it keeps none after it returns.
     """
 
-    def __init__(self, facts, claims=None, probe=False):
+    def __init__(self, facts, claims=None, probe=False, lend=False):
         self.facts = facts
+        self.lend = lend
+        self.lent = False  # at the current call: an address of the frame is in a register
         self.claims = claims  # {"accesses": {rva: "outside" or offset}, "in_frame": [value keys]}, or None
         self.probe = probe
         self.site = None  # the RVA of the instruction of the current access
@@ -615,17 +623,22 @@ class Frame:
         registers that may hold one, at an offset not known, are claimed not to: returned, for
         lift to check."""
         claimed = [r for r, o in self.derived.items() if r != "rsp" and o is None and self.claims_value(f"call {self.site or 0:#x} {r}")]
-        if any(r != "rsp" and r not in claimed and (o is None or o < 0) for r, o in self.derived.items()):
+        self.lent = any(r != "rsp" and r not in claimed and (o is None or o < 0) for r, o in self.derived.items())
+        if self.lent and not self.lend:
             self.escape()
         rsp = self.rsp
         for o in list(self.slots):
-            if rsp is None or rsp <= o + 8 and o < rsp + OUTGOING:
+            if self.lent or rsp is None or rsp <= o + 8 and o < rsp + OUTGOING:
                 self.slots[o] = None
         return claimed
 
     def returned(self, keep):
-        """After a call: the registers it does not keep hold no address of the frame."""
-        self.derived = {r: o for r, o in self.derived.items() if r in keep}
+        """After a call: the registers it does not keep hold no address of the frame, unless it
+        was lent the frame: then they may hold any."""
+        if self.lent:
+            self.derived = {**{r: o for r, o in self.derived.items() if r in keep}, **{r: None for r in GENERAL + XMM if r not in keep}}
+        else:
+            self.derived = {r: o for r, o in self.derived.items() if r in keep}
 
 
 def load_claims(path):
@@ -641,6 +654,7 @@ class Function:
         self.image, self.resolver, self.jumps, self.entry = image, resolver, jumps, entry
         self.frame_claims = None  # with a frame of its own: Frame's claims, from frame_claims
         self.probe = False  # with a frame of its own: probes in place of claims, for frame_claims
+        self.lend_frame = False  # with a frame of its own: calls given an address of it see all of it (Frame's lend)
         self.probe_keys = []  # what each probe of the last lift is of, by number
         self.lines, self.number, self.declared, self.failed = [], 0, set(), []
         self.cut = None  # in a unit: called with the machine and the instruction that ends it
@@ -964,11 +978,11 @@ class Function:
 
     def frame_copy(self, out):
         """Copies the stack a callee may see to @ram (out) or back. All of the frame where rsp is
-        not known."""
+        not known, or where it is lent the frame."""
         frame = self.frame
         if frame is None or frame.analysing:
             return
-        low, high = (-frame.size, 0) if frame.rsp is None else (max(frame.rsp, -frame.size), min(frame.rsp + OUTGOING, 0))
+        low, high = (-frame.size, 0) if frame.rsp is None or frame.lent else (max(frame.rsp, -frame.size), min(frame.rsp + OUTGOING, 0))
         if high <= low:
             return
         v = self.value()
@@ -1401,7 +1415,7 @@ class Function:
 
     def analyse_frame(self):
         """Runs every block until what Frame finds holds: a Frame, or None if the frame escapes."""
-        frame = self.frame = Frame(self.resolver.facts, self.frame_claims, self.probe)
+        frame = self.frame = Frame(self.resolver.facts, self.frame_claims, self.probe, self.lend_frame)
         saved = set(self.declared), dict(self.conditions), self.number, list(self.failed)
         try:
             while True:
@@ -1496,6 +1510,7 @@ def main(argv=None):
     parser.add_argument("--keep-hashes", action="store_true", help="leave conditions as they are, where solving their hashes would make them equalities")
     parser.add_argument("--own-frame", action="store_true", help="give the function a frame of its own: assumes the Windows x64 ABI at calls")
     parser.add_argument("--frame-claims", type=Path, metavar="FILE", help="with --own-frame, take where accesses and values of the stack whose place lift cannot tell go from FILE (frame-claims), checked unless trusted")
+    parser.add_argument("--lend-frame", action="store_true", help="with --own-frame, let a call given an address of the frame see all of it: assumes it keeps no address of it after it returns")
     parser.add_argument("--no-outline", action="store_true", help="with --opt, leave what only feeds the state and branches in the function")
     args = parser.parse_args(argv)
     try:
@@ -1508,6 +1523,7 @@ def main(argv=None):
     resolver = analysis.load(image, args.jumps) if "version" in jumps else Resolver(image, 500, propagate=False)
     function = Function(image, resolver, jumps, args.rva)
     function.equalities = not args.keep_hashes
+    function.lend_frame = args.lend_frame
     if args.frame_claims:
         function.frame_claims = load_claims(args.frame_claims)
     ir = function.lift(own_frame=args.own_frame)

@@ -1,6 +1,6 @@
 """Checks that lift's own stack frame, and its outlining, compute what the shared frame does.
 
-Usage: python -m deobf check-frame [--trials N] [--seed N] [--keep DIR] [--frame-claims FILE] DRIVER JUMPS RVA
+Usage: python -m deobf check-frame [--trials N] [--seed N] [--keep DIR] [--frame-claims FILE] [--lend-frame] DRIVER JUMPS RVA
 
 lift --own-frame gives a function a stack frame of its own (see lift.Frame): that rests on the
 ABI's assumption, on resolve's facts about rsp and on what lift finds about where addresses of
@@ -147,6 +147,7 @@ def main(argv=None):
     parser.add_argument("--trials", type=int, default=32)
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--keep", type=Path, help="write the builds to this directory")
+    parser.add_argument("--lend-frame", action="store_true", help="lift the own frame with lift --lend-frame")
     parser.add_argument("--frame-claims", type=Path, metavar="FILE", help="lift the own frame with these claims (lift --frame-claims)")
     args = parser.parse_args(argv)
     try:
@@ -160,6 +161,7 @@ def main(argv=None):
     function = lift.Function(image, resolver, jumps, args.rva)
     if args.frame_claims:
         function.frame_claims = lift.load_claims(args.frame_claims)
+    function.lend_frame = args.lend_frame
     own = function.lift(own_frame=True)
     if not function.frame_size:
         print("the function's frame is not its own: nothing to check", file=sys.stderr)

@@ -1,6 +1,6 @@
 """Finds where the accesses and values of a function's own frame go that lift cannot tell.
 
-Usage: python -m deobf frame-claims [--trials N] [--seed N] [-o FILE] DRIVER JUMPS RVA
+Usage: python -m deobf frame-claims [--trials N] [--seed N] [-o FILE] [--lend-frame] DRIVER JUMPS RVA
 
 lift --own-frame follows the addresses of the stack through + and - and the constants the
 solver proves (see lift.Frame), but not through values the protector computes from the hashes
@@ -55,6 +55,7 @@ def main(argv=None):
     parser.add_argument("rva", type=lambda v: int(v, 16))
     parser.add_argument("--trials", type=int, default=32)
     parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--lend-frame", action="store_true", help="lift the own frame with lift --lend-frame")
     parser.add_argument("-o", "--output", type=Path)
     args = parser.parse_args(argv)
     try:
@@ -66,6 +67,7 @@ def main(argv=None):
         return 2
     function = lift.Function(image, resolver, jumps, args.rva)
     function.probe = True
+    function.lend_frame = args.lend_frame
     ir = function.lift(own_frame=True)
     if not function.frame_size:
         print("the frame escapes even with every claim: nothing to probe", file=sys.stderr)
