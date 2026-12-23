@@ -134,7 +134,9 @@ or by a `jmp` from protected code (0x233b35d, in the system thread that DriverEn
 `resolve` follows such a call into the chunk as part of the function (block kind `chunk`),
 pushing the return address as the call does. A `ret` is then a computed jump where rsp may not
 be back at the function's entry: where the facts prove where it returns, that is its target;
-otherwise its targets are the addresses that calls of chunks push (status `returns`), and
+otherwise its targets are the addresses that the calls of the chunks it is part of push
+(status `returns`; taking all calls of chunks mixed up what is known of rsp in 0x17480, which has
+many stubs), and
 `lift` compares what the `ret` pops with them and goes on at the popped address where it is
 none of them, as the processor does. To keep the return address known across a call, the
 callee has to be proved to write nothing but its own frame (`summaries`; the stack-cookie check

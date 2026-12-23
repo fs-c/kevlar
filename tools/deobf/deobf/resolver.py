@@ -140,6 +140,29 @@ class Resolver:
         offset = machine.stack_offset(machine.ctx.getRegisterAst(machine.ctx.registers.rsp))
         return offset is None or not machine.framed or offset != 8
 
+    def returns_of(self, leader):
+        """Where the ret that ends a block may return to, if it is that of a chunk: after the
+        calls of the chunks that it is part of. Those are the ones whose code leads to it, with
+        each call of a chunk on the way taken to come back. All, where none does (yet)."""
+        out = set()
+        for block in list(self.blocks.values()):
+            if block.kind != "chunk":
+                continue
+            seen, stack = set(), list(block.next)
+            while stack and leader not in seen:
+                at = stack.pop()
+                if at in seen or at not in self.blocks:
+                    continue
+                seen.add(at)
+                inner = self.blocks[at]
+                if inner.kind == "chunk":
+                    stack.append(inner.site + 5)
+                elif inner.kind != "ret":
+                    stack += self.successors(at)
+            if leader in seen:
+                out.add(block.site + 5)
+        return sorted(out or self.returns)
+
     def call_effects(self, leader, index, insn):
         """What a call may change, as Machine.call takes it: whether memory (its callee is not
         proved to write only its own frame), and the registers it is proved to give back. A
@@ -992,7 +1015,7 @@ class Resolver:
         if status not in DONE and self.blocks[leader].kind == "ret" and self.returns and within:
             # Where a chunk returns is not known: lift compares what the ret pops with the
             # addresses that calls of chunks push, and goes on where it says if none is it.
-            targets, status = sorted(self.returns), "returns"
+            targets, status = self.returns_of(leader), "returns"
             for target in targets:
                 self.add(leader, target)
             pending.add(point)
@@ -1043,8 +1066,12 @@ class Resolver:
                 continue
             entry = out.setdefault(rva, [set(), "proven"])
             entry[0].update(targets)
-            if status != "proven" and entry[1] in DONE or status == "partial" and entry[1] != "returns":
+            if status != "proven" and entry[1] in DONE:
                 entry[1] = status
+        for entry in out.values() if mnemonic != "call" else []:
+            # Known from some of the blocks that end there, or along some ways into one.
+            if entry[0] and entry[1] not in (*DONE, "returns"):
+                entry[1] = "partial"
         return {site: (sorted(t), s) for site, (t, s) in sorted(out.items())}
 
     def exact_sides(self, leader):
