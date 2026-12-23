@@ -243,7 +243,7 @@ def compile_read(irs, directory, entry):
         turn = "add i64 %y, 0" if bits == 64 else f"{'trunc' if bits == 1 else 'zext'} i64 %y to i{bits}"
         rsp = lift.REGISTERS.index("rsp"), check_lift.STACK + 0x60008  # what is left of the stack in the IR works
         runtime += [LEFT.format(bits, "at_entry", "", turn, "%r", *rsp), LEFT.format(bits, "left_by_call", ", i64 %b", turn, "%r", -1, 0)]
-    ends = {"jump_unresolved": "ptr, i64, i64", "lift_failed": "ptr, i64", "unexpected_target": "ptr", "touches_locals": "ptr"}
+    ends = {"jump_unresolved": "i64, i64", "lift_failed": "ptr, i64", "unexpected_target": "ptr", "touches_locals": "ptr"}
     runtime += [f"define void @{n}({p}) {{\n  {'ret void' if n == 'touches_locals' else 'call void @llvm.trap()'}\n{'' if n == 'touches_locals' else '  unreachable' + chr(10)}}}" for n, p in ends.items()]
     objects = []
     for number, text in enumerate(["\n".join(runtime), *irs.values()]):

@@ -333,7 +333,7 @@ def check(seed, name, directory, transforms=TRANSFORMS, trials=40):
     """Obfuscates, resolves, lifts and runs one function: (mistakes, counts).
 
     A mistake is a run that went where resolve proved that it cannot, code that computes something
-    else than as compiled, or a lift that does. That resolve leaves a jump open, or finds more
+    else than as compiled, or a lift that does, also the one for reading. That resolve leaves a jump open, or finds more
     targets than there are, is no mistake, but counted.
     """
     from support import Program, check_lift, outcome_differs, run_function, start_state
@@ -378,6 +378,9 @@ def check(seed, name, directory, transforms=TRANSFORMS, trials=40):
     left_open = [d for d in differs if d.endswith("in jump_unresolved")]
     counts["lift complete"] = int(not left_open)
     mistakes += [f"lift: {d}" for d in differs if d not in left_open][:3]
+    if all(jump["status"] == "proven" for jump in jumps.values()):  # read has no run past an open jump
+        mistakes += [f"read: {d}" for d in p.runs_as_read(name, trials=20, arguments=arguments, seed=seed)[0]][:3]
+        counts["read"] = 1
     return mistakes, counts
 
 

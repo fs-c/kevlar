@@ -2,7 +2,8 @@
 
 Usage: python -m deobf read [--names FILE]... [--structs FILE]... [--ir] [-o FILE] DRIVER JUMPS RVA
 
-It starts from the lift, and unlike `lift` drops and presumes things: that calls follow the calling
+JUMPS is from `resolve`, and for a function with hashed conditions then from `points`, without which
+most of what the obfuscation added stays. It starts from the lift, and unlike `lift` drops and presumes things: that calls follow the calling
 convention, that a test of a hash fails, that arithmetic which gives a sum for all values tried is
 that sum, that a callee touches no locals but those that it is given. The output begins with what
 it presumed. Do not take it for a proof, and do not run it.
@@ -208,6 +209,10 @@ def load_names(paths):
 def heading(entry, reader, ir, presumed):
     """What the output rests on, as comments."""
     out = [f"// {len(reader.jumps_here())} blocks of the function at {entry:#x}, for reading: not proved to be the same."]
+    if n := len(reader.jumps.get("presumed_blocks", ())):
+        out.append(f"// {n} branches go one way only: `points` found no value for which they go the other.")
+    elif len(reader.jumps_here()) > 100:
+        out.append("// `points` did not look at the conditions of these jumps: hashes that decide nothing are likely left.")
     if presumed:
         out.append(f"// Presumed to fail, for each is of a hash of what a register or the stack is left with: the tests in {', '.join(b.replace('b_', '0x') for b in presumed)}.")
     if reader.failed:

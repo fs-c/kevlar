@@ -5,6 +5,7 @@ Tools for drivers whose code is obfuscated, as commands of the Python package `d
 KEVLAR run. `points` searches for the values that hashed conditions look for. `lift` lifts a
 function to LLVM IR along the jumps, and `check-lift` checks that the lifted code computes what
 the driver's code does; `check-frame` checks the stack frame that `lift` gives the function.
+`read` writes a function as C-like code for reading, which is not proved to be the same.
 
 The commands but `check-jumps` need packages, which `mise.toml` installs into `.venv` here, apart
 from what the project needs; `check-jumps` only needs Python. `lift`, `check-lift` and `check-frame` also run
@@ -32,6 +33,13 @@ usage. The other modules are what the commands share:
 | `summaries`    | proving what a callee keeps: rsp, gs, DF, registers, the caller's stack       |
 | `plugin`       | building and running the LLVM passes in `passes/`                             |
 | `origins`      | where the conditions of presumed branches come from                           |
+| `locals`       | the stack as local variables, for `read`                                      |
+| `linear`       | sums and comparisons in place of arithmetic that hides them, for `read`       |
+| `adders`       | sums in place of loops that add with carries, for `read`                      |
+| `hashed`       | what a comparison of a hash asks for, for `read`                              |
+| `junk`         | hash tests, arguments and results that mean nothing, for `read`               |
+| `structs`      | C structures with the offsets of their fields, for `read`                     |
+| `show`         | C-like code from LLVM IR, for `read`                                          |
 
 ## Tests
 
@@ -43,6 +51,7 @@ usage. The other modules are what the commands share:
 | real functions               | `mise run baseline`                     | yes               |
 
 `tests/test_mechanisms.py` has a small function for each thing that deobf has to get right, and
+`tests/test_read.py` does so for `read`, whose code has to do the same as the machine code there, and
 `tests/test_instructions.py` runs the lift of each instruction form that occurs in the samples
 (`tests/forms.txt`) against Unicorn. A test marked `wrong` is a known mistake, with the reason;
 the mark is strict, so whoever fixes it is told to remove it. `DEOBF_CODE=DIR` runs the tests
@@ -51,8 +60,8 @@ worktree of the commit before.
 
 `tests/obfuscate.py` obfuscates the functions of `tests/programs.c` the way the protector of the
 samples does, as far as that is understood, and knows where each jump really goes. A run that goes
-where `resolve` proved that it cannot, or a lift that computes something else than the function as
-compiled, is a mistake; it then looks for the fewest transforms that still show it. What it makes
+where `resolve` proved that it cannot, or a lift (also `read`'s) that computes something else than
+the function as compiled, is a mistake; it then looks for the fewest transforms that still show it. What it makes
 is simpler than the samples: that everything in it is found does not mean that it is there.
 
 There is no truth for the samples (`samples/README.md`), so `tests/baseline.py` compares two
@@ -615,6 +624,42 @@ compare equals its 64-bit constant. For 0x7e940 its main function has 2.4k instr
 | `--own-frame`: callees touch 0x100 bytes of the caller's stack, rsp is what resolve's facts say | assumed |
 | `--lend-frame`: a callee given an address of the frame keeps none after it returns, and nothing puts one together from single bytes stored outside it | assumed |
 | `--frame-claims`: where accesses and values of the stack whose offset `lift` cannot follow go, as `frame-claims` found in runs | checked: `@assumption_failed(LEADER)` |
+
+## read
+
+Writes a function as C-like code, to find out what it does. `lift` keeps to what the driver
+computes, or stops where an assumption fails; `read` instead drops and presumes what is likely, for
+the result to be short. It is not to be run, nor a proof of anything.
+
+```sh
+mise exec -- python -m deobf resolve --json jumps.json ../../build/driver.sys 0x13e5
+mise exec -- python -m deobf points --multi -o points.json ../../build/driver.sys jumps.json
+mise exec -- python -m deobf read --names names.tsv --structs ../../src/nt/ntoskrnl_struct.h ../../build/driver.sys points.json 0x13e5
+```
+
+```c
+    NTSTATUS status = RtlUnicodeStringToAnsiString(&local_b8, &driverObject->DriverName, 0);
+    u64 length = NT_SUCCESS(status) ? local_b8.Length : 0;
+    local_a8[length + 1] = (u8)index;
+```
+
+`points` matters: where it did not search the conditions, most of the function is hashes that
+decide nothing. `--names` has lines `0xRVA<TAB>NAME[<TAB>TYPE]`, for functions, globals and the
+pointers to kernel routines that KEVLAR writes with `--dump-image`; the type of a function is its
+parameters. `--ir` writes the LLVM IR instead.
+
+What it takes to be so, where `lift` would prove or check it:
+
+- Calls follow the calling convention, and touch no locals but the buffers they are given.
+- A branch that `points` presumed goes one way.
+- A comparison of a hash that cannot be solved fails, if the hash is of what a call or the caller
+  left in a register, or of an argument that nothing else uses; so does one of a value with a
+  64-bit number without a pattern. The output's first lines list where.
+- Arithmetic that gives the same as a sum, or as a comparison, for all values tried is that.
+- What a function returns is no result, if on some way it is what was left in the register.
+
+A comparison with a hash that can be solved is written as what it asks for: `hash(n) == 0x5bd1...`
+as `n == 5`. Any other stays, and shows as arithmetic.
 
 ## check-frame
 
