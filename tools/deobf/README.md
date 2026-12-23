@@ -137,9 +137,9 @@ or by a `jmp` from protected code (0x233b35d, in the system thread that DriverEn
 pushing the return address as the call does. A `ret` is then a computed jump where rsp may not
 be back at the function's entry: where the facts prove where it returns, that is its target;
 otherwise its targets are the addresses that the calls of the chunks it is part of push
-(status `returns`; taking all calls of chunks mixed up what is known of rsp in 0x17480, which has
-many stubs), and
-`lift` compares what the `ret` pops with them and goes on at the popped address where it is
+(status `returns`), and none where it is part of no chunk: that is the function's own `ret`. (With
+the calls of all chunks as targets, what is known of rsp was lost in 0x17480, which has many
+stubs, and it ended at 115 blocks instead of 799 or more.) `lift` compares what the `ret` pops with them and goes on at the popped address where it is
 none of them, as the processor does. To keep the return address known across a call, the
 callee has to be proved to write nothing but its own frame (`summaries`; the stack-cookie check
 is, `sub_25680` writes through pointers and is not). `points -o` settles again, along the ways

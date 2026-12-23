@@ -145,7 +145,8 @@ class Resolver:
     def returns_of(self, leader):
         """Where the ret that ends a block may return to, if it is that of a chunk: after the
         calls of the chunks that it is part of. Those are the ones whose code leads to it, with
-        each call of a chunk on the way taken to come back. All, where none does (yet)."""
+        each call of a chunk on the way taken to come back. None, where it is part of no chunk (or
+        not yet): it returns to the function's caller then, whatever rsp was taken to be."""
         out = set()
         for block in list(self.blocks.values()):
             if block.kind != "chunk":
@@ -163,7 +164,7 @@ class Resolver:
                     stack += self.successors(at)
             if leader in seen:
                 out.add(block.site + 5)
-        return sorted(out or self.returns)
+        return sorted(out)
 
     def call_effects(self, leader, index, insn):
         """What a call may change, as Machine.call takes it: whether memory (its callee is not
@@ -1034,10 +1035,10 @@ class Resolver:
         # Once a ret is taken to return within, it stays so: the Facts that showed it depend on
         # where it goes, and would otherwise go back and forth.
         within = self.results.get(point, (None, None))[1] == "returns" or self.returns_within(leader, proven=True)
-        if status not in DONE and self.blocks[leader].kind == "ret" and self.returns and within:
+        if status not in DONE and self.blocks[leader].kind == "ret" and within and (after := self.returns_of(leader)):
             # Where a chunk returns is not known: lift compares what the ret pops with the
             # addresses that calls of chunks push, and goes on where it says if none is it.
-            targets, status = self.returns_of(leader), "returns"
+            targets, status = after, "returns"
             for target in targets:
                 self.add(leader, target)
             pending.add(point)

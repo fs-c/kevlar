@@ -35,6 +35,15 @@ def test_each_chunk_returns_to_its_own_call(program):
     assert p.targets(found, "second") == ({"back"}, "proven")
 
 
+def test_the_ret_of_the_function_is_not_that_of_a_chunk(program):
+    p = program(
+        function("f", "push r14\n sub rsp, 0x20\n call one\nfirst: jmp r14\n int3\nback: add rsp, 0x20\n pop r14\nend: ret")
+        + function("one", OPEN_RETURN.format("rcx", "rdx") + "lea r14, [rip + back]\nend_one: ret"))
+    found = p.resolve("f")
+    assert p.targets(found, "end_one") == ({"first"}, "returns")
+    assert (p.targets(found, "end") or (set(), None))[0] == set()
+
+
 def test_the_way_that_proves_a_target_is_kept(program):
     p = program(function("f", "test ecx, ecx\n je .Lother\n lea r8, [rip + there]\n jmp site\n.Lother: mov r8, rdx\nsite: jmp r8\nthere: mov eax, 1\n ret"))
     assert p.targets(p.resolve("f"), "site") == ({"there"}, "partial")
