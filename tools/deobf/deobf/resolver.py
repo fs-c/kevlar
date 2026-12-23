@@ -218,10 +218,13 @@ class Resolver:
 
         Products are treated as unknown at first: conditions compare hashes, which solvers cannot
         invert. That can only add targets, so a proof still holds, and targets that the exact
-        values rule out are dropped.
+        values rule out are dropped. The sign bits that a hash ends in are, too, before the last
+        try (Machine.hide_bit).
         """
         first = None
-        for abstract in ("all", "hashes", "none"):
+        for abstract in ("all", "hashes", "bits", "none"):
+            if abstract == "none" and not machine.hidden:
+                return first  # that was what this would be
             machine, node = self.run_once(path, abstract, index, free=free)
             targets, status = machine.targets(node)
             if status in ("proven", "import", "not code"):
@@ -230,9 +233,11 @@ class Resolver:
         else:
             return first
         # Exact values rarely rule out a target before the solver gives up, so they are only
-        # tried where there are more targets than a condition gives.
-        for abstract in ("hashes", "none"):
-            if len(targets) < (2 if abstract == "hashes" else 3):
+        # tried where there are more targets than a condition gives, or where hidden bits gave
+        # them, which can be ones that the code never has.
+        enough = {"hashes": 2, "none": 2 if abstract == "bits" else 3}
+        for abstract in enough:
+            if len(targets) < enough[abstract]:
                 break
             machine, node = self.run_once(path, abstract, index, free=free)
             targets = [t for t in targets if not machine.impossible(node, t)]
@@ -269,6 +274,7 @@ class Resolver:
                     if body is None:
                         memory, keep = self.call_effects(leader, position, insn)
                         machine.call(memory=memory, keep=keep)
+                        machine.note_returned(insn)
                     else:
                         for inner in (insn, *body):
                             machine.step(inner)
@@ -322,6 +328,29 @@ class Resolver:
         if where is None or not self.image.flags(where) or self.image.is_constant(where) or where in self.image.imports:
             return False
         return self.at_entry_rsp(leader)
+
+    def leaves_to_returned(self, leader, longest=4):
+        """Whether the jump that ends a block leaves the function to an address that a call
+        returned, on all ways into the block: `call FIND; add rsp, 0x38; jmp rax`. The function
+        has to have a frame at the call, and rsp to be where it was at the entry at the jump: the
+        protector's `call CHUNK; jmp REG` also goes where a call says, but on in the function."""
+        if self.block(leader).kind != "jump" or not self.at_entry_rsp(leader):
+            return False
+        for length in range(1, longest + 1):
+            paths = self.paths(leader, length)
+            if paths is None:
+                return False
+            if all(self.goes_to_returned(path) for path in paths):
+                return True
+        return False
+
+    def goes_to_returned(self, path):
+        machine, node = self.run_once(path, "all")
+        while node.getType() == AST_NODE.REFERENCE:
+            node = node.getSymbolicExpression().getAst()
+        if not machine.framed or node.getType() != AST_NODE.VARIABLE:
+            return False
+        return machine.returned.get(node.getSymbolicVariable().getId(), 0) < 0
 
     def pointer_read(self, block):
         """The RVA that a block's computed jump loads its target from, unchanged, or None if that
@@ -455,7 +484,7 @@ class Resolver:
                     break
             else:
                 return sorted(found), status
-        if index is None and self.leaves(leader):
+        if index is None and (self.leaves(leader) or self.leaves_to_returned(leader)):
             return [], "pointer"
         if index is None and leader in self.partial:
             return self.partial[leader], "partial"

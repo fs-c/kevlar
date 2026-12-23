@@ -8,7 +8,8 @@ import random
 from capstone import x86_const as cx
 from triton import AST_NODE, ARCH, CPUSIZE, EXCEPTION, MODE, SOLVER, SOLVER_STATE, Instruction, MemoryAccess, TritonContext
 
-from .image import byte_range
+from . import predicates
+from .image import byte_range, is_chunk_call
 
 MAX_TARGETS = 8
 STACK = 0x7FFF00000000
@@ -74,7 +75,10 @@ class Machine:
 
     def __init__(self, image, timeout, abstract, facts=None):
         self.image = image
-        self.abstract = abstract  # which products to treat as unknown: "all", "hashes" or "none"
+        # What to treat as unknown: "all" products, those of "hashes", sign "bits" (hide_bit) or "none".
+        self.abstract = abstract
+        self.hidden = 0  # how many sign bits hide_bit hid
+        self.returned = {}  # variable that a call left in rax: the stack offset it was called at
         self.ctx = TritonContext(ARCH.X86_64)
         # Without SYMBOLIZE_INDEX_ROTATION, Triton rotates (in rol, ror, rcl, rcr, shld and shrd)
         # by the count it has concretely, even where the count is unknown.
@@ -398,10 +402,32 @@ class Machine:
                 name = raw.reg_name(reg)
                 if name not in ("rflags", "eflags") and self.ctx.isRegisterSymbolized(getattr(self.ctx.registers, name)):
                     self.ctx.symbolizeRegister(getattr(self.ctx.registers, name))
+        elif insn.mnemonic == "shr" and self.abstract == "bits":
+            self.hide_bit(insn)
         self.undefined_flags(insn)
         for address, size in stores:
             self.known.update(byte_range(address, size))
         return None
+
+    def hide_bit(self, insn):
+        """Takes the result of a shift that leaves only the sign bit of a register to be 0 or 1,
+        whatever it was. The protector tells so whether a hash is what it looks for
+        ((x | -x) >> 63), and selects the target of a jump with that: which targets there are
+        does not depend on the hash then, which a solver cannot invert."""
+        ops = insn.raw.operands
+        bits = ops[0].size * 8
+        if ops[0].type != cx.X86_OP_REG or bits not in (32, 64) or len(ops) != 2 or ops[1].type != cx.X86_OP_IMM or ops[1].imm != bits - 1:
+            return
+        reg = self.ctx.getParentRegister(getattr(self.ctx.registers, insn.raw.reg_name(ops[0].reg)))
+        node = self.ctx.getRegisterAst(reg)
+        if not node.isSymbolized():
+            return
+        ast, value = self.ctx.getAstContext(), node.evaluate()
+        bit = self.ctx.newSymbolicVariable(1, "bit")
+        one = ast.variable(bit)
+        self.ctx.setConcreteVariableValue(bit, value)
+        self.write_register(insn, reg, ast.zx(63, one))
+        self.hidden += 1
 
     def process(self, insn):
         """Runs an instruction with Triton, and puts right what it gets wrong. Triton's
@@ -711,6 +737,15 @@ class Machine:
                 self.forget(name)
         self.forget_memory(None if memory or self.stack_offset(rsp) is None else rsp.evaluate())
 
+    def note_returned(self, insn):
+        """Notes the unknown value that a call, of a function, has just left in rax."""
+        node = self.ctx.getRegisterAst(self.ctx.registers.rax)
+        while node.getType() == AST_NODE.REFERENCE:
+            node = node.getSymbolicExpression().getAst()
+        offset = self.stack_offset(self.ctx.getRegisterAst(self.ctx.registers.rsp))
+        if node.getType() == AST_NODE.VARIABLE and offset is not None and not is_chunk_call(self.image, insn):
+            self.returned[node.getSymbolicVariable().getId()] = offset
+
     def entry_slots(self):
         """The stack slots that hold values that registers had at the entry: (address, size)."""
         slots = []
@@ -734,6 +769,8 @@ class Machine:
                 return [], "import"
             return ([target], "proven") if self.image.is_code(target) else ([], "not code")
         found = []
+        if (few := self.few_targets(node)) is not None:
+            return few
         while len(found) < MAX_TARGETS:
             others = [ast.distinct(node, ast.bv(t + self.image.base, 64)) for t in found]
             query = ast.land([ast.equal(ast.bvtrue(), ast.bvtrue()), *others]) if others else ast.equal(node, node)
@@ -752,6 +789,13 @@ class Machine:
             found.append(target)
         return found, "depends on unknown values"
 
+    def few_targets(self, node):
+        """As targets, where hidden bits alone decide the target, or None. The solver does not
+        see that they do through the junk of the protector (see predicates.linear), or needs
+        longer. Some may be ones that the path does not allow, as with anything taken as unknown."""
+        found = predicates.values(node) if self.hidden else None
+        targets = [value - self.image.base for value in sorted(found or ())]
+        return (targets, "proven") if targets and all(map(self.image.is_code, targets)) else None
 
     def impossible(self, node, target):
         ast = self.ctx.getAstContext()

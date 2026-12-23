@@ -26,6 +26,10 @@ those inputs, which then are what a comparison of the code before obfuscation co
 In the driver looked at, this solves few of the real conjuncts: most hashes have steps that are
 not affine (t * rol(t, 32), sums of two chains of one input). to_c writes a conjunct as C, a
 function of its inputs, which points.py runs on a range of them instead.
+
+The target of a computed jump is a sum, of what a comparison of such a hash selects and of junk
+that cancels, which a solver does not see. linear() writes it as a sum over the same terms, and
+values() has the targets where only the result of the comparison is left (Machine.hide_bit).
 """
 
 import random
@@ -75,10 +79,8 @@ class Expr:
         self.nodes.append(key)
         self.known.append(self.known_bits(op, width, args))
         known, value = self.known[-1]
-        if width and known == mask(width):
-            return self.const(value, width)  # every bit is known
-        if not width and known:
-            return self.const(value, 0)
+        if known == (mask(width) if width else 1):  # every bit is known
+            self.index[key] = self.const(value, width)
         return self.index[key]
 
     def const(self, value, width):
@@ -102,6 +104,8 @@ class Expr:
         """A node equal to (op, width, args) that already exists or is simpler, or None."""
         if op not in ("const", "var", "extract", "zx", "sx") and args and all(self.is_const(a) for a in args):
             return self.const(self.evaluate_op(op, width, args, [self.value(a) for a in args]), width)
+        if op == "sx" and self.is_const(args[1]):
+            return self.const(self.evaluate_op(op, width, args, [args[0], self.value(args[1])]), width)
         c = lambda n: self.is_const(n)
         if op in ("eq", "uge", "ule", "sge", "sle") and len(args) == 2 and args[0] == args[1]:
             return self.const(1, 0)
@@ -122,10 +126,20 @@ class Expr:
             return args[1]
         if op == "and" and any(c(a) and self.value(a) == 0 for a in args):
             return self.const(0, width)
+        if op == "and" and len(args) == 2 and any(c(a) and self.value(a) == mask(width) for a in args):
+            return args[c(args[0]) and self.value(args[0]) == mask(width)]
         if op == "mul" and c(args[1]) and self.value(args[1]) == 1:
             return args[0]
         if op in ("shl", "lshr", "rol", "ror") and c(args[1]) and self.value(args[1]) % (width if op in ("rol", "ror") else 1 << 64) == 0:
             return args[0]
+        if op in ("urem", "smod") and c(args[1]) and self.value(args[1]).bit_count() == 1 and (op == "urem" or not self.value(args[1]) >> (width - 1)):
+            return self.make("and", width, args[0], self.const(self.value(args[1]) - 1, width))
+        if op in ("shl", "lshr", "ashr", "rol", "ror") and c(args[0]) and self.value(args[0]) == 0:
+            return args[0]
+        if op in ("rol", "ror") and c(args[1]) and self.nodes[args[0]][0] in ("rol", "ror") and c(self.nodes[args[0]][2][1]):
+            inner, _, (x, by) = self.nodes[args[0]]
+            left = sum(-self.value(n) if way == "ror" else self.value(n) for way, n in ((op, args[1]), (inner, by)))
+            return self.make("rol", width, x, self.const(left % width, width))
         if op == "zx" and args[0] == 0:
             return args[1]
         if op == "extract" and args[0] == self.width(args[2]) - 1 and args[1] == 0:
@@ -137,8 +151,13 @@ class Expr:
                 return self.make("extract", width, hi, lo, xargs[1])
             if xop == "zx" and lo >= self.width(xargs[1]):
                 return self.const(0, width)
+            if xop == "zx":
+                known = self.width(xargs[1]) - lo
+                return self.make("zx", width, width - known, self.make("extract", known, hi - (width - known), lo, xargs[1]))
             if xop == "extract":
                 return self.make("extract", width, hi + xargs[1], lo + xargs[1], xargs[2])
+            if xop in ("and", "or", "xor", "not"):
+                return self.make(xop, width, *(self.make("extract", width, hi, lo, a) for a in xargs))
             if xop == "concat":  # the part it takes, if it is one
                 top = self.width(x)
                 for part in xargs:
@@ -146,6 +165,14 @@ class Expr:
                     if bottom <= lo and hi < top:
                         return self.make("extract", width, hi - bottom, lo - bottom, part)
                     top = bottom
+                taken, top = [], self.width(x)  # or some of them, whole
+                for part in xargs:
+                    bottom = top - self.width(part)
+                    if lo <= bottom and top - 1 <= hi:
+                        taken.append(part)
+                    top = bottom
+                if sum(self.width(part) for part in taken) == width:
+                    return self.make("concat", width, *taken)
         # ite(c, A, B) == K with constants: c, not c, or a constant.
         if op in ("eq", "ne") and c(args[1]) and self.nodes[args[0]][0] == "ite":
             cond, a, b = self.nodes[args[0]][2]
@@ -157,13 +184,59 @@ class Expr:
                 return cond if holds == (op == "eq") else self.make("lnot", 0, cond)
         if op == "lnot" and self.nodes[args[0]][0] == "lnot":
             return self.nodes[args[0]][2][0]
-        # Consecutive parts of one value, put together again, are that part of it.
-        if op == "concat":
-            parts = [self.nodes[a] for a in args]
-            if all(p[0] == "extract" for p in parts) and len({p[2][2] for p in parts}) == 1:
-                hi, lo = parts[0][2][0], parts[-1][2][1]
-                if all(parts[k][2][1] == parts[k + 1][2][0] + 1 for k in range(len(parts) - 1)):
-                    return self.make("extract", width, hi, lo, parts[0][2][2])
+        if op == "concat" and len(args) > 1 and c(args[0]) and self.value(args[0]) == 0:
+            rest = args[1] if len(args) == 2 else self.make("concat", width - self.width(args[0]), *args[1:])
+            return self.make("zx", width, self.width(args[0]), rest)
+        if op == "concat" and self.nodes[args[0]][0] == "zx":
+            zeros, top = self.nodes[args[0]][2]
+            return self.make("zx", width, zeros, self.make("concat", width - zeros, top, *args[1:]))
+        # The low part of a value, or some of its bits, extended again, are bits of the value.
+        if op == "zx":
+            low, bits = args[1], mask(self.width(args[1]))
+            if self.nodes[low][0] == "and" and c(self.nodes[low][2][-1]) and len(self.nodes[low][2]) == 2:
+                low, bits = self.nodes[low][2][0], self.value(self.nodes[low][2][1])
+            elif self.nodes[low][0] == "and" and c(self.nodes[low][2][0]) and len(self.nodes[low][2]) == 2:
+                low, bits = self.nodes[low][2][1], self.value(self.nodes[low][2][0])
+            if self.nodes[low][0] == "extract" and self.nodes[low][2][1] == 0 and width <= self.width(whole := self.nodes[low][2][2]):
+                return self.make("and", width, self.make("extract", width, width - 1, 0, whole), self.const(bits, width))
+        if op == "concat" and (whole := self.joined(width, args)) is not None:
+            return whole
+        if op == "sub" and c(args[0]) and self.value(args[0]) == mask(width):
+            return self.make("not", width, args[1])
+        # Bits set or cleared without a carry; and what masks then make of one value, always as
+        # (x & A) ^ B, or less.
+        if op in ("add", "sub") and c(args[1]) and not c(args[0]):
+            (known, value), bits = self.known[args[0]], self.value(args[1])
+            if not bits & ~(known & (value if op == "sub" else ~value)):
+                return self.make("xor", width, *args)
+        if op == "not" or op in ("and", "or", "xor") and len(args) == 2 and any(map(c, args)):
+            x, *form = self.masked(None, (op, width, args))
+            kept, flipped = self.known_kept(x, *map(self.value, form))
+            if not kept:
+                return self.const(flipped, width)
+            if kept == mask(width) and flipped in (0, mask(width)):
+                return x if not flipped else None if (op, *args) == ("not", x) else self.make("not", width, x)
+            if not flipped:
+                step = ("and", x, self.const(kept, width))
+            else:
+                node = x if kept == mask(width) else self.make("and", width, x, self.const(kept, width))
+                step = ("xor", node, self.const(flipped, width))
+            return None if (op, *args) == step else self.make(step[0], width, *step[1:])
+        # What masks make of one value: each bit of it is one bit of x, that flipped, 0 or 1.
+        if op in ("and", "or", "xor", "sub") and len(args) == 2 and not any(map(c, args)):
+            (x, a, flip), (y, b, flop) = map(self.masked, args)
+            if x == y:
+                a, b, flip, flop = map(self.value, (a, b, flip, flop))
+                zeros, ones = (flip, flop), (a ^ flip, b ^ flop)  # what the operands are for x = 0 and -1
+                if op != "sub" or not zeros[1] & ~zeros[0] | ones[1] & ~ones[0]:  # no borrow
+                    zeros, ones = (self.evaluate_op(op, width, args, v) for v in (zeros, ones))
+                    return self.make("xor", width, self.make("and", width, x, self.const(zeros ^ ones, width)), self.const(zeros, width))
+        # -x flips the bits above the lowest one that is set, where it is known which that is.
+        if op == "neg" or op == "sub" and c(args[0]) and self.value(args[0]) == 0:
+            known, value = self.known[args[-1]]
+            lowest = value & -value
+            if lowest and known & (lowest - 1) == lowest - 1:
+                return self.make("xor", width, args[-1], self.const(-(lowest << 1), width))
         # (a | b) - (a & b) and (a | b) ^ (a & b) are a ^ b.
         if op in ("sub", "xor") and self.nodes[args[0]][0] == "or" and self.nodes[args[1]][0] == "and":
             if sorted(self.nodes[args[0]][2]) == sorted(self.nodes[args[1]][2]):
@@ -176,6 +249,75 @@ class Expr:
                 if y1 == y2 and c(a) and c(b) and self.value(a) + self.value(b) == width:
                     return self.make("rol", width, y1, b)
         return None
+
+    def joined(self, width, parts):
+        """Consecutive parts of one value, each with some bits masked out and some flipped, or
+        constant, put together again: that part of the value, with that done to it; or None."""
+        bottom, sources, kept, flipped = width, set(), 0, 0
+        whole = lambda part: (self.const(0, self.nodes[part][2][0]), self.nodes[part][2][1]) if self.nodes[part][0] == "zx" else (part,)
+        for part in (piece for part in parts for piece in whole(part)):
+            bottom -= self.width(part)
+            if self.is_const(part):
+                flipped |= self.value(part) << bottom
+                continue
+            x, bits, flip = self.masked(part)
+            kept |= self.value(bits) << bottom
+            flipped |= self.value(flip) << bottom
+            op, _, args = self.nodes[x]
+            sources.add((args[2], args[1] - bottom) if op == "extract" else (x, -bottom))
+        if len(sources) != 1:
+            return None
+        (source, low), = sources
+        if low < 0 or low + width > self.width(source):
+            return None
+        whole = self.make("extract", width, low + width - 1, low, source)
+        kept, flipped = self.known_kept(whole, kept, flipped)
+        return self.make("xor", width, self.make("and", width, whole, self.const(kept, width)), self.const(flipped, width))
+
+    def known_kept(self, x, kept, flipped):
+        """(A, B) with (x & A) ^ B = (x & kept) ^ flipped, where A keeps the bits that x is known
+        to have already as they become."""
+        known, value = self.known[x]
+        same = known & ~kept & ~(value ^ flipped)
+        return kept | same, flipped & ~same
+
+    def masked(self, node, made=None):
+        """(x, A, B), nodes, with the node = (x & A) ^ B, where A and B are constants, and x is
+        nothing of that kind. made: what the node is to be, where there is none yet."""
+        steps, x, made = [], node, made or self.nodes[node]
+        width = made[1]
+        while True:
+            op, _, args = made
+            if op == "not":
+                steps.append(("xor", mask(width)))
+                x = args[0]
+            elif op in ("and", "or", "xor") and len(args) == 2 and any(map(self.is_const, args)):
+                x, bits = args if self.is_const(args[1]) else args[::-1]
+                steps.append((op, self.value(bits)))
+            else:
+                break
+            made = self.nodes[x]
+        kept, flipped = mask(width), 0
+        for op, bits in reversed(steps):
+            if op == "xor":
+                flipped ^= bits
+            else:
+                keep = bits if op == "and" else ~bits
+                kept, flipped = kept & keep, flipped & keep | (bits if op == "or" else 0)
+        return x, self.const(kept, width), self.const(flipped, width)
+
+    def known_if(self, condition, holds, node):
+        """The known bits of a node where a condition is true, or false: that x > 0, or x >= 0,
+        clears the sign of x."""
+        known, value = self.known[node]
+        op, _, args = self.nodes[condition]
+        if op in ("sle", "slt", "sge", "sgt") and node in args:
+            other = args[1 - args.index(node)]
+            above = (op in ("sge", "sgt")) == (args[0] == node)  # it says that the node is the larger
+            if above == bool(holds) and self.is_const(other) and signed(self.value(other), self.width(other)) >= 0:
+                known |= 1 << self.width(node) - 1
+                value &= ~(1 << self.width(node) - 1)
+        return known, value
 
     def known_bits(self, op, width, args):
         """Bits of a new node that are the same whatever the inputs: (which, their values)."""
@@ -220,7 +362,7 @@ class Expr:
                 known, value = known << self.width(part) | kp, value << self.width(part) | vp
             return known, value
         if op == "ite":
-            (k1, v1), (k2, v2) = k(args[1]), k(args[2])
+            (k1, v1), (k2, v2) = (self.known_if(args[0], holds, args[2 - holds]) for holds in (1, 0))
             known = k1 & k2 & ~(v1 ^ v2)
             return known & m, v1 & known & m
         if op == "eq":  # different where both are known: false
@@ -229,8 +371,8 @@ class Expr:
         if op == "ne":
             (k1, v1), (k2, v2) = k(args[0]), k(args[1])
             return (1, 1) if k1 & k2 & (v1 ^ v2) else (0, 0)
-        if op == "mul" or op == "add" or op == "sub":  # the low bits, while both are known
-            (k1, v1), (k2, v2) = k(args[0]), k(args[1])
+        if op in ("mul", "add", "sub", "neg"):  # the low bits, while both are known
+            (k1, v1), (k2, v2) = k(args[0]), k(args[-1])
             low = 0
             while low < width and (k1 & k2) >> low & 1:
                 low += 1
@@ -391,6 +533,52 @@ class Expr:
                 out.add(node)
             stack += self.children(node)
         return out
+
+    def settled(self, root):
+        """The value of a node that is the same whatever the few bits it depends on are, or
+        None. Those are the unknown bits of the nodes nearest to it that have few of them: one,
+        or else more, as a node further down may have fewer than what is computed from it; at
+        last those of the inputs, or parts of a value, that it is computed from."""
+        for few in (1, 2, 4, 8, 0):
+            cut = self.narrow_nodes(root, few or 8, parts=not few)
+            if cut is None:
+                continue
+            found = set()
+            for number in range(1 << sum(len(places) for _, places in cut)):
+                values = {}
+                for node, places in cut:
+                    values[node] = self.known[node][1]
+                    for place in places:
+                        values[node] |= (number & 1) << place
+                        number >>= 1
+                found.add(self.evaluate(root, {}, values))
+                if len(found) > 1:
+                    break
+            if len(found) == 1:
+                return found.pop()
+        return None
+
+    def narrow_nodes(self, root, few, parts=False, limit=8, most=200):
+        """(node, its unknown bits) of the nodes nearest to root with at most few unknown bits, of
+        more bits than that, on all paths from root to an input: None where a path has none, or
+        there are more than limit bits in all. With parts, only of inputs and extracted parts."""
+        cut, stack, seen, unknown = [], [root], set(), 0
+        while stack:
+            node = stack.pop()
+            if node in seen or self.is_const(node):
+                continue
+            seen.add(node)
+            width = self.width(node)
+            places = [i for i in range(width) if not self.known[node][0] >> i & 1]
+            variable = self.nodes[node][0] == "var"
+            if width and len(places) <= few and (variable or (self.nodes[node][0] == "extract" if parts else len(places) < width)):
+                cut.append((node, places))
+                unknown += len(places)
+            else:
+                stack += self.children(node)
+            if variable and len(places) > few or unknown > limit or len(seen) > most:
+                return None
+        return cut
 
     def symbolic_nodes(self, root):
         """The nodes under root that depend on an input, in an order where parents come first."""
@@ -577,6 +765,194 @@ def from_triton(expr, root, leaf=None, origin=None):
 
 
 # Solving.
+
+
+def linear(expr, root):
+    """A node as a sum: {term: coefficient}, mod 2^width; the constant has the term None.
+
+    The junk of the protector adds a product and takes it away again in another form,
+    a(x) * K - b(x) * K, where a and b are the same but for how and, or, xor and not are written.
+    A solver does not finish on that, but as sums over the same terms they are equal:
+
+        ~x = -x - 1    x | y = x + y - (x & y)    x ^ y = x + y - 2 (x & y)    ~x & y = y - (x & y)
+
+    So x & y is a term, of what x and y are as sums, and so is each node that is no sum.
+    """
+    memo, numbers, bit_terms = {}, {}, {}
+
+    def total(width, *parts):
+        out = {}
+        for factor, part in parts:
+            for term, coefficient in part.items():
+                out[term] = (out.get(term, 0) + factor * coefficient) & mask(width)
+        return {term: coefficient for term, coefficient in out.items() if coefficient}
+
+    def number(width, part):
+        """One number for each sum."""
+        key = (width, frozenset(part.items()))
+        if key not in numbers:
+            numbers[key] = len(numbers)
+        return numbers[key]
+
+    def bit_of(width, part, bit):
+        """part & bit, where part is a constant to which terms of one bit each, all different,
+        are added where the constant has not that bit, and from which they are taken where it
+        has: that never carries. None for other sums."""
+        constant, seen, out = part.get(None, 0), 0, {}
+        for term, coefficient in part.items():
+            if term is None:
+                continue
+            own = bit_terms.get(term, 0)
+            if not own or own & seen or coefficient != (mask(width) if constant & own else 1):
+                return None
+            seen |= own
+            if own == bit:
+                out = {term: coefficient}
+        return total(width, (1, {None: constant & bit}), (1, out))
+
+    def both(width, x, y):
+        """x & y."""
+        ones = {None: mask(width)}
+        if not x or not y:
+            return {}
+        if x == y or y == ones:
+            return x
+        if x == ones:
+            return y
+        if set(x) == set(y) == {None}:
+            return total(width, (1, {None: x[None] & y[None]}))
+        for one, other in ((x, y), (y, x)):  # a constant, bit by bit: x & 3 = (x & 1) + (x & 2)
+            if set(other) == {None} and other[None].bit_count() > width // 2:  # or x less the rest
+                return total(width, (1, one), (-1, both(width, one, {None: ~other[None] & mask(width)})))
+            if set(other) == {None} and other[None] & (other[None] - 1):
+                bits = [1 << i for i in range(width) if other[None] >> i & 1]
+                return total(width, *((1, both(width, one, {None: bit})) for bit in bits))
+            if set(other) == {None} and (found := bit_of(width, one, other[None])) is not None:
+                return found
+        for one, other in ((x, y), (y, x)):  # of a value and its complement, one is used
+            complement = total(width, (-1, one), (-1, {None: 1}))
+            if complement == other:
+                return {}
+            if set(one) != {None} and number(width, one) > number(width, complement):
+                return total(width, (1, other), (-1, both(width, complement, other)))
+        term = ("and", *sorted((number(width, x), number(width, y))))
+        for part in (x, y):
+            if set(part) == {None} and part[None].bit_count() == 1:
+                bit_terms[term] = part[None]
+        return {term: 1}
+
+    def some_bits(node, bits):
+        """node & bits."""
+        width, (known, value) = expr.width(node), expr.known[node]
+        if (bits & ~known).bit_count() > width // 2:
+            return total(width, (1, memo[node]), (-1, some_bits(node, ~bits & mask(width))))
+        unknown = {None: bits & ~known} if bits & ~known else {}
+        return total(width, (1, both(width, memo[node], unknown)), (1, {None: value & bits}))
+
+    def value(node):
+        """Of a node whose operands are in memo."""
+        op, width, args = expr.nodes[node]
+        if op == "const":
+            return {None: args[0]} if args[0] else {}
+        if op == "add":
+            return total(width, *((1, memo[a]) for a in args))
+        if op == "sub":
+            return total(width, (1, memo[args[0]]), (-1, memo[args[1]]))
+        if op == "neg":
+            return total(width, (-1, memo[args[0]]))
+        if op == "not":
+            return total(width, (-1, memo[args[0]]), (-1, {None: 1}))
+        if op == "shl" and expr.is_const(args[1]):
+            return total(width, (1 << min(expr.value(args[1]), width), memo[args[0]]))
+        if op == "mul" and len(args) == 2:
+            for a, b in (args, args[::-1]):
+                if set(memo[a]) <= {None}:
+                    return total(width, (memo[a].get(None, 0), memo[b]))
+        if op in ("and", "or", "xor") and len(args) == 2:
+            (k1, v1), (k2, v2) = expr.known[args[0]], expr.known[args[1]]
+            if mask(width) == (k1 & ~v1) | (k2 & ~v2) | k1 & k2:  # the bits of x & y that are known
+                shared = {None: v1 & v2} if v1 & v2 else {}
+            elif expr.is_const(args[0]) or expr.is_const(args[1]):
+                x, bits = args if expr.is_const(args[1]) else args[::-1]
+                shared = some_bits(x, expr.value(bits))
+            else:
+                shared = both(width, memo[args[0]], memo[args[1]])
+            return shared if op == "and" else total(width, (1, memo[args[0]]), (1, memo[args[1]]), (-1 if op == "or" else -2, shared))
+        if op in ("eq", "ne") and set(difference := total(expr.width(args[0]), (1, memo[args[0]]), (-1, memo[args[1]]))) <= {None}:
+            return {None: 1} if (op == "eq") == (not difference) else {}
+        if op not in ("var", "concat") and (constant := expr.settled(node)) is not None:
+            return {None: constant} if constant else {}
+        return {node: 1}
+
+    def simpler(node):
+        """The node, with each operand as the constant that it is, or the first node that is the
+        same sum as it."""
+        op, width, args = expr.nodes[node]
+        places = expr.child_positions(op, args)
+        return expr.make(op, width, *(first(a) if i in places else a for i, a in enumerate(args)))
+
+    def first(node):
+        found, width = memo[node], expr.width(node)
+        if set(found) <= {None}:
+            return expr.const(found.get(None, 0), width)
+        return firsts[number(width, found)]
+
+    def settle(node, found):
+        memo[node] = found
+        same = firsts.setdefault(number(expr.width(node), found), node)
+        (k1, v1), (k2, v2) = expr.known[same], expr.known[node]
+        expr.known[same] = k1 | k2, v1 | v2  # they are equal, so what is known of one is of both
+
+    firsts, instead, waiting = {}, {}, set()
+    stack = [root]
+    while stack:
+        node = stack[-1]
+        pending = [c for c in expr.children(node) if c not in memo]
+        if node in memo:
+            stack.pop()
+        elif pending:
+            stack += pending
+        elif node in instead and instead[node] in memo:
+            settle(node, memo[instead[node]])
+        elif node not in waiting and expr.children(node) and (other := simpler(node)) != node:
+            instead[node] = other
+            waiting.add(node)  # comes here again if the other is computed from it
+            stack.append(other)
+        else:
+            settle(node, value(node))
+    return memo[root]
+
+
+def values(node, limit=6):
+    """The values of a Triton node, where only its variables of one bit decide which it has, at
+    most limit of them, and it is one constant for each of their values, as linear shows; else
+    None."""
+    bits = {}
+
+    def leaf(variable, width):
+        if width == 1:
+            bits.setdefault(variable.getId(), 0)
+            return expr.const(bits[variable.getId()], 1)
+        return expr.make("var", width, variable.getId())
+
+    out, number = set(), 0
+    while True:
+        expr = Expr()
+        try:
+            root = from_triton(expr, node, leaf)
+        except ValueError:
+            return None
+        if len(bits) > limit:
+            return None
+        found = linear(expr, root)
+        if not set(found) <= {None}:
+            return None
+        out.add(found.get(None, 0))
+        number += 1
+        if number >> len(bits):
+            return out
+        for place, variable in enumerate(bits):
+            bits[variable] = number >> place & 1
 
 
 class Unsolved(Exception):

@@ -165,6 +165,17 @@ def test_thunk_is_a_call_of_what_it_jumps_to(program):
     agrees(p, "f")
 
 
+def test_tail_call_to_what_a_call_returned(program):
+    find = function("find", "test rcx, rcx\n je found\n mov rax, qword ptr [rcx]\nfound: ret")  # not one to inline
+    p = program(function("f", "sub rsp, 0x38\n call find\n test ecx, ecx\n jne other\n nop\nother: add rsp, 0x38\nsite: jmp rax") + find)
+    assert p.targets(p.resolve("f"), "site") == (set(), "pointer")
+    # Without a frame, or with it still there, it may go on in the function.
+    p = program(function("f", "call find\n nop\nsite: jmp rax") + find)
+    assert p.targets(p.resolve("f"), "site")[1] != "pointer"
+    p = program(function("f", "sub rsp, 0x38\n call find\n nop\nsite: jmp rax") + find)
+    assert p.targets(p.resolve("f"), "site")[1] != "pointer"
+
+
 def test_tail_call_through_a_pointer(program):
     p = program(function("f", "sub rsp, 0x28\n inc ecx\n add rsp, 0x28\nsite: jmp qword ptr [rip + pointer]") + ".data\npointer: .quad 0\n")
     assert p.targets(p.resolve("f"), "site") == (set(), "pointer")
@@ -386,3 +397,38 @@ part:
 """)
     functions = p.image.functions()
     assert list(functions) == [p.symbols["f"]] and functions[p.symbols["f"]] >= p.symbols["part"] - p.symbols["f"] + 4
+
+
+def test_target_selected_by_the_sign_of_a_hash(program):
+    """((h - K) | -(h - K)) >> 63 tells whether the hash is K. The target is computed with that and
+    with products that cancel, (a | b) * M - (a + b - (a & b)) * M."""
+    p = program(function("f", """mov rax, rcx
+ imul rax, rax, 0x5bd1e995
+ mov r8, rax
+ rol r8, 29
+ xor rax, r8
+ imul rax, r8
+ sub rax, 0x1234567
+ mov r8, rax
+ neg r8
+ or rax, r8
+ shr rax, 63
+ imul rax, rax, 5
+ lea r8, [rip + one]
+ add rax, r8
+ mov r9, rcx
+ or r9, rdx
+ imul r9, r9, 0x7b39a26b
+ lea r10, [rcx + rdx]
+ mov r11, rcx
+ and r11, rdx
+ sub r10, r11
+ imul r10, r10, 0x7b39a26b
+ add rax, r9
+ sub rax, r10
+site: jmp rax
+one: mov eax, 1
+two: mov eax, 2
+ ret"""))
+    assert p.targets(p.resolve("f"), "site") == ({"one", "two"}, "proven")
+    agrees(p, "f")
