@@ -621,7 +621,7 @@ class Printer:
         if name == "llvm.memcpy.p0.p0.i64" or name == "llvm.memmove.p0.p0.i64" or name == "llvm.memset.p0.i64":
             return f"{name.split('.')[1]}({', '.join(arguments[:3])})"
         if name == "jump_unresolved":
-            return f"jump_unresolved({arguments[1]}, {arguments[2]})"
+            return f"jump_unresolved({arguments[0]}, {arguments[1]})"
         return f"{name}({', '.join(arguments)})"
 
     # Statements

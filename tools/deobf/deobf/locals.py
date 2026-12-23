@@ -41,7 +41,7 @@ class Addresses:
         self.lines = lines
         self.definitions = dict(m.groups() for line in lines if (m := DEFINITION.match(line)))
         self.rsp = {v for v, e in self.definitions.items() if rsp in e}
-        self.memo, self.places = {}, {}
+        self.memo, self.places, self.merges = {}, {}, {}
 
     def integer(self, v):
         """(terms, constant) of a 64-bit integer."""
@@ -88,6 +88,58 @@ class Addresses:
             return None if terms else constant - FRAME
         found = self.of_rsp(terms, constant) if base == "@ram" else None
         return found[1] if found and not found[0] else None
+
+    def ways(self, v):
+        """[(value, block)] of a phi or select of addresses, with "" for the blocks of a select."""
+        e = self.definitions.get(v, "")
+        if re.match(r"phi (i64|ptr) ", e):
+            return re.findall(r"\[ (\S+), %([\w.$-]+) \]", e)
+        m = re.match(r"select i1 \S+, (i64|ptr) (\S+), (?:i64|ptr) (\S+)$", e)
+        return [(m[2], ""), (m[3], "")] if m else []
+
+    def leads(self, v):
+        """An address on the way into a phi: its offset in the frame, the phi or select that it is, or None."""
+        base, terms, constant = self.pointer(v) if re.search(r"^(phi|select i1 \S+,) ptr |^getelementptr ", self.definitions.get(v, "")) else (None, *self.integer(v))
+        if base in STACK:
+            return None if terms else constant - FRAME
+        found = self.of_rsp(terms, constant) if base in (None, "@ram") else None
+        if found:
+            return None if found[0] else found[1]
+        if base == v or base is None and terms == (v,) and not constant:
+            return v if self.ways(v) else None
+        return None
+
+    def merged(self, v):
+        """(the offsets in the frame that a phi or select chooses from, the phis and selects that it
+        does so by), or None if some way into it is not known to be such an address."""
+        if v not in self.merges:
+            nodes, stack, offsets = set(), [v], set()
+            while stack and offsets is not None:
+                node = stack.pop()
+                if node in nodes:
+                    continue
+                nodes.add(node)
+                every = [self.leads(way) for way, _ in self.ways(node)]
+                if not every or None in every:
+                    offsets = None
+                    break
+                offsets.update(to for to in every if isinstance(to, int))
+                stack += [to for to in every if not isinstance(to, int)]
+            self.merges[v] = (offsets, nodes) if offsets else None
+        return self.merges[v]
+
+    def chosen(self, p, low):
+        """(offset of an address in the frame but for what a phi or select adds, its other terms, that
+        phi or select, the part of the stack), or None: for one that is relative to @ram."""
+        base, terms, constant = self.pointer(p)
+        by = [t for t in terms if self.merged(t)] if base == "@ram" else []
+        if len(by) != 1 or any(t in self.rsp for t in terms):
+            return None
+        constant, offsets = signed(constant), self.merged(by[0])[0]
+        below = {to + constant < low for to in offsets}
+        if len(below) != 1 or not all(-FRAME <= to + constant < ABOVE for to in offsets):
+            return None
+        return constant, tuple(t for t in terms if t != by[0]), by[0], "%scratch" if below == {True} else "%frame"
 
     @functools.cached_property
     def writes(self):
@@ -161,11 +213,44 @@ def to_frame(ir, name, rsp):
     addresses, out, changed, tag = Addresses(lines, rsp), [], 0, next(SERIAL)
     low = lowest(lines, addresses)
     used = {p for line in lines if " getelementptr " not in line for p in re.findall(r"ptr [^,()]*(%[\w.$-]+)", line)}
+    chosen, moved = {}, {}  # accesses at an address that a phi chose; phis of pointers
+    for v, e in addresses.definitions.items():
+        if e.startswith("getelementptr") and (found := addresses.chosen(v, low)):
+            chosen[v] = found
+        elif re.match(r"(phi|select i1 \S+,) ptr ", e) and (found := addresses.merged(v)) and any(addresses.pointer(way)[0] == "@ram" for node in found[1] for way, _ in addresses.ways(node)):
+            if len(below := {to < low for to in found[0]}) == 1:
+                moved[v] = "%scratch" if below == {True} else "%frame"
+    offsets = {node for v in [*(c[2] for c in chosen.values()), *moved] for node in addresses.merged(v)[1]}
+    way = lambda v: to + FRAME if isinstance(to := addresses.leads(v), int) else f"%off{tag}.{to[1:]}"
+    after_phis = []
     for line in lines:
+        if after_phis and " = phi " not in line and line.startswith("  "):
+            out += after_phis
+            after_phis = []
         m = DEFINITION.match(line)
+        if m and m[1] in offsets:
+            ways, condition = addresses.ways(m[1]), re.match(r"select (i1 \S+),", m[2])
+            if m[1] not in moved:
+                out.append(line)
+            if condition:
+                out.append(f"  %off{tag}.{m[1][1:]} = select {condition[1]}, i64 {way(ways[0][0])}, i64 {way(ways[1][0])}")
+            else:
+                out.append(f"  %off{tag}.{m[1][1:]} = phi i64 " + ", ".join(f"[ {way(w)}, %{b} ]" for w, b in ways))
+            if m[1] in moved:
+                (out if condition else after_phis).append(f"  {m[1]} = getelementptr i8, ptr {moved[m[1]]}, i64 %off{tag}.{m[1][1:]}")
+                changed += 1
+            continue
+        if m and m[1] in chosen:
+            constant, terms, by, p = chosen[m[1]]
+            for number, term in enumerate((*terms, f"%off{tag}.{by[1:]}")):
+                out.append(f"  %x{tag}.{m[1][1:]}.{number} = getelementptr i8, ptr {p}, i64 {term}")
+                p = f"%x{tag}.{m[1][1:]}.{number}"
+            out.append(f"  {m[1]} = getelementptr i8, ptr {p}, i64 {constant}")
+            changed += 1
+            continue
         if (access := re.search(r"(?:= load \S+|store \S+ \S+), ptr (%[\w.$-]+)", line)):
             base, terms, constant = addresses.pointer(access[1])
-            if base not in STACK and not addresses.of_rsp(terms, constant) and addresses.from_rsp(access[1]):
+            if base not in STACK and access[1] not in chosen and base not in moved and not addresses.of_rsp(terms, constant) and addresses.from_rsp(access[1]):
                 out.append(MARK)
         if m and m[2].startswith("getelementptr"):
             base, terms, constant = addresses.pointer(m[1])

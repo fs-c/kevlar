@@ -55,6 +55,10 @@ class Reader(lift.Function):
         return self.names.get(rva, name), max(used, default=0) if read is not None else None
 
     def call(self, name, *arguments, keep=("rsp", "gs"), site=None, sync=None):
+        if name == "jump_unresolved":  # with all registers, it would make all that is left in them of use
+            self.declare(f"declare void @{name}(i64, i64) nounwind")
+            self.emit(f"call void @{name}({', '.join(f'i64 {a}' for a in arguments)})")
+            return
         if not (name == "call_indirect" or name.startswith("sub_")):
             return super().call(name, *arguments, keep=keep, site=site, sync=sync)
         if self.names.get(int(name[4:], 16) if name.startswith("sub_") else None) in HIDDEN:

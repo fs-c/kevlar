@@ -6,7 +6,7 @@ import pytest
 from obfuscate import FUNCTIONS, TRANSFORMS, arguments, obfuscate
 from support import Program, function
 
-from deobf import adders, linear, plugin, structs
+from deobf import adders, lift, linear, locals, plugin, read, structs
 
 SIMPLE = [t for t in TRANSFORMS if t not in ("masks", "loops", "shared")]
 CASES = [(seed, name, SIMPLE) for seed in range(3) for name in FUNCTIONS]
@@ -117,6 +117,46 @@ def test_sum_hidden_in_masks():  # x + y = (x ^ y) + 2 * (x & y), with noise
 def test_sum_with_a_term_for_one_value_is_none():  # rcx + rdx, but for rcx == 0x1234567812345678
     body = "  %is = icmp eq i64 %rcx, 1311768465173141112\n  %a = xor i64 %rcx, %rdx\n  %b = and i64 %rcx, %rdx\n  %c = shl i64 %b, 1\n  %d = add i64 %a, %c\n  %e = select i1 %is, i64 5, i64 0\n  %f = xor i64 %e, 7\n  %g = xor i64 %f, 7\n  %out = add i64 %d, %g"
     assert linear.simplify(FUNCTION.format(body), "sub_1000")[1] == 0
+
+
+STACKED = """declare i64 @at_entry.i64(i64) nounwind willreturn memory(none)
+@ram = external global [0 x i8]
+define i64 @sub_1000(i64 %rcx, i64 %rdx, i64 %r8, i64 %r9) {{
+entry:
+  %rsp = call i64 @at_entry.i64(i64 {rsp})
+  %far = add i64 %rsp, -48
+  %near = add i64 %rsp, -32
+  %is = icmp eq i64 %rcx, 0
+  %p.a = getelementptr i8, ptr @ram, i64 %far
+  %p.b = getelementptr i8, ptr @ram, i64 %near
+  br i1 %is, label %left, label %right
+left:
+  store i64 %rdx, ptr %p.a
+  br label %join
+right:
+  store i64 %r8, ptr %p.b
+  br label %join
+join:
+  %at = phi {phi}
+  {access}
+  %out = load i64, ptr %q
+  ret i64 %out
+}}
+"""
+
+
+@pytest.mark.parametrize("phi, access, known", [
+    ("i64 [ %far, %left ], [ %near, %right ]", "%q = getelementptr i8, ptr @ram, i64 %at", True),
+    ("ptr [ %p.a, %left ], [ %p.b, %right ]", "%q = getelementptr i8, ptr %at, i64 0", True),
+    ("i64 [ %far, %left ], [ %r9, %right ]", "%q = getelementptr i8, ptr @ram, i64 %at", False),
+], ids=["integer", "pointer", "elsewhere"])
+def test_address_of_the_stack_from_several_ways(phi, access, known):
+    ir = STACKED.format(rsp=lift.REGISTERS.index("rsp"), phi=phi, access=access)
+    for _ in range(3):
+        ir = plugin.optimize(locals.to_frame(ir, "sub_1000", read.RSP)[0], outline=False)
+    body = ir[ir.index("define") : ir.index("\n}")]
+    assert (re.search(r"i64 %rdx, i64 %r8|%r8, %|%rdx, %", body) and "load" not in body) == known or not known and "load" in body
+    assert ("@touches_locals" in body) != known
 
 
 ADDER = """define i64 @sub_1000(i64 %rcx, i64 %rdx, i64 %r8, i64 %r9) {{
