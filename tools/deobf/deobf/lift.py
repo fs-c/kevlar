@@ -379,10 +379,10 @@ class Frame:
     (None where it is not, or not known); whether one escapes; and how deep the frame goes. A
     store to a slot replaces what it held; a store or copy to an address that may or may not be
     in the frame makes every slot that held an address one that may hold any. rsp at the start
-    of a block is what resolve's facts say, if they know it. Values computed with other than
-    + and - (and select, masks and extensions) are taken not to be addresses: obfuscation
-    hashes rsp, but does not use the result as a pointer. Values of 16 bits or fewer are not
-    addresses of the stack: Windows keeps the first 64 KiB of the address space unmapped.
+    of a block is what resolve's facts say, if they know it. A value computed in any way from
+    one that may be an address of the stack may be one too (at an offset not known, unless it
+    is the address plus terms the solver proves constant): the protector rebuilds addresses
+    as 0 - (0 - a) and the like.
 
     With claims (lift --frame-claims, from frame_claims), an access that may or may not be in
     the frame, at an offset not known, is claimed to be where every run that frame_claims made
@@ -491,24 +491,16 @@ class Frame:
             return memo[key]
         memo[key] = False
         kind, kids = node.getType(), node.getChildren()
-        if node.getBitvectorSize() <= 16:
-            result = False
-        elif kind == AST_NODE.VARIABLE:
+        if kind == AST_NODE.VARIABLE:
             ident = node.getSymbolicVariable().getId()
             if ident in machine.inputs:
                 result = machine.inputs[ident] in self.derived
             else:
                 result = ident in self.loads
-        elif kind in (AST_NODE.BVADD, AST_NODE.BVAND, AST_NODE.BVOR):
-            result = any(self.is_derived(machine, k, memo) for k in kids)
-        elif kind == AST_NODE.BVSUB:
-            result = self.is_derived(machine, kids[0], memo)
-        elif kind == AST_NODE.ITE:
-            result = self.is_derived(machine, kids[1], memo) or self.is_derived(machine, kids[2], memo)
-        elif kind in (AST_NODE.ZX, AST_NODE.SX, AST_NODE.EXTRACT):
-            result = self.is_derived(machine, kids[-1], memo)
         else:
-            result = False
+            # Any operation: obfuscated code rebuilds an address as 0 - (0 - a), from 16-bit
+            # pieces, through xor with a constant twice, and so on (0x929a7 in 0x13e5: neg, then sub).
+            result = any(self.is_derived(machine, k, memo) for k in kids)
         memo[key] = result
         return result
 
@@ -932,7 +924,7 @@ class Function:
             return
         if t != "i64":
             low = self.value()
-            self.emit(f"{low} = trunc {t} {value} to i64")
+            self.emit(f"{low} = {'trunc' if t == 'i128' else 'zext'} {t} {value} to i64")
             self.check_outside(low, key)
             if t == "i128":
                 high = self.value()

@@ -447,14 +447,15 @@ registers and 8-byte stack slots may hold an address of the stack, and at what o
 the entry where it is the same on every way in. A store to a slot replaces what it held; a store
 to an address that may or may not be in the frame makes every slot that held an address one that
 may hold any; where the ways in differ, or only one of them has an address there, the offset is
-not known. Addresses are followed through `+` and `-`, through xmm registers, and through terms
-that the solver proves to be one constant (the opaque constants the protector adds to them). If
+not known. Offsets are followed through `+` and `-`, through xmm registers, and through terms
+that the solver proves to be one constant (the opaque constants the protector adds to them); any
+other value computed from an address may be an address at an offset not known (0x13e5 stores
+through `0 - (0 - a)`, at 0x929a7 and 0xcafdd, which an older rule missed). If
 an address of the frame is in a register at a call, or stored outside the frame, the frame stays
 in `@ram`. Otherwise a call sees the 0x100 bytes above its rsp, copied to `@ram` before it and back
 after it, and an access that may or may not be in the frame, at an offset not known, chooses at
 run time. This rests on assumptions the default does not make: that callees touch no more of the
-caller's stack (the Windows x64 ABI), that resolve's facts give rsp, and that the hashes of rsp
-that obfuscation computes are not pointers.
+caller's stack (the Windows x64 ABI), and that resolve's facts give rsp.
 
 The protector adds values computed from the hashes of earlier blocks to addresses of the stack,
 so some offsets cannot be followed: in 0x13e5, 8 accesses and the values a few registers hold. An
@@ -495,7 +496,7 @@ compare equals its 64-bit constant. For 0x7e940 its main function has 2.4k instr
 | a call to an unknown place keeps rbx, rbp, rsi, rdi, r12-r15, xmm6-15, as resolve takes it | checked after the call and after calls whose summary rests on it: `@assumption_failed(SITE)` |
 | DF is clear at the entry                                     | checked: `@assumption_failed(ENTRY)`    |
 | the targets of computed jumps                                | proved by `resolve`, else a `switch` to `%unknown` or `@jump_unresolved` |
-| `--own-frame`: callees touch 0x100 bytes of the caller's stack, rsp is what resolve's facts say, hashes of rsp are no pointers | assumed |
+| `--own-frame`: callees touch 0x100 bytes of the caller's stack, rsp is what resolve's facts say | assumed |
 | `--frame-claims`: where accesses and values of the stack whose offset `lift` cannot follow go, as `frame-claims` found in runs | checked: `@assumption_failed(LEADER)` |
 
 ## check-frame
