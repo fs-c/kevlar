@@ -987,8 +987,8 @@ class Function:
         self.declare("declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)")
         self.emit(f"call void @llvm.memcpy.p0.p0.i64(ptr align 1 {to}, ptr align 1 {source}, i64 {high - low}, i1 false)")
 
-    def sync_out(self):
-        for name in REGISTERS:
+    def sync_out(self, only=None):
+        for name in REGISTERS if only is None else [r for r in REGISTERS if r in only]:
             local, t, offset = self.slot(name)
             v = self.value()
             self.emit(f"{v} = load {t}, ptr {local}")
@@ -1005,8 +1005,9 @@ class Function:
             self.emit(f"{v} = load {t}, ptr {v}.p")
             self.emit(f"store {t} {v}, ptr {local}")
 
-    def call(self, name, *arguments, keep=("rsp", "gs"), site=None):
-        """A call that may read and change all registers and memory, but for those it keeps.
+    def call(self, name, *arguments, keep=("rsp", "gs"), site=None, sync=None):
+        """A call that may read and change all registers and memory, but for those it keeps;
+        with sync, it reads no register but those.
 
         With site, the RVA of the call, that the callee kept them, and left DF clear, is not
         known: it is checked after the call, and where it does not hold the function stops at
@@ -1021,7 +1022,7 @@ class Function:
                 self.emit(f"{v} = load {t}, ptr {local}")
                 self.check_outside(v, f"call {self.frame.site or 0:#x} {register}", t)
         self.frame_copy(out=True)
-        self.sync_out()
+        self.sync_out(sync)
         args = "".join(f", i64 {a}" for a in arguments)
         self.declare(f"declare void @{name}(ptr{', i64' * len(arguments)})")
         self.emit(f"call void @{name}(ptr %state{args})")
@@ -1171,8 +1172,8 @@ class Function:
                 where = self.call_rva(insn)
                 if where is not None:
                     self.segment(machine)
-                    keep, site = self.callee_checks(where, insn.rva)
-                    self.call(f"sub_{where:x}", keep=keep, site=site)
+                    keep, site, sync = self.callee_checks(where, insn.rva)
+                    self.call(f"sub_{where:x}", keep=keep, site=site, sync=sync)
                 elif insn.raw.operands[0].type == cx.X86_OP_REG:
                     reg = getattr(machine.ctx.registers, insn.raw.reg_name(insn.raw.operands[0].reg))
                     # resolve took the callee to keep CALLEE_SAVED: checked.
@@ -1196,16 +1197,25 @@ class Function:
             self.frame.end(self.successors(leader))
 
     def callee_checks(self, where, site):
-        """(keep, site) for self.call of the function at where: what is checked after the call.
-        rsp, gs and DF where summaries does not prove that it keeps them; and the registers it
-        gives back, where that rests on CALLEE_SAVED for a call of its own (summaries.assumed),
-        as resolve took them to be kept."""
+        """(keep, site, sync) for self.call of the function at where: what is checked after the
+        call, rsp, gs and DF where summaries does not prove that it keeps them; and the registers
+        it gives back, where that rests on CALLEE_SAVED for a call of its own (summaries.assumed),
+        as resolve took them to be kept. Where nothing is checked, the registers summaries proves
+        it gives back are kept too, and sync, the registers the state needs at the call, is what
+        it may read and what may reach what it gives back without being kept (summaries.reads),
+        or None for all."""
         keep, checked = ("rsp", "gs"), not self.summaries.preserves(where)[0]
         kept, _ = self.summaries.preserved(where)
         if where in self.summaries.assumed:
             keep += tuple(r for r in sorted(kept) if r in REGISTERS and r not in keep)
             checked = True
-        return keep, site if checked else None
+        sync = None
+        if not checked:
+            keep += tuple(r for r in sorted(kept) if r in REGISTERS and r not in keep)
+            read = self.summaries.reads(where)
+            if read is not None:
+                sync = set(read[0]) | (set(read[1]) - set(keep)) | {"rsp", "gs"}
+        return keep, site if checked else None, sync
 
     def condition_for(self, leader):
         """The condition that resolve --conditions proved for a block's computed jump, or None:
@@ -1266,8 +1276,8 @@ class Function:
             callee, back = self.resolver.tailcalls[leader]
             machine.move_rsp(8)  # the callee's ret pops it
             self.segment(machine)
-            keep, site = self.callee_checks(callee, last.rva)
-            self.call(f"sub_{callee:x}", keep=keep, site=site)
+            keep, site, sync = self.callee_checks(callee, last.rva)
+            self.call(f"sub_{callee:x}", keep=keep, site=site, sync=sync)
             self.emit(f"br label %b_{back:x}")
         elif block.kind == "jump":
             op = last.raw.operands[0]

@@ -16,6 +16,13 @@ assumed lists the callees whose answer rests on it)
 of a function keeps, see Machine.call). Facts follow the values that the registers had at the
 entry (Facts.kept).
 
+reads(): (R, L), the registers whose values at the entry the callee may read, R, and those that
+may also reach what it gives back, L, on every way that returns. A register that the callee does
+not read and gives back as it found them need not be in the state at the call (lift.Function.call).
+Found by liveness over the callee's blocks, run as lift runs them (lift.Segment): a register is
+read where a load, store, call, condition or jump target, or a register that is read later,
+depends on its value.
+
 All look only at the paths that can return: the resolver follows every jump of the callee (all
 computed jumps proven), and every call on them goes to a callee that is proved the same (or to
 one that resolve inlines). Paths that cannot return (a bugcheck, int3) are not looked at.
@@ -24,10 +31,13 @@ one that resolve inlines). Paths that cannot return (a bugcheck, int3) are not l
 import collections
 
 from capstone import x86_const as cx
+from triton import AST_NODE
 
 from .image import direct_target
 from .resolver import Resolver
-from .semantics import KEPT, STACK, Machine, entry_of
+from .semantics import FLAGS, GENERAL, KEPT, STACK, XMM, Machine, entry_of
+
+REGISTER_NAMES = GENERAL + ["rsp", "gs"] + XMM + FLAGS  # as lift.REGISTERS
 
 CHANGES_GS_OR_DF = {"swapgs", "wrmsr", "iretq", "iret", "std", "popf", "popfq", "sysret", "sysexit"}
 LIMIT = 400  # blocks of a callee that are followed; a bigger one is not proved
@@ -41,6 +51,7 @@ class Summaries:
         self.known = {}  # (question, rva): (bool, why not)
         self.explored = {}  # rva: (resolver, leaders of the blocks that can reach a ret) or (None, why not)
         self.assumed = set()  # callees whose preserved() rests on CALLEE_SAVED for some call, or on a presumption
+        self.read = {}  # rva: (R, L) as reads() gives them, or None
 
     def preserves(self, rva):
         """Whether the callee at rva returns with rsp, gs and DF as it found them: (bool, why not)."""
@@ -239,3 +250,126 @@ class Summaries:
             if not (STACK - OWN_FRAME <= address and address + size <= STACK):
                 return f"{insn.mnemonic} {insn.ops} at {insn.rva:#x} writes outside its own frame"
         return None
+
+
+def variables_of(machine, nodes):
+    """The registers whose values at the start of a Segment the nodes depend on."""
+    ast = machine.ctx.getAstContext()
+    out = set()
+    for node in nodes:
+        for variable in ast.search(node, AST_NODE.VARIABLE):
+            name = machine.inputs.get(variable.getSymbolicVariable().getId())
+            if name is not None:
+                out.add(name)
+    return out
+
+
+def segment_effects(machine):
+    """(the registers that the events of a Segment read, {register: the registers its value at the
+    end depends on})."""
+    nodes = []
+    for event in machine.events:
+        if event[0] == "load":
+            nodes.append(event[2])
+        elif event[0] == "call":
+            nodes += event[2]
+        else:
+            nodes += [n for n in event[1:3] if not isinstance(n, int)]
+    outputs = {}
+    for name in REGISTER_NAMES:
+        node = machine.ctx.getRegisterAst(getattr(machine.ctx.registers, name))
+        outputs[name] = variables_of(machine, [node])
+    return variables_of(machine, nodes), outputs
+
+
+def reads(self, rva):
+    """(R, L) for the callee at rva, as frozensets of names (see the module), or None where they
+    are not known: a jump on a returning way not proven, a call to a place that is not known or
+    whose reads are not known, or an instruction that lift does not run."""
+    if rva in self.read:
+        return self.read[rva]
+    self.read[rva] = None  # while it is looked at
+    resolver, returning = self.explore(rva)
+    if resolver is None or resolver.presumptions():
+        return None
+    calls, _ = self.calls_on_returning_ways(resolver, returning, lambda target: (self.reads(target) is not None, "its reads are not known"))
+    if calls is False:
+        return None
+    callees = {(leader, insn.rva): target for leader, insn, target in calls}
+    pieces = {}
+    for leader in returning:
+        try:
+            pieces[leader] = self.block_pieces(resolver, leader, callees)
+        except Exception:  # noqa: BLE001 -- what lift cannot run is not known
+            return None
+    result = []
+    for exit_live in (frozenset(), frozenset(REGISTER_NAMES)):
+        live_in = {leader: frozenset() for leader in returning}
+        changed = True
+        while changed:
+            changed = False
+            for leader in sorted(returning):
+                block = resolver.blocks[leader]
+                if block.kind == "ret" and not resolver.returns_within(leader):
+                    live = set(exit_live)
+                else:
+                    live = set()
+                    for target in resolver.successors(leader):
+                        live |= live_in.get(target, frozenset())
+                for piece in reversed(pieces[leader]):
+                    if piece[0] == "segment":
+                        _, used, outputs = piece
+                        live = used | {r for name in live for r in outputs.get(name, {name})}
+                    else:
+                        r, l = self.read[piece[1]]
+                        live = set(r) | (live & set(l))
+                new = frozenset(live)
+                if new != live_in[leader]:
+                    live_in[leader], changed = new, True
+        result.append(live_in[rva] - {"rsp", "gs"})
+    self.read[rva] = tuple(result)
+    return self.read[rva]
+
+
+def block_pieces(self, resolver, leader, callees):
+    """A block as lift runs it: [("segment", registers read, outputs) or ("call", callee)]."""
+    from .lift import Segment, splits  # lift imports this module
+
+    block = resolver.block(leader)
+    kind = resolver.blocks[leader].kind
+    pieces = []
+    machine = Segment(self.image)
+    body = block.insns if kind not in ("branch", "jump", "ret", "chunk") else block.insns[:-1]
+    for insn in body:
+        if insn.mnemonic == "jmp":
+            continue
+        if insn.mnemonic == "call":
+            target = direct_target(insn)
+            inline = resolver.inline(target) if target is not None else None
+            if inline is not None:
+                for inner in (insn, *inline):
+                    machine.step(inner)
+                continue
+            callee = callees.get((leader, insn.rva))
+            if callee is None or callee == "unknown":
+                raise ValueError(f"the call at {insn.rva:#x}")
+            pieces.append(("segment", *segment_effects(machine)))
+            pieces.append(("call", callee))
+            machine = Segment(self.image)
+        elif splits(insn):
+            raise ValueError(f"{insn.mnemonic} at {insn.rva:#x}")
+        else:
+            machine.step(insn)
+    if kind in ("branch", "jump", "ret", "chunk") and not (kind == "jump" and leader in resolver.tailcalls):
+        machine.step(block.insns[-1])
+    used, outputs = segment_effects(machine)
+    if kind in ("branch", "jump", "ret"):
+        used |= variables_of(machine, [machine.ctx.getRegisterAst(machine.ctx.registers.rip)])
+    pieces.append(("segment", used, outputs))
+    if kind == "jump" and leader in resolver.tailcalls:
+        pieces.append(("call", resolver.tailcalls[leader][0]))
+    return pieces
+
+
+Summaries.reads = reads
+Summaries.block_pieces = block_pieces

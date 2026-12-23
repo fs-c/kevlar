@@ -426,6 +426,20 @@ or gs differ, or DF is set, the function stops at `@assumption_failed(SITE)`. DF
 state; `i1 @x86_df()` reads it. Each block is lifted with DF clear, so the function checks DF at
 its entry, and a block that leaves DF set or unknown is not lifted.
 
+A call passes all registers in the state, unless `summaries` proves more. Where nothing is
+checked after the call, the registers that `summaries.preserved` proves the callee gives back
+stay the caller's own values across it, and `summaries.reads` gives the registers the state
+needs: liveness over the callee's returning blocks, each run as `lift` runs it (a register is
+read where a load, store, call, condition, jump target or a register read later depends on its
+value; callees of the callee by their own reads; nothing known, all). The state then holds only
+what it may read, and what may reach what it gives back without being given back as it was:
+rcx for `__security_check_cookie`, rcx, rdx, r8, r9 and xmm0 for `memset` (0x25680). LLVM drops
+the rest. In 0x13e5 that takes the main function from 2445 to 2394 instructions after `-O2`, with
+presumptions trusted (4434 to 4236 in all); assuming the calling convention at every call instead
+would give 2241, so the rest is the shared frame. Each callee's reads are tested by running its
+lift from states that agree only on them (the outputs and memory written agree, or a register
+passes through); dropping one of its registers from them makes every run differ.
+
 `--own-frame` gives the function a frame of its own: the stack below rsp at the entry is an
 alloca `%frame`, so that LLVM can drop the stores to it that nothing reads. Before it writes IR,
 `lift` runs every block until nothing changes, to find out at the start of each block which
@@ -477,6 +491,7 @@ compare equals its 64-bit constant. For 0x7e940 its main function has 2.4k instr
 | a branch that `points` presumed one-way                      | checked: `@presumption_failed(LEADER)`  |
 | `resolve --presume`: a computed jump's one target, and what a callee gives back where that rests on one | checked: `@presumption_failed(LEADER)`, and after the call: `@assumption_failed(SITE)` |
 | a callee keeps rsp and gs and leaves DF clear                 | proved (`summaries`), else checked: `@assumption_failed(SITE)` |
+| a callee reads no register but those in the state at the call, and gives back the rest | proved (`summaries.reads`, `summaries.preserved`), else all are passed |
 | a call to an unknown place keeps rbx, rbp, rsi, rdi, r12-r15, xmm6-15, as resolve takes it | checked after the call and after calls whose summary rests on it: `@assumption_failed(SITE)` |
 | DF is clear at the entry                                     | checked: `@assumption_failed(ENTRY)`    |
 | the targets of computed jumps                                | proved by `resolve`, else a `switch` to `%unknown` or `@jump_unresolved` |
