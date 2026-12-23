@@ -35,7 +35,8 @@ its one input goes, along the paths into it (points.presume_jump), --presume-mul
 it has several inputs; summaries then rest on those presumptions too, for callees. That is an
 assumption, as points makes: the JSON lists them as points -o does, lift checks each where the
 jump is and the registers that such a callee gives back after each call of it, and stops where
-one does not hold. Exits with 0 if all jumps and calls were resolved, 1 if not and 2 if
+one does not hold. Exits with 0 if all jumps and calls were resolved, 1 if not, or if the code runs
+into bytes that are none, and 2 if
 the driver cannot be read.
 """
 
@@ -112,9 +113,12 @@ def main(argv=None):
               + ", ".join(f"{resolver.blocks[l].site:#x} to {p['target']:#x} ({'; '.join(p['inputs'])})" for l, p in presumed.items()))
         assumed = sorted(resolver.summaries.assumed) if resolver.summaries else []
         print(f"{len(assumed)} callees whose summary rests on an assumption, checked after calls: " + " ".join(map(hex, assumed)))
+    bad = sorted(leader for leader, block in resolver.blocks.items() if block.kind == "bad code")
+    if bad:
+        print(f"{len(bad)} blocks run into bytes that are no code: " + " ".join(f"{leader:#x}" for leader in bad))
     if resolver.failed:
         print(f"{len(resolver.failed)} entries failed: " + ", ".join(f"{e:#x} ({m})" for e, m in sorted(resolver.failed.items())))
     print(f"{len(resolver.calls)} called functions, instructions treated as unknown: {dict(resolver.havocked)}")
     if args.json:
         analysis.save(resolver, args.json)
-    return int(bool(resolver.failed) or any(s not in (*DONE, "returns") for _, s in [*jumps.values(), *calls.values()]))
+    return int(bool(resolver.failed or bad) or any(s not in (*DONE, "returns") for _, s in [*jumps.values(), *calls.values()]))

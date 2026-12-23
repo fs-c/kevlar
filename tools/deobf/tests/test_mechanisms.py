@@ -3,6 +3,7 @@ mistakes: strict, so that fixing one says so here."""
 
 import json
 
+import pefile
 import pytest
 from support import function
 
@@ -232,10 +233,7 @@ def test_ymm_from_another_block_is_unknown(program):
     assert not p.resolve("f")["one_way"]
 
 
-@wrong("read as zeros, like the sections that a packer fills in later")
 def test_data_that_is_not_in_the_file_is_unknown(program, tmp_path):
-    import pefile
-
     p = program(function("f", "mov eax, dword ptr [rip + value]\n test eax, eax\nsite: jz zero\n mov eax, 1\n ret\nzero: mov eax, 2\n ret") + ".section .later,\"dr\"\nvalue: .long 4\n")
     pe = pefile.PE(str(p.path))
     section = next(s for s in pe.sections if s.Name.startswith(b".later"))
@@ -300,25 +298,22 @@ def test_ud2_is_lifted(program):
 # Files and exit codes.
 
 
-@wrong("32-bit code is decoded as 64-bit code")
 def test_32_bit_file_is_refused(tmp_path):
     import subprocess
 
     (tmp_path / "f.s").write_text(".globl _f\n_f: ret\n", encoding="utf-8")
     subprocess.run(["clang", "--target=i686-pc-windows-msvc", "-c", tmp_path / "f.s", "-o", tmp_path / "f.obj"], check=True)
     subprocess.run(["lld-link", "/nologo", "/dll", "/noentry", "/safeseh:no", f"/out:{tmp_path / 'f.dll'}", tmp_path / "f.obj"], check=True)
-    with pytest.raises(ValueError):
+    with pytest.raises(pefile.PEFormatError):
         Image(str(tmp_path / "f.dll"))
 
 
-@wrong("a block has at most MAX_BLOCK instructions, and is bad code where it has more")
 def test_long_chain_of_jumps(program):
     p = program(function("f", "\n".join(f".L{n}: jmp .L{n + 1}" for n in range(3100)) + "\n.L3100: mov eax, 1\n ret"))
     p.resolve("f")
     assert [b[1] for b in json.loads(p.jumps.read_text(encoding="utf-8"))["analysis"]["blocks"]] == ["ret"]
 
 
-@wrong("only open jumps and calls count")
 def test_bad_code_is_not_success(program):
     p = program(function("f", "mov eax, 1\n .byte 0x06"))
     assert resolve.main(["--quiet", str(p.path), hex(p.symbols["f"])]) != 0

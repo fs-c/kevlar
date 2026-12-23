@@ -14,7 +14,7 @@ from .image import Image, direct_target, is_branch, is_chunk_call
 from .semantics import CALLEE_SAVED, ENTRY, FLAGS, GENERAL, LEAVES, XMM, Facts, Machine
 
 DONE = ("proven", "import", "pointer")
-MAX_BLOCK = 3000
+MAX_BLOCK = 3000  # instructions, but for direct jumps: the entry of a program can be a chain of 65536
 MAX_INLINE = 60
 MAX_CHAIN = 6
 MAX_PASSES = 256  # passes of a loop that induct() unrolls before it can leave
@@ -85,8 +85,8 @@ class Resolver:
             return self.blocks[leader]
         # Blocks that were merged or loaded are decoded again.
         insns, rva, seen = [], leader, set()
-        kind, successors = "bad code", ()
-        while len(insns) < MAX_BLOCK and rva not in seen and self.image.is_code(rva):
+        kind, successors, jumps = "bad code", (), 0
+        while len(insns) - jumps < MAX_BLOCK and rva not in seen and self.image.is_code(rva):
             seen.add(rva)
             insn = self.image.insn(rva)
             if not insn:
@@ -99,6 +99,7 @@ class Resolver:
                     kind = "jump"
                     break
                 rva = target
+                jumps += 1
             elif is_branch(insn):
                 kind, successors = "branch", (direct_target(insn), rva)
                 break

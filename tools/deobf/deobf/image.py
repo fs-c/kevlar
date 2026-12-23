@@ -30,6 +30,8 @@ class Insn:
 class Image:
     def __init__(self, path):
         pe = pefile.PE(path, fast_load=True)
+        if pe.FILE_HEADER.Machine != pefile.MACHINE_TYPE["IMAGE_FILE_MACHINE_AMD64"]:
+            raise pefile.PEFormatError("not an x64 program")
         self.base = pe.OPTIONAL_HEADER.ImageBase
         self.data = bytes(pe.get_memory_mapped_image())
         self.directory = pe.OPTIONAL_HEADER.DATA_DIRECTORY
@@ -39,6 +41,8 @@ class Image:
             (s.VirtualAddress, s.VirtualAddress + max(s.Misc_VirtualSize, s.SizeOfRawData), s.Characteristics)
             for s in pe.sections
         ]
+        # Sections that are empty in the file are there to be filled when the program runs.
+        self.empty = [range(s.VirtualAddress, s.VirtualAddress + s.Misc_VirtualSize) for s in pe.sections if s.SizeOfRawData == 0]
         self.cs = Cs(CS_ARCH_X86, CS_MODE_64)
         self.detailed = Cs(CS_ARCH_X86, CS_MODE_64)
         self.detailed.detail = True
@@ -62,7 +66,7 @@ class Image:
 
     def is_constant(self, rva):
         flags = self.flags(rva)
-        return bool(flags) and not flags & 0x80000000
+        return bool(flags) and not flags & 0x80000000 and not any(rva in section for section in self.empty)
 
     def insn(self, rva):
         if rva not in self.cache:
