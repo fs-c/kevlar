@@ -194,10 +194,20 @@ def test_result_is_unknown(program, instruction):
 
 
 @pytest.mark.parametrize("instruction", ["syscall", "vmcall", "vmmcall", "int 0x2e"])
-@wrong("rax is taken to survive it")
 def test_system_call_result_is_unknown(program, instruction):
     p = program(function("f", AFTER.format(instruction)))
     assert p.targets(p.resolve("f"), "site") == ({"one", "two"}, "proven")
+
+
+def test_system_call_in_a_stub(program):
+    """As in ntdll: its result, and what it may write, are not known, but rbx is taken to be kept, which lift checks."""
+    p = program(function("f", "push rbx\n sub rsp, 0x30\n mov dword ptr [rsp + 0x20], 1\n lea rcx, [rsp + 0x20]\n lea rbx, [rip + there]\n mov eax, 5\n call stub\n cmp eax, 5\nfirst: je same\n nop\n"
+                         "same: cmp dword ptr [rsp + 0x20], 1\nsecond: je go\n nop\ngo: jmp rbx\nthere: add rsp, 0x30\n pop rbx\n ret")
+                + function("stub", "mov r10, rcx\n mov eax, 0x55\n syscall\n ret"))
+    found = p.resolve("f")
+    assert not found["one_way"]
+    assert p.targets(found, "go") == ({"there"}, "proven")
+    assert "@x86_syscall(" in p.lifted("stub") and "@assumption_failed(" in p.lifted("f")
 
 
 def test_control_register_is_unknown(program):

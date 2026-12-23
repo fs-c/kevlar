@@ -10,7 +10,7 @@ entry. The resolver then keeps what it knows of the caller's stack across the ca
 return address that a chunk of the caller returns to (see Resolver.returns_within).
 
 preserved(): the registers that a callee gives back as it found them, on every way that returns,
-where calls to places that are not known keep CALLEE_SAVED (an assumption, checked in the lift;
+where calls to places that are not known, and LEAVES, keep CALLEE_SAVED (an assumption, checked in the lift;
 assumed lists the callees whose answer rests on it)
 (the protector's chunks keep what the function they belong to keeps, so that is all that a call
 of a function keeps, see Machine.call). Facts follow the values that the registers had at the
@@ -36,7 +36,7 @@ from triton import AST_NODE
 
 from .image import direct_target
 from .resolver import DONE, Resolver
-from .semantics import CALLEE_SAVED, FLAGS, GENERAL, KEPT, STACK, XMM, Machine, entry_of
+from .semantics import CALLEE_SAVED, FLAGS, GENERAL, KEPT, LEAVES, STACK, XMM, Machine, entry_of
 
 REGISTER_NAMES = GENERAL + ["rsp", "gs"] + XMM + FLAGS  # as lift.REGISTERS
 
@@ -81,7 +81,8 @@ class Summaries:
             return frozenset(), why
         # The resolver took a call to an unknown place to keep CALLEE_SAVED (Resolver.call_effects).
         # Or it presumed where a jump goes (Resolver.presume).
-        if any(callee == "unknown" or callee in self.assumed for _, _, callee in calls) or resolver.presumptions():
+        leaves = any(insn.mnemonic in LEAVES for leader in returning for insn in resolver.blocks[leader].insns)
+        if leaves or any(callee == "unknown" or callee in self.assumed for _, _, callee in calls) or resolver.presumptions():
             self.assumed.add(rva)
         kept, ends = set(KEPT), tail_jumps(resolver)
         if returning & ends:  # what they leave for keeps no more than that
@@ -243,6 +244,8 @@ class Summaries:
         register, and those of instructions that only compare.
         """
         writes = []
+        if insn.mnemonic in LEAVES:
+            return f"{insn.mnemonic} at {insn.rva:#x} may write anywhere"
         if insn.mnemonic in ("push", "pushfq", "call"):
             rsp = machine.ctx.getRegisterAst(machine.ctx.registers.rsp)
             if machine.stack_offset(rsp) is None:

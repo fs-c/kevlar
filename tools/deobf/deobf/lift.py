@@ -61,7 +61,7 @@ from . import abi, analysis, plugin, predicates
 from .image import Image, direct_target
 from .resolver import Resolver
 from .summaries import Summaries
-from .semantics import CALLEE_SAVED, FLAGS, GENERAL, IMPORTS, Machine, SELECTORS, UNKNOWN_RESULTS, XMM, repeats, special_move, test_node
+from .semantics import CALLEE_SAVED, FLAGS, GENERAL, IMPORTS, LEAVES, Machine, SELECTORS, UNKNOWN_RESULTS, XMM, repeats, special_move, test_node
 
 REGISTERS = GENERAL + ["rsp", "gs"] + XMM + FLAGS
 STATE_SLOT = 16  # bytes per register in the state
@@ -71,7 +71,7 @@ SYSTEM = {
     "str", "sldt", "sgdt", "sidt", "lgdt", "lidt", "ltr", "lldt", "in", "insb", "insw", "insd", "out", "outsb",
     "outsw", "outsd", "wrmsr", "invlpg", "invpcid", "cli", "sti", "hlt", "int", "int1", "int3", "into", "iretq",
     "swapgs", "wbinvd", "invd", "xsetbv", "clac", "stac", "lfence", "mfence", "sfence", "pause",
-    "clts", "ldmxcsr", "ud2", "vmcall", "vmclear", "vmfunc", "vmlaunch", "vmload", "vmmcall", "vmptrld", "vmptrst",
+    "clts", "ldmxcsr", "syscall", "sysenter", "ud2", "vmcall", "vmclear", "vmfunc", "vmlaunch", "vmload", "vmmcall", "vmptrld", "vmptrst",
     "vmread", "vmresume", "vmrun", "vmsave", "vmwrite", "vmxoff", "vmxon",
 }
 # Instructions that become calls with exactly their inputs and results: see Segment.helper.
@@ -1261,8 +1261,10 @@ class Function:
                 machine = Segment(self.image)
             elif splits(insn):
                 self.segment(machine)
-                # swapgs, wrmsr and iretq change what the SDM says; others (vmcall, ...) are checked.
-                self.call(f"x86_{insn.mnemonic}", keep=KEEPS.get(insn.mnemonic, ("rsp", "gs")), site=None if insn.mnemonic in KEEPS else insn.rva)
+                # swapgs, wrmsr and iretq change what the SDM says; others (vmcall, ...) are checked,
+                # also for what resolve took those that run other code to keep.
+                keep = KEEPS.get(insn.mnemonic, ("rsp", "gs")) + (CALLEE_SAVED if insn.mnemonic in LEAVES else ())
+                self.call(f"x86_{insn.mnemonic}", keep=keep, site=None if insn.mnemonic in KEEPS else insn.rva)
                 machine = Segment(self.image)
             else:
                 machine.step(insn)

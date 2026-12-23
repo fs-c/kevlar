@@ -11,7 +11,7 @@ from capstone import x86_const as cx
 from triton import AST_NODE, SOLVER_STATE, MemoryAccess
 
 from .image import Image, direct_target, is_branch, is_chunk_call
-from .semantics import CALLEE_SAVED, ENTRY, FLAGS, GENERAL, XMM, Facts, Machine
+from .semantics import CALLEE_SAVED, ENTRY, FLAGS, GENERAL, LEAVES, XMM, Facts, Machine
 
 DONE = ("proven", "import", "pointer")
 MAX_BLOCK = 3000
@@ -65,7 +65,7 @@ class Resolver:
         self.summaries = summaries  # what callees are proved to do; made when first needed
 
     def inline(self, rva):
-        """The instructions of a function without branches or calls, or None."""
+        """The instructions of a function without branches or calls (or LEAVES), or None."""
         out = []
         while len(out) < MAX_INLINE:
             insn = self.image.insn(rva)
@@ -74,7 +74,7 @@ class Resolver:
             out.append(insn)
             if insn.mnemonic == "ret":
                 return out
-            if insn.mnemonic in ("call", "int3", "ud2", "hlt") or is_branch(insn):
+            if insn.mnemonic in ("call", "int3", "ud2", "hlt") or insn.mnemonic in LEAVES or is_branch(insn):
                 return None
             rva += insn.size
         return None

@@ -24,6 +24,9 @@ PACKED_SHIFTS = {f"ps{d}{w}" for d in ("ll", "rl", "ra") for w in "wdq"}
 STRING_OPS = ("movs", "stos", "lods", "scas", "cmps", "ins", "outs")
 MAX_REPEAT = 4096
 ROTATES = {"rol", "ror", "rcl", "rcr"}
+# Instructions that run code of the kernel or hypervisor, which gives results in registers and
+# memory: calls to a place that is not known.
+LEAVES = {"syscall", "sysenter", "int", "vmcall", "vmmcall", "vmfunc", "vmlaunch", "vmresume", "vmrun"}
 SELECTORS = ("cs", "ds", "es", "fs", "gs", "ss")
 HIGH_BYTES = ("ah", "bh", "ch", "dh")
 SETS_PARITY = {"adc", "add", "and", "cmp", "cmpxchg", "dec", "inc", "neg", "or", "sar", "sbb", "shl", "shr", "sub", "test", "xadd", "xor"}
@@ -378,6 +381,10 @@ class Machine:
                 self.prepare_read(address, op.size, unknown)
             if op.access & 2 and not unknown:
                 stores.append((address, op.size))
+        if insn.mnemonic in LEAVES:
+            self.havocked[insn.mnemonic] += 1
+            self.call(keep=CALLEE_SAVED)
+            return self.skip(insn)
         if insn.mnemonic in UNKNOWN_RESULTS or not self.has_semantics(insn) or not self.knows_wide(insn):
             return self.unsupported(insn, stores)
         if self.model(insn):
@@ -777,7 +784,7 @@ class Facts(collections.namedtuple("Facts", "registers rsp stack kept pointers",
 
 KEPT = GENERAL + XMM  # the registers whose values at the entry Facts follow
 # What the Windows x64 calling convention says a callee keeps (rsp aside): assumed of callees
-# that are not one known place of the driver, and checked after the call (see lift).
+# that are not one known place of the driver, and of LEAVES, and checked after the call (see lift).
 CALLEE_SAVED = ("rbx", "rbp", "rsi", "rdi", "r12", "r13", "r14", "r15") + tuple(f"xmm{i}" for i in range(6, 16))
 ENTRY = Facts((), 0, (), tuple((name, name) for name in KEPT))  # nothing else known; offsets count from there
 
