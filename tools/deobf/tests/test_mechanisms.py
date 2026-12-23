@@ -1,5 +1,5 @@
-"""One small function for each thing that deobf has to get right. The expected failures are known
-mistakes: strict, so that fixing one says so here."""
+"""One small function for each thing that deobf has to get right. Mark one that it
+gets wrong with wrong(WHY): that is strict, so that fixing it says so here."""
 
 import json
 

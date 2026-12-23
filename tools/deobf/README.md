@@ -44,8 +44,8 @@ usage. The other modules are what the commands share:
 
 `tests/test_mechanisms.py` has a small function for each thing that deobf has to get right, and
 `tests/test_instructions.py` runs the lift of each instruction form that occurs in the samples
-(`tests/forms.txt`) against Unicorn. Expected failures there are known mistakes, with the reason;
-they are strict, so whoever fixes one is told to remove the mark. `DEOBF_CODE=DIR` runs the tests
+(`tests/forms.txt`) against Unicorn. A test marked `wrong` is a known mistake, with the reason;
+the mark is strict, so whoever fixes it is told to remove it. `DEOBF_CODE=DIR` runs the tests
 against the package in another directory: a test for a mistake that was fixed has to fail on a
 worktree of the commit before.
 
@@ -222,7 +222,8 @@ all but rcx, 0x25680 the callee-saved ones and r10, r11, xmm1-15. The proof need
 returns. A call to a place that resolve does not know as one place of the driver (0x15f7c calls
 ntoskrnl.exe+0x91f1f0 through a pointer that the driver found by reading the kernel's headers,
 in KEVLAR's run) is assumed to give back what the Windows x64 calling convention says a callee
-keeps: rbx, rbp, rsi, rdi, r12-r15 and xmm6-15 (`CALLEE_SAVED`). `summaries.assumed` lists the
+keeps: rbx, rbp, rsi, rdi, r12-r15 and xmm6-15 (`CALLEE_SAVED`). So is
+`syscall`, `int` or a call of a hypervisor (`LEAVES`). `summaries.assumed` lists the
 callees whose answer rests on that, and `lift` checks it after each such call. 0x15f7c is
 still not proved: on another way that returns it calls the protected 0x172ad, whose jump at
 0x20cde0c is not proven (see Loops).

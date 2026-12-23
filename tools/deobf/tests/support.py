@@ -186,7 +186,7 @@ def run_function(image, rva, state, memory, went=None, limit=2_000_000):
         uc.reg_write(getattr(ux, f"UC_X86_REG_{name.upper()}"), state[name])
     uc.reg_write(ux.UC_X86_REG_EFLAGS, 2 | sum(state[name] << bit for name, bit in check_lift.EFLAGS.items()))
     uc.msr_write(check_lift.GS_BASE, state["gs"])
-    uc.msr_write(check_lift.FS_BASE, check_lift.FS)
+    uc.msr_write(0xC0000100, getattr(check_lift, "FS", 0))  # the base of fs; DEOBF_CODE may have none
     last = [None]
 
     def step(uc, address, size, data):

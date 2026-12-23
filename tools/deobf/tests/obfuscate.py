@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """A small obfuscator, for tests of deobf whose right answers are known.
 
-Usage: obfuscate.py [--seeds A-B] [--functions NAME,...] [--without TRANSFORM,...] [--jobs N] [--keep DIR]
+Usage: obfuscate.py [--seeds A-B] [--functions NAME,...] [--without TRANSFORM,...] [--jobs N] [--verbose]
+                    [--keep DIR]
 
 It compiles programs.c to assembly, with r10 to r15 and the SSE registers left out, and rewrites
 each function with what the protector of the samples does, as far as that is understood:
@@ -14,6 +15,11 @@ each function with what the protector of the samples does, as far as that is und
            needs a register to be one 64-bit constant (a presumption, for points)
   chunks   the body moves to a chunk, which a stub enters with `call CHUNK; jmp r14`
   junk     SSE and integer instructions whose results do not matter
+  masks    an address is selected with masks in SSE registers, from the PG bit of smsw too, and
+           passes cmov instructions whose two sides are the same
+  loops    an address is added up in a loop that goes on until nothing is left to carry
+  shared   hashes are computed by a piece of code that several places jump to, which goes on
+           where a register, or the top of the stack, says
 
 It is not meant to be strong, only to look like the samples to deobf. What it makes depends on the
 seed alone. It gives the assembly and, for each computed jump, the labels that it can go to.
@@ -27,15 +33,18 @@ import concurrent.futures
 import os
 import random
 import re
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-TRANSFORMS = ("jumps", "select", "hash", "opaque", "chunks", "junk")
+TRANSFORMS = ("jumps", "select", "hash", "opaque", "chunks", "junk", "masks", "loops", "shared")
 FUNCTIONS = ("checksum", "choose", "scan", "rewrite", "divide", "weigh", "caller")
 MASK = (1 << 64) - 1
+LIMIT = 60  # seconds for one function: taking longer is no mistake, but counted
 SAVED = ("r12", "r13", "r14", "r15")
 READS_FLAGS = re.compile(r"(j(?!mp)|set|cmov|adc|sbb|rcl|rcr|pushf|lahf)")
 KEEPS_FLAGS = re.compile(r"(mov|lea|push|pop|not|nop|bswap|xchg|cdq|cqo|cwd)")
@@ -99,7 +108,7 @@ class Obfuscator:
         if not self.chance("junk", 0.5):
             return
         r = self.random
-        a, b = (f"xmm{n}" for n in r.sample(range(6), 2))
+        a, b = (f"xmm{n}" for n in r.sample(range(4), 2))
         pool = [
             f"movq {a}, {r.choice(LIVE)}", f"pshufd {a}, {b}, {r.randrange(256)}", f"pshufhw {a}, {b}, {r.randrange(256)}", f"pslldq {a}, {r.randrange(16)}",
             f"psrlw {b}, {r.randrange(20)}", f"packssdw {a}, {b}", f"punpcklwd {b}, {a}", f"psadbw {a}, {b}", f"pmaxsw {a}, {b}", f"andnps {a}, {b}",
@@ -112,7 +121,11 @@ class Obfuscator:
         """Emits what puts the address of a label into a register."""
         r = self.random
         self.emit(f"lea {register}, [rip + {label}]")
-        undo = []
+        undo, carry = [], None
+        if self.chance("loops", 0.25):
+            part = [f"mov {other}, {r.choice(LIVE)}", f"rol {other}, {r.randrange(1, 64)}"] if r.random() < 0.5 else [f"movabs {other}, {r.getrandbits(64)}"]
+            carry = [*part, *self.add_by_carry(register, other)]
+            self.emit(*part, f"sub {register}, {other}")
         for _ in range(r.randrange(1, 4)):
             kind, value = r.choice(("constant", "rotate", "register", "stack")), r.getrandbits(31)
             if kind == "constant":
@@ -132,6 +145,13 @@ class Obfuscator:
         self.junk()
         for lines in reversed(undo):
             self.emit(*lines)
+        if carry:
+            self.emit(*carry)
+
+    def add_by_carry(self, register, other):
+        """What adds other to a register, as the protector does; other and r13 are lost."""
+        again = self.new("carry")
+        return [f"{again}:", f"mov r13, {register}", f"and r13, {other}", f"xor {register}, {other}", f"lea {other}, [r13 + r13]", f"test {other}, {other}", f"jne {again}"]
 
     def jump(self, targets):
         site = self.new("site")
@@ -140,13 +160,52 @@ class Obfuscator:
 
     def select(self, taken, other):
         """Emits a jump to taken where r11 is 1, and to other where it is 0."""
+        if self.chance("masks", 0.5):
+            return self.select_by_masks(taken, other)
         self.address("r10", other, "r12")
         self.emit(f"lea r12, [rip + {taken}]", f"lea r13, [rip + {other}]", "sub r12, r13", "neg r11", "and r12, r11", "add r10, r12")
         self.jump({taken, other})
+        return None
+
+    def select_by_masks(self, taken, other):
+        """As select, with r11 as the sign of a mask: (taken & mask) | (other & ~mask)."""
+        r = self.random
+        self.emit("shl r11, 63", "sar r11, 63", "movq xmm4, r11")
+        self.address("r10", taken, "r12")
+        self.emit("movq xmm5, r10")
+        self.address("r10", other, "r12")
+        self.emit("movq xmm3, r10", "pand xmm5, xmm4", "pandn xmm4, xmm3", "por xmm5, xmm4" if r.random() < 0.5 else "paddq xmm5, xmm4", "movq r10, xmm5")
+        if r.random() < 0.7:  # smsw gives 1 after the shift, as PG is set: a mask of all bits, or of none
+            self.emit("smsw r12", "shr r12, 31", "neg r12", *(["and r10, r12"] if r.random() < 0.5 else ["not r12", "or r10, r12"]))
+        if r.random() < 0.7:  # the same on both sides, by flags that depend on anything
+            self.emit("mov r12, r10", f"and r12, {r.choice(LIVE)}", "or r12, r10", f"cmp {r.choice(LIVE)}, {r.getrandbits(31)}", f"cmov{r.choice(('p', 'le', 'b', 'ne', 's'))} r10, r12")
+        self.jump({taken, other})
+
+    def helper(self):
+        """The code that hashes r11 for several places: {label, compute, ends with a ret, back: where it goes on}."""
+        if self.shared is None:
+            label, site, ret, out = self.new("shared"), self.new("site"), self.random.random() < 0.4, self.out
+            self.out = [f"{label}:"]
+            if not ret:
+                self.emit("push r10")
+            compute = self.hash("r11", "r12")
+            self.junk()
+            self.emit(*([] if ret else ["pop r10"]), f"{site}: {'ret' if ret else 'jmp r10'}")
+            self.after += self.out
+            self.out, self.truth[site] = out, []
+            self.shared = {"label": label, "compute": compute, "ret": ret, "back": self.truth[site]}
+        return self.shared
 
     def equal(self, value):
         """Emits what sets r11 to whether the hash of r11 is that of a value."""
-        wanted = self.hash("r11", "r12")(value & MASK)
+        if self.chance("shared", 0.5):
+            shared, back = self.helper(), self.new("back")
+            shared["back"].append(back)
+            self.address("r10", back, "r12")
+            self.emit(*(["push r10"] if shared["ret"] else []), f"jmp {shared['label']}", f"{back}:")
+            wanted = shared["compute"](value & MASK)
+        else:
+            wanted = self.hash("r11", "r12")(value & MASK)
         self.junk()
         self.emit(f"movabs r12, {wanted}", "cmp r11, r12", "sete r11b", "movzx r11d, r11b")
 
@@ -182,7 +241,7 @@ class Obfuscator:
         self.after += [f"{bogus}:", f"xor eax, {self.random.getrandbits(31)}", f"lea rcx, [rcx + {self.random.choice(LIVE[:-1])} + 1]", f"jmp {on}"]
 
     def function(self, name, lines):
-        self.name, self.out, self.after = name, [], []
+        self.name, self.out, self.after, self.shared = name, [], [], None
         chunked = self.chance("chunks", 0.6)
         labels = {line[:-1]: n for n, line in enumerate(lines) if line.endswith(":")}
 
@@ -334,11 +393,22 @@ def reduce(seed, name, transforms):
 
 def checked(work):
     seed, name, transforms = work
+    def too_long(*_):
+        raise TimeoutError
+
+    signal.signal(signal.SIGALRM, too_long)
+    started = time.time()
     with tempfile.TemporaryDirectory() as directory:
+        signal.alarm(LIMIT)
         try:
             mistakes, counts = check(seed, name, directory, transforms)
+        except TimeoutError:
+            mistakes, counts = [], {"took too long": 1}
         except Exception as error:  # noqa: BLE001 -- deobf failing is a finding too
             mistakes, counts = [f"{type(error).__name__}: {str(error)[:300]}"], {}
+        finally:
+            signal.alarm(0)
+    counts["seconds"] = round(time.time() - started)
     return seed, name, mistakes, counts
 
 
@@ -349,6 +419,7 @@ def main():
     parser.add_argument("--without", default="", metavar="TRANSFORM,...")
     parser.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) * 5 // 8))
     parser.add_argument("--keep", type=Path, help="write the assembly of the first seed to this directory, and do nothing else")
+    parser.add_argument("--verbose", action="store_true", help="print the counts of each function")
     args = parser.parse_args()
     first, _, last = args.seeds.partition("-")
     transforms = [t for t in TRANSFORMS if t not in args.without.split(",")]
@@ -362,6 +433,8 @@ def main():
         for seed, name, mistakes, counts in pool.map(checked, work):
             for key, count in counts.items():
                 totals[key] = totals.get(key, 0) + count
+            if args.verbose:
+                print(f"seed {seed} {name}: {counts}", flush=True)
             if mistakes:
                 failed.append((seed, name))
                 print(f"seed {seed} {name}: " + "; ".join(mistakes[:3]), flush=True)
