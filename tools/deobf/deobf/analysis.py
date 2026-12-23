@@ -76,5 +76,6 @@ def load(image, path, timeout=500):
     for leader in resolver.blocks:
         for target in resolver.successors(leader):
             resolver.add(leader, target)
+    resolver.lifted = {point[0]: targets for point, (targets, status) in resolver.results.items() if status == "lifted"}
     resolver.queue.clear()
     return resolver

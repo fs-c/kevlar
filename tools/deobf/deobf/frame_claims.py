@@ -11,7 +11,9 @@ an offset that leaves the frame lets the frame escape.
 This lifts the function with probes at each of them, compiles it, and runs it in Unicorn from
 random registers and memory, as check-frame does. For each access, where every run found it:
 outside the frame, or at one offset from rsp at the entry; and the values that a run found to be
-addresses in the frame. lift --frame-claims takes these to hold and checks them (see
+addresses in the frame. Where an access goes says what the slots of the frame hold, and so which
+other values may be addresses of it: with the claims so far, it lifts and runs again until they
+stay the same. lift --frame-claims takes these to hold and checks them (see
 lift.Frame): this is evidence from runs, not a proof; an access no run made gets no claim.
 
 Writes JSON: {"function", "trials", "runs", "frame_size", "accesses": {RVA: "outside" or offset},
@@ -34,6 +36,7 @@ from .check_frame import PointerMemory, build, calls, pointer_state, run_lifted
 from .image import Image
 from .resolver import Resolver
 
+ROUNDS = 5
 SITE, OFFSET = zlib.crc32(b"frame_probe_site"), zlib.crc32(b"frame_probe_offset")
 
 
@@ -65,13 +68,39 @@ def main(argv=None):
     except (OSError, ValueError, pefile.PEFormatError) as error:
         print(error, file=sys.stderr)
         return 2
+    out = None
+    for _ in range(ROUNDS):
+        known = out
+        out = probe(image, resolver, jumps, args, known)
+        if out is None:
+            print("the frame escapes even with every claim: nothing to probe", file=sys.stderr)
+            return 2
+        if known and all(out[key] == known[key] for key in ("accesses", "in_frame")):
+            break
+    else:
+        print(f"the claims still change after {ROUNDS} rounds", file=sys.stderr)
+    text = json.dumps(out, indent=1) + "\n"
+    if args.output:
+        args.output.write_text(text, encoding="utf-8")
+    else:
+        sys.stdout.write(text)
+    accesses = out["accesses"]
+    print(f"{out['runs']} of {args.trials} runs; {out['probed']} accesses probed, {len(accesses)} claimed "
+          f"({sum(v == 'outside' for v in accesses.values())} outside); {len(out['in_frame'])} values found in the frame", file=sys.stderr)
+    return 0
+
+
+def probe(image, resolver, jumps, args, known):
+    """What the runs find, as the file has it, for a lift with the claims known so far (or None);
+    None if the frame escapes."""
     function = lift.Function(image, resolver, jumps, args.rva)
     function.probe = True
     function.lend_frame = args.lend_frame
+    if known:
+        function.frame_claims = {"accesses": {int(k, 16): v for k, v in known["accesses"].items()}, "in_frame": set(known["in_frame"])}
     ir = function.lift(own_frame=True)
     if not function.frame_size:
-        print("the frame escapes even with every claim: nothing to probe", file=sys.stderr)
-        return 2
+        return None
     keys = function.probe_keys
     seen = {}
     runs = 0
@@ -89,7 +118,8 @@ def main(argv=None):
                     seen.setdefault(keys[number], set()).add(offset)
     size = function.frame_size
     in_frame = lambda o: -size <= o < 0
-    accesses, values = {}, []
+    # An access claimed to be at one offset is not probed again.
+    accesses, values = {k: v for k, v in (known or {"accesses": {}})["accesses"].items() if v != "outside"}, []
     for key, offsets in sorted(seen.items()):
         kind, where = key.split(" ", 1)
         if kind == "access":
@@ -99,15 +129,7 @@ def main(argv=None):
                 accesses[where] = next(iter(offsets))
         elif any(in_frame(o) for o in offsets):
             values.append(key)
-    out = {"function": f"{args.rva:#x}", "trials": args.trials, "runs": runs, "frame_size": size,
-           "accesses": accesses, "in_frame": values,
-           "seen": {k: sorted(v)[:8] for k, v in sorted(seen.items())}}
-    text = json.dumps(out, indent=1) + "\n"
-    if args.output:
-        args.output.write_text(text, encoding="utf-8")
-    else:
-        sys.stdout.write(text)
-    sites = {k.split(" ", 1)[1] for k in keys if k.startswith("access ")}
-    print(f"{runs} of {args.trials} runs; {len(sites)} accesses probed, {len(accesses)} claimed "
-          f"({sum(v == 'outside' for v in accesses.values())} outside); {len(values)} values found in the frame", file=sys.stderr)
-    return 0
+    sites = {k.split(" ", 1)[1] for k in keys if k.startswith("access ")} | accesses.keys()
+    return {"function": f"{args.rva:#x}", "trials": args.trials, "runs": runs, "frame_size": size, "probed": len(sites),
+            "accesses": dict(sorted(accesses.items())), "in_frame": sorted(values),
+            "seen": {k: sorted(v)[:8] for k, v in sorted(seen.items())}}

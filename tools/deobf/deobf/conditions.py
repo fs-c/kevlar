@@ -63,8 +63,15 @@ def condition(resolver, leader):
     return None
 
 
-def find(resolver, jobs=1):
-    """Finds the condition() of each block that ends with a two-way computed jump."""
+def find(resolver, jobs=1, changed=None):
+    """Finds the condition() of each block that ends with a two-way computed jump; with changed,
+    only of those blocks, and the others keep theirs."""
+    if changed is not None:
+        leaders = [leader for leader in resolver.two_way() if leader in changed]
+        found = dict(zip(leaders, parallel_map(condition, resolver, leaders, jobs)))
+        jumps = resolver.jump_results()
+        resolver.conditions = {l: found.get(l) if l in changed else resolver.conditions.get(l) for l in sorted(jumps)}
+        return
     leaders = resolver.two_way()
     found = dict(zip(leaders, parallel_map(condition, resolver, leaders, jobs)))
     # None for the other computed jumps too, so that merge() sees where this found none.

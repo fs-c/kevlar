@@ -408,6 +408,24 @@ def examine_target(resolver, leader, path, options):
     }
 
 
+def carry(old, data):
+    """The presumptions of a file that points -o wrote, in data, a newer file of the same code
+    from resolve: of the blocks that it has, as main writes them."""
+    if not old.get("presumed_blocks"):
+        return data
+    leaders = {hex(leader) for leader in data["leaders"]}
+    data["presumed"], data["presumed_blocks"] = {}, {k: v for k, v in old["presumed_blocks"].items() if k in leaders}
+    for site, p in old.get("presumed", {}).items():
+        if not leaders.issuperset(p["leaders"]):
+            continue
+        data["presumed"][site] = p
+        if p["kind"] == "branch":
+            data["one_way"][site] = p["keep"]
+        elif site in data["jumps"]:
+            data["jumps"][site]["targets"] = [p["keep"]]
+    return data
+
+
 def settle_presumed(resolver, out):
     """Settles again, along the ways that the presumptions leave, the computed jumps that were
     not proven, and puts those that are now in out["jumps"] with "presumes": true.

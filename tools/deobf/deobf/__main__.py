@@ -7,6 +7,7 @@ Commands:
   check-frame  check that a function's own stack frame computes what the shared one does (check_frame.py)
   frame-claims find where a function's own frame accesses go that lift cannot tell, by running it (frame_claims.py)
   points       search for the inputs that conditions compare hashes of (points.py)
+  feedback     go on resolving from the targets that LLVM finds in the lift (feedback.py)
   origins      where the conditions of presumed branches come from (origins.py)
   check-jumps  check what resolve found against a KEVLAR run (check_jumps.py; Python only)
 
@@ -16,7 +17,7 @@ Commands:
 import importlib
 import sys
 
-COMMANDS = {"resolve": "resolve", "lift": "lift", "check-lift": "check_lift", "check-frame": "check_frame", "frame-claims": "frame_claims", "check-jumps": "check_jumps", "points": "points", "origins": "origins"}
+COMMANDS = {"resolve": "resolve", "lift": "lift", "check-lift": "check_lift", "check-frame": "check_frame", "frame-claims": "frame_claims", "check-jumps": "check_jumps", "points": "points", "feedback": "feedback", "origins": "origins"}
 
 
 def main():

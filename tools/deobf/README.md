@@ -71,6 +71,7 @@ code that no call leads to. `--jobs N` explores from N entries at once, in separ
 | `pointer`                   | a tail call through a pointer that the driver keeps in a global  |
 | `not code`                  | the only value it can have is outside the driver's code          |
 | `depends on unknown values` | the targets depend on values from before the paths it looked at  |
+| `lifted`                    | `feedback` found these targets in the lift, which checks them    |
 | `solver gave up`            | the solver timed out (`--timeout`, in ms)                        |
 
 `--json FILE` writes the jumps, the calls, the conditional jumps that always go one way and the
@@ -341,6 +342,38 @@ hashed as `H(x - c) == H(0)`. For the others, no immediate of the block is a sol
 only in the constant compared with. Finding it would take a search of all 2^64 inputs per
 conjunct, and proving that it is the only solution as much again.
 
+## feedback
+
+`resolve` looks at up to 6 blocks at a time, so a jump whose target depends on values from further
+back stays open, and the lift ends there. The lift has the whole function, though: after `-O2`, the
+address that an open jump passes to `@jump_unresolved` can be a choice of a few constants.
+`feedback` lifts the function with everything checked, reads those, adds them as targets, lets
+`resolve` go on from there, and starts over until a round finds nothing new:
+
+```sh
+mise exec -- python -m deobf feedback --jobs 8 -o more.json ../../build/driver.sys points.json 0x13e5
+```
+
+```
+round 1: 0xc7bcd goes to 0xa0c48 0xa6790
+round 1: 245 blocks, 0 not lifted, 2 jumps open, 1 with new targets
+round 2: 374 blocks, 0 not lifted, 2 jumps open, 0 with new targets
+left open: 0xb158b
+```
+
+A third of 0x13e5 was missing before this, and every size given here for it before is of what was
+there. Nothing rests on LLVM alone: `lift` compares the address with the targets, and calls
+`@jump_unresolved` where it is none of them; a target that only code found later gives turns up
+there in the next round. In the last round LLVM shows that nothing gets there, and the jump is
+written as `proven`, with `"lifted": true`. (0xb158b is the `ret` of the chunk, which `lift`
+compares with where the calls of chunks return.) `resolve` only looks again at what the new ways
+change; for 0x13e5 a round takes 4 minutes. The presumptions of the input stay; blocks that are
+new have none until `points` runs again.
+
+It is for functions like this one, and not what keeps most others open: in a sample of 174 blocked
+entries of up to 120 blocks, it settles 7 of 272 open jumps. Those mostly go where a value from a
+stack slot or a register from before a call says.
+
 ## origins
 
 Where the condition of each presumed branch comes from: lifts the function, runs `-O2`, and
@@ -471,10 +504,13 @@ caller's stack (the Windows x64 ABI), and that resolve's facts give rsp.
 frame, copied to `@ram` before it and back after it, may leave addresses of the frame in any of its
 slots, and gives back registers that may hold one (`memset` gives back what it was given). This
 assumes what the ABI does not say: that the callee leaves no address of the frame in memory
-outside it, that is keeps none after it returns. 0x13e5 needs claims as well (`frame-claims
+outside it, that is keeps none after it returns, and that a store of fewer than 8 bytes
+leaves no part of one there that the address is put together from again (0xc5dd9 in 0x13e5 stores
+the low byte of a value that can be one). 0x13e5 needs claims as well (`frame-claims
 --lend-frame`): with them, and its presumptions trusted, its main function has 2016 instructions
 after `-O2` (3719 in all), against 2394 (4236) with the shared frame; checked, 3780 (24.4k) against
-4177 (22.9k). `check-frame --lend-frame --frame-claims` agrees in 32 of 32 trials. 0x7e940 still
+4177 (22.9k). `check-frame --lend-frame --frame-claims` agrees in 32 of 32 trials. (All before
+`feedback` found the last third of it. The whole function has 2233 (3605) trusted, and passes too.) 0x7e940 still
 escapes: it stores a byte of a value that may be an address of the frame outside it.
 
 The protector adds values computed from the hashes of earlier blocks to addresses of the stack,
@@ -519,7 +555,7 @@ compare equals its 64-bit constant. For 0x7e940 its main function has 2.4k instr
 | DF is clear at the entry                                     | checked: `@assumption_failed(ENTRY)`    |
 | the targets of computed jumps                                | proved by `resolve`, else a `switch` to `%unknown` or `@jump_unresolved` |
 | `--own-frame`: callees touch 0x100 bytes of the caller's stack, rsp is what resolve's facts say | assumed |
-| `--lend-frame`: a callee given an address of the frame keeps none after it returns | assumed |
+| `--lend-frame`: a callee given an address of the frame keeps none after it returns, and nothing puts one together from single bytes stored outside it | assumed |
 | `--frame-claims`: where accesses and values of the stack whose offset `lift` cannot follow go, as `frame-claims` found in runs | checked: `@assumption_failed(LEADER)` |
 
 ## check-frame
@@ -549,7 +585,9 @@ follow: it lifts the function with a probe at each, compiles it, and runs it in 
 random registers and memory, as `check-frame` does. An access that every run found outside the
 frame, or at one offset, gets that claim; one that no run made gets none and still chooses at run
 time; a value that leaves the frame and that a run found to be an address in it lets the frame
-escape. This is evidence from runs, not a proof, which is why `lift` checks each claim.
+escape. Where an access goes says what the slots of the frame hold, so it starts over with the
+claims so far until they stay the same. This is evidence from runs, not a proof, which is why
+`lift` checks each claim.
 
 ```sh
 mise exec -- python -m deobf frame-claims ../../build/driver.sys points.json 0x7e940 -o claims.json

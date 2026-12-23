@@ -53,6 +53,7 @@ class Resolver:
         self.chunked = False  # whether a block calls a chunk: then a ret may return within the function
         self.returns = set()  # the addresses that calls of chunks push
         self.tailcalls = {}  # leader of a block whose jump is a call: (callee, where it returns to)
+        self.lifted = {}  # leader of a block whose jump resolve() cannot settle: targets that feedback found
         self.settled_with = {}  # point: the Facts that settle used last, None where no entry reached it
         self.reached = set()  # the blocks that find_facts reached from the entries
         self.sided_reached = set()  # branches whose sides refine found where they were reached
@@ -404,6 +405,8 @@ class Resolver:
                 return sorted(found), status
         if index is None and self.leaves(leader):
             return [], "pointer"
+        if index is None and leader in self.lifted:
+            return self.lifted[leader], "lifted"
         if index is None:
             induced = self.induct(leader, longest)
             if induced is not None:
@@ -733,6 +736,33 @@ class Resolver:
             self.forget_facts(pending)
             self.presume_pending(pending)
 
+    def go_on(self, lifted, jobs=1):
+        """Goes on from what a loaded Resolver has, with targets of some computed jumps that
+        feedback found, by leader. The leaders of the blocks that are new or whose Facts changed:
+        what was found with the Facts of the others still holds."""
+        facts = dict(self.facts)
+        for point in self.results:
+            self.used[point] = facts.get(point[0])
+            self.settled_with[point] = facts.get(point[0])
+        for leader in self.sides:
+            self.used[leader] = facts.get(leader)
+        self.sided_reached.update(self.sides)
+        for leader, targets in lifted.items():
+            self.lifted[leader] = targets = sorted({*targets, *self.lifted.get(leader, ())})
+            self.results[leader, len(self.block(leader).insns) - 1] = targets, "lifted"
+            for target in targets:
+                self.add(leader, target)
+        self.explore([])
+        changed = {leader for leader in self.blocks if leader not in facts or self.facts.get(leader) != facts[leader]}
+        # refine leaves alone what exact products settled: with weaker Facts that is open again.
+        again = self.exactly & changed
+        if again:
+            self.exactly -= again
+            self.explore([])
+            self.settle_exactly(jobs, again)
+            changed = {leader for leader in self.blocks if leader not in facts or self.facts.get(leader) != facts[leader]}
+        return changed
+
     def presume_pending(self, pending):
         """Settles the computed jumps that are not proven once more, presuming where they go
         (see resolve), once nothing else changes. True if that found blocks to follow."""
@@ -931,6 +961,12 @@ class Resolver:
             pending.add(point)
             self.results[point] = targets, status
             return
+        if status == "lifted":
+            for target in targets:
+                self.add(leader, target)
+            pending.add(point)
+            self.results[point] = targets, status
+            return
         if status in DONE:
             pending.discard(point)
             for target in targets:
@@ -986,14 +1022,15 @@ class Resolver:
             options = self.jump_results()[leader][0]
         return [target for target in options if not machine.impossible(node, target)]
 
-    def settle_exactly(self, jobs=1):
+    def settle_exactly(self, jobs=1, only=None):
         """Looks again with exact products at the branches and computed jumps that can go more
-        than one way, and at what fewer ways change. True if something did."""
+        than one way, all or only some, and at what fewer ways change. True if something did."""
         jumps = self.jump_results()
         leaders = sorted(
             [leader for leader, sides in self.sides.items() if len(sides) > 1]
             + [leader for leader, (targets, status) in jumps.items() if status == "proven" and len(targets) > 1]
         )
+        leaders = [leader for leader in leaders if only is None or leader in only]
         changed = False
         for leader, left in zip(leaders, parallel_map(Resolver.exact_sides, self, leaders, jobs)):
             if not left:

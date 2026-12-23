@@ -84,7 +84,7 @@ def compare(jumps, targets, sides):
                 result["wrong_targets"].append({"site": hex(site), "found": status, "seen": observed})
         elif status == "pointer":  # wherever it goes, it leaves the function
             counts["tail calls through a pointer that ran"] += 1
-        elif status != "proven":
+        elif status not in ("proven", "lifted"):
             counts[f"unresolved {kind} that ran"] += 1
             result["unresolved_seen"].append({"site": hex(site), "status": status, "seen": observed})
         elif set(seen) <= found:

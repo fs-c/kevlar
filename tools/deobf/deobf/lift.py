@@ -412,7 +412,8 @@ class Frame:
     it escape: the callee sees all of the frame, copied to @ram before the call and back after it,
     may leave addresses of it in any slot, and gives back registers that may hold one (memset
     gives back what it was given). This assumes that it leaves none in memory outside the frame,
-    that is that it keeps none after it returns.
+    that is that it keeps none after it returns, and that no address of it is put together from
+    the parts that stores of fewer than 8 bytes leave there.
     """
 
     def __init__(self, facts, claims=None, probe=False, lend=False):
@@ -540,7 +541,9 @@ class Frame:
             return ("frame", offset) if offset < 0 else ("ram", None)
         if not self.is_derived(machine, node):
             return "ram", None
-        claim = "outside" if self.probe else (self.claims or {}).get("accesses", {}).get(self.site)
+        claim = (self.claims or {}).get("accesses", {}).get(self.site)
+        if claim is None and self.probe:
+            claim = "outside"
         if claim is None:
             return "either", None
         self.claim = claim
@@ -573,7 +576,8 @@ class Frame:
     def write(self, machine, node, size, value):
         """A store of size bytes; value is (may be an address, offset) as value() gives it.
         True where, with outside, the value is claimed not to be an address of the frame, so
-        that it does not escape: lift checks that claim."""
+        that it does not escape: lift checks that claim. With lend, fewer than 8 bytes of an
+        address do not let it escape."""
         where, offset = self.place(machine, node)
         derived, pointee = value
         if where == "frame":
@@ -584,6 +588,8 @@ class Frame:
         elif where == "either":
             self.slots = dict.fromkeys(self.slots)
         if derived and (pointee is None or pointee < 0) and (where != "frame" or offset + size > 0):
+            if size < 8 and self.lend:
+                return False
             if pointee is None and size in (8, 16) and self.claims_value(f"store {self.site:#x}"):
                 return True
             self.escape()  # an address of the frame outside it
@@ -707,7 +713,7 @@ class Function:
             return [self.resolver.tailcalls[leader][1]]
         if block.kind in ("jump", "ret"):
             jump = self.jumps["jumps"].get(hex(block.site), {})
-            return jump.get("targets", []) if jump.get("status") in ("proven", "returns") else []
+            return jump.get("targets", []) if jump.get("status") in ("proven", "returns", "lifted") else []
         if block.kind == "chunk":
             return list(block.next)
         return []
@@ -1329,8 +1335,13 @@ class Function:
             elif status == "proven":
                 cases = " ".join(f"i64 {self.image.base + t}, label %b_{t:x}" for t in targets)
                 self.emit(f"switch i64 {target}, label %unknown [ {cases} ]")
+            elif status == "lifted":
+                self.compare_targets(target, targets, last.rva)
             else:
-                self.call("tail_call" if status in ("import", "pointer") else "jump_unresolved", target)
+                if status in ("import", "pointer"):
+                    self.call("tail_call", target)
+                else:
+                    self.call("jump_unresolved", target, last.rva)
                 self.emit("ret void")
         elif block.kind == "ret" and hex(block.site) in self.jumps["jumps"]:
             # A chunk returns within the function: to where the call that entered it pushed.
@@ -1340,17 +1351,13 @@ class Function:
             target = self.segment(machine, machine.ctx.getRegisterAst(machine.ctx.registers.rip))
             if status == "proven" and len(targets) == 1:
                 self.emit(f"br label %b_{targets[0]:x}")
-            elif status in ("proven", "returns"):
-                # With returns, the ret may also go elsewhere: there, as the processor does.
-                other = "unknown" if status == "proven" else self.value()[1:] + ".elsewhere"
+            elif status == "proven":
                 cases = " ".join(f"i64 {self.image.base + t}, label %b_{t:x}" for t in targets)
-                self.emit(f"switch i64 {target}, label %{other} [ {cases} ]")
-                if status == "returns":
-                    self.lines.append(f"{other}:")
-                    self.call("jump_unresolved", target)
-                    self.emit("ret void")
+                self.emit(f"switch i64 {target}, label %unknown [ {cases} ]")
+            elif status in ("returns", "lifted"):
+                self.compare_targets(target, targets, last.rva)
             else:
-                self.call("jump_unresolved", target)
+                self.call("jump_unresolved", target, last.rva)
                 self.emit("ret void")
         elif block.kind == "ret":
             machine.step(last)
@@ -1366,6 +1373,16 @@ class Function:
             self.segment(machine)
             self.call("unexpected_end")
             self.emit("unreachable")
+
+    def compare_targets(self, target, targets, site):
+        """Goes to the one of the targets that an address is, and where it is none of them, there,
+        as the processor does: for targets that are likely but not proven to be all."""
+        other = self.value()[1:] + ".elsewhere"
+        cases = " ".join(f"i64 {self.image.base + t}, label %b_{t:x}" for t in targets)
+        self.emit(f"switch i64 {target}, label %{other} [ {cases} ]")
+        self.lines.append(f"{other}:")
+        self.call("jump_unresolved", target, site)
+        self.emit("ret void")
 
     def unit(self, leader, decided=False):
         """A function that runs one block up to its first call, for testing the lifter.
