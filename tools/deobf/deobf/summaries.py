@@ -121,8 +121,8 @@ class Summaries:
             for target in resolver.successors(leader):
                 before[target].add(leader)
         ends = tail_jumps(resolver)
-        # A jump that may go to a place that is not known may return from there.
-        ends |= {l for l, (_, status) in resolver.jump_results().items() if status not in DONE and resolver.blocks[l].kind == "jump"}
+        # A jump, or the ret of a chunk, that may go to a place that is not known may return from there.
+        ends |= open_ends(resolver)
         returning, stack = set(), [l for l, b in resolver.blocks.items() if b.kind == "ret" and not resolver.returns_within(l) or l in ends]
         while stack:
             leader = stack.pop()
@@ -140,9 +140,11 @@ class Summaries:
         and None; or False and why the question does not hold for one of them. With unknown,
         a call that does not go to one known place is let through, with "unknown" for callee."""
         jumps, calls = resolver.sites("jmp"), resolver.sites("call")
-        ends, out = tail_jumps(resolver), []
+        ends, out, left_open = tail_jumps(resolver), [], open_ends(resolver)
         for leader in sorted(returning):
             block = resolver.blocks[leader]
+            if block.kind == "ret" and leader in left_open:
+                return False, f"where the chunk's ret at {block.site:#x} goes is not proven"
             if block.kind == "jump":
                 targets, status = jumps.get(block.site, ([], None))
                 if leader in ends:  # a tail call to a place that is not known
@@ -267,6 +269,13 @@ def tail_jumps(resolver):
     pointer in a global says (Resolver.leaves): the function returns there, as with a ret."""
     return {leader for leader, (_, status) in resolver.jump_results().items()
             if status == "pointer" or status == "import" and resolver.at_entry_rsp(leader)}
+
+
+def open_ends(resolver):
+    """The leaders of the blocks that end with a computed jump, or with a ret of a chunk, that is
+    not proven to go only to its targets."""
+    return {leader for leader, (_, status) in resolver.jump_results().items()
+            if status not in DONE and (resolver.blocks[leader].kind == "jump" or resolver.returns_within(leader))}
 
 
 def variables_of(machine, nodes):
