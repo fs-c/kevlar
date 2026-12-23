@@ -322,8 +322,9 @@ class Machine:
             if on_stack:
                 self.known.add(a)
 
-    def forget_memory(self):
-        for a in list(self.known):
+    def forget_memory(self, below=None):
+        """Makes the stack unknown, or only what is below an address."""
+        for a in [a for a in self.known if below is None or a < below]:
             self.ctx.symbolizeMemory(MemoryAccess(a, CPUSIZE.BYTE))
 
     def step(self, insn):
@@ -577,13 +578,14 @@ class Machine:
         That is every register but rsp and those in keep (that the callee is proved, or assumed,
         to give back as it found them): protected functions do not keep the ones that the
         calling convention says they keep, and some return values in them; and, unless not
-        memory (the callee is proved to write only its own frame), the stack.
+        memory (the callee is proved to write only its own frame), the stack: but for what is
+        below rsp, where the callee's frame was.
         """
+        rsp = self.ctx.getRegisterAst(self.ctx.registers.rsp)
         for name in GENERAL + XMM + FLAGS:
             if name not in keep:
                 self.forget(name)
-        if memory:
-            self.forget_memory()
+        self.forget_memory(None if memory or self.stack_offset(rsp) is None else rsp.evaluate())
 
     def entry_slots(self):
         """The stack slots that hold values that registers had at the entry: (address, size)."""

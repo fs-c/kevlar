@@ -164,7 +164,6 @@ def test_callee_that_writes_the_callers_stack(program):
     agrees(p, "f")
 
 
-@wrong("what a callee leaves below rsp is taken to be what the caller had there")
 def test_callee_overwrites_the_stack_below(program):
     p = program(function("f", "mov qword ptr [rsp - 0x10], 0\n call g\n cmp qword ptr [rsp - 0x10], 0\nsite: jne other\n mov eax, 1\n ret\nother: mov eax, 2\n ret")
                 + function("g", "push rbx\n mov rbx, rcx\n test rcx, rcx\n je .Lb\n nop\n.Lb: pop rbx\n ret"))
