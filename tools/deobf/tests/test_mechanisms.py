@@ -135,11 +135,21 @@ def test_callee_gives_registers_back(program):
     agrees(p, "f")
 
 
-@wrong("a register that the callee keeps is not passed, even where the result depends on it")
 def test_callee_returns_what_it_also_keeps(program):
     p = program(function("f", "sub rsp, 0x28\n lea r9, [rcx + 2*rcx]\n call g\n add rsp, 0x28\n ret") + function("g", "test ecx, ecx\n js .Lb\n mov rax, r9\n ret\n.Lb: xor eax, eax\n ret"))
     p.resolve("f")
     agrees(p, "f")
+
+
+def test_callee_of_a_callee_returns_what_it_also_keeps(program):
+    p = program(function("f", "sub rsp, 0x28\n lea r9, [rcx + 2*rcx]\n lea r10, [rcx + 7]\n call g\n add rsp, 0x28\n ret")
+                + function("g", "sub rsp, 0x28\n test ecx, ecx\n js .Lc\n inc ecx\n.Lc: call h\n inc rax\n add rsp, 0x28\n ret")
+                + function("h", "test ecx, ecx\n js .Lb\n mov rax, r9\n ret\n.Lb: xor eax, eax\n ret"))
+    p.resolve("f")
+    agrees(p, "f")
+    passed = p.lifted("f").split("call void @sub_")[0].split("start:")[1]
+    offset = lambda name: f"getelementptr i8, ptr %state, i64 {lift.REGISTERS.index(name) * lift.STATE_SLOT}\n"
+    assert offset("r9") in passed and offset("r10") not in passed
 
 
 def test_callee_that_changes_the_register(program):

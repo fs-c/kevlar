@@ -16,9 +16,10 @@ assumed lists the callees whose answer rests on it)
 of a function keeps, see Machine.call). Facts follow the values that the registers had at the
 entry (Facts.kept).
 
-reads(): (R, L), the registers whose values at the entry the callee may read, R, and those that
-may also reach what it gives back, L, on every way that returns. A register that the callee does
-not read and gives back as it found them need not be in the state at the call (lift.Function.call).
+reads(): (R, L), the registers whose values at the entry the callee may read, R, and those and the
+ones that may reach what it gives back in the registers that it does not keep (preserved), L, on
+every way that returns. A register not in L need not be in the state at the call, where the caller
+goes on with its own values of the registers that are kept (lift.Function.call).
 Found by liveness over the callee's blocks, run as lift runs them (lift.Segment): a register is
 read where a load, store, call, condition or jump target, or a register that is read later,
 depends on its value.
@@ -329,7 +330,7 @@ def reads(self, rva):
         except Exception:  # noqa: BLE001 -- what lift cannot run is not known
             return None
     result = []
-    for exit_live in (frozenset(), frozenset(REGISTER_NAMES)):
+    for exit_live in (frozenset(), frozenset(REGISTER_NAMES) - self.preserved(rva)[0]):
         live_in = {leader: frozenset() for leader in returning}
         changed = True
         while changed:
@@ -347,8 +348,9 @@ def reads(self, rva):
                         _, used, outputs = piece
                         live = used | {r for name in live for r in outputs.get(name, {name})}
                     else:
+                        kept = self.preserved(piece[1])[0]
                         r, l = self.read[piece[1]]
-                        live = set(r) | (live & set(l))
+                        live = (set(l) if live - kept else set(r)) | (live & kept)
                 new = frozenset(live)
                 if new != live_in[leader]:
                     live_in[leader], changed = new, True

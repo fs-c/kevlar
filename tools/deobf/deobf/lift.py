@@ -1249,7 +1249,7 @@ class Function:
         it gives back, where that rests on CALLEE_SAVED for a call of its own (summaries.assumed),
         as resolve took them to be kept. Where nothing is checked, the registers summaries proves
         it gives back are kept too, and sync, the registers the state needs at the call, is what
-        it may read and what may reach what it gives back without being kept (summaries.reads),
+        it may read and what may reach what it gives back in the others (summaries.reads),
         or None for all."""
         keep, checked = ("rsp", "gs"), not self.summaries.preserves(where)[0]
         kept, _ = self.summaries.preserved(where)
@@ -1261,7 +1261,7 @@ class Function:
             keep += tuple(r for r in sorted(kept) if r in REGISTERS and r not in keep)
             read = self.summaries.reads(where)
             if read is not None:
-                sync = set(read[0]) | (set(read[1]) - set(keep)) | {"rsp", "gs"}
+                sync = set(read[1]) | {"rsp", "gs"}
         return keep, site if checked else None, sync
 
     def condition_for(self, leader):
