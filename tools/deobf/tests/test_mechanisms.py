@@ -83,8 +83,12 @@ def test_loops(program, body):
 def test_loop_of_64_passes_that_the_solver_decides(program):  # the lowest bit is set, so it leaves with 0 after 64
     p = program(function("f", "lea r8, [rip + there]\n mov r9, rcx\n or r9, 1\nloop: add r9, r9\n jne loop\nafter: add r8, r9\nsite: jmp r8\nthere: ret"))
     resolver = Resolver(p.image, 5000)
+    passes, run_path = [], resolver.run_path
+    resolver.run_path = lambda machine, path, *rest, **options: (passes.append(path), run_path(machine, path, *rest, **options))[1]
+    resolver.enter_loop = None  # the summary is not needed
     machine, _ = resolver.run_once([p.symbols[n] for n in ("f", "loop", "after")], "none")
-    assert not resolver.long_loops and len(machine.path) == 64  # each pass: the summary was not needed
+    assert not resolver.long_loops and passes.count([p.symbols["loop"]]) == 64
+    assert len(machine.path) == 2  # what a pass is shown to do is not added to it
     assert p.targets(p.resolve("f"), "site") == ({"there"}, "proven")
     agrees(p, "f")
 

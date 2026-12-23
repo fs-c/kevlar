@@ -733,7 +733,8 @@ class Resolver:
         goes round thousands of times for certain, and unrolling those shows nothing."""
         ast = machine.ctx.getAstContext()
         loop = ast.bv(self.image.base + leader, 64)
-        solve = lambda side: machine.ctx.getModel(machine.query(side), True)[1]
+        # What the rest of the path says is not needed: without it more is possible, at most.
+        solve = lambda side: machine.ctx.getModel(ast.land([ast.equal(ast.bvtrue(), ast.bvtrue()), *machine.related(rip), side]), True)[1]
         possible, solved = False, 0  # whether some state is known to take the path so far
         for _ in range(MAX_PASSES):
             if solved == (MAX_SOLVED_AGAIN if leader in self.long_loops else MAX_SOLVED):
@@ -753,8 +754,7 @@ class Resolver:
                 machine.require(rip, self.image.base + exit_to)
                 return
             if leaves == SOLVER_STATE.UNSAT and goes_round == SOLVER_STATE.SAT:
-                machine.path.append(ast.equal(rip, loop))
-                possible = True
+                possible = True  # and the path says already that it goes round
                 continue
             break
         # The state is at the head, or has left: the summary covers both, as what the loop
