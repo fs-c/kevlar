@@ -769,8 +769,6 @@ class Machine:
                 return [], "import"
             return ([target], "proven") if self.image.is_code(target) else ([], "not code")
         found = []
-        if (few := self.few_targets(node)) is not None:
-            return few
         while len(found) < MAX_TARGETS:
             others = [ast.distinct(node, ast.bv(t + self.image.base, 64)) for t in found]
             query = ast.land([ast.equal(ast.bvtrue(), ast.bvtrue()), *others]) if others else ast.equal(node, node)
@@ -793,7 +791,7 @@ class Machine:
         """As targets, where hidden bits alone decide the target, or None. The solver does not
         see that they do through the junk of the protector (see predicates.linear), or needs
         longer. Some may be ones that the path does not allow, as with anything taken as unknown."""
-        found = predicates.values(node) if self.hidden else None
+        found = predicates.values(node)
         targets = [value - self.image.base for value in sorted(found or ())]
         return (targets, "proven") if targets and all(map(self.image.is_code, targets)) else None
 

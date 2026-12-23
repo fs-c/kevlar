@@ -156,23 +156,23 @@ class Expr:
                 return self.make("zx", width, width - known, self.make("extract", known, hi - (width - known), lo, xargs[1]))
             if xop == "extract":
                 return self.make("extract", width, hi + xargs[1], lo + xargs[1], xargs[2])
-            if xop in ("and", "or", "xor", "not"):
+            if xop == "not" or xop in ("and", "or", "xor") and any(self.nodes[a][0] in ("const", "zx", "concat") for a in xargs):
                 return self.make(xop, width, *(self.make("extract", width, hi, lo, a) for a in xargs))
-            if xop == "concat":  # the part it takes, if it is one
-                top = self.width(x)
+            if xop in ("shl", "rol") and c(xargs[1]):  # a part of what was moved
+                by = self.value(xargs[1]) % self.width(x) if xop == "rol" else self.value(xargs[1])
+                if lo >= by:
+                    return self.make("extract", width, hi - by, lo - by, xargs[0])
+                if hi < by:
+                    return self.const(0, width) if xop == "shl" else self.make("extract", width, hi - by + self.width(x), lo - by + self.width(x), xargs[0])
+            if xop == "concat":  # what it takes of each part
+                taken, top = [], self.width(x)
                 for part in xargs:
                     bottom = top - self.width(part)
-                    if bottom <= lo and hi < top:
-                        return self.make("extract", width, hi - bottom, lo - bottom, part)
+                    if lo < top and bottom <= hi:
+                        upper, lower = min(hi, top - 1) - bottom, max(lo, bottom) - bottom
+                        taken.append(self.make("extract", upper - lower + 1, upper, lower, part))
                     top = bottom
-                taken, top = [], self.width(x)  # or some of them, whole
-                for part in xargs:
-                    bottom = top - self.width(part)
-                    if lo <= bottom and top - 1 <= hi:
-                        taken.append(part)
-                    top = bottom
-                if sum(self.width(part) for part in taken) == width:
-                    return self.make("concat", width, *taken)
+                return taken[0] if len(taken) == 1 else self.make("concat", width, *taken)
         # ite(c, A, B) == K with constants: c, not c, or a constant.
         if op in ("eq", "ne") and c(args[1]) and self.nodes[args[0]][0] == "ite":
             cond, a, b = self.nodes[args[0]][2]
@@ -190,6 +190,16 @@ class Expr:
         if op == "concat" and self.nodes[args[0]][0] == "zx":
             zeros, top = self.nodes[args[0]][2]
             return self.make("zx", width, zeros, self.make("concat", width - zeros, top, *args[1:]))
+        if op == "zx" and self.nodes[args[1]][0] == "zx":
+            return self.make("zx", width, args[0] + self.nodes[args[1]][2][0], self.nodes[args[1]][2][1])
+        # Bits of zero-extended values, combined: that of the values, extended. Not for one that is
+        # some bits of a wider value, which is written as that.
+        if op in ("and", "or", "xor") and len(args) == 2 and "zx" in (kinds := [self.nodes[a][0] for a in args]):
+            zeros = min(self.nodes[a][2][0] for a, kind in zip(args, kinds) if kind == "zx")
+            high = [self.value(a) >> (width - zeros) if c(a) else 0 for a in args]
+            if op == "and" and all(k in ("zx", "const") for k in kinds) or all(k == "zx" or c(a) and not h for a, k, h in zip(args, kinds, high)):
+                low = (self.make("extract", width - zeros, width - zeros - 1, 0, a) for a in args)
+                return self.make("zx", width, zeros, self.make(op, width - zeros, *low))
         # The low part of a value, or some of its bits, extended again, are bits of the value.
         if op == "zx":
             low, bits = args[1], mask(self.width(args[1]))
@@ -201,6 +211,31 @@ class Expr:
                 return self.make("and", width, self.make("extract", width, width - 1, 0, whole), self.const(bits, width))
         if op == "concat" and (whole := self.joined(width, args)) is not None:
             return whole
+        if op == "concat" and any(self.nodes[a][0] == "concat" for a in args):
+            return self.make("concat", width, *(part for a in args for part in (self.nodes[a][2] if self.nodes[a][0] == "concat" else (a,))))
+        # The same part of two values, combined: that part of what they are, combined.
+        if op in ("and", "or", "xor") and len(args) == 2 and not any(map(c, args)):
+            if args[0] > args[1]:
+                return self.make(op, width, *args[::-1])
+            (xop, _, (h1, l1, *x)), (yop, _, (h2, l2, *y)) = ((self.nodes[a][0], 0, self.nodes[a][2] if self.nodes[a][0] == "extract" else (0, 0)) for a in args)
+            if xop == yop == "extract" and (h1, l1) == (h2, l2) and self.width(x[0]) == self.width(y[0]):
+                return self.make("extract", width, h1, l1, self.make(op, self.width(x[0]), x[0], y[0]))
+        if op == "shl" and c(args[1]) and 0 < (by := self.value(args[1])) < width:
+            part = self.make("extract", width - by, width - by - 1, 0, args[0])
+            if (whole := self.joined(width, (part, self.const(0, by)))) is not None:
+                return whole
+        # Shifts by a constant: a part of the value, extended.
+        if op in ("lshr", "ashr") and c(args[1]) and self.value(args[1]):
+            by = min(self.value(args[1]), width - (op == "ashr"))
+            if by == width:
+                return self.const(0, width)
+            part = self.make("extract", width - by, width - 1, by, args[0])
+            return self.make("zx" if op == "lshr" else "sx", width, by, part)
+        if op == "add" and args[0] == args[1] and self.nodes[args[0]][0] == "sx" and self.nodes[args[0]][2][0] == 1:
+            part = self.nodes[args[0]][2][1]  # (x >> 1) * 2
+            if self.nodes[part][0] == "extract" and self.nodes[part][2][1]:
+                high, low, x = self.nodes[part][2]
+                return self.make("and", width, self.make("extract", width, high, low - 1, x), self.const(-2, width))
         if op == "sub" and c(args[0]) and self.value(args[0]) == mask(width):
             return self.make("not", width, args[1])
         # Bits set or cleared without a carry; and what masks then make of one value, always as
@@ -243,11 +278,11 @@ class Expr:
                 return self.make("xor", width, *self.nodes[args[0]][2])
         # (y >> a) | (y << b) with a + b = width is a rotate.
         if op == "or" and len(args) == 2:
-            ops = {self.nodes[a][0]: self.nodes[a][2] for a in args}
-            if set(ops) == {"lshr", "shl"}:
-                (y1, a), (y2, b) = ops["lshr"], ops["shl"]
-                if y1 == y2 and c(a) and c(b) and self.value(a) + self.value(b) == width:
-                    return self.make("rol", width, y1, b)
+            for high, low in (args, args[::-1]):
+                (hop, _, hargs), (lop, _, largs) = self.nodes[high], self.nodes[low]
+                if hop == "shl" and lop == "zx" and c(hargs[1]) and self.value(hargs[1]) + largs[0] == width:
+                    if self.nodes[largs[1]][0] == "extract" and self.nodes[largs[1]][2] == (width - 1, largs[0], hargs[0]):
+                        return self.make("rol", width, *hargs)
         return None
 
     def joined(self, width, parts):
@@ -810,6 +845,22 @@ def linear(expr, root):
                 out = {term: coefficient}
         return total(width, (1, {None: constant & bit}), (1, out))
 
+    def one_bit(width, part, bit):
+        """part & bit. That depends only on the part up to that bit, so the same term is found for
+        it in sums of other widths."""
+        low = bit.bit_length()
+        part = total(low, (1, part))
+        if set(part) <= {None}:
+            return total(width, (1, {None: part.get(None, 0) & bit}))
+        if (found := bit_of(low, part, bit)) is not None:
+            set_there = part.get(None, 0) & bit  # then the term is taken from it (at one bit, 1 is -1)
+            return total(width, (1, {None: set_there}), *((-1 if set_there else 1, {term: 1}) for term in found if term is not None))
+        complement = total(low, (-1, part), (-1, {None: 1}))
+        n, other = number(low, part), number(low, complement)
+        term = ("bit", min(n, other), bit)
+        bit_terms[term] = bit
+        return {term: 1} if n < other else total(width, (1, {None: bit}), (-1, {term: 1}))
+
     def both(width, x, y):
         """x & y."""
         ones = {None: mask(width)}
@@ -819,27 +870,79 @@ def linear(expr, root):
             return x
         if x == ones:
             return y
-        if set(x) == set(y) == {None}:
-            return total(width, (1, {None: x[None] & y[None]}))
-        for one, other in ((x, y), (y, x)):  # a constant, bit by bit: x & 3 = (x & 1) + (x & 2)
-            if set(other) == {None} and other[None].bit_count() > width // 2:  # or x less the rest
-                return total(width, (1, one), (-1, both(width, one, {None: ~other[None] & mask(width)})))
-            if set(other) == {None} and other[None] & (other[None] - 1):
-                bits = [1 << i for i in range(width) if other[None] >> i & 1]
-                return total(width, *((1, both(width, one, {None: bit})) for bit in bits))
-            if set(other) == {None} and (found := bit_of(width, one, other[None])) is not None:
-                return found
+        for one, other in ((x, y), (y, x)):
+            if set(other) == {None}:  # a constant, bit by bit: x & 3 = (x & 1) + (x & 2)
+                bits = other[None]
+                if bits.bit_count() > width // 2:  # or x less the rest
+                    return total(width, (1, one), (-1, both(width, one, {None: ~bits & mask(width)} if ~bits & mask(width) else {})))
+                return total(width, *((1, one_bit(width, one, 1 << i)) for i in range(width) if bits >> i & 1))
         for one, other in ((x, y), (y, x)):  # of a value and its complement, one is used
             complement = total(width, (-1, one), (-1, {None: 1}))
             if complement == other:
                 return {}
-            if set(one) != {None} and number(width, one) > number(width, complement):
+            if number(width, one) > number(width, complement):
                 return total(width, (1, other), (-1, both(width, complement, other)))
-        term = ("and", *sorted((number(width, x), number(width, y))))
-        for part in (x, y):
-            if set(part) == {None} and part[None].bit_count() == 1:
-                bit_terms[term] = part[None]
-        return {term: 1}
+        return {("and", *sorted((number(width, x), number(width, y)))): 1}
+
+    def bounds(node):
+        """The least and the greatest value of a node, as a signed number, by what is known of
+        the terms of its sum, where that does not wrap; or None."""
+        op, width, args = expr.nodes[node]
+        if op == "extract" and args[1] and args[0] == expr.width(args[2]) - 1:
+            found = bounds(args[2])
+            return found and (found[0] >> args[1], found[1] >> args[1])
+        least = most = signed(memo[node].get(None, 0), width)
+        for term, coefficient in memo[node].items():
+            if term is None:
+                continue
+            if term in bit_terms:
+                low, high = 0, bit_terms[term]
+            elif isinstance(term, int) and expr.width(term):
+                known, value = expr.known[term]
+                low, high = value, value | mask(expr.width(term)) & ~known
+            else:
+                return None
+            steps = signed(coefficient, width) * low, signed(coefficient, width) * high
+            least, most = least + min(steps), most + max(steps)
+        return (least, most) if -(1 << width - 1) <= least and most < 1 << width - 1 else None
+
+    def sign(node):
+        """The top bit of a node, or None."""
+        op, width, args = expr.nodes[node]
+        known, value = expr.known[node]
+        if known >> width - 1:
+            return value >> width - 1
+        if op in ("and", "or", "xor") and len(args) == 2:
+            a, b = map(sign, args)
+            if op != "xor" and (op == "or") in (a, b):
+                return int(op == "or")
+            return None if None in (a, b) else expr.evaluate_op(op, 1, args, (a, b))
+        found = bounds(node)
+        return None if not found or found[0] < 0 <= found[1] else int(found[1] < 0)
+
+    def without_wrap(node):
+        """The sum that a node is, with coefficients that are signed numbers, where its terms are
+        single bits and it is that number without wrapping, whatever they are; or None."""
+        width, least = expr.width(node), memo[node].get(None, 0)
+        most, out = least, {None: least} if least else {}
+        for term, coefficient in memo[node].items():
+            if term is not None:
+                if term not in bit_terms:
+                    return None
+                out[term] = signed(coefficient, width)
+                step = out[term] * bit_terms[term]
+                least, most = least + min(step, 0), most + max(step, 0)
+        return out if least >= 0 and not most >> width else None
+
+    def low_part(node, width):
+        """The low bits of a node, as a sum of that width."""
+        op, whole, args = expr.nodes[node]
+        if op == "concat" and expr.width(args[-1]) >= width:
+            return low_part(args[-1], width)
+        if op in ("add", "sub", "neg") and width < whole:
+            signs = {"add": (1, 1), "sub": (1, -1), "neg": (-1,)}[op]
+            return total(width, *((sign, low_part(a, width)) for sign, a in zip(signs, args)))
+        return total(width, *((1, {term: coefficient}) for term, coefficient in memo[node].items() if not bit_terms.get(term, 0) >> width))
 
     def some_bits(node, bits):
         """node & bits."""
@@ -880,6 +983,30 @@ def linear(expr, root):
             return shared if op == "and" else total(width, (1, memo[args[0]]), (1, memo[args[1]]), (-1 if op == "or" else -2, shared))
         if op in ("eq", "ne") and set(difference := total(expr.width(args[0]), (1, memo[args[0]]), (-1, memo[args[1]]))) <= {None}:
             return {None: 1} if (op == "eq") == (not difference) else {}
+        if op == "extract":
+            low = low_part(args[2], args[0] + 1)
+            if args[1] == 0:
+                return low
+            if set(low) <= {None}:
+                return {None: low[None] >> args[1]} if low.get(None, 0) >> args[1] else {}
+        if op in ("zx", "concat"):  # sums of single bits, next to each other
+            parts, bottom = [], width
+            for part in args[op == "zx" :]:
+                bottom -= expr.width(part)
+                parts.append((1 << (bottom if op == "concat" else 0), without_wrap(part)))
+            if all(part is not None for _, part in parts):
+                return total(width, *parts)
+        if op == "extract" and args[0] == args[1] == expr.width(args[2]) - 1 and (negative := sign(args[2])) is not None:
+            return {None: 1} if negative else {}
+        if op in ("sle", "slt", "sge", "sgt"):
+            sides = [bounds(a) for a in args]
+            if None not in sides:
+                (l1, m1), (l2, m2) = sides if op in ("sle", "slt") else sides[::-1]
+                strict = op in ("slt", "sgt")
+                if m1 + strict <= l2:
+                    return {None: 1}
+                if m2 + (not strict) <= l1:
+                    return {}
         if op not in ("var", "concat") and (constant := expr.settled(node)) is not None:
             return {None: constant} if constant else {}
         return {node: 1}
@@ -895,15 +1022,26 @@ def linear(expr, root):
         found, width = memo[node], expr.width(node)
         if set(found) <= {None}:
             return expr.const(found.get(None, 0), width)
-        return firsts[number(width, found)]
+        same = number(width, found)
+        opposite = number(width, total(width, (-1, found), (-1, {None: 1}))) if width else same
+        if opposite in order and order[opposite] < order[same]:
+            return expr.make("not", width, firsts[opposite])
+        return firsts[same]
 
     def settle(node, found):
         memo[node] = found
-        same = firsts.setdefault(number(expr.width(node), found), node)
+        which = number(expr.width(node), found)
+        same = firsts.setdefault(which, node)
+        order.setdefault(which, len(order))
         (k1, v1), (k2, v2) = expr.known[same], expr.known[node]
         expr.known[same] = k1 | k2, v1 | v2  # they are equal, so what is known of one is of both
+        op, width, args = expr.nodes[node]
+        if op == "extract" and set(found) <= {None}:  # so are those bits of what it is a part of
+            source = firsts[number(expr.width(args[2]), memo[args[2]])]
+            known, value = expr.known[source]
+            expr.known[source] = known | mask(width) << args[1], value | found.get(None, 0) << args[1]
 
-    firsts, instead, waiting = {}, {}, set()
+    firsts, order, instead, waiting = {}, {}, {}, set()
     stack = [root]
     while stack:
         node = stack[-1]

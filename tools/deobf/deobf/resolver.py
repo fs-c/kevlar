@@ -218,14 +218,20 @@ class Resolver:
 
         Products are treated as unknown at first: conditions compare hashes, which solvers cannot
         invert. That can only add targets, so a proof still holds, and targets that the exact
-        values rule out are dropped. The sign bits that a hash ends in are, too, before the last
-        try (Machine.hide_bit).
+        values rule out are dropped. The sign bits that a hash ends in are, too (Machine.hide_bit):
+        first for the algebra alone, which is much faster than a solver that gives up.
         """
         first = None
-        for abstract in ("all", "hashes", "bits", "none"):
-            if abstract == "none" and not machine.hidden:
-                return first  # that was what this would be
-            machine, node = self.run_once(path, abstract, index, free=free)
+        for abstract in ("all", "algebra", "hashes", "bits", "none"):
+            if abstract == "algebra":
+                hidden = machine, node = self.run_once(path, "bits", index, free=free)
+                if (few := machine.few_targets(node)) is None:
+                    continue
+                abstract, (targets, status) = "bits", few
+                break
+            if abstract == "none" and not hidden[0].hidden:
+                return first  # that was what "bits" is
+            machine, node = hidden if abstract == "bits" else self.run_once(path, abstract, index, free=free)
             targets, status = machine.targets(node)
             if status in ("proven", "import", "not code"):
                 break
