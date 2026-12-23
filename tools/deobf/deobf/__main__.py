@@ -3,6 +3,7 @@
 Commands:
   resolve      find where computed jumps and calls go, and what decides them (resolve.py)
   lift         lift a function to LLVM IR along what resolve found (lift.py)
+  read         write a function for reading, with names and without the obfuscation (read.py)
   check-lift   check lifted code against the driver's code in Unicorn (check_lift.py)
   check-frame  check that a function's own stack frame computes what the shared one does (check_frame.py)
   frame-claims find where a function's own frame accesses go that lift cannot tell, by running it (frame_claims.py)
@@ -17,7 +18,7 @@ Commands:
 import importlib
 import sys
 
-COMMANDS = {"resolve": "resolve", "lift": "lift", "check-lift": "check_lift", "check-frame": "check_frame", "frame-claims": "frame_claims", "check-jumps": "check_jumps", "points": "points", "feedback": "feedback", "origins": "origins"}
+COMMANDS = {"resolve": "resolve", "lift": "lift", "read": "read", "check-lift": "check_lift", "check-frame": "check_frame", "frame-claims": "frame_claims", "check-jumps": "check_jumps", "points": "points", "feedback": "feedback", "origins": "origins"}
 
 
 def main():

@@ -1,0 +1,306 @@
+"""Turns the stack of a function lifted for reading (read.py) into local variables.
+
+The lift has all memory in @ram. Once LLVM has folded the addresses, most accesses of the stack are
+at rsp at the entry plus a constant: to_frame() moves those to an alloca, %frame, which lets LLVM
+fold more, so that read.py repeats it until nothing changes. split() then gives each buffer whose
+address a call gets an alloca of its own, so that LLVM drops what else is stored in the frame.
+
+Until the address of an access or an argument is known, one that is computed from rsp in any way may
+be of the frame: a call of @touches_locals there keeps LLVM from dropping stores that it may read,
+and from using values that it may change. Those left at the end are places where this did not find
+out. What is below every address of the stack that the function computes as a value is where the
+protector saves registers, %scratch, which nothing but accesses of its slots is taken to touch.
+Other addresses (from memory, from calls) are taken to be elsewhere, and a callee to touch no
+more of the frame than the buffers it is given.
+"""
+
+import functools
+import re
+
+DEFINITION = re.compile(r"^\s+(%[\w.$-]+) = (.*)$")
+FRAME = 0x4000  # bytes below rsp at the entry
+ABOVE = 0x28  # and above it: the return address, and where a function may save its arguments
+SIZES = {("RtlUnicodeStringToAnsiString", 0): 16, ("RtlUnicodeStringToAnsiString", 1): 16}
+STACK = ("%frame", "%scratch")  # both with offsets from rsp at the entry - FRAME
+MARK = "  call void @touches_locals(ptr %frame)"
+NEEDED = ("declare void @touches_locals(ptr captures(none)) nounwind", "@uninitialized = external constant [0 x i8]", "declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)")
+WIDTH = {"i1": 1, "i8": 1, "i16": 2, "i32": 4, "i64": 8, "i128": 16, "ptr": 8}
+
+
+def signed(n):
+    n %= 2**64
+    return n - 2**64 if n >= 2**63 else n
+
+
+class Addresses:
+    """The addresses of an optimized function as a base and a constant."""
+
+    def __init__(self, lines, rsp):
+        self.lines = lines
+        self.definitions = dict(m.groups() for line in lines if (m := DEFINITION.match(line)))
+        self.rsp = {v for v, e in self.definitions.items() if rsp in e}
+        self.memo = {}
+
+    def integer(self, v):
+        """(terms, constant) of a 64-bit integer."""
+        if re.fullmatch(r"-?\d+", v):
+            return (), int(v)
+        if v not in self.memo:
+            self.memo[v] = ((v,), 0)
+            m = re.match(r"(add|sub|or disjoint) (?:nuw |nsw )*i64 (\S+), (\S+)$", self.definitions.get(v, ""))
+            if m:
+                a, b = self.integer(m[2]), self.integer(m[3])
+                if m[1] != "sub":
+                    self.memo[v] = a[0] + b[0], a[1] + b[1]
+                elif not b[0]:
+                    self.memo[v] = a[0], a[1] - b[1]
+        return self.memo[v]
+
+    def pointer(self, p):
+        """(base, terms, constant) of a pointer."""
+        if p not in self.memo:
+            self.memo[p] = p, (), 0
+            m = re.match(r"getelementptr (?:inbounds |nuw |nusw )*(\[\d+ x i8\]|i\d+), ptr (\S+), (?:i64 0, )?i64 (\S+)$", self.definitions.get(p, ""))
+            if m:
+                base, terms, constant = self.pointer(m[2])
+                more, by = self.integer(m[3])
+                if m[1].startswith("i") and m[1] != "i8":
+                    if more:
+                        return self.memo[p]
+                    by *= WIDTH[m[1]]
+                self.memo[p] = base, terms + more, constant + by
+        return self.memo[p]
+
+    def of_rsp(self, terms, constant):
+        """(terms but rsp at the entry, offset), or None if it is not one of the frame's addresses."""
+        own = [t for t in terms if t in self.rsp]
+        offset = signed(constant)
+        if len(own) != 1 or not -FRAME <= offset < ABOVE:
+            return None
+        return tuple(t for t in terms if t not in self.rsp), offset
+
+    def slot(self, p):
+        """The offset in the frame that a pointer has, if it is one of the frame's and constant."""
+        base, terms, constant = self.pointer(p)
+        if base in STACK:
+            return None if terms else constant - FRAME
+        found = self.of_rsp(terms, constant) if base == "@ram" else None
+        return found[1] if found and not found[0] else None
+
+    @functools.cached_property
+    def writes(self):
+        """[(offset in the frame, bytes, the value stored, or the offset that they are copied from)]"""
+        out = []
+        for line in self.lines:
+            if m := re.match(r"\s+store (\S+) (\S+), ptr (%[\w.$-]+)", line):
+                if (at := self.slot(m[3])) is not None:
+                    out.append((at, WIDTH.get(m[1], 16), m[2]))
+            elif m := re.search(r"@llvm\.memcpy\.\S+\(ptr .*?(%[\w.$-]+), ptr .*?(%[\w.$-]+), i64 (\d+)", line):
+                to, source = self.slot(m[1]), self.slot(m[2])
+                if to is not None and source is not None:
+                    out.append((to, int(m[3]), source))
+        return out
+
+    def from_rsp(self, v):
+        """Whether a value may be computed from rsp at the entry, also by way of the slots of the frame,
+        which are taken to hold only what is stored at them (not at an index that varies)."""
+        stack, seen = [v], set()
+        while stack:
+            v = stack.pop()
+            if v in self.rsp:
+                return True
+            if v in seen:
+                continue
+            seen.add(v)
+            if isinstance(v, int):
+                for at, size, value in self.writes:
+                    if at < v + 8 and v < at + size:
+                        stack.append(value + v - at if isinstance(value, int) else value)
+                continue
+            e = self.definitions.get(v, "")
+            if m := re.match(r"load \S+, ptr (%[\w.$-]+)", e):
+                if (at := self.slot(m[1])) is not None:
+                    stack.append(at)
+            elif not e.startswith(("load", "alloca")) and " call i64 (...)" not in " " + e:
+                stack += re.findall(r"%[\w.$-]+", re.sub(r", %[\w.$-]+ \]", "]", e))
+        return False
+
+
+def split_function(ir, name):
+    """The lines before, of, and after a function."""
+    m = re.search(rf"^define [^\n]*@{name}\(.*?^}}\n", ir, re.S | re.M)
+    before = ir[: m.start()]
+    for text in NEEDED:  # LLVM drops what nothing uses
+        if not re.search(r"^(declare [^\n]*)?" + re.escape(re.search(r"@[\w.]+", text)[0]) + r"( =|\()", ir, re.M):
+            before += text + "\n"
+    return before, m.group(0).splitlines(), ir[m.end() :]
+
+
+def lowest(lines, addresses):
+    """The lowest offset from rsp at the entry among the addresses that are more than a step to
+    another address or to an access: stored, compared, given to calls, ..."""
+    low = 0
+    for line in lines:
+        if not re.match(r"\s+%[\w.$-]+ = (add|sub|or disjoint|getelementptr) ", line):
+            for v in re.findall(r"(?:i64|\[|,) (%[\w.$-]+)", line.split(" = ", 1)[-1]):
+                if re.match(r"(add|sub|or disjoint) ", addresses.definitions.get(v, "")):
+                    found = addresses.of_rsp(*addresses.integer(v))
+                    low = min(low, found[1]) if found else low
+    return low
+
+
+def to_frame(ir, name, rsp):
+    """(the IR with what is at rsp + constant in %frame, how much changed)"""
+    before, lines, after = split_function(ir, name)
+    lines = [line for line in lines if "@touches_locals(" not in line]
+    addresses, out, changed = Addresses(lines, rsp), [], 0
+    low = lowest(lines, addresses)
+    used = {p for line in lines if " getelementptr " not in line for p in re.findall(r"ptr [^,()]*(%[\w.$-]+)", line)}
+    for line in lines:
+        m = DEFINITION.match(line)
+        if (access := re.search(r"(?:= load \S+|store \S+ \S+), ptr (%[\w.$-]+)", line)):
+            base, terms, constant = addresses.pointer(access[1])
+            if base not in STACK and not addresses.of_rsp(terms, constant) and addresses.from_rsp(access[1]):
+                out.append(MARK)
+        if m and m[2].startswith("getelementptr"):
+            base, terms, constant = addresses.pointer(m[1])
+            found = addresses.of_rsp(terms, constant) if base == "@ram" else None
+            if base in STACK:  # each from its whole address: a step on the way to it may be below low
+                found = terms, constant - FRAME
+            if found:
+                p = "%scratch" if found[1] < low else "%frame"
+                for number, term in enumerate(found[0]):
+                    out.append(f"  %x.{m[1][1:]}.{number} = getelementptr i8, ptr {p}, i64 {term}")
+                    p = f"%x.{m[1][1:]}.{number}"
+                line = f"  {m[1]} = getelementptr i8, ptr {p}, i64 {found[1] + FRAME}"
+                changed += base == "@ram" or m[1] in used and base != ("%scratch" if found[1] < low else "%frame")
+        elif " call i64 (...) " in line:
+            head, arguments, tail = re.match(r"(.*? @\"?[\w.!?$]+\"?\()(.*)(\).*)$", line).groups()
+            parts = arguments.split(", ") if arguments else []
+            for number, part in enumerate(parts):
+                t, *_, v = part.split()
+                found = addresses.of_rsp(*addresses.integer(v)) if t == "i64" else None
+                if found:
+                    pointer, base = f"%arg{len(out)}.{number}", "%frame"
+                    for k, term in enumerate(found[0]):
+                        out.append(f"  {pointer}.{k} = getelementptr i8, ptr {base}, i64 {term}")
+                        base = f"{pointer}.{k}"
+                    out.append(f"  {pointer} = getelementptr i8, ptr {base}, i64 {found[1] + FRAME}")
+                    parts[number] = f"ptr captures(none) {pointer}"
+                    changed += 1
+                elif t == "i64" and addresses.from_rsp(v):
+                    out.append(MARK)
+            # A tail call promises not to use the locals of the caller, which the stack was none of.
+            line = head.replace(" tail call ", " call ") + ", ".join(parts) + tail
+        out.append(line)
+    at = next(i for i, l in enumerate(out) if l.startswith("entry:")) + 1
+    for stack in STACK:
+        if not any(f" {stack} = alloca" in line for line in out):
+            out[at:at] = [f"  {stack} = alloca [{FRAME + ABOVE} x i8], align 16", f"  call void @llvm.memcpy.p0.p0.i64(ptr align 16 {stack}, ptr align 1 @uninitialized, i64 {FRAME + ABOVE}, i1 false)"]
+    return before + "\n".join(out) + "\n" + after, changed
+
+
+def reloads(ir, name, rsp):
+    """(the IR with addresses of the stack, saved in slots that never hold anything else, in place
+    of their loads, how many). An access at an index that varies is taken to stay in its buffer."""
+    before, lines, after = split_function(ir, name)
+    addresses, stored, out, changed = Addresses(lines, rsp), {}, [], 0
+    for line in lines:
+        m = re.search(r"store (\S+) (\S+), ptr (%[\w.$-]+)", line)
+        if m:
+            base, terms, offset = addresses.pointer(m[3])
+            if base in STACK and not terms:
+                found = addresses.of_rsp(*addresses.integer(m[2])) if m[1] == "i64" else None
+                stored.setdefault(offset, set()).add((WIDTH.get(m[1], 16), found[1] if found and not found[0] else None))
+    entry = next(iter(addresses.rsp), None)
+    for line in lines:
+        m = re.match(r"\s+(%\S+) = load i64, ptr (%[\w.$-]+)", line)
+        if m:
+            base, terms, offset = addresses.pointer(m[2])
+            if base in STACK and not terms:
+                values = {(at - offset, *v) for at, vs in stored.items() for v in vs if at < offset + 8 and offset < at + v[0]}
+                if len(values) == 1 and (value := values.pop())[:2] == (0, 8) and value[2] is not None:
+                    line = f"  {m[1]} = add i64 {entry}, {value[2]}"
+                    changed += 1
+        out.append(line)
+    return before + "\n".join(out) + "\n" + after, changed
+
+
+def split(ir, name, rsp):
+    """(the IR with buffers that calls get in allocas of their own, how many)"""
+    before, lines, after = split_function(ir, name)
+    addresses = Addresses(lines, "\0")
+    lines = [part for number, line in enumerate(lines) for part in smaller(line, addresses, number)]
+    addresses = Addresses(lines, "\0")
+    given, filled, whole, saved, block = {}, set(), set(), [], "entry"
+    for line in lines:
+        block = m[1] if (m := re.match(r"([\w.$-]+):", line)) else block
+        m = re.match(r"\s+store i\d+ (%[\w.$-]+), ptr (%[\w.$-]+)", line)
+        if m and block == "entry":  # the registers of the caller and the cookie: no part of a buffer
+            base, terms, offset = addresses.pointer(m[2])
+            if base == "%frame" and not terms and re.search(r"@at_entry\.|^xor ", addresses.definitions.get(m[1], "")):
+                saved.append(offset)
+        m = re.search(r" call i64 \(\.\.\.\) @\"?([\w.!?$]+)\"?\((.*)\)", line)
+        if not m:
+            continue
+        parts = m[2].split(", ")
+        for number, part in enumerate(parts):
+            base, terms, offset = addresses.pointer(part.split()[-1])
+            if part.startswith("ptr") and base == "%frame" and not terms and 0 <= offset < FRAME + ABOVE:
+                size = SIZES.get((m[1], number), 0)  # 0: not known
+                if m[1] in ("memset", "memcpy") and parts[2].split()[-1].isdigit():
+                    size = int(parts[2].split()[-1])
+                given[offset] = max(given.get(offset, 0), size)
+                (filled if m[1] in ("memset", "memcpy") else whole).add(offset)
+    parts = {start for start in filled - whole}
+    buffers, starts = [], sorted({*(set(given) - parts), *saved, FRAME})
+    for number, (start, size) in enumerate(sorted(given.items())):
+        # One of a size that is not known goes on to the next, to a saved register or to where rsp was
+        # at the entry. What only memset and memcpy get may be a part of one.
+        size = size or next((s for s in starts if s > start), start + 8) - start
+        if buffers and start < buffers[-1][1]:
+            buffers[-1][1] = max(buffers[-1][1], start + size)
+        else:
+            buffers.append([start, start + size])
+    out, whole_addresses = [], Addresses(lines, rsp)
+    for line in lines:
+        if "@touches_locals(" in line:
+            out += [f"  call void @touches_locals(ptr %local_{FRAME - b[0]:x})" for b in buffers]
+        m = re.match(r"(\s+store i64 )(%[\w.$-]+)(, ptr (%[\w.$-]+).*)", line)
+        if m and (found := whole_addresses.of_rsp(*whole_addresses.integer(m[2]))) and not found[0]:
+            at = FRAME + found[1]
+            home = next((b for b in buffers if b[0] <= at < b[1]), None)
+            base, terms, offset = addresses.pointer(m[4])
+            if home and base == "%frame" and any(b[0] <= offset < b[1] for b in buffers):
+                p = f"%q.{len(out)}"
+                out += [f"  {p}.p = getelementptr i8, ptr %local_{FRAME - home[0]:x}, i64 {at - home[0]}", f"  {p} = ptrtoint ptr {p}.p to i64"]
+                line = f"{m[1]}{p}{m[3]}"
+        m = DEFINITION.match(line)
+        if m and m[2].startswith("getelementptr"):
+            base, terms, offset = addresses.pointer(m[1])
+            home = next((b for b in buffers if base == "%frame" and b[0] <= offset < b[1]), None)
+            if home:
+                p = f"%local_{FRAME - home[0]:x}"
+                for number, term in enumerate(terms):
+                    out.append(f"  %y.{m[1][1:]}.{number} = getelementptr i8, ptr {p}, i64 {term}")
+                    p = f"%y.{m[1][1:]}.{number}"
+                line = f"  {m[1]} = getelementptr i8, ptr {p}, i64 {offset - home[0]}"
+        out.append(line)
+    at = next(i for i, l in enumerate(out) if l.startswith("entry:")) + 1
+    for start, end in buffers:
+        local = f"%local_{FRAME - start:x}"
+        out[at:at] = [f"  {local} = alloca [{end - start} x i8], align 16", f"  call void @llvm.memcpy.p0.p0.i64(ptr align 16 {local}, ptr align 1 @uninitialized, i64 {end - start}, i1 false)"]
+    return before + "\n".join(out) + "\n" + after, len(buffers)
+
+
+def smaller(line, addresses, number):
+    """A copy within the frame as loads and stores of 8 bytes, so that it does not join buffers."""
+    m = re.search(r"call void @llvm\.mem(?:cpy|move)\.p0\.p0\.i64\(ptr[^,]* (%\S+), ptr[^,]* (%\S+), i64 (\d+), i1 false\)", line)
+    if not m or int(m[3]) % 8 or int(m[3]) > 0x800 or any(addresses.pointer(p)[0] != "%frame" for p in m.groups()[:2]):
+        return [line]
+    tag, loads, stores = "s." + m[1][1:] + f".{number}", [], []
+    (_, _, to), (_, _, source) = addresses.pointer(m[1]), addresses.pointer(m[2])
+    for k in range(0, int(m[3]), 8):
+        loads += [f"  %{tag}.{k}.p = getelementptr i8, ptr %frame, i64 {source + k}", f"  %{tag}.{k} = load i64, ptr %{tag}.{k}.p, align 1"]
+        stores += [f"  %{tag}.{k}.q = getelementptr i8, ptr %frame, i64 {to + k}", f"  store i64 %{tag}.{k}, ptr %{tag}.{k}.q, align 1"]
+    return loads + stores
