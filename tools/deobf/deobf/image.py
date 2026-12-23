@@ -97,10 +97,30 @@ class Image:
         return next(self.detailed.disasm(self.data[rva : rva + 16], rva, 1))
 
     def functions(self):
-        """The functions in the exception directory (.pdata) that lie in code: start, size."""
+        """The functions in the exception directory (.pdata) that lie in code: start, size. A
+        compiler gives a part of a function that saves registers of its own an entry that is
+        chained to that of the function: that is no start, and its size counts to the function."""
         table = self.directory[3]
-        entries = (struct.unpack_from("<II", self.data, table.VirtualAddress + k) for k in range(0, table.Size, 12))
-        return {start: end - start for start, end in entries if self.is_code(start)}
+        entries = {start: (end - start, info) for start, end, info in
+                   (struct.unpack_from("<III", self.data, table.VirtualAddress + k) for k in range(0, table.Size - 11, 12))}
+        out = dict.fromkeys((start for start in entries if self.is_code(start)), 0)
+        for start, (size, info) in entries.items():
+            seen = {start}
+            while (parent := self.chained_to(info)) in entries and parent not in seen:
+                seen.add(parent)
+                info = entries[parent][1]
+                out.pop(start, None)
+                start = parent
+            if start in out:
+                out[start] += size
+        return out
+
+    def chained_to(self, info):
+        """The start in the entry that unwind information is chained to, or None."""
+        if info % 4 or not 0 <= info <= len(self.data) - 4 or not self.data[info] >> 3 & 4:
+            return None
+        parent = info + 4 + 2 * ((self.data[info + 2] + 1) & ~1)
+        return struct.unpack_from("<I", self.data, parent)[0] if parent <= len(self.data) - 4 else None
 
     def flags(self, rva):
         return next((c for lo, hi, c in self.sections if lo <= rva < hi), 0)

@@ -362,3 +362,27 @@ def test_long_chain_of_jumps(program):
 def test_bad_code_is_not_success(program):
     p = program(function("f", "mov eax, 1\n .byte 0x06"))
     assert resolve.main(["--quiet", str(p.path), hex(p.symbols["f"])]) != 0
+
+
+def test_part_of_a_function_is_no_function(program):  # its registers were saved before it starts
+    p = program("""
+f: .seh_proc f
+ push rdi
+ .seh_pushreg rdi
+ .seh_endprologue
+ test ecx, ecx
+ je .Lend
+part:
+ .seh_splitchained
+ push rsi
+ .seh_pushreg rsi
+ .seh_endprologue
+ mov esi, ecx
+ pop rsi
+.Lend:
+ pop rdi
+ ret
+ .seh_endproc
+""")
+    functions = p.image.functions()
+    assert list(functions) == [p.symbols["f"]] and functions[p.symbols["f"]] >= p.symbols["part"] - p.symbols["f"] + 4
