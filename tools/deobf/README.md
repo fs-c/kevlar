@@ -41,11 +41,24 @@ usage. The other modules are what the commands share:
 | `structs`      | C structures with the offsets of their fields, for `read`                     |
 | `show`         | C-like code from LLVM IR, for `read`                                          |
 
+## Programs and their imports
+
+The input is any x64 PE file: a driver, or a program for user mode. Unpack one that is packed
+first, with `../unpack.py`. Import table slots come from the headers, from `FILE.pointers.tsv` next to the
+file, which `unpack.py` writes, and from code that calls through a read-only slot that still holds
+what the linker put there: a protector that resolves the imports itself removes them from the
+headers. `resolve` prints the names of the imports that calls and jumps go to directly, and
+`lift` adds them as comments.
+
+`service-e.exe` is such a program: its first call decrypts the names, looks them up in the
+exports by itself, and fills the slots after a direct system call to make them writable. With
+`unpack.py --until 0x6224 --exports DIR`, that runs in the emulator too, and all 82 have names.
+
 ## Tests
 
 | What                         | Run with                                | Needs the samples |
 | ---------------------------- | --------------------------------------- | ----------------- |
-| mechanisms and instructions  | `mise run test`                         | no                |
+| mechanisms, imports, instructions | `mise run test`                    | no                |
 | obfuscated functions         | `mise run test`: a few fixed seeds      | no                |
 | more seeds                   | `python tests/obfuscate.py --seeds A-B` | no                |
 | real functions               | `mise run baseline`                     | yes               |

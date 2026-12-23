@@ -1597,6 +1597,15 @@ class Function:
         return "\n".join(out) + "\n"
 
 
+def name_imports(ir, image):
+    """The IR with a comment on each line that uses the made-up address of an import: its name."""
+    def named(line):
+        slots = [int(value) - IMPORTS for value in re.findall(r"\bi64 (\d{15})\b", line)]
+        names = sorted({image.imports[slot] for slot in slots if image.imports.get(slot)})
+        return f"{line}  ; {' '.join(names)}" if names else line
+    return "\n".join(map(named, ir.split("\n")))
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="deobf lift", description=__doc__.split("\n")[0])
     parser.add_argument("driver")
@@ -1641,7 +1650,8 @@ def main(argv=None):
                      "; and, where they are not known, what the Windows x64 ABI says they keep:", *listed(sorted(function.unchecked))]
         if function.by_convention:
             note += ["; and where these calls and returns follow the Windows x64 ABI, by the evidence that abi.py looks for:", *listed(sorted(function.by_convention))]
-        args.trusted.write_text("\n".join(note) + "\n" + trusted, encoding="utf-8")
+        args.trusted.write_text("\n".join(note) + "\n" + name_imports(trusted, image), encoding="utf-8")
+    ir = name_imports(ir, image)
     if args.output:
         args.output.write_text(ir, encoding="utf-8")
     else:

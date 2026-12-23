@@ -94,7 +94,7 @@ def main(argv=None):
     if not args.quiet:
         for site, (targets, status) in [*jumps.items(), *calls.items()]:
             insn = image.insn(site)
-            print(f"{site:#x} {insn.mnemonic} {insn.ops}: {' '.join(map(hex, targets)) or '?'} ({status})")
+            print(f"{site:#x} {insn.mnemonic} {insn.ops}: {' '.join(map(hex, targets)) or image.import_of(insn) or '?'} ({status})")
     kinds = collections.Counter(b.kind for b in resolver.blocks.values())
     count = lambda sites: dict(collections.Counter(len(t) if s == "proven" else s for t, s in sites.values()))
     if args.limit and len(resolver.blocks) >= args.limit:

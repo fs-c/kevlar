@@ -5,7 +5,8 @@
 # ///
 """Unpacks an x64 Windows program by emulating the stub that its packer put in front of it.
 
-Usage: uv run tools/unpack.py [--stop RVA] [--timeout S] [--verbose] -o FILE PROGRAM
+Usage: uv run tools/unpack.py [--stop RVA] [--until RVA] [--exports DIR] [--timeout S] [--verbose]
+                               -o FILE PROGRAM
 
 A packed program has its code and data compressed or encrypted in one section, and a stub at
 the entry point that writes them to where they belong, may resolve the imports, and jumps to
@@ -22,6 +23,12 @@ address table that the headers of FILE name. A stub may leave the imports to the
 protector under the packer resolves its own, for one): then there are no pointers, and the
 import slots hold what the program had there.
 
+For a program that resolves its own imports, --until RVA goes on from there to an instruction of
+the program, such as the one after the call that resolves them, and FILE is the image at that
+point; its entry point stays where the program starts. Code that goes through the exports of the
+modules by a hash of their names needs all of them: --exports DIR takes them from the import
+libraries (NAME.lib) or the modules (NAME.dll) in DIR, such as a Windows SDK's lib/um/x64.
+
 What the stub does not find is not seen here: a function that is not in FUNCTIONS stops the run
 where it is called, but a stub that looks one up by a hash of its name and does not find it goes
 its own way. Checks of the machine, the time or a debugger are not answered in any special way.
@@ -37,7 +44,7 @@ import time
 from pathlib import Path
 
 import pefile
-from unicorn import UC_ARCH_X86, UC_HOOK_CODE, UC_HOOK_INTR, UC_HOOK_MEM_INVALID, UC_MODE_64, UC_PROT_ALL, Uc, UcError
+from unicorn import UC_ARCH_X86, UC_HOOK_CODE, UC_HOOK_INSN, UC_HOOK_INTR, UC_HOOK_MEM_INVALID, UC_MODE_64, UC_PROT_ALL, Uc, UcError
 from unicorn import x86_const as ux
 
 PAGE = 0x1000
@@ -59,15 +66,19 @@ def pages(size):
 class Stub:
     """The emulated process."""
 
-    def __init__(self, pe, stop=None, verbose=False):
-        self.pe, self.stop, self.verbose = pe, stop, verbose
+    def __init__(self, pe, stop=None, verbose=False, until=None, exports=None):
+        self.pe, self.stop, self.verbose, self.until = pe, stop, verbose, until
+        self.exports = {p.name.lower(): p for p in sorted(exports.iterdir())} if exports else {}
         self.base, self.size = pe.OPTIONAL_HEADER.ImageBase, pages(pe.OPTIONAL_HEADER.SizeOfImage)
         self.uc = Uc(UC_ARCH_X86, UC_MODE_64)
         self.functions = {}  # address: (module, name)
+        self.addresses = {}  # the other way around
+        self.system_calls = set()  # addresses of the functions of ntdll that are one, see system_call
         self.modules = {}  # lower-case name: (name, base)
         self.next_function = {}  # module base: address of its next made-up function
         self.heap = HEAP
         self.reached = None  # the RVA where the program starts
+        self.done = False
         self.why = None  # why the run stopped, where it did not get there
         self.uc.mem_map(self.base, self.size, UC_PROT_ALL)
         self.uc.mem_write(self.base, pe.header)
@@ -79,6 +90,7 @@ class Stub:
         self.process()
         self.uc.hook_add(UC_HOOK_MEM_INVALID, self.fault)
         self.uc.hook_add(UC_HOOK_INTR, self.interrupt)
+        self.uc.hook_add(UC_HOOK_INSN, self.system_call, None, 1, 0, ux.UC_X86_INS_SYSCALL)
         self.watch()
 
     # Memory.
@@ -108,7 +120,7 @@ class Stub:
         if name.lower() in self.modules:
             return self.modules[name.lower()][1]
         base = MODULES + len(self.modules) * MODULE_STEP
-        exports, table = sorted(exports), 0x1000
+        exports, table = sorted({*exports, *self.exports_of(name)}), 0x1000
         strings = table + 40 + 10 * len(exports)
         blob, offsets = bytearray(name.encode() + b"\0"), []
         for export in exports:
@@ -133,7 +145,12 @@ class Stub:
         self.modules[name.lower()] = name, base
         self.next_function[base] = base + code
         for i, export in enumerate(exports):
-            struct.pack_into("<I", image, addresses + 4 * i, self.function(name, base, export) - base)
+            # NtX and ZwX are the same function, and programs that make system calls rely on it.
+            system = name.lower() == "ntdll.dll" and export.startswith("Zw")
+            address = self.function(name, base, f"Nt{export[2:]}" if system else export)
+            if system:
+                self.system_calls.add(address)
+            struct.pack_into("<I", image, addresses + 4 * i, address - base)
             struct.pack_into("<I", image, names + 4 * i, offsets[i])
             struct.pack_into("<H", image, ordinals + 2 * i, i)
         image[strings : strings + len(blob)] = blob
@@ -145,13 +162,22 @@ class Stub:
 
     def function(self, module, base, name):
         """The address of a function of a module, made up when first asked for."""
-        for address, known in self.functions.items():
-            if known == (module, name):
-                return address
-        address = self.next_function[base]
-        self.next_function[base] += 16
-        self.functions[address] = module, name
-        return address
+        if (module, name) not in self.addresses:
+            address = self.addresses[module, name] = self.next_function[base]
+            self.next_function[base] += 16
+            self.functions[address] = module, name
+        return self.addresses[module, name]
+
+    def exports_of(self, module):
+        """The names that --exports has for a module."""
+        stem = module.lower().rpartition(".")[0]
+        if path := self.exports.get(f"{stem}.lib"):
+            return library_names(path.read_bytes())
+        if path := self.exports.get(module.lower()):
+            pe = pefile.PE(path, fast_load=True)
+            pe.parse_data_directories([pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_EXPORT"]])
+            return {e.name.decode("latin1") for e in pe.DIRECTORY_ENTRY_EXPORT.symbols if e.name}
+        return set()
 
     def process(self):
         """TEB, PEB and the loader's lists of modules, and the stack."""
@@ -186,6 +212,7 @@ class Stub:
 
     def watch(self):
         """Stops at the first instruction outside the section of the entry point, or at stop."""
+        self.hooks = []
         entry = self.pe.OPTIONAL_HEADER.AddressOfEntryPoint
         section = next(s for s in self.pe.sections if s.VirtualAddress <= entry < s.VirtualAddress + max(s.Misc_VirtualSize, s.SizeOfRawData))
         first, last = section.VirtualAddress, section.VirtualAddress + pages(max(section.Misc_VirtualSize, section.SizeOfRawData))
@@ -197,7 +224,7 @@ class Stub:
 
         for low, high in ranges:
             if low < high:
-                self.uc.hook_add(UC_HOOK_CODE, arrived, begin=self.base + low, end=self.base + high - 1)
+                self.hooks.append(self.uc.hook_add(UC_HOOK_CODE, arrived, begin=self.base + low, end=self.base + high - 1))
 
     def give_up(self, why):
         self.why = self.why or f"{why}, at {self.uc.reg_read(ux.UC_X86_REG_RIP) - self.base:#x}"
@@ -209,6 +236,19 @@ class Stub:
 
     def interrupt(self, uc, number, data):
         self.give_up(f"interrupt {number:#x}")
+
+    def system_call(self, uc, data):
+        """Windows numbers its system calls in the order of the addresses of their functions, which
+        is how a program that calls them directly finds the numbers out."""
+        number, order = uc.reg_read(ux.UC_X86_REG_EAX), sorted(self.system_calls)
+        name = self.functions[order[number]][1] if number < len(order) else f"system call {number:#x}"
+        rsp = uc.reg_read(ux.UC_X86_REG_RSP)
+        arguments = [uc.reg_read(r) for r in (ux.UC_X86_REG_R10, *ARGUMENTS[1:])] + [self.quad(rsp + 0x28 + 8 * i) for i in range(2)]
+        implementation = FUNCTIONS.get(("ntdll.dll", name))
+        if implementation is None:
+            return self.give_up(f"system call {name}, which is not implemented")
+        uc.reg_write(ux.UC_X86_REG_RAX, implementation(self, *arguments))
+        return None
 
     def called(self, uc, address, size, data):
         if address not in self.functions:
@@ -229,13 +269,30 @@ class Stub:
     # Running it.
 
     def run(self, timeout):
+        """Whether it got to where it should: the start of the program, and from there to until."""
+        end = time.time() + timeout
+        self.go(self.pe.OPTIONAL_HEADER.AddressOfEntryPoint, end)
+        if self.reached is None or self.until is None:
+            return self.reached is not None
+        for hook in self.hooks:
+            self.uc.hook_del(hook)
+
+        def arrived(uc, address, size, data):
+            self.done = True
+            uc.emu_stop()
+
+        self.uc.hook_add(UC_HOOK_CODE, arrived, begin=self.base + self.until, end=self.base + self.until)
+        self.go(self.reached, end)
+        return self.done
+
+    def go(self, rva, end):
+        before = self.reached
         try:
-            self.uc.emu_start(self.base + self.pe.OPTIONAL_HEADER.AddressOfEntryPoint, 0, timeout=int(timeout * 1e6))
+            self.uc.emu_start(self.base + rva, 0, timeout=max(1, int((end - time.time()) * 1e6)))
         except UcError as error:
             self.why = self.why or str(error)
-        if self.reached is None and self.why is None:
+        if self.reached is before and not self.done and self.why is None:
             self.why = f"--timeout, at {self.uc.reg_read(ux.UC_X86_REG_RIP) - self.base:#x}"
-        return self.reached is not None
 
     def pointers(self, image):
         """[(rva, module, name)] of the 8-byte values of the image that point to functions."""
@@ -267,6 +324,16 @@ class Stub:
         return headers + image[len(headers) :], pointers
 
 
+def library_names(data):
+    """The functions of an import library: its first member lists the symbols of all, by name."""
+    if data[:8] != b"!<arch>\n" or data[8:24].strip() != b"/":
+        return set()
+    size = int(data[56:66])
+    count, = struct.unpack_from(">I", data, 68)
+    symbols = data[72 + 4 * count : 68 + size].split(b"\0")
+    return {s[6:].decode("latin1") for s in symbols if s.startswith(b"__imp_")}
+
+
 def import_table(slots):
     """(start, end) of the longest run of slots with at most one other value (the zero that ends
     a module's) between two, if most are in it, else None."""
@@ -292,6 +359,11 @@ def virtual_protect(stub, address, size, protection, old, *_):
     return 1
 
 
+def nt_protect(stub, process, address, size, protection, old, *_):
+    stub.uc.mem_write(old, struct.pack("<I", PAGE_READWRITE))
+    return 0
+
+
 def get_module(stub, name, *_):
     if not name:
         return stub.base
@@ -313,6 +385,7 @@ FUNCTIONS = {
     ("kernel32.dll", "LoadLibraryA"): get_module,
     ("kernel32.dll", "GetModuleHandleA"): get_module,
     ("kernel32.dll", "GetProcAddress"): get_proc_address,
+    ("ntdll.dll", "NtProtectVirtualMemory"): nt_protect,
     ("kernel32.dll", "FlushInstructionCache"): lambda stub, *_: 1,
 }
 
@@ -322,6 +395,8 @@ def main():
     parser.add_argument("program", type=Path)
     parser.add_argument("-o", "--output", type=Path, required=True)
     parser.add_argument("--stop", type=lambda v: int(v, 16), metavar="RVA", help="where the program starts, if not where the stub leaves its section")
+    parser.add_argument("--until", type=lambda v: int(v, 16), metavar="RVA", help="go on to there once the program starts")
+    parser.add_argument("--exports", type=Path, metavar="DIR", help="import libraries or modules to take the names of exports from")
     parser.add_argument("--timeout", type=float, default=1800, metavar="S", help="seconds the stub may run (default: %(default)s)")
     parser.add_argument("--verbose", action="store_true", help="print the calls the stub makes")
     args = parser.parse_args()
@@ -334,9 +409,14 @@ def main():
         print(f"{args.program} is not an x64 PE file", file=sys.stderr)
         return 2
     started = time.time()
-    stub = Stub(pe, args.stop, args.verbose)
+    try:
+        stub = Stub(pe, args.stop, args.verbose, args.until, args.exports)
+    except OSError as error:
+        print(f"cannot read the exports: {error}", file=sys.stderr)
+        return 2
     if not stub.run(args.timeout):
-        print(f"the stub did not get to the program: {stub.why}", file=sys.stderr)
+        where = "the program" if stub.reached is None else f"{args.until:#x}, but to the program at {stub.reached:#x}"
+        print(f"the stub did not get to {where}: {stub.why}", file=sys.stderr)
         return 1
     image, pointers = stub.dump()
     args.output.write_bytes(image)

@@ -1,8 +1,10 @@
-"""The driver's image and its instructions."""
+"""The program's image and its instructions."""
 
 import functools
+import re
 import struct
 import sys
+from pathlib import Path
 
 import pefile
 from capstone import CS_ARCH_X86, CS_MODE_64, Cs
@@ -35,19 +37,61 @@ class Image:
         self.base = pe.OPTIONAL_HEADER.ImageBase
         self.data = bytes(pe.get_memory_mapped_image())
         self.directory = pe.OPTIONAL_HEADER.DATA_DIRECTORY
-        table = self.directory[12]
-        self.imports = range(table.VirtualAddress, table.VirtualAddress + table.Size)
         self.sections = [
             (s.VirtualAddress, s.VirtualAddress + max(s.Misc_VirtualSize, s.SizeOfRawData), s.Characteristics)
             for s in pe.sections
         ]
         # Sections that are empty in the file are there to be filled when the program runs.
         self.empty = [range(s.VirtualAddress, s.VirtualAddress + s.Misc_VirtualSize) for s in pe.sections if s.SizeOfRawData == 0]
+        self.imports = self.find_imports(pe, Path(f"{path}.pointers.tsv"))
         self.cs = Cs(CS_ARCH_X86, CS_MODE_64)
         self.detailed = Cs(CS_ARCH_X86, CS_MODE_64)
         self.detailed.detail = True
         self.cache = {}
         self.detail = functools.lru_cache(maxsize=1 << 14)(self.decode_detail)
+
+    def find_imports(self, pe, pointers):
+        """{slot: "MODULE!NAME", or None where that is not known} of the read-only pointers that
+        are filled in when the program is loaded or starts: the import address table that the
+        headers name, what tools/unpack.py found (FILE.pointers.tsv), and slots that still hold
+        what a linker puts there, though no header says so (a protector that resolves its
+        imports itself): code calls or jumps through one, and it holds the RVA of read-only
+        data, where the name was. The slots around it, up to a zero, are of the same table."""
+        table = self.directory[12]
+        found = dict.fromkeys(range(table.VirtualAddress, table.VirtualAddress + table.Size, 8))
+        pe.parse_data_directories([pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_IMPORT"]])
+        for module in getattr(pe, "DIRECTORY_ENTRY_IMPORT", ()):
+            for entry in module.imports:
+                name = entry.name.decode("latin1") if entry.name else f"#{entry.ordinal}"
+                found[entry.address - self.base] = f"{module.dll.decode('latin1')}!{name}"
+        if pointers.exists():
+            for line in pointers.read_text(encoding="utf-8").splitlines():
+                rva, name = line.split("\t")
+                if self.is_constant(int(rva, 16)):
+                    found[int(rva, 16)] = name
+        quad = lambda rva: struct.unpack_from("<Q", self.data, rva)[0] if 0 <= rva <= len(self.data) - 8 else 0
+        unresolved = lambda rva: 0 < (value := quad(rva)) < len(self.data) and self.is_constant(value) and not self.is_code(value)
+        for low, high, flags in self.sections:
+            if not flags & 0x20000000:
+                continue
+            for match in re.finditer(rb"\xff[\x15\x25](....)", self.data[low:high], re.S):  # call, jmp [rip + disp32]
+                slot = low + match.end() + struct.unpack("<i", match.group(1))[0]
+                if slot % 8 or not self.is_constant(slot) or self.is_code(slot) or not unresolved(slot):
+                    continue
+                first = slot
+                while unresolved(first - 8) and self.is_constant(first - 8):
+                    first -= 8
+                while unresolved(first) and self.is_constant(first):
+                    found.setdefault(first)
+                    first += 8
+        return found
+
+    def import_of(self, insn):
+        """The name of the import that a call or jump loads its target from, or None."""
+        op = insn.raw.operands[0] if insn.raw.operands else None
+        if op is None or op.type != cx.X86_OP_MEM or op.mem.base != cx.X86_REG_RIP or op.mem.index:
+            return None
+        return self.imports.get(insn.rva + insn.size + op.mem.disp)
 
     def decode_detail(self, rva):
         return next(self.detailed.disasm(self.data[rva : rva + 16], rva, 1))

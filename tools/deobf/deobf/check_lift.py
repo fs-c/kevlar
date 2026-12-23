@@ -263,8 +263,9 @@ class Memory:
         rva = address - self.image.base
         if 0 <= rva < len(self.image.data):
             data = bytearray(self.image.data[rva : rva + PAGE].ljust(PAGE, b"\0"))
-            for slot in range(max(rva, self.image.imports.start), min(rva + PAGE, self.image.imports.stop), 8):
-                data[slot - rva : slot - rva + 8] = struct.pack("<Q", IMPORTS + slot)
+            for slot in range(rva, rva + PAGE, 8):
+                if slot in self.image.imports:
+                    data[slot - rva : slot - rva + 8] = struct.pack("<Q", IMPORTS + slot)
             return bytes(data)
         data = bytearray(random.Random(self.seed * 0x10000000000000 + address).randbytes(PAGE))
         for at in range(address, address + PAGE):

@@ -13,9 +13,9 @@
   "sha256": "eb34d90021d6152c58fdea28c23f865e54c8fa1f2f14488b055732745e0bb317"
  },
  "service-e.unpacked.exe": {
-  "about": "made from service-e.exe",
-  "sha256": "d285375bf674d4f1f383fc49e4451e794b57ae3aa4a062a8fb2877ce498205e2",
-  "made": "uv run ../unpack.py -o samples/service-e.unpacked.exe samples/service-e.exe",
+  "about": "made from service-e.exe, with the imports that it resolves when it starts",
+  "sha256": "678edef6302d011547b79ec1c05ba06c2eb9586bbfd3b95b740125553ed3ebeb",
+  "made": "uv run ../unpack.py --until 0x6224 --exports DIR -o samples/service-e.unpacked.exe samples/service-e.exe",
   "functions": {
    "quick": ["0x2e44abb", "0x2e4d257", "0x2e52e35", "0x2e54be3", "0x2e56a73", "0x2e66079", "0x2e72aa7", "0x2e76f00", "0x2e7c2f5", "0x2e85ea3", "0x2f263ed", "0x2ffa3be", "0x32f5d3a", "0x32f6c21", "0x331b963", "0x335ca21", "0x335ecd5", "0x33889fd", "0x34f7d88", "0x34fd330", "0x356c5c3", "0x3635ed6", "0x363aecc", "0x365799a", "0x369eaf0", "0x36f56d3", "0x36fbb64", "0x372833b", "0x37cd78f", "0x37e234d", "0x39e92dc", "0x3a11b59", "0x3a47386", "0x3b42a94", "0x3cfe759", "0x3d335f2", "0x3dc8a62", "0x3ea7503", "0x3f39ef7", "0x3f7e7dd", "0x3feac0f", "0x424115c"],
    "full": ["0x32e0643", "0x3ac7bcf", "0x3f6f6a7", "0x6211"]
