@@ -53,7 +53,8 @@ class Resolver:
         self.chunked = False  # whether a block calls a chunk: then a ret may return within the function
         self.returns = set()  # the addresses that calls of chunks push
         self.tailcalls = {}  # leader of a block whose jump is a call: (callee, where it returns to)
-        self.lifted = {}  # leader of a block whose jump resolve() cannot settle: targets that feedback found
+        self.partly = True  # whether explore() goes on along the ways of jumps that settle_partly finds
+        self.partial = {}  # leader of a block whose jump resolve() cannot settle: the targets known (settle_partly)
         self.settled_with = {}  # point: the Facts that settle used last, None where no entry reached it
         self.reached = set()  # the blocks that find_facts reached from the entries
         self.sided_reached = set()  # branches whose sides refine found where they were reached
@@ -405,8 +406,8 @@ class Resolver:
                 return sorted(found), status
         if index is None and self.leaves(leader):
             return [], "pointer"
-        if index is None and leader in self.lifted:
-            return self.lifted[leader], "lifted"
+        if index is None and leader in self.partial:
+            return self.partial[leader], "partial"
         if index is None:
             induced = self.induct(leader, longest)
             if induced is not None:
@@ -728,7 +729,7 @@ class Resolver:
                 self.settle(point, pending)
             if not self.queue and (len(self.blocks), len(pending)) == before:
                 if not self.propagate or rounds == MAX_ROUNDS or not self.refine(pending):
-                    if not self.presume_pending(pending):
+                    if not self.presume_pending(pending) and not self.settle_partly(pending):
                         break
                 else:
                     rounds += 1
@@ -736,7 +737,43 @@ class Resolver:
             self.forget_facts(pending)
             self.presume_pending(pending)
 
-    def go_on(self, lifted, jobs=1):
+    def settle_partly(self, pending):
+        """Takes what is known of the computed jumps that are not proven, once nothing else
+        changes: the targets of the ways into the block along which they are. The status is
+        "partial": lift compares the address with the targets, and stops where it is none of
+        them. True if that found a target."""
+        changed = False
+        for leader, index in sorted(pending) if self.partly else []:
+            if self.block(leader).insns[index].mnemonic != "jmp" or self.results[leader, index][1] == "returns":
+                continue
+            known = self.partial.get(leader, [])
+            targets = sorted(self.proven_ways(leader) | set(known))
+            if targets != known:
+                self.partial[leader] = targets
+                self.results[leader, index] = targets, "partial"
+                for target in targets:
+                    self.add(leader, target)
+                changed = True
+        return changed
+
+    def proven_ways(self, leader, longest=MAX_CHAIN):
+        """The targets of a block's computed jump along the paths into it, of up to longest
+        blocks, along which they are proven. Only the others are followed further back."""
+        found, paths = set(), [[leader]]
+        for _ in range(longest):
+            longer = []
+            for path in paths:
+                targets, status = self.run(path)
+                if status == "proven":
+                    found.update(targets)
+                elif path[0] not in self.entries:
+                    longer += [[p, *path] for p in sorted(self.edges[path[0]]) if p != path[0]]
+            if not longer or len(longer) > 16:
+                break
+            paths = longer
+        return found
+
+    def go_on(self, partial, jobs=1):
         """Goes on from what a loaded Resolver has, with targets of some computed jumps that
         feedback found, by leader. The leaders of the blocks that are new or whose Facts changed:
         what was found with the Facts of the others still holds."""
@@ -747,9 +784,9 @@ class Resolver:
         for leader in self.sides:
             self.used[leader] = facts.get(leader)
         self.sided_reached.update(self.sides)
-        for leader, targets in lifted.items():
-            self.lifted[leader] = targets = sorted({*targets, *self.lifted.get(leader, ())})
-            self.results[leader, len(self.block(leader).insns) - 1] = targets, "lifted"
+        for leader, targets in partial.items():
+            self.partial[leader] = targets = sorted({*targets, *self.partial.get(leader, ())})
+            self.results[leader, len(self.block(leader).insns) - 1] = targets, "partial"
             for target in targets:
                 self.add(leader, target)
         self.explore([])
@@ -961,7 +998,7 @@ class Resolver:
             pending.add(point)
             self.results[point] = targets, status
             return
-        if status == "lifted":
+        if status == "partial":
             for target in targets:
                 self.add(leader, target)
             pending.add(point)
@@ -1006,7 +1043,7 @@ class Resolver:
                 continue
             entry = out.setdefault(rva, [set(), "proven"])
             entry[0].update(targets)
-            if status != "proven" and entry[1] in DONE:
+            if status != "proven" and entry[1] in DONE or status == "partial" and entry[1] != "returns":
                 entry[1] = status
         return {site: (sorted(t), s) for site, (t, s) in sorted(out.items())}
 
@@ -1081,7 +1118,7 @@ class Resolver:
             old = self.results.get((leader, index))
             if old:
                 targets = sorted(set(targets) | set(old[0]))
-                status = status if old[1] in DONE else old[1]
+                status = status if old[1] in DONE or status == "partial" else old[1]
             self.results[leader, index] = targets, status
         for leader, targets in other["sides"]:
             self.sides[leader] = sorted(set(targets) | set(self.sides.get(leader, ())))

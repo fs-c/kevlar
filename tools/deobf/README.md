@@ -28,6 +28,7 @@ usage. The other modules are what the commands share:
 | `conditions`   | what decides a computed jump with two targets                                 |
 | `analysis`     | the file `resolve --json` writes, and loading a `Resolver` back from it       |
 | `predicates`   | conditions as expression DAGs: conjuncts, solving affine steps, C for them    |
+| `abi`          | what says that a function follows the calling convention, for `lift --trusted` |
 | `summaries`    | proving what a callee keeps: rsp, gs, DF, registers, the caller's stack       |
 | `plugin`       | building and running the LLVM passes in `passes/`                             |
 | `origins`      | where the conditions of presumed branches come from                           |
@@ -71,7 +72,7 @@ code that no call leads to. `--jobs N` explores from N entries at once, in separ
 | `pointer`                   | a tail call through a pointer that the driver keeps in a global  |
 | `not code`                  | the only value it can have is outside the driver's code          |
 | `depends on unknown values` | the targets depend on values from before the paths it looked at  |
-| `lifted`                    | `feedback` found these targets in the lift, which checks them    |
+| `partial`                   | it goes to one of these targets, or to a place that is not known: some ways into the block prove them (or `feedback` found them), and `lift` compares the address with them |
 | `solver gave up`            | the solver timed out (`--timeout`, in ms)                        |
 
 `--json FILE` writes the jumps, the calls, the conditional jumps that always go one way and the
@@ -538,7 +539,25 @@ left to gain: 3.8k and 20.3k instead of 2.8k and 17.5k (with `deobf-sinks`), aga
 `--trusted FILE` also writes the lift that takes the presumptions to hold, unchecked: presumed
 branches go only the presumed way, and a comment at the top lists them. Nor does it check that
 callees keep rsp, gs, DF and, where they are not known, `CALLEE_SAVED`; the comment lists those
-calls too. The checks compare registers full of hashes, and so kept what computes them. It equals the driver
+calls too. It also takes calls and returns to follow the Windows x64 calling convention where
+there is evidence that they do (`abi.py`), and lists them. By it, the state needs only the
+arguments, rsp and gs at a call, and only rax, xmm0 and what a callee keeps at a return. A call
+counts where its callee is
+
+- a function whose unwind data saves registers, all of which the convention says to keep, and
+  whose prologue makes room with `sub rsp`: a compiler wrote it. The protector's functions
+  save volatile registers or none, or use `lea rsp`. Of the 3712 functions of the exception
+  directory that are not in `.text`, 13 pass, and those looked at are compiled functions that the
+  protector moved there; in `.text`, 185 of 613 do.
+- a kernel routine: the target is loaded from the import table, or from a fixed address in the
+  driver's writable globals, as LLVM shows after `-O2`
+
+and no `jmp REG` follows the call. Any other call passes all registers, as before. This is
+evidence, not proof, so the lift that checks everything does not go by it. For 0x13e5, which has
+three such calls (0xd1f14 and 0x80ecd of kernel routines, 0xb25a1 of 0x172ad), it takes the
+trusted lift from 3605 instructions to 2733. `check-frame --trusted` compares the two.
+
+The checks compare registers full of hashes, and so kept what computes them. It equals the driver
 only on runs where none of them goes the other way, that is where none of the values they
 compare equals its 64-bit constant. For 0x7e940 its main function has 2.4k instructions with
 `--multi` and 13.5k by default, against 4.2k and 18.4k with the presumptions checked.
@@ -559,6 +578,11 @@ compare equals its 64-bit constant. For 0x7e940 its main function has 2.4k instr
 | `--frame-claims`: where accesses and values of the stack whose offset `lift` cannot follow go, as `frame-claims` found in runs | checked: `@assumption_failed(LEADER)` |
 
 ## check-frame
+
+With `--trusted`, it checks the calling convention that `lift --trusted` goes by instead: the
+trusted lift with it against the one without, on the registers that a function gives back. The
+stubs do what the convention allows, so this checks that `lift` applies it correctly, not that
+the driver's callees follow it. For 0x13e5, 32 of 32 trials agree, and all of them call 0x172ad.
 
 Checks that `--own-frame` computes what the shared frame does, and that `deobf-sinks` does not
 change what the code computes. It lifts the function

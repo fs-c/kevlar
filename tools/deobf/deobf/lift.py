@@ -57,7 +57,7 @@ import pefile
 from capstone import x86_const as cx
 from triton import AST_NODE, EXCEPTION, MODE, SOLVER_STATE, Instruction, MemoryAccess
 
-from . import analysis, plugin, predicates
+from . import abi, analysis, plugin, predicates
 from .image import Image, direct_target
 from .resolver import Resolver
 from .summaries import Summaries
@@ -684,6 +684,9 @@ class Function:
         self.summaries = Summaries(image, presume=jumps.get("presume"))  # as resolve made them
         self.equalities = True  # conditions whose hashes predicates.solve inverts compare their inputs
         self.unchecked = set()  # trusted: the calls whose callee is taken to keep what it is not proved to
+        self.convention = False  # calls with evidence that they follow the calling convention (abi) are taken to
+        self.pointers = {}  # with convention: the computed calls through the driver's pointers, as abi.pointer_calls gives them
+        self.by_convention = set()  # with convention: the calls and returns taken to follow the calling convention (abi)
         self.trusted = False  # presumed branches go only the presumed way, instead of being checked
 
     def value(self):
@@ -713,7 +716,7 @@ class Function:
             return [self.resolver.tailcalls[leader][1]]
         if block.kind in ("jump", "ret"):
             jump = self.jumps["jumps"].get(hex(block.site), {})
-            return jump.get("targets", []) if jump.get("status") in ("proven", "returns", "lifted") else []
+            return jump.get("targets", []) if jump.get("status") in ("proven", "returns", "partial") else []
         if block.kind == "chunk":
             return list(block.next)
         return []
@@ -1212,11 +1215,19 @@ class Function:
                 if where is not None:
                     self.segment(machine)
                     keep, site, sync = self.callee_checks(where, insn.rva)
+                    if self.convention and abi.function(self.image, where) and not abi.goes_on_in_register(self.image, insn):
+                        self.by_convention.add(insn.rva)
+                        keep += tuple(r for r in abi.KEEPS if r in REGISTERS and r not in keep)
+                        sync = abi.AT_CALL if sync is None else sync
                     self.call(f"sub_{where:x}", keep=keep, site=site, sync=sync)
                 else:
                     # resolve took the callee to keep CALLEE_SAVED: checked.
                     keep = ("rsp", "gs") + tuple(r for r in CALLEE_SAVED if r in REGISTERS)
-                    self.call("call_indirect", self.segment(machine, machine.target(insn)), keep=keep, site=insn.rva)
+                    sync = None
+                    if self.convention and insn.rva in self.pointers and not abi.goes_on_in_register(self.image, insn):
+                        self.by_convention.add(insn.rva)
+                        sync = abi.AT_CALL
+                    self.call("call_indirect", self.segment(machine, machine.target(insn)), insn.rva, keep=keep, site=insn.rva, sync=sync)
                 machine = Segment(self.image)
             elif splits(insn):
                 self.segment(machine)
@@ -1335,11 +1346,13 @@ class Function:
             elif status == "proven":
                 cases = " ".join(f"i64 {self.image.base + t}, label %b_{t:x}" for t in targets)
                 self.emit(f"switch i64 {target}, label %unknown [ {cases} ]")
-            elif status == "lifted":
+            elif status == "partial":
                 self.compare_targets(target, targets, last.rva)
             else:
                 if status in ("import", "pointer"):
-                    self.call("tail_call", target)
+                    if self.convention:
+                        self.by_convention.add(last.rva)
+                    self.call("tail_call", target, sync=abi.AT_TAIL_CALL if self.convention else None)
                 else:
                     self.call("jump_unresolved", target, last.rva)
                 self.emit("ret void")
@@ -1354,7 +1367,7 @@ class Function:
             elif status == "proven":
                 cases = " ".join(f"i64 {self.image.base + t}, label %b_{t:x}" for t in targets)
                 self.emit(f"switch i64 {target}, label %unknown [ {cases} ]")
-            elif status in ("returns", "lifted"):
+            elif status in ("returns", "partial"):
                 self.compare_targets(target, targets, last.rva)
             else:
                 self.call("jump_unresolved", target, last.rva)
@@ -1362,7 +1375,10 @@ class Function:
         elif block.kind == "ret":
             machine.step(last)
             self.segment(machine)
-            self.sync_out()
+            follows = self.convention and abi.function(self.image, self.entry)
+            if follows:
+                self.by_convention.add(last.rva)
+            self.sync_out(abi.AT_RETURN if follows else None)
             self.emit("ret void")
         elif block.kind == "chunk":
             # The call enters a chunk of the function's body: it pushes the address to return to.
@@ -1475,8 +1491,20 @@ class Function:
         frame.size = -frame.lowest + 15 & ~15
         return frame
 
+    def lift_trusted(self, own_frame=False, convention=True):
+        """The lift that takes the presumptions, what callees keep and, with convention, the
+        calling convention where abi finds evidence for it to hold, unchecked."""
+        self.trusted, self.convention = True, convention
+        self.pointers, self.by_convention, self.unchecked = {}, set(), set()
+        out = self.lift(own_frame)
+        if convention and "@call_indirect(" in out:
+            # Where the targets of computed calls come from shows once LLVM has gone over it.
+            self.pointers = abi.pointer_calls(self.image, plugin.optimize(out, outline=False))
+            out = self.lift(own_frame)
+        return out
+
     def lift(self, own_frame=False):
-        self.stops = set()
+        self.stops, self.failed = set(), []
         self.frame = self.analyse_frame() if own_frame else None
         body = []
         for leader in self.blocks():
@@ -1568,8 +1596,7 @@ def main(argv=None):
     if args.opt:
         ir = plugin.optimize(ir, outline=not args.no_outline)
     if args.trusted:
-        function.trusted = True
-        trusted = function.lift(own_frame=args.own_frame)
+        trusted = function.lift_trusted(args.own_frame)
         if args.opt:
             trusted = plugin.optimize(trusted, outline=not args.no_outline)
         presumed = sorted(function.stops)
@@ -1580,6 +1607,8 @@ def main(argv=None):
         if function.unchecked:
             note += ["; and where DF is clear at the entry and the callees at these calls leave it clear and keep rsp, gs",
                      "; and, where they are not known, what the Windows x64 ABI says they keep:", *listed(sorted(function.unchecked))]
+        if function.by_convention:
+            note += ["; and where these calls and returns follow the Windows x64 ABI, by the evidence that abi.py looks for:", *listed(sorted(function.by_convention))]
         args.trusted.write_text("\n".join(note) + "\n" + trusted, encoding="utf-8")
     if args.output:
         args.output.write_text(ir, encoding="utf-8")

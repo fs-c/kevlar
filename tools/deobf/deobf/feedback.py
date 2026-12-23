@@ -6,10 +6,10 @@ resolve looks at a few blocks at a time, so a jump whose target depends on value
 back stays open. The lift has the whole function: after -O2, the address that such a jump
 passes to @jump_unresolved can be one of a few constants. This lifts the function at RVA (with
 everything checked, as lift does by default), reads those constants, adds them as targets of the
-jump (status "lifted"), and lets resolve go on from there; and again, until a round finds
+jump (status "partial"), and lets resolve go on from there; and again, until a round finds
 nothing new.
 
-No target rests on LLVM alone: lift compares the address of a "lifted" jump with its targets, and
+No target rests on LLVM alone: lift compares the address of a "partial" jump with its targets, and
 where it is none of them calls @jump_unresolved, as before. Where LLVM proves that this cannot
 happen, the call is gone; where code found later adds a way into the jump with another target,
 the call is back, and the next round finds it. Where the last round shows that the address is
@@ -89,7 +89,7 @@ def look(image, path, rva):
     jumps = json.loads(path.read_text(encoding="utf-8"))
     for jump in jumps["jumps"].values():
         if jump.get("lifted"):  # shown for the code that was known then
-            jump["status"] = "lifted"
+            jump["status"] = "partial"
     function = lift.Function(image, analysis.load(image, path), jumps, rva)
     ir = function.lift()
     return open_jumps(plugin.optimize(ir, outline=False)), len(function.blocks()), function.failed
@@ -114,12 +114,12 @@ def go_on(image, path, found, output, jobs):
 
 
 def close(path, left, base):
-    """Writes the "lifted" jumps as proven whose address is always one of their targets, by the
+    """Writes the "partial" jumps as proven whose address is always one of their targets, by the
     lift of all that was found (left, from look). The sites of those that are not."""
     data = json.loads(path.read_text(encoding="utf-8"))
     for site, jump in data["jumps"].items():
         values = left.get(int(site, 16), set())
-        if jump["status"] == "lifted" and values is not None and {v - base for v in values} <= set(jump["targets"]):
+        if jump["status"] == "partial" and values is not None and {v - base for v in values} <= set(jump["targets"]):
             jump.update(status="proven", lifted=True)
             left.pop(int(site, 16), None)
     path.write_text(json.dumps(data, indent=1), encoding="utf-8")

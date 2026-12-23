@@ -33,7 +33,7 @@ from pathlib import Path
 
 import pefile
 
-from . import analysis, lift, plugin
+from . import abi, analysis, lift, plugin
 from .check_lift import HARNESS, PAGE, RUNTIME, Memory, load_elf, random_state, run_lifted
 from .image import Image
 from .resolver import Resolver
@@ -149,6 +149,7 @@ def main(argv=None):
     parser.add_argument("--keep", type=Path, help="write the builds to this directory")
     parser.add_argument("--lend-frame", action="store_true", help="lift the own frame with lift --lend-frame")
     parser.add_argument("--frame-claims", type=Path, metavar="FILE", help="lift the own frame with these claims (lift --frame-claims)")
+    parser.add_argument("--trusted", action="store_true", help="check the calling convention that lift --trusted goes by instead: the trusted lift with it against the one without")
     args = parser.parse_args(argv)
     try:
         image = Image(args.driver)
@@ -157,12 +158,17 @@ def main(argv=None):
     except (OSError, ValueError, pefile.PEFormatError) as error:
         print(error, file=sys.stderr)
         return 2
-    shared = lift.Function(image, resolver, jumps, args.rva).lift(own_frame=False)
     function = lift.Function(image, resolver, jumps, args.rva)
     if args.frame_claims:
         function.frame_claims = lift.load_claims(args.frame_claims)
     function.lend_frame = args.lend_frame
-    own = function.lift(own_frame=True)
+    if args.trusted:
+        shared = function.lift_trusted(own_frame=True, convention=False)
+        own = function.lift_trusted(own_frame=True)
+    else:
+        shared = lift.Function(image, resolver, jumps, args.rva).lift(own_frame=False)
+        own = function.lift(own_frame=True)
+    compare = [n for n in lift.REGISTERS if not args.trusted or n in abi.AT_RETURN]
     if not function.frame_size:
         print("the function's frame is not its own: nothing to check", file=sys.stderr)
         return 2
@@ -194,7 +200,7 @@ def main(argv=None):
                 if isinstance(want, str) or isinstance(got, str):
                     problems.append(f"{label}: {got if isinstance(got, str) else 'ran'}, shared as lifted: {want if isinstance(want, str) else 'ran'}")
                     continue
-                regs = [n for n in lift.REGISTERS if want[0][n] != got[0][n]]
+                regs = [n for n in compare if want[0][n] != got[0][n]]
                 if regs:
                     problems.append(f"{label}: registers {', '.join(regs[:6])}")
                 if calls(want_program, want[1]) != calls(program, got[1]):
