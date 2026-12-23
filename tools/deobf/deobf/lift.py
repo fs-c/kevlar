@@ -197,24 +197,37 @@ class Segment(Machine):
                 out.append((True, False, rsp, 8))
         return out
 
+    def load(self, node, size):
+        """Reads memory: an import table slot or constant data of the image is what it holds."""
+        address = node.evaluate()
+        rva = address - self.image.base
+        if not node.isSymbolized() and rva in self.image.imports and size == 8:
+            self.ctx.setConcreteMemoryValue(MemoryAccess(address, 8), IMPORTS + rva)
+        elif not node.isSymbolized() and self.image.is_constant(rva):
+            self.ctx.setConcreteMemoryAreaValue(address, self.image.data[rva : rva + size])
+        else:
+            variable = self.ctx.symbolizeMemory(MemoryAccess(address, size), "load")
+            self.loads[variable.getId()] = len(self.events)
+            self.events.append(("load", variable.getId(), node, size))
+
+    def target(self, insn):
+        """Where a jump or call through a register or memory goes. Of memory, this is a load."""
+        op = insn.raw.operands[0]
+        if op.type == cx.X86_OP_REG:
+            return self.ctx.getRegisterAst(getattr(self.ctx.registers, insn.raw.reg_name(op.reg)))
+        events, node = len(self.events), self.address_node(insn, op.mem)
+        self.load(node, 8)
+        self.sites += [insn.rva] * (len(self.events) - events)
+        return self.ctx.getMemoryAst(MemoryAccess(node.evaluate(), 8))
+
     def step_once(self, insn):
         self.ctx.setConcreteRegisterValue(self.ctx.registers.rip, self.image.base + insn.rva)
         if insn.mnemonic in HELPERS:
             return self.helper(insn)
         accesses = self.accesses(insn)
         for reads, _, node, size in accesses:
-            if not reads:
-                continue
-            address = node.evaluate()
-            rva = address - self.image.base
-            if not node.isSymbolized() and rva in self.image.imports and size == 8:
-                self.ctx.setConcreteMemoryValue(MemoryAccess(address, 8), IMPORTS + rva)
-            elif not node.isSymbolized() and self.image.is_constant(rva):
-                self.ctx.setConcreteMemoryAreaValue(address, self.image.data[rva : rva + size])
-            else:
-                variable = self.ctx.symbolizeMemory(MemoryAccess(address, size), "load")
-                self.loads[variable.getId()] = len(self.events)
-                self.events.append(("load", variable.getId(), node, size))
+            if reads:
+                self.load(node, size)
         if insn.mnemonic in UNKNOWN_RESULTS:
             raise LiftError(f"{insn.mnemonic} needs a call")
         if not self.has_semantics(insn):
@@ -664,6 +677,7 @@ class Function:
         self.stops = set()  # leaders of blocks whose presumed branch or jump may go the other way
         self.summaries = Summaries(image, presume=jumps.get("presume"))  # as resolve made them
         self.equalities = True  # conditions whose hashes predicates.solve inverts compare their inputs
+        self.unchecked = set()  # trusted: the calls whose callee is taken to keep what it is not proved to
         self.trusted = False  # presumed branches go only the presumed way, instead of being checked
 
     def value(self):
@@ -923,11 +937,21 @@ class Function:
             return f"{v}.r"
         # An address that may or may not be in the frame, as with a pointer from an earlier
         # block whose offset differs between the ways in.
-        self.emit(f"{v}.o = sub i64 {address}, %frame.base")
-        self.emit(f"{v}.in = icmp ult i64 {v}.o, {self.frame.size}")
+        self.in_frame(v, address)
         self.emit(f"{v}.f = getelementptr i8, ptr %frame, i64 {v}.o")
         self.emit(f"{v} = select i1 {v}.in, ptr {v}.f, ptr {v}.r")
         return v
+
+    def in_frame(self, v, address):
+        """Sets V.in to whether an address is in the frame, and V.o to where. The stack is never
+        in the driver's image: said here, so that LLVM drops the test where it finds the address
+        to be a global (0x2a1c0 in 0x13e5, a constant only over several blocks). Else that one
+        load keeps every store to the frame."""
+        self.emit(f"{v}.o = sub i64 {address}, %frame.base")
+        self.emit(f"{v}.i = icmp ult i64 {v}.o, {self.frame.size}")
+        self.emit(f"{v}.m = sub i64 {address}, {self.image.base}")
+        self.emit(f"{v}.n = icmp uge i64 {v}.m, {len(self.image.data)}")
+        self.emit(f"{v}.in = and i1 {v}.i, {v}.n")
 
     def check_outside(self, value, key, t="i64"):
         """Where a value is an address in the frame, stops at @assumption_failed(LEADER), unless
@@ -958,8 +982,7 @@ class Function:
         if self.trusted:
             return
         v = self.value()
-        self.emit(f"{v}.o = sub i64 {value}, %frame.base")
-        self.emit(f"{v}.in = icmp ult i64 {v}.o, {self.frame.size}")
+        self.in_frame(v, value)
         self.emit(f"br i1 {v}.in, label %{v[1:]}.stop, label %{v[1:]}.ok")
         self.lines += [f"{v[1:]}.stop:", f"  call void @assumption_failed(i64 {self.frame.leader})", "  ret void", f"{v[1:]}.ok:"]
         self.declare("declare void @assumption_failed(i64)")
@@ -1040,7 +1063,11 @@ class Function:
             self.check_kept(site, keep)
 
     def check_kept(self, site, keep):
-        """Stops the function where a callee changed rsp or gs, or left DF set."""
+        """Stops the function where a callee changed rsp or gs, or left DF set; trusted, that it
+        did not is taken to hold, as the presumptions are."""
+        if self.trusted:
+            self.unchecked.add(site)
+            return
         bad = []
         for name in keep:
             local, t, offset = self.slot(name)
@@ -1180,13 +1207,10 @@ class Function:
                     self.segment(machine)
                     keep, site, sync = self.callee_checks(where, insn.rva)
                     self.call(f"sub_{where:x}", keep=keep, site=site, sync=sync)
-                elif insn.raw.operands[0].type == cx.X86_OP_REG:
-                    reg = getattr(machine.ctx.registers, insn.raw.reg_name(insn.raw.operands[0].reg))
+                else:
                     # resolve took the callee to keep CALLEE_SAVED: checked.
                     keep = ("rsp", "gs") + tuple(r for r in CALLEE_SAVED if r in REGISTERS)
-                    self.call("call_indirect", self.segment(machine, machine.ctx.getRegisterAst(reg)), keep=keep, site=insn.rva)
-                else:
-                    raise LiftError("call through memory is not lifted yet")
+                    self.call("call_indirect", self.segment(machine, machine.target(insn)), keep=keep, site=insn.rva)
                 machine = Segment(self.image)
             elif splits(insn):
                 self.segment(machine)
@@ -1286,11 +1310,7 @@ class Function:
             self.call(f"sub_{callee:x}", keep=keep, site=site, sync=sync)
             self.emit(f"br label %b_{back:x}")
         elif block.kind == "jump":
-            op = last.raw.operands[0]
-            if op.type == cx.X86_OP_REG:
-                node = machine.ctx.getRegisterAst(getattr(machine.ctx.registers, last.raw.reg_name(op.reg)))
-            else:
-                raise LiftError("jump through memory is not lifted yet")
+            node = machine.target(last)
             jump = self.jumps["jumps"].get(hex(block.site), {})
             targets, status = jump.get("targets", []), jump.get("status")
             condition = self.condition_for(leader)
@@ -1310,7 +1330,7 @@ class Function:
                 cases = " ".join(f"i64 {self.image.base + t}, label %b_{t:x}" for t in targets)
                 self.emit(f"switch i64 {target}, label %unknown [ {cases} ]")
             else:
-                self.call("jump_unresolved" if status != "import" else "tail_call", target)
+                self.call("tail_call" if status in ("import", "pointer") else "jump_unresolved", target)
                 self.emit("ret void")
         elif block.kind == "ret" and hex(block.site) in self.jumps["jumps"]:
             # A chunk returns within the function: to where the call that entered it pushed.
@@ -1471,10 +1491,11 @@ class Function:
             self.emit(f"call void @llvm.memcpy.p0.p0.i64(ptr align 16 %frame, ptr align 1 %frame.ram, i64 {self.frame.size}, i1 false)")
             self.declare("declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)")
         # Each block starts with DF clear, as lift follows it: so must the function.
-        df = self.df_set()
-        self.emit(f"br i1 {df}, label %df_set, label %start")
-        self.lines += ["df_set:", f"  call void @assumption_failed(i64 {self.entry})", "  ret void", "start:"]
-        self.declare("declare void @assumption_failed(i64)")
+        if not self.trusted:
+            df = self.df_set()
+            self.emit(f"br i1 {df}, label %df_set, label %start")
+            self.lines += ["df_set:", f"  call void @assumption_failed(i64 {self.entry})", "  ret void", "start:"]
+            self.declare("declare void @assumption_failed(i64)")
         prologue = self.lines
         out = [
             "; lifted by deobf lift",
@@ -1537,7 +1558,11 @@ def main(argv=None):
         presumed = sorted(function.stops)
         note = [f"; Takes {len(presumed)} presumptions of points to hold, unchecked: this equals the driver only on runs",
                 "; where none of these branches goes the other way (each compares a value with a 64-bit constant):"]
-        note += ["; " + " ".join(f"{leader:#x}" for leader in presumed[i : i + 12]) for i in range(0, len(presumed), 12)]
+        listed = lambda items: ["; " + " ".join(f"{item:#x}" for item in items[i : i + 12]) for i in range(0, len(items), 12)]
+        note += listed(presumed)
+        if function.unchecked:
+            note += ["; and where DF is clear at the entry and the callees at these calls leave it clear and keep rsp, gs",
+                     "; and, where they are not known, what the Windows x64 ABI says they keep:", *listed(sorted(function.unchecked))]
         args.trusted.write_text("\n".join(note) + "\n" + trusted, encoding="utf-8")
     if args.output:
         args.output.write_text(ir, encoding="utf-8")

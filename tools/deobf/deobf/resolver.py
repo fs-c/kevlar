@@ -8,12 +8,12 @@ from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 
 from capstone import CS_AC_WRITE
 from capstone import x86_const as cx
-from triton import SOLVER_STATE, MemoryAccess
+from triton import AST_NODE, SOLVER_STATE, MemoryAccess
 
 from .image import Image, direct_target, is_branch, is_chunk_call
 from .semantics import CALLEE_SAVED, ENTRY, FLAGS, GENERAL, XMM, Facts, Machine
 
-DONE = ("proven", "import")
+DONE = ("proven", "import", "pointer")
 MAX_BLOCK = 3000
 MAX_INLINE = 60
 MAX_CHAIN = 6
@@ -257,6 +257,53 @@ class Resolver:
             return machine.ctx.getRegisterAst(machine.ctx.registers.rip)
         return self.target_ast(machine, insn)
 
+    def leaves(self, leader):
+        """Whether the jump that ends a block leaves the function through a pointer that the
+        driver keeps in a writable global (the kernel routines that it looked up), with rsp where
+        it was at the entry: a tail call, to a place that is not known. Wherever that is, it
+        returns to the function's caller, if it does."""
+        block = self.block(leader)
+        if block.kind != "jump":
+            return False
+        where = self.pointer_read(block)
+        if where is None or not self.image.flags(where) or self.image.is_constant(where) or where in self.image.imports:
+            return False
+        return self.at_entry_rsp(leader)
+
+    def pointer_read(self, block):
+        """The RVA that a block's computed jump loads its target from, unchanged, or None if that
+        is not one address that the block has as a constant."""
+        from .lift import LiftError, Segment, strip  # lift imports this module
+
+        op = block.insns[-1].raw.operands[0]
+        if op.type == cx.X86_OP_MEM and op.mem.base == cx.X86_REG_RIP and not op.mem.index:
+            return block.insns[-1].rva + block.insns[-1].size + op.mem.disp
+        # From the last call on: what it leaves is not known.
+        calls = [number for number, insn in enumerate(block.insns) if insn.mnemonic == "call"]
+        machine = Segment(self.image)
+        try:
+            for insn in block.insns[calls[-1] + 1 if calls else 0 : -1]:
+                if insn.mnemonic != "jmp":
+                    machine.step(insn)
+            node = strip(machine.target(block.insns[-1]))
+        except LiftError:
+            return None
+        if node.getType() != AST_NODE.VARIABLE:
+            return None
+        event = machine.loads.get(node.getSymbolicVariable().getId())
+        if event is None:
+            return None
+        _, _, address, size = machine.events[event]
+        return address.evaluate() - self.image.base if size == 8 and not address.isSymbolized() else None
+
+    def at_entry_rsp(self, leader):
+        """Whether the facts put rsp, before the jump that ends a block, where it was at the entry."""
+        facts = self.facts.get(leader)
+        if facts is None or facts.rsp is None:
+            return False
+        machine, _ = self.run_once([leader], "all")
+        return machine.framed and machine.stack_offset(machine.ctx.getRegisterAst(machine.ctx.registers.rsp)) == 0
+
     def tail_call(self, machine, leader):
         """What the jump of a block that tailcalls has does: the callee runs, and returns to
         where the call that entered the chunk would have. That address, as a node."""
@@ -355,6 +402,8 @@ class Resolver:
                     break
             else:
                 return sorted(found), status
+        if index is None and self.leaves(leader):
+            return [], "pointer"
         if index is None:
             induced = self.induct(leader, longest)
             if induced is not None:

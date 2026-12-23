@@ -68,6 +68,7 @@ code that no call leads to. `--jobs N` explores from N entries at once, in separ
 | --------------------------- | ---------------------------------------------------------------- |
 | `proven`                    | it goes to one of these targets and nowhere else                 |
 | `import`                    | a call or tail call through the import table                     |
+| `pointer`                   | a tail call through a pointer that the driver keeps in a global  |
 | `not code`                  | the only value it can have is outside the driver's code          |
 | `depends on unknown values` | the targets depend on values from before the paths it looked at  |
 | `solver gave up`            | the solver timed out (`--timeout`, in ms)                        |
@@ -75,6 +76,13 @@ code that no call leads to. `--jobs N` explores from N entries at once, in separ
 `--json FILE` writes the jumps, the calls, the conditional jumps that always go one way and the
 conditions, which the other commands read, and under `"analysis"` the rest of what was found,
 facts included, so that the tools can go on from it without exploring again (`analysis.load`).
+
+A `pointer` jump loads its target from one writable global, with rsp where it was at the entry:
+wherever it goes, the function ends there and its caller goes on. The driver looked at keeps the
+kernel routines it looked up in a table in `.data` and jumps through it (`add rsp, 0x48; jmp
+[KeReleaseMutex]`); a quarter of the jumps that `--all` had left open were these, and 148 of its
+945 incomplete entries had no others. `summaries` takes them for returns, of a callee that is not
+known.
 
 ### Chunks
 
@@ -454,7 +462,8 @@ through `0 - (0 - a)`, at 0x929a7 and 0xcafdd, which an older rule missed). If
 an address of the frame is in a register at a call, or stored outside the frame, the frame stays
 in `@ram`. Otherwise a call sees the 0x100 bytes above its rsp, copied to `@ram` before it and back
 after it, and an access that may or may not be in the frame, at an offset not known, chooses at
-run time. This rests on assumptions the default does not make: that callees touch no more of the
+run time (never the frame for an address in the driver's image, so that LLVM drops the choice
+where it finds the address to be a global). This rests on assumptions the default does not make: that callees touch no more of the
 caller's stack (the Windows x64 ABI), and that resolve's facts give rsp.
 
 `--lend-frame` keeps the frame its own where a call is given an address of it in a register
@@ -491,7 +500,9 @@ left to gain: 3.8k and 20.3k instead of 2.8k and 17.5k (with `deobf-sinks`), aga
 18.3k with the shared frame.
 
 `--trusted FILE` also writes the lift that takes the presumptions to hold, unchecked: presumed
-branches go only the presumed way, and a comment at the top lists them. It equals the driver
+branches go only the presumed way, and a comment at the top lists them. Nor does it check that
+callees keep rsp, gs, DF and, where they are not known, `CALLEE_SAVED`; the comment lists those
+calls too. The checks compare registers full of hashes, and so kept what computes them. It equals the driver
 only on runs where none of them goes the other way, that is where none of the values they
 compare equals its 64-bit constant. For 0x7e940 its main function has 2.4k instructions with
 `--multi` and 13.5k by default, against 4.2k and 18.4k with the presumptions checked.

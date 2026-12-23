@@ -35,7 +35,7 @@ from triton import AST_NODE
 
 from .image import direct_target
 from .resolver import Resolver
-from .semantics import FLAGS, GENERAL, KEPT, STACK, XMM, Machine, entry_of
+from .semantics import CALLEE_SAVED, FLAGS, GENERAL, KEPT, STACK, XMM, Machine, entry_of
 
 REGISTER_NAMES = GENERAL + ["rsp", "gs"] + XMM + FLAGS  # as lift.REGISTERS
 
@@ -82,10 +82,12 @@ class Summaries:
         # Or it presumed where a jump goes (Resolver.presume).
         if any(callee == "unknown" or callee in self.assumed for _, _, callee in calls) or resolver.presumptions():
             self.assumed.add(rva)
-        kept = set(KEPT)
+        kept, ends = set(KEPT), tail_jumps(resolver)
+        if returning & ends:  # what they leave for keeps no more than that
+            kept &= set(CALLEE_SAVED)
         for leader in sorted(returning):
             block = resolver.blocks[leader]
-            if block.kind != "ret" or resolver.returns_within(leader):
+            if leader not in ends and (block.kind != "ret" or resolver.returns_within(leader)):
                 continue
             machine, _ = resolver.run_once([leader], "all")
             for name in list(kept):
@@ -117,7 +119,8 @@ class Summaries:
         for leader in resolver.blocks:
             for target in resolver.successors(leader):
                 before[target].add(leader)
-        returning, stack = set(), [l for l, b in resolver.blocks.items() if b.kind == "ret" and not resolver.returns_within(l)]
+        ends = tail_jumps(resolver)
+        returning, stack = set(), [l for l, b in resolver.blocks.items() if b.kind == "ret" and not resolver.returns_within(l) or l in ends]
         while stack:
             leader = stack.pop()
             if leader not in returning:
@@ -134,12 +137,16 @@ class Summaries:
         and None; or False and why the question does not hold for one of them. With unknown,
         a call that does not go to one known place is let through, with "unknown" for callee."""
         jumps, calls = resolver.sites("jmp"), resolver.sites("call")
-        out = []
+        ends, out = tail_jumps(resolver), []
         for leader in sorted(returning):
             block = resolver.blocks[leader]
             if block.kind == "jump":
                 targets, status = jumps.get(block.site, ([], None))
-                if status != "proven":
+                if leader in ends:  # a tail call to a place that is not known
+                    if not unknown:
+                        return False, f"the jump at {block.site:#x} leaves for a place that is not known"
+                    out.append((leader, block.insns[-1], "unknown"))
+                elif status != "proven":
                     return False, f"the jump at {block.site:#x} is {status}"
             if leader in resolver.tailcalls:
                 callee = resolver.tailcalls[leader][0]
@@ -250,6 +257,13 @@ class Summaries:
             if not (STACK - OWN_FRAME <= address and address + size <= STACK):
                 return f"{insn.mnemonic} {insn.ops} at {insn.rva:#x} writes outside its own frame"
         return None
+
+
+def tail_jumps(resolver):
+    """The leaders of the blocks that end with a tail call out of the driver, or to where a
+    pointer in a global says (Resolver.leaves): the function returns there, as with a ret."""
+    return {leader for leader, (_, status) in resolver.jump_results().items()
+            if status == "pointer" or status == "import" and resolver.at_entry_rsp(leader)}
 
 
 def variables_of(machine, nodes):

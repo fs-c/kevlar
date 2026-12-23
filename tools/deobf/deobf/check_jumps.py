@@ -82,6 +82,8 @@ def compare(jumps, targets, sides):
             counts["imports that left the driver" if outside else "imports that went into the driver"] += 1
             if not outside:
                 result["wrong_targets"].append({"site": hex(site), "found": status, "seen": observed})
+        elif status == "pointer":  # wherever it goes, it leaves the function
+            counts["tail calls through a pointer that ran"] += 1
         elif status != "proven":
             counts[f"unresolved {kind} that ran"] += 1
             result["unresolved_seen"].append({"site": hex(site), "status": status, "seen": observed})
