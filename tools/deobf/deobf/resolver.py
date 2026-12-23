@@ -54,8 +54,10 @@ class Resolver:
         self.returns = set()  # the addresses that calls of chunks push
         self.tailcalls = {}  # leader of a block whose jump is a call: (callee, where it returns to)
         self.partly = True  # whether explore() goes on along the ways of jumps that settle_partly finds
+        self.patience = None  # seconds after which explore() follows no more of those ways, if limited
         self.partial = {}  # leader of a block whose jump resolve() cannot settle: the targets known (settle_partly)
         self.settled_with = {}  # point: the Facts that settle used last, None where no entry reached it
+        self.ran = {}  # what run() depends on: what it gave
         self.reached = set()  # the blocks that find_facts reached from the entries
         self.sided_reached = set()  # branches whose sides refine found where they were reached
         self.summaries_of_loops = {}  # leader: loop_summary()
@@ -184,6 +186,21 @@ class Resolver:
         return not self.summaries.writes_only_own_frame(target)[0], self.summaries.preserved(target)[0]
 
     def run(self, path, index=None, free=False):
+        """What run_afresh gives, which is looked up where nothing that it depends on has changed:
+        the solver takes most of the time, and jumps that stay open are looked at in each round."""
+        calls = tuple(
+            (tuple(targets or ()), status)
+            for leader in path
+            for position, insn in enumerate(self.block(leader).insns)
+            if insn.mnemonic == "call" and direct_target(insn) is None
+            for targets, status in [self.results.get((leader, position), (None, None))])
+        key = (tuple(path), index, free, self.facts.get(path[0]), calls, tuple(self.tailcalls.get(leader) for leader in path), self.chunked)
+        if key not in self.ran:
+            self.ran[key] = self.run_afresh(path, index, free)
+        targets, status = self.ran[key]
+        return list(targets), status
+
+    def run_afresh(self, path, index=None, free=False):
         """The targets of a path of blocks: of its last jump, or of the call at index of the last block,
         where control goes along the path; with free, where it goes along it but for the last
         step, into the last block, which it is not known to take.
@@ -731,6 +748,7 @@ class Resolver:
         for entry in entries:
             self.add(None, entry)
         pending, rounds = set(), 0
+        self.started = time.time()
         while True:
             while self.queue and not (self.limit and len(self.blocks) >= self.limit):
                 leader = self.queue.popleft()
@@ -752,8 +770,11 @@ class Resolver:
                 self.settle(point, pending)
             if not self.queue and (len(self.blocks), len(pending)) == before:
                 if not self.propagate or rounds == MAX_ROUNDS or not self.refine(pending):
-                    if not self.presume_pending(pending) and not self.settle_partly(pending):
+                    if self.presume_pending(pending):
+                        continue
+                    if not self.settle_partly(pending):
                         break
+                    rounds = 0  # there is new code to find Facts for
                 else:
                     rounds += 1
         if rounds == MAX_ROUNDS:
@@ -766,7 +787,8 @@ class Resolver:
         "partial": lift compares the address with the targets, and stops where it is none of
         them. True if that found a target."""
         changed = False
-        for leader, index in sorted(pending) if self.partly else []:
+        late = self.patience is not None and time.time() - self.started > self.patience
+        for leader, index in sorted(pending) if self.partly and not late else []:
             if self.block(leader).insns[index].mnemonic != "jmp" or self.results[leader, index][1] == "returns":
                 continue
             known = self.partial.get(leader, [])
@@ -1216,9 +1238,10 @@ def explore_one(arguments):
     if WORKER.get("path") != path:
         WORKER.update(path=path, image=Image(path))
     resolver = Resolver(WORKER["image"], timeout, limit, presume=options.get("presume"))
+    resolver.patience = options.get("patience")
     try:
         resolver.explore([entry])
-        resolver.finish(**{k: v for k, v in options.items() if k != "presume"})
+        resolver.finish(**{k: v for k, v in options.items() if k not in ("presume", "patience")})
     except Exception as error:  # a bug for one entry should not end the others
         return entry, None, f"{type(error).__name__}: {error}"
     return entry, resolver.found(), None

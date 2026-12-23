@@ -1,7 +1,7 @@
 """Finds where the computed jumps and calls of an obfuscated driver go.
 
 Usage: python -m deobf resolve [--all] [--calls] [--exact] [--conditions] [--jobs N] [--json FILE]
-                               [--quiet] [--timeout MS] [--limit N] [--presume] [--presume-multi]
+                               [--quiet] [--timeout MS] [--limit N] [--patience S] [--presume] [--presume-multi]
                                DRIVER [RVA...]
 
 Follows the code from each RVA, and with --all from each function in the exception directory
@@ -65,6 +65,7 @@ def main(argv=None):
     parser.add_argument("--quiet", action="store_true")
     parser.add_argument("--timeout", type=int, default=500)
     parser.add_argument("--limit", type=int, default=0)
+    parser.add_argument("--patience", type=float, metavar="S", help="follow no more targets that only some ways into a jump prove (partial) S seconds after starting from an entry")
     parser.add_argument("--presume", action="store_true", help="presume targets that resolve cannot prove (points.presume_jump)")
     parser.add_argument("--presume-multi", action="store_true", help="also where the target depends on several inputs")
     args = parser.parse_args(argv)
@@ -78,13 +79,14 @@ def main(argv=None):
     entries = sorted(set(args.rva) | (set(sizes) if args.all else set()), key=lambda e: -sizes.get(e, 0))
     if not entries:
         parser.error("give RVAs or --all")
-    options = {"exact": args.exact, "conditions": args.conditions}
+    options = {"exact": args.exact, "conditions": args.conditions, "patience": args.patience}
     if args.presume or args.presume_multi:
         options["presume"] = {"bits": 32, "multi_bits": 26, "multi": args.presume_multi, "threads": max(1, (os.cpu_count() or 1) // args.jobs)}
     if args.jobs > 1 and len(entries) > 1 or args.all or args.calls:
         resolver = explore_all(args.driver, image, entries, args.timeout, args.limit, args.jobs, args.calls, options)
     else:
         resolver = Resolver(image, args.timeout, args.limit, presume=options.pop("presume", None))
+        resolver.patience = options.pop("patience")
         resolver.explore(entries)
         resolver.finish(**options, jobs=args.jobs)
     jumps, calls = resolver.sites("jmp"), resolver.sites("call")

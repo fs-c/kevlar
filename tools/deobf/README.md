@@ -96,7 +96,9 @@ prints one line per jump and call, and counts at the end:
 
 Protectors often keep `.pdata`, which then lists the protected functions too, so `--all` finds
 code that no call leads to. `--jobs N` explores from N entries at once, in separate processes;
-`--calls` also follows calls to the functions they go to.
+`--calls` also follows calls to the functions they go to. Following `partial` targets can lead
+through much of a large function, each stub to the next, and what is not known at one is not known
+at those behind it: `--patience S` ends that S seconds after starting from an entry.
 
 | Status                      | Meaning                                                          |
 | --------------------------- | ---------------------------------------------------------------- |
