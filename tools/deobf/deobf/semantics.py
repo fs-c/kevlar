@@ -120,6 +120,21 @@ class Machine:
         """A query that holds where the node does and the path was taken."""
         return self.ctx.getAstContext().land([*self.path, node]) if self.path else node
 
+    def related(self, node):
+        """The conditions of the path that share unknown values with a node, directly or through
+        others. The rest says nothing of its value, only whether the path can be taken."""
+        ast = self.ctx.getAstContext()
+
+        def unknown(part):
+            return {v.getSymbolicVariable().getId() for v in ast.search(part, AST_NODE.VARIABLE)}
+
+        known, rest, found = unknown(node), [(c, unknown(c)) for c in self.path], []
+        while near := [part for part in rest if not part[1] or part[1] & known]:
+            rest = [part for part in rest if not (not part[1] or part[1] & known)]
+            found += [condition for condition, _ in near]
+            known.update(*(names for _, names in near))
+        return found
+
     def on_stack(self, offset):
         """A node for the stack variable plus offset."""
         ast = self.ctx.getAstContext()
@@ -761,18 +776,20 @@ class Machine:
 
     def targets(self, node):
         """All values of an expression as RVAs, and whether the solver proved there are no more,
-        where the path was taken (none, where it cannot be)."""
+        where the path was taken (none, where it cannot be). With exact values, only the
+        conditions that are related to it count: others can compare a hash, and the solver would
+        try to invert it. That can only add values."""
         ast = self.ctx.getAstContext()
         if not node.isSymbolized():
             target = node.evaluate() - self.image.base
             if node.evaluate() - IMPORTS in self.image.imports:
                 return [], "import"
             return ([target], "proven") if self.image.is_code(target) else ([], "not code")
-        found = []
+        found, path = [], self.related(node) if self.abstract == "none" else self.path
         while len(found) < MAX_TARGETS:
             others = [ast.distinct(node, ast.bv(t + self.image.base, 64)) for t in found]
             query = ast.land([ast.equal(ast.bvtrue(), ast.bvtrue()), *others]) if others else ast.equal(node, node)
-            model, state, _ = self.ctx.getModel(self.query(query), True)
+            model, state, _ = self.ctx.getModel(ast.land([*path, query]) if path else query, True)
             if state == SOLVER_STATE.UNSAT:
                 return found, "proven"
             if state != SOLVER_STATE.SAT:

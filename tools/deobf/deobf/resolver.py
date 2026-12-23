@@ -218,26 +218,38 @@ class Resolver:
 
         Products are treated as unknown at first: conditions compare hashes, which solvers cannot
         invert. That can only add targets, so a proof still holds, and targets that the exact
-        values rule out are dropped. The sign bits that a hash ends in are, too (Machine.hide_bit):
-        first for the algebra alone, which is much faster than a solver that gives up.
+        values rule out are dropped. Where that proves nothing, and the exact values can go to a
+        place that is no code, nothing else would: it takes less to be known. The sign bits that
+        a hash ends in are taken as unknown, too (Machine.hide_bit): first for the algebra alone,
+        which is much faster than a solver that gives up.
         """
-        first = None
-        for abstract in ("all", "algebra", "hashes", "bits", "none"):
-            if abstract == "algebra":
-                hidden = machine, node = self.run_once(path, "bits", index, free=free)
-                if (few := machine.few_targets(node)) is None:
-                    continue
+        machines = {}
+
+        def run(abstract):
+            if abstract not in machines:
+                machines[abstract] = self.run_once(path, abstract, index, free=free)
+            return machines[abstract]
+
+        machine, node = run("all")
+        targets, status = machine.targets(node)
+        settled, abstract = ("proven", "import", "not code"), "all"
+        if status not in settled:
+            first = targets, status
+            exact, node = run("none")
+            tried = exact.targets(node)
+            if tried[1] == "depends on unknown values":
+                return first
+            machine, node = run("bits")
+            if (few := machine.few_targets(node)) is not None:
                 abstract, (targets, status) = "bits", few
-                break
-            if abstract == "none" and not hidden[0].hidden:
-                return first  # that was what "bits" is
-            machine, node = hidden if abstract == "bits" else self.run_once(path, abstract, index, free=free)
-            targets, status = machine.targets(node)
-            if status in ("proven", "import", "not code"):
-                break
-            first = first or (targets, status)
-        else:
-            return first
+            else:
+                for abstract in ("none", "hashes", "bits") if machine.hidden else ("none", "hashes"):
+                    machine, node = run(abstract)
+                    targets, status = tried if abstract == "none" else machine.targets(node)
+                    if status in settled:
+                        break
+                else:
+                    return first
         # Exact values rarely rule out a target before the solver gives up, so they are only
         # tried where there are more targets than a condition gives, or where hidden bits gave
         # them, which can be ones that the code never has.
@@ -245,7 +257,7 @@ class Resolver:
         for abstract in enough:
             if len(targets) < enough[abstract]:
                 break
-            machine, node = self.run_once(path, abstract, index, free=free)
+            machine, node = run(abstract)
             targets = [t for t in targets if not machine.impossible(node, t)]
         return targets, status
 

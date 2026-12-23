@@ -432,3 +432,22 @@ two: mov eax, 2
  ret"""))
     assert p.targets(p.resolve("f"), "site") == ({"one", "two"}, "proven")
     agrees(p, "f")
+
+
+def test_condition_that_says_nothing_of_the_target(program):
+    """The way to the jump compares a hash of rcx, which the solver cannot invert, but it goes to rdx."""
+    p = program(function("f", """mov rax, rcx
+ imul rax, rax, 0x5bd1e995
+ mov r8, rax
+ rol r8, 29
+ xor rax, r8
+ imul rax, r8
+ cmp rax, 0x1234567
+ je site
+ ret
+site: jmp rdx"""))
+    r = Resolver(Image(str(p.path)), 500)
+    r.explore([p.symbols["f"]])
+    machine, target = r.run_once([p.symbols["f"], p.symbols["site"]], "none")
+    assert machine.path and not machine.related(target)
+    assert machine.targets(target) == ([], "depends on unknown values")
