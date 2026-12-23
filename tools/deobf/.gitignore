@@ -1,3 +1,6 @@
 /.venv/
 __pycache__/
 /.build/
+/samples/*
+!/samples/README.md
+!/samples/samples.json

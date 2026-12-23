@@ -1,0 +1,298 @@
+"""One small function for each thing that deobf has to get right. The expected failures are known
+mistakes: strict, so that fixing one says so here."""
+
+import json
+
+import pytest
+from support import function
+
+from deobf import analysis, lift, resolve
+from deobf.image import Image
+
+
+def wrong(why):
+    return pytest.mark.xfail(strict=True, reason=why)
+
+
+def agrees(p, name, **options):
+    differ, ran = p.runs_as_lifted(name, **options)
+    assert ran and not differ, differ
+
+
+# Computed jumps.
+
+
+def test_constant_target(program):
+    p = program(function("f", "lea rax, [rip + there]\n add rax, 0x1234\n xor rax, 0x55\n xor rax, 0x55\n sub rax, 0x1234\nsite: jmp rax\n int3\nthere: mov eax, 7\n ret"))
+    assert p.targets(p.resolve("f"), "site") == ({"there"}, "proven")
+    agrees(p, "f")
+
+
+TWO_WAY = "imul rcx, rcx, 0x2f0b4c47\n mov rdx, rcx\n shr rdx, 29\n xor rcx, rdx\n cmp rcx, 0x1234\n sete al\n movzx eax, al\n lea r8, [rip + no]\n lea r9, [rip + yes]\n sub r9, r8\n neg rax\n and r9, rax\n add r8, r9\nsite: jmp r8\nyes: mov eax, 1\n ret\nno: mov eax, 2\n ret"
+
+
+def test_two_targets_and_their_condition(program):
+    p = program(function("f", TWO_WAY))
+    found = p.resolve("f", conditions=True)
+    assert p.targets(found, "site") == ({"yes", "no"}, "proven")
+    condition, = found["conditions"].values()
+    assert {p.label(condition["then"]), p.label(condition["else"])} == {"yes", "no"}
+    agrees(p, "f")
+    code, text = p.check_units("f")
+    assert code == 0, text
+
+
+def test_unknown_target_stays_open(program):
+    p = program(function("f", "site: jmp rcx"))
+    assert p.targets(p.resolve("f"), "site") == (set(), "depends on unknown values")
+
+
+def test_opaque_branch_goes_one_way(program):  # x * (x + 1) is even
+    p = program(function("f", "lea eax, [ecx + 1]\n and eax, 1\n mov edx, ecx\n and edx, 1\n test eax, edx\nsite: jnz never\n mov eax, 1\n ret\nnever: ud2"))
+    assert p.resolve("f")["one_way"] == {hex(p.symbols["site"]): p.symbols["never"] - 6}
+    agrees(p, "f")
+
+
+def test_target_from_an_earlier_block(program):
+    p = program(function("f", "lea r8, [rip + there]\n test ecx, ecx\n je .La\n inc edx\n.La: xor r8, 0x77\n xor r8, 0x77\nsite: jmp r8\nthere: mov eax, edx\n ret"))
+    assert p.targets(p.resolve("f"), "site") == ({"there"}, "proven")
+    agrees(p, "f")
+
+
+def test_target_kept_on_the_stack(program):
+    p = program(function("f", "lea r8, [rip + there]\n push r8\n test ecx, ecx\n je .La\n inc edx\n.La: pop r9\nsite: jmp r9\nthere: mov eax, edx\n ret"))
+    assert p.targets(p.resolve("f"), "site") == ({"there"}, "proven")
+    agrees(p, "f")
+
+
+# Loops: the protector's addition, which carries until nothing is left, and a mask that doubles.
+
+CARRY = "lea r8, [rip + there]\n mov r9, 0x1111\n sub r8, r9\nloop: mov r10, r8\n xor r10, r9\n and r9, r8\n add r9, r9\n mov r8, r10\n test r9, r9\n jne loop\nsite: jmp r8\nthere: mov eax, 3\n ret"
+MASK = "lea r8, [rip + there]\n mov r9d, 1\n xor eax, eax\nloop: mov r10, rcx\n and r10, r9\n or rax, r10\n shl r9, 1\n jne loop\nsite: jmp r8\nthere: ret"
+
+
+@pytest.mark.parametrize("body", [CARRY, MASK], ids=["carry", "mask"])
+def test_loops(program, body):
+    p = program(function("f", body))
+    assert p.targets(p.resolve("f"), "site") == ({"there"}, "proven")
+    agrees(p, "f")
+
+
+def test_carry_of_an_unknown_value(program):  # the target is rcx + there - rcx, added in loops
+    adds = "{0}: mov r10, r8\n xor r10, r9\n and r9, r8\n add r9, r9\n mov r8, r10\n test r9, r9\n jne {0}\n"
+    p = program(function("f", "lea r8, [rip + there]\n sub r8, rcx\n mov r9, rcx\n" + adds.format("one") + "site: jmp r8\nthere: mov eax, 3\n ret"))
+    assert p.targets(p.resolve("f"), "site") == ({"there"}, "proven")
+    agrees(p, "f")
+
+
+# Chunks and thunks.
+
+
+def test_chunk(program):
+    p = program(
+        function("f", "push r14\n sub rsp, 0x20\nenter: call chunk\nsite: jmp r14\n int3\nback: add rsp, 0x20\n pop r14\n ret")
+        + function("chunk", "lea r14, [rip + back]\n lea eax, [rcx + 2*rcx]\nleaves: ret"))
+    found = p.resolve("f")
+    assert p.targets(found, "leaves") == ({"site"}, "proven")
+    assert p.targets(found, "site") == ({"back"}, "proven")
+    agrees(p, "f")
+
+
+@wrong("a result from before the facts were known stays: 0x1428 in 0x13e5 of driver.sys")
+def test_return_of_a_function_with_chunks(program):
+    p = program(
+        function("f", "sub rsp, 0x20\n call chunk\n jmp r8\n int3\nback: add rsp, 0x20\nend: ret")
+        + function("chunk", "lea r8, [rip + back]\n lea eax, [rcx + 2*rcx]\n ret"))
+    assert p.targets(p.resolve("f"), "end") is None
+
+
+THUNK = (function("f", "push r12\n sub rsp, 0x20\nenter: call thunk\nsite: jmp r12\n int3\nback: add eax, 5\n add rsp, 0x20\n pop r12\n ret")
+         + function("thunk", "lea r12, [rip + back]\n lea rax, [rip + callee]\ntail: jmp rax")
+         + function("callee", "push rbx\n mov rbx, rcx\n lea eax, [rbx + 1]\n pop rbx\n ret"))
+
+
+def test_thunk_is_a_call_of_what_it_jumps_to(program):
+    p = program(THUNK)
+    found = p.resolve("f")
+    assert p.targets(found, "tail") == ({"callee"}, "proven")
+    assert p.targets(found, "site") == ({"back"}, "proven")
+    assert f"call void @sub_{p.symbols['callee']:x}(" in p.lifted("f")
+    agrees(p, "f")
+
+
+def test_tail_call_through_a_pointer(program):
+    p = program(function("f", "sub rsp, 0x28\n inc ecx\n add rsp, 0x28\nsite: jmp qword ptr [rip + pointer]") + ".data\npointer: .quad 0\n")
+    assert p.targets(p.resolve("f"), "site") == (set(), "pointer")
+
+
+# Callees.
+
+
+def test_callee_gives_registers_back(program):
+    p = program(function("f", "sub rsp, 0x28\n lea r11, [rip + there]\n call g\nsite: jmp r11\nthere: add rsp, 0x28\n ret")
+                + function("g", "test ecx, ecx\n je .Lb\n inc ecx\n.Lb: mov eax, ecx\n ret"))
+    assert p.targets(p.resolve("f"), "site") == ({"there"}, "proven")
+    agrees(p, "f")
+
+
+@wrong("a register that the callee keeps is not passed, even where the result depends on it")
+def test_callee_returns_what_it_also_keeps(program):
+    p = program(function("f", "sub rsp, 0x28\n lea r9, [rcx + 2*rcx]\n call g\n add rsp, 0x28\n ret") + function("g", "test ecx, ecx\n js .Lb\n mov rax, r9\n ret\n.Lb: xor eax, eax\n ret"))
+    p.resolve("f")
+    agrees(p, "f")
+
+
+def test_callee_that_changes_the_register(program):
+    p = program(function("f", "sub rsp, 0x28\n lea r11, [rip + there]\n call g\nsite: jmp r11\nthere: add rsp, 0x28\n ret")
+                + function("g", "test ecx, ecx\n je .Lb\n add r11, rcx\n.Lb: mov eax, ecx\n ret"))
+    assert p.targets(p.resolve("f"), "site")[1] != "proven"
+
+
+def test_callee_that_writes_the_callers_stack(program):
+    p = program(function("f", "sub rsp, 0x28\n mov dword ptr [rsp + 0x20], 1\n lea rcx, [rsp + 0x20]\n call g\n cmp dword ptr [rsp + 0x20], 1\nsite: je same\n add rsp, 0x28\n ret\nsame: add rsp, 0x28\n mov eax, 9\n ret")
+                + function("g", "test edx, edx\n je .Lb\n mov dword ptr [rcx], edx\n.Lb: ret"))
+    assert not p.resolve("f")["one_way"]
+    agrees(p, "f")
+
+
+@wrong("what a callee leaves below rsp is taken to be what the caller had there")
+def test_callee_overwrites_the_stack_below(program):
+    p = program(function("f", "mov qword ptr [rsp - 0x10], 0\n call g\n cmp qword ptr [rsp - 0x10], 0\nsite: jne other\n mov eax, 1\n ret\nother: mov eax, 2\n ret")
+                + function("g", "push rbx\n mov rbx, rcx\n test rcx, rcx\n je .Lb\n nop\n.Lb: pop rbx\n ret"))
+    assert not p.resolve("f")["one_way"]
+
+
+# The function's own frame.
+
+
+def test_hidden_stack_address(program):
+    """An address of the frame that is negated and taken from 0 again in another block."""
+    p = program(function("f", "sub rsp, 0x48\n mov qword ptr [rsp + 0x20], rdx\n lea rax, [rsp + 0x20]\n neg rax\n test ecx, ecx\n je .La\n inc r8d\n"
+                         ".La: xor r9d, r9d\n sub r9, rax\n mov qword ptr [r9], rcx\n mov rax, qword ptr [rsp + 0x20]\n add rsp, 0x48\n ret"))
+    p.resolve("f")
+    assert "%frame = alloca" in p.lifted("f", own_frame=True)
+    agrees(p, "f", own_frame=True)
+
+
+# What resolve must not take to be known.
+
+AFTER = "mov eax, 5\n {0}\n lea rcx, [rip + one]\n lea rdx, [rip + two]\n cmp eax, 5\n cmovne rcx, rdx\nsite: jmp rcx\none: mov eax, 1\n ret\ntwo: mov eax, 2\n ret"
+
+
+@pytest.mark.parametrize("instruction", ["cpuid", "rdtsc", "rdmsr", "call qword ptr [r9]"])
+def test_result_is_unknown(program, instruction):
+    p = program(function("f", "push rbx\n" + AFTER.format(instruction)))
+    assert p.targets(p.resolve("f"), "site") == ({"one", "two"}, "proven")
+
+
+@pytest.mark.parametrize("instruction", ["syscall", "vmcall", "vmmcall", "int 0x2e"])
+@wrong("rax is taken to survive it")
+def test_system_call_result_is_unknown(program, instruction):
+    p = program(function("f", AFTER.format(instruction)))
+    assert p.targets(p.resolve("f"), "site") == ({"one", "two"}, "proven")
+
+
+@wrong("the constant that Triton has for it")
+def test_control_register_is_unknown(program):
+    p = program(function("f", "mov rax, cr4\n test eax, eax\nsite: jz zero\n mov eax, 1\n ret\nzero: mov eax, 2\n ret"))
+    assert not p.resolve("f")["one_way"]
+
+
+def test_writable_data_is_unknown(program):
+    p = program(function("f", "mov eax, dword ptr [rip + value]\n test eax, eax\nsite: jz zero\n mov eax, 1\n ret\nzero: mov eax, 2\n ret") + ".data\nvalue: .long 0\n")
+    assert not p.resolve("f")["one_way"]
+    agrees(p, "f")
+
+
+def test_read_only_data_is_known(program):
+    p = program(function("f", "mov eax, dword ptr [rip + value]\n test eax, eax\nsite: jz zero\n mov eax, 1\n ret\nzero: mov eax, 2\n ret") + ".section .rdata,\"dr\"\nvalue: .long 4\n")
+    assert p.resolve("f")["one_way"] == {hex(p.symbols["site"]): p.symbols["site"] + 2}
+    agrees(p, "f")
+
+
+@wrong("read as zeros, like the sections that a packer fills in later")
+def test_data_that_is_not_in_the_file_is_unknown(program, tmp_path):
+    import pefile
+
+    p = program(function("f", "mov eax, dword ptr [rip + value]\n test eax, eax\nsite: jz zero\n mov eax, 1\n ret\nzero: mov eax, 2\n ret") + ".section .later,\"dr\"\nvalue: .long 4\n")
+    pe = pefile.PE(str(p.path))
+    section = next(s for s in pe.sections if s.Name.startswith(b".later"))
+    section.SizeOfRawData = section.PointerToRawData = 0
+    pe.write(str(tmp_path / "packed.dll"))
+    p.image = Image(str(tmp_path / "packed.dll"))
+    assert not p.resolve("f")["one_way"]
+
+
+# What lift must do right or refuse.
+
+
+@wrong("the base of fs is left out")
+def test_fs(program):
+    p = program(function("f", "mov rax, qword ptr fs:[0x28]\n ret"))
+    p.resolve("f")
+    agrees(p, "f")
+
+
+def test_gs(program):
+    p = program(function("f", "mov rax, qword ptr gs:[0x28]\n ret"))
+    p.resolve("f")
+    agrees(p, "f")
+
+
+@wrong("taken for a system instruction by its first letters, without its operands")
+def test_avx_move_is_lifted_or_refused(program):
+    p = program(function("f", "vmovdqu ymm0, ymmword ptr [rcx]\n vmovdqu ymmword ptr [rdx], ymm0\n ret"))
+    p.resolve("f")
+    jumps = json.loads(p.jumps.read_text(encoding="utf-8"))
+    function_ = lift.Function(p.image, analysis.load(p.image, p.jumps), jumps, p.symbols["f"])
+    ir = function_.lift()
+    assert function_.failed or "x86_vmovdqu" not in ir
+
+
+@wrong("the state has only the lower halves of ymm registers")
+def test_ymm_across_blocks_is_refused(program):
+    p = program(function("f", "vpxor ymm0, ymm0, ymmword ptr [rcx]\n test r8, r8\n je .La\n inc r8\n.La: vextracti128 xmm1, ymm0, 1\n movq rax, xmm1\n ret"))
+    p.resolve("f")
+    function_ = lift.Function(p.image, analysis.load(p.image, p.jumps), json.loads(p.jumps.read_text(encoding="utf-8")), p.symbols["f"])
+    function_.lift()
+    assert function_.failed
+
+
+def test_block_copy(program):
+    p = program(function("f", "push rsi\n push rdi\n mov rsi, rcx\n mov rdi, rdx\n mov ecx, 0x20\n rep movsb\n pop rdi\n pop rsi\n ret"))
+    p.resolve("f")
+    agrees(p, "f", trials=10)
+
+
+@wrong("refused, so a function that has one in a path that never runs does not lift completely")
+def test_ud2_is_lifted(program):
+    p = program(function("f", "test ecx, ecx\n js never\n mov eax, 1\n ret\nnever: ud2"))
+    p.resolve("f")
+    p.lifted("f")
+
+
+# Files and exit codes.
+
+
+@wrong("32-bit code is decoded as 64-bit code")
+def test_32_bit_file_is_refused(tmp_path):
+    import subprocess
+
+    (tmp_path / "f.s").write_text(".globl _f\n_f: ret\n", encoding="utf-8")
+    subprocess.run(["clang", "--target=i686-pc-windows-msvc", "-c", tmp_path / "f.s", "-o", tmp_path / "f.obj"], check=True)
+    subprocess.run(["lld-link", "/nologo", "/dll", "/noentry", "/safeseh:no", f"/out:{tmp_path / 'f.dll'}", tmp_path / "f.obj"], check=True)
+    with pytest.raises(ValueError):
+        Image(str(tmp_path / "f.dll"))
+
+
+@wrong("a block has at most MAX_BLOCK instructions, and is bad code where it has more")
+def test_long_chain_of_jumps(program):
+    p = program(function("f", "\n".join(f".L{n}: jmp .L{n + 1}" for n in range(3100)) + "\n.L3100: mov eax, 1\n ret"))
+    p.resolve("f")
+    assert [b[1] for b in json.loads(p.jumps.read_text(encoding="utf-8"))["analysis"]["blocks"]] == ["ret"]
+
+
+@wrong("only open jumps and calls count")
+def test_bad_code_is_not_success(program):
+    p = program(function("f", "mov eax, 1\n .byte 0x06"))
+    assert resolve.main(["--quiet", str(p.path), hex(p.symbols["f"])]) != 0

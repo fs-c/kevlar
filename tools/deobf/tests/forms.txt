@@ -1,0 +1,1472 @@
+adc ah, 0x35
+adc ah, al
+adc ah, bh
+adc al, ah
+adc bh, 0x80
+adc bpl, r15b
+adc bx, 0x40
+adc ch, cl
+adc ebp, 0x20
+adc ecx, r11d
+adc r13b, 0x40
+adc r9w, -1
+adc rax, -0x2b420
+adc rax, rdi
+adc rbx, 8
+adc si, bx
+adcx rax, rbx
+add ah, 0x35
+add ah, al
+add ah, bh
+add al, ah
+add bh, 0x80
+add bp, 0x9509
+add bpl, 0x55
+add bx, si
+add ch, cl
+add dil, cl
+add edi, 0x706ff5dc
+add edx, ebx
+add r15, -0xd2fe
+add r15, r14
+add r9w, -0x60
+add rbx, 0x10
+addsd xmm0, xmm1
+aesenc xmm0, xmm1
+and ah, 0x35
+and ah, al
+and ah, bh
+and al, ah
+and bh, 0x80
+and ch, cl
+and di, 0x20
+and dx, di
+and edi, 8
+and r10b, 0x10
+and r10b, dil
+and r15d, r14d
+and rdi, 1
+and rdx, rsi
+andn rax, rbx, rcx
+andnps xmm0, xmm0
+andnps xmm2, xmm3
+andps xmm0, xmm0
+andps xmm0, xmm1
+bsf cx, r9w
+bsf ebx, esi
+bsf r9, r12
+bsr cx, di
+bsr eax, eax
+bsr r15, rcx
+bswap eax
+bswap rax
+bswap rcx
+bt ax, 0x13
+bt eax, 0x40
+bt ebp, eax
+bt r13, 0xc1
+bt r9, rbx
+bt r9w, cx
+btc bx, dx
+btc ecx, 0x40
+btc ecx, edi
+btc r8w, 0xfc
+btc rax, 0x40
+btc rbx, rsi
+btr ax, 0xe
+btr ebx, 0x3f
+btr esi, ebx
+btr r14w, si
+btr rbx, 0xa3
+btr rdi, rcx
+bts bx, dx
+bts cx, 0x20
+bts eax, 1
+bts eax, esi
+bts r8, rax
+bts rsi, 0
+cbw
+cdq
+cdqe
+clc 
+cmova ebx, edx
+cmova r10w, r9w
+cmova rdx, r8
+cmovae edi, esi
+cmovae r13w, cx
+cmovae rsi, rdx
+cmovb bp, cx
+cmovb r11d, esi
+cmovb rcx, rdx
+cmovbe r11d, r14d
+cmovbe r11w, r12w
+cmovbe rbx, rdx
+cmove cx, r12w
+cmove eax, esi
+cmove rax, rbx
+cmovg dx, si
+cmovg r8d, ecx
+cmovg rcx, rdx
+cmovge cx, di
+cmovge ecx, esi
+cmovge rax, rcx
+cmovl r12d, eax
+cmovl rbx, rcx
+cmovl si, bx
+cmovle ebp, ecx
+cmovle r8w, bp
+cmovle rbx, rdx
+cmovne eax, edx
+cmovne r9w, si
+cmovne rax, rbx
+cmovno dx, cx
+cmovno eax, ebx
+cmovno rdi, rax
+cmovnp r14d, ecx
+cmovnp r8w, cx
+cmovnp rax, rdi
+cmovns bx, ax
+cmovns ecx, ebx
+cmovns r8, rdi
+cmovo ecx, ebx
+cmovo rbp, rdx
+cmovp cx, bx
+cmovp ebx, ecx
+cmovp rcx, rsi
+cmovs bp, cx
+cmovs ecx, eax
+cmovs r14, rdi
+cmp ah, 0x35
+cmp ah, al
+cmp ah, bh
+cmp al, ah
+cmp ax, -0x26
+cmp bh, 0x80
+cmp bl, dl
+cmp bx, cx
+cmp byte ptr [rax], r15b
+cmp ch, cl
+cmp di, 0x20
+cmp dword ptr [rdx + rdi], esi
+cmp ebx, 0x20
+cmp qword ptr [rax], r15
+cmp r12, r10
+cmp r14b, 8
+cmp r14d, eax
+cmp rax, qword ptr [rcx]
+cmp rdx, -0x1f
+cmp rdx, 0x20
+cmpxchg ah, bl
+cpuid 
+cqo
+crc32 rax, rbx
+cvtsd2si rax, xmm0
+cvtsi2sd xmm0, rax
+cwd
+cwde
+dec ah
+dec bh
+dec bl
+dec dx
+dec edx
+dec rdx
+imul bh
+imul dx, bx
+imul ecx, ecx, -1
+imul ecx, ecx, 0xffffebae
+imul r12d, ecx
+imul r12w, r12w, 0x40
+imul r8, rax
+imul rbp, rbp, 0x1b55f
+imul rsi, rbx, -0x7d8d
+imul sil
+inc ah
+inc bh
+inc bl
+inc cx
+inc ecx
+inc rax
+lahf
+lahf 
+lea bp, [rsi + 1]
+lea edx, [rdx + 0xcc]
+lea rcx, [rcx - 0x2f0b5]
+lfence 
+lzcnt rax, rbx
+mov ah, 0x35
+mov ah, al
+mov ah, bh
+mov al, ah
+mov ax, cs
+mov ax, ds
+mov ax, gs
+mov bh, 0x80
+mov bl, byte ptr [rcx]
+mov bp, di
+mov byte ptr [rax], 1
+mov byte ptr [rbx], r9b
+mov ch, cl
+mov cl, 0x10
+mov di, 8
+mov dl, bl
+mov dword ptr [r13 + 0x324], ecx
+mov dword ptr [rax], 0x3e003c
+mov eax, ss
+mov ebx, 1
+mov ebx, dword ptr [rbx]
+mov ebx, esi
+mov qword ptr [rbp + 0x180], rax
+mov rax, cr0
+mov rax, cr2
+mov rax, cr3
+mov rax, cr4
+mov rax, cr8
+mov rax, dr0
+mov rax, dr7
+mov rcx, qword ptr [rcx]
+mov rcx, rdx
+mov rdx, 0xf373
+mov si, word ptr [rdi]
+mov word ptr [rax + rsi], bx
+movabs rdx, 0x579a81d239d1d608
+movd xmm0, dword ptr [rdx]
+movd xmm0, eax
+movddup xmm0, qword ptr [rdx]
+movdqa xmmword ptr [rax + 0x50], xmm0
+movdqu xmm0, xmmword ptr [r15 + rdx]
+movdqu xmm3, xmm1
+movdqu xmmword ptr [r8 + rax], xmm1
+movhlps xmm1, xmm1
+movhlps xmm2, xmm1
+movhps xmm0, qword ptr [rdx]
+movlhps xmm0, xmm0
+movlhps xmm0, xmm1
+movlps xmm0, qword ptr [rdx]
+movmskpd edx, xmm0
+movmskps esi, xmm0
+movq rdx, xmm0
+movq xmm0, qword ptr [rdx]
+movq xmm0, rbx
+movq xmm0, xmm1
+movsd qword ptr [rax + 0x58], xmm0
+movsd xmm0, qword ptr [rdx + 0x10]
+movsd xmm0, xmm1
+movss xmm0, dword ptr [rdx]
+movss xmm0, xmm1
+movss xmm2, xmm2
+movss xmm2, xmm3
+movsx bp, bpl
+movsx eax, al
+movsx eax, bh
+movsx edx, dx
+movsx rbx, bx
+movsx rdx, bl
+movsxd rcx, edx
+movupd xmm2, xmm1
+movups xmm1, xmm0
+movups xmmword ptr [rdx], xmm0
+movzx eax, ah
+movzx esi, sil
+movzx r10, cx
+movzx r12d, r12w
+movzx r12w, dil
+movzx r15, sil
+movzx r8d, al
+mul ah
+mul rcx
+mulx rax, rbx, rcx
+neg ah
+neg bh
+neg eax
+neg r15w
+neg r8b
+neg rbp
+not ah
+not bh
+not ecx
+not r11w
+not r15b
+not rbx
+or ah, 0x35
+or ah, al
+or ah, bh
+or al, ah
+or bh, 0x80
+or bx, 0x40
+or ch, cl
+or cx, r13w
+or ebp, edx
+or ecx, 1
+or rbx, 0xfd
+or rcx, rbx
+or sil, 0x20
+orps xmm0, xmm0
+orps xmm3, xmm1
+packssdw xmm0, xmm0
+packssdw xmm0, xmm1
+packsswb xmm1, xmm2
+packsswb xmm6, xmm6
+packuswb xmm0, xmm0
+packuswb xmm0, xmm1
+paddb xmm1, xmm1
+paddb xmm2, xmm5
+paddd xmm0, xmm0
+paddd xmm1, xmm0
+paddq xmm0, xmm2
+paddq xmm2, xmm2
+paddw xmm0, xmm0
+paddw xmm1, xmm0
+pand xmm0, xmm0
+pand xmm3, xmm0
+pandn xmm1, xmm0
+pandn xmm1, xmm1
+pavgb xmm2, xmm3
+pavgw xmm1, xmm0
+pclmulqdq xmm0, xmm1, 1
+pcmpeqb xmm0, xmm0
+pcmpeqb xmm1, xmm0
+pcmpeqd xmm0, xmm0
+pcmpeqd xmm1, xmm2
+pcmpeqw xmm0, xmm1
+pcmpeqw xmm1, xmm1
+pcmpgtb xmm0, xmm0
+pcmpgtb xmm1, xmm2
+pcmpgtd xmm0, xmm1
+pcmpgtd xmm1, xmm1
+pcmpgtw xmm0, xmm0
+pcmpgtw xmm0, xmm1
+pdep rax, rbx, rcx
+pextrw eax, xmm0, 3
+pinsrw xmm0, eax, 1
+pinsrw xmm0, eax, 3
+pinsrw xmm0, ebx, 0xb
+pinsrw xmm0, ecx, 0x61
+pinsrw xmm0, ecx, 3
+pinsrw xmm0, edi, 0x20
+pinsrw xmm0, edx, 0
+pinsrw xmm0, esi, 0x10
+pinsrw xmm0, r11d, 0x83
+pinsrw xmm1, ecx, 8
+pinsrw xmm6, edi, 0x40
+pmaxsw xmm0, xmm0
+pmaxsw xmm0, xmm1
+pmaxub xmm0, xmm0
+pmaxub xmm1, xmm0
+pminsw xmm0, xmm0
+pminsw xmm2, xmm0
+pmovmskb edx, xmm0
+pmuludq xmm0, xmm0
+pmuludq xmm1, xmm0
+popcnt rax, rbx
+por xmm0, xmm0
+por xmm0, xmm1
+psadbw xmm1, xmm2
+psadbw xmm6, xmm6
+pshufb xmm0, xmm1
+pshufd xmm0, xmm0, 0x20
+pshufd xmm0, xmm0, 0x26
+pshufd xmm0, xmm0, 0x3f
+pshufd xmm0, xmm0, 0x44
+pshufd xmm0, xmm0, 0x50
+pshufd xmm0, xmm0, 0x5e
+pshufd xmm0, xmm0, 0x6b
+pshufd xmm0, xmm0, 0x73
+pshufd xmm0, xmm0, 0x7d
+pshufd xmm0, xmm0, 0x87
+pshufd xmm0, xmm0, 0x94
+pshufd xmm0, xmm0, 0xa8
+pshufd xmm0, xmm0, 0xaa
+pshufd xmm0, xmm0, 0xba
+pshufd xmm0, xmm0, 0xbc
+pshufd xmm0, xmm0, 0xbd
+pshufd xmm0, xmm0, 0xc4
+pshufd xmm0, xmm0, 0xcb
+pshufd xmm0, xmm0, 0xd3
+pshufd xmm0, xmm0, 0xd7
+pshufd xmm0, xmm0, 0xd9
+pshufd xmm0, xmm0, 0xdf
+pshufd xmm0, xmm0, 0xe4
+pshufd xmm0, xmm0, 0xee
+pshufd xmm0, xmm0, 0xef
+pshufd xmm0, xmm0, 0xff
+pshufd xmm0, xmm0, 2
+pshufd xmm0, xmm0, 9
+pshufd xmm0, xmm1, 0x20
+pshufd xmm0, xmm1, 0x2f
+pshufd xmm0, xmm1, 0x4c
+pshufd xmm0, xmm1, 0x4e
+pshufd xmm0, xmm1, 0x58
+pshufd xmm0, xmm1, 0x62
+pshufd xmm0, xmm1, 0xab
+pshufd xmm0, xmm1, 0xaf
+pshufd xmm0, xmm1, 0xb4
+pshufd xmm0, xmm1, 0xd7
+pshufd xmm0, xmm1, 0xdc
+pshufd xmm0, xmm1, 0xea
+pshufd xmm0, xmm1, 0xfa
+pshufd xmm0, xmm1, 5
+pshufd xmm0, xmm1, 8
+pshufd xmm0, xmm2, 0xc8
+pshufd xmm0, xmm2, 0xd1
+pshufd xmm1, xmm0, 0x26
+pshufd xmm1, xmm0, 0x2a
+pshufd xmm1, xmm0, 0x34
+pshufd xmm1, xmm0, 0x40
+pshufd xmm1, xmm0, 0x4b
+pshufd xmm1, xmm0, 0x7d
+pshufd xmm1, xmm0, 0x9e
+pshufd xmm1, xmm0, 0xa0
+pshufd xmm1, xmm0, 0xac
+pshufd xmm1, xmm0, 0xc1
+pshufd xmm1, xmm0, 0xd
+pshufd xmm1, xmm0, 0xd3
+pshufd xmm1, xmm0, 0xd6
+pshufd xmm1, xmm0, 0xee
+pshufd xmm1, xmm0, 0xf9
+pshufd xmm1, xmm0, 2
+pshufd xmm1, xmm1, 0x34
+pshufd xmm1, xmm1, 0x3e
+pshufd xmm1, xmm1, 0x98
+pshufd xmm1, xmm1, 0xa3
+pshufd xmm1, xmm1, 0xa4
+pshufd xmm1, xmm1, 0xd
+pshufd xmm1, xmm1, 0xde
+pshufd xmm1, xmm1, 0xe7
+pshufd xmm1, xmm1, 8
+pshufd xmm1, xmm2, 0x5e
+pshufd xmm1, xmm2, 0x6a
+pshufd xmm1, xmm2, 0x7b
+pshufd xmm1, xmm2, 0x94
+pshufd xmm1, xmm2, 0xf3
+pshufd xmm2, xmm2, 0x11
+pshufd xmm2, xmm2, 0x40
+pshufd xmm2, xmm3, 0xc4
+pshufd xmm2, xmm3, 0xfe
+pshufd xmm3, xmm2, 0xde
+pshufd xmm3, xmm4, 0x46
+pshufd xmm4, xmm2, 0x47
+pshufd xmm6, xmm6, 0x10
+pshufd xmm7, xmm6, 0x10
+pshufd xmm9, xmm6, 0x74
+pshufhw xmm0, xmm0, 0
+pshufhw xmm0, xmm0, 0x10
+pshufhw xmm0, xmm0, 0x13
+pshufhw xmm0, xmm0, 0x1b
+pshufhw xmm0, xmm0, 0x1c
+pshufhw xmm0, xmm0, 0x1d
+pshufhw xmm0, xmm0, 0x1e
+pshufhw xmm0, xmm0, 0x20
+pshufhw xmm0, xmm0, 0x2f
+pshufhw xmm0, xmm0, 0x32
+pshufhw xmm0, xmm0, 0x33
+pshufhw xmm0, xmm0, 0x35
+pshufhw xmm0, xmm0, 0x39
+pshufhw xmm0, xmm0, 0x3a
+pshufhw xmm0, xmm0, 0x3b
+pshufhw xmm0, xmm0, 0x3c
+pshufhw xmm0, xmm0, 0x43
+pshufhw xmm0, xmm0, 0x4a
+pshufhw xmm0, xmm0, 0x4b
+pshufhw xmm0, xmm0, 0x4e
+pshufhw xmm0, xmm0, 0x4f
+pshufhw xmm0, xmm0, 0x57
+pshufhw xmm0, xmm0, 0x61
+pshufhw xmm0, xmm0, 0x74
+pshufhw xmm0, xmm0, 0x76
+pshufhw xmm0, xmm0, 0x77
+pshufhw xmm0, xmm0, 0x78
+pshufhw xmm0, xmm0, 0x7f
+pshufhw xmm0, xmm0, 0x8a
+pshufhw xmm0, xmm0, 0x98
+pshufhw xmm0, xmm0, 0x9b
+pshufhw xmm0, xmm0, 0x9c
+pshufhw xmm0, xmm0, 0xa
+pshufhw xmm0, xmm0, 0xa1
+pshufhw xmm0, xmm0, 0xa2
+pshufhw xmm0, xmm0, 0xab
+pshufhw xmm0, xmm0, 0xb5
+pshufhw xmm0, xmm0, 0xb8
+pshufhw xmm0, xmm0, 0xba
+pshufhw xmm0, xmm0, 0xbc
+pshufhw xmm0, xmm0, 0xbd
+pshufhw xmm0, xmm0, 0xc0
+pshufhw xmm0, xmm0, 0xc5
+pshufhw xmm0, xmm0, 0xd1
+pshufhw xmm0, xmm0, 0xd2
+pshufhw xmm0, xmm0, 0xd7
+pshufhw xmm0, xmm0, 0xd9
+pshufhw xmm0, xmm0, 0xdd
+pshufhw xmm0, xmm0, 0xe2
+pshufhw xmm0, xmm0, 0xe5
+pshufhw xmm0, xmm0, 0xee
+pshufhw xmm0, xmm0, 0xf0
+pshufhw xmm0, xmm0, 0xf1
+pshufhw xmm0, xmm0, 0xfa
+pshufhw xmm0, xmm0, 0xff
+pshufhw xmm0, xmm0, 1
+pshufhw xmm0, xmm0, 2
+pshufhw xmm0, xmm0, 6
+pshufhw xmm0, xmm0, 8
+pshufhw xmm0, xmm1, 0x12
+pshufhw xmm0, xmm1, 0x21
+pshufhw xmm0, xmm1, 0x25
+pshufhw xmm0, xmm1, 0x3b
+pshufhw xmm0, xmm1, 0x3c
+pshufhw xmm0, xmm1, 0x40
+pshufhw xmm0, xmm1, 0x45
+pshufhw xmm0, xmm1, 0x48
+pshufhw xmm0, xmm1, 0x52
+pshufhw xmm0, xmm1, 0x53
+pshufhw xmm0, xmm1, 0x5b
+pshufhw xmm0, xmm1, 0x5e
+pshufhw xmm0, xmm1, 0x63
+pshufhw xmm0, xmm1, 0x6b
+pshufhw xmm0, xmm1, 0x6d
+pshufhw xmm0, xmm1, 0x7a
+pshufhw xmm0, xmm1, 0x82
+pshufhw xmm0, xmm1, 0x89
+pshufhw xmm0, xmm1, 0x9e
+pshufhw xmm0, xmm1, 0xa5
+pshufhw xmm0, xmm1, 0xa6
+pshufhw xmm0, xmm1, 0xab
+pshufhw xmm0, xmm1, 0xad
+pshufhw xmm0, xmm1, 0xaf
+pshufhw xmm0, xmm1, 0xbc
+pshufhw xmm0, xmm1, 0xc7
+pshufhw xmm0, xmm1, 0xc9
+pshufhw xmm0, xmm1, 0xcd
+pshufhw xmm0, xmm1, 0xd0
+pshufhw xmm0, xmm1, 0xd7
+pshufhw xmm0, xmm1, 0xdb
+pshufhw xmm0, xmm1, 0xeb
+pshufhw xmm0, xmm1, 0xec
+pshufhw xmm0, xmm1, 0xed
+pshufhw xmm0, xmm1, 0xf2
+pshufhw xmm0, xmm1, 0xf7
+pshufhw xmm0, xmm1, 0xfb
+pshufhw xmm0, xmm1, 0xfd
+pshufhw xmm1, xmm0, 0x10
+pshufhw xmm1, xmm0, 0x13
+pshufhw xmm1, xmm0, 0x17
+pshufhw xmm1, xmm0, 0x1c
+pshufhw xmm1, xmm0, 0x1e
+pshufhw xmm1, xmm0, 0x20
+pshufhw xmm1, xmm0, 0x28
+pshufhw xmm1, xmm0, 0x2a
+pshufhw xmm1, xmm0, 0x2e
+pshufhw xmm1, xmm0, 0x2f
+pshufhw xmm1, xmm0, 0x30
+pshufhw xmm1, xmm0, 0x31
+pshufhw xmm1, xmm0, 0x33
+pshufhw xmm1, xmm0, 0x38
+pshufhw xmm1, xmm0, 0x3e
+pshufhw xmm1, xmm0, 0x41
+pshufhw xmm1, xmm0, 0x42
+pshufhw xmm1, xmm0, 0x46
+pshufhw xmm1, xmm0, 0x4e
+pshufhw xmm1, xmm0, 0x51
+pshufhw xmm1, xmm0, 0x57
+pshufhw xmm1, xmm0, 0x5f
+pshufhw xmm1, xmm0, 0x60
+pshufhw xmm1, xmm0, 0x61
+pshufhw xmm1, xmm0, 0x64
+pshufhw xmm1, xmm0, 0x66
+pshufhw xmm1, xmm0, 0x68
+pshufhw xmm1, xmm0, 0x69
+pshufhw xmm1, xmm0, 0x6f
+pshufhw xmm1, xmm0, 0x73
+pshufhw xmm1, xmm0, 0x74
+pshufhw xmm1, xmm0, 0x77
+pshufhw xmm1, xmm0, 0x78
+pshufhw xmm1, xmm0, 0x7b
+pshufhw xmm1, xmm0, 0x7e
+pshufhw xmm1, xmm0, 0x80
+pshufhw xmm1, xmm0, 0x81
+pshufhw xmm1, xmm0, 0x86
+pshufhw xmm1, xmm0, 0x88
+pshufhw xmm1, xmm0, 0x8a
+pshufhw xmm1, xmm0, 0x8b
+pshufhw xmm1, xmm0, 0x8c
+pshufhw xmm1, xmm0, 0x94
+pshufhw xmm1, xmm0, 0x95
+pshufhw xmm1, xmm0, 0xa
+pshufhw xmm1, xmm0, 0xa3
+pshufhw xmm1, xmm0, 0xa8
+pshufhw xmm1, xmm0, 0xaa
+pshufhw xmm1, xmm0, 0xae
+pshufhw xmm1, xmm0, 0xb0
+pshufhw xmm1, xmm0, 0xb1
+pshufhw xmm1, xmm0, 0xb3
+pshufhw xmm1, xmm0, 0xb4
+pshufhw xmm1, xmm0, 0xb7
+pshufhw xmm1, xmm0, 0xb9
+pshufhw xmm1, xmm0, 0xc0
+pshufhw xmm1, xmm0, 0xc3
+pshufhw xmm1, xmm0, 0xc5
+pshufhw xmm1, xmm0, 0xc6
+pshufhw xmm1, xmm0, 0xc8
+pshufhw xmm1, xmm0, 0xca
+pshufhw xmm1, xmm0, 0xcc
+pshufhw xmm1, xmm0, 0xd3
+pshufhw xmm1, xmm0, 0xd9
+pshufhw xmm1, xmm0, 0xda
+pshufhw xmm1, xmm0, 0xdc
+pshufhw xmm1, xmm0, 0xdd
+pshufhw xmm1, xmm0, 0xde
+pshufhw xmm1, xmm0, 0xe2
+pshufhw xmm1, xmm0, 0xe5
+pshufhw xmm1, xmm0, 0xe6
+pshufhw xmm1, xmm0, 0xe7
+pshufhw xmm1, xmm0, 0xe8
+pshufhw xmm1, xmm0, 0xf
+pshufhw xmm1, xmm0, 0xf1
+pshufhw xmm1, xmm0, 0xf3
+pshufhw xmm1, xmm0, 0xf4
+pshufhw xmm1, xmm0, 0xf8
+pshufhw xmm1, xmm0, 0xff
+pshufhw xmm1, xmm0, 1
+pshufhw xmm1, xmm0, 2
+pshufhw xmm1, xmm0, 3
+pshufhw xmm1, xmm0, 7
+pshufhw xmm1, xmm1, 0x11
+pshufhw xmm1, xmm1, 0x1a
+pshufhw xmm1, xmm1, 0x21
+pshufhw xmm1, xmm1, 0x23
+pshufhw xmm1, xmm1, 0x28
+pshufhw xmm1, xmm1, 0x40
+pshufhw xmm1, xmm1, 0x44
+pshufhw xmm1, xmm1, 0x47
+pshufhw xmm1, xmm1, 0x53
+pshufhw xmm1, xmm1, 0x58
+pshufhw xmm1, xmm1, 0x64
+pshufhw xmm1, xmm1, 0x6f
+pshufhw xmm1, xmm1, 0x75
+pshufhw xmm1, xmm1, 0xac
+pshufhw xmm1, xmm1, 0xaf
+pshufhw xmm1, xmm1, 0xc
+pshufhw xmm1, xmm1, 0xc9
+pshufhw xmm1, xmm1, 0xd8
+pshufhw xmm1, xmm1, 0xe4
+pshufhw xmm1, xmm1, 0xea
+pshufhw xmm1, xmm1, 0xf9
+pshufhw xmm1, xmm1, 0xfd
+pshufhw xmm1, xmm1, 3
+pshufhw xmm1, xmm1, 5
+pshufhw xmm1, xmm2, 0x2d
+pshufhw xmm1, xmm2, 0x32
+pshufhw xmm1, xmm2, 0x55
+pshufhw xmm1, xmm2, 0x7c
+pshufhw xmm1, xmm2, 0x7d
+pshufhw xmm1, xmm2, 0x8d
+pshufhw xmm1, xmm2, 0x96
+pshufhw xmm1, xmm2, 0xba
+pshufhw xmm1, xmm2, 0xf5
+pshufhw xmm1, xmm2, 0xfc
+pshufhw xmm1, xmm3, 0x6e
+pshufhw xmm1, xmm3, 8
+pshufhw xmm1, xmm7, 0xe
+pshufhw xmm2, xmm0, 0x93
+pshufhw xmm2, xmm0, 0xc2
+pshufhw xmm2, xmm0, 0xe9
+pshufhw xmm2, xmm1, 0x23
+pshufhw xmm2, xmm1, 0x29
+pshufhw xmm2, xmm1, 0x2c
+pshufhw xmm2, xmm1, 0x39
+pshufhw xmm2, xmm1, 0x47
+pshufhw xmm2, xmm1, 0x5d
+pshufhw xmm2, xmm1, 0x62
+pshufhw xmm2, xmm1, 0x79
+pshufhw xmm2, xmm1, 0x8e
+pshufhw xmm2, xmm1, 0xc1
+pshufhw xmm2, xmm1, 0xd4
+pshufhw xmm2, xmm2, 0x72
+pshufhw xmm2, xmm2, 0xe
+pshufhw xmm2, xmm3, 0x37
+pshufhw xmm2, xmm3, 0x58
+pshufhw xmm2, xmm3, 0xd8
+pshufhw xmm3, xmm0, 0x59
+pshufhw xmm3, xmm1, 0x84
+pshufhw xmm3, xmm1, 0xbd
+pshufhw xmm3, xmm1, 0xd
+pshufhw xmm3, xmm1, 0xf0
+pshufhw xmm3, xmm2, 0x11
+pshufhw xmm3, xmm2, 0x83
+pshufhw xmm3, xmm2, 0xbe
+pshufhw xmm3, xmm3, 0x5e
+pshufhw xmm4, xmm0, 0x5c
+pshufhw xmm6, xmm6, 0xc6
+pshufhw xmm6, xmm6, 0xd4
+pshufhw xmm6, xmm6, 0xf3
+pshufhw xmm6, xmm7, 0
+pshufhw xmm6, xmm7, 0x6c
+pshufhw xmm6, xmm7, 0xea
+pshufhw xmm6, xmm7, 0xfe
+pshufhw xmm6, xmm7, 6
+pshufhw xmm7, xmm6, 0x3d
+pshufhw xmm7, xmm6, 0x9b
+pshufhw xmm7, xmm6, 0x9f
+pshufhw xmm8, xmm8, 0x6b
+pshufhw xmm9, xmm6, 0xf6
+pshuflw xmm0, xmm0, 0x10
+pshuflw xmm0, xmm0, 0x11
+pshuflw xmm0, xmm0, 0x12
+pshuflw xmm0, xmm0, 0x18
+pshuflw xmm0, xmm0, 0x1c
+pshuflw xmm0, xmm0, 0x22
+pshuflw xmm0, xmm0, 0x24
+pshuflw xmm0, xmm0, 0x3a
+pshuflw xmm0, xmm0, 0x40
+pshuflw xmm0, xmm0, 0x4a
+pshuflw xmm0, xmm0, 0x54
+pshuflw xmm0, xmm0, 0x5d
+pshuflw xmm0, xmm0, 0x5f
+pshuflw xmm0, xmm0, 0x65
+pshuflw xmm0, xmm0, 0x6c
+pshuflw xmm0, xmm0, 0x6e
+pshuflw xmm0, xmm0, 0x72
+pshuflw xmm0, xmm0, 0x77
+pshuflw xmm0, xmm0, 0x79
+pshuflw xmm0, xmm0, 0x7b
+pshuflw xmm0, xmm0, 0x7d
+pshuflw xmm0, xmm0, 0x7f
+pshuflw xmm0, xmm0, 0x80
+pshuflw xmm0, xmm0, 0x8b
+pshuflw xmm0, xmm0, 0x8c
+pshuflw xmm0, xmm0, 0x91
+pshuflw xmm0, xmm0, 0x92
+pshuflw xmm0, xmm0, 0x95
+pshuflw xmm0, xmm0, 0x9a
+pshuflw xmm0, xmm0, 0x9b
+pshuflw xmm0, xmm0, 0x9f
+pshuflw xmm0, xmm0, 0xb0
+pshuflw xmm0, xmm0, 0xb5
+pshuflw xmm0, xmm0, 0xb7
+pshuflw xmm0, xmm0, 0xb8
+pshuflw xmm0, xmm0, 0xbd
+pshuflw xmm0, xmm0, 0xc0
+pshuflw xmm0, xmm0, 0xc1
+pshuflw xmm0, xmm0, 0xc3
+pshuflw xmm0, xmm0, 0xc4
+pshuflw xmm0, xmm0, 0xc8
+pshuflw xmm0, xmm0, 0xd0
+pshuflw xmm0, xmm0, 0xe4
+pshuflw xmm0, xmm0, 0xe8
+pshuflw xmm0, xmm0, 0xea
+pshuflw xmm0, xmm0, 0xeb
+pshuflw xmm0, xmm0, 0xf4
+pshuflw xmm0, xmm0, 0xf8
+pshuflw xmm0, xmm0, 0xf9
+pshuflw xmm0, xmm0, 0xfc
+pshuflw xmm0, xmm0, 0xfe
+pshuflw xmm0, xmm0, 0xff
+pshuflw xmm0, xmm0, 3
+pshuflw xmm0, xmm0, 8
+pshuflw xmm0, xmm1, 0x20
+pshuflw xmm0, xmm1, 0x2a
+pshuflw xmm0, xmm1, 0x46
+pshuflw xmm0, xmm1, 0x51
+pshuflw xmm0, xmm1, 0x52
+pshuflw xmm0, xmm1, 0x54
+pshuflw xmm0, xmm1, 0x6a
+pshuflw xmm0, xmm1, 0x80
+pshuflw xmm0, xmm1, 0x8a
+pshuflw xmm0, xmm1, 0x93
+pshuflw xmm0, xmm1, 0xbc
+pshuflw xmm0, xmm1, 0xc4
+pshuflw xmm0, xmm1, 0xca
+pshuflw xmm0, xmm1, 0xdb
+pshuflw xmm0, xmm1, 0xde
+pshuflw xmm0, xmm1, 0xe2
+pshuflw xmm0, xmm1, 0xe7
+pshuflw xmm0, xmm1, 0xeb
+pshuflw xmm0, xmm1, 8
+pshuflw xmm0, xmm2, 0x23
+pshuflw xmm0, xmm2, 0xea
+pshuflw xmm1, xmm0, 0
+pshuflw xmm1, xmm0, 0x1b
+pshuflw xmm1, xmm0, 0x29
+pshuflw xmm1, xmm0, 0x34
+pshuflw xmm1, xmm0, 0x48
+pshuflw xmm1, xmm0, 0x5d
+pshuflw xmm1, xmm0, 0x5e
+pshuflw xmm1, xmm0, 0x5f
+pshuflw xmm1, xmm0, 0x66
+pshuflw xmm1, xmm0, 0x6f
+pshuflw xmm1, xmm0, 0x75
+pshuflw xmm1, xmm0, 0x76
+pshuflw xmm1, xmm0, 0x7c
+pshuflw xmm1, xmm0, 0x88
+pshuflw xmm1, xmm0, 0x8b
+pshuflw xmm1, xmm0, 0x92
+pshuflw xmm1, xmm0, 0x96
+pshuflw xmm1, xmm0, 0x9c
+pshuflw xmm1, xmm0, 0x9f
+pshuflw xmm1, xmm0, 0xb2
+pshuflw xmm1, xmm0, 0xb3
+pshuflw xmm1, xmm0, 0xc0
+pshuflw xmm1, xmm0, 0xc9
+pshuflw xmm1, xmm0, 0xcc
+pshuflw xmm1, xmm0, 0xd4
+pshuflw xmm1, xmm0, 0xe6
+pshuflw xmm1, xmm0, 0xf0
+pshuflw xmm1, xmm0, 0xf9
+pshuflw xmm1, xmm0, 0xff
+pshuflw xmm1, xmm0, 3
+pshuflw xmm1, xmm1, 0
+pshuflw xmm1, xmm1, 0x20
+pshuflw xmm1, xmm1, 0x26
+pshuflw xmm1, xmm1, 0x47
+pshuflw xmm1, xmm1, 0x48
+pshuflw xmm1, xmm1, 0x78
+pshuflw xmm1, xmm1, 0x8d
+pshuflw xmm1, xmm1, 0x9d
+pshuflw xmm1, xmm1, 0xab
+pshuflw xmm1, xmm1, 0xb4
+pshuflw xmm1, xmm1, 0xca
+pshuflw xmm1, xmm1, 0xd4
+pshuflw xmm1, xmm1, 0xe6
+pshuflw xmm1, xmm1, 0xf5
+pshuflw xmm1, xmm1, 1
+pshuflw xmm1, xmm2, 0x11
+pshuflw xmm1, xmm2, 0x81
+pshuflw xmm1, xmm2, 0x9b
+pshuflw xmm1, xmm2, 0xb4
+pshuflw xmm1, xmm2, 0xe
+pshuflw xmm1, xmm6, 0x10
+pshuflw xmm2, xmm0, 0x44
+pshuflw xmm2, xmm0, 0xd6
+pshuflw xmm2, xmm0, 0xee
+pshuflw xmm2, xmm1, 0x40
+pshuflw xmm2, xmm1, 0x42
+pshuflw xmm2, xmm1, 0xd1
+pshuflw xmm2, xmm1, 6
+pshuflw xmm2, xmm2, 0x1e
+pshuflw xmm2, xmm2, 0x23
+pshuflw xmm2, xmm2, 0x7e
+pshuflw xmm2, xmm2, 0x8a
+pshuflw xmm2, xmm2, 0x8e
+pshuflw xmm2, xmm3, 0x70
+pshuflw xmm2, xmm3, 0x9d
+pshuflw xmm2, xmm3, 0xe9
+pshuflw xmm3, xmm1, 0x31
+pshuflw xmm6, xmm1, 1
+pshuflw xmm6, xmm6, 0x33
+pshuflw xmm8, xmm6, 0x5a
+pshuflw xmm8, xmm7, 0x15
+pslld xmm0, 0x20
+pslld xmm0, 0x23
+pslld xmm0, 0x26
+pslld xmm0, 0x3d
+pslld xmm0, 0x40
+pslld xmm0, 0x52
+pslld xmm0, 0x60
+pslld xmm0, 0x75
+pslld xmm0, 0x77
+pslld xmm0, 0x78
+pslld xmm0, 0x85
+pslld xmm0, 0x8b
+pslld xmm0, 0x96
+pslld xmm0, 0x9b
+pslld xmm0, 0x9f
+pslld xmm0, 0xa3
+pslld xmm0, 0xa5
+pslld xmm0, 0xa8
+pslld xmm0, 0xae
+pslld xmm0, 0xb4
+pslld xmm0, 0xb6
+pslld xmm0, 0xb8
+pslld xmm0, 0xbf
+pslld xmm0, 0xc0
+pslld xmm0, 0xce
+pslld xmm0, 0xe3
+pslld xmm0, 0xed
+pslld xmm0, 0xf0
+pslld xmm0, 0xfc
+pslld xmm0, 8
+pslld xmm1, 0x9a
+pslld xmm1, 0xc3
+pslld xmm2, 0xf5
+pslld xmm6, 0x10
+pslld xmm6, 0x33
+pslld xmm7, 0x6d
+pslldq xmm0, 0x20
+pslldq xmm0, 0x23
+pslldq xmm0, 0x25
+pslldq xmm0, 0x2a
+pslldq xmm0, 0x2c
+pslldq xmm0, 0x30
+pslldq xmm0, 0x40
+pslldq xmm0, 0x45
+pslldq xmm0, 0x47
+pslldq xmm0, 0x4e
+pslldq xmm0, 0x55
+pslldq xmm0, 0x5b
+pslldq xmm0, 0x5d
+pslldq xmm0, 0x64
+pslldq xmm0, 0x68
+pslldq xmm0, 0x6b
+pslldq xmm0, 0x71
+pslldq xmm0, 0x7e
+pslldq xmm0, 0x88
+pslldq xmm0, 0x8a
+pslldq xmm0, 0x95
+pslldq xmm0, 0x96
+pslldq xmm0, 0x98
+pslldq xmm0, 0x9b
+pslldq xmm0, 0x9c
+pslldq xmm0, 0x9d
+pslldq xmm0, 0xa3
+pslldq xmm0, 0xa5
+pslldq xmm0, 0xaa
+pslldq xmm0, 0xbf
+pslldq xmm0, 0xc8
+pslldq xmm0, 0xcc
+pslldq xmm0, 0xd
+pslldq xmm0, 0xdd
+pslldq xmm0, 0xe
+pslldq xmm0, 0xe1
+pslldq xmm0, 0xea
+pslldq xmm0, 0xee
+pslldq xmm0, 0xf8
+pslldq xmm0, 0xfb
+pslldq xmm0, 1
+pslldq xmm0, 2
+pslldq xmm0, 3
+pslldq xmm0, 5
+pslldq xmm0, 6
+pslldq xmm0, 7
+pslldq xmm0, 8
+pslldq xmm0, 9
+pslldq xmm1, 0x10
+pslldq xmm1, 0x37
+pslldq xmm1, 0x44
+pslldq xmm1, 0x54
+pslldq xmm1, 0x81
+pslldq xmm1, 0x91
+pslldq xmm1, 0xa
+pslldq xmm1, 0xb
+pslldq xmm1, 0xbb
+pslldq xmm1, 0xc
+pslldq xmm1, 0xce
+pslldq xmm1, 0xdb
+pslldq xmm1, 0xfe
+pslldq xmm1, 4
+pslldq xmm2, 0xa1
+pslldq xmm2, 0xa7
+pslldq xmm2, 0xbd
+pslldq xmm2, 0xc0
+pslldq xmm2, 0xc5
+pslldq xmm2, 0xf
+pslldq xmm6, 0x12
+pslldq xmm7, 0x83
+psllq xmm0, 0x10
+psllq xmm0, 0x29
+psllq xmm0, 0x4e
+psllq xmm0, 0x50
+psllq xmm0, 0x52
+psllq xmm0, 0x56
+psllq xmm0, 0x5f
+psllq xmm0, 0x63
+psllq xmm0, 0x69
+psllq xmm0, 0x70
+psllq xmm0, 0x7b
+psllq xmm0, 0x7c
+psllq xmm0, 0x7e
+psllq xmm0, 0x83
+psllq xmm0, 0x94
+psllq xmm0, 0x98
+psllq xmm0, 0x9e
+psllq xmm0, 0xa2
+psllq xmm0, 0xb9
+psllq xmm0, 0xbf
+psllq xmm0, 0xc4
+psllq xmm0, 0xce
+psllq xmm0, 0xd6
+psllq xmm0, 0xd7
+psllq xmm0, 0xdc
+psllq xmm0, 0xe2
+psllq xmm0, 0xe8
+psllq xmm0, 0xeb
+psllq xmm0, 0xf5
+psllq xmm0, 0xfb
+psllq xmm0, 8
+psllq xmm1, 0x20
+psllq xmm1, 0x40
+psllq xmm1, 0x86
+psllq xmm1, 0x8a
+psllq xmm1, 0x8d
+psllq xmm1, 0x93
+psllq xmm1, 0x95
+psllq xmm1, 0x9c
+psllq xmm1, 0xd2
+psllq xmm1, 0xdf
+psllq xmm1, 0xf2
+psllq xmm2, 0x57
+psllq xmm4, 0x42
+psllq xmm6, 0x2a
+psllq xmm6, 0x9a
+psllq xmm6, 0xea
+psllw xmm0, 0x10
+psllw xmm0, 0x11
+psllw xmm0, 0x15
+psllw xmm0, 0x17
+psllw xmm0, 0x26
+psllw xmm0, 0x40
+psllw xmm0, 0x41
+psllw xmm0, 0x4a
+psllw xmm0, 0x4b
+psllw xmm0, 0x4f
+psllw xmm0, 0x65
+psllw xmm0, 0x69
+psllw xmm0, 0x7c
+psllw xmm0, 0x81
+psllw xmm0, 0x82
+psllw xmm0, 0x87
+psllw xmm0, 0x8c
+psllw xmm0, 0xa2
+psllw xmm0, 0xb6
+psllw xmm0, 0xb9
+psllw xmm0, 0xbe
+psllw xmm0, 0xc7
+psllw xmm0, 0xcd
+psllw xmm0, 0xde
+psllw xmm0, 0xe8
+psllw xmm0, 0xfc
+psllw xmm1, 0x32
+psllw xmm1, 0xa5
+psllw xmm1, 8
+psllw xmm2, 0xca
+psllw xmm3, 0x20
+psllw xmm6, 0x1f
+psllw xmm6, 0xdf
+psrad xmm0, 0x10
+psrad xmm0, 0x20
+psrad xmm0, 0x42
+psrad xmm0, 0x78
+psrad xmm0, 0x7d
+psrad xmm0, 0x87
+psrad xmm0, 0x9f
+psrad xmm0, 0xe0
+psrad xmm0, 0xee
+psrad xmm0, 8
+psrad xmm0, xmm0
+psrad xmm0, xmm1
+psrad xmm1, 0xed
+psrad xmm2, 0x4d
+psrad xmm6, 0x40
+psrad xmm6, 0xf1
+psraw xmm0, 0x10
+psraw xmm0, 0x30
+psraw xmm0, 0x40
+psraw xmm0, 0x53
+psraw xmm0, 0xb3
+psraw xmm0, 0xb8
+psraw xmm0, 0xbb
+psraw xmm0, 0xc9
+psraw xmm0, 0xeb
+psraw xmm0, 0xfe
+psraw xmm1, 0x20
+psraw xmm1, 0x84
+psraw xmm1, 8
+psraw xmm1, xmm0
+psraw xmm6, xmm6
+psrld xmm0, 0x17
+psrld xmm0, 0x22
+psrld xmm0, 0x28
+psrld xmm0, 0x44
+psrld xmm0, 0x5c
+psrld xmm0, 0x5e
+psrld xmm0, 0x60
+psrld xmm0, 0x61
+psrld xmm0, 0x6d
+psrld xmm0, 0x6e
+psrld xmm0, 0x72
+psrld xmm0, 0x92
+psrld xmm0, 0x9c
+psrld xmm0, 0xa0
+psrld xmm0, 0xa4
+psrld xmm0, 0xa7
+psrld xmm0, 0xb
+psrld xmm0, 0xb1
+psrld xmm0, 0xd8
+psrld xmm0, 0xde
+psrld xmm0, 0xec
+psrld xmm0, 8
+psrld xmm1, 0x20
+psrld xmm1, 0x38
+psrld xmm1, 0x9b
+psrld xmm1, 0xae
+psrld xmm1, 0xcc
+psrld xmm1, 0xd3
+psrld xmm1, 0xf1
+psrld xmm1, xmm1
+psrld xmm1, xmm3
+psrld xmm2, 0xbd
+psrld xmm2, 0xf2
+psrld xmm6, 0x10
+psrld xmm6, 0x40
+psrldq xmm0, 0x15
+psrldq xmm0, 0x17
+psrldq xmm0, 0x1d
+psrldq xmm0, 0x1f
+psrldq xmm0, 0x27
+psrldq xmm0, 0x29
+psrldq xmm0, 0x2f
+psrldq xmm0, 0x45
+psrldq xmm0, 0x4a
+psrldq xmm0, 0x4f
+psrldq xmm0, 0x50
+psrldq xmm0, 0x51
+psrldq xmm0, 0x5f
+psrldq xmm0, 0x60
+psrldq xmm0, 0x6f
+psrldq xmm0, 0x71
+psrldq xmm0, 0x75
+psrldq xmm0, 0x76
+psrldq xmm0, 0x7c
+psrldq xmm0, 0x80
+psrldq xmm0, 0x8c
+psrldq xmm0, 0x9b
+psrldq xmm0, 0x9d
+psrldq xmm0, 0x9e
+psrldq xmm0, 0x9f
+psrldq xmm0, 0xa1
+psrldq xmm0, 0xad
+psrldq xmm0, 0xb
+psrldq xmm0, 0xb1
+psrldq xmm0, 0xb3
+psrldq xmm0, 0xb4
+psrldq xmm0, 0xb7
+psrldq xmm0, 0xc
+psrldq xmm0, 0xc0
+psrldq xmm0, 0xc1
+psrldq xmm0, 0xcd
+psrldq xmm0, 0xce
+psrldq xmm0, 0xd4
+psrldq xmm0, 0xe2
+psrldq xmm0, 0xea
+psrldq xmm0, 0xee
+psrldq xmm0, 0xf
+psrldq xmm0, 0xf2
+psrldq xmm0, 0xf3
+psrldq xmm0, 0xf5
+psrldq xmm0, 0xfa
+psrldq xmm0, 0xfe
+psrldq xmm0, 1
+psrldq xmm0, 2
+psrldq xmm0, 3
+psrldq xmm0, 4
+psrldq xmm0, 6
+psrldq xmm1, 0x10
+psrldq xmm1, 0x38
+psrldq xmm1, 0x40
+psrldq xmm1, 0x41
+psrldq xmm1, 0x58
+psrldq xmm1, 0x62
+psrldq xmm1, 0x6a
+psrldq xmm1, 0x6b
+psrldq xmm1, 0x6d
+psrldq xmm1, 0xbc
+psrldq xmm1, 0xc6
+psrldq xmm1, 0xe
+psrldq xmm1, 0xe0
+psrldq xmm1, 8
+psrldq xmm2, 0x34
+psrldq xmm2, 0xd
+psrldq xmm2, 0xdc
+psrldq xmm2, 0xeb
+psrldq xmm6, 0x20
+psrldq xmm6, 7
+psrldq xmm6, 9
+psrldq xmm7, 0xa
+psrldq xmm7, 0xe4
+psrldq xmm7, 5
+psrlq xmm0, 0x10
+psrlq xmm0, 0x20
+psrlq xmm0, 0x2c
+psrlq xmm0, 0x3e
+psrlq xmm0, 0x3f
+psrlq xmm0, 0x40
+psrlq xmm0, 0x42
+psrlq xmm0, 0x47
+psrlq xmm0, 0x49
+psrlq xmm0, 0x4c
+psrlq xmm0, 0x5d
+psrlq xmm0, 0x63
+psrlq xmm0, 0x68
+psrlq xmm0, 0x6c
+psrlq xmm0, 0x70
+psrlq xmm0, 0x7b
+psrlq xmm0, 0x7c
+psrlq xmm0, 0x81
+psrlq xmm0, 0x85
+psrlq xmm0, 0x87
+psrlq xmm0, 0x8a
+psrlq xmm0, 0x8b
+psrlq xmm0, 0x8c
+psrlq xmm0, 0x8d
+psrlq xmm0, 0x94
+psrlq xmm0, 0x9f
+psrlq xmm0, 0xa5
+psrlq xmm0, 0xb0
+psrlq xmm0, 0xb3
+psrlq xmm0, 0xb6
+psrlq xmm0, 0xc0
+psrlq xmm0, 0xc4
+psrlq xmm0, 0xd1
+psrlq xmm0, 0xe6
+psrlq xmm0, 0xe9
+psrlq xmm0, 0xf0
+psrlq xmm0, 0xf2
+psrlq xmm0, 0xf7
+psrlq xmm0, 0xf8
+psrlq xmm0, 0xfd
+psrlq xmm0, 8
+psrlq xmm0, xmm0
+psrlq xmm0, xmm1
+psrlq xmm1, 0x35
+psrlq xmm1, 0x59
+psrlq xmm1, 0x67
+psrlq xmm1, 0x75
+psrlq xmm1, 0x86
+psrlq xmm1, 0xbc
+psrlq xmm1, 0xc7
+psrlq xmm1, 0xd3
+psrlq xmm2, 0x77
+psrlq xmm3, 0xa2
+psrlq xmm3, 0xcb
+psrlq xmm6, 0xfb
+psrlw xmm0, 0x10
+psrlw xmm0, 0x16
+psrlw xmm0, 0x1b
+psrlw xmm0, 0x1e
+psrlw xmm0, 0x20
+psrlw xmm0, 0x2f
+psrlw xmm0, 0x32
+psrlw xmm0, 0x36
+psrlw xmm0, 0x3d
+psrlw xmm0, 0x41
+psrlw xmm0, 0x4f
+psrlw xmm0, 0x51
+psrlw xmm0, 0x58
+psrlw xmm0, 0x5f
+psrlw xmm0, 0x63
+psrlw xmm0, 0x67
+psrlw xmm0, 0x77
+psrlw xmm0, 0x7e
+psrlw xmm0, 0x88
+psrlw xmm0, 0x8f
+psrlw xmm0, 0x92
+psrlw xmm0, 0xae
+psrlw xmm0, 0xb0
+psrlw xmm0, 0xba
+psrlw xmm0, 0xcf
+psrlw xmm0, 0xd
+psrlw xmm0, 0xd2
+psrlw xmm0, 0xd5
+psrlw xmm0, 0xd7
+psrlw xmm0, 0xdd
+psrlw xmm0, 0xed
+psrlw xmm0, 0xf2
+psrlw xmm0, 0xfd
+psrlw xmm0, 0xff
+psrlw xmm0, xmm0
+psrlw xmm0, xmm1
+psrlw xmm1, 0x3c
+psrlw xmm1, 0x56
+psrlw xmm1, 0x93
+psrlw xmm1, 0xd9
+psrlw xmm1, 8
+psrlw xmm2, 0x1d
+psrlw xmm3, 0xe7
+psrlw xmm6, 0x40
+psrlw xmm6, 0xb
+psrlw xmm7, 0xbf
+psubb xmm0, xmm0
+psubb xmm0, xmm1
+psubd xmm0, xmm0
+psubd xmm2, xmm3
+psubq xmm0, xmm0
+psubq xmm0, xmm1
+psubw xmm0, xmm0
+psubw xmm0, xmm1
+punpckhbw xmm0, xmm0
+punpckhbw xmm1, xmm0
+punpckhdq xmm0, xmm0
+punpckhdq xmm1, xmm2
+punpckhqdq xmm0, xmm0
+punpckhqdq xmm1, xmm0
+punpckhwd xmm1, xmm1
+punpckhwd xmm2, xmm1
+punpcklbw xmm0, xmm0
+punpcklbw xmm1, xmm0
+punpckldq xmm1, xmm0
+punpckldq xmm1, xmm1
+punpcklqdq xmm0, xmm0
+punpcklqdq xmm2, xmm0
+punpcklwd xmm1, xmm0
+punpcklwd xmm6, xmm6
+pushfq
+pxor xmm0, xmm1
+pxor xmm1, xmm1
+rcl ah, 1
+rcl ah, 3
+rcl bh, cl
+rcl bl, cl
+rcl r14d, cl
+rcl r8w, cl
+rcl rbx, cl
+rcr ah, 1
+rcr ah, 3
+rcr bh, cl
+rcr dl, cl
+rcr r10d, cl
+rcr r10w, cl
+rcr rax, cl
+rdmsr 
+rdtsc 
+rdtscp 
+rol ah, 1
+rol ah, 3
+rol bh, cl
+rol cl, 8
+rol edx, 0x10
+rol r8w, 0x10
+rol rcx, 4
+rol rdx, cl
+ror ah, 1
+ror ah, 3
+ror bh, cl
+ror bl, 1
+ror dx, 1
+ror ebx, 1
+ror r10, cl
+ror rdx, 1
+rorx rax, rbx, 5
+sahf
+sahf 
+sar ah, 1
+sar ah, 3
+sar bh, cl
+sar bpl, 1
+sar eax, 0x10
+sar r13w, 1
+sar r14, 1
+sbb ah, 0x35
+sbb ah, al
+sbb ah, bh
+sbb al, ah
+sbb bh, 0x80
+sbb ch, cl
+sbb cl, r11b
+sbb di, cx
+sbb dl, 0x20
+sbb ebp, 0x10
+sbb edi, -0x41
+sbb r10w, 8
+sbb r15d, eax
+sbb r8, 0x40
+sbb rcx, -0x27bb4384
+sbb rdi, r8
+seta dil
+setae dil
+setb r15b
+setbe cl
+sete ah
+sete dl
+setg bl
+setge dil
+setl bl
+setle r12b
+setne bl
+setno r11b
+setnp bl
+setns r8b
+seto r13b
+setp dil
+sets sil
+sgdt [rsp-64]
+shl ah, 1
+shl ah, 3
+shl al, 6
+shl ax, 1
+shl bh, cl
+shl esi, cl
+shl r12, cl
+shl r14, 0xb
+shl r15d, 0x10
+shl sil, cl
+shlx rax, rbx, rcx
+shr ah, 1
+shr ah, 3
+shr al, 7
+shr bh, cl
+shr cx, 8
+shr ecx, 1
+shr edx, cl
+shr rbx, 0x1f
+shr rdx, cl
+sidt [rsp-64]
+sldt ax
+sldt rax
+smsw rbx
+sqrtsd xmm0, xmm1
+stc 
+str ax
+str rax
+sub ah, 0x35
+sub ah, al
+sub ah, bh
+sub al, ah
+sub bh, 0x80
+sub bl, al
+sub ch, cl
+sub cx, r13w
+sub ecx, r8d
+sub edi, -1
+sub edx, 0x10
+sub r12b, 8
+sub rax, qword ptr [rbx]
+sub rbp, -0x60
+sub rbx, 0xf373
+sub rcx, rbx
+sub si, 0x10
+test ah, 0x35
+test ah, al
+test ah, bh
+test al, ah
+test bh, 0x80
+test ch, cl
+test cl, 0
+test ecx, ecx
+test r11d, 0x398f0008
+test r9w, r12w
+test rbp, 0x40
+test rbp, rcx
+test si, 8
+test sil, sil
+tzcnt rax, rbx
+xadd ah, bl
+xchg ah, al
+xchg ah, bh
+xchg al, ah
+xchg ch, cl
+xgetbv 
+xlatb
+xor ah, 0x35
+xor ah, al
+xor ah, bh
+xor al, ah
+xor bh, 0x80
+xor bx, ax
+xor ch, cl
+xor ebx, 0x20
+xor ebx, eax
+xor r8b, 0xa8
+xor r8b, bpl
+xor rbx, qword ptr [rax]
+xor rcx, 0x84e8
+xor rcx, rdx
+xor si, 8
+xorps xmm1, xmm1
+xorps xmm1, xmm2

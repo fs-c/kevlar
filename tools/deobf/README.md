@@ -33,6 +33,39 @@ usage. The other modules are what the commands share:
 | `plugin`       | building and running the LLVM passes in `passes/`                             |
 | `origins`      | where the conditions of presumed branches come from                           |
 
+## Tests
+
+| What                         | Run with                                | Needs the samples |
+| ---------------------------- | --------------------------------------- | ----------------- |
+| mechanisms and instructions  | `mise run test`                         | no                |
+| obfuscated functions         | `mise run test`: a few fixed seeds      | no                |
+| more seeds                   | `python tests/obfuscate.py --seeds A-B` | no                |
+| real functions               | `mise run baseline`                     | yes               |
+
+`tests/test_mechanisms.py` has a small function for each thing that deobf has to get right, and
+`tests/test_instructions.py` runs the lift of each instruction form that occurs in the samples
+(`tests/forms.txt`) against Unicorn. Expected failures there are known mistakes, with the reason;
+they are strict, so whoever fixes one is told to remove the mark. `DEOBF_CODE=DIR` runs the tests
+against the package in another directory: a test for a mistake that was fixed has to fail on a
+worktree of the commit before.
+
+`tests/obfuscate.py` obfuscates the functions of `tests/programs.c` the way the protector of the
+samples does, as far as that is understood, and knows where each jump really goes. A run that goes
+where `resolve` proved that it cannot, or a lift that computes something else than the function as
+compiled, is a mistake; it then looks for the fewest transforms that still show it. What it makes
+is simpler than the samples: that everything in it is found does not mean that it is there.
+
+There is no truth for the samples (`samples/README.md`), so `tests/baseline.py` compares two
+versions: what was lost, what was gained, and where they contradict each other. A loss is a
+failure until somebody accepts it, with a reason, as it may be a wrong proof that is gone:
+
+```sh
+mise run baseline
+python tests/baseline.py accept --reason "vmcall changes registers" .build/quick.json
+```
+
+`record --set full` looks at the large functions too, which takes long.
+
 ## resolve
 
 Finds where the computed jumps and calls of an obfuscated driver go. Some protectors replace every
