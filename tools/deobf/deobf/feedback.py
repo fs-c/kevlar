@@ -9,7 +9,12 @@ everything checked, as lift does by default), reads those constants, adds them a
 jump (status "partial"), and lets resolve go on from there; and again, until a round finds
 nothing new.
 
-No target rests on LLVM alone: lift compares the address of a "partial" jump with its targets, and
+With --read, the IR is what read makes of the function, with what it takes for granted: that finds
+more, and is good for reading only. It also shows which jumps are calls: the target is a kernel
+function, from a pointer in a global or the import table, and the address on top of the stack is one
+in the function, where that returns to.
+
+Without it, no target rests on LLVM alone: lift compares the address of a "partial" jump with its targets, and
 where it is none of them calls @jump_unresolved, as before. Where LLVM proves that this cannot
 happen, the call is gone; where code found later adds a way into the jump with another target,
 the call is back, and the next round finds it. Where the last round shows that the address is
@@ -23,6 +28,7 @@ and 2 if a file cannot be read.
 """
 
 import argparse
+import collections
 import json
 import re
 import sys
@@ -30,8 +36,10 @@ from pathlib import Path
 
 import pefile
 
-from . import analysis, conditions, lift, plugin, points
+from . import abi, analysis, conditions, lift, plugin, points
+from . import read as reading
 from .image import Image
+from .semantics import IMPORTS
 
 MOST = 16  # targets of one jump
 NUMBER = re.compile(r"-?\d+$")
@@ -95,7 +103,29 @@ def look(image, path, rva):
     return open_jumps(plugin.optimize(ir, outline=False)), len(function.blocks()), function.failed
 
 
-def go_on(image, path, found, output, jobs):
+def look_reading(image, path, rva, names):
+    """As look, but of the IR that read makes; and {site: (the RVA of the callee, None for one outside,
+    where it returns to)} of the jumps that are calls."""
+    jumps = json.loads(path.read_text(encoding="utf-8"))
+    reader, ir, _ = reading.read(image, path, jumps, rva, names, looking=True)
+    definitions = dict(abi.DEFINITION.findall(ir))
+    top, left, called, starts = collections.defaultdict(set), {}, {}, set(image.functions()) | image.helpers()
+    for value, site in re.findall(r"@top_of_stack\(i64 (\S+), i64 (\d+)\)", ir):
+        top[int(site)].add(value)
+    for value, site in re.findall(r"@jump_unresolved\(i64 (\S+), i64 (\d+), i64 \S+\)", ir):
+        site, back = int(site), {int(v) - image.base for v in top[int(site)] if v.isdecimal()}
+        found = constants(definitions, value)
+        callees = {None if v - IMPORTS in image.imports else v - image.base for v in found} if found is not None else {None} if abi.LOAD.match(definitions.get(value, "")) else {0}
+        if len(callees) == len(back) == len(top[site]) == 1 and image.is_code(next(iter(back))) and (None in callees or image.is_first_code(next(iter(callees))) and callees <= starts):
+            called[site] = callees.pop(), back.pop()
+            left.setdefault(site, set())
+            continue
+        known = left.get(site, set())
+        left[site] = None if found is None or known is None else known | found
+    return left, len(reader.blocks()), reader.failed, called
+
+
+def go_on(image, path, found, output, jobs, called=None):
     """Adds {site: targets} to a file's analysis, lets resolve go on, and writes the result."""
     old = json.loads(path.read_text(encoding="utf-8"))
     resolver = analysis.load(image, path)
@@ -103,7 +133,7 @@ def go_on(image, path, found, output, jobs):
     changed = resolver.go_on({
         leader: targets for leader, block in resolver.blocks.items()
         if block.kind == "jump" and (targets := found.get(block.site))
-    }, jobs)
+    }, jobs, {leader: called[block.site] for leader, block in resolver.blocks.items() if block.kind == "jump" and block.site in (called or {})})
     if old.get("conditions"):
         conditions.find(resolver, jobs, changed)
     analysis.save(resolver, output)
@@ -131,17 +161,23 @@ def main(argv=None):
     parser.add_argument("driver")
     parser.add_argument("jumps", type=Path)
     parser.add_argument("rva", type=lambda v: int(v, 16))
+    parser.add_argument("--read", action="store_true", help="find them in what read makes of the function: good for reading only")
+    parser.add_argument("--names", type=Path, action="append", default=[], metavar="FILE", help="names of functions and globals, as for read; repeatable")
     parser.add_argument("--rounds", type=int, default=10)
     parser.add_argument("--jobs", type=int, default=1)
     parser.add_argument("-o", "--output", type=Path, required=True)
     args = parser.parse_args(argv)
     try:
         image = Image(args.driver)
+        names = {**{at: name for at, name in image.imports.items() if name}, **reading.load_names(args.names)[0]}
         args.output.write_text(args.jumps.read_text(encoding="utf-8"), encoding="utf-8")
         for number in range(1, args.rounds + 1):
-            left, blocks, failed = look(image, args.output, args.rva)
+            left, blocks, failed, called = look_reading(image, args.output, args.rva, names) if args.read else (*look(image, args.output, args.rva), {})
             known = json.loads(args.output.read_text(encoding="utf-8"))["jumps"]
             found = {}
+            for site, (callee, back) in sorted(called.items()):
+                left.pop(site)
+                print(f"round {number}: {site:#x} calls {'a function outside' if callee is None else hex(callee)}, which returns to {back:#x}")
             for site, values in sorted(left.items()):
                 targets = {v - image.base for v in values or ()}
                 new = targets - set(known.get(hex(site), {}).get("targets", ()))
@@ -151,11 +187,11 @@ def main(argv=None):
                     continue  # the switch of lift that no value gets past
                 print(f"round {number}: {site:#x} " + (f"goes to {' '.join(map(hex, sorted(targets)))}" if targets else "is open"))
             print(f"round {number}: {blocks} blocks, {len(failed)} not lifted, {len(left)} jumps open, {len(found)} with new targets", flush=True)
-            if not found:
+            if not found and not called:
                 open_sites = close(args.output, left, image.base)
                 print(f"left open: {' '.join(map(hex, open_sites)) or 'none'}")
                 return int(bool(open_sites))
-            added = go_on(image, args.output, found, args.output, args.jobs)
+            added = go_on(image, args.output, found, args.output, args.jobs, called)
             print(f"round {number}: resolve went on: {added} new blocks", flush=True)
     except (OSError, ValueError, pefile.PEFormatError) as error:
         print(error, file=sys.stderr)

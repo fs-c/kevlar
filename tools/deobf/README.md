@@ -463,6 +463,30 @@ It is for functions like this one, and not what keeps most others open: in a sam
 entries of up to 120 blocks, it settles 7 of 272 open jumps. Those mostly go where a value from a
 stack slot or a register from before a call says.
 
+### feedback --read
+
+What keeps those open is mostly a call in disguise: the code pushes the address to go on at, and
+jumps to a kernel function through its pointer. `resolve` knows neither the callee nor where it
+returns, and the function seems to end after a few blocks. With `--read`, `feedback` looks at what
+`read` makes of the function instead, which also shows what is on top of the stack at an open jump:
+a jump to a kernel function, or to a function of the driver's own code, with an address in the
+function there is a call that returns to it.
+
+```sh
+mise exec -- python -m deobf resolve --json jumps.json ../../build/driver.sys 0xaced
+mise exec -- python -m deobf feedback --read --names names.tsv -o more.json ../../build/driver.sys jumps.json 0xaced
+```
+
+```
+round 1: 0x18853 calls a function outside, which returns to 0xafdc
+round 1: 3 blocks, 0 not lifted, 0 jumps open, 0 with new targets
+round 1: resolve went on: 22 new blocks
+```
+
+0xaced looked like 3 blocks, and has more than 145. The targets rest on what `read` takes for
+granted, so the result is for `read`, and not for `lift`. Start from a file of that function alone: in
+one with many entries, what callers of its blocks do not agree on (rsp, mostly) is unknown, and stays so.
+
 ## origins
 
 Where the condition of each presumed branch comes from: lifts the function, runs `-O2`, and
@@ -740,6 +764,8 @@ What it takes to be so, where `lift` would prove or check it:
   addresses that it is found to have in the course of simplifying is that of a local: then `read`
   starts over with it.
 - Kernel functions write as much through their pointers as `SIZES` in `locals.py` says.
+- A jump that `resolve` left open, with rsp as at the entry, to a function or through a pointer to one
+  is a tail call, and written as a call whose result is returned.
 - What a function returns is no result, if on some way it is what was left in the register. If it is
   a value with another low byte put into it, that byte is the result.
 - The result of a callee has 32 bits, if nothing looks at more of it than to return it. The output

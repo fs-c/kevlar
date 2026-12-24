@@ -44,6 +44,8 @@ class Reader(lift.Function):
         self.pieces, self.inside = pieces or {}, False  # inside: written as a piece, into what calls it
         self.names = names  # {rva: name} of functions and globals
         self.trusted = self.convention = True
+        self.looking = False  # for feedback, which needs to know what is on top of the stack at an open jump
+        self.pointers, self.tails, self.site_of_jump = {}, {}, None  # what pointers() and left_to() found in the IR before
         self.returns = []  # the sites of `ret` with an address that resolve does not know
         self.results = self.own_results()  # the registers it gives results in, if it has a convention of its own
 
@@ -81,9 +83,19 @@ class Reader(lift.Function):
         return self.names.get(rva, name), max(used, default=0) if read is not None else None
 
     def call(self, name, *arguments, keep=("rsp", "gs"), site=None, sync=None):
+        if name == "tail_call" or name == "jump_unresolved" and self.site_of_jump in self.tails:
+            return self.leave(arguments[0], self.tails.get(self.site_of_jump))
         if name == "jump_unresolved":  # with all registers, it would make all that is left in them of use
-            self.declare(f"declare void @{name}(i64, i64) nounwind")
-            self.emit(f"call void @{name}({', '.join(f'i64 {a}' for a in arguments)})")
+            v = self.value()
+            self.emit(f"{v}.s = load i64, ptr %slot.rsp")
+            self.emit(f"{v} = sub i64 {v}.s, %rsp.entry")
+            if self.looking:
+                self.emit(f"{v}.p = getelementptr i8, ptr @ram, i64 {v}.s")
+                self.emit(f"{v}.top = load i64, ptr {v}.p")
+                self.declare("declare void @top_of_stack(i64, i64) nounwind")
+                self.emit(f"call void @top_of_stack(i64 {v}.top, i64 {arguments[1]})")
+            self.declare(f"declare void @{name}(i64, i64, i64) nounwind")
+            self.emit(f"call void @{name}({', '.join(f'i64 {a}' for a in (*arguments, v))})")
             return
         if name == "unexpected_end":  # what follows is `unreachable`
             return
@@ -135,6 +147,21 @@ class Reader(lift.Function):
             if register not in keep and register != "rax":
                 local, t, _ = self.slot(register)
                 self.emit(f"store {t} {self.opaque(t, 'left_by_call', self.number, lift.REGISTERS.index(register))}, ptr {local}")
+
+    def leave(self, target, callee=None):
+        """A jump to another function: a call of it, whose result is the function's."""
+        v = self.value()
+        self.emit(f"{v}.s = load i64, ptr %slot.rsp")
+        self.emit(f"{v} = add i64 {v}.s, 8")  # where it was before the call of this function
+        self.emit(f"store i64 {v}, ptr %slot.rsp")
+        name, arguments = ("call_indirect", (target, self.site_of_jump)) if callee is None else (f"sub_{callee:x}", (f"sub_{callee:x}",))
+        self.call(name, *arguments, site=self.site_of_jump)
+        if self.inside:
+            self.emit("br label %returned")
+        else:
+            v = self.value()
+            self.emit(f"{v} = load i64, ptr %slot.rax")
+            self.emit(f"ret i64 {v}")
 
     def system(self, insn):
         """An instruction of the system, with what it reads, and what it leaves in what it writes."""
@@ -214,7 +241,7 @@ class Reader(lift.Function):
         """The IR."""
         body, pieces = self.body(), []
         for piece in self.pieces.values():
-            piece.pointers = self.pointers
+            piece.pointers, piece.tails = self.pointers, self.tails
             pieces += piece.as_piece()
             self.declared |= piece.declared
         self.lines = []
@@ -236,6 +263,7 @@ class Reader(lift.Function):
         return list(self.blocks())
 
     def terminate(self, leader, block, machine, last):
+        self.site_of_jump = block.site
         known = self.jumps["jumps"].get(hex(block.site))
         if block.kind == "ret" and not (known and known["targets"]):
             if known:  # by a stack pointer that is not known: from a chunk they are, as it pushes the address
@@ -284,15 +312,16 @@ def simplify(ir, entry, callees=None, image=None):
 def consistent(start, name, callees=None, image=None):
     """(the IR after settle(), the tests presumed, the Doubts left): once with every address that is
     not understood taken to be elsewhere, then again for as long as some turn out to be of the frame."""
-    facts, buffers, corrected = {}, [], set()
+    facts, buffers, corrected, pointed = {}, [], set(), set()
     # Names that stay the same: LLVM counts those without one anew.
     start = re.sub(r"^(\d+):", r"n.\1:", re.sub(r"%(\d+)\b", r"%n.\1", start), flags=re.M)
     watch = locals.watched(start, name, RSP)
     for number in range(ATTEMPTS):
         presumed, doubts = {}, locals.Doubts(facts)
-        ir = settle(locals.known(start, name, facts, buffers, watch), name, presumed, (), doubts, callees, image)
+        ir = settle(locals.known(start, name, facts, buffers, watch, pointed), name, presumed, (), doubts, callees, image)
         # With the buffers that calls get apart from what else is on the stack, more of that is known after a call.
         ir, apart = locals.split(ir, name, RSP, last=False)
+        pointed |= locals.pointed_to(locals.split_function(ir, name)[1], RSP)
         if apart:
             ir = settle(plugin.optimize(ir, outline=False), name, presumed, (), doubts, callees, image)
         found, buffers = buffers, locals.joined([*buffers, *locals.buffers_of(ir, name)])
@@ -358,7 +387,7 @@ def shape(ir):
     return re.sub(r"%[\w.$-]+", lambda m: names.setdefault(m[0], f"%{len(names)}"), ir)
 
 
-def read(image, path, jumps, entry, names, pieces=()):
+def read(image, path, jumps, entry, names, pieces=(), looking=False):
     """(the Reader, the IR for reading, the tests presumed). pieces: files of jumps, from resolve or
     points, of pieces of the protector that the function calls."""
     found = {}
@@ -367,11 +396,12 @@ def read(image, path, jumps, entry, names, pieces=()):
         for rva in data["entries"]:
             found[rva] = Reader(image, analysis.load(image, file), data, rva, names, found)
     reader = Reader(image, analysis.load(image, path), jumps, entry, names, found)
+    reader.looking = looking
     pointed = {rva: name.split("!")[-1] for rva, name in names.items() if name and not image.is_code(rva)}  # pointers to functions, among them
     callees = {at + rva: (name, ARITY.get(name)) for rva, name in pointed.items() for at in (image.base, IMPORTS)}
     ir, presumed = simplify(reader.for_reading(), entry, callees, image)
-    reader.pointers = pointers(image, ir)
-    if reader.pointers:  # again, now that it is known what the computed calls call, and so take
+    reader.pointers, reader.tails = pointers(image, ir), left_to(image, ir)
+    if reader.pointers or reader.tails:  # again, now that it is known what the computed calls call, and so take
         ir, presumed = simplify(reader.for_reading(), entry, callees, image)
     return reader, ir, presumed
 
@@ -522,11 +552,28 @@ def goes_through(image, rva):
 def pointers(image, ir):
     """{site: the RVA of the global, or import table slot, that the target of a computed call is loaded from}"""
     definitions, out = dict(abi.DEFINITION.findall(ir)), {}
-    for value, site in re.findall(r'@call_pointer\(i64 (\S+), i64 (\d+)', ir):
+    for value, site in re.findall(r'@(?:call_pointer|jump_unresolved)\(i64 (\S+), i64 (\d+)', ir):
         load = abi.LOAD.match(definitions.get(value, ""))
         slot = int(value) - IMPORTS if value.isdecimal() else None  # what an import table slot holds, in the lift
         out.setdefault(int(site), set()).add(int(load.group(1)) - image.base if load else slot if slot in image.imports else None)
     return {site: where.pop() for site, where in out.items() if len(where) == 1 and None not in where}
+
+
+def left_to(image, ir):
+    """{site: the RVA of the function, None for one whose address is in a global or the import table} of
+    the jumps that resolve left open and that leave for another function, with rsp as it was at the entry."""
+    definitions, out, starts = dict(abi.DEFINITION.findall(ir)), {}, None
+    for value, site, moved in re.findall(r"@jump_unresolved\(i64 (\S+), i64 (\d+), i64 (\S+)\)", ir):
+        to = None
+        if value.isdecimal():
+            starts = set(image.functions()) | image.helpers() if starts is None else starts
+            to = int(value) - image.base
+            known = to in starts and image.is_first_code(to) or int(value) - IMPORTS in image.imports
+            to = to if to in starts else None
+        else:
+            known = abi.LOAD.match(definitions.get(value, ""))
+        out.setdefault(int(site), set()).add((to, bool(known) and moved == "0"))
+    return {site: next(iter(found))[0] for site, found in out.items() if len(found) == 1 and next(iter(found))[1]}
 
 
 if __name__ == "__main__":

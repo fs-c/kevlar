@@ -197,6 +197,8 @@ class Resolver:
         return self.callee_effects(target)
 
     def callee_effects(self, target):
+        if target is None:  # a function outside, called through a pointer: by the calling convention
+            return True, frozenset(CALLEE_SAVED)
         if self.summaries is None:
             from .summaries import Summaries
             self.summaries = Summaries(self.image, self.timeout, self.presume)
@@ -539,7 +541,7 @@ class Resolver:
         if self.blocks[leader].kind != "jump" or len(targets) != 1 or not self.returns:
             return None
         if self.starts is None:
-            self.starts = set(self.image.functions())
+            self.starts = set(self.image.functions()) | self.image.helpers()
         callee = targets[0]
         facts = self.facts.get(leader)
         if callee not in self.starts or callee in self.entries or facts is None or facts.rsp is None:
@@ -1017,10 +1019,11 @@ class Resolver:
             paths = longer
         return found
 
-    def go_on(self, partial, jobs=1):
+    def go_on(self, partial, jobs=1, called=None):
         """Goes on from what a loaded Resolver has, with targets of some computed jumps that
         feedback found, by leader. The leaders of the blocks that are new or whose Facts changed:
-        what was found with the Facts of the others still holds."""
+        what was found with the Facts of the others still holds. called: {leader: (the
+        callee, None for one outside, where it returns to)} of the jumps that feedback found to be calls."""
         facts = dict(self.facts)
         for point in self.results:
             self.used[point] = facts.get(point[0])
@@ -1028,6 +1031,10 @@ class Resolver:
         for leader in self.sides:
             self.used[leader] = facts.get(leader)
         self.sided_reached.update(self.sides)
+        for leader, (callee, back) in (called or {}).items():
+            self.tailcalls[leader] = callee, back
+            self.results[leader, len(self.block(leader).insns) - 1] = [] if callee is None else [callee], "proven"
+            self.add(leader, back)
         for leader, targets in partial.items():
             self.partial[leader] = targets = sorted({*targets, *self.partial.get(leader, ())})
             self.results[leader, len(self.block(leader).insns) - 1] = targets, "partial"

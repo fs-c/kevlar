@@ -35,7 +35,7 @@ FRAME = 0x4000  # bytes below rsp at the entry
 ABOVE = 0x28  # and above it: the return address, and where a function may save its arguments
 STACK = ("%frame", "%scratch")  # both with offsets from rsp at the entry - FRAME
 MARK = "  call void @touches_locals(ptr %frame)"
-NEEDED = ("declare void @touches_locals(ptr captures(none)) nounwind", "@uninitialized = external constant [0 x i8]", "declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)",
+NEEDED = ("declare void @touches_locals(ptr captures(none)) nounwind", "declare void @escapes(ptr) nounwind willreturn memory(inaccessiblemem: write)", "@uninitialized = external constant [0 x i8]", "declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)",
           "declare i64 @at_entry.i64(i64) nounwind willreturn memory(none)", "@arguments = external global [0 x i8]")
 ARGUMENTS = 8  # where those start, above rsp at the entry
 MOST_ARGUMENTS = 32
@@ -370,14 +370,18 @@ def with_stack(out):
     return out
 
 
-def with_buffers(out, buffers):
-    """The lines of a function, with an alloca for each (first offset in %frame, the one after its last)."""
+def with_buffers(out, buffers, pointed=()):
+    """The lines of a function, with an alloca for each (first offset in %frame, the one after its last).
+    pointed: offsets whose address is in memory, though LLVM knows it as a number only: any call may
+    read and write there."""
     names = {f"%local_{FRAME - start:x}" for start, _ in buffers}
     out = [line for line in out if not any(line.startswith(f"  {v} = alloca") or "@uninitialized" in line and f" {v}," in line for v in names)]
     at = first_block(out)
     for start, end in buffers:
         local = f"%local_{FRAME - start:x}"
         out[at:at] = [f"  {local} = alloca [{end - start} x i8], align 16", f"  call void @llvm.memcpy.p0.p0.i64(ptr align 16 {local}, ptr align 1 @uninitialized, i64 {end - start}, i1 false)"]
+        if any(start <= at < end for at in pointed) and not any(f"@escapes(ptr {local})" in line for line in out):
+            out[at + 2 : at + 2] = [f"  call void @escapes(ptr {local})"]
     return out
 
 
@@ -409,13 +413,13 @@ def watched(ir, name, rsp):
     return list(out)
 
 
-def known(ir, name, facts, buffers=(), watch=()):
+def known(ir, name, facts, buffers=(), watch=(), pointed=()):
     """The IR with the addresses of facts in the frame, each with a check for verdicts(), and with buffers.
     Those to watch get one too: LLVM may put another in place of one, and its name is gone."""
     if not facts and not buffers and not watch:
         return ir
     before, lines, after = split_function(ir, name)
-    lines = with_buffers(lines, buffers)
+    lines = with_buffers(lines, buffers, pointed)
     place = lambda offset: "ptr {}, i64 {}".format(*homes.home(offset, -FRAME))
     homes = Addresses(lines, "\0")
     out, tag, numbers = [], next(SERIAL), {key: number for number, key in enumerate(facts)}
@@ -737,6 +741,11 @@ def split(ir, name, rsp, last=True):
                     size = int(parts[2].split()[-1])
                 given[offset] = max(given.get(offset, 0), size)
                 (filled if m[1] in ("memset", "memcpy", "memmove") else whole).add(offset)
+    whole_addresses = Addresses(lines, rsp)
+    pointed = {at for at in pointed_to(lines, rsp, [(start, start + size) for start, size in given.items()]) if not any(start <= at < start + max(size, 1) for start, size in given.items())
+               and not any(start < at < end for _, start, end in addresses.buffers)}
+    given.update(dict.fromkeys(pointed, 0))
+    whole |= pointed
     parts = {start for start in filled - whole}
     found = [addresses.pointer(m[1]) for line in lines if (m := DEFINITION.match(line)) and m[2].startswith("getelementptr")]
     indexed = {offset for base, terms, offset in found if base == "%frame" and terms}
@@ -751,8 +760,10 @@ def split(ir, name, rsp, last=True):
         else:
             buffers.append([start, start + size])
     tag = next(SERIAL)
-    out, whole_addresses = [], Addresses(lines, rsp)
+    out = []
     for line in lines:
+        if "@escapes(" in line and last:
+            continue
         if "@touches_locals(" in line:
             if out and "@touches_locals(" in out[-1]:
                 continue  # one is enough
@@ -778,7 +789,21 @@ def split(ir, name, rsp, last=True):
                 line = f"  {m[1]} = getelementptr i8, ptr {p}, i64 {offset - home[0]}"
         out.append(line)
     old = {(start, end) for _, start, end in addresses.buffers}
-    return before + "\n".join(with_buffers(out, buffers)) + "\n" + after, sum((start, end) not in old for start, end in buffers)
+    return before + "\n".join(with_buffers(out, buffers, () if last else pointed)) + "\n" + after, sum((start, end) not in old for start, end in buffers)
+
+
+def pointed_to(lines, rsp, buffers=()):
+    """The offsets in %frame of what a buffer or a global points to, as the characters of a UNICODE_STRING."""
+    addresses, frames, out = Addresses(lines, "\0"), Addresses(lines, rsp), set()
+    inside = [(start, end) for start, end in buffers] + [(start, end) for _, start, end in addresses.buffers]
+    for line in lines:
+        m = re.match(r"\s+store i64 (%[\w.$-]+), ptr (%[\w.$-]+)", line)
+        found = m and frames.of_rsp(*frames.integer(m[1]))
+        if found and not found[0] and 0 <= FRAME + found[1] < FRAME:
+            base, terms, offset = addresses.pointer(m[2])
+            if base == "@ram" and not frames.of_rsp(terms, offset) or base == "%frame" and not terms and any(start <= offset < end for start, end in inside):
+                out.add(FRAME + found[1])
+    return out
 
 
 def smaller(line, addresses, number):

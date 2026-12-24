@@ -70,3 +70,16 @@ def characters(n, size):
     """The characters that a number of 4 or 8 bytes is, or None."""
     text = (n % 2 ** (8 * size)).to_bytes(size, "little")
     return text.decode() if size >= 4 and re.fullmatch(rb"[A-Za-z0-9_. :\\/-]+", text) and re.search(rb"[A-Za-z_]{2}", text) and not re.fullmatch(rb"[0-9 .]+", text) else None
+
+
+def written(data):
+    """Bytes as a string of C, if they are text of some length: with one byte for a character, or two."""
+    wide = len(data) >= 8 and len(data) % 2 == 0 and not any(data[1::2])
+    text = data[::2] if wide else data
+    end = len(text.rstrip(b"\0"))
+    if end < 4 or not all(32 <= c < 127 for c in text[:end]):
+        return None
+    zeros = len(text) - end - 1  # C adds one
+    if zeros > (1 if wide else 7):
+        return None
+    return ("L" if wide else "") + '"' + text[:end].decode().replace("\\", "\\\\").replace('"', '\\"') + "\\0" * max(zeros, 0) + '"'

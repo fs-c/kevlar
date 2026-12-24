@@ -42,6 +42,7 @@ class Image:
             for s in pe.sections
         ]
         # Sections that are empty in the file are there to be filled when the program runs.
+        self.helpers_found = None
         self.empty = [range(s.VirtualAddress, s.VirtualAddress + s.Misc_VirtualSize) for s in pe.sections if s.SizeOfRawData == 0]
         self.imports = self.find_imports(pe, Path(f"{path}.pointers.tsv"))
         self.cs = Cs(CS_ARCH_X86, CS_MODE_64)
@@ -128,6 +129,31 @@ class Image:
 
     def is_code(self, rva):
         return bool(self.flags(rva) & 0x20000000)
+
+    def helpers(self):
+        """The functions in the first section of code that .pdata does not list, as they change neither
+        rsp nor a register that they have to keep (the check of the stack cookie, memset): those that
+        two or more calls go to, from functions that it lists, and that begin after padding or a ret."""
+        if self.helpers_found is None:
+            low, high = next(((low, high) for low, high, flags in self.sections if flags & 0x20000000), (0, 0))
+            counted, listed = {}, self.functions()
+            for start, size in listed.items():
+                if low <= start < high:
+                    code = self.data[start : start + size]
+                    at = code.find(b"\xe8")
+                    while 0 <= at <= len(code) - 5:
+                        to = start + at + 5 + struct.unpack_from("<i", code, at + 1)[0]
+                        if low < to < high and to not in listed and self.data[to - 1] in (0xCC, 0xC3, 0x90, 0x00) and code[at + 5 : at + 6] != b"\xff":
+                            counted.setdefault(to, set()).add(start + at)
+                        at = code.find(b"\xe8", at + 1)
+            inside = lambda rva: any(start < rva < start + size for start, size in listed.items())
+            self.helpers_found = {to for to, sites in counted.items() if len(sites) > 1 and not inside(to) and self.insn(to)}
+        return self.helpers_found
+
+    def is_first_code(self, rva):
+        """Whether it is in the first section of code: the driver's own, before what a protector adds."""
+        low, high = next(((low, high) for low, high, flags in self.sections if flags & 0x20000000), (0, 0))
+        return low <= rva < high
 
     def is_constant(self, rva):
         flags = self.flags(rva)

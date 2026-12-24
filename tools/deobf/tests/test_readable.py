@@ -185,3 +185,38 @@ def test_an_array_is_no_number(program):  # `table == 0` would compare its addre
     text = program(function("f", body) + ".data\ntable: .quad 1, 2, 3\none: .quad 5\n").shown("f")
     name = re.search(r"u64 (\w+)\[\];", text)[1]
     assert f"{name}[0]" in text and f"{name}[rcx]" in text and not re.search(rf"\b{name}\b(?!\[)", text) and re.search(r"^u64 \w+;  //", text, re.M)
+
+
+# A slot of an import table, as a linker leaves it.
+SLOT = '.section .rdata,"dr"\nname: .asciz "xxencrypted"\n.p2align 3\nend: .quad 0\nslot: .long name@IMGREL\n.long 0\n.quad 0\n'
+
+
+def test_an_import_that_is_put_back_is_not_shown(program):
+    body = "sub rsp, 0x28\n mov rax, [rip + slot]\n mov [rip + slot], rax\n mov ecx, 5\n call [rip + slot]\n mov [rip + other], rax\n add rsp, 0x28\n ret"
+    text = program(function("f", body) + SLOT + ".data\nother: .quad 0\n").shown("f", {"slot": "Sleep", "other": "g_Other"})
+    assert "Sleep(5" in text and "Sleep = " not in text and "0x7e" not in text
+
+
+def test_text_that_is_put_together_on_the_stack(program):
+    text = "RtlInit"
+    wide = (text + "\0").encode("utf-16-le")
+    stores = "".join(f" mov rax, {int.from_bytes(wide[k:k + 8], 'little'):#x}\n mov [rsp + {0x20 + k:#x}], rax\n" for k in range(0, 16, 8))
+    p = program(function("f", f"sub rsp, 0x48\n{stores} lea rcx, [rsp + 0x20]\n call [rip + use]\n add rsp, 0x48\n ret") + ".data\nuse: .quad 0")
+    assert re.search(r'memcpy\(local_\w+, L"RtlInit", 0x10\);', p.shown("f", {"use": "Use"}))
+
+
+def test_characters_that_a_string_on_the_stack_points_to(program):  # they are read by the callee, by way of the string
+    body = "sub rsp, 0x58\n mov rax, 0x64636261\n mov [rsp + 0x40], rax\n lea rax, [rsp + 0x40]\n mov dword ptr [rsp + 0x20], 0x50004\n mov [rsp + 0x28], rax\n lea rcx, [rsp + 0x20]\n call [rip + use]\n add rsp, 0x58\n ret"
+    text = program(function("f", body) + ".data\nuse: .quad 0").shown("f", {"use": "MmGetSystemRoutineAddress"})
+    assert '"abcd' in text and "escapes" not in text
+
+
+def test_a_jump_out_through_a_pointer_is_a_call(program):
+    p = program(function("f", "mov edx, 7\n mov rax, [rip + there]\n add rax, r8\n sub rax, r8\nsite: jmp rax") + ".data\nthere: .quad 0\n")
+    p.resolve("f")
+    assert "Report(rcx, 7, r8, r9);" in p.shown("f", {"there": "Report"})
+
+
+def test_functions_that_the_unwind_data_does_not_list(program):  # as they save nothing
+    p = program(function("f", "sub rsp, 0x28\n call g\n call g\n call h\n add rsp, 0x28\n ret") + "ret\ng: mov eax, 1\n ret\nh: mov eax, 2\n ret\n")
+    assert p.symbols["g"] not in p.image.functions() and p.image.helpers() == {p.symbols["g"]}  # h: one call only

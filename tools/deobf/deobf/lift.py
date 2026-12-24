@@ -1357,6 +1357,12 @@ class Function:
             # A jump to the start of a function with the address that the call of a chunk
             # pushed on top of the stack: a call of it, which returns there.
             callee, back = self.resolver.tailcalls[leader]
+            if callee is None:  # a function outside, called through a pointer
+                node = machine.target(last)
+                machine.move_rsp(8)
+                self.call("call_indirect", self.segment(machine, node), last.rva, keep=("rsp", "gs", *CALLEE_SAVED), site=last.rva)
+                self.emit(f"br label %b_{back:x}")
+                return
             machine.move_rsp(8)  # the callee's ret pops it
             self.segment(machine)
             keep, site, sync = self.callee_checks(callee, last.rva)

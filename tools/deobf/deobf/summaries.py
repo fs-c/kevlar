@@ -157,6 +157,11 @@ class Summaries:
                     return False, f"the jump at {block.site:#x} is {status}"
             if leader in resolver.tailcalls:
                 callee = resolver.tailcalls[leader][0]
+                if callee is None:
+                    if not unknown:
+                        return False, f"the jump at {block.site:#x} calls a place that is not known"
+                    out.append((leader, block.insns[-1], "unknown"))
+                    continue
                 ok, why = question(callee)
                 if not ok:
                     return False, f"the jump at {block.site:#x} to {callee:#x}: {why}"
@@ -398,6 +403,8 @@ def block_pieces(self, resolver, leader, callees):
         used |= variables_of(machine, [machine.ctx.getRegisterAst(machine.ctx.registers.rip)])
     pieces.append(("segment", used, outputs))
     if kind == "jump" and leader in resolver.tailcalls:
+        if resolver.tailcalls[leader][0] is None:
+            raise ValueError(f"the call at {block.site:#x}")
         pieces.append(("call", resolver.tailcalls[leader][0]))
     return pieces
 

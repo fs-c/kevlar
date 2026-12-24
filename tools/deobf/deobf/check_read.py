@@ -176,12 +176,19 @@ class Original(trace.Run):
         if self.resume is not None:
             return self.after_call()
         if address != trace.BACK and self.end is None:
-            self.calls.append(("tail call", address, None, rsp))
-            self.end = "left"
+            self.leave(address, rsp)
         self.end = self.end or "returned"
         return address
 
+    def leave(self, target, rsp):
+        self.calls.append(("tail call", target, [self.uc.reg_read(trace.REGISTER[r]) for r in ARGUMENTS], rsp))
+        self.end = "left"
+
     def went(self, insn, rva):
+        if insn.rva in self.callees.reader.tails and insn.mnemonic == "jmp" and not self.inside:
+            self.leave(self.image.base + rva, self.uc.reg_read(trace.REGISTER["rsp"]))
+            self.uc.emu_stop()
+            return
         was = self.inside
         super().went(insn, rva)
         if was or not self.inside or self.end is not None:
@@ -341,7 +348,8 @@ def differences(image, names, want, got, results, state, bits=64):
     local = lambda v: STACK <= v < STACK + 0x100000
     if got.end in STOPS:
         return out  # what comes then is open, and the heading says so
-    if got.end != want.end:
+    left = want.end == "left" and got.end == "returned" and len(want.calls) == len(got.calls)  # it is written as a call whose result is returned
+    if got.end != want.end and not left:
         out.append(f"{got.end}, but the function {want.end}")
     for number, (call, (name, given)) in enumerate(zip(want.calls, got.calls)):
         target = call[1]

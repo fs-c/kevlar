@@ -13,6 +13,7 @@ from collections import defaultdict, namedtuple
 from . import kinds, lift, named, prototypes, shared, structs as structures
 from .linear import to_signed
 from .locals import RETURN, split_function
+from .semantics import IMPORTS
 
 # What the kernel's routines give back and take, as far as it helps to read a call.
 MAJOR = {0: "IRP_MJ_CREATE", 2: "IRP_MJ_CLOSE", 3: "IRP_MJ_READ", 4: "IRP_MJ_WRITE", 14: "IRP_MJ_DEVICE_CONTROL", 15: "IRP_MJ_INTERNAL_DEVICE_CONTROL"}
@@ -1066,11 +1067,62 @@ class Printer:
         source = self.ops.get(op.args[1]) if op.kind == "store" else None
         return (op.args[0], source.args[0], width(op.type)) if source and source.kind == "load" and op.args[1] in self.inline else None
 
+    def characters_in(self, block):
+        """{store: the text that it and others next to it write to a local, None for those others}:
+        characters that a function puts together on the stack, a few at a time."""
+        out, run = {}, {}  # run: {local: {offset: (store, bytes)}} of the stores since something else may have read it
+        def end():
+            for base, stores in run.items():
+                data, at, keys = b"", None, []
+                for offset in [*sorted(stores), None]:
+                    if offset is None or at is not None and offset != at + len(data):
+                        if at is not None and (text := named.written(data)):
+                            last = max(keys, key=order.__getitem__)
+                            out.update({key: None for key in keys})
+                            out[last] = base, at, len(data), text
+                        data, at, keys = b"", None, []
+                    if offset is not None:
+                        at = offset if at is None else at
+                        data += stores[offset][1]
+                        keys.append(stores[offset][0])
+            run.clear()
+        order = {key: n for n, key in enumerate(self.blocks[block])}
+        for key in self.blocks[block]:
+            op = self.ops[key]
+            if op.kind == "store":
+                base, terms, constant = self.address(op.args[0])
+                size = width(op.type)
+                if base in self.locals and not terms and not self.locals[base] and re.fullmatch(r"-?\d+", op.args[1]):
+                    stores = run.setdefault(base, {})
+                    if any(at < constant + size and constant < at + len(data) for at, (_, data) in stores.items()):
+                        end()
+                        stores = run.setdefault(base, {})
+                    stores[constant] = key, (int(op.args[1]) % 2 ** (8 * size)).to_bytes(size, "little")
+                elif base in run or base not in self.locals and base != "@ram":
+                    end()
+            elif op.kind == "load" and self.address(op.args[0])[0] in run or op.kind in ("call", "raw") and self.effect(key):
+                end()
+        end()
+        return out
+
+    def puts_back_an_import(self, op):
+        """Whether a store writes to a slot of the import table what is there: protected code does."""
+        base, terms, constant = self.address(op.args[0])
+        slot = constant - self.image.base if self.image and base == "@ram" and not terms else None
+        return slot in getattr(self.image, "imports", ()) and op.args[1] == str(IMPORTS + slot)
+
     def statements(self, block):
-        out, copied = [], None
+        out, copied, written = [], None, self.characters_in(block)
         for key in self.blocks[block]:
             op = self.ops[key]
             if key not in self.wanted or key in self.inline or op.kind in ("phi", "local"):
+                continue
+            if op.kind == "store" and not self.strict and self.puts_back_an_import(op):
+                continue
+            if key in written and not self.strict:
+                if written[key]:
+                    base, at, size, text = written[key]
+                    out.append(f"memcpy({self.local_names[base] if not at else f'&{self.local_names[base]}[{self.constant(str(at))}]'}, {text}, {self.constant(str(size), 'i32')});")
                 continue
             copied_now = self.copy(key)
             if copied and copied_now:
