@@ -292,8 +292,14 @@ def settle(ir, name, presumed, spare, doubts=None):
     steps = (lambda ir: locals.to_frame(ir, name, RSP, doubts), lambda ir: locals.reloads(ir, name, RSP),
              lambda ir: sets.conditions(ir, name), lambda ir: junk.tests(ir, name, presumed, spare), lambda ir: tables.choices(ir, name),
              lambda ir: adders.sums(ir, name),
-             lambda ir: adders.copies(ir, name), lambda ir: adders.shuffled(ir, name), lambda ir: linear.simplify(ir, name), lambda ir: proved.simplify(ir, name))
-    return run(ir, steps * ROUNDS, len(steps))
+             lambda ir: adders.copies(ir, name), lambda ir: adders.shuffled(ir, name), lambda ir: linear.simplify(ir, name))
+    for _ in range(ROUNDS):
+        ir = run(ir, steps * ROUNDS, len(steps))
+        after = run(ir, (lambda ir: proved.simplify(ir, name),), 2)  # takes long, so only of what the others leave
+        if shape(after) == shape(ir):
+            break
+        ir = after
+    return ir
 
 
 def finish(ir, name, presumed, spare):

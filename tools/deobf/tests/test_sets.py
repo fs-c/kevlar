@@ -91,3 +91,13 @@ def test_range_of_a_byte(body):
     assert changed and agrees(body, out, range(300))
     again = plugin.optimize(out, outline=False)
     assert len(re.findall(" = icmp ", again)) == 1 and sets.conditions(again, "sub_1000")[1] == 0  # and it stays
+
+
+def test_value_that_the_lowest_set_bit_is_looked_for_in():
+    lines, last = [], "0"
+    for k in range(63, -1, -1):
+        lines += [f"  %a{k} = and i64 %rcx, {(1 << k) - (2**64 if k == 63 else 0)}", f"  %c{k} = icmp eq i64 %a{k}, 0", f"  %s{k} = select i1 %c{k}, i64 {last}, i64 {k}"]
+        last = f"%s{k}"
+    body = "\n".join([*lines, f"  %m = and i64 {last}, %rcx", "  %x = ashr i64 %m, 63", "  %n = sub i64 %x, %rcx", "  %o = or i64 %n, %rcx", "  %z = icmp slt i64 %o, 0"])
+    out, changed = rewritten(body)
+    assert changed and "icmp eq i64 %rcx, 0" in out and agrees(body, out, [0, 1, 2, 3, 64, 2**63, 2**64 - 1])

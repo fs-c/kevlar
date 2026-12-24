@@ -105,12 +105,20 @@ class Translated:
 
 
 def prove_once(expressions, v):
-    """prove(), but for an expression that was looked at before what it gave then: most stay as they
-    are from one round of the steps in read.py to the next."""
-    key = v, tuple((w, expressions.definitions[w]) for w in expressions.order(v)[0])
-    if key not in PROVED:
-        PROVED[key] = prove(expressions, v, budget=[BUDGET])
-    return PROVED[key]
+    """prove(), but for an expression that was looked at before what it gave then, whatever the names
+    were: most stay as they are from one round of the steps in read.py to the next."""
+    shape, names = expressions.shape(v)
+    if shape not in PROVED:
+        found = prove(expressions, v, budget=[BUDGET])
+        if found and len(found) == 3:
+            found = *found[:2], names.index(found[2])
+        elif found:
+            found = found[0], [(factor, names.index(w)) for factor, w in found[1]]
+        PROVED[shape] = found
+    found = PROVED[shape]
+    if found and len(found) == 3:
+        return *found[:2], names[found[2]]
+    return found and (found[0], [(factor, names[w]) for factor, w in found[1]])
 
 
 def prove(expressions, v, cases=None, left=MOST_CASES, budget=None):

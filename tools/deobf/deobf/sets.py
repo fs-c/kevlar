@@ -17,7 +17,8 @@ from .hashed import patternless
 from .linear import Expressions, to_signed
 from .locals import DEFINITION, SERIAL, split_function
 
-NEAR = 24  # operations from the condition to the value that it is of
+NEAR = 24  # values that are looked at as the one that a condition is of, from the condition on
+MOST = 400  # operations between the two: the lowest bit that is set (bsf) is 200
 FEW = 3  # values that are written out
 TRIALS = 200
 BITS = 2  # single bits that a condition may be of too: all cases of them are looked at
@@ -45,7 +46,7 @@ def cuts(expressions, root):
                     if any(o == v or o in operations for o in of):
                         operations.append(w)
                         bits += [o for o in of if o != v and o not in operations and o not in bits]
-                    if len(operations) > NEAR or len(bits) > BITS and not set(bits) <= set(operations):
+                    if len(operations) > MOST or len(bits) > BITS and not set(bits) <= set(operations):
                         break
                 else:
                     enough = len(operations) > (LEAST if bits else 1)
