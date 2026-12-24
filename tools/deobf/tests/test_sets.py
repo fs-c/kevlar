@@ -1,0 +1,61 @@
+"""What conditions of a single value ask for (sets.py)."""
+
+import pytest
+
+from deobf import linear, locals, sets
+
+
+def rewritten(body, root="%z"):
+    ir = f"@ram = external global [0 x i8]\ndefine i1 @sub_1000(i64 %rcx, i64 %rdx) {{\nentry:\n{body}\n  ret i1 {root}\n}}\n"
+    out, changed = sets.conditions(ir, "sub_1000")
+    return out, changed
+
+
+def agrees(body, out, numbers):
+    """Whether both say the same of all the numbers."""
+    of = lambda text: linear.Expressions(locals.split_function(text, "sub_1000")[1], lambda v: True)
+    a, b = of(f"define i1 @sub_1000(i64 %rcx, i64 %rdx) {{\nentry:\n{body}\n}}\n"), of(out)
+    return all(a.value(a.order("%z")[0], "%z", {"%rcx": x}) == b.value(b.order("%z")[0], "%z", {"%rcx": x}) for x in numbers)
+
+
+NOT_ZERO = """  %big = icmp ugt i64 %rcx, 63
+  %by = call i64 @llvm.umin.i64(i64 %rcx, i64 63)
+  %s = lshr i64 %rcx, %by
+  %t = select i1 %big, i64 0, i64 %s
+  %u = sub i64 %t, %rcx
+  %v = or i64 %u, %rcx
+  %z = icmp slt i64 %v, 0"""
+OF_TWO = "  %a = add i64 %rcx, -4\n  %b = and i64 %a, -5\n  %z = icmp eq i64 %b, 0"
+
+
+@pytest.mark.parametrize("body, wanted", [(NOT_ZERO, "icmp eq i64 %rcx, 0"), (OF_TWO, "icmp eq i64 %rcx, 8"), ("  %a = add i64 %rcx, 5\n  %b = xor i64 %a, -1\n  %z = icmp eq i64 %b, 0", "icmp eq i64 %rcx, -6")])
+def test_value_that_a_condition_asks_for(body, wanted):
+    out, changed = rewritten(body)
+    assert changed and wanted in out
+    assert agrees(body, out, [0, 1, 2, 4, 5, 7, 8, 9, 12, 63, 64, 2**63, 2**64 - 1, 2**64 - 6])
+
+
+def test_nothing_is_rewritten_as_itself():
+    assert rewritten("  %z = icmp slt i64 %rcx, 0") == (rewritten("  %z = icmp slt i64 %rcx, 0")[0], 0)
+
+
+@pytest.mark.parametrize("body", [
+    "  %a = icmp eq i64 %rdx, 77\n  %b = icmp slt i64 %rcx, 0\n  %z = or i1 %a, %b",  # of another value too, which hardly ever is that
+    "  %a = lshr i64 %rcx, 32\n  %b = xor i64 %a, %rcx\n  %c = mul i64 %b, 3922604677469326503\n  %d = icmp eq i64 %c, 123456789\n  %e = icmp slt i64 %rcx, 0\n  %z = or i1 %d, %e",  # and of a hash
+])
+def test_a_part_that_hardly_ever_holds_is_not_dropped(body):
+    out, _ = rewritten(body)
+    left = locals.split_function(out, "sub_1000")[1]
+    expressions = linear.Expressions(left, lambda v: True)
+    assert any("77" in expressions.definitions[v] or "123456789" in expressions.definitions[v] for v in expressions.order("%z")[0])
+
+
+@pytest.mark.parametrize("body", [
+    "  %a = and i64 %rcx, 4294967295\n  %z = icmp eq i64 %a, 5",  # 2**32 values, of which few are tried
+    "  %a = lshr i64 %rcx, 9\n  %b = and i64 %a, 255\n  %z = icmp eq i64 %b, 3",
+    "  %a = and i64 %rcx, 4294967295\n  %z = icmp ult i64 %a, 100",
+    "  %a = and i64 %rcx, 281474976710656\n  %z = icmp eq i64 %a, 0",
+])
+def test_a_condition_of_a_part_stays_one(body):
+    out, _ = rewritten(body)
+    assert agrees(body, out, [(7 * k << 32 | low) % 2**64 for k in range(50) for low in (0, 5, 99, 100, 1536, 1541, 1 << 48, 1 << 32)])

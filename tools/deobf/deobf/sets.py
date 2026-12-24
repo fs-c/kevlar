@@ -24,7 +24,7 @@ NUMBER = re.compile(r"(?<![\w%.])-?\d+(?![\w.])")
 
 
 def cuts(expressions, root):
-    """[(the only value that a condition is computed from, operations from it on)], the nearest first."""
+    """[(the only value that a condition is computed from, operations from it on)], the farthest first."""
     out, seen, level = [], {root}, [root]
     while level and len(seen) < NEAR:
         below = []
@@ -37,9 +37,9 @@ def cuts(expressions, root):
         for v in below:
             if expressions.width_of(v) in (32, 64):
                 operations, inputs = expressions.order(root, (v,))
-                if len(operations) <= NEAR and inputs == [v] and not any(mixes(expressions.definitions[w]) for w in operations):
+                if 1 < len(operations) <= NEAR and inputs == [v] and not any(mixes(expressions.definitions[w]) for w in operations):
                     out.append((v, operations))
-    return out
+    return out[::-1]
 
 
 def mixes(e):
@@ -58,6 +58,19 @@ def tried(expressions, operations, n, rng):
     return near | {rng.getrandbits(rng.choice((n, n, n // 2, 16, 8))) for _ in range(TRIALS)}
 
 
+def related(numbers, n, rng):
+    """Numbers that share a part with some: with one bit changed, or with all above or below one."""
+    out = set()
+    for x in numbers:
+        out |= {(x + by) % 2**n for by in range(-40, 41)} | {x ^ 1 << k for k in range(n)}
+        for k in range(1, n):
+            for _ in range(3):
+                other = rng.getrandbits(n)
+                low = (1 << k) - 1
+                out |= {x & low | other & ~low, x & ~low | other & low}
+    return out
+
+
 def wanted(expressions, root):
     """(value, bits, how: "in" with numbers, or an operator of icmp with one; whether it is so where the
     condition holds), or None."""
@@ -67,21 +80,25 @@ def wanted(expressions, root):
         order = sorted(tried(expressions, operations, n, random.Random(1)))
         results = {x: holds(x) for x in order}
         true, false = [x for x in order if results[x]], [x for x in order if not results[x]]
-        if true and false:
-            for some, positive in ((true, True), (false, False)):
-                if len(some) <= FEW and all(results.setdefault((x + by) % 2**n, holds((x + by) % 2**n)) != positive for x in some for by in range(-40, 41) if (x + by) % 2**n not in some):
-                    return v, n, "in", some, positive
-            for sign in ("u", "s"):
-                line = sorted(order, key=lambda x: to_signed(x, n)) if sign == "s" else order
-                changes = [k for k in range(1, len(line)) if results[line[k]] != results[line[k - 1]]]
-                if len(changes) == 1:
-                    low, high = line[changes[0] - 1], line[changes[0]]
-                    first = results[low]
-                    value = (lambda x: to_signed(x, n)) if sign == "s" else (lambda x: x)
-                    low, high = value(low), value(high)
-                    while high - low > 1:
-                        middle = (low + high) // 2
-                        low, high = (middle, high) if holds(middle % 2**n) == first else (low, middle)
+        if not true or not false:
+            continue
+        # A number that was tried can stand for many that were not: `(u32)x == 5` is so for 5 and 2**32 more.
+        fits = lambda says, numbers: all(holds(x) == says(x) for x in related(numbers, n, random.Random(2)))
+        for some, positive in ((true, True), (false, False)):
+            if len(some) <= FEW and fits(lambda x: (x in some) == positive, some):
+                return v, n, "in", some, positive
+        for sign in ("u", "s"):
+            line = sorted(order, key=lambda x: to_signed(x, n)) if sign == "s" else order
+            changes = [k for k in range(1, len(line)) if results[line[k]] != results[line[k - 1]]]
+            if len(changes) == 1:
+                low, high = line[changes[0] - 1], line[changes[0]]
+                first = results[low]
+                value = (lambda x: to_signed(x, n)) if sign == "s" else (lambda x: x)
+                low, high = value(low), value(high)
+                while high - low > 1:
+                    middle = (low + high) // 2
+                    low, high = (middle, high) if holds(middle % 2**n) == first else (low, middle)
+                if fits(lambda x: (value(x) < high) == bool(first), [low % 2**n, high % 2**n]):
                     return v, n, sign + "lt", [high % 2**n], bool(first)
     return None
 
