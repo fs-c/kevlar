@@ -114,7 +114,7 @@ def copies(ir, name):
                     continue
                 # What y was at the start is a phi of its own, for several ways into the loop.
                 was, number = f"%copy{tag}.{next(SERIAL)}", next(n for n in numbers if re.match(rf"\s+{re.escape(y)} = ", lines[n]))
-                lines[number] += f"\n  {was} = phi i64 " + ", ".join(f"[ {w if p != block else was}, %{p} ]" for p, w in others.items())
+                lines[number] += f"\n  {was} = phi i64 " + ", ".join(f"[ {others[p] if p != block else was}, %{p} ]" for p in re.findall(r"%([\w.$-]+) \]", definitions[y]))
                 added.append(f"  {was}.x = and i64 {x}, {-start}\n  {was}.y = or i64 {was}, {was}.x\n")
                 replace(lines, outside, others[block], f"{was}.y")
                 if any(re.search(rf"{re.escape(y)}(?![\w.$-])", lines[n]) for n in outside):  # before the last round

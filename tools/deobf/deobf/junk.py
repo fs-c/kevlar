@@ -132,6 +132,7 @@ class Way:
         elif len(blocks) == 1 and len(levels) < DEEP:
             self.into, ways = blocks.pop(), collections.defaultdict(dict)
             for v in (v for v, b in home.items() if b == self.into):
+                self.edges = [source for _, source in hashes.ways(v)]  # a switch can have several from one block
                 for value, source in hashes.ways(v):
                     ways[source][v] = value
             self.ways = {source: Way(hashes, home, compared, (*levels, chosen), budget) for source, chosen in ways.items()}
@@ -162,7 +163,7 @@ class Way:
             r = self.question.result()
             return write(r, prefix, out) if r not in ([], [[]]) else str(not r).lower()
         arms = {b: w.write(f"{prefix}.from.{k}", ends[b], starts, ends) for k, (b, w) in enumerate(self.ways.items())}
-        starts[self.into].append(f"  {prefix}.any = phi i1 " + ", ".join(f"[ {arm}, %{b} ]" for b, arm in arms.items()))
+        starts[self.into].append(f"  {prefix}.any = phi i1 " + ", ".join(f"[ {arms[b]}, %{b} ]" for b in self.edges))
         return f"{prefix}.any"
 
 

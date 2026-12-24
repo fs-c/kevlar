@@ -128,3 +128,21 @@ def test_bound_of_a_hash():
     body = HASH.replace("%x", "%rcx") + f"  %j = sub i64 %i, {hashed(5) - 1 - (2**64 if hashed(5) >> 63 else 0)}\n  %z = icmp ult i64 %j, 2\n  %y = zext i1 %z to i64\n  %r = add i64 %rcx, %y\n"
     out, _ = decided(body, "ret i64 %r")
     assert "icmp eq i64 %rcx, 5" in out and "mul" not in out
+
+
+def test_hash_after_a_switch_with_several_edges_to_it():
+    body = f"""  switch i64 %rdx, label %other [
+    i64 1, label %join
+    i64 2, label %join
+  ]
+other:
+  store i64 1, ptr @ram
+  br label %join
+join:
+  %x = phi i64 [ 9, %entry ], [ 9, %entry ], [ %rcx, %other ]
+{HASH}  %z = icmp eq i64 %i, {hashed(5) - 2**64 if hashed(5) >> 63 else hashed(5)}
+  %y = zext i1 %z to i64
+  %r = add i64 %rcx, %y
+"""
+    out, _ = decided(body, "ret i64 %r")
+    assert "mul" not in out and "icmp eq i64 %rcx, 5" in out

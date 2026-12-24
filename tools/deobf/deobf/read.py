@@ -38,8 +38,10 @@ PARTS = {name: r for r in lift.GENERAL + ["rsp", "gs"] for name in (
 class Reader(lift.Function):
     """A lift that takes calls to follow the calling convention, and says only what matters by it."""
 
-    def __init__(self, image, resolver, jumps, entry, names):
+    def __init__(self, image, resolver, jumps, entry, names, pieces=None):
+        """pieces: {rva: the Reader of a piece of the protector}, for calls to show what these do."""
         super().__init__(image, resolver, jumps, entry)
+        self.pieces, self.inside = pieces or {}, False  # inside: written as a piece, into what calls it
         self.names = names  # {rva: name} of functions and globals
         self.trusted = self.convention = True
         self.returns = []  # the sites of `ret` with an address that resolve does not know
@@ -81,7 +83,15 @@ class Reader(lift.Function):
             return
         if not (name == "call_indirect" or name.startswith("sub_")):
             return super().call(name, *arguments, keep=keep, site=site, sync=sync)
-        if self.names.get(int(name[4:], 16) if name.startswith("sub_") else None) in HIDDEN:
+        rva = int(name[4:], 16) if name.startswith("sub_") else None
+        if self.names.get(rva) in HIDDEN:
+            return
+        if rva in self.pieces:
+            v = self.value()
+            self.emit(f"{v}.s = load i64, ptr %slot.rsp")
+            self.emit(f"{v} = add i64 {v}.s, -8")  # its ret takes that back
+            self.emit(f"store i64 {v}, ptr %slot.rsp")
+            self.emit(f"call void @piece_{rva:x}({', '.join(f'ptr {self.slot(r)[0]}' for r in lift.REGISTERS)})")
             return
         known, arity = self.callee(name, arguments[1] if name == "call_indirect" else None)
         values = [] if known else [f"i64 {arguments[0]}", f"i64 {site or arguments[1]}"]
@@ -156,8 +166,8 @@ class Reader(lift.Function):
                 out = v
         return out
 
-    def for_reading(self):
-        """The IR."""
+    def body(self):
+        """The lines of all blocks."""
         self.stops, self.failed = set(), []
         body = []
         for leader in self.blocks():
@@ -171,6 +181,23 @@ class Reader(lift.Function):
             if facts is not None and facts.rsp is not None:
                 pin = [f"  %pin_{leader:x} = add i64 %rsp.entry, {facts.rsp}", f"  store i64 %pin_{leader:x}, ptr %slot.rsp"]
             body += [f"b_{leader:x}:", *pin, *self.lines]
+        ends = re.compile(r"^  ret void$")
+        return ["  unreachable" if ends.match(l) else l for l in body]
+
+    def as_piece(self):
+        """The IR of a function that does to the registers of its caller what this one does."""
+        self.inside, self.number = True, self.entry << 20  # numbers that no other has: they tell what calls leave
+        parameters = ", ".join(f"ptr {self.slot(r)[0]}" for r in lift.REGISTERS)
+        return [f"define internal void @piece_{self.entry:x}({parameters}) alwaysinline {{", "entry:", "  %rsp.entry = load i64, ptr %slot.rsp", "  %state = alloca [4096 x i8]",
+                f"  br label %b_{self.entry:x}", *self.body(), "returned:", "  ret void", "unknown:", "  call void @unexpected_target(ptr %state)", "  unreachable", "}"]
+
+    def for_reading(self):
+        """The IR."""
+        body, pieces = self.body(), []
+        for piece in self.pieces.values():
+            piece.pointers = self.pointers
+            pieces += piece.as_piece()
+            self.declared |= piece.declared
         self.lines = []
         for number, name in enumerate(lift.REGISTERS):
             local, t, _ = self.slot(name)
@@ -180,13 +207,11 @@ class Reader(lift.Function):
         self.declare("@uninitialized = external constant [0 x i8]")
         self.declare("declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)")
         self.emit("%state = alloca [4096 x i8]")
-        ends = re.compile(r"^  ret void$")
-        body = ["  unreachable" if ends.match(l) else l for l in body]
         declared = {d.split("(")[0]: d.replace(" noinline ", " alwaysinline ") for d in sorted(self.declared)}.values()
         return "\n".join([
             "@ram = external global [0 x i8]", *declared, "declare void @lift_failed(ptr, i64)", "declare void @unexpected_target(ptr)",
             f"define i64 @sub_{self.entry:x}({', '.join(f'i64 %{r}' for r in ARGUMENTS)}) {{", "entry:", *self.lines,
-            f"  br label %b_{self.entry:x}", *body, "unknown:", "  call void @unexpected_target(ptr %state)", "  unreachable", "}"]) + "\n"
+            f"  br label %b_{self.entry:x}", *body, "unknown:", "  call void @unexpected_target(ptr %state)", "  unreachable", "}", *pieces]) + "\n"
 
     def jumps_here(self):
         return list(self.blocks())
@@ -198,6 +223,9 @@ class Reader(lift.Function):
                 self.returns.append(block.site)
             machine.step(last)
             self.segment(machine)
+            if self.inside:
+                self.emit("br label %returned")
+                return
             result, *others = self.results or ["rax"]
             for register in others:
                 v = self.value()
@@ -296,9 +324,17 @@ def shape(ir):
     return re.sub(r"%[\w.$-]+", lambda m: names.setdefault(m[0], f"%{len(names)}"), ir)
 
 
-def read(image, path, jumps, entry, names):
-    """(the Reader, the IR for reading, the tests presumed)"""
-    reader = Reader(image, analysis.load(image, path), jumps, entry, names)
+def read(image, path, jumps, entry, names, pieces=()):
+    """(the Reader, the IR for reading, the tests presumed). pieces: files of jumps, from resolve or
+    points, of pieces of the protector that the function calls."""
+    found = {}
+    for file in pieces:
+        data = json.loads(Path(file).read_text(encoding="utf-8"))
+        for rva in data["entries"]:
+            piece = Reader(image, analysis.load(image, file), data, rva, names, found)
+            if piece.results:
+                found[rva] = piece
+    reader = Reader(image, analysis.load(image, path), jumps, entry, names, found)
     ir, presumed = simplify(reader.for_reading(), entry)
     reader.pointers = pointers(image, ir)
     if reader.pointers:  # again, now that it is known what the computed calls call, and so take
@@ -349,6 +385,7 @@ def main(argv=None):
     parser.add_argument("rva", type=lambda v: int(v, 16))
     parser.add_argument("--names", type=Path, action="append", default=[], metavar="FILE", help="names of functions and globals, `0xRVA<TAB>NAME[<TAB>TYPE]` a line, as KEVLAR's --dump-image writes them; repeatable")
     parser.add_argument("--structs", type=Path, action="append", default=[], metavar="FILE", help="C structures with the offsets of their fields, like src/nt/ntoskrnl_struct.h; repeatable")
+    parser.add_argument("--piece", type=Path, action="append", default=[], metavar="FILE", help="jumps, as JUMPS, of a piece of the protector that the function calls, to show what it does in place of the call; repeatable")
     parser.add_argument("--ir", action="store_true", help="write the LLVM IR instead")
     parser.add_argument("-o", "--output", type=Path)
     args = parser.parse_args(argv)
@@ -361,7 +398,7 @@ def main(argv=None):
     except (OSError, ValueError, pefile.PEFormatError) as error:
         print(error, file=sys.stderr)
         return 2
-    reader, ir, presumed = read(image, args.jumps, jumps, args.rva, names)
+    reader, ir, presumed = read(image, args.jumps, jumps, args.rva, names, args.piece)
     text = ir if args.ir else heading(args.rva, reader, ir, presumed) + show.Printer(ir, f"sub_{args.rva:x}", image, names, types, fields).show()
     if args.output:
         args.output.write_text(text, encoding="utf-8")
