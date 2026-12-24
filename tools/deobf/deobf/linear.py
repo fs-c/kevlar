@@ -328,6 +328,13 @@ def simplify(ir, name):
             expressions.definitions["%chain." + p[1:]] = "chain"
             expressions.parsed["%chain." + p[1:]] = (lambda *a: sum(a)), terms, 64, 64
             wanted.append("%chain." + p[1:])
+    # What is equal: the difference of the two is a sum that is 0, where neither of them is one.
+    equal = {}
+    for line in lines:
+        if m := re.match(r"\s+(%[\w.$-]+) = icmp (?:samesign )?(?:eq|ne) i64 (%[\w.$-]+), (%[\w.$-]+)$", line):
+            v = equal[m[1]] = "%equal." + m[1][1:]
+            expressions.definitions[v], expressions.parsed[v] = "equal", ((lambda a, b: a - b), m.groups()[1:], 64, 64)
+            wanted.append(v)
     found, tag = {}, next(SERIAL)
     wanted = list(dict.fromkeys(wanted))
     for v in wanted:  # which grows
@@ -364,17 +371,40 @@ def simplify(ir, name):
                 last = p
             total = (constant + by) % 2**64
             line = f"  {m[1]} = getelementptr i8, ptr {last}, i64 {total if total < 2**63 else total - 2**64}"
-        elif m and m[1] in found:
-            constant, factors = found[m[1]]
+        elif m and (m[1] in found or equal.get(m[1]) in found):
+            constant, factors = found[m[1] if m[1] in found else equal[m[1]]]
             last = str(constant if constant < 2**63 else constant - 2**64)
             for number, (v, factor) in enumerate(factors.items()):
                 p = f"%sum{tag}.{m[1][1:]}.{number}"
                 v = expressions.as_wide(v, p, out)
                 out += [f"  {p}.f = mul i64 {v}, {factor if factor < 2**63 else factor - 2**64}", f"  {p} = add i64 {p}.f, {last}"]
                 last = p
-            line = f"  {m[1]} = add i64 {last}, 0"
+            line = f"  {m[1]} = add i64 {last}, 0" if m[1] in found else re.sub(r"i64 .*", f"i64 {last}, 0", line)
         out.append(line)
     return before + "\n".join(out) + "\n" + after, len(found)
+
+
+def masks(ir, name):
+    """(the IR with `x & mask` or `(x & mask) ^ bits` in place of what does that part by part, how many):
+    of one value, where each bit of the result is for all values tried what the same bit of it says."""
+    before, lines, after = split_function(ir, name)
+    expressions, out, changed, tag = Expressions(lines), [], 0, next(SERIAL)
+    for line in lines:
+        m = re.match(r"\s+(%[\w.$-]+) = (?:or|and|xor) (?:disjoint )?i(32|64) ", line)
+        out.append(line)
+        if not m or expressions.parse(m[1]) is None:
+            continue
+        (operations, inputs), n = expressions.order(m[1]), int(m[2])
+        if len(inputs) != 1 or len(operations) < 5 or expressions.width_of(inputs[0]) != n:
+            continue
+        rng, at = random.Random(1), lambda x: expressions.value(operations, m[1], {inputs[0]: x}) % 2**n
+        flip = at(0)
+        mask = at(2**n - 1) ^ flip
+        tried = [*(1 << k for k in range(n)), *(rng.getrandbits(n) for _ in range(TRIALS))]
+        if all(at(x) == (x & mask) ^ flip for x in tried):
+            out[-1:] = [f"  %mask{tag}.{changed} = and i{n} {inputs[0]}, {mask}", f"  {m[1]} = xor i{n} %mask{tag}.{changed}, {flip}"]
+            changed += 1
+    return before + "\n".join(out) + "\n" + after, changed
 
 
 NEAR = 160  # sets of values that a comparison is tried with

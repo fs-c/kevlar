@@ -47,7 +47,7 @@ FILLED = 0x10000  # bytes of an unwritten frame that are the same in both
 PASSED = tuple(getattr(ux, f"UC_X86_REG_{r}") for r in ("RDI", "RSI", "RDX", "RCX", "R8", "R9"))
 ARGUMENTS = ("rcx", "rdx", "r8", "r9")
 STOPS = ("jump_unresolved", "unexpected_target", "lift_failed")  # it is not known what comes then
-TRAPS = tuple(f"x86_{name}" for name in ("int", "int1", "int3", "ud2"))  # a run ends there
+TRAPS = ("__debugbreak", *(f"x86_{name}" for name in ("int", "int1", "ud2")))  # a run ends there
 QUIET = ("touches_locals",)
 RUNTIME = """
 @uninitialized = constant [65536 x i8] c"{}"
@@ -163,12 +163,16 @@ class Original(trace.Run):
         super().went(insn, rva)
         if was or not self.inside or self.end is not None:
             return
+        to, read = reading.goes_through(self.image, rva), lambda r: self.uc.reg_read(trace.REGISTER[r])
+        target = self.image.base + rva if to is None else read("rax") if to == "rax" else to + IMPORTS
         self.keeps = self.callees.keeps(insn, rva)
         if self.keeps is not None:
             back, rsp, _ = self.inside
             self.inside = None
-            read = lambda r: self.uc.reg_read(trace.REGISTER[r])
-            self.calls.append((insn.rva, self.image.base + rva, [read(r) for r in ARGUMENTS], rsp - 8))
+            if self.callees.reader.names.get(to if to in self.image.imports else rva, "").split("!")[-1] in reading.HIDDEN:
+                self.keeps = lift.REGISTERS
+            else:
+                self.calls.append((insn.rva, target, [read(r) for r in ARGUMENTS], rsp - 8))
             self.resume = self.image.base + back, rsp
             self.uc.emu_stop()
 
@@ -284,7 +288,7 @@ class Written:
         if name in STOPS:
             self.end = name
         elif name in TRAPS:
-            self.end = f"came to {name[4:]}"
+            self.end = f"came to {'int3' if name == '__debugbreak' else name[4:]}"
         elif name == "tail_call":
             self.calls.append((name, given[1:2]))
             self.end = "left"
@@ -320,7 +324,9 @@ def differences(image, want, got, results, state, one_byte=False):
         elif name == "tail_call":
             same, given = given[0] == target, []
         elif re.fullmatch(r"sub_[0-9a-f]+", name):
-            same = image.base + int(name[4:], 16) == target
+            rva = int(name[4:], 16)
+            slot = reading.goes_through(image, rva)
+            same = target == (image.base + rva if slot in (None, "rax") else slot + IMPORTS)
         else:
             same = (image.imports.get(target - IMPORTS) or "").split("!")[-1] == name
         if not same:

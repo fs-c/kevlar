@@ -25,6 +25,7 @@ FLAGS = r"(?:nuw |nsw |disjoint |exact |nneg |samesign |inbounds |nusw )*"
 RAM = re.compile(r"getelementptr (?:inbounds |nuw |nusw )*\(i8, ptr @(ram|arguments), i64 (-?\d+)\)")
 TOKEN = r"(?:[%@][\w.$+-]+|-?\d+|true|false|undef|poison|null)"
 MOST = 14  # operations in one expression
+DEEP = 3  # blocks in blocks that are worth a goto
 GAP = 3  # arguments that a function may leave unread before one that it reads
 UNNAMED = {"Parameter1", "Parameter2", "Parameter3", "Parameter4", "String", "String1", "String2", "Value", "Size", "Length", "Source", "Destination"}  # say little of a value
 SELF = ".self"  # after the name of a function that calls itself: LLVM has no other of its name
@@ -190,14 +191,41 @@ class Printer:
     def merges(self, b):
         return sum(not self.dominates(b, p) for p in self.before[b]) > 1
 
+    def results(self):
+        """What callees give that is only looked at as 32 bits, or returned as it is, and what merges
+        nothing else: taken to have no more bits."""
+        users, small = defaultdict(list), set()
+        for v, op in self.ops.items():
+            for a in op.args:
+                users[a].append(v)
+        for text in self.ends.values():
+            if m := re.match(r"(?!ret)\w+ \S+ (%[\w.$-]+)", text):
+                users[m[1]].append(None)  # not one of those that are passed on
+        half = lambda op: op.kind == "trunc" and op.type != "i1" or op.kind == "binary" and op.extra == "and" and re.fullmatch(r"\d+", op.args[1]) and int(op.args[1]) < 2**32
+        passed = lambda op: op.kind in ("phi", "select") and op.type == "i64"
+        merges = lambda v: self.ops[v].args[self.ops[v].kind == "select":]
+        every = lambda v: [self.ops.get(u) for u in users[v]]
+        for v, op in self.ops.items():
+            if op.kind == "call" and op.type == "i64" and not op.extra[0].startswith(("llvm.", "at_entry.", "left_by_call.", "x86_")) and op.extra[0] not in prototypes.KNOWN:
+                if any(u and half(u) for u in every(v)) and all(u and (half(u) or passed(u)) for u in every(v)):
+                    small.add(v)
+        phis = {v for v, op in self.ops.items() if passed(op) and all(u and (half(u) or passed(u)) for u in every(v))}
+        fits = lambda a: a in small or a in phis or a.isdigit() and int(a) < 2**32 or (op := self.ops.get(a)) and (op.kind == "zext" or half(op))
+        while wrong := {v for v in phis if not all(fits(a) for a in merges(v)) or not all(u in phis or half(self.ops[u]) for u in users[v])}:
+            phis -= wrong
+        return small | {v for v in phis if any(a in small or a in phis for a in merges(v))}
+
     def statuses(self):
-        """Has the low half of an NTSTATUS be that: it is all there is of one."""
-        same = {}
+        """Has the low half of an NTSTATUS, or of another result of 32 bits, be that: it is all there is of one."""
+        self.small, same = self.results(), {}
         for v, op in self.ops.items():
             if op.kind == "binary" and op.type == "i64" and op.extra == "and" and op.args[1] == str(2**32 - 1):
                 source = self.ops.get(op.args[0])
-                if source and source.kind == "call" and returns(source.extra[0]) == "NTSTATUS":
+                if op.args[0] in self.small or source and source.kind == "call" and returns(source.extra[0]) == "NTSTATUS":
                     same[v] = op.args[0]
+        whole = lambda v: v in self.small or v in self.ops and self.ops[v].kind == "call" and returns(self.ops[v].extra[0]) == "NTSTATUS"
+        halves = {v: op.args[0] for v, op in self.ops.items() if op.kind == "trunc" and op.type == "i32" and whole(op.args[0])}
+        self.ops = {v: op._replace(args=tuple(halves.get(a, a) for a in op.args)) if op.kind == "phi" and op.type == "i32" else op for v, op in self.ops.items()}
         if same:
             self.ops = {v: op._replace(args=tuple(same.get(a, a) for a in op.args)) for v, op in self.ops.items()}
             self.ends = {b: re.sub(r"%[\w.$-]+", lambda m: same.get(m[0], m[0]), text) for b, text in self.ends.items()}
@@ -532,7 +560,7 @@ class Printer:
                 elif spot is None or spot[0] != b:
                     fine = False
                 else:
-                    between = [k for k in keys[i + 1 : spot[1]] if k in wanted]
+                    between = [k for k in keys[i + 1 : spot[1]] if k in wanted and k != user]  # which takes it before it does anything
                     if op.kind == "load":
                         fine = not any(self.effect(k) and self.clobbers(k, key) for k in between) and op.type != "i1"
                     else:
@@ -620,6 +648,11 @@ class Printer:
         given = [plain(v) for v in given]
         fine = lambda v: self.status_merged(v) or v in self.ops and self.ops[v].kind == "call" and returns(self.ops[v].extra[0]) == "NTSTATUS"
         return any(v.startswith("%") for v in given) and all(re.fullmatch(r"\d+", v) or fine(v) for v in given)
+
+    def gives_small(self):
+        """Whether what the function returns has 32 bits: at least one result of a callee, and numbers."""
+        given = [m[1] for b, e in self.ends.items() if b in self.order and (m := re.match(r"ret i64 (\S+)$", e))]
+        return any(v in self.small for v in given) and all(v in self.small or v.isdigit() and int(v) < 2**32 or v in self.ops and self.ops[v].kind == "zext" for v in given)
 
     def status_merged(self, v):
         """Whether what a variable takes is an NTSTATUS in some case, and a number in the others."""
@@ -801,6 +834,8 @@ class Printer:
             a, b = op.args
             if op.extra == "xor" and b == "-1":
                 return "~" + self.text(a, 11, op.type), 11
+            if op.extra == "and" and op.type in ("i32", "i64") and re.fullmatch(r"-?\d+", b) and (cleared := ~int(b) % 2 ** int(op.type[1:])) < 2**16:
+                return f"{self.text(a, binds, op.type)} & ~{self.constant(str(cleared), op.type)}", binds
             if op.extra == "add" and re.fullmatch(r"-\d+", b):
                 sign, b = "-", b[1:]
             cast = f"(s{op.type[1:]})" if op.extra in ("ashr", "sdiv", "srem") else ""
@@ -817,7 +852,7 @@ class Printer:
     def bits(self, v):
         """How many bits a value has in C, as far as that is less than its type."""
         op = self.ops.get(v)
-        if op and op.kind == "phi" and self.status_merged(v):
+        if v in self.small or op and op.kind == "phi" and self.status_merged(v):
             return 32
         if op and op.kind == "call":
             return {"BOOLEAN": 8, "NTSTATUS": 32}.get(returns(op.extra[0]), 64)
@@ -826,7 +861,7 @@ class Printer:
     def exact(self, v, least, t, signed=True):
         """A value where it matters that arithmetic on a u8 or u16 is done as int in C."""
         op, bits = self.ops.get(v), width(t) * 8
-        if op and v in self.inline and op.kind == "binary" and bits < 32 and op.extra in ("add", "sub", "mul", "shl"):
+        if op and v in self.inline and op.kind == "binary" and bits < 32 and (op.extra in ("add", "sub", "mul", "shl") or op.extra == "xor" and op.args[1] == "-1"):
             return f"(u{bits})({self.text(v, 0, t)})"
         return self.text(v, least, t, signed)
 
@@ -836,9 +871,11 @@ class Printer:
         if re.fullmatch(r"-?\d+", v):
             n = to_signed(int(v) % 2**bits, bits)
             return self.constant(str(n), t) if n > -4096 else f"(s{bits}){self.constant(str(n), t, False)}"
-        if op and (op.kind == "call" and op.extra[0].startswith(("llvm.s", "llvm.abs")) or op.kind in ("call", "phi") and self.bits(v) == bits == 32):  # NTSTATUS has one
-            return self.exact(v, 8, t)
         text = self.exact(v, 11, t)
+        if op and op.kind in ("call", "phi") and self.bits(v) == bits == 32 and v not in self.small:  # NTSTATUS has one
+            return text
+        if v in self.inline and op.kind == "call" and op.extra[0].startswith(("llvm.s", "llvm.abs")):
+            return text.removeprefix(f"(u{bits})")
         return text if text.startswith(f"(s{bits})") else f"(s{bits}){text}"
 
     def range_of(self, how, a, b, t):
@@ -949,7 +986,7 @@ class Printer:
             what, bits = m.groups()
             if what in ("smin", "smax", "umin", "umax", "abs"):
                 every = op.args[:1] if what == "abs" else op.args
-                return f"{what.lstrip('su') if what != 'abs' else what}({', '.join(self.signed(a, f'i{bits}') if what[0] != 'u' else self.text(a, t=f'i{bits}') for a in every)})"
+                return ("" if what[0] == "u" else f"(u{bits})") + f"{what.lstrip('su') if what != 'abs' else what}({', '.join(self.signed(a, f'i{bits}') if what[0] != 'u' else self.text(a, t=f'i{bits}') for a in every)})"
             if what in ("fshl", "fshr") and op.args[0] == op.args[1]:
                 return f"rot{what[-1]}{bits}({arguments[0]}, {self.constant(op.args[2], 'i8') if op.args[2].isdigit() else arguments[2]})"
             return f"{what}{bits}({', '.join(a for a in arguments if a not in ('true', 'false'))})"
@@ -1019,9 +1056,11 @@ class Printer:
         op = self.ops[v]
         if op.kind == "phi" and op.type in ("i32", "i64") and self.status_merged(v):
             return "NTSTATUS "
+        if v in self.small and all(m in self.small or self.ops[m].type == "i32" for m in self.members.get(v, ())):
+            return "u32 "
         if not kind and op.type == "i64" and (found := self.kinds.of(v)) and found != "NTSTATUS":
             return f"{found} " if not found.endswith("*") else found
-        if op.kind == "call" and self.bits(v) < 64:
+        if op.kind == "call" and self.bits(v) < 64 and v not in self.small:
             return f"{returns(op.extra[0])} "
         bits = 1 if op.kind == "icmp" else width(op.type) * 8 if op.type != "i1" else 1
         return f"{kind} *" if kind else "bool " if bits == 1 else f"u{bits} "
@@ -1148,6 +1187,12 @@ class Printer:
                 return lines, False
             if b and not a_leaves and self.condition(m[1], negate).startswith("!") and not self.condition(m[1], not negate).startswith("!"):
                 a, a_leaves, b, b_leaves, negate = b, b_leaves, a, a_leaves, not negate
+            if follow is not None and not (a_leaves or b_leaves):  # what is long goes on, and what is short to the end
+                short, long, no = (a, b, negate) if depth(a) <= depth(b) else (b, a, not negate)
+                if depth(long) >= DEEP and len(short) <= 3 and not depth(short) and all(isinstance(l, str) for l in short):
+                    self.labels.add(follow)
+                    out = f"goto L_{follow.removeprefix('b_')};"
+                    return [*lines, *guarded(self.condition(m[1], no), [*short, out], False), *flat(long, out)], False
             lines += guarded(self.condition(m[1], negate), a, bool(b) and not a_leaves)
             if a_leaves:
                 return lines + b, b_leaves
@@ -1170,7 +1215,7 @@ class Printer:
                 everyone &= leaves
                 if numbers is None and not more:
                     continue
-                lines += [f"case {self.constant(n, m[1])}:{f'  // {named.control_code(int(n))}' if codes and int(n) > 0xffff else ''}" for n in numbers or ()] + (["default:"] if numbers is None else [])
+                lines += [f"case {self.constant(n, m[1], m[1] not in ('i8', 'i16'))}:{f'  // {named.control_code(int(n))}' if codes and int(n) > 0xffff else ''}" for n in numbers or ()] + (["default:"] if numbers is None else [])
                 lines += indent(more if leaves else [*more, "break;"])
             return [*lines, "}"], everyone
         if m := re.match(rf"ret (\S+) ({TOKEN})", end):
@@ -1217,6 +1262,8 @@ class Printer:
         result = {"4294967296": "u32", "65536": "u16", "256": "u8", "2": "bool"}.get(self.result_below, "u64")
         if self.gives_status():
             result = "NTSTATUS"
+        elif result == "u64" and self.gives_small():
+            result = "u32"
         void = all(not re.match(r"ret \S+ (?!poison|undef)", e) for b, e in self.ends.items() if b in self.order)
         rva = int(self.name[4:], 16) if self.name.startswith("sub_") else None
         self.taken_globals = self.declarations()
@@ -1259,6 +1306,18 @@ def alone(lines):
     if start < 0 or not isinstance(lines[start], str) or not lines[start].startswith("if ("):
         return None
     return start, lines[start][4:-3], lines[start + 1 : -1]
+
+
+def depth(lines):
+    """How deep the blocks in some lines are nested."""
+    return max(((len(l) - len(l.lstrip())) // 4 for l in lines if isinstance(l, str)), default=0)
+
+
+def flat(lines, out):
+    """The lines, which end where out goes, with an `if` around the last of them turned around."""
+    if not (last := alone(lines)) or any(not isinstance(l, str) for l in last[2]):
+        return lines
+    return [*lines[: last[0]], f"if ({opposite(last[1])}) {{", f"    {out}", "}", *flat([l[4:] for l in last[2]], out)]
 
 
 def assigned(name, text):

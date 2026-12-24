@@ -6,7 +6,7 @@ import pytest
 from support import function
 from test_read import same
 
-from deobf import lifetimes, named, plugin, show
+from deobf import guesses, lifetimes, linear, named, plugin, show
 
 
 def test_a_table_of_constants_is_in_place_of_its_loads(program):
@@ -91,3 +91,83 @@ def test_names_of_numbers():
     assert named.rights(0x28, "EPROCESS *") == "PROCESS_VM_OPERATION | PROCESS_VM_WRITE" and named.rights(0x4, "EPROCESS *") is None
     assert named.control_code(0x222004) == "CTL_CODE(0x22, 0x801, METHOD_BUFFERED, FILE_ANY_ACCESS)"
     assert named.characters(0x54524543, 4) == "CERT" and named.characters(0x12345678, 4) is None
+
+
+SHOWN = "u64 sub_1000(u64 rcx)\n{\n    u64 v1 = *(u64 *)(rcx + 8);\n    u64 v11 = v1 + g_2000;\n    return v11;\n}\n"
+
+
+def test_guesses_count_while_what_they_go_by_is_there():
+    text = "# comment\n0x1000\tv1\tcount\tu64 v1 = *(u64 *)(rcx + 8);\tadded up\n0x1000\tv11\ttotal\tu64 v11 = v2;\tno more\n0x2000\tv1\tother\t\telsewhere\n*\tg_2000\tbias\t\tadded to counts\n"
+    shown, said, why = guesses.apply(SHOWN, 0x1000, guesses.load(text))
+    assert "u64 count = *(u64 *)(rcx + 8);" in shown and "u64 v11 = count + bias;" in shown
+    assert "count (v1): added up" in said and len(why) == 1 and "v11 -> total" in why[0]
+
+
+def test_guesses_do_not_make_two_names_one():
+    for new in ("rcx", "v11"):
+        shown, said, why = guesses.apply(SHOWN, 0x1000, [guesses.Guess(0x1000, "v1", new, "", "")])
+        assert (shown, said) == (SHOWN, "") and why
+    with pytest.raises(ValueError):
+        guesses.load("0x1000 v1 count")
+
+
+CALLEE = "mov rax, [rcx]\n test rax, rax\n je 2f\n inc rax\n2:\n ret"  # with a branch, or it would be part of its caller
+
+
+def test_a_result_that_is_only_looked_at_as_32_bits_has_no_more(program):
+    body = "push rbx\n sub rsp, 0x20\n mov rbx, rcx\n call g\n test eax, eax\n jne 2f\n mov rcx, rbx\n call g\n test eax, eax\n jne 2f\n xor eax, eax\n2:\n add rsp, 0x20\n pop rbx\n ret"
+    text = program(function("f", body) + function("g", CALLEE)).shown("f")
+    assert text.startswith("u32 sub_") and re.search(r"u32 result(;| = )", text) and "(u32)" not in text
+
+
+def test_a_result_that_is_used_whole_keeps_its_bits(program):
+    body = "sub rsp, 0x28\n call g\n test eax, eax\n jne 2f\n mov rax, [rax]\n2:\n add rsp, 0x28\n ret"
+    text = program(function("f", body) + function("g", CALLEE)).shown("f")
+    assert text.startswith("u64 sub_") and re.search(r"u64 result(;| = )", text)
+
+
+def test_calls_by_way_of_control_flow_guard(program):
+    body = "sub rsp, 0x28\n mov rax, [rip + slot]\n call dispatch\n add rsp, 0x28\n ret"
+    p = program(function("f", body) + ".text\ndispatch:\n jmp rax\n int3\n.data\nslot: .quad 0\n")
+    assert re.search(r"\(\*g_[0-9a-f]+\)\(rcx", p.shown("f")) and "IoGetCurrentProcess()" in p.shown("f", {"slot": "IoGetCurrentProcess"})
+
+
+def test_a_breakpoint_saves_no_registers(program):
+    text = program(function("f", "mov [rcx], rdx\n int3\n int3")).shown("f")
+    assert "__debugbreak();" in text and "state" not in text
+
+
+def test_a_cascade_goes_to_its_end():
+    lines = ["a();", "if (!x) {", "    b();", "    if (y == 0) {", "        c();", "    }", "}"]
+    assert show.flat(lines, "goto L;") == ["a();", "if (x) {", "    goto L;", "}", "b();", "if (y != 0) {", "    goto L;", "}", "c();"]
+    assert show.flat(["if (x) {", "    b();", "} else {", "    c();", "}"], "goto L;")[0] == "if (x) {"
+
+
+def test_equal_by_way_of_halves():  # x + 48 == y, with the halves of x + 44 put together again
+    body = """define i64 @f(i64 %x, i64 %y) {
+entry:
+  %a = add i64 %x, 44
+  %b = trunc i64 %a to i32
+  %c = add i32 %b, 4
+  %d = zext i32 %c to i64
+  %e = add nsw i64 %d, -4
+  %g = and i64 %e, 4294967295
+  %h = and i64 %a, -4294967296
+  %i = or disjoint i64 %h, %d
+  %j = add i64 %i, %g
+  %k = add i64 %y, %e
+  %l = icmp eq i64 %j, %k
+  %m = zext i1 %l to i64
+  ret i64 %m
+}
+"""
+    ir, changed = linear.simplify(body, "f")
+    short = plugin.optimize(ir, outline=False)
+    assert changed == 1 and "trunc" not in short and "48" in short
+
+
+def test_a_mask_that_is_applied_part_by_part(program):
+    body = "mov eax, ecx\n not eax\n mov edx, eax\n shr edx, 16\n movzx edx, dl\n xor edx, 0xff\n shl edx, 16\n mov r8d, ecx\n and r8d, 0xff000000\n or r8d, edx\n shr eax, 8\n movzx eax, al\n xor eax, 0xff\n shl eax, 8\n and eax, 0xfb00\n or eax, r8d\n and ecx, 0xc5\n or eax, ecx\n ret"
+    p = program(function("f", body))
+    same(p, "f")
+    assert re.search(r"return (\(u32\))?rcx & 0xfffffbc5;", p.shown("f"))

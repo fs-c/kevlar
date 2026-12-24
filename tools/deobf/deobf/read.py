@@ -18,11 +18,11 @@ from pathlib import Path
 import pefile
 from capstone import x86_const as cx
 
-from . import abi, adders, analysis, calls, constants, junk, lifetimes, lift, linear, locals, parts, plugin, prototypes, proved, sets, show, structs, tables
+from . import abi, adders, analysis, calls, constants, guesses, junk, lifetimes, lift, linear, locals, parts, plugin, prototypes, proved, sets, show, structs, tables
 from .image import Image, direct_target
 from .semantics import CALLEE_SAVED, FLAGS, GENERAL, IMPORTS
 
-HIDDEN = {"__security_check_cookie"}  # calls that say nothing of what the function is for
+HIDDEN = {"__security_check_cookie", "__chkstk"}  # calls that say nothing of what the function is for, and keep all registers
 ROUNDS = 8  # of moving the stack to locals
 ATTEMPTS = 8  # at finding what is on the stack
 ARGUMENTS = ("rcx", "rdx", "r8", "r9")
@@ -64,6 +64,10 @@ class Reader(lift.Function):
         self.emit(f"{v} = call {t} {name}({', '.join(f'i64 {a}' for a in arguments)})")
         return v
 
+    def callee_checks(self, where, site):
+        self.site = site  # of the call that is next
+        return super().callee_checks(where, site)
+
     def callee(self, name, site):
         """(the name of a callee, how many arguments it takes or None)."""
         if name == "call_indirect":
@@ -81,9 +85,22 @@ class Reader(lift.Function):
             self.declare(f"declare void @{name}(i64, i64) nounwind")
             self.emit(f"call void @{name}({', '.join(f'i64 {a}' for a in arguments)})")
             return
-        if not (name == "call_indirect" or name.startswith("sub_")):
+        if name == "unexpected_end":  # what follows is `unreachable`
+            return
+        if not (name in ("call_indirect", "x86_int3") or name.startswith("sub_")):
             return super().call(name, *arguments, keep=keep, site=site, sync=sync)
+        if name == "x86_int3":
+            self.declare("declare void @__debugbreak() nounwind")
+            self.emit("call void @__debugbreak()")
+            return
         rva = int(name[4:], 16) if name.startswith("sub_") else None
+        if rva is not None and (to := goes_through(self.image, rva)) is not None:
+            if to != "rax" and self.names.get(to):
+                self.names = {**self.names, rva: self.names[to].split("!")[-1]}
+            elif to == "rax":  # Control Flow Guard's way to call what rax has the address of
+                v = self.value()
+                self.emit(f"{v} = load i64, ptr %slot.rax")
+                name, arguments, rva = "call_indirect", (v, self.site), None
         if self.names.get(rva) in HIDDEN:
             return
         if rva in self.pieces:
@@ -308,7 +325,7 @@ def settle(ir, name, presumed, spare, doubts=None, callees=None, image=None):
 
 def finish(ir, name, presumed, spare):
     """The IR with local variables in place of the frame, and without what they leave of no use."""
-    steps = (lambda ir: locals.split(ir, name, RSP), lambda ir: locals.unread(ir, name), lambda ir: lifetimes.apart(ir, name), lambda ir: linear.simplify(ir, name), lambda ir: junk.tests(ir, name, presumed, spare),
+    steps = (lambda ir: locals.split(ir, name, RSP), lambda ir: locals.unread(ir, name), lambda ir: lifetimes.apart(ir, name), lambda ir: linear.simplify(ir, name), lambda ir: linear.masks(ir, name), lambda ir: junk.tests(ir, name, presumed, spare),
              lambda ir: junk.arguments(ir, name), lambda ir: junk.result(ir, name), lambda ir: junk.low_byte(ir, name, presumed), lambda ir: junk.choices(ir, name), lambda ir: sets.conditions(ir, name), lambda ir: tables.choices(ir, name), lambda ir: linear.comparisons(ir, name),
              lambda ir: proved.simplify(ir, name))
     return run(ir, steps * 3, len(steps))
@@ -459,6 +476,7 @@ def main(argv=None):
     parser.add_argument("--structs", type=Path, action="append", default=[], metavar="FILE", help="C structures with the offsets of their fields, like src/nt/ntoskrnl_struct.h; repeatable")
     parser.add_argument("--piece", type=Path, action="append", default=[], metavar="FILE", help="jumps, as JUMPS, of a piece of the protector that the function calls, to show what it does in place of the call; repeatable")
     parser.add_argument("--as", dest="views", action="append", default=[], metavar="FIELD=STRUCT", help="what a field that points to anything points to here, as SystemBuffer=REQUEST, with REQUEST from a file of --structs; repeatable")
+    parser.add_argument("--guesses", type=Path, action="append", default=[], metavar="FILE", help="names that were made up from reading the output, see guesses.py; repeatable")
     parser.add_argument("--ir", action="store_true", help="write the LLVM IR instead")
     parser.add_argument("--assumed", type=Path, metavar="FILE", help="write what the output takes for granted to FILE, case by case")
     parser.add_argument("-o", "--output", type=Path)
@@ -468,12 +486,19 @@ def main(argv=None):
         jumps = json.loads(args.jumps.read_text(encoding="utf-8"))
         names, types = load_names(args.names)
         names = {**image.imports, **names}
+        guessed = [guess for path in args.guesses for guess in guesses.load(path.read_text(encoding="utf-8"))]
         fields = {k: v for path in args.structs for k, v in structs.load(path.read_text(encoding="utf-8")).items()}
     except (OSError, ValueError, pefile.PEFormatError) as error:
         print(error, file=sys.stderr)
         return 2
     reader, ir, presumed = read(image, args.jumps, jumps, args.rva, names, args.piece)
-    text = ir if args.ir else heading(args.rva, reader, ir, presumed) + show.Printer(ir, f"sub_{args.rva:x}", image, names, types, fields, dict(v.split("=", 1) for v in args.views)).show()
+    text = ir
+    if not args.ir:
+        text = show.Printer(ir, f"sub_{args.rva:x}", image, names, types, fields, dict(v.split("=", 1) for v in args.views)).show()
+        text, said, why = guesses.apply(text, args.rva, guessed)
+        text = heading(args.rva, reader, ir, presumed) + said + text
+        for reason in why:
+            print(f"guess not used: {reason}", file=sys.stderr)
     if args.assumed:
         every = assumptions(args.rva, reader, ir, presumed)
         args.assumed.write_text("".join(f"{what}\n" + "".join(f"  {case}\n" for case in cases) for what, cases in every), encoding="utf-8")
@@ -482,6 +507,16 @@ def main(argv=None):
     else:
         sys.stdout.write(text)
     return 0
+
+
+def goes_through(image, rva):
+    """The import table slot that a function does nothing but jump to, "rax" for one that jumps to
+    where that points, or None."""
+    code = image.data[rva : rva + 6]
+    if code[:2] == b"\xff\xe0":
+        return "rax"
+    slot = rva + 6 + int.from_bytes(code[2:], "little", signed=True) if code[:2] == b"\xff\x25" else None
+    return slot if slot in image.imports else None
 
 
 def pointers(image, ir):

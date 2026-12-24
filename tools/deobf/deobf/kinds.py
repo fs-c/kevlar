@@ -1,9 +1,9 @@
 """The types of the values and globals of a function, from how it uses them, for show.py.
 
 What the kernel's functions take and return (kernel.h), and the fields of structures, say what some
-values are. Values that are compared with each other, that a variable takes one after the other, or
-that go through the same global or local, are of the same type. One for which that gives two types
-has none.
+values are. Values that a variable takes one after the other, or that go through the same global or
+local, are of the same type. One for which that gives two types has none. So are values that are
+compared with each other, unless that would give two types: an object of any type is compared, too.
 """
 
 import collections
@@ -22,7 +22,7 @@ def says(t):
 class Kinds:
     def __init__(self, printer, parameters_of, returns):
         self.printer, self.same, self.facts, self.named = printer, {}, collections.defaultdict(set), collections.defaultdict(collections.Counter)
-        ops = printer.ops
+        ops, compared = printer.ops, []
         for v, op in ops.items():
             if op.kind in ("load", "store"):
                 place = self.place(op.args[0], op.type)
@@ -31,7 +31,7 @@ class Kinds:
                 if field and field.pointer and says(f"{field.type} *"):
                     self.facts[v if op.kind == "load" else op.args[1]].add(f"{field.type} *")
             elif op.kind == "icmp" and op.extra in ("eq", "ne"):
-                self.join(*op.args)
+                compared.append(op.args)
             elif op.kind in ("phi", "freeze", "ptrtoint", "inttoptr"):
                 for a in op.args:
                     self.join(v, a)
@@ -44,6 +44,11 @@ class Kinds:
                 self.passed(op, parameters_of(op))
         for v in list(self.facts):
             self.facts[self.root(v)] |= self.facts.pop(v) if self.root(v) != v else set()
+        for a, b in compared:
+            facts = [self.facts.get(self.root(v), set()) for v in (a, b)]
+            if len(facts[0] | facts[1]) <= 1:
+                self.join(a, b)
+                self.facts[self.root(a)] = facts[0] | facts[1]
 
     def field(self, p):
         """The field of a structure at an address of 8 bytes, or None."""
