@@ -47,6 +47,12 @@ usage. The other modules are what the commands share:
 | `shared`       | which values can have one variable, for `show`                                |
 | `structs`      | C structures with the offsets of their fields, for `read`                     |
 | `show`         | C-like code from LLVM IR, for `read`                                          |
+| `prototypes`   | what the kernel's functions take, return and fill in (`kernel.h`), for `read` |
+| `kinds`        | types of values and globals, from how they are used, for `read`               |
+| `named`        | names of statuses, access rights, control codes and tags, for `read`          |
+| `constants`    | constant data in place of loads from it, for `read`                           |
+| `lifetimes`    | a local for each of the variables that share a slot of the stack, for `read`  |
+| `guesses`      | names that were made up from reading the output, for `read`                   |
 | `trace`        | running functions in Unicorn, and where their jumps went                      |
 | `check_read`   | running what `read` wrote next to the function                                |
 
@@ -705,6 +711,22 @@ LLVM IR instead.
 - `--as FIELD=STRUCT` says what a pointer without a type leads to: `SystemBuffer=MEMORY_REQUEST`,
   with the structure in a file of its own as another `--structs`.
 
+The output starts with what it takes for granted in this function, and with the globals that it uses,
+their types, whether it writes them, and what the file has there. `--assumed FILE` writes each case,
+such as the blocks whose test is presumed to fail.
+
+Names and types come from rules: a value has the name of the field, or of the parameter in `kernel.h`,
+that it comes from or goes to, and globals and locals have the type that these say. What needs
+judgement goes into a file for `--guesses`, by hand or by a model that has read the output:
+
+```
+0x17480<TAB>object_5<TAB>target<TAB>ObfDereferenceObject(object_5);<TAB>the process that the request is about
+*<TAB>g_2a228<TAB>g_ProtectedProcess<TAB><TAB>its handles lose rights in 0x2984
+```
+
+A guess only changes a name, is listed with its reason at the top, and is left out, with a message,
+once the statement that it goes by is no longer in the output.
+
 What it takes to be so, where `lift` would prove or check it:
 
 - Calls follow the calling convention, and touch no locals but the buffers they are given.
@@ -717,7 +739,12 @@ What it takes to be so, where `lift` would prove or check it:
   addresses that it is found to have in the course of simplifying is that of a local: then `read`
   starts over with it.
 - Kernel functions write as much through their pointers as `SIZES` in `locals.py` says.
-- What a function returns is no result, if on some way it is what was left in the register.
+- What a function returns is no result, if on some way it is what was left in the register. If it is
+  a value with another low byte put into it, that byte is the result.
+- The result of a callee has 32 bits, if nothing looks at more of it than to return it. The output
+  shows it as `u32`, and the type of the function too, where that is all it returns.
+- A kernel function that fills in a variable (`_Out_` in `kernel.h`) does so if it succeeds: what was
+  there before may be read only where its status says that it failed.
 
 The protector's own pieces follow a convention of their own: they save all registers, also those
 that a callee may change, and give back one or more that they do not restore. `read` takes a
@@ -740,7 +767,8 @@ as `n == 5`. Any other stays, and shows as arithmetic.
 
 `read` presumes, so what it writes can be wrong. `check-read` compiles it, runs it and the function's
 own code in Unicorn from the same random registers and memory, and compares the calls with their
-arguments, the results, and what is left in memory outside the function's frame:
+arguments, the results, and what is left in memory outside the function's frame. It checks the IR,
+and so not the printing, nor the types and widths that only the printing has:
 
 ```sh
 mise exec -- python -m deobf check-read samples/service-e.unpacked.exe jumps.json 0x335ca21
