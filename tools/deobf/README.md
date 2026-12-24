@@ -39,6 +39,12 @@ usage. The other modules are what the commands share:
 | `proved`       | constants and shorter sums that the algebra of `predicates` proves, for `read` |
 | `hashed`       | what a comparison of a hash asks for, for `read`                              |
 | `junk`         | hash tests, arguments and results that mean nothing, for `read`               |
+| `searched`     | what a comparison of a hash asks for, by compiled search, for `read`          |
+| `sets`         | conditions on a value as the set of numbers they allow, for `read`            |
+| `tables`       | values that a few conditions decide, as choices, for `read`                   |
+| `parts`        | addresses that are put together from parts, for `read`                        |
+| `calls`        | one call each for a computed call of a few known functions, for `read`        |
+| `shared`       | which values can have one variable, for `show`                                |
 | `structs`      | C structures with the offsets of their fields, for `read`                     |
 | `show`         | C-like code from LLVM IR, for `read`                                          |
 | `trace`        | running functions in Unicorn, and where their jumps went                      |
@@ -694,6 +700,11 @@ pointers to kernel routines that KEVLAR writes with `--dump-image`; the type of 
 parameters. The names of imports come from the file and from its `.pointers.tsv`. `--ir` writes the
 LLVM IR instead.
 
+- `--piece FILE` has the jumps of a piece of the protector (below) that the function calls, from
+  `resolve` or `points`: it is then written where it is called, in place of the call.
+- `--as FIELD=STRUCT` says what a pointer without a type leads to: `SystemBuffer=MEMORY_REQUEST`,
+  with the structure in a file of its own as another `--structs`.
+
 What it takes to be so, where `lift` would prove or check it:
 
 - Calls follow the calling convention, and touch no locals but the buffers they are given.
@@ -702,6 +713,10 @@ What it takes to be so, where `lift` would prove or check it:
   left in a register, or of an argument that nothing else uses; so does one of a value with a
   64-bit number without a pattern. The output's first lines list where.
 - Arithmetic that gives the same as a sum, or as a comparison, for all values tried is that.
+- An access whose address is not known does not touch the function's locals, unless one of the
+  addresses that it is found to have in the course of simplifying is that of a local: then `read`
+  starts over with it.
+- Kernel functions write as much through their pointers as `SIZES` in `locals.py` says.
 - What a function returns is no result, if on some way it is what was left in the register.
 
 The protector's own pieces follow a convention of their own: they save all registers, also those
@@ -714,6 +729,9 @@ either side of the comparisons in it. What is left can be as short as this, of 8
 ```c
     return (u32)rdx == 0x5270fce0 ? sub_2ea6e22 : sub_2ea470d;
 ```
+
+In what it writes, a value and those that it is merged with share a variable where no two of them are
+needed at a time (`shared.py`), so `status = ...; goto out;` does not copy anything.
 
 A comparison with a hash that can be solved is written as what it asks for: `hash(n) == 0x5bd1...`
 as `n == 5`. Any other stays, and shows as arithmetic.
@@ -732,6 +750,11 @@ Callees do not run: both sides get the same made-up values from them. A run that
 a jump that `resolve` left open, says nothing, and random values do not meet the hash tests that
 `read` presumes to fail, so it does not check those. Functions with instructions like `cpuid` are
 left out. `tests/baseline.py` does this for each function of the quick set.
+
+For a function that does nothing without proper arguments, like device control, random ones check
+little. It takes scenarios made for it: a caller that is let in, a request, what the kernel functions
+return. What `read` prints also compiles, with fields and globals as accesses to their addresses,
+which checks the printing too.
 
 ## check-frame
 
