@@ -59,3 +59,22 @@ def test_a_part_that_hardly_ever_holds_is_not_dropped(body):
 def test_a_condition_of_a_part_stays_one(body):
     out, _ = rewritten(body)
     assert agrees(body, out, [(7 * k << 32 | low) % 2**64 for k in range(50) for low in (0, 5, 99, 100, 1536, 1541, 1 << 48, 1 << 32)])
+
+
+WITH_A_BIT = """  %c = lshr i64 %rdx, 63
+  %n = sub i64 %c, %rcx
+  %v = or i64 %n, %rcx
+  %w = xor i64 %v, -1
+  %s = lshr i64 %w, 63
+  %z = icmp eq i64 %s, 0"""  # rcx != 0, and not 1 where rdx is negative
+
+
+def test_condition_with_a_single_bit():
+    out, changed = rewritten(WITH_A_BIT)
+    assert changed and "icmp eq i64 %rcx, 1" in out
+    of = lambda text: linear.Expressions(locals.split_function(text, "sub_1000")[1], lambda v: True)
+    a, b = of(f"define i1 @sub_1000(i64 %rcx, i64 %rdx) {{\nentry:\n{WITH_A_BIT}\n}}\n"), of(out)
+    for rcx in (0, 1, 2, 3, 2**63, 2**64 - 1):
+        for rdx in (0, 1, 2**63, 2**64 - 1):
+            given = {"%rcx": rcx, "%rdx": rdx}
+            assert a.value(a.order("%z")[0], "%z", given) == b.value(b.order("%z")[0], "%z", given) == (rcx > (rdx >> 63))

@@ -42,6 +42,7 @@ class Reader(lift.Function):
         super().__init__(image, resolver, jumps, entry)
         self.names = names  # {rva: name} of functions and globals
         self.trusted = self.convention = True
+        self.returns = []  # the sites of `ret` with an address that resolve does not know
         self.results = self.own_results()  # the registers it gives results in, if it has a convention of its own
 
     def own_results(self):
@@ -190,7 +191,10 @@ class Reader(lift.Function):
         return list(self.blocks())
 
     def terminate(self, leader, block, machine, last):
-        if block.kind == "ret" and hex(block.site) not in self.jumps["jumps"]:
+        known = self.jumps["jumps"].get(hex(block.site))
+        if block.kind == "ret" and not (known and known["targets"]):
+            if known:  # by a stack pointer that is not known: from a chunk they are, as it pushes the address
+                self.returns.append(block.site)
             machine.step(last)
             self.segment(machine)
             result, *others = self.results or ["rax"]
@@ -326,6 +330,8 @@ def heading(entry, reader, ir, presumed):
         out.append(f"// It has a convention of its own: it keeps all registers but {', '.join(reader.results)}, and returns {reader.results[0]}.")
     if presumed:
         out.append(f"// Presumed to fail, for each is of a hash of what a register or the stack is left with: the tests in {', '.join(b.replace('b_', '0x') for b in presumed)}.")
+    if reader.returns:
+        out.append(f"// Taken to return, though the stack pointer is not known there: {', '.join(sorted({hex(site) for site in reader.returns}))}.")
     if reader.failed:
         out.append(f"// Not lifted: {', '.join(f'{site:#x} ({why})' for site, why in reader.failed)}.")
     if n := len(re.findall(r"call void @touches_locals\(", ir)):

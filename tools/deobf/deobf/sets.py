@@ -6,7 +6,7 @@ the condition with values of it: numbers in the condition and around them, sums 
 random ones. If it is the other way for a few of them only, it is a comparison with those; if it
 changes once from the lowest to the highest, with or without sign, it is a bound. What this finds holds for
 all values that were tried: a test, and no proof. So it is only for conditions of that one value, without
-products that mix its bits: of another value, or of a hash, a part that holds for few would go unseen.
+products that mix its bits, and of single bits, for each case: of another value, or of a hash, a part that holds for few would go unseen.
 """
 
 import itertools
@@ -20,11 +20,14 @@ from .locals import DEFINITION, SERIAL, split_function
 NEAR = 24  # operations from the condition to the value that it is of
 FEW = 3  # values that are written out
 TRIALS = 200
+BITS = 2  # single bits that a condition may be of too: all cases of them are looked at
+LEAST = 4  # operations that it then has more of
 NUMBER = re.compile(r"(?<![\w%.])-?\d+(?![\w.])")
 
 
 def cuts(expressions, root):
-    """[(the only value that a condition is computed from, operations from it on)], the farthest first."""
+    """[(the only value that a condition is computed from, but for single bits, operations from it on,
+    those bits)], the farthest first."""
     out, seen, level = [], {root}, [root]
     while level and len(seen) < NEAR:
         below = []
@@ -36,10 +39,30 @@ def cuts(expressions, root):
         level = below
         for v in below:
             if expressions.width_of(v) in (32, 64):
-                operations, inputs = expressions.order(root, (v,))
-                if 1 < len(operations) <= NEAR and inputs == [v] and not any(mixes(expressions.definitions[w]) for w in operations):
-                    out.append((v, operations))
+                operations, bits = [], []
+                for w in expressions.order(root, (v,))[0]:
+                    of = [o for o in expressions.parse(w)[1] if o.startswith("%")]
+                    if any(o == v or o in operations for o in of):
+                        operations.append(w)
+                        bits += [o for o in of if o != v and o not in operations and o not in bits]
+                    if len(operations) > NEAR or len(bits) > BITS and not set(bits) <= set(operations):
+                        break
+                else:
+                    enough = len(operations) > (LEAST if bits else 1)
+                    if enough and operations[-1] == root and all(is_bit(expressions, o) for o in bits) and not any(mixes(expressions.definitions[w]) for w in operations):
+                        out.append((v, operations, bits))
     return out[::-1]
+
+
+def is_bit(expressions, v):
+    """Whether a value is 0 or 1."""
+    e = expressions.definitions.get(v, "")
+    if expressions.width_of(v) == 1 or re.match(r"zext (?:nneg )?i1 |and i\d+ \S+, 1$", e):
+        return True
+    if m := re.match(r"lshr (?:exact )?i(\d+) \S+, (\d+)$", e):
+        return int(m[2]) == int(m[1]) - 1
+    m = re.match(r"zext (?:nneg )?i\d+ (%\S+) to", e)
+    return bool(m) and is_bit(expressions, m[1])
 
 
 def mixes(e):
@@ -72,38 +95,58 @@ def related(numbers, n, rng):
 
 
 def wanted(expressions, root):
-    """(value, bits, how: "in" with numbers, or an operator of icmp with one; whether it is so where the
-    condition holds), or None."""
-    for v, operations in cuts(expressions, root):
-        n = expressions.width_of(v)
-        holds = lambda x: expressions.value(operations, root, {v: x})
+    """(value, bits, {what the single bits are: what asks() says of the value then}, those), or None."""
+    for v, operations, bits in cuts(expressions, root):
+        n, cases = expressions.width_of(v), {}
         order = sorted(tried(expressions, operations, n, random.Random(1)))
-        results = {x: holds(x) for x in order}
-        true, false = [x for x in order if results[x]], [x for x in order if not results[x]]
-        if not true or not false:
-            continue
-        # A number that was tried can stand for many that were not: `(u32)x == 5` is so for 5 and 2**32 more.
-        fits = lambda says, numbers: all(holds(x) == says(x) for x in related(numbers, n, random.Random(2)))
-        for some, positive in ((true, True), (false, False)):
-            if len(some) <= FEW and fits(lambda x: (x in some) == positive, some):
-                return v, n, "in", some, positive
-        for sign in ("u", "s"):
-            line = sorted(order, key=lambda x: to_signed(x, n)) if sign == "s" else order
-            changes = [k for k in range(1, len(line)) if results[line[k]] != results[line[k - 1]]]
-            if len(changes) == 1:
-                low, high = line[changes[0] - 1], line[changes[0]]
-                first = results[low]
-                value = (lambda x: to_signed(x, n)) if sign == "s" else (lambda x: x)
-                low, high = value(low), value(high)
-                while high - low > 1:
-                    middle = (low + high) // 2
-                    low, high = (middle, high) if holds(middle % 2**n) == first else (low, middle)
-                if fits(lambda x: (value(x) < high) == bool(first), [low % 2**n, high % 2**n]):
-                    return v, n, sign + "lt", [high % 2**n], bool(first)
+        for known in itertools.product((0, 1), repeat=len(bits)):
+            given = dict(zip(bits, known))
+            cases[known] = asks(lambda x: expressions.value(operations, root, {**given, v: x}), order, n)
+            if cases[known] is None:
+                break
+        else:
+            if any(numbers for _, numbers, _ in cases.values()):
+                return v, n, cases, bits
     return None
 
 
-SHAPES = {}  # {shape of a condition: what wanted() found, with the number of the value}
+def asks(holds, order, n):
+    """("in", numbers, whether it is so for these), or an operator of icmp with one, or None where
+    it is neither: of a condition, by the numbers to try."""
+    results = {x: holds(x) for x in order}
+    true, false = [x for x in order if results[x]], [x for x in order if not results[x]]
+    # A number that was tried can stand for many that were not: `(u32)x == 5` is so for 5 and 2**32 more.
+    fits = lambda says, numbers: all(holds(x) == says(x) for x in related(numbers, n, random.Random(2)))
+    for some, positive in ((true, True), (false, False)):
+        if len(some) <= FEW and fits(lambda x: (x in some) == positive, some):
+            return "in", some, positive
+    for sign in ("u", "s"):
+        value = (lambda x: to_signed(x, n)) if sign == "s" else (lambda x: x)
+        line = sorted(order, key=value)
+        changes = [k for k in range(1, len(line)) if results[line[k]] != results[line[k - 1]]]
+        if len(changes) == 1:
+            low, high = line[changes[0] - 1], line[changes[0]]
+            first, low, high = results[low], value(low), value(high)
+            while high - low > 1:
+                middle = (low + high) // 2
+                low, high = (middle, high) if holds(middle % 2**n) == first else (low, middle)
+            if fits(lambda x: (value(x) < high) == bool(first), [low % 2**n, high % 2**n]):
+                return sign + "lt", [high % 2**n], bool(first)
+    return None
+
+
+def write(prefix, v, n, asked, out):
+    """The i1 for what asks() says of a value; adds what computes it to out."""
+    how, numbers, positive = asked
+    last = "false"
+    for k, x in enumerate(numbers):
+        out += [f"  {prefix}.{k}.is = icmp {'eq' if how == 'in' else how} i{n} {v}, {to_signed(x, n)}", f"  {prefix}.{k} = or i1 {last}, {prefix}.{k}.is"]
+        last = f"{prefix}.{k}"
+    out.append(f"  {prefix} = xor i1 {last}, {'false' if positive else 'true'}")
+    return prefix
+
+
+SHAPES = {}  # {shape of a condition: what wanted() found, with the numbers of the values}
 
 
 def conditions(ir, name):
@@ -112,31 +155,21 @@ def conditions(ir, name):
     expressions, out, changed, tag = Expressions(lines, lambda v: True), [], 0, next(SERIAL)
     for line in lines:
         m = DEFINITION.match(line)
-        if not m or not re.match(r"icmp |trunc .* to i1$|(and|or|xor) i1 ", m[2]):
-            out.append(line)
-            continue
-        operations = expressions.order(m[1])[0]
-        if len(operations) < 2:
-            out.append(line)
-            continue
-        shape, names = expressions.shape(m[1])
-        if shape not in SHAPES:
-            found = wanted(expressions, m[1])
-            SHAPES[shape] = found and (names.index(found[0]), *found[1:])
-        found = SHAPES[shape]
-        if not found:
-            out.append(line)
-            continue
-        v, (n, how, numbers, positive) = names[found[0]], found[1:]
-        if how == "in":
-            last = "false"
-            for k, x in enumerate(numbers):
-                p = f"%of{tag}.{m[1][1:]}.{k}"
-                out += [f"  {p}.is = icmp eq i{n} {v}, {to_signed(x, n)}", f"  {p} = or i1 {last}, {p}.is"]
-                last = p
-        else:
-            last = f"%of{tag}.{m[1][1:]}"
-            out.append(f"  {last} = icmp {how} i{n} {v}, {to_signed(numbers[0], n)}")
-        out.append(f"  {m[1]} = xor i1 {last}, {'false' if positive else 'true'}")
-        changed += 1
+        if m and re.match(r"icmp |trunc .* to i1$|(and|or|xor) i1 ", m[2]) and len(expressions.order(m[1])[0]) > 1:
+            shape, names = expressions.shape(m[1])
+            if shape not in SHAPES:
+                found = wanted(expressions, m[1])
+                SHAPES[shape] = found and (names.index(found[0]), *found[1:3], [names.index(b) for b in found[3]])
+            if found := SHAPES[shape]:
+                v, n, cases, bits = names[found[0]], *found[1:3], [names[k] for k in found[3]]
+                prefix = f"%of{tag}.{m[1][1:]}"
+                values = [write(f"{prefix}.c{k}", v, n, asked, out) for k, asked in enumerate(cases.values())]
+                for number, bit in reversed(list(enumerate(bits))):  # the last bit changes fastest
+                    out.append(f"  {prefix}.b{number} = icmp ne i{expressions.width_of(bit)} {bit}, 0")
+                    for k in range(0, len(values), 2):
+                        out.append(f"  {prefix}.s{number}.{k} = select i1 {prefix}.b{number}, i1 {values[k + 1]}, i1 {values[k]}")
+                    values = [f"{prefix}.s{number}.{k}" for k in range(0, len(values), 2)]
+                line = f"  {m[1]} = xor i1 {values[0]}, false"
+                changed += 1
+        out.append(line)
     return before + "\n".join(out) + "\n" + after, changed

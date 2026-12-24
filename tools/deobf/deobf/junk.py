@@ -245,7 +245,8 @@ def arguments(ir, name):
     def opaque(v, seen=()):
         e = definitions.get(v, "")
         if e.startswith("phi"):
-            return v in seen or all(opaque(w, (*seen, v)) for w in re.findall(r"\[ (\S+), %", e))
+            # What a callee uses is there on every way: one that hands on what is left over will do.
+            return v not in seen and any(opaque(w, (*seen, v)) for w in re.findall(r"\[ (\S+), %", e))
         return any(o in e for o in OPAQUE) or "@uninitialized" in e or v in ("undef", "poison")
 
     for line in lines:
