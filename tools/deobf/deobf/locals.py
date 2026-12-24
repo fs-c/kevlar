@@ -345,20 +345,37 @@ def buffers_of(ir, name):
     return sorted((start, end) for _, start, end in Addresses(split_function(ir, name)[1], "\0").buffers)
 
 
-def known(ir, name, facts, buffers=()):
-    """The IR with the addresses of facts in the frame, each with a check for verdicts(), and with buffers."""
-    if not facts and not buffers:
+def watched(ir, name, rsp):
+    """The addresses that something is loaded from or stored to and that are not understood."""
+    lines = split_function(ir, name)[1]
+    addresses, out = Addresses(lines, rsp), {}
+    for line in lines:
+        if m := re.search(r"(?:= load i\d+|^\s+store i\d+ [^,]+), ptr (%[\w.$-]+)", line):
+            base, terms, _ = addresses.pointer(m[1])
+            if base == "@ram" and terms and addresses.definitions.get(m[1], "").startswith("getelementptr") and addresses.of_rsp(terms, 0) is None:
+                out[m[1]] = None
+    return list(out)
+
+
+def known(ir, name, facts, buffers=(), watch=()):
+    """The IR with the addresses of facts in the frame, each with a check for verdicts(), and with buffers.
+    Those to watch get one too: LLVM may put another in place of one, and its name is gone."""
+    if not facts and not buffers and not watch:
         return ir
     before, lines, after = split_function(ir, name)
     lines = with_buffers(lines, buffers)
     place = lambda offset: "ptr {}, i64 {}".format(*homes.home(offset, -FRAME))
     homes = Addresses(lines, "\0")
     out, tag, numbers = [], next(SERIAL), {key: number for number, key in enumerate(facts)}
+    watch = {key: -1 - number for number, key in enumerate(watch) if key not in facts}
     for line in lines:
         m = DEFINITION.match(line)
         if m and facts.get(m[1]) is not None and m[2].startswith("getelementptr"):
             out += [f"  %was{tag}.{m[1][1:]} = {m[2]}", f"  call void @same_address(ptr %was{tag}.{m[1][1:]}, i64 {numbers[m[1]]})",
                     f"  {m[1]} = getelementptr i8, {place(facts[m[1]])}"]
+            continue
+        if m and m[1] in watch:
+            out += [line, f"  call void @same_address(ptr {m[1]}, i64 {watch[m[1]]})"]
             continue
         if m and " call i64 (...) " in line:
             head, arguments, tail = re.match(r"(.*? @\"?[\w.!?$]+\"?\()(.*)(\).*)$", line).groups()
@@ -374,16 +391,19 @@ def known(ir, name, facts, buffers=()):
     return before + CHECK + "\n" + "\n".join(with_stack(out)) + "\n" + after
 
 
-def verdicts(ir, name, facts):
+def verdicts(ir, name, facts, watch=(), doubts=None):
     """(the IR without the checks of known(), {address that is not where facts has it: where it is, None if
-    that is no constant place})"""
+    that is no constant place}). Those to watch that are of the frame become late in doubts."""
     before, lines, after = split_function(ir, name)
     addresses, out, wrong, keys = Addresses(lines, "\0"), [], {}, list(facts)
     for line in lines:
         m = re.search(r"call void @same_address\(ptr (?:\w+ |captures\(none\) )*(\S+), i64 (-?\d+)\)", line)
         if m:
             base, terms, constant = addresses.pointer(m[1])
-            if base not in STACK or terms or constant - FRAME != facts[keys[int(m[2])]]:
+            if int(m[2]) < 0:
+                if base in STACK and not terms:
+                    doubts.late.setdefault(watch[-1 - int(m[2])], constant - FRAME)
+            elif base not in STACK or terms or constant - FRAME != facts[keys[int(m[2])]]:
                 key, at = keys[int(m[2])], None if base not in STACK or terms else constant - FRAME
                 wrong[key] = at if wrong.get(key, at) == at else None
         else:

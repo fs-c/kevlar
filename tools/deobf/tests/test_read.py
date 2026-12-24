@@ -447,3 +447,26 @@ def test_long_names_become_short():
     out = read.short(ir)
     assert not re.search(r"[\w.]{100}", out) and out.count("= add") == 1
     plugin.optimize(out, outline=False)
+
+
+def test_address_that_llvm_puts_another_in_place_of():
+    """Two that are the same, and turn out to be of the frame: both have to be known when it starts again."""
+    body = """  %rsp = call i64 @at_entry.i64(i64 4)
+  %base = load i64, ptr @ram, align 1
+  %a.r = getelementptr i8, ptr @ram, i64 %base
+  %one = getelementptr i8, ptr %a.r, i64 32
+  store i64 1, ptr %one, align 1
+  call void @other()
+  %b.r = getelementptr i8, ptr @ram, i64 %base
+  %two = getelementptr i8, ptr %b.r, i64 32
+  store i64 2, ptr %two, align 1
+  %out = add i64 %rsp, 0"""
+    ir = "@ram = external global [0 x i8]\ndeclare i64 @at_entry.i64(i64)\ndeclare void @other()\n" + FUNCTION.format(body)
+    watch = locals.watched(ir, "sub_1000", read.RSP)
+    assert set(watch) == {"%one", "%two"}
+    out = plugin.optimize(locals.known(ir, "sub_1000", {}, (), watch), outline=False)
+    assert "%two = " not in out and out.count("call void @same_address(") == 2
+    doubts = locals.Doubts()  # as if it had become known where they are
+    out = re.sub(r"%one = getelementptr.*", f"%one = getelementptr i8, ptr %frame, i64 {locals.FRAME - 200}", out)
+    out, _ = locals.verdicts(out, "sub_1000", {}, watch, doubts)
+    assert doubts.late == {"%one": -200, "%two": -200} and "call void @same_address(" not in out
