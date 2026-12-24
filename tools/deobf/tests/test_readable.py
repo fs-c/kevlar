@@ -137,6 +137,11 @@ def test_a_breakpoint_saves_no_registers(program):
     assert "__debugbreak();" in text and "state" not in text
 
 
+def test_fastfail_does_not_return(program):
+    text = program(function("f", "test rcx, rcx\n je 2f\n mov ecx, 7\n int 0x29\n mov [rdx], rcx\n2:\n mov eax, 1\n ret")).shown("f")
+    assert "__fastfail(7);" in text and "return 1;" in text and "rdx" not in text and "state" not in text and "unreachable" not in text
+
+
 def test_a_cascade_goes_to_its_end():
     lines = ["a();", "if (!x) {", "    b();", "    if (y == 0) {", "        c();", "    }", "}"]
     assert show.flat(lines, "goto L;") == ["a();", "if (x) {", "    goto L;", "}", "b();", "if (y != 0) {", "    goto L;", "}", "c();"]
@@ -220,3 +225,17 @@ def test_a_jump_out_through_a_pointer_is_a_call(program):
 def test_functions_that_the_unwind_data_does_not_list(program):  # as they save nothing
     p = program(function("f", "sub rsp, 0x28\n call g\n call g\n call h\n add rsp, 0x28\n ret") + "ret\ng: mov eax, 1\n ret\nh: mov eax, 2\n ret\n")
     assert p.symbols["g"] not in p.image.functions() and p.image.helpers() == {p.symbols["g"]}  # h: one call only
+
+
+def test_a_comparison_that_random_values_never_meet():  # the end of a table, by way of flags with noise
+    lines = """  %more = add i64 %at, 4
+  %end = icmp eq i64 %more, 5368875660
+  %z = select i1 %end, i16 64, i16 0
+  %flags = or disjoint i16 %z, %noise
+  %bit = and i16 %flags, 64
+  %go = icmp eq i16 %bit, 0
+  %noise = and i16 %left, 128""".splitlines()
+    expressions = linear.Expressions(lines, lambda v: True)
+    assert expressions.outcomes("%go") == {1}
+    assert expressions.outcomes("%go", {"%at"}) == {0, 1}
+    assert expressions.outcomes("%go", {"%left"}) == {1}

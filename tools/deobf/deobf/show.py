@@ -1325,6 +1325,8 @@ class Printer:
             return [*lines, "}"], everyone
         if m := re.match(rf"ret (\S+) ({TOKEN})", end):
             return [*lines, "return;" if m[2] in ("poison", "undef") else f"return {self.text(m[2], t=m[1])};"], True
+        if lines and lines[-1].startswith("__fastfail("):
+            return lines, True
         return ([*lines, "return;"] if end == "ret void" else [*lines, "unreachable;"]), True
 
     def declarations(self):

@@ -165,6 +165,15 @@ class Reader(lift.Function):
 
     def system(self, insn):
         """An instruction of the system, with what it reads, and what it leaves in what it writes."""
+        if insn.mnemonic == "int" and insn.raw.operands[0].imm == 0x29:  # it does not come back
+            v = self.value()
+            self.declare("declare void @__fastfail(i32) noreturn nounwind")
+            self.emit(f"{v}.c = load i64, ptr %slot.rcx")
+            self.emit(f"{v} = trunc i64 {v}.c to i32")
+            self.emit(f"call void @__fastfail(i32 {v})")
+            self.emit("unreachable")
+            self.lines.append(f"after_{insn.rva:x}:")
+            return
         if insn.mnemonic in SPECIAL:
             return super().system(insn)
         raw, values, places = insn.raw, [], []

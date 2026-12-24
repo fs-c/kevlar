@@ -123,3 +123,10 @@ def test_a_copy_to_memory_is_printed(program):  # it was dropped, as other funct
     p = program(function("f", "movups xmm0, [rcx]\n movups [rdx], xmm0\n mov rax, [rcx + 0x10]\n mov [rdx + 0x10], rax\n xor eax, eax\n ret"))
     ends, bad = checked(p, "f", printed=True)
     assert not bad and ends["same"] > 10 and "memcpy(" in p.shown("f")
+
+
+def test_a_run_that_ends_in_fastfail(program):
+    body = "sub rsp, 0x28\n call g\n test al, 1\n je 2f\n mov ecx, 7\n int 0x29\n2:\n add rsp, 0x28\n ret"
+    for printed in (False, True):
+        ends, bad = checked(program(function("f", body) + G), "f", printed=printed)
+        assert not bad and ends["same"] > 10

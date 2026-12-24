@@ -48,7 +48,7 @@ FILLED = 0x10000  # bytes of an unwritten frame that are the same in both
 PASSED = tuple(getattr(ux, f"UC_X86_REG_{r}") for r in ("RDI", "RSI", "RDX", "RCX", "R8", "R9"))
 ARGUMENTS = ("rcx", "rdx", "r8", "r9")
 STOPS = ("jump_unresolved", "unexpected_target", "lift_failed")  # it is not known what comes then
-TRAPS = ("__debugbreak", *(f"x86_{name}" for name in ("int", "int1", "ud2")))  # a run ends there
+TRAPS = {"__debugbreak": "int3", "__fastfail": "int", **{f"x86_{name}": name for name in ("int", "int1", "ud2")}}  # a run ends there
 QUIET = ("touches_locals",)
 RUNTIME = """
 @uninitialized = constant [65536 x i8] c"{}"
@@ -320,7 +320,7 @@ class Written:
         if name in STOPS:
             self.end = name
         elif name in TRAPS:
-            self.end = f"came to {'int3' if name == '__debugbreak' else name[4:]}"
+            self.end = f"came to {TRAPS[name]}"
         elif name == "tail_call":
             self.calls.append((name, given[1:2]))
             self.end = "left"

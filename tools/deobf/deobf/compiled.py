@@ -20,7 +20,7 @@ typedef s32 NTSTATUS; typedef u64 HANDLE; typedef u8 BOOLEAN;
 #define llvm_memset(a, b, n) __builtin_memset((void *)(a), b, n)
 u64 at_entry_i64(u64); u128 at_entry_i128(u64); bool at_entry_i1(u64);
 u64 left_by_call_i64(u64, u64); u128 left_by_call_i128(u64, u64); bool left_by_call_i1(u64, u64);
-void __debugbreak(void); void jump_unresolved(u64, u64);
+void __debugbreak(void); void __fastfail(u32) __attribute__((noreturn)); void jump_unresolved(u64, u64);
 """ + "".join(f"#define {how}{bits}(x, n) __builtin_rotate{side}{bits}(x, n)\n" for how, side in (("rotl", "left"), ("rotr", "right")) for bits in (8, 16, 32, 64)) + "".join(f"#define bswap{bits}(x) __builtin_bswap{bits}(x)\n" for bits in (16, 32, 64))
 HEAD += "".join(f"#define STATUS_{name} {n:#x}\n" for n, name in named.STATUS.items()) + "".join(f"#define {named.PREFIX[k]}{name} {n:#x}\n" for k, d in named.RIGHTS.items() for n, name in d.items())
 HEAD += "".join(f"#define {name} {n:#x}\n" for n, name in (*named.GENERIC.items(), *named.POOLS.items())) + "#define KernelMode 0\n#define UserMode 1\n#define FALSE 0\n#define TRUE 1\n#define ZwCurrentProcess() -1ul\n#define ZwCurrentThread() -2ul\n"

@@ -21,6 +21,7 @@ from .locals import DEFINITION, SERIAL, Addresses, split_function
 from .semantics import GENERAL
 
 TRIALS = 200
+SOLVED = 8  # values for each comparison that is made to hold
 LEAST = 6  # operations that an expression has to have for this to look at it
 LEAST_ADDRESS = 3  # and an address: one that is not understood keeps all that is on the stack
 MOST_INPUTS = 10
@@ -183,14 +184,31 @@ class Expressions:
         """The value of a condition, if all values tried of what it is computed from give the same."""
         return next(iter(out)) if len(out := self.outcomes(root)) == 1 else None
 
-    def outcomes(self, root):
-        """What a condition is for some values of what it is computed from."""
+    def outcomes(self, root, solved=()):
+        """What a condition is for some values of what it is computed from. solved: inputs that are also
+        given the values for which comparisons on the way hold, as random ones never are the end of a table."""
         operations, found = self.order(root)
         rng, out = random.Random(1), set()
         for number in range(TRIALS):
             out.add(self.value(operations, root, self.values(found, rng)))
             if len(out) > 1:
-                break
+                return out
+        equal = [v for v in operations if v != root and re.match(r"icmp (samesign )?(eq|ne) ", self.definitions.get(v, ""))] if solved else []
+        for _ in range(SOLVED if equal else 0):
+            given = self.values(found, rng)
+            values = self.values_of(operations, given)
+            for v in equal:
+                a, b = self.parse(v)[1]
+                number = lambda o, values: values[o] if o.startswith("%") else int(o) if re.fullmatch(r"-?\d+", o) else 0
+                n, inputs = self.parse(v)[3], self.order(v)[1]
+                by = (number(a, values) - number(b, values)) % 2**n
+                for x in inputs:
+                    for way in (by, -by) if x in solved else ():
+                        tried = self.values_of(operations, given | {x: (given[x] + way) % 2 ** self.width(x)})
+                        if (number(a, tried) - number(b, tried)) % 2**n == 0:
+                            out.add(tried[root])
+                            if len(out) > 1:
+                                return out
         return out
 
     def sum(self, root, derived=()):

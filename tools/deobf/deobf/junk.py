@@ -61,7 +61,7 @@ def tests(ir, name, presumed, spare=()):
             questions.add(m[1])
             out.append(line)
             continue
-        if failing and (m[2] == "eq") in (tried := {bool(x) for x in everywhere.outcomes(m[1])}):
+        if failing and (m[2] == "eq") in (tried := {bool(x) for x in everywhere.outcomes(m[1], set(everywhere.order(m[1])[1]) - hashes.meaningless(m[1], deep=True))}):
             if len(tried) == 1:
                 out.append(f"  {m[1]} = xor i1 false, {str(tried.pop()).lower()}")
                 changed += 1
