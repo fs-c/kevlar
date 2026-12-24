@@ -41,6 +41,7 @@ usage. The other modules are what the commands share:
 | `junk`         | hash tests, arguments and results that mean nothing, for `read`               |
 | `structs`      | C structures with the offsets of their fields, for `read`                     |
 | `show`         | C-like code from LLVM IR, for `read`                                          |
+| `trace`        | running functions in Unicorn, and where their jumps went                      |
 
 ## Programs and their imports
 
@@ -80,7 +81,8 @@ is simpler than the samples: that everything in it is found does not mean that i
 
 There is no truth for the samples (`samples/README.md`), so `tests/baseline.py` compares two
 versions: what was lost, what was gained, and where they contradict each other. A loss is a
-failure until somebody accepts it, with a reason, as it may be a wrong proof that is gone:
+failure until somebody accepts it, with a reason, as it may be a wrong proof that is gone. It also
+runs each function (`trace`): a jump that goes where `resolve` rules it out is a failure in any case:
 
 ```sh
 mise run baseline
@@ -461,8 +463,25 @@ the branches go the other way exactly when it equals a 64-bit constant.
 
 ## check-jumps
 
-Checks what `resolve --json` found against a KEVLAR run. It writes a config file with a
-probe at each jump, and then compares what the probes saw with what was found:
+Checks what `resolve --json` found against runs of the program. They come from `trace`, which works
+for any program, or, for a driver, from KEVLAR.
+
+`trace` runs functions on their own in Unicorn, from random registers and memory, and writes where
+their jumps went:
+
+```sh
+mise exec -- python -m deobf trace -o run.json samples/service-e.unpacked.exe jumps.json
+python3 -m deobf check-jumps compare jumps.json run.json
+```
+
+Calls within the image run, calls that leave it return made-up values. A run is followed only for as
+long as `resolve` has something to say: not past a jump that it left open, nor past a call to an
+unknown place that did not keep the registers that `resolve` takes it to keep. Half of the runs vary
+an earlier one that got somewhere new; still, random values hardly ever meet a condition on a hash,
+so that a target was not seen says little. `tests/baseline.py` traces each function that it looks at.
+
+For KEVLAR, it writes a config file with a probe at each jump, and then compares what the probes
+saw. Those are the values that the driver really has, along the few ways that it takes:
 
 ```sh
 python3 -m deobf check-jumps probes jumps.json -o probes.conf
@@ -471,7 +490,8 @@ python3 -m deobf check-jumps compare jumps.json run
 ```
 
 A target that was seen but not found, or a one-way jump that went both ways, is a mistake of
-`resolve`, and the exit code is 1. A jump with two targets that went only one way may
+`resolve`, and the exit code is 1. Where a jump went that `resolve` left open is listed: in
+0x3b52e2f of the service, `jmp` at 0x3b53d7c goes to 0x3b5b698 each time. A jump with two targets that went only one way may
 have a condition that did not change in that run, or a target that never occurs. Only jumps
 that ran are checked.
 

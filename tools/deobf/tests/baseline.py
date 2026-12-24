@@ -5,7 +5,7 @@ Usage: baseline.py record [--set quick|full|huge] [--code DIR] [--jobs N] [--rep
        baseline.py compare OLD NEW
        baseline.py accept --reason WHY NEW
 
-record runs resolve and then check-lift on each function that samples/samples.json lists in a
+record runs resolve, then check-lift and trace on each function that samples/samples.json lists in a
 set, the slowest first, and writes what they found to FILE. quick has many small functions, full
 the slow ones, and huge two that take as long as the largest of full and reach nothing that it
 does not, but from other entries. With --code, it runs the deobf package in DIR, such as
@@ -14,7 +14,8 @@ depend on how busy the machine is: record does everything --repeat times (2), an
 results differ, the site is unstable, which compare counts but does not judge.
 
 compare says what NEW lost and gained against OLD. There is no ground truth for the samples, so
-  conflict   both are proven and cannot both be right, or check-lift finds a new difference
+  conflict   both are proven and cannot both be right, check-lift finds a new difference, or a
+             run of the function (trace) went where NEW rules it out
   lost       proven before and now open, wider, or not reached; or the function no longer finishes
   gained     the other way around: worth checking, as a wrong proof looks like this too
   slower     by more than half and 5 s
@@ -78,13 +79,29 @@ def look_at(code, path, rva, limit, lift_jobs):
         found = json.loads(out.read_text(encoding="utf-8"))
         sites = {s: [j["status"], sorted(j["targets"])] for kind in ("jumps", "indirect_calls") for s, j in found[kind].items()}
         status, text, lift_seconds = run(code, limit, "check-lift", "--trials", "4", *parallel, path, out, rva)
+        traced = trace(code, path, out, rva, Path(directory) / "run.json") if (code / "deobf/trace.py").exists() else None
     # A unit that differs after reading an undefined flag is not a mistake (see check_lift.py).
     differ = [m.group(1) for m in re.finditer(r"^([tc]_[0-9a-f]+) \((?!.*\[reads undefined)", text, re.M)]
     checked = re.search(r"(\d+) checked in", text)
+    # What the function does when it runs is the only truth there is, for the ways that the runs take.
     return {
         "finished": True, "seconds": round(seconds, 1), "blocks": len(found["leaders"]), "sites": sites, "one_way": found["one_way"],
         "lift": {"exit": status, "checked": int(checked.group(1)) if checked else 0, "differ": sorted(set(differ)), "seconds": round(lift_seconds, 1)},
+        **({"trace": traced} if traced else {}),
     }
+
+
+def trace(code, path, jumps, rva, out):
+    """What runs of the function say of what resolve found: {"wrong": sites that went where it
+    rules out, "ran": how many of the computed jumps and calls ran}."""
+    status, text, _ = run(code, 120, "trace", "--runs", "100", "--seconds", "20", "-o", out, path, jumps, rva)
+    if status:
+        return {"wrong": [], "ran": 0, "failed": text.strip().splitlines()[-1:]}
+    status, text, _ = run(code, 60, "check-jumps", "compare", "--json", jumps, out)
+    if status not in (0, 1):
+        return {"wrong": [], "ran": 0, "failed": text.strip().splitlines()[-1:]}
+    said = json.loads(text)
+    return {"wrong": sorted(w["site"] for w in said["wrong_targets"] + said["wrong_one_way"]), "ran": len(json.loads(out.read_text(encoding="utf-8"))["targets"])}
 
 
 def merge(runs):
@@ -126,6 +143,7 @@ def record(args):
           f"{sum(s[0] == 'proven' for s in sites)} of {len(sites)} computed jumps and calls proven; "
           f"{sum(f['lift']['checked'] for f in functions if f['finished'])} units checked, "
           f"{sum(len(f['lift']['differ']) for f in functions if f['finished'])} differ; "
+          f"{sum(f.get('trace', {}).get('ran', 0) for f in functions)} jumps ran, {sum(len(f.get('trace', {}).get('wrong', ())) for f in functions)} of them where they cannot; "
           f"{sum(len(f['unstable']) for f in functions)} unstable sites")
     return 0
 
@@ -177,6 +195,11 @@ def compare(old, new):
                 out.append(("unstable" if site in unstable else what, key, f"{site}: one-way {x and hex(x)} -> {y and hex(y)}"))
         if worse := set(b["lift"]["differ"]) - set(a["lift"]["differ"]):
             out.append(("conflict", key, f"check-lift: {' '.join(sorted(worse))} differ"))
+        before, now = a.get("trace", {}), b.get("trace", {})
+        if worse := set(now.get("wrong", ())) - set(before.get("wrong", ())):
+            out.append(("conflict", key, f"trace: {' '.join(sorted(worse))} went where resolve rules it out"))
+        if "failed" in now and "failed" not in before:
+            out.append(("lost", key, f"trace does not finish: {now['failed']}"))
         if a["lift"]["exit"] == 0 and b["lift"]["exit"] not in (0, 1):
             out.append(("lost", key, "check-lift does not finish"))
         if b["seconds"] > 1.5 * a["seconds"] + 5:

@@ -10,7 +10,8 @@ Commands:
   points       search for the inputs that conditions compare hashes of (points.py)
   feedback     go on resolving from the targets that LLVM finds in the lift (feedback.py)
   origins      where the conditions of presumed branches come from (origins.py)
-  check-jumps  check what resolve found against a KEVLAR run (check_jumps.py; Python only)
+  trace        run functions, and write where their jumps went (trace.py)
+  check-jumps  check what resolve found against such runs, or one in KEVLAR (check_jumps.py; Python only)
 
 `python -m deobf COMMAND --help` describes one.
 """
@@ -18,7 +19,7 @@ Commands:
 import importlib
 import sys
 
-COMMANDS = {"resolve": "resolve", "lift": "lift", "read": "read", "check-lift": "check_lift", "check-frame": "check_frame", "frame-claims": "frame_claims", "check-jumps": "check_jumps", "points": "points", "feedback": "feedback", "origins": "origins"}
+COMMANDS = {"resolve": "resolve", "lift": "lift", "read": "read", "check-lift": "check_lift", "check-frame": "check_frame", "frame-claims": "frame_claims", "check-jumps": "check_jumps", "points": "points", "feedback": "feedback", "origins": "origins", "trace": "trace"}
 
 
 def main():

@@ -1,18 +1,21 @@
-"""Checks what resolve found against a KEVLAR run of the driver.
+"""Checks what resolve found against runs of the program.
 
 Usage: python -m deobf check-jumps probes JUMPS [-o FILE]
        python -m deobf check-jumps compare [--json] JUMPS RUN
 
-probes writes a KEVLAR config file (--config) with a probe that logs each jump of JUMPS, a file
+RUN is a file that `deobf trace` wrote, of functions run on their own, or the output directory of
+a KEVLAR run of a driver.
+
+probes is for KEVLAR. It writes a KEVLAR config file (--config) with a probe that logs each jump of JUMPS, a file
 from resolve --json: the computed jumps and calls to registers and the conditional jumps
 it found to go only one way. Run KEVLAR with it and --json, as in
 
     kevlar --config probes.conf --json --out RUN driver.sys
 
-compare reads RUN, the output directory of that run (kevlar.log, events.jsonl), and compares
-the targets each computed jump or call went to with the ones found, and the sides each one-way
-jump took with the one found. A probe logs the first 200 times it runs, so later targets are not
-seen.
+compare compares the targets each computed jump or call went to with the ones found, and the sides
+each one-way jump took with the one found. Of a KEVLAR run, it reads kevlar.log and events.jsonl; a
+probe logs the first 200 times it runs, so later targets are not seen. A jump that resolve left
+open rules nothing out: where it went is listed, to go on from.
 
 Prints the comparison as text, or as one JSON object with --json. Exits with 0 if the run did
 nothing that the jumps rule out, 1 if it did and 2 if a file cannot be read.
@@ -67,16 +70,27 @@ def observe(run):
     return targets, sides
 
 
+def read_trace(path):
+    """What `deobf trace` wrote, as observe() gives it. A side is where the jump went."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if data.get("kind") != "deobf trace":
+        raise ValueError(f"{path} is not from deobf trace")
+    number = lambda where: int(where, 16) if where.startswith("0x") else where
+    return tuple({int(site, 16): {number(where): n for where, n in seen.items()} for site, seen in data[what].items()} for what in ("targets", "sides"))
+
+
 def compare(jumps, targets, sides):
     result = {"counts": collections.Counter(), "wrong_targets": [], "wrong_one_way": [], "one_target_seen": [], "unresolved_seen": []}
     counts = result["counts"]
     for site, seen in sorted(targets.items()):
         calls = jumps.get("indirect_calls", {})
         jump, kind = (calls[hex(site)], "calls") if hex(site) in calls else (jumps["jumps"].get(hex(site)), "jumps")
+        observed = {hex(t) if isinstance(t, int) else t: n for t, n in seen.items()}
         if jump is None:
+            if set(seen) - {"back"}:  # a ret of trace, which resolve takes to return to the caller
+                result["wrong_targets"].append({"site": hex(site), "found": "the function's caller", "seen": observed})
             continue
         found, status = set(jump["targets"]), jump["status"]
-        observed = {hex(t) if isinstance(t, int) else t: n for t, n in seen.items()}
         if status == "import":
             outside = all(isinstance(t, str) for t in seen)
             counts["imports that left the driver" if outside else "imports that went into the driver"] += 1
@@ -84,6 +98,11 @@ def compare(jumps, targets, sides):
                 result["wrong_targets"].append({"site": hex(site), "found": status, "seen": observed})
         elif status == "pointer":  # wherever it goes, it leaves the function
             counts["tail calls through a pointer that ran"] += 1
+        elif status == "returns" and set(seen) <= found | {"back"}:
+            counts["returns that went to a call of the function's chunks, or to its caller"] += 1
+        elif status == "partial" and not set(seen) <= found:
+            counts[f"partial {kind} that went to a place that was not known"] += 1
+            result["unresolved_seen"].append({"site": hex(site), "status": status, "found": sorted(map(hex, found)), "seen": observed})
         elif status not in ("proven", "partial"):
             counts[f"unresolved {kind} that ran"] += 1
             result["unresolved_seen"].append({"site": hex(site), "status": status, "seen": observed})
@@ -97,11 +116,12 @@ def compare(jumps, targets, sides):
     for site, seen in sorted(sides.items()):
         if hex(site) not in jumps["one_way"]:
             continue
-        if len(seen) == 1:
+        # KEVLAR says whether it jumped, trace where to.
+        if len(seen) == 1 and all(isinstance(side, bool) or side == jumps["one_way"][hex(site)] for side in seen):
             counts["one-way jumps that went one way"] += 1
         else:
-            counts["one-way jumps that went both ways"] += 1
-            result["wrong_one_way"].append({"site": hex(site), "seen": {str(k).lower(): v for k, v in seen.items()}})
+            counts["one-way jumps that went another way"] += 1
+            result["wrong_one_way"].append({"site": hex(site), "found": hex(jumps["one_way"][hex(site)]), "seen": {str(k).lower() if isinstance(k, bool) else hex(k): v for k, v in seen.items()}})
     result["one_target_seen"].sort(key=lambda item: -sum(item["seen"].values()))
     return result
 
@@ -109,7 +129,7 @@ def compare(jumps, targets, sides):
 def print_text(result):
     for what, count in sorted(result["counts"].items()):
         print(f"{count:7}  {what}")
-    for title, key in (("Targets seen that were not found", "wrong_targets"), ("One-way jumps that went both ways", "wrong_one_way")):
+    for title, key in (("Targets seen that were not found", "wrong_targets"), ("One-way jumps that went another way", "wrong_one_way"), ("Left open, and where they went", "unresolved_seen")):
         if result[key]:
             print(f"\n{title}:")
             for item in result[key]:
@@ -141,7 +161,7 @@ def main(argv=None):
             else:
                 write_probes(jumps, sys.stdout)
             return 0
-        targets, sides = observe(args.run)
+        targets, sides = read_trace(args.run) if args.run.is_file() else observe(args.run)
     except (OSError, ValueError) as error:
         print(error, file=sys.stderr)
         return 2
