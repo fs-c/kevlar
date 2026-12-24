@@ -147,6 +147,18 @@ class Expressions:
     def value(self, operations, root, given):
         return self.values_of(operations, given)[root]
 
+    def compiled(self, operations, root, inputs):
+        """value() as a function of the values of inputs, in that order: worth it for many of them."""
+        names, functions, lines = {v: f"x{k}" for k, v in enumerate(inputs)}, {}, []
+        for number, v in enumerate(operations):
+            f, operands, n, wide = self.parse(v)
+            functions[f"f{number}"] = f
+            of = [names[o] if o.startswith("%") else str({"true": 1, "false": 0}[o] if o in ("true", "false") else int(o) % 2**wide) for o in operands]
+            names[v] = f"v{number}"
+            lines.append(f"    v{number} = f{number}({', '.join(of)}) & {2**n - 1}")
+        exec("\n".join([f"def function({', '.join(f'x{k}' for k in range(len(inputs)))}):", *lines, f"    return {names[root]}"]), functions)
+        return functions["function"]
+
     def values_of(self, operations, given):
         values = dict(given)
         for v in operations:

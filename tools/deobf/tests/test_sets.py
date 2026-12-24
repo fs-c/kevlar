@@ -4,6 +4,7 @@ import re
 
 import pytest
 
+from deobf.linear import Expressions
 from deobf import linear, locals, plugin, sets
 
 
@@ -108,3 +109,20 @@ def test_low_half_of_a_value():
     out, changed = rewritten(body)
     assert changed and re.search(r"trunc i64 %rcx to i32\n.* = icmp eq i32 \S+, 0", out)
     assert agrees(body, out, [0, 1, 2, 2**31, 2**32, 2**33 + 1, 2**63, 2**64 - 1, 7 << 32])
+
+
+def test_compiled_is_the_same_as_value():
+    lines = """  %a = mul i64 %rcx, 366
+  %b = trunc i64 %a to i8
+  %c = sext i8 %b to i64
+  %d = xor i64 %c, -1
+  %e = icmp slt i64 %d, %rdx
+  %f = select i1 %e, i64 -5, i64 %d
+  %g = lshr i64 %f, 3""".splitlines()
+    e = Expressions(lines, lambda v: True)
+    operations, inputs = e.order("%g")
+    function = e.compiled(operations, "%g", inputs)
+    for x in (0, 1, 77, 2**63, 2**64 - 1):
+        for y in (0, 5, 2**64 - 3):
+            given = {"%rcx": x, "%rdx": y}
+            assert function(*[given[v] for v in inputs]) == e.value(operations, "%g", given)

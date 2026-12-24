@@ -310,12 +310,19 @@ def finish(ir, name, presumed, spare):
     return run(ir, steps * 3, len(steps))
 
 
+def short(ir):
+    """The IR without very long names. Each step names what it writes after what it replaces, and
+    LLVM cuts names at 1,024 characters, after which two values have the same."""
+    names = {}
+    return re.sub(r"(?<=%)[\w.$-]{100,}|^[\w.$-]{100,}(?=:)", lambda m: names.setdefault(m[0], f"n{next(locals.SERIAL)}.{m[0][-20:].lstrip('.')}"), ir, flags=re.M)
+
+
 def run(ir, steps, most):
     quiet = 0
     for step in steps:
         after, changed = step(ir)
         if changed:
-            after = plugin.optimize(after, outline=False)
+            after = short(plugin.optimize(after, outline=False))
             changed = shape(after) != shape(ir)  # LLVM may have taken back all that the step did
         ir = after
         quiet = 0 if changed else quiet + 1

@@ -113,15 +113,15 @@ def asked(expressions, root, v, n, operations, bits):
     """[what asks() says of the low n bits of a value, for each case of the single bits], or None."""
     whole, rng, cases = expressions.width_of(v), random.Random(3), []
     order = sorted(tried(expressions, operations, n, random.Random(1)))
+    value = expressions.compiled(operations, root, [v, *bits])
 
     def holds(x):
         # What is above the part must not matter: it is another number each time.
         if n < whole:
             x |= rng.choice((0, 2**whole - 1, rng.getrandbits(whole), 1 << rng.randrange(n, whole))) >> n << n
-        return expressions.value(operations, root, {**given, v: x})
+        return value(x, *known)
 
     for known in itertools.product((0, 1), repeat=len(bits)):
-        given = dict(zip(bits, known))
         cases.append(asks(holds, order, n))
         if cases[-1] is None:
             return None

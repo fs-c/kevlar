@@ -396,3 +396,54 @@ four:
     ir, changed = parts.joined(FUNCTION.format(body), "sub_1000")
     text = plugin.optimize(ir, outline=False)
     assert changed == 1 and "trunc" not in text and "shl" not in text and "%rcx" in text and "%rdx" in text
+
+
+def test_address_in_parts_of_which_one_is_merged_before():
+    body = """  %a0 = trunc i64 %rdx to i32
+  %a1 = lshr i64 %rdx, 32
+  %a2 = trunc i64 %a1 to i32
+  %b0 = trunc i64 %rcx to i32
+  %b1 = lshr i64 %rcx, 32
+  %b2 = trunc i64 %b1 to i32
+  %c = icmp eq i64 %r8, 0
+  br i1 %c, label %one, label %two
+one:
+  br label %two
+two:
+  %early = phi i32 [ %a2, %entry ], [ %a2, %one ]
+  %d = icmp eq i64 %r9, 0
+  br i1 %d, label %three, label %four
+three:
+  br label %four
+four:
+  %low = phi i32 [ %a0, %two ], [ %b0, %three ]
+  %high = phi i32 [ %early, %two ], [ %b2, %three ]
+  %low.w = zext i32 %low to i64
+  %high.w = zext i32 %high to i64
+  %high.s = shl nuw i64 %high.w, 32
+  %p = getelementptr i8, ptr @ram, i64 %low.w
+  %q = getelementptr i8, ptr %p, i64 %high.s
+  %out = load i64, ptr %q, align 1"""
+    ir, changed = parts.joined("@ram = external global [0 x i8]\n" + FUNCTION.format(body), "sub_1000")
+    text = plugin.optimize(ir, outline=False)
+    assert changed == 1 and "trunc" not in text and "shl" not in text and "%rcx" in text and "%rdx" in text
+
+
+def test_parts_through_many_merges_do_not_take_forever():
+    body = "  %a0 = trunc i64 %rdx to i32\n  %h = lshr i64 %rdx, 32\n  %a1 = trunc i64 %h to i32\n  br label %m0\n"
+    for k in range(60):  # both ways into each merge come from the one before it: 2^60 paths
+        low, high = (f"%l{k - 1}", f"%u{k - 1}") if k else ("%a0", "%a1")
+        ways = lambda v: f"[ {v}, %{f'm{k - 1}' if k else 'entry'} ]" + (f", [ {v}, %n{k - 1} ]" if k else "")
+        body += f"m{k}:\n  %l{k} = phi i32 {ways(low)}\n  %u{k} = phi i32 {ways(high)}\n  %c{k} = icmp eq i64 %rcx, {k}\n  br i1 %c{k}, label %n{k}, label %m{k + 1}\nn{k}:\n  br label %m{k + 1}\n"
+    body += "m60:\n  %l = phi i32 [ %l59, %m59 ], [ %l59, %n59 ]\n  %u = phi i32 [ %u59, %m59 ], [ %u59, %n59 ]\n  %lw = zext i32 %l to i64\n  %uw = zext i32 %u to i64\n  %us = shl nuw i64 %uw, 32\n  %out = or disjoint i64 %us, %lw"
+    ir, changed = parts.joined(FUNCTION.format(body), "sub_1000")
+    assert changed == 1 and "%out = add i64 %rdx, 0" in ir
+    plugin.optimize(ir, outline=False)
+
+
+def test_long_names_become_short():
+    long = "sum12." * 30 + "v1"
+    ir = FUNCTION.format(f"  %{long} = add i64 %rcx, 1\n  br label %{long}.b\n{long}.b:\n  %out = mul i64 %{long}, %{long}")
+    out = read.short(ir)
+    assert not re.search(r"[\w.]{100}", out) and out.count("= add") == 1
+    plugin.optimize(out, outline=False)
