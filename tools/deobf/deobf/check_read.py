@@ -35,7 +35,7 @@ import pefile
 from unicorn import UC_ARCH_X86, UC_MODE_64, UC_HOOK_BLOCK, UC_HOOK_MEM_WRITE, UC_PROT_ALL, Uc, UcError
 from unicorn import x86_const as ux
 
-from . import lift, trace
+from . import lift, locals, trace
 from . import read as reading
 from .check_lift import CODE, PAGE, STACK, load_elf
 from .image import Image, byte_range, direct_target
@@ -288,7 +288,7 @@ class Written:
             self.calls.append((name, given[1:2]))
             self.end = "left"
         elif what == "at_entry":
-            value = self.state[lift.REGISTERS[given[0]]]
+            value = trace.BACK if given[0] == locals.RETURN else self.state[lift.REGISTERS[given[0]]]
         elif what == "left_by_call":
             value = self.world.left(lift.REGISTERS[given[1]])
         elif name.startswith("set_"):

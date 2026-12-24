@@ -28,7 +28,9 @@ ABOVE = 0x28  # and above it: the return address, and where a function may save 
 SIZES = {("RtlUnicodeStringToAnsiString", 0): 16, ("RtlUnicodeStringToAnsiString", 1): 16}
 STACK = ("%frame", "%scratch")  # both with offsets from rsp at the entry - FRAME
 MARK = "  call void @touches_locals(ptr %frame)"
-NEEDED = ("declare void @touches_locals(ptr captures(none)) nounwind", "@uninitialized = external constant [0 x i8]", "declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)")
+NEEDED = ("declare void @touches_locals(ptr captures(none)) nounwind", "@uninitialized = external constant [0 x i8]", "declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)",
+          "declare i64 @at_entry.i64(i64) nounwind willreturn memory(none)")
+RETURN = 0xFF  # for @at_entry: the return address, which no register has
 WIDTH = {"i1": 1, "i8": 1, "i16": 2, "i32": 4, "i64": 8, "i128": 16, "ptr": 8}
 
 
@@ -280,6 +282,9 @@ def with_stack(out):
     for stack in STACK:
         if not any(f" {stack} = alloca" in line for line in out):
             out[at:at] = [f"  {stack} = alloca [{FRAME + ABOVE} x i8], align 16", f"  call void @llvm.memcpy.p0.p0.i64(ptr align 16 {stack}, ptr align 1 @uninitialized, i64 {FRAME + ABOVE}, i1 false)"]
+            if stack == "%frame":
+                p = f"%caller{next(SERIAL)}"
+                out[at + 2 : at + 2] = [f"  {p}.p = getelementptr i8, ptr {stack}, i64 {FRAME}", f"  {p} = call i64 @at_entry.i64(i64 {RETURN})", f"  store i64 {p}, ptr {p}.p"]
     return out
 
 

@@ -73,6 +73,13 @@ def test_what_is_above_the_frame_is_the_callers(program):
     assert "rsp_at_entry + 0x28" in text and "rsp_at_entry + 0x30" in text and "*(u64 *)(rsp_at_entry + 0x80) = rcx;" in text
 
 
+def test_the_return_address(program):
+    p = program(function("f", "sub rsp, 0x18\n mov rax, [rsp + 0x18]\n mov [rcx], rax\n add rsp, 0x18\n ret"))
+    ends, bad = checked(p, "f")
+    assert not bad and ends["same"]
+    assert "*(u64 *)rcx = return_address;" in p.shown("f")
+
+
 def test_a_copy_that_crosses_the_edge_of_the_frame(program):
     p = program(function("f", "push rdi\n push rsi\n push rcx\n lea rdi, [rsp + 0x20]\n lea rsi, [rsp + 0x280]\n mov ecx, 0x78\n rep movsb\n pop rcx\n pop rsi\n pop rdi\n ret"))
     ends, bad = checked(p, "f")

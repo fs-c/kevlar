@@ -10,7 +10,7 @@ import re
 from collections import defaultdict, namedtuple
 
 from . import lift, structs as structures
-from .locals import split_function
+from .locals import RETURN, split_function
 
 # What the kernel's routines give back and take, as far as it helps to read a call.
 SIGNATURES = {
@@ -662,6 +662,8 @@ class Printer:
     def called(self, op):
         name, kinds = op.extra
         if m := re.match(r"(at_entry|left_by_call)\.", name):
+            if int(op.args[-1]) == RETURN:
+                return "return_address"
             register = lift.REGISTERS[int(op.args[-1])]
             return f"{register}_{'at_entry' if m[1] == 'at_entry' else 'left_by_call'}"
         arguments = [self.pointer(a) if t == "ptr" and a != "null" else self.text(a, t=t) for a, t in zip(op.args, kinds)]
