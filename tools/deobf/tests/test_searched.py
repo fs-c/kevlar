@@ -1,12 +1,13 @@
 """The search of what tests of hashes ask for (searched.py), on each way to them (junk.py)."""
 
+import itertools
 import re
 
 import pytest
 
 import support  # noqa: F401, for how far it searches here
 
-from deobf import junk, linear, locals, plugin, searched
+from deobf import junk, linear, locals, plugin, proved, searched
 
 A, B = 0x366FE42BDAD84CA7, 0x6A09E667F3BCC909
 
@@ -92,3 +93,15 @@ def test_translation_agrees_with_the_evaluator():
     (leaf,) = made.expr.inputs(node)
     for x in (0, 1, 5, 2**64 - 1, 0x123456789ABCDEF):
         assert made.expr.evaluate(node, {leaf: x}) == hashed(x)
+
+
+@pytest.mark.parametrize("name", ["umin", "umax", "smin", "smax", "usub.sat", "uadd.sat"])
+def test_proofs_know_the_intrinsics_that_linear_does(name):
+    lines = f"entry:\n  %v = call i64 @llvm.{name}.i64(i64 %rcx, i64 %rdx)".splitlines()
+    expressions = linear.Expressions(lines, lambda v: True)
+    whole = proved.Translated(expressions, "%v")
+    numbers = (0, 1, 5, 2**63 - 1, 2**63, 2**64 - 1)
+    for a, b in itertools.product(numbers, numbers):
+        given = {"%rcx": a, "%rdx": b}
+        got = whole.expr.evaluate(whole.root, {whole.nodes[v]: x for v, x in given.items()})
+        assert got == expressions.value(whole.operations, "%v", given)

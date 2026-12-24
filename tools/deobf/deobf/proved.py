@@ -75,6 +75,13 @@ class Translated:
         a, b = self.node(a, n), self.node(b, n)
         if m[2] in ("umin", "umax"):
             return make("ite", n, make("ult", 0, a, b), *((a, b) if m[2] == "umin" else (b, a)))
+        if m[2] in ("smin", "smax"):
+            return make("ite", n, make("slt", 0, a, b), *((a, b) if m[2] == "smin" else (b, a)))
+        if m[2] == "usub.sat":
+            return make("ite", n, make("ult", 0, a, b), self.expr.const(0, n), make("sub", n, a, b))
+        if m[2] == "uadd.sat":
+            total = make("add", n, a, b)
+            return make("ite", n, make("ult", 0, total, a), self.expr.const(-1 % 2**n, n), total)
         if by[0].startswith("%"):
             return make("var", n, v)  # by an amount that is not known
         amount = int(by[0]) % n if m[2] == "fshl" else -int(by[0]) % n
