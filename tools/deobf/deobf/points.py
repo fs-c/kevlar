@@ -222,6 +222,7 @@ HARNESS = r"""
 typedef unsigned __int128 u128;
 %(functions)s
 static int (*const holds[])(const u128 *) = { %(holds)s };
+static int (*const scans[])(const u128 *, uint64_t, uint64_t) = { %(scans)s };
 enum { THREADS = %(threads)d, HITS = %(hits)d, INPUTS = %(inputs)d, N = %(n)d };
 static const int inputs[N] = { %(counts)s };
 static const unsigned widths[N][INPUTS] = { %(widths)s };
@@ -236,20 +237,32 @@ static u128 input(int k, uint64_t i) {  /* the i-th value of input k: first + i,
   return w >= 128 ? v : v & (((u128)1 << w) - 1);
 }
 
+/* The values are gone through in runs of the last input, with the others fixed: scans[] says if any
+   of a run satisfies the conjunct, in a loop of its own for each that the compiler can vectorize. */
+enum { RUN = 1 << 14 };
+static uint64_t next;
+
 static void *search(void *argument) {
   long thread = (long)argument;
-  uint64_t total = 1;
-  for (int k = 0; k < inputs[current]; k++) total *= sizes[current][k];
+  int last = inputs[current] - 1;
+  uint64_t others = 1, size = sizes[current][last], runs = (size + RUN - 1) / RUN;
+  for (int k = 0; k < last; k++) others *= sizes[current][k];
   u128 v[INPUTS];
-  for (uint64_t i = thread; i < total; i += THREADS) {
-    uint64_t rest = i;
-    for (int k = 0; k < inputs[current]; k++) { v[k] = input(k, rest %% sizes[current][k]); rest /= sizes[current][k]; }
-    if (holds[current](v) && found_count[thread] < HITS) {
-      for (int k = 0; k < inputs[current]; k++) found[thread][found_count[thread]][k] = v[k];
-      found_count[thread]++;
+  for (;;) {
+    uint64_t batch = __atomic_fetch_add(&next, 64, __ATOMIC_RELAXED);
+    if (batch >= others * runs) return 0;
+    for (uint64_t r = batch; r < batch + 64 && r < others * runs; r++) {
+      uint64_t rest = r / runs, from = r %% runs * RUN, count = size - from < RUN ? size - from : RUN;
+      for (int k = 0; k < last; k++) { v[k] = input(k, rest %% sizes[current][k]); rest /= sizes[current][k]; }
+      if (!scans[current](v, firsts[current][last] + from, count)) continue;
+      for (uint64_t i = from; i < from + count; i++) {
+        v[last] = input(last, i);
+        if (!holds[current](v)) continue;
+        for (int k = 0; k <= last; k++) found[thread][found_count[thread]][k] = v[k];
+        if (++found_count[thread] == HITS) return 0;
+      }
     }
   }
-  return 0;
 }
 
 int main(int argc, char **argv) {
@@ -265,6 +278,7 @@ int main(int argc, char **argv) {
   }
   for (current = 0; current < N; current++) {  /* the inputs in the domains that satisfy each */
     pthread_t threads[THREADS];
+    next = 0;
     for (long t = 0; t < THREADS; t++) { found_count[t] = 0; pthread_create(&threads[t], 0, search, (void *)t); }
     for (int t = 0; t < THREADS; t++) pthread_join(threads[t], 0);
     printf("%%d", current);
@@ -282,6 +296,19 @@ int main(int argc, char **argv) {
 """
 
 
+SCAN = r"""static int S%(i)d(const u128 *others, uint64_t first, uint64_t count) {
+  uint64_t any = 0;
+  u128 v[%(last)d + 1];
+  for (int k = 0; k < %(last)d; k++) v[k] = others[k];
+  for (uint64_t i = 0; i < count; i++) {
+    v[%(last)d] = (u128)(__int128)(int64_t)(first + i)%(mask)s;
+    any |= (uint64_t)H%(i)d(v);
+  }
+  return any != 0;
+}
+"""
+
+
 class BuildError(Exception):
     pass
 
@@ -294,11 +321,13 @@ def search(conjuncts, threads, directory):
         rw = c["result_width"]
         t = "u128" if rw > 64 else "uint64_t" if rw else "int"
         target = f"(((u128){c['target'] >> 64:#x}ULL << 64) | {c['target'] & predicates.mask(64):#x}ULL)" if rw > 64 else f"{c['target']:#x}ULL"
-        functions.append(c["c"].replace(" F(", f" F{i}(") + f"static int H{i}(const u128 *v) {{ return F{i}(v) == ({t}){target}; }}\n")
+        functions.append(c["c"].replace(" F(", f" F{i}(") + f"static inline __attribute__((always_inline)) int H{i}(const u128 *v) {{ return F{i}(v) == ({t}){target}; }}\n")
+        last = len(c["widths"]) - 1
+        functions.append(SCAN % {"i": i, "last": last, "mask": f" & (((u128)1 << {c['widths'][last]}) - 1)" if c["widths"][last] < 128 else ""})
         holds.append(f"H{i}")
         cases.append(f"case {i}: r = F{i}(v); break;")
     source = HARNESS % {
-        "functions": "\n".join(functions), "holds": ", ".join(holds), "n": len(conjuncts), "threads": threads,
+        "functions": "\n".join(functions), "holds": ", ".join(holds), "scans": ", ".join(f"S{i}" for i in range(len(holds))), "n": len(conjuncts), "threads": threads,
         "hits": MAX_HITS, "inputs": MAX_INPUTS, "counts": ", ".join(str(len(c["widths"])) for c in conjuncts),
         "widths": ", ".join(pad([str(w) for w in c["widths"]]) for c in conjuncts),
         "firsts": ", ".join(pad([f"{f:#x}ULL" for f, _ in c["domain"]]) for c in conjuncts),
