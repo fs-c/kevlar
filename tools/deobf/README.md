@@ -35,7 +35,8 @@ usage. The other modules are what the commands share:
 | `origins`      | where the conditions of presumed branches come from                           |
 | `locals`       | the stack as local variables, for `read`                                      |
 | `linear`       | sums and comparisons in place of arithmetic that hides them, for `read`       |
-| `adders`       | sums in place of loops that add with carries, for `read`                      |
+| `adders`       | sums and copies in place of loops that go bit by bit, for `read`              |
+| `proved`       | constants and shorter sums that the algebra of `predicates` proves, for `read` |
 | `hashed`       | what a comparison of a hash asks for, for `read`                              |
 | `junk`         | hash tests, arguments and results that mean nothing, for `read`               |
 | `structs`      | C structures with the offsets of their fields, for `read`                     |
@@ -662,7 +663,8 @@ mise exec -- python -m deobf read --names names.tsv --structs ../../src/nt/ntosk
 `points` matters: where it did not search the conditions, most of the function is hashes that
 decide nothing. `--names` has lines `0xRVA<TAB>NAME[<TAB>TYPE]`, for functions, globals and the
 pointers to kernel routines that KEVLAR writes with `--dump-image`; the type of a function is its
-parameters. `--ir` writes the LLVM IR instead.
+parameters. The names of imports come from the file and from its `.pointers.tsv`. `--ir` writes the
+LLVM IR instead.
 
 What it takes to be so, where `lift` would prove or check it:
 
@@ -673,6 +675,17 @@ What it takes to be so, where `lift` would prove or check it:
   64-bit number without a pattern. The output's first lines list where.
 - Arithmetic that gives the same as a sum, or as a comparison, for all values tried is that.
 - What a function returns is no result, if on some way it is what was left in the register.
+
+The protector's own pieces follow a convention of their own: they save all registers, also those
+that a callee may change, and give back one or more that they do not restore. `read` takes a
+function for one if it restores a register that no compiler would. It then returns the first of
+these registers, writes the others as `set_REG(VALUE)`, and says so at the top. Most of such a piece is
+arithmetic that comes to a constant, which it proves instead of trying values, also separately for
+either side of the comparisons in it. What is left can be as short as this, of 8 blocks:
+
+```c
+    return (u32)rdx == 0x5270fce0 ? sub_2ea6e22 : sub_2ea470d;
+```
 
 A comparison with a hash that can be solved is written as what it asks for: `hash(n) == 0x5bd1...`
 as `n == 5`. Any other stays, and shows as arithmetic.

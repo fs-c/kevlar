@@ -102,6 +102,10 @@ def test_parts_of_a_mask_and_of_a_rotate():
     rest = e.make("sub", 64, y, shared)
     assert linear(e, e.make("sub", 64, e.make("xor", 64, shared, rest), y)) == {}
     assert linear(e, e.make("sub", 64, e.make("xor", 64, y, rest), shared)) == {}
+    moved = e.make("concat", 64, e.make("extract", 48, 47, 0, x), e.const(5, 16))
+    assert linear(e, e.make("sub", 64, moved, e.make("mul", 64, x, e.const(1 << 16, 64)))) == {None: 5}
+    twice = e.make("shl", 64, e.make("zx", 64, 8, e.make("shl", 56, e.make("extract", 56, 55, 0, x), e.const(8, 56))), e.const(8, 64))
+    assert linear(e, e.make("sub", 64, twice, e.make("mul", 64, x, e.const(1 << 16, 64)))) == {}
     turned = e.make("rol", 64, x, e.const(40, 64))
     low = e.make("xor", 16, e.make("and", 16, e.make("extract", 16, 39, 24, x), e.const(0xFFFE, 16)), e.const(1, 16))
     split = e.make("concat", 64, e.make("extract", 48, 63, 16, turned), low)

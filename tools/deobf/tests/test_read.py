@@ -6,7 +6,7 @@ import pytest
 from obfuscate import FUNCTIONS, TRANSFORMS, arguments, obfuscate
 from support import Program, function
 
-from deobf import adders, lift, linear, locals, plugin, read, structs
+from deobf import adders, lift, linear, locals, plugin, proved, read, structs
 
 SIMPLE = [t for t in TRANSFORMS if t not in ("masks", "loops", "shared")]
 CASES = [(seed, name, SIMPLE) for seed in range(3) for name in FUNCTIONS]
@@ -204,6 +204,105 @@ def test_sum_with_carries(a, b, mask, result, is_sum):
 def test_comparison_from_flags(body, wanted):
     ir, changed = linear.comparisons(FUNCTION.format(body + "\n  %out = zext i1 %c to i64"), "sub_1000")
     assert changed == 1 and re.search(wanted, ir), ir
+
+
+# for (bit = START; CONDITION on the next bit; bit <<= 1) y |= x & bit
+COPY = """define i64 @sub_1000(i64 %rcx, i64 %rdx, i64 %r8, i64 %r9) {{
+entry:
+  br label %loop
+loop:
+  %bit = phi i64 [ {start}, %entry ], [ %next, %loop ]
+  %y = phi i64 [ %rdx, %entry ], [ %put, %loop ]
+  %one = and i64 {of}, %bit
+  %put = {put}
+  %next = shl i64 %bit, 1
+  %done = icmp eq i64 {ends}
+  br i1 %done, label %out, label %loop
+out:
+  ret i64 %{result}
+}}
+"""
+
+
+@pytest.mark.parametrize("change, wanted", [
+    ({}, lambda x, y: x | y),
+    ({"start": 16}, lambda x, y: x & -16 | y),
+    ({"result": "y"}, lambda x, y: x & 2**63 - 1 | y),  # what it was before the last round
+    ({"start": 3}, None),  # not one bit
+    ({"ends": "%bit, 1048576"}, None),  # it stops before the highest one
+    ({"ends": "%next, %r8"}, None),
+    ({"put": "xor i64 %y, %one"}, None),
+    ({"of": "%y"}, None),  # not the same x in each round
+], ids=["whole", "from", "before", "bits", "early", "when", "xor", "itself"])
+def test_copy_bit_by_bit(change, wanted):
+    parts = {"start": 1, "of": "%rcx", "put": "or i64 %y, %one", "ends": "%next, 0", "result": "put"} | change
+    ir, changed = adders.copies(COPY.format(**parts), "sub_1000")
+    assert bool(changed) == bool(wanted)
+    if wanted:
+        ir = plugin.optimize(ir, outline=False)
+        assert "phi" not in ir
+        for x, y in ((0, 0), (2**64 - 1, 0), (0x8000000000000001, 0x10), (0x123456789ABCDEF7, 2**63)):
+            assert value(ir, x, y) == wanted(x, y)
+
+
+def value(ir, rcx, rdx):
+    """What a function without branches returns."""
+    lines = locals.split_function(ir, "sub_1000")[1]
+    result = next(m[1] for line in lines if (m := re.search(r"ret i64 (\S+)", line)))
+    if not result.startswith("%"):
+        return int(result) % 2**64
+    expressions = linear.Expressions(lines, lambda v: True)
+    order, inputs = expressions.order(result)
+    return expressions.value(order, result, {v: {"%rcx": rcx, "%rdx": rdx}[v] for v in inputs})
+
+
+@pytest.mark.parametrize("body, wanted", [
+    # x + ~x + 1 + 7, whatever x is
+    ("  %a = xor i64 %rcx, -1\n  %b = add i64 %a, %rcx\n  %c = add i64 %b, 1\n  %out = add i64 %c, 7", "%out = add i64 7, 0"),
+    # -1 on both sides of a comparison that is open, on one of them hidden
+    ("  %is = icmp eq i64 %rcx, 9\n  %n = xor i64 %rdx, -1\n  %o = add i64 %n, %rdx\n  %s = select i1 %is, i64 -1, i64 %o\n  %t = add i64 %s, 1\n  %out = add i64 %t, 5", "%out = add i64 5, 0"),
+    # one of two constants
+    ("  %is = icmp eq i64 %rcx, 9\n  %z = zext i1 %is to i64\n  %a = mul i64 %z, 3\n  %n = xor i64 %rdx, -1\n  %o = add i64 %n, %rdx\n  %b = add i64 %a, %o\n  %out = add i64 %b, 8", "%out = select i1 %is, i64 10, i64 7"),
+    # where rcx is 9, rcx + 1 is 10
+    ("  %is = icmp eq i64 %rcx, 9\n  %a = add i64 %rcx, 1\n  %b = select i1 %is, i64 %a, i64 10\n  %c = xor i64 %b, 3\n  %out = add i64 %c, 1", "%out = add i64 10, 0"),
+    # the same for all values but one, which trying values does not show
+    ("  %is = icmp eq i64 %rcx, 1311768465173141112\n  %a = select i1 %is, i64 %rdx, i64 4\n  %b = xor i64 %a, 3\n  %c = add i64 %b, 1\n  %out = xor i64 %c, 1", None),
+], ids=["sum", "cases", "choice", "equal", "one"])
+def test_what_is_proved(body, wanted):
+    ir, changed = proved.simplify(FUNCTION.format(body), "sub_1000")
+    assert bool(changed) == bool(wanted) and (not wanted or wanted in ir), ir
+
+
+@pytest.mark.parametrize("body, wanted", [
+    ("  %n = sub i64 0, %rcx\n  %o = or i64 %rcx, %n\n  %out = ashr i64 %o, 63", ("icmp ne i64 %rcx, 0", "sext")),
+    ("  %n = sub i64 1, %rcx\n  %o = or i64 %rcx, %n\n  %out = ashr i64 %o, 63", None),
+    ("  %low = trunc i64 %rcx to i8\n  %a = and i8 %low, 85\n  %b = zext i8 %a to i64\n  %out = or i64 %rcx, %b", ("%out = add i64 %rcx, 0",)),
+    ("  %low = trunc i64 %rcx to i8\n  %a = xor i8 %low, 1\n  %b = zext i8 %a to i64\n  %out = or i64 %rcx, %b", None),
+    ("  %low = trunc i64 %rcx to i16\n  %a = or i16 %low, 2\n  %b = icmp eq i16 %a, 1\n  %out = zext i1 %b to i64", ("%b = add i1 false, false",)),
+    ("  %low = trunc i64 %rcx to i16\n  %b = icmp eq i16 %low, 777\n  %out = zext i1 %b to i64", None),  # for one of 65,536
+], ids=["sign", "no sign", "bits", "more bits", "never", "seldom"])
+def test_what_few_bits_say(body, wanted):
+    ir, changed = proved.simplify(FUNCTION.format(body), "sub_1000")
+    assert bool(changed) == bool(wanted) and all(part in ir for part in wanted or ()), ir
+
+
+# A piece as the protector makes them: it saves what it uses, and gives back rcx, or more.
+SAVED = "push rax\n push rdx\n push rbx\n mov rax, rdx\n not rax\n mov rbx, rax\n and rbx, rcx\n or rax, rcx\n lea rcx, [rax + rbx + 1]\n {}pop rbx\n pop rdx\n pop rax\n ret"
+
+
+@pytest.mark.parametrize("more, results", [("", ["rcx"]), ("mov r9, rcx\n not r9\n ", ["rcx", "r9"])], ids=["one", "two"])
+def test_convention_of_its_own(program, more, results):  # rcx - rdx, hidden
+    p = program(function("f", SAVED.format(more)))
+    text = p.shown("f")
+    assert p.results[p.symbols["f"]] == results
+    assert ("return rcx - rdx;" in text) == (len(results) == 1) and ("set_r9(" in text) == (len(results) == 2), text
+    same(p, "f")
+
+
+def test_function_that_saves_as_compilers_do(program):  # rbx is one that callees keep: that says nothing
+    p = program(function("f", "push rbx\n mov rbx, rcx\n lea rax, [rbx + 2 * rdx]\n pop rbx\n ret"))
+    same(p, "f")
+    assert p.results[p.symbols["f"]] == ["rax"]
 
 
 def test_structures():

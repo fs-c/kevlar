@@ -44,6 +44,7 @@ class Program:
 
     def __init__(self, directory, assembly, flags=("/dll", "/noentry")):
         self.directory = Path(directory)
+        self.results = {}  # {RVA: the registers that read says a function gives its results in}
         source, obj, self.path = (self.directory / f"program.{e}" for e in ("s", "obj", "dll"))
         source.write_text(".intel_syntax noprefix\n.text\n" + assembly + "\n", encoding="utf-8")
         subprocess.run(["clang", "--target=x86_64-pc-windows-msvc", "-c", source, "-o", obj], check=True)
@@ -98,6 +99,7 @@ class Program:
         names = {self.symbols[label]: text for label, text in (names or {}).items()}
         reader, ir, presumed = read.read(self.image, path, jumps, self.symbols[name], names)
         assert not reader.failed, f"blocks that were not lifted: {reader.failed}"
+        self.results[self.symbols[name]] = reader.results or ["rax"]
         return ir, presumed
 
     def shown(self, name, names=None, types=None, structs=None):
@@ -116,7 +118,7 @@ class Program:
             if rva not in irs:
                 irs[rva] = self.read(self.label(rva))[0]
                 todo += [int(c, 16) for c in re.findall(r"call i64 \(\.\.\.\) @sub_([0-9a-f]+)\(", irs[rva])]
-        program, symbol = compile_read(irs, self.directory, self.symbols[name]), f"run_{self.symbols[name]:x}"
+        program, symbol = compile_read(irs, self.directory, self.symbols[name], self.results[self.symbols[name]][0]), f"run_{self.symbols[name]:x}"
         rng, out, ran = random.Random(seed), [], 0
         nothing = "ret i64 poison" in irs[self.symbols[name]] or "ret i64 undef" in irs[self.symbols[name]]
         if nothing and returns:
@@ -128,7 +130,7 @@ class Program:
                 continue
             ran += 1
             got = check_lift.run_lifted(program, symbol, state, memory)
-            out += [got] if isinstance(got, str) else outcome_differs(want, got, memory, state["rsp"], () if nothing else ("rax",))
+            out += [got] if isinstance(got, str) else outcome_differs(want, got, memory, state["rsp"], () if nothing else self.results[self.symbols[name]])
         return out, ran
 
     def runs_as_lifted(self, name, trials=6, arguments=None, own_frame=False, seed=1):
@@ -234,13 +236,15 @@ define ptr @memset(ptr %to, i32 %with, i64 %n) noinline {{
 }}""".format()
 
 
-def compile_read(irs, directory, entry):
-    """A program with run_ENTRY, which takes the state that a lift does and calls the function."""
-    index = {name: lift.REGISTERS.index(name) * lift.STATE_SLOT for name in ("rcx", "rdx", "r8", "r9", "rax")}
+def compile_read(irs, directory, entry, result):
+    """A program with run_ENTRY, which takes the state that a lift does and calls the function.
+    result: the register that it gives its result in."""
+    index = {name: lift.REGISTERS.index(name) * lift.STATE_SLOT for name in lift.GENERAL}
     loads = "\n".join(f"  %{n}.p = getelementptr i8, ptr %state, i64 {index[n]}\n  %{n} = load i64, ptr %{n}.p" for n in ("rcx", "rdx", "r8", "r9"))
     runtime = [f"declare i64 @sub_{entry:x}(i64, i64, i64, i64)", "declare void @llvm.trap()", COPIES, "@uninitialized = constant [65536 x i8] c\"" + "\\A5" * 65536 + "\"",
                f"define void @run_{entry:x}(ptr %state) {{\n{loads}\n  %r = call i64 @sub_{entry:x}(i64 %rcx, i64 %rdx, i64 %r8, i64 %r9)\n"
-               f"  %rax.p = getelementptr i8, ptr %state, i64 {index['rax']}\n  store i64 %r, ptr %rax.p\n  ret void\n}}"]
+               f"  %result.p = getelementptr i8, ptr %state, i64 {index[result]}\n  store i64 %r, ptr %result.p\n  ret void\n}}"]
+    runtime += [f"define void @set_{n}(i64 %v) {{\n  store i64 %v, ptr inttoptr (i64 {check_lift.STATE + at} to ptr)\n  ret void\n}}" for n, at in index.items()]
     for bits in (1, 64, 128):
         turn = "add i64 %y, 0" if bits == 64 else f"{'trunc' if bits == 1 else 'zext'} i64 %y to i{bits}"
         rsp = lift.REGISTERS.index("rsp"), check_lift.STACK + 0x60008  # what is left of the stack in the IR works

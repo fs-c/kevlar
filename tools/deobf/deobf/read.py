@@ -18,9 +18,9 @@ from pathlib import Path
 import pefile
 from capstone import x86_const as cx
 
-from . import abi, adders, analysis, junk, lift, linear, locals, plugin, show, structs, tables
+from . import abi, adders, analysis, junk, lift, linear, locals, plugin, proved, show, structs, tables
 from .image import Image
-from .semantics import CALLEE_SAVED, FLAGS
+from .semantics import CALLEE_SAVED, FLAGS, GENERAL, IMPORTS
 
 HIDDEN = {"__security_check_cookie"}  # calls that say nothing of what the function is for
 ROUNDS = 8  # of moving the stack to locals
@@ -42,6 +42,16 @@ class Reader(lift.Function):
         super().__init__(image, resolver, jumps, entry)
         self.names = names  # {rva: name} of functions and globals
         self.trusted = self.convention = True
+        self.results = self.own_results()  # the registers it gives results in, if it has a convention of its own
+
+    def own_results(self):
+        """The registers that a piece of the protector changes: it saves all, also those that callees
+        may change, which no compiler does, and gives its result in one that it does not restore."""
+        restored = {insn.ops for leader in self.blocks() for insn in self.resolver.blocks[leader].insns if insn.mnemonic == "pop"} & set(GENERAL) - set(CALLEE_SAVED)
+        kept = self.summaries.preserved(self.entry)[0] if restored else frozenset()
+        if not restored & kept:
+            return []
+        return sorted(set(GENERAL) - kept - {"rsp"}, key=GENERAL.index)
 
     def opaque(self, t, what, *arguments):
         """A value that nothing is known of, and that LLVM drops where nothing needs it."""
@@ -183,8 +193,14 @@ class Reader(lift.Function):
         if block.kind == "ret" and hex(block.site) not in self.jumps["jumps"]:
             machine.step(last)
             self.segment(machine)
+            result, *others = self.results or ["rax"]
+            for register in others:
+                v = self.value()
+                self.emit(f"{v} = load i64, ptr %slot.{register}")
+                self.declare(f"declare void @set_{register}(i64) nounwind")
+                self.emit(f"call void @set_{register}(i64 {v})")
             v = self.value()
-            self.emit(f"{v} = load i64, ptr %slot.rax")
+            self.emit(f"{v} = load i64, ptr %slot.{result}")
             self.emit(f"ret i64 {v}")
             return
         super().terminate(leader, block, machine, last)
@@ -242,14 +258,15 @@ def settle(ir, name, presumed, spare, doubts=None):
     """The IR after the steps that make room for each other, until none changes it."""
     steps = (lambda ir: locals.to_frame(ir, name, RSP, doubts), lambda ir: locals.reloads(ir, name, RSP),
              lambda ir: junk.tests(ir, name, presumed, spare), lambda ir: tables.choices(ir, name), lambda ir: adders.sums(ir, name),
-             lambda ir: linear.simplify(ir, name))
+             lambda ir: adders.copies(ir, name), lambda ir: linear.simplify(ir, name), lambda ir: proved.simplify(ir, name))
     return run(ir, steps * ROUNDS, len(steps))
 
 
 def finish(ir, name, presumed, spare):
     """The IR with local variables in place of the frame, and without what they leave of no use."""
     steps = (lambda ir: locals.split(ir, name, RSP), lambda ir: linear.simplify(ir, name), lambda ir: junk.tests(ir, name, presumed, spare),
-             lambda ir: junk.arguments(ir, name), lambda ir: junk.result(ir, name), lambda ir: junk.choices(ir, name), lambda ir: tables.choices(ir, name), lambda ir: linear.comparisons(ir, name))
+             lambda ir: junk.arguments(ir, name), lambda ir: junk.result(ir, name), lambda ir: junk.choices(ir, name), lambda ir: tables.choices(ir, name), lambda ir: linear.comparisons(ir, name),
+             lambda ir: proved.simplify(ir, name))
     return run(ir, steps * 3, len(steps))
 
 
@@ -304,6 +321,8 @@ def heading(entry, reader, ir, presumed):
         out.append(f"// {n} branches go one way only: `points` found no value for which they go the other.")
     elif len(reader.jumps_here()) > 100:
         out.append("// `points` did not look at the conditions of these jumps: hashes that decide nothing are likely left.")
+    if reader.results:
+        out.append(f"// It has a convention of its own: it keeps all registers but {', '.join(reader.results)}, and returns {reader.results[0]}.")
     if presumed:
         out.append(f"// Presumed to fail, for each is of a hash of what a register or the stack is left with: the tests in {', '.join(b.replace('b_', '0x') for b in presumed)}.")
     if reader.failed:
@@ -329,6 +348,7 @@ def main(argv=None):
         image = Image(args.driver)
         jumps = json.loads(args.jumps.read_text(encoding="utf-8"))
         names, types = load_names(args.names)
+        names = {**image.imports, **names}
         fields = {k: v for path in args.structs for k, v in structs.load(path.read_text(encoding="utf-8")).items()}
     except (OSError, ValueError, pefile.PEFormatError) as error:
         print(error, file=sys.stderr)
@@ -343,11 +363,12 @@ def main(argv=None):
 
 
 def pointers(image, ir):
-    """{site: the RVA of the global that the target of a computed call is loaded from}"""
+    """{site: the RVA of the global, or import table slot, that the target of a computed call is loaded from}"""
     definitions, out = dict(abi.DEFINITION.findall(ir)), {}
     for value, site in re.findall(r'@call_pointer\(i64 (\S+), i64 (\d+)', ir):
         load = abi.LOAD.match(definitions.get(value, ""))
-        out.setdefault(int(site), set()).add(int(load.group(1)) - image.base if load else None)
+        slot = int(value) - IMPORTS if value.isdecimal() else None  # what an import table slot holds, in the lift
+        out.setdefault(int(site), set()).add(int(load.group(1)) - image.base if load else slot if slot in image.imports else None)
     return {site: where.pop() for site, where in out.items() if len(where) == 1 and None not in where}
 
 

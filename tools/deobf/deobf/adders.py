@@ -1,8 +1,11 @@
-"""Sums that a function computes with their carries, in a function lifted for reading (read.py).
+"""Sums that a function computes with their carries, and copies that it makes bit by bit, in a
+function lifted for reading (read.py).
 
 The protector writes a + b as a loop: `while (a & b) a, b = a ^ b, (a & b) << 1`. LLVM takes a round
 or more out of it, and does not see that it is a sum. Two facts say so: where nothing is carried,
 a ^ b is a + b, and no round of the loop changes a + b.
+
+It copies x as `for (bit = 1; bit; bit <<= 1) y |= x & bit`: after all rounds, y is x and what y was.
 """
 
 import collections
@@ -77,6 +80,66 @@ def sums(ir, name):
     for n, line in enumerate(lines):
         out += [*added.get(n, ()), line]
     return before + "\n".join(out) + "\n" + after, changed
+
+
+def copies(ir, name):
+    """(the IR with values in place of the loops that copy them bit by bit, how many)"""
+    before, lines, after = split_function(ir, name)
+    expressions, tag, changed = Expressions(lines), next(SERIAL), 0
+    definitions, blocks = expressions.definitions, blocks_of(lines)
+    for block, numbers in blocks.items():
+        edge = next((m for n in numbers if (m := EDGE.match(lines[n]))), None)
+        if not edge or edge[2] == edge[3] or block not in (edge[2], edge[3]):
+            continue
+        inside = {m[1] for n in numbers if (m := re.match(rf"\s+({NAME}) = ", lines[n]))}
+        phis = {v: dict((p, w) for w, p in re.findall(r"\[ (\S+), %([\w.$-]+) \]", definitions[v])) for v in inside if definitions[v].startswith("phi i64 ")}
+        for bit, ways in phis.items():
+            doubled = re.match(rf"shl (?:nuw |nsw )*i64 {re.escape(bit)}, 1$", definitions.get(ways.get(block), ""))
+            first = {w for p, w in ways.items() if p != block}
+            start = int(first.pop()) if len(first) == 1 and re.fullmatch(r"\d+", next(iter(first))) else 0
+            if not doubled or start.bit_count() != 1 or not goes_through_all(expressions, edge, block, bit, start):
+                continue
+            added = []
+            last, outside = next(n for n in numbers if EDGE.match(lines[n])), [n for other, those in blocks.items() if other != block for n in those]
+            for y, others in phis.items():
+                put = re.match(rf"or (?:disjoint )?i64 ({NAME}), ({NAME})$", definitions.get(others.get(block), ""))
+                if not put or y not in put.groups():
+                    continue
+                taken = re.match(r"and i64 (\S+), (\S+)$", definitions.get(put[2] if put[1] == y else put[1], ""))
+                if not taken or bit not in taken.groups():
+                    continue
+                x = taken[2] if taken[1] == bit else taken[1]
+                if x in inside:
+                    continue
+                # What y was at the start is a phi of its own, for several ways into the loop.
+                was, number = f"%copy{tag}.{next(SERIAL)}", next(n for n in numbers if re.match(rf"\s+{re.escape(y)} = ", lines[n]))
+                lines[number] += f"\n  {was} = phi i64 " + ", ".join(f"[ {w if p != block else was}, %{p} ]" for p, w in others.items())
+                added.append(f"  {was}.x = and i64 {x}, {-start}\n  {was}.y = or i64 {was}, {was}.x\n")
+                replace(lines, outside, others[block], f"{was}.y")
+                if any(re.search(rf"{re.escape(y)}(?![\w.$-])", lines[n]) for n in outside):  # before the last round
+                    added.append(f"  {was}.but = and i64 {x}, {2**63 - start}\n  {was}.z = or i64 {was}, {was}.but\n")
+                    replace(lines, outside, y, f"{was}.z")
+            if not added:
+                continue
+            changed += 1
+            replace(lines, outside, bit, str(-(2**63)))
+            replace(lines, outside, ways[block], "0")
+            used = {v for n in outside for v in re.findall(NAME, lines[n])}
+            if used.isdisjoint(inside) and not any(re.search(r"\b(store|call|load)\b", lines[n]) for n in numbers):
+                lines[last] = f"  br i1 true, label %{edge[3] if edge[2] == block else edge[2]}, label %{block}"  # one round will do
+            lines[last] = "".join(added) + lines[last]
+            break
+    return before + "\n".join(lines) + "\n" + after, changed
+
+
+def goes_through_all(expressions, edge, block, bit, start):
+    """Whether a loop ends just after its round for the highest bit, from the one for start."""
+    order, inputs = expressions.order(edge[1], (bit,))
+    if set(inputs) != {bit}:
+        return False
+    rounds = [2**n for n in range(start.bit_length() - 1, 64)]
+    goes_on = [bool(expressions.value(order, edge[1], {bit: b})) == (edge[2] == block) for b in rounds]
+    return not goes_on[-1] and all(goes_on[:-1])
 
 
 def blocks_of(lines):

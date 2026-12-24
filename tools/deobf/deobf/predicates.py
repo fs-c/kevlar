@@ -224,6 +224,14 @@ class Expr:
             part = self.make("extract", width - by, width - by - 1, 0, args[0])
             if (whole := self.joined(width, (part, self.const(0, by)))) is not None:
                 return whole
+            xop, _, xargs = self.nodes[args[0]]
+            if xop == "zx" and by >= xargs[0]:  # it moves out what the narrow value does not have
+                yop, _, yargs = self.nodes[xargs[1]]
+                if yop == "shl" and c(yargs[1]):
+                    more = by + self.value(yargs[1])
+                    return self.const(0, width) if more >= width else self.make("shl", width, self.make("zx", width, xargs[0], yargs[0]), self.const(more, width))
+            if xop == "and" and len(xargs) == 2 and c(xargs[1]) and not ~self.value(xargs[1]) & mask(width - by):
+                return self.make("shl", width, xargs[0], args[1])
         # Shifts by a constant: a part of the value, extended.
         if op in ("lshr", "ashr") and c(args[1]) and self.value(args[1]):
             by = min(self.value(args[1]), width - (op == "ashr"))
@@ -966,6 +974,11 @@ def linear(expr, root):
         if op in ("add", "sub", "neg") and width < whole:
             signs = {"add": (1, 1), "sub": (1, -1), "neg": (-1,)}[op]
             return total(width, *((sign, low_part(a, width)) for sign, a in zip(signs, args)))
+        if op in ("and", "or", "xor") and width < whole and len(args) == 2 and any(map(expr.is_const, args)):
+            x, bits = args if expr.is_const(args[1]) else args[::-1]
+            x, bits = low_part(x, width), {None: k} if (k := expr.value(bits) & mask(width)) else {}
+            shared = both(width, x, bits)
+            return shared if op == "and" else total(width, (1, x), (1, bits), (-1 if op == "or" else -2, shared))
         return total(width, *((1, {term: coefficient}) for term, coefficient in memo[node].items() if not bit_terms.get(term, 0) >> width))
 
     def some_bits(node, bits):
@@ -973,8 +986,10 @@ def linear(expr, root):
         width, (known, value) = expr.width(node), expr.known[node]
         if (bits & ~known).bit_count() > width // 2:
             return total(width, (1, memo[node]), (-1, some_bits(node, ~bits & mask(width))))
-        unknown = {None: bits & ~known} if bits & ~known else {}
-        return total(width, (1, both(width, memo[node], unknown)), (1, {None: value & bits}))
+        unknown, part = {None: bits & ~known} if bits & ~known else {}, memo[node]
+        if bits.bit_length() < width and len(low := low_part(node, bits.bit_length())) < len(part):
+            part = low  # what is above these bits does not matter
+        return total(width, (1, both(width, part, unknown)), (1, {None: value & bits}))
 
     def value(node):
         """Of a node whose operands are in memo."""
@@ -1013,6 +1028,10 @@ def linear(expr, root):
                 return low
             if set(low) <= {None}:
                 return {None: low[None] >> args[1]} if low.get(None, 0) >> args[1] else {}
+        if op == "concat" and all(map(expr.is_const, args[1:])):  # what was moved up, with bits below it
+            xop, low, xargs = expr.nodes[args[0]]
+            if xop == "extract" and xargs[:2] == (low - 1, 0) and xargs[2] in memo and expr.width(xargs[2]) == width:
+                return total(width, (1 << width - low, memo[xargs[2]]), (1, {None: sum(expr.value(a) << sum(map(expr.width, args[n + 2 :])) for n, a in enumerate(args[1:]))}))
         if op in ("zx", "concat"):  # sums of single bits, next to each other
             parts, bottom = [], width
             for part in args[op == "zx" :]:
