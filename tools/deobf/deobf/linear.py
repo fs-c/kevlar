@@ -18,11 +18,13 @@ import random
 import re
 
 from .locals import DEFINITION, SERIAL, Addresses, split_function
+from .semantics import GENERAL
 
 TRIALS = 200
 LEAST = 6  # operations that an expression has to have for this to look at it
-LEAST_ADDRESS = 4  # and an address: one that is not understood keeps all that is on the stack
+LEAST_ADDRESS = 3  # and an address: one that is not understood keeps all that is on the stack
 MOST_INPUTS = 10
+STACK = f"@at_entry.i64(i64 {(*GENERAL, 'rsp').index('rsp')})"
 WIDTHS = re.compile(r"i(\d+)")
 BINARY = {
     "add": lambda a, b, n: a + b, "sub": lambda a, b, n: a - b, "mul": lambda a, b, n: a * b, "and": lambda a, b, n: a & b,
@@ -39,7 +41,7 @@ OPERATION = re.compile(rf"({'|'.join(BINARY)}) {FLAGS}i(\d+) (\S+), (\S+)$")
 CAST = re.compile(rf"(zext|sext|trunc) {FLAGS}i(\d+) (\S+) to i(\d+)$")
 ICMP = re.compile(rf"icmp {FLAGS}(\w+) i(\d+) (\S+), (\S+)$")
 SELECT = re.compile(r"select i1 (\S+), i(\d+) (\S+), i\d+ (\S+)$")
-INTRINSIC = re.compile(r"(?:tail )?call i(\d+) @llvm\.(fshl|fshr|umin|umax)\.i\d+\((.*)\)$")
+INTRINSIC = re.compile(r"(?:tail )?call i(\d+) @llvm\.(fshl|fshr|umin|umax|smin|smax|usub\.sat|uadd\.sat)\.i\d+\((.*)\)$")
 
 
 def to_signed(v, n):
@@ -72,7 +74,9 @@ class Expressions:
             elif m := INTRINSIC.match(e):
                 n, kind = int(m[1]), m[2]
                 rotate = lambda a, b, by: ((a << n | b) >> (n - by % n if kind == "fshl" else by % n)) if by % n else a if kind == "fshl" else b
-                out = (rotate if kind.startswith("fsh") else min if kind == "umin" else max), tuple(p.split()[-1] for p in m[3].split(", ")), n, n
+                by_sign = lambda pick: lambda a, b: pick(a, b, key=lambda v: to_signed(v, n))
+                every = {"umin": min, "umax": max, "smin": by_sign(min), "smax": by_sign(max), "usub.sat": lambda a, b: max(a - b, 0), "uadd.sat": lambda a, b: min(a + b, 2**n - 1)}
+                out = every.get(kind, rotate), tuple(p.split()[-1] for p in m[3].split(", ")), n, n
             self.parsed[v] = out
         return self.parsed[v]
 
@@ -92,6 +96,16 @@ class Expressions:
                     stack.append((v, True))
                     stack += [(o, False) for o in parsed[1]]
         return operations, found
+
+    def shape(self, root):
+        """(what a value is computed from, whatever the names are, the values in the order of that)"""
+        operations, inputs = self.order(root)
+        names = {v: f"%{number}" for number, v in enumerate((*inputs, *operations))}
+        text = [f"{self.width(v)} {self.choices(v)} {STACK in self.definitions.get(v, '')}" for v in inputs]
+        for v in operations:
+            e = f"chain {self.parsed[v][1]}" if v.startswith("%chain.") else self.definitions[v]
+            text.append(re.sub(r"%[\w.$-]+", lambda m: names.get(m[0], m[0]), e))
+        return "\n".join(text), list(names)
 
     def width(self, v):
         """The bits that an input may have set."""
@@ -146,6 +160,9 @@ class Expressions:
         given = {}
         for v in inputs:
             n, few = self.width(v), self.choices(v)
+            if STACK in self.definitions.get(v, ""):  # an address of a stack: aligned, and large
+                given[v] = 0xFFFFF80000000008 + (rng.getrandbits(40) << 4)
+                continue
             given[v] = rng.choice(few) % 2**n if few else rng.getrandbits(rng.choice((n, n, min(n, 16), min(n, 8))))
         return given
 
@@ -274,6 +291,9 @@ class Expressions:
         return out[:12]
 
 
+SUMS = {}  # {shape of an expression: the sum that it is, of the numbers of its values, or None}
+
+
 def simplify(ir, name):
     """(the IR with sums in place of what hides them, how many)"""
     before, lines, after = split_function(ir, name)
@@ -295,11 +315,18 @@ def simplify(ir, name):
     for v in dict.fromkeys(wanted):
         if expressions.parse(v) is None or len(expressions.order(v)[0]) < (LEAST_ADDRESS if v.startswith("%chain.") else LEAST):
             continue
+        shape, names = expressions.shape(v)
+        if shape in SUMS:
+            if SUMS[shape]:
+                found[v] = SUMS[shape][0], {names[number]: factor for number, factor in SUMS[shape][1].items()}
+            continue
+        SUMS[shape] = None
         small = expressions.small(v)
         for derived in itertools.chain([()], ((s,) for s in small), itertools.combinations(small, 2)):
             result = expressions.sum(v, derived)
             if result and len(result[1]) + 1 < len(expressions.order(v, derived)[0]):
                 found[v] = result
+                SUMS[shape] = result[0], {names.index(w): factor for w, factor in result[1].items()}
                 break
     out = []
     for line in lines:

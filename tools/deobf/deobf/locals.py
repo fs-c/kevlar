@@ -59,6 +59,11 @@ class Addresses:
         self.definitions = dict(m.groups() for line in lines if (m := DEFINITION.match(line)))
         self.rsp = {v for v, e in self.definitions.items() if rsp in e}
         self.memo, self.places, self.merges = {}, {}, {}
+        self.buffers = []  # (alloca, its first offset in %frame, the one after its last) of split()
+        for v, e in self.definitions.items():
+            if (m := re.match(r"%local_([0-9a-f]+)$", v)) and (size := re.match(r"alloca \[(\d+) x i8\]", e)):
+                self.buffers.append((v, FRAME - int(m[1], 16), FRAME - int(m[1], 16) + int(size[1])))
+                self.places[v] = "%frame", (), FRAME - int(m[1], 16)
 
     def integer(self, v):
         """(terms, constant) of a 64-bit integer."""
@@ -89,6 +94,19 @@ class Addresses:
                     by *= WIDTH[m[1]]
                 self.places[p] = base, terms + more, constant + by
         return self.places[p]
+
+    def allocated(self, p):
+        """The alloca that a pointer is one of, if that is what it is computed from."""
+        while m := re.match(r"getelementptr [^%]*?(%[\w.$-]+)", self.definitions.get(p, "")):
+            p = m[1]
+        return p
+
+    def home(self, offset, low):
+        """(alloca, offset in it) of an offset from rsp at the entry; low: where %scratch ends."""
+        for v, start, end in self.buffers:
+            if start <= offset + FRAME < end:
+                return v, offset + FRAME - start
+        return "%scratch" if offset < low else "%frame", offset + FRAME
 
     def of_rsp(self, terms, constant):
         """(terms but rsp at the entry, offset), or None if it is not one of the frame's addresses."""
@@ -153,10 +171,11 @@ class Addresses:
         if len(by) != 1 or any(t in self.rsp for t in terms):
             return None
         constant, offsets = signed(constant), self.merged(by[0])[0]
-        below = {to + constant < low for to in offsets}
-        if len(below) != 1 or not all(-FRAME <= to + constant < ABOVE for to in offsets):
+        homes = {(home, to + constant + FRAME - at) for to in offsets for home, at in [self.home(to + constant, low)]}
+        if len(homes) != 1 or not all(-FRAME <= to + constant < ABOVE for to in offsets):
             return None
-        return constant, tuple(t for t in terms if t != by[0]), by[0], "%scratch" if below == {True} else "%frame"
+        home, start = homes.pop()
+        return constant - start, tuple(t for t in terms if t != by[0]), by[0], home
 
     def either(self, v):
         """Whether an address is one of the frame on some ways, and has nothing to do with it on others."""
@@ -244,17 +263,47 @@ def with_stack(out):
     return out
 
 
-def known(ir, name, facts):
-    """The IR with the addresses of facts in the frame, each with a check for verdicts()."""
-    if not facts:
+def with_buffers(out, buffers):
+    """The lines of a function, with an alloca for each (first offset in %frame, the one after its last)."""
+    names = {f"%local_{FRAME - start:x}" for start, _ in buffers}
+    out = [line for line in out if not any(line.startswith(f"  {v} = alloca") or "@uninitialized" in line and f" {v}," in line for v in names)]
+    at = next(i for i, l in enumerate(out) if l.startswith("entry:")) + 1
+    for start, end in buffers:
+        local = f"%local_{FRAME - start:x}"
+        out[at:at] = [f"  {local} = alloca [{end - start} x i8], align 16", f"  call void @llvm.memcpy.p0.p0.i64(ptr align 16 {local}, ptr align 1 @uninitialized, i64 {end - start}, i1 false)"]
+    return out
+
+
+def joined(buffers):
+    """Buffers with those that overlap as one."""
+    out = []
+    for start, end in sorted(buffers):
+        if out and start < out[-1][1]:
+            out[-1] = out[-1][0], max(end, out[-1][1])
+        else:
+            out.append((start, end))
+    return out
+
+
+def buffers_of(ir, name):
+    """[(first offset in %frame, the one after its last)] of those that split() made."""
+    return sorted((start, end) for _, start, end in Addresses(split_function(ir, name)[1], "\0").buffers)
+
+
+def known(ir, name, facts, buffers=()):
+    """The IR with the addresses of facts in the frame, each with a check for verdicts(), and with buffers."""
+    if not facts and not buffers:
         return ir
     before, lines, after = split_function(ir, name)
-    out, tag = [], next(SERIAL)
+    lines = with_buffers(lines, buffers)
+    place = lambda offset: "ptr {}, i64 {}".format(*homes.home(offset, -FRAME))
+    homes = Addresses(lines, "\0")
+    out, tag, numbers = [], next(SERIAL), {key: number for number, key in enumerate(facts)}
     for line in lines:
         m = DEFINITION.match(line)
         if m and facts.get(m[1]) is not None and m[2].startswith("getelementptr"):
-            out += [f"  %was{tag}.{m[1][1:]} = {m[2]}", f"  call void @same_address(ptr %was{tag}.{m[1][1:]}, i64 {facts[m[1]]})",
-                    f"  {m[1]} = getelementptr i8, ptr %frame, i64 {facts[m[1]] + FRAME}"]
+            out += [f"  %was{tag}.{m[1][1:]} = {m[2]}", f"  call void @same_address(ptr %was{tag}.{m[1][1:]}, i64 {numbers[m[1]]})",
+                    f"  {m[1]} = getelementptr i8, {place(facts[m[1]])}"]
             continue
         if m and " call i64 (...) " in line:
             head, arguments, tail = re.match(r"(.*? @\"?[\w.!?$]+\"?\()(.*)(\).*)$", line).groups()
@@ -263,25 +312,28 @@ def known(ir, name, facts):
                 key = f"{m[1]}#{number}"
                 if facts.get(key) is not None and part.startswith("i64 "):
                     p = f"%was{tag}.{m[1][1:]}.{number}"
-                    out += [f"  {p} = getelementptr i8, ptr @ram, {part}", f"  call void @same_address(ptr {p}, i64 {facts[key]})", f"  {p}.f = getelementptr i8, ptr %frame, i64 {facts[key] + FRAME}"]
+                    out += [f"  {p} = getelementptr i8, ptr @ram, {part}", f"  call void @same_address(ptr {p}, i64 {numbers[key]})", f"  {p}.f = getelementptr i8, {place(facts[key])}"]
                     parts[number] = f"ptr captures(none) {p}.f"
             line = head.replace(" tail call ", " call ") + ", ".join(parts) + tail
         out.append(line)
     return before + CHECK + "\n" + "\n".join(with_stack(out)) + "\n" + after
 
 
-def verdicts(ir, name):
-    """(the IR without the checks of known(), {offset: whether all addresses taken to be there are})"""
+def verdicts(ir, name, facts):
+    """(the IR without the checks of known(), {address that is not where facts has it: where it is, None if
+    that is no constant place})"""
     before, lines, after = split_function(ir, name)
-    addresses, out, found = Addresses(lines, "\0"), [], {}
+    addresses, out, wrong, keys = Addresses(lines, "\0"), [], {}, list(facts)
     for line in lines:
         m = re.search(r"call void @same_address\(ptr (?:\w+ |captures\(none\) )*(\S+), i64 (-?\d+)\)", line)
         if m:
             base, terms, constant = addresses.pointer(m[1])
-            found.setdefault(int(m[2]), []).append(base in STACK and not terms and constant - FRAME == int(m[2]))
+            if base not in STACK or terms or constant - FRAME != facts[keys[int(m[2])]]:
+                key, at = keys[int(m[2])], None if base not in STACK or terms else constant - FRAME
+                wrong[key] = at if wrong.get(key, at) == at else None
         else:
             out.append(line)
-    return before + "\n".join(out) + "\n" + after, found
+    return before + "\n".join(out) + "\n" + after, wrong
 
 
 def to_frame(ir, name, rsp, doubts=None):
@@ -298,8 +350,8 @@ def to_frame(ir, name, rsp, doubts=None):
         if e.startswith("getelementptr") and (found := addresses.chosen(v, low)):
             chosen[v] = found
         elif re.match(r"(phi|select i1 \S+,) ptr ", e) and (found := addresses.merged(v)) and any(addresses.pointer(way)[0] == "@ram" for node in found[1] for way, _ in addresses.ways(node)):
-            if len(below := {to < low for to in found[0]}) == 1:
-                moved[v] = "%scratch" if below == {True} else "%frame"
+            if len(homes := {(home, to + FRAME - at) for to in found[0] for home, at in [addresses.home(to, low)]}) == 1:
+                moved[v] = homes.pop()
     offsets = {node for v in [*(c[2] for c in chosen.values()), *moved] for node in addresses.merged(v)[1]}
     way = lambda v: to + FRAME if isinstance(to := addresses.leads(v), int) else f"%off{tag}.{to[1:]}"
     after_phis = []
@@ -317,7 +369,7 @@ def to_frame(ir, name, rsp, doubts=None):
             else:
                 out.append(f"  %off{tag}.{m[1][1:]} = phi i64 " + ", ".join(f"[ {way(w)}, %{b} ]" for w, b in ways))
             if m[1] in moved:
-                (out if condition else after_phis).append(f"  {m[1]} = getelementptr i8, ptr {moved[m[1]]}, i64 %off{tag}.{m[1][1:]}")
+                (out if condition else after_phis).append(f"  {m[1]}.from = getelementptr i8, ptr {moved[m[1]][0]}, i64 {-moved[m[1]][1]}\n  {m[1]} = getelementptr i8, ptr {m[1]}.from, i64 %off{tag}.{m[1][1:]}")
                 changed += 1
             continue
         if m and m[1] in chosen:
@@ -340,16 +392,17 @@ def to_frame(ir, name, rsp, doubts=None):
             found = addresses.of_rsp(terms, constant) if base == "@ram" else None
             if base in STACK:  # each from its whole address: a step on the way to it may be below low
                 found = terms, constant - FRAME
-            if not found and base == "@ram" and not m[1].startswith("%was"):
+            if not found and base == "@ram" and not re.match(r"%(was|\d+$)", m[1]):
                 doubts.unknown.add(m[1])
             if found:
                 doubts.of_frame(m[1], None if found[0] else found[1])
-                p = "%scratch" if found[1] < low else "%frame"
+                home, at = addresses.home(found[1], low)
+                p = home
                 for number, term in enumerate(found[0]):
                     out.append(f"  %x{tag}.{m[1][1:]}.{number} = getelementptr i8, ptr {p}, i64 {term}")
                     p = f"%x{tag}.{m[1][1:]}.{number}"
-                line = f"  {m[1]} = getelementptr i8, ptr {p}, i64 {found[1] + FRAME}"
-                changed += base == "@ram" or m[1] in used and base != ("%scratch" if found[1] < low else "%frame")
+                line = f"  {m[1]} = getelementptr i8, ptr {p}, i64 {at}"
+                changed += base == "@ram" or m[1] in used and addresses.allocated(m[1]) != home
         elif " call i64 (...) " in line:
             head, arguments, tail = re.match(r"(.*? @\"?[\w.!?$]+\"?\()(.*)(\).*)$", line).groups()
             parts = arguments.split(", ") if arguments else []
@@ -359,11 +412,11 @@ def to_frame(ir, name, rsp, doubts=None):
                 found = addresses.of_rsp(*addresses.integer(v)) if t == "i64" else None
                 if found:
                     doubts.of_frame(key, None if found[0] else found[1])
-                    pointer, base = f"%arg{tag}.{len(out)}.{number}", "%frame"
+                    pointer, (base, at) = f"%arg{tag}.{len(out)}.{number}", addresses.home(found[1], -FRAME)
                     for k, term in enumerate(found[0]):
                         out.append(f"  {pointer}.{k} = getelementptr i8, ptr {base}, i64 {term}")
                         base = f"{pointer}.{k}"
-                    out.append(f"  {pointer} = getelementptr i8, ptr {base}, i64 {found[1] + FRAME}")
+                    out.append(f"  {pointer} = getelementptr i8, ptr {base}, i64 {at}")
                     parts[number] = f"ptr captures(none) {pointer}"
                     changed += 1
                 elif t == "i64" and not re.fullmatch(r"-?\d+", v):
@@ -404,8 +457,9 @@ def reloads(ir, name, rsp):
     return before + "\n".join(out) + "\n" + after, changed
 
 
-def split(ir, name, rsp):
-    """(the IR with buffers that calls get in allocas of their own, how many)"""
+def split(ir, name, rsp, last=True):
+    """(the IR with buffers that calls get in allocas of their own, how many of them are new); not
+    last, addresses of them that are saved stay what to_frame() and reloads() know them as."""
     before, lines, after = split_function(ir, name)
     addresses = Addresses(lines, "\0")
     lines = [part for number, line in enumerate(lines) for part in smaller(line, addresses, number)]
@@ -448,7 +502,7 @@ def split(ir, name, rsp):
         m = re.match(r"(\s+store i64 )(%[\w.$-]+)(, ptr (%[\w.$-]+).*)", line)
         if m and (found := whole_addresses.of_rsp(*whole_addresses.integer(m[2]))) and not found[0]:
             at = FRAME + found[1]
-            home = next((b for b in buffers if b[0] <= at < b[1]), None)
+            home = next((b for b in buffers if last and b[0] <= at < b[1]), None)
             base, terms, offset = addresses.pointer(m[4])
             if home and base == "%frame" and any(b[0] <= offset < b[1] for b in buffers):
                 p = f"%q{tag}.{len(out)}"
@@ -465,11 +519,8 @@ def split(ir, name, rsp):
                     p = f"%y{tag}.{m[1][1:]}.{number}"
                 line = f"  {m[1]} = getelementptr i8, ptr {p}, i64 {offset - home[0]}"
         out.append(line)
-    at = next(i for i, l in enumerate(out) if l.startswith("entry:")) + 1
-    for start, end in buffers:
-        local = f"%local_{FRAME - start:x}"
-        out[at:at] = [f"  {local} = alloca [{end - start} x i8], align 16", f"  call void @llvm.memcpy.p0.p0.i64(ptr align 16 {local}, ptr align 1 @uninitialized, i64 {end - start}, i1 false)"]
-    return before + "\n".join(out) + "\n" + after, len(buffers)
+    old = {(start, end) for _, start, end in addresses.buffers}
+    return before + "\n".join(with_buffers(out, buffers)) + "\n" + after, sum((start, end) not in old for start, end in buffers)
 
 
 def smaller(line, addresses, number):

@@ -13,9 +13,10 @@ choices(): `x < 0 ? 0 : y` in place of the mask that a compiler makes of it.
 """
 
 import collections
+import functools
 import re
 
-from . import hashed
+from . import hashed, searched
 from .linear import Expressions
 from .locals import DEFINITION, SERIAL, split_function
 
@@ -40,6 +41,7 @@ def tests(ir, name, presumed, spare=()):
             home[m[1]] = at
     ends = collections.defaultdict(list)  # what to add at the end of a block
     starts = collections.defaultdict(list)  # and at its start
+    asked = ask(lines, hashes, home) if SEARCH else {}
     for line in lines:
         label = re.match(r"([\w.$-]+):", line)
         block = label[1] if label else block
@@ -56,6 +58,12 @@ def tests(ir, name, presumed, spare=()):
                 starts[block].append(f"  %is{tag}.{m[1][1:]}.any = phi i1 " + ", ".join(f"[ {arms[b]}, %{b} ]" for _, b in ways))
                 line = f"  {m[1]} = xor i1 %is{tag}.{m[1][1:]}.any, {'false' if m[2] == 'eq' else 'true'}"
                 changed += 1
+        if m and found is None and m[1] in asked and not starts_with(starts, f"%is{tag}.{m[1][1:]}.any"):
+            way = asked[m[1]]
+            if way.fails():
+                presumed.setdefault(block, set()).add("no value found")
+            line = f"  {m[1]} = xor i1 {way.write(f'%is{tag}.{m[1][1:]}', out, starts, ends)}, {'false' if m[2] == 'eq' else 'true'}"
+            changed += 1
         if found and found[0] == "is":
             last = write(found[1], f"%is{tag}.{m[1][1:]}", out)
             line = f"  {m[1]} = xor i1 {last}, {'false' if m[2] == 'eq' else 'true'}"
@@ -73,6 +81,116 @@ def tests(ir, name, presumed, spare=()):
     if starts:
         out = placed(out, starts, ends)
     return before + "\n".join(out) + "\n" + after, changed
+
+
+SEARCH = True  # off for what must not take long
+
+
+def starts_with(starts, name):
+    return any(line.startswith(f"  {name} =") for lines in starts.values() for line in lines)
+
+
+DEEP = 4  # merges that a test of a hash is followed through
+WIDE = 40  # ways that it is followed on
+
+
+class Way:
+    """A comparison on one way to it: a question, or a merge of several further ways."""
+
+    def __init__(self, hashes, home, compared, levels=(), budget=None):
+        a, b, width = compared
+        budget = budget if budget is not None else [WIDE]
+        budget[0] -= 1
+        self.question, self.into, self.ways = searched.Question(hashes, a, b, width, levels), None, {}
+        self.lost = budget[0] < 0
+        if self.question.never is not None or self.lost:
+            return
+        # Of phis that hand on hashes or numbers, what each way brings; of a single block at a time.
+        merged = {v for v, level in self.question.leaves if level == len(levels) and v in home}
+        carried = {v for v in merged if hashes.carries_hash(v, set())}
+        blocks = {home[v] for v in carried} or {home[v] for v in merged if any(number_of(w) for w, _ in hashes.ways(v))}
+        if any(hashes.carries_hash(v, set()) for v, level in self.question.leaves if v not in merged):
+            self.lost = True
+        elif len(blocks) == 1 and len(levels) < DEEP:
+            self.into, ways = blocks.pop(), collections.defaultdict(dict)
+            for v in (v for v, b in home.items() if b == self.into):
+                for value, source in hashes.ways(v):
+                    ways[source][v] = value
+            self.ways = {source: Way(hashes, home, compared, (*levels, chosen), budget) for source, chosen in ways.items()}
+            self.lost = any(w.lost for w in self.ways.values()) and bool(carried)
+            if any(w.lost for w in self.ways.values()):
+                self.ways = {}  # as it is, then
+        elif carried:
+            self.lost = True
+        if any(o in hashes.definitions.get(v, "") for v, _ in self.question.leaves for o in OPAQUE) and any(self.question.hashes(c[0]) for c in self.question.open):
+            self.question.never, self.ways = "what is left over", {}
+
+    def questions(self):
+        return [q for w in self.ways.values() for q in w.questions()] if self.ways else [self.question]
+
+    def known(self, places, source=None):
+        """Whether all of it is known, with values that are there at the end of `source`."""
+        if self.ways:
+            return all(w.known(places, b) for b, w in self.ways.items())
+        r = self.question.result()
+        return r is not None and (source is None or all(places().reaches(w, source) for one in r for w, _, _ in one if w.startswith("%")))
+
+    def fails(self):
+        return any(w.fails() for w in self.ways.values()) if self.ways else self.question.result() == [[]]
+
+    def write(self, prefix, out, starts, ends):
+        """The i1 of it; adds what computes it to out, or to the ends of the blocks that it comes from."""
+        if not self.ways:
+            r = self.question.result()
+            return write(r, prefix, out) if r not in ([], [[]]) else str(not r).lower()
+        arms = {b: w.write(f"{prefix}.from.{k}", ends[b], starts, ends) for k, (b, w) in enumerate(self.ways.items())}
+        starts[self.into].append(f"  {prefix}.any = phi i1 " + ", ".join(f"[ {arm}, %{b} ]" for b, arm in arms.items()))
+        return f"{prefix}.any"
+
+
+def ask(lines, hashes, home):
+    """{comparison: Way}, for those of hashes that hashed.py does not know and searched.py does."""
+    found, places = {}, functools.cache(lambda: Places(lines))
+    for line in lines:
+        m = re.match(r"\s+(%[\w.$-]+) = icmp (eq|ne) i(\d+) (\S+), (\S+)$", line)
+        if not m or int(m[3]) < searched.LEAST_WIDTH or hashes.decide(m[4], m[5], int(m[3])) is not None:
+            continue
+        leaves = hashes.under(m[4], m[5])[1]
+        if hashes.hashed(m[4], m[5]) or any(v in home and hashes.carries_hash(v, set()) for v in leaves):
+            way = Way(hashes, home, (m[4], m[5], int(m[3])))
+            if not way.lost:
+                found[m[1]] = way
+    searched.answer([q for way in found.values() for q in way.questions()])
+    return {v: way for v, way in found.items() if way.known(places)}
+
+
+class Places:
+    """Where values are defined, and which blocks a block is only reached through."""
+
+    def __init__(self, lines):
+        self.of, before, block = {}, collections.defaultdict(set), "entry"
+        order = []
+        for line in lines:
+            if m := re.match(r"([\w.$-]+):", line):
+                block = m[1]
+                order.append(block)
+            elif m := DEFINITION.match(line):
+                self.of[m[1]] = block
+            for target in re.findall(r"label %([\w.$-]+)", line):
+                before[target].add(block)
+        self.over = {b: set(order) for b in order} | {"entry": {"entry"}}
+        changed = True
+        while changed:
+            changed = False
+            for b in order:
+                if b != "entry" and before[b]:
+                    new = {b} | set.intersection(*(self.over.get(p, set(order)) for p in before[b]))
+                    if new != self.over[b]:
+                        self.over[b], changed = new, True
+
+    def reaches(self, v, block):
+        """Whether a value is there at the end of a block."""
+        return self.of.get(v, "entry") in self.over[block]
 
 
 def number_of(text):

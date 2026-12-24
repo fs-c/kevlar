@@ -13,9 +13,11 @@ import pefile
 from unicorn import UC_HOOK_CODE, UcError
 from unicorn import x86_const as ux
 
-from deobf import analysis, check_lift, lift, read, show
+from deobf import analysis, check_lift, lift, read, searched, show
 from deobf.image import Image
 from deobf.resolver import Resolver
+
+searched.BITS, searched.SEVERAL = 20, 18  # the values that the functions here compare with are small
 
 BACK = 0x5A5A5A5A0000  # where the functions of a program return to
 PRESERVED = ("rbx", "rbp", "rsi", "rdi", "r12", "r13", "r14", "r15", "rsp")

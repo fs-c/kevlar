@@ -18,7 +18,7 @@ from pathlib import Path
 import pefile
 from capstone import x86_const as cx
 
-from . import abi, adders, analysis, junk, lift, linear, locals, plugin, show, structs
+from . import abi, adders, analysis, junk, lift, linear, locals, plugin, show, structs, tables
 from .image import Image
 from .semantics import CALLEE_SAVED, FLAGS
 
@@ -216,14 +216,22 @@ def simplify(ir, entry):
 def consistent(start, name):
     """(the IR after settle(), the tests presumed, the Doubts left): once with every address that is
     not understood taken to be elsewhere, then again for as long as some turn out to be of the frame."""
-    facts = {}
+    facts, buffers, corrected = {}, [], set()
+    start = re.sub(r"%(\d+)\b", r"%n.\1", start)  # names that stay the same: LLVM counts those without one anew
     for number in range(ATTEMPTS):
         presumed, doubts = {}, locals.Doubts(facts)
-        ir, checked = locals.verdicts(settle(locals.known(start, name, facts), name, presumed, (), doubts), name)
-        wrong = {offset for offset, held in checked.items() if not all(held)}
-        # A place that the address does not come to any more is not one: it varies, for all that is known.
-        fixed = {key: None if offset in wrong else offset for key, offset in facts.items()}
-        if not doubts.late and fixed == facts:
+        ir = settle(locals.known(start, name, facts, buffers), name, presumed, (), doubts)
+        # With the buffers that calls get apart from what else is on the stack, more of that is known after a call.
+        ir, apart = locals.split(ir, name, RSP, last=False)
+        if apart:
+            ir = settle(plugin.optimize(ir, outline=False), name, presumed, (), doubts)
+        found, buffers = buffers, locals.joined([*buffers, *locals.buffers_of(ir, name)])
+        ir, wrong = locals.verdicts(ir, name, facts)
+        # One that comes to another place, now that more is known, is there; one that does so again is taken to vary.
+        fixed = {key: wrong[key] if key in wrong and key not in corrected else None if key in wrong else offset for key, offset in facts.items()}
+        fixed = {key: offset for key, offset in fixed.items() if key not in wrong or key in corrected or offset is not None}
+        corrected |= set(wrong)
+        if not doubts.late and fixed == facts and found == buffers:
             break
         facts = {**fixed, **doubts.late}
     return ir, presumed, doubts
@@ -232,15 +240,16 @@ def consistent(start, name):
 def settle(ir, name, presumed, spare, doubts=None):
     """The IR after the steps that make room for each other, until none changes it."""
     steps = (lambda ir: locals.to_frame(ir, name, RSP, doubts), lambda ir: locals.reloads(ir, name, RSP),
-             lambda ir: junk.tests(ir, name, presumed, spare), lambda ir: adders.sums(ir, name), lambda ir: linear.simplify(ir, name))
+             lambda ir: junk.tests(ir, name, presumed, spare), lambda ir: tables.choices(ir, name), lambda ir: adders.sums(ir, name),
+             lambda ir: linear.simplify(ir, name))
     return run(ir, steps * ROUNDS, len(steps))
 
 
 def finish(ir, name, presumed, spare):
     """The IR with local variables in place of the frame, and without what they leave of no use."""
     steps = (lambda ir: locals.split(ir, name, RSP), lambda ir: linear.simplify(ir, name), lambda ir: junk.tests(ir, name, presumed, spare),
-             lambda ir: junk.arguments(ir, name), lambda ir: junk.result(ir, name), lambda ir: junk.choices(ir, name), lambda ir: linear.comparisons(ir, name))
-    return run(ir, steps, len(steps))
+             lambda ir: junk.arguments(ir, name), lambda ir: junk.result(ir, name), lambda ir: junk.choices(ir, name), lambda ir: tables.choices(ir, name), lambda ir: linear.comparisons(ir, name))
+    return run(ir, steps * 3, len(steps))
 
 
 def run(ir, steps, most):
