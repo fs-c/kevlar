@@ -120,9 +120,10 @@ class Expressions:
     def choices(self, v, seen=()):
         """The values of an input that is one of a few constants, also by way of other inputs."""
         e, out = self.definitions.get(v, ""), []
-        if not e.startswith("phi"):
+        parts = re.findall(r"\[ (\S+), %", e) if e.startswith("phi") else re.findall(r", i\d+ ([^\s,]+)", e) if seen and e.startswith("select") else None
+        if parts is None:
             return None
-        for part in re.findall(r"\[ (\S+), %", e):
+        for part in parts:
             found = [int(part)] if re.fullmatch(r"-?\d+", part) else [] if part == v or part in seen else self.choices(part, (*seen, v))
             if found is None:
                 return None
@@ -328,7 +329,12 @@ def simplify(ir, name):
             expressions.parsed["%chain." + p[1:]] = (lambda *a: sum(a)), terms, 64, 64
             wanted.append("%chain." + p[1:])
     found, tag = {}, next(SERIAL)
-    for v in dict.fromkeys(wanted):
+    wanted = list(dict.fromkeys(wanted))
+    for v in wanted:  # which grows
+        # Where a mask or a shift is not a sum, what it is of may be one: `(size - 4 & ~4) == 0`.
+        under = re.match(r"(?:and|or|xor|shl|lshr|ashr) (?:nuw |nsw |disjoint |exact )*i64 (%[\w.$-]+), -?\d+$", expressions.definitions.get(v, ""))
+        if under and under[1] not in wanted:
+            wanted.append(under[1])
         if expressions.parse(v) is None or len(expressions.order(v)[0]) < (LEAST_ADDRESS if v.startswith("%chain.") else LEAST):
             continue
         shape, names = expressions.shape(v)

@@ -198,6 +198,67 @@ def shuffled(ir, name):
     return before + "\n".join(out) + "\n" + after, changed
 
 
+ROUNDS = 64  # of a loop that counted() follows
+
+
+def counted(ir, name):
+    """(the IR with one counter for those of a loop that go the same way, or that stay as they are,
+    how many). For loops that start with numbers, count with nothing else, and end by that."""
+    before, lines, after = split_function(ir, name)
+    expressions, changed = Expressions(lines, lambda v: True), 0
+    definitions, blocks = expressions.definitions, blocks_of(lines)
+    for block, numbers in blocks.items():
+        phis = {}  # {counter: (its start, what it is next)}
+        for v in (m[1] for n in numbers if (m := re.match(rf"\s+({NAME}) = phi i\d+ ", lines[n]))):
+            ways = re.findall(r"\[ (\S+), %([\w.$-]+) \]", definitions[v])
+            starts = {w for w, _ in ways if not w.startswith("%")}
+            nexts = {w for w, _ in ways if w.startswith("%")}
+            if len(starts) == len(nexts) == 1 and re.fullmatch(r"\d+", next(iter(starts))):
+                phis[v] = int(starts.pop()), nexts.pop(), frozenset(p for w, p in ways if w.startswith("%"))
+        for sources in {s for _, _, s in phis.values()}:
+            own = {v: x for v, x in phis.items() if x[2] == sources}
+            if len(own) < 2 or len(sources) != 1:
+                continue
+            source = next(iter(sources))
+            edge = next((m for n in blocks[source] if (m := EDGE.match(lines[n]))), None)
+            if not edge or edge[2] == edge[3] or block not in (edge[2], edge[3]):
+                continue
+            order = expressions.order(edge[1], own)
+            nexts = {v: expressions.order(x[1], own) for v, x in own.items()}
+            if not set(order[1]) <= set(own) or any(not set(o[1]) <= set(own) for o in nexts.values()):
+                continue
+            state, seen = {v: x[0] for v, x in own.items()}, []
+            for _ in range(ROUNDS):
+                seen.append(state)
+                if bool(expressions.value(order[0], edge[1], state)) != (edge[2] == block):
+                    break
+                state = {v: expressions.value(o[0], own[v][1], state) if o[0] else state[own[v][1]] for v, o in nexts.items()}
+            else:
+                continue
+            kept = []
+            for v in own:
+                if len({s[v] for s in seen}) == 1:
+                    new = str(own[v][0])
+                else:
+                    new = next((w for w in kept if expressions.width_of(w) == expressions.width_of(v) and all(s[w] == s[v] for s in seen)), None)
+                    wide = next((w for w in kept if expressions.width_of(w) > expressions.width_of(v) and all(s[w] == s[v] for s in seen)), None)
+                    if new is None and wide:
+                        new = f"%counted{next(SERIAL)}"
+                        last = max(n for n in numbers if " = phi " in lines[n])
+                        lines[last] += f"\n  {new} = trunc i{expressions.width_of(wide)} {wide} to i{expressions.width_of(v)}"
+                if new is None:
+                    kept.append(v)
+                    continue
+                at = next(n for n in numbers if lines[n].lstrip().startswith(f"{v} = "))
+                rest = lines[at].split("\n")[1:]
+                lines[at] = "\n".join(["", *rest]) if rest else ""
+                replace(lines, range(len(lines)), v, new)
+                changed += 1
+            if changed:
+                return before + "\n".join(lines) + "\n" + after, changed
+    return ir, 0
+
+
 def goes_through_all(expressions, edge, block, bit, start):
     """Whether a loop ends just after its round for the highest bit, from the one for start."""
     order, inputs = expressions.order(edge[1], (bit,))

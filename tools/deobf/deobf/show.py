@@ -10,7 +10,8 @@ import collections
 import re
 from collections import defaultdict, namedtuple
 
-from . import lift, structs as structures
+from . import lift, shared, structs as structures
+from .linear import to_signed
 from .locals import RETURN, split_function
 
 # What the kernel's routines give back and take, as far as it helps to read a call.
@@ -415,6 +416,14 @@ class Printer:
         for v in (v for keys in self.blocks.values() for v in keys if v in wanted and v.startswith("%")):
             if v not in self.inline and self.ops[v].kind != "local":
                 self.variables[v] = None
+        # {value: the first of those that it has a variable with}, {that: all of them}
+        self.one, self.members, taken = {v: v for v in self.variables}, {v: [v] for v in self.variables}, set(self.taken)
+        groups = shared.groups(self, self.kind)
+        self.variables, self.taken, self.members = dict.fromkeys(self.variables), taken, {}  # types ask for names
+        for group in groups:
+            first = next(v for v in self.variables if v in group)
+            self.members[first] = [v for v in self.variables if v in group]
+            self.one.update(dict.fromkeys(group, first))
 
     def decides(self, key):
         """Whether a call has no use but in the condition of a branch."""
@@ -431,27 +440,34 @@ class Printer:
         return op.kind in ("trunc", "zext")
 
     def variable(self, v):
-        if self.variables.get(v) is None:
-            op, name = self.ops[v], ""
-            if op.kind == "load":
-                name = camel(self.access(op.args[0], width(op.type)))
-            elif op.kind == "call":
-                name = "status" if SIGNATURES.get(op.extra[0], ("",))[0] == "NTSTATUS" else "result"
-            elif op.kind in ("select", "zext"):  # a field, or nothing
-                inner = [self.ops[a] for a in op.args if a in self.inline]
-                while inner and inner[-1].kind in ("zext", "select"):
-                    inner = [self.ops[a] for a in inner[-1].args if a in self.inline]
-                name = camel(self.access(inner[-1].args[0], width(inner[-1].type))) if inner and inner[-1].kind == "load" else ""
-            elif op.kind == "phi" and all(re.fullmatch(r"\d+", a) for a in op.args):
-                name = "index"
-            name, number = re.sub(r"_\d+$", "", name) or "v", 1
-            base = name
+        v = self.one[v]
+        if self.variables[v] is None:
+            names = {re.sub(r"_\d+$", "", self.name_of(w)) for w in self.members[v]} - {""}
+            named = names - {"index"} or names
+            base = name = named.pop() if len(named) == 1 else "v"
+            number = 1
             while name in self.taken or name == "v":
                 number += 1
                 name = f"{base}{number - 1 if base == 'v' else '_' + str(number)}"
             self.taken.add(name)
             self.variables[v] = name
         return self.variables[v]
+
+    def name_of(self, v):
+        """A name that says what a value is, or ""."""
+        op, name = self.ops[v], ""
+        if op.kind == "load":
+            name = camel(self.access(op.args[0], width(op.type)))
+        elif op.kind == "call":
+            name = "status" if SIGNATURES.get(op.extra[0], ("",))[0] == "NTSTATUS" else "result"
+        elif op.kind in ("select", "zext"):  # a field, or nothing
+            inner = [self.ops[a] for a in op.args if a in self.inline]
+            while inner and inner[-1].kind in ("zext", "select"):
+                inner = [self.ops[a] for a in inner[-1].args if a in self.inline]
+            name = camel(self.access(inner[-1].args[0], width(inner[-1].type))) if inner and inner[-1].kind == "load" else ""
+        elif op.kind == "phi" and all(re.fullmatch(r"\d+", a) for a in op.args):
+            name = "index"
+        return name
 
     # Text
 
@@ -461,7 +477,7 @@ class Printer:
         n, bits = int(text), int(t[1:]) if re.fullmatch(r"i\d+", t) else 64
         if bits == 64 and (rva := self.rva(n)) is not None:
             return self.place(rva)
-        if signed and -4096 < n < 0:
+        if signed and -4096 < n < 0 and bits in (8, 16, 32, 64):
             return str(n) if n > -10 else f"-{hex(-n)}"
         n %= 2**bits
         return str(n) if n < 10 else hex(n)
@@ -541,7 +557,10 @@ class Printer:
         """(what an instruction computes, how tightly it binds)"""
         op = self.ops[v]
         if op.kind == "load":
-            text = self.access(op.args[0], width(op.type))
+            size, address = width(op.type), self.address(op.args[0])
+            if not self.field(*address, size) and (wider := next((f for k in (2, 4, 8) if k > size and (f := self.field(*address, k))), None)):
+                return f"(u{size * 8}){wider[0]}", 11  # the low part of a field
+            text = self.access(op.args[0], size)
             return text, 11 if text.startswith("*") else ATOM
         if op.kind == "address":
             return self.pointer(v), 9
@@ -556,6 +575,8 @@ class Printer:
         if op.kind == "trunc":
             if self.bits(op.args[0]) <= int(op.type[1:]):
                 return self.value(op.args[0])
+            if int(op.type[1:]) not in (8, 16, 32, 64):
+                return f"{self.text(op.args[0], 6)} & {hex(2 ** int(op.type[1:]) - 1)}", 5
             return f"(u{op.type[1:]}){self.text(op.args[0], 11)}", 11
         if op.kind == "select":
             return f"{self.condition(op.args[0], least=2)} ? {self.text(op.args[1], 2, op.type)} : {self.text(op.args[2], 2, op.type)}", 1
@@ -571,6 +592,12 @@ class Printer:
                     if any(f == 1 and self.pointee(t) for t, f in terms.items()) and (found := self.field("@ram", terms, constant, None)):
                         return "&" + found[0], 11
                     return self.sum(terms, constant)
+                if op.extra == "ashr" and (kept := {"56": 8, "48": 16, "32": 32}.get(op.args[1])):  # the low bits of a sum, with their sign
+                    terms, constant = self.linear(op.args[0])
+                    by = 2 ** (64 - kept)
+                    if all(f % by == 0 for f in (*terms.values(), constant)):
+                        text, binds = self.sum({t: f % 2**64 // by for t, f in terms.items()}, to_signed(constant // by, kept))
+                        return f"(s64)(s{kept}){text if binds >= 11 else f'({text})'}", 11
             sign, binds = BINARY[op.extra]
             a, b = op.args
             if op.extra == "xor" and b == "-1":
@@ -755,37 +782,56 @@ class Printer:
                 out.append(self.called(op) + ";")
             else:
                 text = self.expression(key)[0] if op.kind != "call" else self.called(op)
-                out.append(f"{self.declared(key)} = {text};")
+                out.append(f"{self.declared(key) if len(self.members[self.one[key]]) == 1 else self.variable(key)} = {text};")
         return out
 
     def declared(self, v):
+        return self.kind(v) + self.variable(v)
+
+    def kind(self, v):
+        """The type of the variable of a value, as it is written before the name."""
         kind = self.pointee(v)
         op = self.ops[v]
         if op.kind == "call" and self.bits(v) < 64:
-            return f"{SIGNATURES[op.extra[0]][0]} {self.variable(v)}"
+            return f"{SIGNATURES[op.extra[0]][0]} "
         bits = 1 if op.kind == "icmp" else width(op.type) * 8 if op.type != "i1" else 1
-        return (f"{kind} *" if kind else "bool " if bits == 1 else f"u{bits} ") + self.variable(v)
+        return f"{kind} *" if kind else "bool " if bits == 1 else f"u{bits} "
+
+    def is_already(self, source, to):
+        """(value, number) that a jump is only made for, or (None, None): `if (!buffer) buffer = 0;`"""
+        end = self.ends.get(source, "")
+        if (m := re.match(r"br i1 (\S+), label %([\w.$-]+), label %([\w.$-]+)", end)) and m[2] != m[3]:
+            op = self.ops.get(m[1])
+            if op and op.kind == "icmp" and op.extra == ("eq" if to == m[2] else "ne") and re.fullmatch(r"-?\d+", op.args[1]):
+                return op.args
+        if (m := re.match(rf"switch i\d+ ({TOKEN}), label %(\S+) \[(.*)\]", end)) and to != m[2]:
+            numbers = re.findall(rf"i\d+ (-?\d+), label %{re.escape(to)}(?![\w.$-])", m[3])
+            if len(numbers) == 1:
+                return m[1], numbers[0]
+        return None, None
 
     def edge(self, source, to):
         """The assignments that a jump makes."""
-        moves = []
+        moves, (same, number) = [], self.is_already(source, to)
         for key in self.blocks[to]:
             op = self.ops[key]
             if op.kind == "phi" and key in self.wanted and source in op.extra:
                 v = op.args[op.extra.index(source)]
-                if v != key and v not in ("undef", "poison"):
+                if v == number and self.one.get(same) == self.one[key]:
+                    continue
+                if self.one[key] != self.one.get(v, v) and v not in ("undef", "poison"):
                     moves.append((key, v))
         out, late = [], []
         written = set()
         for key, v in moves:
-            reads = {v, *self.reads(v)}
+            reads = {self.one.get(w, w) for w in (v, *self.reads(v))}
             text = self.text(v, t=self.ops[key].type) if self.ops[key].type != "ptr" else self.pointer(v)
             if reads & written:
                 out.insert(0, f"u64 {self.variable(key)}_next = {text};")
                 late.append(f"{self.variable(key)} = {self.variable(key)}_next;")
             else:
                 out.append(f"{self.variable(key)} = {text};")
-                written.add(key)
+                written.add(self.one[key])
         return out + late
 
     def reads(self, v):
@@ -899,7 +945,7 @@ class Printer:
         out = [f"{'void' if void else 'u64'} {self.names.get(rva, self.name)}({', '.join(params) or 'void'})", "{"]
         for v, kind in self.locals.items():
             out.append(f"    {kind} {self.local_names[v]};" if kind else f"    u8 {self.local_names[v]}[{hex(self.ops[v].extra)}];")
-        phis = [v for v in self.variables if self.ops[v].kind == "phi" and self.variables[v]]
+        phis = [v for v in self.variables if self.variables[v] and (self.ops[v].kind == "phi" or len(self.members[v]) > 1)]
         out += [f"    {self.declared(v)};" for v in phis]
         if len(out) > 2:
             out.append("")

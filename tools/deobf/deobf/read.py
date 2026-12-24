@@ -293,7 +293,8 @@ def settle(ir, name, presumed, spare, doubts=None, callees=None):
     steps = (lambda ir: locals.to_frame(ir, name, RSP, doubts), lambda ir: locals.reloads(ir, name, RSP), lambda ir: parts.joined(ir, name),
              lambda ir: sets.conditions(ir, name), lambda ir: junk.tests(ir, name, presumed, spare), lambda ir: tables.choices(ir, name),
              lambda ir: calls.apart(ir, name, callees or {}), lambda ir: adders.sums(ir, name),
-             lambda ir: adders.copies(ir, name), lambda ir: adders.shuffled(ir, name), lambda ir: linear.simplify(ir, name))
+             lambda ir: adders.copies(ir, name), lambda ir: adders.shuffled(ir, name), lambda ir: linear.simplify(ir, name),
+             lambda ir: adders.counted(ir, name))
     for _ in range(ROUNDS):
         ir = run(ir, steps * ROUNDS, len(steps))
         after = run(ir, (lambda ir: proved.simplify(ir, name),), 2)  # takes long, so only of what the others leave
@@ -305,7 +306,7 @@ def settle(ir, name, presumed, spare, doubts=None, callees=None):
 
 def finish(ir, name, presumed, spare):
     """The IR with local variables in place of the frame, and without what they leave of no use."""
-    steps = (lambda ir: locals.split(ir, name, RSP), lambda ir: linear.simplify(ir, name), lambda ir: junk.tests(ir, name, presumed, spare),
+    steps = (lambda ir: locals.split(ir, name, RSP), lambda ir: locals.unread(ir, name), lambda ir: linear.simplify(ir, name), lambda ir: junk.tests(ir, name, presumed, spare),
              lambda ir: junk.arguments(ir, name), lambda ir: junk.result(ir, name), lambda ir: junk.choices(ir, name), lambda ir: sets.conditions(ir, name), lambda ir: tables.choices(ir, name), lambda ir: linear.comparisons(ir, name),
              lambda ir: proved.simplify(ir, name))
     return run(ir, steps * 3, len(steps))

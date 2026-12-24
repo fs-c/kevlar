@@ -271,6 +271,40 @@ class Addresses:
         return False
 
 
+def unread(ir, name):
+    """(the IR without what is written to variables that nothing reads, how many). LLVM leaves those
+    whose address depends on a condition."""
+    before, lines, after = split_function(ir, name)
+    definitions = dict(m.groups() for line in lines if (m := DEFINITION.match(line)))
+    into = {}  # {pointer: the variables that it may be to}
+    for v, e in definitions.items():
+        if e.startswith("alloca "):
+            into[v] = {v}
+    read, changed = set(), True
+    while changed:  # through what hands an address on
+        changed = False
+        for v, e in definitions.items():
+            if re.match(r"(getelementptr |select i1 \S+, ptr |phi ptr )", e) and (to := set().union(*(into.get(p, set()) for p in re.findall(r"%[\w.$-]+", e)))) - into.get(v, set()):
+                into[v], changed = into.get(v, set()) | to, True
+    stores = []
+    for n, line in enumerate(lines):
+        m = DEFINITION.match(line)
+        if m and (m[2].startswith("alloca ") or re.match(r"(getelementptr |select i1 \S+, ptr |phi ptr )", m[2])):
+            continue
+        store = re.match(r"\s+store \S+ (\S+), ptr (%[\w.$-]+)(?:, align \d+)?$", line)
+        if store and store[2] in into:
+            stores.append((n, into[store[2]]))
+            read |= into.get(store[1], set())
+            continue
+        read |= set().union(*(into.get(p, set()) for p in re.findall(r"%[\w.$-]+", line)))
+    # What a pointer leads to may be something else as well: only where all of it is known.
+    known = {v for v, e in definitions.items() if e.startswith("alloca ")}
+    while more := {v for v in into if v not in known and all(p in known for p in re.findall(r"(?:ptr |\[ )(%[\w.$-]+)", re.sub(r"select i1 \S+, ", "", definitions[v]))) and "@" not in definitions[v]}:
+        known |= more
+    gone = {n for n, to in stores if not to & read and re.search(r"ptr (%[\w.$-]+)", lines[n])[1] in known}
+    return (before + "\n".join(l for n, l in enumerate(lines) if n not in gone) + "\n" + after, len(gone)) if gone else (ir, 0)
+
+
 def split_function(ir, name):
     """The lines before, of, and after a function."""
     m = re.search(rf"^define [^\n]*@{name}\(.*?^}}\n", ir, re.S | re.M)

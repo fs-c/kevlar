@@ -570,3 +570,125 @@ no:
     out, _ = junk.tests(ir, "sub_1000", {})
     text = plugin.optimize(out, outline=False)
     assert "ret i64 2" not in text and "load i64" in text, text
+
+
+def test_sum_under_a_mask():
+    """What asks whether a size is 4 or 8, next to a register that cancels out."""
+    body = """  %a = or i64 %rcx, %r9
+  %b = and i64 %rcx, %r9
+  %c = add i64 %a, %b
+  %d = sub i64 %c, %r9
+  %e = xor i64 %d, %r9
+  %f = and i64 %d, %r9
+  %g = shl i64 %f, 1
+  %h = add i64 %e, %g
+  %i = sub i64 %h, %r9
+  %j = add i64 %i, -4
+  %k = and i64 %j, -5
+  %is = icmp eq i64 %k, 0
+  %out = zext i1 %is to i64"""
+    out, changed = linear.simplify(FUNCTION.format(body), "sub_1000")
+    text = plugin.optimize(out, outline=False)
+    assert changed and "%r9," not in text.split("entry:")[1] and " %r9" not in text.split("entry:")[1], text
+
+
+def test_goto_out_without_copies():
+    """A status and a buffer that every way out hands on keep their variables."""
+    body = """  %s = load i64, ptr @ram, align 1
+  %b = call i64 (...) @get(i64 1)
+  %c = icmp eq i64 %b, 0
+  br i1 %c, label %out, label %more
+more:
+  %f = load i64, ptr getelementptr (i8, ptr @ram, i64 64), align 1
+  %d = icmp eq i64 %f, 5
+  br i1 %d, label %out, label %last
+last:
+  %n = call i64 (...) @get(i64 2)
+  br label %out
+out:
+  %status = phi i64 [ %s, %entry ], [ %s, %more ], [ %n, %last ]
+  %buffer = phi i64 [ 0, %entry ], [ %b, %more ], [ %b, %last ]
+  %u = call i64 (...) @put(i64 %buffer)
+  %out = add i64 %status, 1"""
+    ir = "@ram = external global [0 x i8]\ndeclare i64 @get(...)\ndeclare i64 @put(...)\n" + FUNCTION.format(body)
+    text = show.Printer(ir, "sub_1000").show()
+    assert not re.search(r"^\s+(\w+) = \w+;$", text, re.M), text  # no copies from one variable to another
+
+
+def test_no_shared_variable_while_both_are_needed():
+    body = """  %a = call i64 (...) @get(i64 1)
+  %c = icmp eq i64 %rcx, 0
+  br i1 %c, label %out, label %more
+more:
+  %n = call i64 (...) @get(i64 2)
+  br label %out
+out:
+  %last = phi i64 [ %a, %entry ], [ %n, %more ]
+  %u = call i64 (...) @put(i64 %last, i64 %a)
+  %out = add i64 %last, 1"""
+    ir = "declare i64 @get(...)\ndeclare i64 @put(...)\n" + FUNCTION.format(body)
+    text = show.Printer(ir, "sub_1000").show()
+    x, y = re.search(r"put\((\w+), (\w+)\)", text).groups()
+    assert x != y, text
+
+
+LOOP = """  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %i.n, %next ]
+  %j = phi i32 [ 0, %entry ], [ %j.n, %next ]
+  %k = phi i32 [ 0, %entry ], [ %k.n, %next ]
+  %p = getelementptr i64, ptr @ram, i64 %i
+  %v = load i64, ptr %p, align 1
+  %is = icmp eq i64 %v, %rcx
+  br i1 %is, label %found, label %next
+next:
+  %l = add i32 %j, 1
+  %t = add i32 %l, %k
+  %j.n = and i32 %l, 255
+  %k.n = and i32 %t, -256
+  %i.n = zext i32 %t to i64
+  %end = icmp ugt i32 %t, LAST
+  br i1 %end, label %found, label %loop
+found:
+  %out = phi i64 [ 1, %loop ], [ 0, %next ]"""
+
+
+def test_counters_of_a_loop_that_are_one():
+    ir = "@ram = external global [0 x i8]\n" + FUNCTION.format(LOOP.replace("LAST", "2"))
+    out, changed = adders.counted(ir, "sub_1000")
+    assert changed == 2, out
+    text = plugin.optimize(out, outline=False)
+    assert " 255" not in text and "-256" not in text, text
+    # Not followed to its end: as it was.
+    assert adders.counted(ir.replace("i32 %t, 2", "i32 %t, 2000"), "sub_1000")[1] == 0
+
+
+def test_variables_that_nothing_reads():
+    body = """  %a = alloca i64
+  %b = alloca i64
+  %d = alloca i64
+  %c = icmp eq i64 %rcx, 0
+  %p = select i1 %c, ptr %a, ptr %b
+  store i64 7, ptr %p, align 8
+  %q = select i1 %c, ptr %a, ptr %d
+  store i64 8, ptr %q, align 8
+  %out = load i64, ptr %d, align 8"""
+    out, changed = locals.unread(FUNCTION.format(body), "sub_1000")
+    assert changed == 1 and "store i64 7" not in out and "store i64 8" in out
+
+
+def test_comparison_with_one_of_two_numbers():
+    """What is left of `start < size`, for a start of 0 or 3."""
+    body = """  %c = icmp eq i64 %rdx, 0
+  br i1 %c, label %one, label %two
+one:
+  %s = select i1 false, i64 3, i64 0
+  br label %two
+two:
+  %a = phi i64 [ 3, %entry ], [ %s, %one ]
+  %d = sub i64 %a, %rcx
+  %e = or i64 %d, %rcx
+  %is = icmp slt i64 %e, 0
+  %out = zext i1 %is to i64"""
+    out, changed = linear.comparisons(FUNCTION.format(body), "sub_1000")
+    assert changed == 1 and "icmp ult i64 %a, %rcx" in out, out
