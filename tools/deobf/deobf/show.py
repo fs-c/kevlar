@@ -6,6 +6,7 @@ flow follows the dominator tree: blocks nest in the branches that lead to them, 
 branches lead to comes after them, with a goto where the end of a branch does not get there.
 """
 
+import collections
 import re
 from collections import defaultdict, namedtuple
 
@@ -19,9 +20,11 @@ SIGNATURES = {
     "ProbeForRead": ("VOID", ("VOID *", "SIZE_T", "ULONG")), "ProbeForWrite": ("VOID", ("VOID *", "SIZE_T", "ULONG")),
     "KeStackAttachProcess": ("VOID", ("EPROCESS *", "KAPC_STATE *")), "KeUnstackDetachProcess": ("VOID", ("KAPC_STATE *",)),
     "MmCopyVirtualMemory": ("NTSTATUS", ("EPROCESS *", "VOID *", "EPROCESS *", "VOID *", "SIZE_T", "UCHAR", "SIZE_T *")),
-    "memset": ("VOID *", ("VOID *", "ULONG", "SIZE_T")), "memcpy": ("VOID *", ("VOID *", "VOID *", "SIZE_T")), "__security_check_cookie": ("VOID", ("ULONG64",)),
+    "memset": ("VOID *", ("VOID *", "ULONG", "SIZE_T")), "memcpy": ("VOID *", ("VOID *", "VOID *", "SIZE_T")), "memmove": ("VOID *", ("VOID *", "VOID *", "SIZE_T")), "__security_check_cookie": ("VOID", ("ULONG64",)),
     "ObfDereferenceObject": ("VOID", ("VOID *",)), "ExAllocatePool": ("VOID *", ("ULONG", "SIZE_T")), "ExFreePoolWithTag": ("VOID", ("VOID *", "ULONG")),
 }
+# What to call a local that one of them fills in, by the number of the argument.
+FILLED = {("ObReferenceObjectByHandle", 4): "object", ("MmCopyVirtualMemory", 6): "copied", ("KeStackAttachProcess", 1): "apcState"}
 MAJOR = {0: "IRP_MJ_CREATE", 2: "IRP_MJ_CLOSE", 3: "IRP_MJ_READ", 4: "IRP_MJ_WRITE", 14: "IRP_MJ_DEVICE_CONTROL", 15: "IRP_MJ_INTERNAL_DEVICE_CONTROL"}
 BINARY = {"add": ("+", 9), "sub": ("-", 9), "mul": ("*", 10), "udiv": ("/", 10), "sdiv": ("/", 10), "urem": ("%", 10), "srem": ("%", 10),
           "shl": ("<<", 8), "lshr": (">>", 8), "ashr": (">>", 8), "and": ("&", 5), "xor": ("^", 4), "or": ("|", 3)}
@@ -73,8 +76,10 @@ def camel(name):
 
 
 class Printer:
-    def __init__(self, ir, function, image=None, names=None, types=None, structs=None):
+    def __init__(self, ir, function, image=None, names=None, types=None, structs=None, views=None):
         self.name, self.image, self.names, self.structs = function, image, names or {}, structs or {}
+        self.imported = {name.split("!")[-1] for name in self.names.values() if "!" in name}
+        self.views = views or {}  # {a field that points to anything: the structure that it points to here}
         self.types = types or {}  # {rva: the type of a global, or the parameters of a function}
         before, lines, _ = split_function(ir, function)
         self.blocks, self.ops, self.where, self.ends = {}, {}, {}, {}
@@ -223,7 +228,7 @@ class Printer:
                 if base == "@ram" and not terms and (rva := self.rva(constant)) is not None:
                     t = self.types.get(rva)
                 elif found := self.field(base, terms, constant, 8):
-                    t = f"{found[1].type} *" if found[1].pointer else None
+                    t = f"{self.views.get(found[1].name, found[1].type)} *" if found[1].pointer else None
             elif op and op.kind == "call":
                 t = SIGNATURES.get(op.extra[0], (None,))[0]
             elif op and op.kind == "phi":
@@ -256,12 +261,33 @@ class Printer:
                     m = re.match(r"(\w+) \*$", t)
                     if base in self.locals and not terms and not constant and m and m[1] in self.structs:
                         self.locals[base] = m[1]
+        # One that is only ever used as a whole, or its low part, is a number and no array.
+        places = collections.defaultdict(set)
+        for op in self.ops.values():
+            if op.kind in ("load", "store"):
+                base, terms, constant = self.address(op.args[0])
+                places[base].add(None if terms or constant else width(op.type))
+        for v, kind in self.locals.items():
+            if not kind and self.ops[v].extra in (4, 8) and None not in places[v]:
+                self.locals[v] = f"u{self.ops[v].extra * 8}"
+        self.local_names, wanted = {v: re.sub(r"\W", "_", v[1:]) for v in self.locals}, collections.defaultdict(set)
+        for op in self.ops.values():
+            for number, a in enumerate(op.args if op.kind == "call" else ()):
+                base, terms, constant = self.address(a)
+                if base in self.locals and not terms and not constant and op.extra[0] in SIGNATURES:
+                    wanted[base].add(FILLED.get((op.extra[0], number)))
+        for v, found in wanted.items():
+            if len(found - {None}) == 1 and self.locals[v]:
+                name = found.difference({None}).pop()
+                name = next(n for k in range(1, 99) if (n := name if k == 1 else f"{name}_{k}") not in self.taken)
+                self.taken.add(name)
+                self.local_names[v] = name
 
     def field(self, base, terms, constant, size):
         """(text, Field) if an address is in a structure: `driver->DriverName`, `string.Length`."""
         if base in self.locals:
             found = not terms and self.locals[base] and structures.find(self.structs, self.locals[base], constant, size)
-            return (f"{base[1:]}.{found[0]}", found[1]) if found else None
+            return (f"{self.local_names[base]}.{found[0]}", found[1]) if found else None
         typed = [t for t, f in terms.items() if f == 1 and self.pointee(t)] if base == "@ram" else []
         if len(typed) != 1:
             return None
@@ -417,7 +443,7 @@ class Printer:
                 name = camel(self.access(inner[-1].args[0], width(inner[-1].type))) if inner and inner[-1].kind == "load" else ""
             elif op.kind == "phi" and all(re.fullmatch(r"\d+", a) for a in op.args):
                 name = "index"
-            name, number = name or "v", 1
+            name, number = re.sub(r"_\d+$", "", name) or "v", 1
             base = name
             while name in self.taken or name == "v":
                 number += 1
@@ -440,7 +466,7 @@ class Printer:
         return str(n) if n < 10 else hex(n)
 
     def place(self, rva):
-        name = self.names.get(rva)
+        name = self.names.get(rva, "").split("!")[-1]
         code = self.image.is_code(rva)
         return (name or f"sub_{rva:x}") if code else "&" + (name or f"g_{rva:x}")
 
@@ -473,18 +499,21 @@ class Printer:
             return place[1:] if place.startswith("&") else f"*(u{size * 8} *){place}"
         if found := self.field(base, terms, constant, size):
             return found[0]
-        if base in self.locals and size == 1:
-            return f"{base[1:]}[{self.sum(terms, constant)[0]}]"
-        return f"*(u{size * 8} *){self.pointer(p, 11)}"
+        if base in self.locals and not terms and not constant and self.locals[base] == f"u{size * 8}":
+            return self.local_names[base]
+        if base in self.locals and size == 1 and not self.locals[base]:
+            return f"{self.local_names[base]}[{self.sum(terms, constant)[0]}]"
+        text = self.pointer(p, 11)
+        return f"*{text}" if size == 8 and text in self.imported else f"*(u{size * 8} *){text}"
 
     def pointer(self, p, least=0):
         base, terms, constant = self.address(p)
         if base in self.locals:
             if not terms and not constant:
-                return ("&" if self.locals[base] else "") + base[1:]
+                return ("&" if self.locals[base] else "") + self.local_names[base]
             if found := self.field(base, terms, constant, None):
                 return "&" + found[0]
-            return f"&{base[1:]}[{self.sum(terms, constant)[0]}]"
+            return f"&{self.local_names[base]}[{self.sum(terms, constant)[0]}]"
         if base != "@ram":
             text, binds = self.value(base)
             if terms or constant:
@@ -688,7 +717,7 @@ class Printer:
                 found = next((f for s in (8, 4, 2, 1) if s <= size - at and (f := structures.find(self.structs, kind, constant + at, s))), None)
                 if not found:
                     break
-                out.append(f"{base[1:]}.{found[0]} = {self.constant(str(n >> 8 * at & 2 ** (8 * found[1].size) - 1), 'i32')};")
+                out.append(f"{self.local_names[base]}.{found[0]} = {self.constant(str(n >> 8 * at & 2 ** (8 * found[1].size) - 1), 'i32')};")
                 at += found[1].size
             if at == size:
                 return out
@@ -868,7 +897,7 @@ class Printer:
         rva = int(self.name[4:], 16) if self.name.startswith("sub_") else None
         out = [f"{'void' if void else 'u64'} {self.names.get(rva, self.name)}({', '.join(params) or 'void'})", "{"]
         for v, kind in self.locals.items():
-            out.append(f"    {kind} {v[1:]};" if kind else f"    u8 {v[1:]}[{hex(self.ops[v].extra)}];")
+            out.append(f"    {kind} {self.local_names[v]};" if kind else f"    u8 {self.local_names[v]}[{hex(self.ops[v].extra)}];")
         phis = [v for v in self.variables if self.ops[v].kind == "phi" and self.variables[v]]
         out += [f"    {self.declared(v)};" for v in phis]
         if len(out) > 2:

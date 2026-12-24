@@ -345,9 +345,7 @@ def read(image, path, jumps, entry, names, pieces=()):
     for file in pieces:
         data = json.loads(Path(file).read_text(encoding="utf-8"))
         for rva in data["entries"]:
-            piece = Reader(image, analysis.load(image, file), data, rva, names, found)
-            if piece.results:
-                found[rva] = piece
+            found[rva] = Reader(image, analysis.load(image, file), data, rva, names, found)
     reader = Reader(image, analysis.load(image, path), jumps, entry, names, found)
     ir, presumed = simplify(reader.for_reading(), entry)
     reader.pointers = pointers(image, ir)
@@ -400,6 +398,7 @@ def main(argv=None):
     parser.add_argument("--names", type=Path, action="append", default=[], metavar="FILE", help="names of functions and globals, `0xRVA<TAB>NAME[<TAB>TYPE]` a line, as KEVLAR's --dump-image writes them; repeatable")
     parser.add_argument("--structs", type=Path, action="append", default=[], metavar="FILE", help="C structures with the offsets of their fields, like src/nt/ntoskrnl_struct.h; repeatable")
     parser.add_argument("--piece", type=Path, action="append", default=[], metavar="FILE", help="jumps, as JUMPS, of a piece of the protector that the function calls, to show what it does in place of the call; repeatable")
+    parser.add_argument("--as", dest="views", action="append", default=[], metavar="FIELD=STRUCT", help="what a field that points to anything points to here, as SystemBuffer=REQUEST, with REQUEST from a file of --structs; repeatable")
     parser.add_argument("--ir", action="store_true", help="write the LLVM IR instead")
     parser.add_argument("-o", "--output", type=Path)
     args = parser.parse_args(argv)
@@ -413,7 +412,7 @@ def main(argv=None):
         print(error, file=sys.stderr)
         return 2
     reader, ir, presumed = read(image, args.jumps, jumps, args.rva, names, args.piece)
-    text = ir if args.ir else heading(args.rva, reader, ir, presumed) + show.Printer(ir, f"sub_{args.rva:x}", image, names, types, fields).show()
+    text = ir if args.ir else heading(args.rva, reader, ir, presumed) + show.Printer(ir, f"sub_{args.rva:x}", image, names, types, fields, dict(v.split("=", 1) for v in args.views)).show()
     if args.output:
         args.output.write_text(text, encoding="utf-8")
     else:

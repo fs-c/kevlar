@@ -406,7 +406,7 @@ def verdicts(ir, name, facts, watch=(), doubts=None):
             elif base not in STACK or terms or constant - FRAME != facts[keys[int(m[2])]]:
                 key, at = keys[int(m[2])], None if base not in STACK or terms else constant - FRAME
                 wrong[key] = at if wrong.get(key, at) == at else None
-        else:
+        elif "call void @same_address(" not in line:  # the others are of an address that is a constant
             out.append(line)
     return before + "\n".join(out) + "\n" + after, wrong
 
@@ -582,10 +582,10 @@ def split(ir, name, rsp, last=True):
             base, terms, offset = addresses.pointer(part.split()[-1])
             if part.startswith("ptr") and base == "%frame" and not terms and 0 <= offset < FRAME + ABOVE:
                 size = SIZES.get((m[1], number), 0)  # 0: not known
-                if m[1] in ("memset", "memcpy") and parts[2].split()[-1].isdigit():
+                if m[1] in ("memset", "memcpy", "memmove") and parts[2].split()[-1].isdigit():
                     size = int(parts[2].split()[-1])
                 given[offset] = max(given.get(offset, 0), size)
-                (filled if m[1] in ("memset", "memcpy") else whole).add(offset)
+                (filled if m[1] in ("memset", "memcpy", "memmove") else whole).add(offset)
     parts = {start for start in filled - whole}
     buffers, starts = [], sorted({*(set(given) - parts), *saved, FRAME})
     for number, (start, size) in enumerate(sorted(given.items())):

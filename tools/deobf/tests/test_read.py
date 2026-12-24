@@ -6,7 +6,7 @@ import pytest
 from obfuscate import FUNCTIONS, TRANSFORMS, arguments, obfuscate
 from support import Program, function
 
-from deobf import adders, lift, linear, locals, parts, plugin, proved, read, structs
+from deobf import adders, lift, linear, locals, parts, plugin, proved, read, show, structs
 
 SIMPLE = [t for t in TRANSFORMS if t not in ("masks", "loops", "shared")]
 CASES = [(seed, name, SIMPLE) for seed in range(3) for name in FUNCTIONS]
@@ -470,3 +470,25 @@ def test_address_that_llvm_puts_another_in_place_of():
     out = re.sub(r"%one = getelementptr.*", f"%one = getelementptr i8, ptr %frame, i64 {locals.FRAME - 200}", out)
     out, _ = locals.verdicts(out, "sub_1000", {}, watch, doubts)
     assert doubts.late == {"%one": -200, "%two": -200} and "call void @same_address(" not in out
+
+
+def test_locals_of_one_value_are_no_arrays():
+    body = """  %local_10 = alloca [8 x i8], align 8
+  %local_20 = alloca [16 x i8], align 8
+  store i64 0, ptr %local_10, align 8
+  store i64 0, ptr %local_20, align 8
+  %h = getelementptr i8, ptr @ram, i64 %rcx
+  %b.r = getelementptr i8, ptr %h, i64 24
+  %b = load i64, ptr %b.r, align 8
+  %s.p = getelementptr i8, ptr @ram, i64 %b
+  %s.r = getelementptr i8, ptr %s.p, i64 8
+  %s = load i64, ptr %s.r, align 8
+  %st = call i64 (...) @ObReferenceObjectByHandle(i64 %s, i64 0, i64 0, i64 1, ptr %local_10, i64 0)
+  %x = call i64 (...) @other(ptr %local_20)
+  %out = load i64, ptr %local_10, align 8"""
+    ir = "@ram = external global [0 x i8]\ndeclare i64 @other(...)\ndeclare i64 @ObReferenceObjectByHandle(...)\n" + FUNCTION.format(body)
+    fields = structs.load("struct _IRP {\n  VOID* SystemBuffer; //0x18\n};\nstruct REQUEST {\n  VOID* Process; //0x8\n};")
+    text = show.Printer(ir, "sub_1000", types={0x1000: "IRP *irp"}, structs=fields, views={"SystemBuffer": "REQUEST"}).show()
+    assert "u64 object;" in text and "object = 0;" in text and "1, &object, 0)" in text and "return object;" in text
+    assert "u8 local_20[0x10];" in text and "other(local_20)" in text
+    assert "->Process" in text
