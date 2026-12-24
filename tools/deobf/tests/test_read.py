@@ -6,7 +6,7 @@ import pytest
 from obfuscate import FUNCTIONS, TRANSFORMS, arguments, obfuscate
 from support import Program, function
 
-from deobf import adders, calls, junk, lift, linear, locals, parts, plugin, proved, read, show, structs
+from deobf import adders, calls, junk, lift, linear, locals, parts, plugin, prototypes, proved, read, show, structs
 
 SIMPLE = [t for t in TRANSFORMS if t not in ("masks", "loops", "shared")]
 CASES = [(seed, name, SIMPLE) for seed in range(3) for name in FUNCTIONS]
@@ -748,3 +748,18 @@ def test_a_function_that_calls_itself(program):
 def test_the_name_of_what_a_list_goes_on_to(program):
     text = program(function("f", "xor eax, eax\n2:\n mov rcx, [rcx]\n mov rdx, [rcx + 8]\n add rax, rdx\n mov rcx, [rdx + rcx]\n test rcx, rcx\n jne 2b\n ret")).shown("f")
     assert "for (;;)" in text
+
+
+def test_types_follow_from_what_functions_of_the_kernel_take(program):
+    body = "push rbx\n sub rsp, 0x20\n call [rip + current]\n mov rbx, rax\n cmp rax, [rip + known]\n jne 2f\n lea rcx, [rip + count]\n inc dword ptr [rcx]\n2:\n mov rax, rbx\n add rsp, 0x20\n pop rbx\n ret"
+    p = program(function("f", body) + ".data\ncurrent: .quad 0\nknown: .quad 0\ncount: .long 3, 0")
+    text = p.shown("f", {"current": "IoGetCurrentProcess"})
+    assert "EPROCESS *currentProcess = IoGetCurrentProcess();" in text
+    assert re.search(r"EPROCESS \*g_[0-9a-f]+;  // 0x[0-9a-f]+, only read here", text)
+    assert re.search(r"u32 g_[0-9a-f]+;  // 0x[0-9a-f]+, read and written here, starts as 0x3", text)
+
+
+def test_prototypes_know_what_functions_fill_in():
+    assert prototypes.ARITY["ObReferenceObjectByHandle"] == 6
+    assert prototypes.BEHIND["ZwReadFile", 7] == 8 and ("ZwReadFile", 5) not in prototypes.BEHIND
+    assert prototypes.BEHIND["ZwOpenFile", 3] == 16 and prototypes.BEHIND["ZwQueryValueKey", 5] == 4

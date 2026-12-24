@@ -18,8 +18,8 @@ from pathlib import Path
 import pefile
 from capstone import x86_const as cx
 
-from . import abi, adders, analysis, calls, junk, lift, linear, locals, parts, plugin, proved, sets, show, structs, tables
-from .image import Image
+from . import abi, adders, analysis, calls, junk, lift, linear, locals, parts, plugin, prototypes, proved, sets, show, structs, tables
+from .image import Image, direct_target
 from .semantics import CALLEE_SAVED, FLAGS, GENERAL, IMPORTS
 
 HIDDEN = {"__security_check_cookie"}  # calls that say nothing of what the function is for
@@ -28,7 +28,7 @@ ATTEMPTS = 8  # at finding what is on the stack
 ARGUMENTS = ("rcx", "rdx", "r8", "r9")
 LOOKS = {"str", "sldt", "sgdt", "sidt"}  # instructions that only read: without use for what they read, they are nothing
 SPECIAL = {"swapgs", "iretq", "syscall", "sysenter", "vmlaunch", "vmresume", "vmrun", "int", "int1", "int3", "into", "ud2"}  # that change more than capstone says
-ARITY = {name: len(takes) for name, (_, takes) in show.SIGNATURES.items()}
+ARITY = prototypes.ARITY
 WRITE_MEMORY = LOOKS | {"vmptrst"}
 # The slot of each general register, by the names of its parts.
 PARTS = {name: r for r in lift.GENERAL + ["rsp", "gs"] for name in (
@@ -373,23 +373,76 @@ def load_names(paths):
     return out, types
 
 
+def tried(jumps):
+    """[(block, the number of its presumed inputs, a line that says what was tried)] of the branches
+    that `points` takes to go one way."""
+    found = {}
+    for site, how in jumps.get("presumed", {}).items():
+        for leader in how["leaders"]:
+            line = f"at {site}, in block {leader}: goes to {how['keep']:#x}, never to {how['never']:#x}; tried {', '.join(how['inputs'])} with {how['searched']}"
+            found[leader] = max(found.get(leader, (0, "")), (len(how["inputs"]), line))
+    return [(leader, *found.get(leader, (0, f"in block {leader}: goes to {to:#x}"))) for leader, to in jumps.get("presumed_blocks", {}).items()]
+
+
+def called(reader, blocks):
+    """{a function that is no piece of the protector: a block that calls it}: it is named, or in the
+    section that the entry points of the program's own code are in."""
+    out = {}
+    for leader in sorted(blocks):
+        block = reader.resolver.blocks.get(leader)
+        for insn in (block.insns or ()) if block else ():
+            if insn.mnemonic == "call":
+                found = reader.jumps["indirect_calls"].get(hex(insn.rva), {}).get("targets") or [direct_target(insn)]
+                for to in found:
+                    if to is not None and (reader.names.get(to) or to in own_code(reader.image)):
+                        out.setdefault(to, leader)
+    return out
+
+
+def own_code(image):
+    """The RVAs of the first section: the protector adds its own behind it."""
+    start, end, *_ = image.sections[0]
+    return range(start, end)
+
+
+def assumptions(entry, reader, ir, presumed):
+    """[(what the output takes to be so, [each case])]"""
+    one, several = ([line for _, n, line in tried(reader.jumps) if (n > 1) == more] for more in (False, True))
+    out = []
+    if one:
+        out.append((f"{len(one)} branches always go one way: all values up to 32 bits were tried for the one input that would change that", one))
+    if several:
+        out.append((f"{len(several)} branches always go one way: the same with several inputs, for which far fewer values were tried", several))
+    if presumed:
+        out.append((f"tests in {len(presumed)} blocks fail: they are of a hash of what a register or the stack is left with (a rule of thumb)", [b.replace("b_", "0x") for b in presumed]))
+    if re.search(r"call i64 \(\.\.\.\) @", ir):
+        out.append(("callees follow the calling convention, and touch no locals but those that they are given", []))
+    if reader.returns:
+        sites = sorted({hex(site) for site in reader.returns})
+        out.append((f"{', '.join(sites)} {'returns' if len(sites) == 1 else 'return'}, though the stack pointer is not known there", []))
+    if n := len(re.findall(r"call void @touches_locals\(", ir)):
+        out.append((f"{n} addresses that are not understood may be of local variables", []))
+    return out
+
+
 def heading(entry, reader, ir, presumed):
     """What the output rests on, as comments."""
-    out = [f"// {len(reader.jumps_here())} blocks of the function at {entry:#x}, for reading: not proved to be the same."]
-    if n := len(reader.jumps.get("presumed_blocks", ())):
-        out.append(f"// {n} branches go one way only: `points` found no value for which they go the other.")
-    elif len(reader.jumps_here()) > 100:
+    blocks = reader.jumps_here()
+    out = [f"// The function at {entry:#x} ({len(blocks)} blocks), for reading: not proved to be the same."]
+    if assumed := assumptions(entry, reader, ir, presumed):
+        out += ["// It takes for granted that:", *(f"//   - {what}" for what, _ in assumed)]
+        if any(cases for _, cases in assumed):
+            out.append("// --assumed FILE lists each case.")
+    here = called(reader, blocks)
+    if gone := {to: at for to, at in called(reader, set(reader.resolver.blocks) - set(blocks)).items() if to not in here} if reader.jumps.get("presumed_blocks") else {}:
+        shown = [f"{reader.names.get(to) or f'sub_{to:x}'} (at {at:#x})" for to, at in gone.items()]
+        out.append(f"// Ways that are taken to be dead call {len(gone)} functions that this does not: {', '.join(shown[:6])}{', ...' if len(shown) > 6 else ''}.")
+    if not reader.jumps.get("presumed_blocks") and len(blocks) > 100:
         out.append("// `points` did not look at the conditions of these jumps: hashes that decide nothing are likely left.")
     if reader.results:
         out.append(f"// It has a convention of its own: it keeps all registers but {', '.join(reader.results)}, and returns {reader.results[0]}.")
-    if presumed:
-        out.append(f"// Presumed to fail, for each is of a hash of what a register or the stack is left with: the tests in {', '.join(b.replace('b_', '0x') for b in presumed)}.")
-    if reader.returns:
-        out.append(f"// Taken to return, though the stack pointer is not known there: {', '.join(sorted({hex(site) for site in reader.returns}))}.")
     if reader.failed:
         out.append(f"// Not lifted: {', '.join(f'{site:#x} ({why})' for site, why in reader.failed)}.")
-    if n := len(re.findall(r"call void @touches_locals\(", ir)):
-        out.append(f"// {n} addresses are not understood, and may be of local variables.")
     if n := len(re.findall(r"call void @jump_unresolved\(", ir)):
         out.append(f"// {n} jumps are not resolved.")
     return "\n".join(out) + "\n"
@@ -405,6 +458,7 @@ def main(argv=None):
     parser.add_argument("--piece", type=Path, action="append", default=[], metavar="FILE", help="jumps, as JUMPS, of a piece of the protector that the function calls, to show what it does in place of the call; repeatable")
     parser.add_argument("--as", dest="views", action="append", default=[], metavar="FIELD=STRUCT", help="what a field that points to anything points to here, as SystemBuffer=REQUEST, with REQUEST from a file of --structs; repeatable")
     parser.add_argument("--ir", action="store_true", help="write the LLVM IR instead")
+    parser.add_argument("--assumed", type=Path, metavar="FILE", help="write what the output takes for granted to FILE, case by case")
     parser.add_argument("-o", "--output", type=Path)
     args = parser.parse_args(argv)
     try:
@@ -418,6 +472,9 @@ def main(argv=None):
         return 2
     reader, ir, presumed = read(image, args.jumps, jumps, args.rva, names, args.piece)
     text = ir if args.ir else heading(args.rva, reader, ir, presumed) + show.Printer(ir, f"sub_{args.rva:x}", image, names, types, fields, dict(v.split("=", 1) for v in args.views)).show()
+    if args.assumed:
+        every = assumptions(args.rva, reader, ir, presumed)
+        args.assumed.write_text("".join(f"{what}\n" + "".join(f"  {case}\n" for case in cases) for what, cases in every), encoding="utf-8")
     if args.output:
         args.output.write_text(text, encoding="utf-8")
     else:

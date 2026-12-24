@@ -25,43 +25,13 @@ import itertools
 import math
 import re
 
+from . import prototypes
 from .semantics import GENERAL
 
 SERIAL = itertools.count()  # for names that no step before gave
 DEFINITION = re.compile(r"^\s+(%[\w.$-]+) = (.*)$")
 FRAME = 0x4000  # bytes below rsp at the entry
 ABOVE = 0x28  # and above it: the return address, and where a function may save its arguments
-# Bytes behind the pointers that functions of the kernel take, by the number of the argument.
-SIZES = {
-    (name, number): size
-    for name, sizes in {
-        "IoCreateDevice": {2: 16, 6: 8},
-        "KeDelayExecutionThread": {2: 8},
-        "KeStackAttachProcess": {1: 0x30},
-        "KeUnstackDetachProcess": {0: 0x30},
-        "KeWaitForSingleObject": {4: 8},
-        "MmCopyVirtualMemory": {6: 8},
-        "ObOpenObjectByPointer": {6: 8},
-        "ObReferenceObjectByHandle": {4: 8, 5: 8},
-        "PsLookupProcessByProcessId": {1: 8},
-        "PsLookupThreadByThreadId": {1: 8},
-        "RtlInitAnsiString": {0: 16},
-        "RtlInitUnicodeString": {0: 16},
-        "RtlUnicodeStringToAnsiString": {0: 16, 1: 16},
-        "ZwAllocateVirtualMemory": {1: 8, 3: 8},
-        "ZwCreateFile": {0: 8, 2: 0x30, 3: 16},
-        "ZwFreeVirtualMemory": {1: 8, 2: 8},
-        "ZwOpenFile": {0: 8, 2: 0x30, 3: 16},
-        "ZwOpenKey": {0: 8, 2: 0x30},
-        "ZwOpenProcess": {0: 8, 2: 0x30, 3: 16},
-        "ZwQueryInformationProcess": {4: 4},
-        "ZwQuerySystemInformation": {3: 4},
-        "ZwQueryValueKey": {1: 16, 5: 4},
-        "ZwReadFile": {4: 16, 6: 8},
-        "ZwWriteFile": {4: 16, 6: 8},
-    }.items()
-    for number, size in sizes.items()
-}
 STACK = ("%frame", "%scratch")  # both with offsets from rsp at the entry - FRAME
 MARK = "  call void @touches_locals(ptr %frame)"
 NEEDED = ("declare void @touches_locals(ptr captures(none)) nounwind", "@uninitialized = external constant [0 x i8]", "declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)",
@@ -708,7 +678,7 @@ def split(ir, name, rsp, last=True):
         for number, part in enumerate(parts):
             base, terms, offset = addresses.pointer(part.split()[-1])
             if part.startswith("ptr") and base == "%frame" and not terms and 0 <= offset < FRAME + ABOVE:
-                size = SIZES.get((m[1], number), 0)  # 0: not known
+                size = prototypes.BEHIND.get((m[1], number), 0)  # 0: not known
                 if m[1] in ("memset", "memcpy", "memmove") and parts[2].split()[-1].isdigit():
                     size = int(parts[2].split()[-1])
                 given[offset] = max(given.get(offset, 0), size)

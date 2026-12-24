@@ -10,22 +10,11 @@ import collections
 import re
 from collections import defaultdict, namedtuple
 
-from . import lift, shared, structs as structures
+from . import kinds, lift, prototypes, shared, structs as structures
 from .linear import to_signed
 from .locals import RETURN, split_function
 
 # What the kernel's routines give back and take, as far as it helps to read a call.
-SIGNATURES = {
-    "RtlUnicodeStringToAnsiString": ("NTSTATUS", ("STRING *", "UNICODE_STRING *", "BOOLEAN")), "MmIsAddressValid": ("BOOLEAN", ("VOID *",)),
-    "IoGetCurrentProcess": ("EPROCESS *", ()), "ObReferenceObjectByHandle": ("NTSTATUS", ("HANDLE", "ULONG", "OBJECT_TYPE *", "UCHAR", "VOID **", "VOID *")),
-    "ProbeForRead": ("VOID", ("VOID *", "SIZE_T", "ULONG")), "ProbeForWrite": ("VOID", ("VOID *", "SIZE_T", "ULONG")),
-    "KeStackAttachProcess": ("VOID", ("EPROCESS *", "KAPC_STATE *")), "KeUnstackDetachProcess": ("VOID", ("KAPC_STATE *",)),
-    "MmCopyVirtualMemory": ("NTSTATUS", ("EPROCESS *", "VOID *", "EPROCESS *", "VOID *", "SIZE_T", "UCHAR", "SIZE_T *")),
-    "memset": ("VOID *", ("VOID *", "ULONG", "SIZE_T")), "memcpy": ("VOID *", ("VOID *", "VOID *", "SIZE_T")), "memmove": ("VOID *", ("VOID *", "VOID *", "SIZE_T")), "__security_check_cookie": ("VOID", ("ULONG64",)),
-    "ObfDereferenceObject": ("VOID", ("VOID *",)), "ExAllocatePool": ("VOID *", ("ULONG", "SIZE_T")), "ExFreePoolWithTag": ("VOID", ("VOID *", "ULONG")),
-}
-# What to call a local that one of them fills in, by the number of the argument.
-FILLED = {("ObReferenceObjectByHandle", 4): "object", ("MmCopyVirtualMemory", 6): "copied", ("KeStackAttachProcess", 1): "apcState"}
 MAJOR = {0: "IRP_MJ_CREATE", 2: "IRP_MJ_CLOSE", 3: "IRP_MJ_READ", 4: "IRP_MJ_WRITE", 14: "IRP_MJ_DEVICE_CONTROL", 15: "IRP_MJ_INTERNAL_DEVICE_CONTROL"}
 BINARY = {"add": ("+", 9), "sub": ("-", 9), "mul": ("*", 10), "udiv": ("/", 10), "sdiv": ("/", 10), "urem": ("%", 10), "srem": ("%", 10),
           "shl": ("<<", 8), "lshr": (">>", 8), "ashr": (">>", 8), "and": ("&", 5), "xor": ("^", 4), "or": ("|", 3)}
@@ -37,6 +26,7 @@ RAM = re.compile(r"getelementptr (?:inbounds |nuw |nusw )*\(i8, ptr @(ram|argume
 TOKEN = r"(?:[%@][\w.$+-]+|-?\d+|true|false|undef|poison|null)"
 MOST = 14  # operations in one expression
 GAP = 3  # arguments that a function may leave unread before one that it reads
+UNNAMED = {"Parameter1", "Parameter2", "Parameter3", "Parameter4", "String", "String1", "String2", "Value", "Size", "Length", "Source", "Destination"}  # say little of a value
 SELF = ".self"  # after the name of a function that calls itself: LLVM has no other of its name
 ATOM = 12  # what binds tightest
 
@@ -70,6 +60,17 @@ def parse(text):
         parts = [p.split() for p in m[3].split(", ")] if m[3] else []
         return Op("call", m[1], tuple(p[-1] for p in parts), (m[2], [p[0] for p in parts]))
     return Op("raw", "", (), text)
+
+
+def returns(name):
+    """The type of what a function of the kernel returns, or ""."""
+    return prototypes.KNOWN[name].returns if name in prototypes.KNOWN else ""
+
+
+def parameters_of(op):
+    """[(argument, Parameter)] of a call of a function of the kernel."""
+    known = prototypes.KNOWN.get(op.extra[0]) if op.kind == "call" else None
+    return list(zip(op.args, known.parameters)) if known else []
 
 
 def camel(name):
@@ -115,12 +116,15 @@ class Printer:
             self.blocks[block].append(key)
         self.flow()
         self.on_stack()
-        self.naming = set()
+        self.naming, self.kinds = set(), None
         self.memo, self.types_of, self.labels, self.taken = {}, {}, set(), set()
         self.open = None
         self.taken |= {self.argument(f"%{v}") for v in lift_arguments} | self.taken_here
         self.type_locals()
+        self.kinds = kinds.Kinds(self, parameters_of, returns)
+        self.types_of = {}  # again, by those
         self.plan()
+        self.globals = {}  # {rva of what is written: whether by its address}
 
     # Control flow
 
@@ -274,13 +278,14 @@ class Printer:
                 elif found := self.field(base, terms, constant, 8):
                     t = f"{self.views.get(found[1].name, found[1].type)} *" if found[1].pointer else None
             elif op and op.kind == "call":
-                t = SIGNATURES.get(op.extra[0], (None,))[0]
+                t = returns(op.extra[0])
             elif op and op.kind == "phi":
                 every = {self.pointee(a) for a in op.args if a.startswith("%") and a != v}
                 t = f"{every.pop()} *" if len(every) == 1 and None not in every else None
             elif op and op.kind in ("inttoptr", "ptrtoint", "freeze"):
                 self.types_of[v] = self.pointee(op.args[0])
                 return self.types_of[v]
+            t = t if t and t != "VOID *" else self.kinds and self.kinds.of(v)
             m = re.match(r"(?:struct )?_?(\w+) ?\*\s*\w*$", t or "")
             self.types_of[v] = m[1] if m and m[1] in self.structs else None
         return self.types_of[v]
@@ -302,9 +307,9 @@ class Printer:
         self.locals = {v: None for v, op in self.ops.items() if op.kind == "local"}
         for op in self.ops.values():
             if op.kind == "call":
-                for a, t in zip(op.args, SIGNATURES.get(op.extra[0], (None, ()))[1]):
+                for a, parameter in parameters_of(op):
                     base, terms, constant = self.address(a)
-                    m = re.match(r"(\w+) \*$", t)
+                    m = re.match(r"(\w+) \*$", parameter.type)
                     if base in self.locals and not terms and not constant and m and m[1] in self.structs:
                         self.locals[base] = m[1]
         # One that is only ever used as a whole, or its low part, is a number and no array.
@@ -318,10 +323,10 @@ class Printer:
                 self.locals[v] = f"u{self.ops[v].extra * 8}"
         self.local_names, wanted = {v: re.sub(r"\W", "_", v[1:]) for v in self.locals}, collections.defaultdict(set)
         for op in self.ops.values():
-            for number, a in enumerate(op.args if op.kind == "call" else ()):
+            for a, parameter in parameters_of(op):
                 base, terms, constant = self.address(a)
-                if base in self.locals and not terms and not constant and op.extra[0] in SIGNATURES:
-                    wanted[base].add(FILLED.get((op.extra[0], number)))
+                if base in self.locals and not terms and not constant and (parameter.out or self.locals[base] in self.structs):
+                    wanted[base].add(parameter.name[:1].lower() + parameter.name[1:] if parameter.out else None)
         self.taken |= set(self.local_names.values())
         for v, found in wanted.items():
             if len(found - {None}) == 1 and self.locals[v]:
@@ -506,11 +511,47 @@ class Printer:
 
     def name_of(self, v):
         """A name that says what a value is, or ""."""
+        name = self.first_name(v)
+        if name and name not in ("result", "index"):
+            return name
+        op = self.ops[v]
+        if op.kind == "call" and (found := prototypes.result_name(op.extra[0])):
+            return found
+        if op.kind == "phi" and self.status_merged(v):
+            return "status"
+        given = self.kinds.named.get(v)
+        given = {n for n in given if n not in UNNAMED} if given else ()
+        if len(given) == 1:
+            found = next(iter(given))
+            return found[:1].lower() + found[1:]
+        return name
+
+    def status_merged(self, v):
+        """Whether what a variable takes is an NTSTATUS in some case, and a number in the others."""
+        every, seen, some = [v], set(), False
+        while every:
+            v = every.pop()
+            op = self.ops.get(v)
+            if v in seen or re.fullmatch(r"-?\d+", v):
+                continue
+            seen.add(v)
+            if op and op.kind == "phi":
+                every += op.args
+            elif op and (op.kind in ("trunc", "zext", "sext", "freeze") or op.kind == "binary" and op.extra == "and" and op.args[1] == str(2**32 - 1)):
+                every.append(op.args[0])
+            elif op and op.kind == "call" and returns(op.extra[0]) == "NTSTATUS":
+                some = True
+            else:
+                return False
+        return some
+
+    def first_name(self, v):
+        """The name that what computes a value gives it, or ""."""
         op, name = self.ops[v], ""
         if op.kind == "load":
             name = camel(self.access(op.args[0], width(op.type))) if self.address(op.args[0])[0] != "@arguments" else "argument"
         elif op.kind == "call":
-            name = "status" if SIGNATURES.get(op.extra[0], ("",))[0] == "NTSTATUS" else "result"
+            name = "status" if returns(op.extra[0]) == "NTSTATUS" else "result"
         elif op.kind in ("select", "zext"):  # a field, or nothing
             inner = [self.ops[a] for a in op.args if a in self.inline]
             while inner and inner[-1].kind in ("zext", "select"):
@@ -536,6 +577,8 @@ class Printer:
     def place(self, rva):
         name = (self.names.get(rva) or "").split("!")[-1]
         code = self.image.is_code(rva)
+        if not code:
+            self.globals[rva] = True
         return (name or f"sub_{rva:x}") if code else "&" + (name or f"g_{rva:x}")
 
     def text(self, v, least=0, t="i64", signed=True):
@@ -671,13 +714,13 @@ class Printer:
         op = self.ops.get(v)
         while op and op.kind in ("trunc", "freeze") and v in self.inline:
             v, op = op.args[0], self.ops.get(op.args[0])
-        return v if op and op.kind == "call" and SIGNATURES.get(op.extra[0], ("",))[0] == "NTSTATUS" else None
+        return v if op and op.kind == "call" and returns(op.extra[0]) == "NTSTATUS" else None
 
     def bits(self, v):
         """How many bits a value has in C, as far as that is less than its type."""
         op = self.ops.get(v)
         if op and op.kind == "call":
-            return {"BOOLEAN": 8, "NTSTATUS": 32}.get(SIGNATURES.get(op.extra[0], ("",))[0], 64)
+            return {"BOOLEAN": 8, "NTSTATUS": 32}.get(returns(op.extra[0]), 64)
         return int(op.extra[1:]) if op and op.kind == "zext" else 64
 
     def exact(self, v, least, t, signed=True):
@@ -861,8 +904,10 @@ class Printer:
         """The type of the variable of a value, as it is written before the name."""
         kind = self.pointee(v)
         op = self.ops[v]
+        if not kind and op.type == "i64" and (found := self.kinds.of(v)) and found != "NTSTATUS":
+            return f"{found} " if not found.endswith("*") else found
         if op.kind == "call" and self.bits(v) < 64:
-            return f"{SIGNATURES[op.extra[0]][0]} "
+            return f"{returns(op.extra[0])} "
         bits = 1 if op.kind == "icmp" else width(op.type) * 8 if op.type != "i1" else 1
         return f"{kind} *" if kind else "bool " if bits == 1 else f"u{bits} "
 
@@ -1000,6 +1045,32 @@ class Printer:
             return [*lines, "return;" if m[2] in ("poison", "undef") else f"return {self.text(m[2], t=m[1])};"], True
         return ([*lines, "return;"] if end == "ret void" else [*lines, "unreachable;"]), True
 
+    def declarations(self):
+        """What is known of the globals that the text has, a line each."""
+        out = []
+        for rva in sorted(self.globals):
+            name = (self.names.get(rva) or "").split("!")[-1] or f"g_{rva:x}"
+            if name in prototypes.KNOWN or "!" in (self.names.get(rva) or ""):
+                continue
+            sizes, stored, among, starts = set(), False, False, set()
+            for key in self.wanted:
+                op = self.ops[key]
+                if op.kind in ("load", "store"):
+                    base, terms, constant = self.address(op.args[0])
+                    if base == "@ram" and self.rva(constant) == rva:
+                        sizes.add(width(op.type))
+                        stored |= op.kind == "store"
+                        among |= bool(terms)
+            size = max(sizes, default=1)
+            kind = self.types.get(rva) or self.kinds.of_global(rva) or (f"u{8 * size}" if sizes else "u8")
+            data = self.image.data[rva : rva + size]
+            starts = int.from_bytes(data, "little")
+            read = any(self.ops[k].kind == "load" and self.rva(self.address(self.ops[k].args[0])[2]) == rva and self.address(self.ops[k].args[0])[0] == "@ram" for k in self.wanted)
+            notes = [("read and " if read else "") + "written here" if stored else "only read here" if sizes else "only its address is used here"]
+            notes += [f"starts as {hex(starts)}"] if starts and sizes and not among else []
+            out.append(f"{kind}{'' if kind.endswith('*') else ' '}{name}{'[]' if among or not sizes else ''};  // {rva:#x}, {', '.join(notes)}")
+        return ["", "// Globals, with types from how they are used here:", *out, ""] if out else []
+
     def show(self):
         lines, _ = self.tree("entry", None, None)
         if lines and lines[-1] == "return;":
@@ -1013,12 +1084,13 @@ class Printer:
             params += ["..."] if self.varies else [f"u64 {self.parameter(n)}" for n in range(4, self.arity)]
         void = all(not re.match(r"ret \S+ (?!poison|undef)", e) for b, e in self.ends.items() if b in self.order)
         rva = int(self.name[4:], 16) if self.name.startswith("sub_") else None
-        out = [f"{'void' if void else 'u64'} {self.names.get(rva, self.name)}({', '.join(params) or 'void'})", "{"]
+        self.taken_globals = self.declarations()
+        out = [*self.taken_globals, f"{'void' if void else 'u64'} {self.names.get(rva, self.name)}({', '.join(params) or 'void'})", "{"]
         for v, kind in self.locals.items():
             out.append(f"    {kind} {self.local_names[v]};" if kind else f"    u8 {self.local_names[v]}[{hex(self.ops[v].extra)}];")
         phis = [v for v in self.variables if self.variables[v] and (self.ops[v].kind == "phi" or len(self.members[v]) > 1)]
         out += [f"    {self.declared(v)};" for v in phis]
-        if len(out) > 2:
+        if len(out) > 2 + len(self.taken_globals):
             out.append("")
         for line in indent(lines):
             text, depth = (line, 0) if isinstance(line, str) else (line, 0)
