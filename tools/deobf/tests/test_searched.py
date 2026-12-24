@@ -1,0 +1,94 @@
+"""The search of what tests of hashes ask for (searched.py), on each way to them (junk.py)."""
+
+import re
+
+import pytest
+
+import support  # noqa: F401, for how far it searches here
+
+from deobf import junk, linear, locals, plugin, searched
+
+A, B = 0x366FE42BDAD84CA7, 0x6A09E667F3BCC909
+
+
+def hashed(x):
+    x = (x ^ x >> 32) * A % 2**64
+    x = (x << 20 | x >> 44) % 2**64
+    x = x * (x << 32 | x >> 32) % 2**64  # which no solver inverts
+    return (x ^ x >> 29) * B % 2**64
+
+
+HASH = f"""  %a = lshr i64 %x, 32
+  %b = xor i64 %a, %x
+  %c = mul i64 %b, {A}
+  %d = call i64 @llvm.fshl.i64(i64 %c, i64 %c, i64 20)
+  %e = call i64 @llvm.fshl.i64(i64 %d, i64 %d, i64 32)
+  %f = mul i64 %d, %e
+  %g = lshr i64 %f, 29
+  %h = xor i64 %g, %f
+  %i = mul i64 %h, {B}
+"""
+
+
+def decided(body, returns):
+    """The IR of a function after the tests of hashes in it are decided."""
+    ir = f"declare i64 @llvm.fshl.i64(i64, i64, i64)\n@ram = external global [0 x i8]\ndefine i64 @sub_1000(i64 %rcx, i64 %rdx, i64 %r8, i64 %r9) {{\nentry:\n{body}  {returns}\n}}\n"
+    presumed = {}
+    for _ in range(3):  # each may leave something for the next
+        ir = plugin.optimize(junk.tests(ir, "sub_1000", presumed)[0], outline=False)
+    return ir, presumed
+
+
+@pytest.mark.parametrize("compared, want", [(hashed(5), "icmp eq i64 %rcx, 5"), (hashed(-7 % 2**64), "icmp eq i64 %rcx, -7"), (hashed(1 << 50), None), (0x123456789ABCDEF1, None)])
+def test_point_of_a_hash(compared, want):
+    out, presumed = decided(HASH.replace("%x", "%rcx") + f"  %z = icmp eq i64 %i, {compared - 2**64 if compared >> 63 else compared}\n  %y = zext i1 %z to i64\n  %r = add i64 %rcx, %y\n", "ret i64 %r")  # used also, or it is taken for no argument
+    assert want in out if want else "ret i64 %rcx" in out and presumed
+
+
+@pytest.mark.parametrize("numbers, want", [((5, 9), {"left": 1, "right": 0}), ((9, 5), {"left": 0, "right": 1}), ((9, 8), {"left": 0, "right": 0}), ((5, 5), {"left": 1, "right": 1})])
+@pytest.mark.parametrize("nested", [False, True])
+def test_hash_of_numbers_from_several_ways(numbers, want, nested):
+    """Of constants that phis hand on, it is known on each way what the comparison is."""
+    left = "br label %join" if not nested else "br label %inner\ninner:\n  %k = phi i64 [ " + str(numbers[0]) + ", %left ]\n  br label %join"
+    body = f"""  %way = icmp eq i64 %rdx, 0
+  br i1 %way, label %left, label %right
+left:
+  {left}
+right:
+  br label %join
+join:
+  %x = phi i64 [ {'%k, %inner' if nested else f'{numbers[0]}, %left'} ], [ {numbers[1]}, %right ]
+{HASH}  %z = icmp eq i64 %i, {hashed(5) - 2**64 if hashed(5) >> 63 else hashed(5)}
+  %r = zext i1 %z to i64
+"""
+    out, _ = decided(body, "ret i64 %r")
+    lines = locals.split_function(out, "sub_1000")[1]
+    value = re.search(r"ret i64 (\S+)", out)[1]
+    expressions = linear.Expressions(lines, lambda v: True)
+    for rdx, side in ((0, "left"), (3, "right")):
+        got = int(value) if value.isdigit() else expressions.value(*(lambda o: (o[0], value))(expressions.order(value)), {"%rdx": rdx})
+        assert got == want[side]
+
+
+def test_hash_from_the_pass_of_a_loop_before():
+    """What comes into a phi on the way back is of another pass, which may be of the phi itself."""
+    body = f"""  br label %loop
+loop:
+  %x = phi i64 [ 0, %entry ], [ %next, %loop ]
+  %next = add i64 %x, 1
+{HASH}  %z = icmp eq i64 %i, {hashed(5) - 2**64 if hashed(5) >> 63 else hashed(5)}
+  br i1 %z, label %done, label %loop
+done:
+"""
+    out, _ = decided(body, "ret i64 %x")
+    assert "mul" not in out
+
+
+def test_translation_agrees_with_the_evaluator():
+    lines = ("entry:\n" + HASH.replace("%x", "%rcx")).splitlines()
+    definitions = {m[1]: m[2] for line in lines if (m := locals.DEFINITION.match(line))}
+    made = searched.Expression(definitions)
+    node = made.node("%i", 64)
+    (leaf,) = made.expr.inputs(node)
+    for x in (0, 1, 5, 2**64 - 1, 0x123456789ABCDEF):
+        assert made.expr.evaluate(node, {leaf: x}) == hashed(x)

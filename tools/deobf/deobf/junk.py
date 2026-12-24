@@ -156,7 +156,9 @@ def ask(lines, hashes, home):
         if not m or int(m[3]) < searched.LEAST_WIDTH or hashes.decide(m[4], m[5], int(m[3])) is not None:
             continue
         leaves = hashes.under(m[4], m[5])[1]
-        if hashes.hashed(m[4], m[5]) or any(v in home and hashes.carries_hash(v, set()) for v in leaves):
+        # One factor is enough next to a number that the protector made up: hashed.py may have solved a part.
+        partly = hashes.factors(m[4]) and hashed.patternless(m[5], int(m[3]))
+        if partly or hashes.hashed(m[4], m[5]) or any(v in home and hashes.carries_hash(v, set()) for v in leaves):
             way = Way(hashes, home, (m[4], m[5], int(m[3])))
             if not way.lost:
                 found[m[1]] = way

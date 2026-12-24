@@ -131,7 +131,12 @@ class Question:
         self.expression = Expression(tests.definitions, levels)
         expr = self.expression.expr
         self.answer, self.open, self.found, self.never = None, [], [], None
-        parts = predicates.conjuncts(expr, expr.make("eq", 0, self.expression.node(a, width), self.expression.node(b, width)))
+        equal = expr.make("eq", 0, self.expression.node(a, width), self.expression.node(b, width))
+        parts = predicates.conjuncts(expr, equal)
+        if expr.is_const(equal):
+            self.never = None if expr.value(equal) else "a constant"
+        elif not parts:  # what it is of is known, but not in parts
+            self.found.append(None)
         self.leaves = set()  # (value, level)
         for node, value in parts:
             if expr.is_const(node):
