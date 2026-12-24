@@ -3,10 +3,11 @@ replaced by our own: rotates, rep, smsw, psadbw, packed shifts, undefined flags,
 Machine.correct lists."""
 
 import collections
+import contextlib
 import random
 
 from capstone import x86_const as cx
-from triton import AST_NODE, ARCH, CPUSIZE, EXCEPTION, MODE, SOLVER, SOLVER_STATE, Instruction, MemoryAccess, TritonContext
+from triton import AST_NODE, ARCH, CPUSIZE, EXCEPTION, MODE, SOLVER, SOLVER_STATE, SYMBOLIC, Instruction, MemoryAccess, TritonContext
 
 from . import predicates
 from .image import byte_range, is_chunk_call
@@ -760,6 +761,35 @@ class Machine:
         offset = self.stack_offset(self.ctx.getRegisterAst(self.ctx.registers.rsp))
         if node.getType() == AST_NODE.VARIABLE and offset is not None and not is_chunk_call(self.image, insn):
             self.returned[node.getSymbolicVariable().getId()] = offset
+
+    @contextlib.contextmanager
+    def trying_values(self):
+        """While variables are given values to evaluate expressions with: all is as before after it.
+        Triton writes the value of a variable to the register or memory that it was made for, too,
+        whatever is there by then, also a constant that is known. Writing it back takes what was
+        unknown there for known, so the expressions are put back too."""
+        variables = [(v, self.ctx.getConcreteVariableValue(v)) for v in self.ctx.getSymbolicVariables().values()]
+        registers, memory = {}, {}
+        for v, _ in variables:
+            if v.getType() == SYMBOLIC.REGISTER_VARIABLE:
+                register = self.ctx.getParentRegister(self.ctx.getRegister(v.getOrigin()))
+                registers[register.getId()] = register, self.ctx.getConcreteRegisterValue(register), self.ctx.getSymbolicRegister(register)
+            elif v.getType() == SYMBOLIC.MEMORY_VARIABLE:
+                for a in byte_range(v.getOrigin(), v.getBitSize() // 8):
+                    memory[a] = self.ctx.getConcreteMemoryValue(a), self.ctx.getSymbolicMemory(a)
+        try:
+            yield
+        finally:
+            for v, value in variables:
+                self.ctx.setConcreteVariableValue(v, value)
+            for register, value, expression in registers.values():
+                self.ctx.setConcreteRegisterValue(register, value)
+                if expression is not None:
+                    self.ctx.assignSymbolicExpressionToRegister(expression, register)
+            for a, (value, expression) in memory.items():
+                self.ctx.setConcreteMemoryValue(a, value)
+                if expression is not None:
+                    self.ctx.assignSymbolicExpressionToMemory(expression, MemoryAccess(a, CPUSIZE.BYTE))
 
     def entry_slots(self):
         """The stack slots that hold values that registers had at the entry: (address, size)."""

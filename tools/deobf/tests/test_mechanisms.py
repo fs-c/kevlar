@@ -6,10 +6,12 @@ import json
 import pefile
 import pytest
 from support import function
+from triton import MemoryAccess
 
 from deobf import analysis, lift, resolve
 from deobf.image import Image
 from deobf.resolver import Resolver
+from deobf.semantics import FLAGS, GENERAL, STACK, XMM, Machine
 
 
 def wrong(why):
@@ -194,6 +196,49 @@ def test_shared_piece_goes_where_a_register_says(program):
 def test_tail_call_through_a_pointer(program):
     p = program(function("f", "sub rsp, 0x28\n inc ecx\n add rsp, 0x28\nsite: jmp qword ptr [rip + pointer]") + ".data\npointer: .quad 0\n")
     assert p.targets(p.resolve("f"), "site") == (set(), "pointer")
+
+
+def test_trying_values_changes_nothing(program):
+    """Triton writes values of variables to registers and memory, over constants that are known."""
+    p = program(function("f", "ret"))
+    machine = Machine(p.image, 500, "none")
+    ctx, r = machine.ctx, machine.ctx.registers
+    at = lambda offset, size=1: MemoryAccess(STACK + offset, size)
+    machine.prepare_read(STACK, 24, False)
+    for offset, size in ((0, 8), (16, 8)):
+        ctx.setConcreteMemoryValue(at(offset, size), 5)
+        ctx.concretizeMemory(at(offset, size))
+    ctx.setConcreteRegisterValue(r.rcx, 7)
+    ctx.concretizeRegister(r.rcx)
+    ctx.assignSymbolicExpressionToRegister(ctx.newSymbolicExpression(ctx.getAstContext().bvadd(ctx.getRegisterAst(r.rdx), ctx.getAstContext().bv(1, 64))), r.rsi)
+    ctx.assignSymbolicExpressionToMemory(ctx.newSymbolicExpression(ctx.getRegisterAst(r.rdx)), at(8, 8))
+    names = [*GENERAL, *XMM, *FLAGS, "rsp"]
+
+    def state():
+        registers = [(str(ctx.getRegisterAst(getattr(r, n))), ctx.getRegisterAst(getattr(r, n)).evaluate(), ctx.getConcreteRegisterValue(getattr(r, n))) for n in names]
+        return registers, [(str(ctx.getMemoryAst(at(o))), ctx.getMemoryAst(at(o)).evaluate(), ctx.getConcreteMemoryValue(STACK + o), ctx.isMemorySymbolized(STACK + o)) for o in range(24)]
+
+    before = state()
+    with machine.trying_values():
+        for variable in ctx.getSymbolicVariables().values():
+            ctx.setConcreteVariableValue(variable, 1)
+        assert state() != before
+    assert state() == before
+
+
+def test_constants_stay_over_a_loop(program):
+    """A loop that ends on a value that is not known, with constants in what was unknown at first."""
+    p = program(function("f", "sub rsp, 0x18\n lea rdx, [rip + there]\n mov qword ptr [rsp + 8], rdx\n mov r9, rcx\nagain: sub rcx, 3\n cmp rcx, 3\n jae again\n"
+                         " mov rax, qword ptr [rsp + 8]\nsite: jmp rax\n int3\nthere: xor eax, eax\n cmp rdx, rax\nbranch: je there\n add rsp, 0x18\n ret"))
+    found = p.resolve("f")
+    assert p.targets(found, "site") == ({"there"}, "proven")
+    resolver = analysis.load(p.image, str(p.jumps))
+    after = next(l for l, b in resolver.blocks.items() if b.site == p.symbols["site"])
+    before = next(l for l in resolver.edges[after] if l in resolver.successors(l))
+    machine, _ = resolver.run_once([before, after], "none")
+    for name in GENERAL:
+        register = getattr(machine.ctx.registers, name)
+        assert machine.ctx.getConcreteRegisterValue(register) == machine.ctx.getRegisterAst(register).evaluate(), name
 
 
 # Callees.

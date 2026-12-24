@@ -792,28 +792,25 @@ class Resolver:
         path proves to be one of the values kept, 0, or a register before it, is that."""
         written = summary[0]
         ast = machine.ctx.getAstContext()
-        variables = list(machine.ctx.getSymbolicVariables().values())
-        saved = {v.getId(): machine.ctx.getConcreteVariableValue(v) for v in variables}
         model, state, _ = machine.ctx.getModel(machine.query(ast.equal(ast.bvtrue(), ast.bvtrue())), True)
         if state != SOLVER_STATE.SAT:
             return
-        for number, value in model.items():
-            machine.ctx.setConcreteVariableValue(machine.ctx.getSymbolicVariable(number), value.getValue())
-        candidates = [*values, ast.bv(0, 64)]
-        found = {}
-        for name in written:
-            if name not in GENERAL:
-                continue
-            node = machine.ctx.getRegisterAst(getattr(machine.ctx.registers, name))
-            if not node.isSymbolized():
-                continue
-            for candidate in candidates:
-                if candidate.evaluate() == node.evaluate():
-                    found[name] = (node, candidate)
-                    break
-            candidates.append(node)
-        for v in variables:  # the concrete values that addresses were computed from
-            machine.ctx.setConcreteVariableValue(v, saved[v.getId()])
+        with machine.trying_values():
+            for number, value in model.items():
+                machine.ctx.setConcreteVariableValue(machine.ctx.getSymbolicVariable(number), value.getValue())
+            candidates = [*values, ast.bv(0, 64)]
+            found = {}
+            for name in written:
+                if name not in GENERAL:
+                    continue
+                node = machine.ctx.getRegisterAst(getattr(machine.ctx.registers, name))
+                if not node.isSymbolized():
+                    continue
+                for candidate in candidates:
+                    if candidate.evaluate() == node.evaluate():
+                        found[name] = (node, candidate)
+                        break
+                candidates.append(node)
         for name, (node, candidate) in found.items():
             _, state, _ = machine.ctx.getModel(machine.query(ast.distinct(node, candidate)), True)
             if state == SOLVER_STATE.UNSAT:
