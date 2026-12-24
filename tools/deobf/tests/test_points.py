@@ -49,3 +49,15 @@ def test_finds_the_planted_values(tmp_path, widths, planted, bits, found):
 def test_goes_through_several(tmp_path):
     cs = [conjunct([64], [x], 20) for x in (7, 1 << 50, -7)]
     assert points.search(cs, 2, tmp_path) == [[(7,)], [], [(-7 & MASK,)]]
+
+
+def test_notices_a_loop_that_misses_inputs(tmp_path, monkeypatch):
+    c = {
+        "c": "static inline uint64_t F(const u128 *v) {\n  return (uint64_t)v[0] * 0x366FE42BDAD84CA7ull;\n}\n",
+        "target": 5, "widths": [64], "result_width": 64, "domain": points.domains([64], 20),
+        "samples": [([3], 3 * 0x366FE42BDAD84CA7 % 2**64)],
+    }
+    points.search([c], 2, tmp_path)
+    monkeypatch.setattr(points, "SCAN", points.SCAN.replace("(int64_t)(first + i)", "(int64_t)(first + i | 1)"))
+    with pytest.raises(points.BuildError, match="miss inputs"):
+        points.search([c], 2, tmp_path)

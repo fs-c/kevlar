@@ -222,7 +222,8 @@ HARNESS = r"""
 typedef unsigned __int128 u128;
 %(functions)s
 static int (*const holds[])(const u128 *) = { %(holds)s };
-static int (*const scans[])(const u128 *, uint64_t, uint64_t) = { %(scans)s };
+static int (*const scans[])(const u128 *, uint64_t, uint64_t, u128) = { %(scans)s };
+static const u128 targets[] = { %(targets)s };
 enum { THREADS = %(threads)d, HITS = %(hits)d, INPUTS = %(inputs)d, N = %(n)d };
 static const int inputs[N] = { %(counts)s };
 static const unsigned widths[N][INPUTS] = { %(widths)s };
@@ -254,7 +255,7 @@ static void *search(void *argument) {
     for (uint64_t r = batch; r < batch + 64 && r < others * runs; r++) {
       uint64_t rest = r / runs, from = r %% runs * RUN, count = size - from < RUN ? size - from : RUN;
       for (int k = 0; k < last; k++) { v[k] = input(k, rest %% sizes[current][k]); rest /= sizes[current][k]; }
-      if (!scans[current](v, firsts[current][last] + from, count)) continue;
+      if (!scans[current](v, firsts[current][last] + from, count, targets[current])) continue;
       for (uint64_t i = from; i < from + count; i++) {
         v[last] = input(last, i);
         if (!holds[current](v)) continue;
@@ -265,13 +266,36 @@ static void *search(void *argument) {
   }
 }
 
+static u128 value(int i, const u128 *v) {
+  u128 r = 0;
+  switch (i) { %(cases)s }
+  return r;
+}
+
 int main(int argc, char **argv) {
+  if (argc == 3) {  /* "check loops": the conjuncts whose loop does not find an input by its value */
+    uint64_t random = 88172645463325252ULL;
+    for (current = 0; current < N; current++)
+      for (int planted = 0; planted < 64; planted++) {
+        u128 v[INPUTS] = {0};
+        int last = inputs[current] - 1;
+        uint64_t at = 0;
+        for (int k = 0; k <= last; k++) {
+          random ^= random << 13; random ^= random >> 7; random ^= random << 17;
+          at = (random >> 16) %% sizes[current][k];
+          v[k] = input(k, at);
+        }
+        uint64_t size = sizes[current][last], from = at & ~(uint64_t)1023, count = size - from < 1024 ? size - from : 1024;
+        if (!scans[current](v, firsts[current][last] + from, count, value(current, v))) { printf("%%d\n", current); break; }
+      }
+    return 0;
+  }
   if (argc == 2) {  /* "values": lines "function high low high low ...", the value of each */
     int i;
     while (scanf("%%d", &i) == 1) {
-      u128 v[INPUTS] = {0}, r = 0;
+      u128 v[INPUTS] = {0}, r;
       for (int k = 0; k < inputs[i]; k++) { unsigned long long h, l; scanf("%%llu %%llu", &h, &l); v[k] = (u128)h << 64 | l; }
-      switch (i) { %(cases)s }
+      r = value(i, v);
       printf("%%llu %%llu\n", (unsigned long long)(r >> 64), (unsigned long long)r);
     }
     return 0;
@@ -296,13 +320,13 @@ int main(int argc, char **argv) {
 """
 
 
-SCAN = r"""static int S%(i)d(const u128 *others, uint64_t first, uint64_t count) {
+SCAN = r"""static int S%(i)d(const u128 *others, uint64_t first, uint64_t count, u128 target) {
   uint64_t any = 0;
   u128 v[%(last)d + 1];
   for (int k = 0; k < %(last)d; k++) v[k] = others[k];
   for (uint64_t i = 0; i < count; i++) {
     v[%(last)d] = (u128)(__int128)(int64_t)(first + i)%(mask)s;
-    any |= (uint64_t)H%(i)d(v);
+    any |= (uint64_t)(F%(i)d(v) == (%(type)s)target);
   }
   return any != 0;
 }
@@ -315,7 +339,7 @@ class BuildError(Exception):
 
 def search(conjuncts, threads, directory):
     """The inputs found for each conjunct (dicts from examine, with "domain"), as tuples."""
-    functions, holds, cases = [], [], []
+    functions, holds, cases, targets = [], [], [], []
     pad = lambda values: "{" + ", ".join(values + ["0"] * (MAX_INPUTS - len(values))) + "}"
     for i, c in enumerate(conjuncts):
         rw = c["result_width"]
@@ -323,11 +347,12 @@ def search(conjuncts, threads, directory):
         target = f"(((u128){c['target'] >> 64:#x}ULL << 64) | {c['target'] & predicates.mask(64):#x}ULL)" if rw > 64 else f"{c['target']:#x}ULL"
         functions.append(c["c"].replace(" F(", f" F{i}(") + f"static inline __attribute__((always_inline)) int H{i}(const u128 *v) {{ return F{i}(v) == ({t}){target}; }}\n")
         last = len(c["widths"]) - 1
-        functions.append(SCAN % {"i": i, "last": last, "mask": f" & (((u128)1 << {c['widths'][last]}) - 1)" if c["widths"][last] < 128 else ""})
+        targets.append(f"((u128){c['target'] >> 64:#x}ULL << 64 | {c['target'] & predicates.mask(64):#x}ULL)")
+        functions.append(SCAN % {"i": i, "type": t, "last": last, "mask": f" & (((u128)1 << {c['widths'][last]}) - 1)" if c["widths"][last] < 128 else ""})
         holds.append(f"H{i}")
         cases.append(f"case {i}: r = F{i}(v); break;")
     source = HARNESS % {
-        "functions": "\n".join(functions), "holds": ", ".join(holds), "scans": ", ".join(f"S{i}" for i in range(len(holds))), "n": len(conjuncts), "threads": threads,
+        "functions": "\n".join(functions), "holds": ", ".join(holds), "targets": ", ".join(targets), "scans": ", ".join(f"S{i}" for i in range(len(holds))), "n": len(conjuncts), "threads": threads,
         "hits": MAX_HITS, "inputs": MAX_INPUTS, "counts": ", ".join(str(len(c["widths"])) for c in conjuncts),
         "widths": ", ".join(pad([str(w) for w in c["widths"]]) for c in conjuncts),
         "firsts": ", ".join(pad([f"{f:#x}ULL" for f, _ in c["domain"]]) for c in conjuncts),
@@ -337,7 +362,8 @@ def search(conjuncts, threads, directory):
     (directory / "points.c").write_text(source, encoding="utf-8")
     program = directory / "points"
     try:
-        subprocess.run(["clang", "-O2", "-march=native", "-pthread", "-w", "-o", program, directory / "points.c"], check=True)
+        # Without AVX-512: clang 23.1.5 gets some of these functions wrong with it.
+        subprocess.run(["clang", "-O2", "-march=native", "-mno-avx512f", "-pthread", "-w", "-o", program, directory / "points.c"], check=True)
     except subprocess.CalledProcessError as error:
         raise BuildError(f"the search does not build: {error}") from error
     # The C has to compute what Expr does, or what it finds means nothing.
@@ -352,6 +378,9 @@ def search(conjuncts, threads, directory):
             got = (high << 64 | low) & (predicates.mask(c["result_width"]) if c["result_width"] else 1)
             if got != want:
                 raise BuildError(f"the C of conjunct {i} gives {got:#x} for {[hex(x) for x in xs]}, Expr {want:#x}")
+    # The loops are compiled on their own: each has to find inputs by the values that the function has there.
+    if wrong := subprocess.run([program, "check", "loops"], capture_output=True, text=True, check=True).stdout.split():
+        raise BuildError(f"the loops of conjuncts {' '.join(wrong)} miss inputs that they should find")
     hits = collections.defaultdict(set)
     out = subprocess.run([program], capture_output=True, text=True, check=True).stdout
     for line in out.splitlines():

@@ -209,7 +209,7 @@ def answer(questions):
 
 def search(conjuncts):
     """points.search() for those that were not searched before."""
-    key = lambda c: hashlib.sha256(json.dumps([c["c"], str(c["target"]), c["widths"], [[str(f), n] for f, n in c["domain"]]]).encode()).hexdigest()
+    key = lambda c: hashlib.sha256(json.dumps([2, c["c"], str(c["target"]), c["widths"], [[str(f), n] for f, n in c["domain"]]]).encode()).hexdigest()
     keys, out, todo = [key(c) for c in conjuncts], {}, {}
     for k, c in zip(keys, conjuncts):
         place = CACHE / k[:2] / k
