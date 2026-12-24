@@ -217,7 +217,8 @@ def consistent(start, name):
     """(the IR after settle(), the tests presumed, the Doubts left): once with every address that is
     not understood taken to be elsewhere, then again for as long as some turn out to be of the frame."""
     facts, buffers, corrected = {}, [], set()
-    start = re.sub(r"%(\d+)\b", r"%n.\1", start)  # names that stay the same: LLVM counts those without one anew
+    # Names that stay the same: LLVM counts those without one anew.
+    start = re.sub(r"^(\d+):", r"n.\1:", re.sub(r"%(\d+)\b", r"%n.\1", start), flags=re.M)
     for number in range(ATTEMPTS):
         presumed, doubts = {}, locals.Doubts(facts)
         ir = settle(locals.known(start, name, facts, buffers), name, presumed, (), doubts)
