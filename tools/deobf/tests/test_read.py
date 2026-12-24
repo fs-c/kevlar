@@ -26,7 +26,7 @@ def test_obfuscated(tmp_path, seed, name, transforms):
 
 def test_choose_is_as_in_the_source(tmp_path):
     text = Program(tmp_path, obfuscate(1, SIMPLE)[0]).shown("choose")
-    for part in ("rcx == rdx", "(rcx & 7) == 3", "rdx * 3", "== 5", "(s64)rcx < rdx", "> 9", "*(u8 *)(r8 + 1) > 0x64"):
+    for part in ("rcx == rdx", "(rcx & 7) == 3", "rdx * 3", "== 5", "(s64)rcx < (s64)rdx", "> 9", "*(u8 *)(r8 + 1) > 0x64"):
         assert part in text
     assert "goto" not in text and "frame" not in text
 
@@ -692,3 +692,59 @@ two:
   %out = zext i1 %is to i64"""
     out, changed = linear.comparisons(FUNCTION.format(body), "sub_1000")
     assert changed == 1 and "icmp ult i64 %a, %rcx" in out, out
+
+
+# Adds up its arguments until one is 0, as a C function with a variable number of them does.
+VARIABLE = """mov [rsp + 8], rcx
+ mov [rsp + 0x10], rdx
+ mov [rsp + 0x18], r8
+ mov [rsp + 0x20], r9
+ mov rax, rcx
+ lea r10, [rsp + 0x10]
+2:
+ mov r11, [r10]
+ test r11, r11
+ je 3f
+ add rax, r11
+ add r10, 8
+ jmp 2b
+3:
+ ret"""
+
+
+def test_a_variable_number_of_arguments(program):
+    p = program(function("f", VARIABLE))
+    same(p, "f", arguments=lambda rng: {r: rng.randrange(3) for r in ("rcx", "rdx", "r8", "r9")})
+    text = p.shown("f")
+    assert "f(u64 rcx, ...)" in text or "(u64 rcx, u64 rdx, ...)" in text
+    assert "arguments[" in text and "rsp" not in text
+
+
+def test_arguments_on_the_stack(program):
+    p = program(function("f", "mov rax, [rsp + 0x28]\n add eax, [rsp + 0x30]\n add rax, rcx\n ret"))
+    same(p, "f")
+    text = p.shown("f")
+    assert "u64 arg5, u64 arg6)" in text and "rsp" not in text
+
+
+def test_a_pointer_that_walks_a_local_array(program):
+    body = "sub rsp, 0x48\n mov [rsp], rcx\n mov [rsp + 8], rdx\n mov [rsp + 0x10], r8\n mov qword ptr [rsp + 0x18], 0\n mov r10, rsp\n xor eax, eax\n2:\n mov r11, [r10]\n test r11, r11\n je 3f\n lea rax, [rax * 2 + r11]\n add r10, 8\n jmp 2b\n3:\n add rsp, 0x48\n ret"
+    p = program(function("f", body))
+    same(p, "f", arguments=lambda rng: {r: rng.randrange(4) for r in ("rcx", "rdx", "r8")})
+    assert "rsp" not in p.shown("f")
+
+
+def test_a_comparison_with_signs_has_them_on_both_sides(program):
+    text = program(function("f", "xor eax, eax\n cmp ecx, edx\n setl al\n cmp ecx, 0x90000000\n jg 2f\n mov eax, 7\n2:\n ret")).shown("f")
+    assert "(s32)(u32)rcx < (s32)(u32)rdx" in text or "(s32)(u32)rdx > (s32)(u32)rcx" in text
+    assert "(s32)0x9000000" in text
+
+
+def test_a_function_that_calls_itself(program):
+    text = program(function("f", "sub rsp, 0x28\n test rcx, rcx\n je 2f\n dec rcx\n call f\n2:\n add rsp, 0x28\n ret")).shown("f")
+    assert re.search(r"sub_[0-9a-f]+\(rcx - 1", text) and ".self" not in text
+
+
+def test_the_name_of_what_a_list_goes_on_to(program):
+    text = program(function("f", "xor eax, eax\n2:\n mov rcx, [rcx]\n mov rdx, [rcx + 8]\n add rax, rdx\n mov rcx, [rdx + rcx]\n test rcx, rcx\n jne 2b\n ret")).shown("f")
+    assert "for (;;)" in text

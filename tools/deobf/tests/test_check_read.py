@@ -70,7 +70,7 @@ def test_what_is_above_the_frame_is_the_callers(program):
     ends, bad = checked(p, "f")
     assert not bad and ends["same"]
     text = p.shown("f")
-    assert "rsp_at_entry + 0x28" in text and "rsp_at_entry + 0x30" in text and "*(u64 *)(rsp_at_entry + 0x80) = rcx;" in text
+    assert "u64 arg5, u64 arg6)" in text and "arg6 + arg5" in text and "*(u64 *)(rsp_at_entry + 0x80) = rcx;" in text
 
 
 def test_the_return_address(program):

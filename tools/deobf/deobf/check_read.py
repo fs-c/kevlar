@@ -35,7 +35,7 @@ import pefile
 from unicorn import UC_ARCH_X86, UC_MODE_64, UC_HOOK_BLOCK, UC_HOOK_MEM_WRITE, UC_PROT_ALL, Uc, UcError
 from unicorn import x86_const as ux
 
-from . import lift, locals, trace
+from . import lift, locals, show, trace
 from . import read as reading
 from .check_lift import CODE, PAGE, STACK, load_elf
 from .image import Image, byte_range, direct_target
@@ -202,7 +202,7 @@ def split_arguments(text):
 def build(ir, entry, directory):
     """({"segments", "symbols"} of the compiled IR, [(name, how many arguments, bits of the result)] of
     the functions that it calls, by the number that is in their address)."""
-    called, lines = {}, []
+    called, lines, ir = {}, [], locals.with_arguments(ir, f"sub_{entry:x}")
     declared = {name.strip('"') for name in re.findall(r'^declare .*?@("[^"]+"|[\w.$-]+)\(', ir, re.M)}
     outside = {name for name in declared if not name.startswith("llvm.")}
     for line in ir.splitlines():
@@ -277,6 +277,7 @@ class Written:
 
     def external(self, number):
         uc, (name, count, bits) = self.uc, self.called[number]
+        name = name.removesuffix(show.SELF)
         rsp = uc.reg_read(ux.UC_X86_REG_RSP)
         given = [uc.reg_read(r) for r in PASSED[:count]] + [struct.unpack("<Q", uc.mem_read(rsp + 8 + 8 * n, 8))[0] for n in range(count - 6)]
         what, value = name.split(".")[0], 0

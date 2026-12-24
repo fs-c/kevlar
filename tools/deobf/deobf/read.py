@@ -107,6 +107,8 @@ class Reader(lift.Function):
             self.emit(f"{v} = load i64, ptr {v}.p")
             values.append(f"i64 {v}")
         result, f = self.value(), known or "call_pointer"
+        if f == f"sub_{self.entry:x}":
+            f += show.SELF
         self.declare(f'declare i64 @"{f}"(...) nounwind')
         self.emit(f'{result} = call i64 (...) @"{f}"({", ".join(values)})')
         if "rax" not in keep:  # as of the function that probes the stack, or one that only checks

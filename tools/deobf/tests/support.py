@@ -13,7 +13,7 @@ import pefile
 from unicorn import UC_HOOK_CODE, UcError
 from unicorn import x86_const as ux
 
-from deobf import analysis, check_lift, lift, read, searched, show
+from deobf import analysis, check_lift, lift, locals, read, searched, show
 from deobf.image import Image
 from deobf.resolver import Resolver
 
@@ -252,6 +252,9 @@ def compile_read(irs, directory, entry, result):
     ends = {"jump_unresolved": "i64, i64", "lift_failed": "ptr, i64", "unexpected_target": "ptr", "touches_locals": "ptr"}
     runtime += [f"define void @{n}({p}) {{\n  {'ret void' if n == 'touches_locals' else 'call void @llvm.trap()'}\n{'' if n == 'touches_locals' else '  unreachable' + chr(10)}}}" for n, p in ends.items()]
     objects = []
+    # The arguments on the stack are where the state says, unlike what is left of the frame.
+    rsp = f"%arguments.rsp = load i64, ptr inttoptr (i64 {check_lift.STATE + locals.RSP * lift.STATE_SLOT} to ptr)"
+    irs = {rva: re.sub(r"%arguments\.rsp = call .*", rsp, locals.with_arguments(ir, f"sub_{rva:x}")) for rva, ir in irs.items()}
     for number, text in enumerate(["\n".join(runtime), *irs.values()]):
         source, obj = directory / f"read-{number}.ll", directory / f"read-{number}.o"
         source.write_text(text + "\n", encoding="utf-8")

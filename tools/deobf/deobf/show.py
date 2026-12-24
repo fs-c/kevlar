@@ -33,9 +33,11 @@ COMPARE = {"eq": "==", "ne": "!=", "ult": "<", "ule": "<=", "ugt": ">", "uge": "
 OPPOSITE = {"eq": "ne", "ult": "uge", "ule": "ugt", "slt": "sge", "sle": "sgt"}
 OPPOSITE |= {b: a for a, b in OPPOSITE.items()}
 FLAGS = r"(?:nuw |nsw |disjoint |exact |nneg |samesign |inbounds |nusw )*"
-RAM = re.compile(r"getelementptr (?:inbounds |nuw |nusw )*\(i8, ptr @ram, i64 (-?\d+)\)")
+RAM = re.compile(r"getelementptr (?:inbounds |nuw |nusw )*\(i8, ptr @(ram|arguments), i64 (-?\d+)\)")
 TOKEN = r"(?:[%@][\w.$+-]+|-?\d+|true|false|undef|poison|null)"
 MOST = 14  # operations in one expression
+GAP = 3  # arguments that a function may leave unread before one that it reads
+SELF = ".self"  # after the name of a function that calls itself: LLVM has no other of its name
 ATOM = 12  # what binds tightest
 
 Op = namedtuple("Op", "kind type args extra")
@@ -43,7 +45,7 @@ Op = namedtuple("Op", "kind type args extra")
 
 def parse(text):
     """One instruction without its result."""
-    text = re.sub(r"range\([^)]*\) |^(?:tail |musttail |notail )", "", RAM.sub(r"@ram+\1", text)).split(", !")[0]
+    text = re.sub(r"range\([^)]*\) |^(?:tail |musttail |notail )", "", RAM.sub(r"@\1+\2", text)).split(", !")[0]
     if m := re.match(rf"getelementptr {FLAGS}(\S+|\[\d+ x i8\]), ptr ({TOKEN}), (?:i64 0, )?i64 ({TOKEN})$", text):
         size = 1 if m[1] == "i8" or m[1].startswith("[") else int(m[1][1:]) // 8 if re.fullmatch(r"i\d+", m[1]) else None
         return Op("address", "ptr", (m[2], m[3]), size) if size else Op("raw", "ptr", (), text)
@@ -112,9 +114,11 @@ class Printer:
             self.where[key] = block, len(self.blocks[block])
             self.blocks[block].append(key)
         self.flow()
+        self.on_stack()
+        self.naming = set()
         self.memo, self.types_of, self.labels, self.taken = {}, {}, set(), set()
         self.open = None
-        self.taken |= {self.argument(f"%{v}") for v in lift_arguments}
+        self.taken |= {self.argument(f"%{v}") for v in lift_arguments} | self.taken_here
         self.type_locals()
         self.plan()
 
@@ -174,6 +178,44 @@ class Printer:
     def merges(self, b):
         return sum(not self.dominates(b, p) for p in self.before[b]) > 1
 
+    # Arguments on the stack
+
+    def on_stack(self):
+        """How many arguments the function gets, as far as those on the stack say, and whether it goes
+        through them all, as one with a variable number does."""
+        self.arity, self.varies, self.spilled, read = 0, False, set(), set()
+        for key, op in self.ops.items():
+            for p in op.args:
+                if p.startswith(("@arguments", "%")) and (found := self.address(p))[0] == "@arguments":
+                    _, terms, constant = found
+                    self.varies |= bool(terms) or constant < 0x20
+                    read |= {constant // 8} if op.kind != "store" and constant >= 0x20 else set()
+            if op.kind == "store" and op.type == "i64" and op.args[1][1:] in lift_arguments and self.address(op.args[0]) == ("@arguments", {}, 8 * lift_arguments.index(op.args[1][1:])):
+                self.spilled.add(key)  # it is that argument already
+        for number in sorted(read):  # one after a wide gap is of the frame of the caller, which pieces of the protector use
+            if number < max(self.arity, 4) + GAP:
+                self.arity = number + 1
+        given = [a for op in self.ops.values() for a in (op.args if op.kind == "call" else op.args[1:] if op.kind == "store" else op.args if op.kind in ("phi", "select", "ptrtoint") else ())]
+        changed = any(self.address(a)[0] == "@arguments" for a in given if a.startswith(("%", "@arguments")))
+        self.kept = not changed and not any(op.kind == "store" and key not in self.spilled and self.address(op.args[0])[0] == "@arguments" for key, op in self.ops.items())
+        self.passed = {8 * lift_arguments.index(self.ops[key].args[1][1:]) for key in self.spilled}
+        self.taken_here = {"arguments"} if self.varies else {self.parameter(n) for n in range(4, self.arity)}
+
+    def of_caller(self, terms, constant, size):
+        """An argument at an address that is relative to the first, or None."""
+        if constant % 8 + size <= 8 and all(f % 8 == 0 for f in terms.values()):
+            index = {t: f // 8 for t, f in terms.items()}, constant // 8
+            if not self.varies and 0x20 <= constant < 8 * self.arity or self.kept and not terms and constant - constant % 8 in self.passed:
+                name = self.parameter(constant // 8)
+            elif self.varies:
+                name = f"arguments[{self.sum(*index)[0]}]"
+            else:
+                return None
+            if size == 8:
+                return name
+            return f"*(u{size * 8} *)&{name}" if not constant % 8 else f"*(u{size * 8} *)((u64)&{name} + {constant % 8})"
+        return None
+
     # Addresses and types
 
     def linear(self, v):
@@ -197,8 +239,9 @@ class Printer:
 
     def address(self, p):
         """(base, {value: factor}, constant) of a pointer: the base is @ram, a local or a value."""
-        if p.startswith("@ram"):
-            return "@ram", {}, int(p[5:]) if "+" in p else 0
+        if p.startswith(("@ram", "@arguments")):
+            base, _, constant = p.partition("+")
+            return base, {}, int(constant or 0)
         op = self.ops.get(p)
         if op and op.kind == "address":
             base, terms, constant = self.address(op.args[0])
@@ -248,10 +291,12 @@ class Printer:
 
     def argument(self, v):
         """The name of a parameter: that of its type, or its register."""
+        return self.parameter(lift_arguments.index(v[1:])) if v[1:] in lift_arguments else v[1:]
+
+    def parameter(self, number):
         params = self.parameters()
-        number = lift_arguments.index(v[1:]) if v[1:] in lift_arguments else len(params)
         m = re.search(r"[\s*](\w+)$", params[number]) if number < len(params) else None
-        return m[1] if m else v[1:]
+        return m[1] if m else lift_arguments[number] if number < 4 else f"arg{number + 1}"
 
     def type_locals(self):
         self.locals = {v: None for v, op in self.ops.items() if op.kind == "local"}
@@ -335,7 +380,7 @@ class Printer:
 
     def effect(self, key):
         op = self.ops[key]
-        return op.kind == "store" or op.kind == "raw" or op.kind == "call" and not op.extra[0].startswith(("at_entry.", "left_by_call.", "llvm."))
+        return op.kind == "store" and key not in self.spilled or op.kind == "raw" or op.kind == "call" and not op.extra[0].startswith(("at_entry.", "left_by_call.", "llvm."))
 
     def clobbers(self, key, load):
         op, other = self.ops[key], self.address(self.ops[load].args[0])
@@ -390,6 +435,8 @@ class Printer:
                 pure = op.kind != "load" and not self.effect(key)
                 if pure:
                     fine = len(uses) == 1 and (spot[0] == b or not self.loops) or self.trivial(key)
+                elif op.kind == "load" and self.kept and (place := self.address(op.args[0]))[0] == "@arguments" and not place[1]:
+                    fine = True  # as an argument in a register
                 elif spot is None or spot[0] != b:
                     fine = False
                 else:
@@ -441,7 +488,10 @@ class Printer:
 
     def variable(self, v):
         v = self.one[v]
+        if v in self.naming:  # what a list goes on to is named after the list
+            return "v"
         if self.variables[v] is None:
+            self.naming.add(v)
             names = {re.sub(r"_\d+$", "", self.name_of(w)) for w in self.members[v]} - {""}
             named = names - {"index"} or names
             base = name = named.pop() if len(named) == 1 else "v"
@@ -451,13 +501,14 @@ class Printer:
                 name = f"{base}{number - 1 if base == 'v' else '_' + str(number)}"
             self.taken.add(name)
             self.variables[v] = name
+            self.naming.discard(v)
         return self.variables[v]
 
     def name_of(self, v):
         """A name that says what a value is, or ""."""
         op, name = self.ops[v], ""
         if op.kind == "load":
-            name = camel(self.access(op.args[0], width(op.type)))
+            name = camel(self.access(op.args[0], width(op.type))) if self.address(op.args[0])[0] != "@arguments" else "argument"
         elif op.kind == "call":
             name = "status" if SIGNATURES.get(op.extra[0], ("",))[0] == "NTSTATUS" else "result"
         elif op.kind in ("select", "zext"):  # a field, or nothing
@@ -516,6 +567,8 @@ class Printer:
             return place[1:] if place.startswith("&") else f"*(u{size * 8} *){place}"
         if found := self.field(base, terms, constant, size):
             return found[0]
+        if base == "@arguments" and (found := self.of_caller(terms, constant, size)):
+            return found
         if base in self.locals and not terms and not constant and self.locals[base] == f"u{size * 8}":
             return self.local_names[base]
         if base in self.locals and size == 1 and not self.locals[base]:
@@ -531,8 +584,11 @@ class Printer:
             if found := self.field(base, terms, constant, None):
                 return "&" + found[0]
             return f"&{self.local_names[base]}[{self.sum(terms, constant)[0]}]"
+        if base == "@arguments" and (found := self.of_caller(terms, constant, 8)):
+            return "&" + found
         if base != "@ram":
-            text, binds = self.value(base)
+            text, binds = self.value(base) if base != "@arguments" else ("(u64)arguments", 11) if self.varies else ("rsp_at_entry", ATOM)
+            constant += 8 if text == "rsp_at_entry" else 0
             if terms or constant:
                 text, binds = f"{text} + {self.sum(terms, constant)[0]}", 9
         elif terms and (found := self.field(base, terms, constant, None)):
@@ -560,6 +616,8 @@ class Printer:
             size, address = width(op.type), self.address(op.args[0])
             if not self.field(*address, size) and (wider := next((f for k in (2, 4, 8) if k > size and (f := self.field(*address, k))), None)):
                 return f"(u{size * 8}){wider[0]}", 11  # the low part of a field
+            if address[0] == "@arguments" and size < 8 and not address[2] % 8 and (whole := self.of_caller(*address[1:], 8)):
+                return f"(u{size * 8}){whole}", 11
             text = self.access(op.args[0], size)
             return text, 11 if text.startswith("*") else ATOM
         if op.kind == "address":
@@ -629,6 +687,17 @@ class Printer:
             return f"(u{bits})({self.text(v, 0, t)})"
         return self.text(v, least, t, signed)
 
+    def signed(self, v, t):
+        """A value as a number with a sign: of both that C compares, for it takes both to have none if one has none."""
+        bits, op = int(t[1:]), self.ops.get(v)
+        if re.fullmatch(r"-?\d+", v):
+            n = to_signed(int(v) % 2**bits, bits)
+            return self.constant(str(n), t) if n > -4096 else f"(s{bits}){self.constant(str(n), t, False)}"
+        if op and op.kind == "call" and self.bits(v) == bits:  # NTSTATUS has one
+            return self.exact(v, 8, t)
+        text = self.exact(v, 11, t)
+        return text if text.startswith(f"(s{bits})") else f"(s{bits}){text}"
+
     def range_of(self, how, a, b, t):
         """(x, first, last, whether x is one of these) for x - first < number, or None if it is no such test."""
         op, bits = self.ops.get(a), int(t[1:]) if re.fullmatch(r"i\d+", t) else 0
@@ -687,8 +756,8 @@ class Printer:
             else:
                 if between := self.between(how, a, b, op.type):
                     return f"({between[0]})" if between[1] < least else between[0]
-                cast = f"(s{op.type[1:]})" if signed and not (left and left.kind == "call" and self.bits(a) == int(op.type[1:])) else ""
-                text = f"{cast}{self.exact(a, 11 if cast else 8, op.type)} {COMPARE[how]} {self.exact(b, 8, op.type, signed)}"
+                x, y = (self.signed(v, op.type) if signed else self.exact(v, 8, op.type, signed) for v in (a, b))
+                text = f"{x} {COMPARE[how]} {y}"
                 binds = 7 if how not in ("eq", "ne") else 6
         elif op and op.kind == "binary" and op.type == "i1" and (v in self.inline or v == self.open):
             a, b = op.args
@@ -730,7 +799,7 @@ class Printer:
             return f"{name.split('.')[1]}({', '.join(arguments[:3])})"
         if name == "jump_unresolved":
             return f"jump_unresolved({arguments[0]}, {arguments[1]})"
-        return f"{name}({', '.join(arguments)})"
+        return f"{name.removesuffix(SELF)}({', '.join(arguments)})"
 
     # Statements
 
@@ -939,7 +1008,9 @@ class Printer:
                 lines.append("return;")
         params = self.parameters() or [f"u64 {v}" for v in lift_arguments]
         used = {v[1:] for v in self.users if v[1:] in lift_arguments}
-        params = params[: max((lift_arguments.index(v) + 1 for v in used), default=0) if not self.parameters() else None]
+        if not self.parameters():
+            params = params[: max((lift_arguments.index(v) + 1 for v in used), default=0) if self.varies or not self.arity else None]
+            params += ["..."] if self.varies else [f"u64 {self.parameter(n)}" for n in range(4, self.arity)]
         void = all(not re.match(r"ret \S+ (?!poison|undef)", e) for b, e in self.ends.items() if b in self.order)
         rva = int(self.name[4:], 16) if self.name.startswith("sub_") else None
         out = [f"{'void' if void else 'u64'} {self.names.get(rva, self.name)}({', '.join(params) or 'void'})", "{"]
