@@ -78,7 +78,7 @@ def camel(name):
 class Printer:
     def __init__(self, ir, function, image=None, names=None, types=None, structs=None, views=None):
         self.name, self.image, self.names, self.structs = function, image, names or {}, structs or {}
-        self.imported = {name.split("!")[-1] for name in self.names.values() if "!" in name}
+        self.imported = {name.split("!")[-1] for name in self.names.values() if name and "!" in name}
         self.views = views or {}  # {a field that points to anything: the structure that it points to here}
         self.types = types or {}  # {rva: the type of a global, or the parameters of a function}
         before, lines, _ = split_function(ir, function)
@@ -276,6 +276,7 @@ class Printer:
                 base, terms, constant = self.address(a)
                 if base in self.locals and not terms and not constant and op.extra[0] in SIGNATURES:
                     wanted[base].add(FILLED.get((op.extra[0], number)))
+        self.taken |= set(self.local_names.values())
         for v, found in wanted.items():
             if len(found - {None}) == 1 and self.locals[v]:
                 name = found.difference({None}).pop()
@@ -466,7 +467,7 @@ class Printer:
         return str(n) if n < 10 else hex(n)
 
     def place(self, rva):
-        name = self.names.get(rva, "").split("!")[-1]
+        name = (self.names.get(rva) or "").split("!")[-1]
         code = self.image.is_code(rva)
         return (name or f"sub_{rva:x}") if code else "&" + (name or f"g_{rva:x}")
 

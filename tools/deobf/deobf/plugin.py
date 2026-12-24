@@ -1,5 +1,6 @@
 """The LLVM pass plugins in passes/, built on demand into .build/ with clang++ and llvm-config."""
 
+import re
 import subprocess
 from pathlib import Path
 
@@ -21,12 +22,20 @@ def sinks():
     return build("Sinks")
 
 
+def opt(options, ir):
+    done = subprocess.run(["opt", "-S", *options, "-"], input=ir, capture_output=True, text=True)
+    if done.returncode:
+        line = re.match(r"opt: <stdin>:(\d+)", done.stderr)
+        raise ValueError(f"{done.stderr[:500]}\nin: {ir.splitlines()[int(line[1]) - 1][:300] if line else ''}")
+    return done.stdout
+
+
 def optimize(ir, outline=True):
     """LLVM's -O2 without its vectorizers, then deobf-sinks unless not outline."""
     # Without vectorizing: the SLP vectorizer turns independent 64-bit arithmetic, such as
     # the hashes of opaque predicates, into SSE code that is much harder to read.
     passes = ["-O2", "--vectorize-slp=false", "--vectorize-loops=false"]
-    out = subprocess.run(["opt", "-S", *passes, "-"], input=ir, capture_output=True, text=True, check=True).stdout
+    out = opt(passes, ir)
     if outline:
-        out = subprocess.run(["opt", "-S", f"-load-pass-plugin={sinks()}", "-passes=deobf-sinks", "-"], input=out, capture_output=True, text=True, check=True).stdout
+        out = opt([f"-load-pass-plugin={sinks()}", "-passes=deobf-sinks"], out)
     return out

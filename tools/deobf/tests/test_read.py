@@ -6,7 +6,7 @@ import pytest
 from obfuscate import FUNCTIONS, TRANSFORMS, arguments, obfuscate
 from support import Program, function
 
-from deobf import adders, lift, linear, locals, parts, plugin, proved, read, show, structs
+from deobf import adders, calls, lift, linear, locals, parts, plugin, proved, read, show, structs
 
 SIMPLE = [t for t in TRANSFORMS if t not in ("masks", "loops", "shared")]
 CASES = [(seed, name, SIMPLE) for seed in range(3) for name in FUNCTIONS]
@@ -492,3 +492,28 @@ def test_locals_of_one_value_are_no_arrays():
     assert "u64 object;" in text and "object = 0;" in text and "1, &object, 0)" in text and "return object;" in text
     assert "u8 local_20[0x10];" in text and "other(local_20)" in text
     assert "->Process" in text
+
+
+@pytest.mark.parametrize("sunk", [True, False], ids=["load after the merge", "loads before it"])
+def test_call_that_two_functions_share(sunk):
+    slot = "getelementptr (i8, ptr @ram, i64 {})".format
+    loads = ("", "") if sunk else (f"  %f = load i64, ptr {slot(4096)}, align 1\n", f"  %g = load i64, ptr {slot(8192)}, align 1\n")
+    target = f"  %p = phi ptr [ {slot(4096)}, %one ], [ {slot(8192)}, %two ]\n" if sunk else "  %t = phi i64 [ %f, %one ], [ %g, %two ]\n"
+    body = f"""  %c = icmp eq i64 %rcx, 0
+  br i1 %c, label %one, label %two
+one:
+{loads[0]}  br label %three
+two:
+{loads[1]}  br label %three
+three:
+{target}  %a = phi i64 [ %rdx, %one ], [ %r8, %two ]
+{f"  %t = load i64, ptr %p, align 1{chr(10)}" if sunk else ""}  %r = tail call i64 (...) @call_pointer(i64 %t, i64 77, i64 %a, i64 %r9)
+  br label %four
+four:
+  %out = phi i64 [ %r, %three ]"""
+    ir = 'source_filename = "x"\n@ram = external global [0 x i8]\ndeclare i64 @call_pointer(...)\n' + FUNCTION.format(body)
+    assert calls.apart(ir, "sub_1000", {4096: ("First", 1)}) == (ir, 0)  # one of them not known
+    out, changed = calls.apart(ir, "sub_1000", {4096: ("First", 1), 8192: ("Second", None)})
+    assert changed == 1
+    text = plugin.optimize(out, outline=False)
+    assert "call_pointer(i64" not in text and "@First(i64 %rdx)" in text and "@Second(i64 %r8, i64 %r9)" in text
