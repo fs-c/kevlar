@@ -318,3 +318,27 @@ def test_structures():
     assert [find("OUT", 0, 1), find("OUT", 4, 4), find("OUT", 4, 2)] == ["Whole", "X", "Y"]
     assert [find("OUT", 0x20, 8), find("OUT", 0x18, None), find("OUT", 0x28, 8), find("PLAIN", 8, 8)] == ["In[1].B", "In[1]", "Next", "Buffer"]
     assert find("OUT", 0x100, 8) is None
+
+
+def test_terms_that_a_branch_shuffles():
+    body = """  %h = icmp eq i64 %r9, 5
+  %x = mul i64 %rcx, 3
+  %y = mul i64 %rdx, 7
+  br i1 %h, label %one, label %two
+one:
+  br label %two
+two:
+  %a = phi i64 [ %x, %one ], [ 0, %entry ]
+  %b = phi i64 [ %y, %one ], [ %x, %entry ]
+  %c = phi i64 [ 0, %one ], [ %y, %entry ]
+  %d = phi i64 [ %r8, %one ], [ 1, %entry ]
+  %s = add i64 %a, %b
+  %t = add i64 %s, %d
+  %out = add i64 %t, %c"""
+    ir, changed = adders.shuffled(FUNCTION.format(body), "sub_1000")
+    text = plugin.optimize(ir, outline=False)
+    assert changed == 1 and len(re.findall(r" = (?:phi|select) ", text)) == 1  # that of %d
+    expressions = linear.Expressions(locals.split_function(text, "sub_1000")[1], lambda v: True)
+    value = re.search(r"ret i64 (\S+)", text)[1]
+    for r9 in (5, 6):
+        assert expressions.value(expressions.order(value)[0], value, {"%rcx": 11, "%rdx": 13, "%r8": 17, "%r9": r9}) == 33 + 91 + (17 if r9 == 5 else 1)

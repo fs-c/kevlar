@@ -263,7 +263,7 @@ def settle(ir, name, presumed, spare, doubts=None):
     steps = (lambda ir: locals.to_frame(ir, name, RSP, doubts), lambda ir: locals.reloads(ir, name, RSP),
              lambda ir: sets.conditions(ir, name), lambda ir: junk.tests(ir, name, presumed, spare), lambda ir: tables.choices(ir, name),
              lambda ir: adders.sums(ir, name),
-             lambda ir: adders.copies(ir, name), lambda ir: linear.simplify(ir, name), lambda ir: proved.simplify(ir, name))
+             lambda ir: adders.copies(ir, name), lambda ir: adders.shuffled(ir, name), lambda ir: linear.simplify(ir, name), lambda ir: proved.simplify(ir, name))
     return run(ir, steps * ROUNDS, len(steps))
 
 

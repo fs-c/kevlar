@@ -21,7 +21,7 @@ NEAR = 24  # operations from the condition to the value that it is of
 FEW = 3  # values that are written out
 TRIALS = 200
 BITS = 2  # single bits that a condition may be of too: all cases of them are looked at
-LEAST = 4  # operations that it then has more of
+LEAST = 2  # operations that it then has more of: two are one with a bit, as they should be
 NUMBER = re.compile(r"(?<![\w%.])-?\d+(?![\w.])")
 
 

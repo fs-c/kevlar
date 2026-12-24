@@ -9,6 +9,7 @@ It copies x as `for (bit = 1; bit; bit <<= 1) y |= x & bit`: after all rounds, y
 """
 
 import collections
+import functools
 import re
 
 from .linear import Expressions
@@ -130,6 +131,71 @@ def copies(ir, name):
             lines[last] = "".join(added) + lines[last]
             break
     return before + "\n".join(lines) + "\n" + after, changed
+
+
+def shuffled(ir, name):
+    """(the IR with sums that take what all ways to them add from before the ways part, how many)
+
+    The protector adds the terms of a sum in an order that a hash decides: `if (h) a, b, c = x, y, 0; else
+    a, b, c = 0, x, y` and then a + b + c, which is x + y."""
+    before, lines, after = split_function(ir, name)
+    definitions, tag, changed = Expressions(lines).definitions, next(SERIAL), 0
+    users, home, block = collections.Counter(re.findall(NAME, " ".join(line.split(" = ", 1)[-1] for line in lines))), {}, "entry"
+    for line in lines:
+        if m := re.match(r"([\w.$-]+):", line):
+            block = m[1]
+        elif m := re.match(rf"\s+({NAME}) = phi i64 ", line):
+            home[m[1]] = block
+    add = re.compile(r"add (?:nuw |nsw )*i64 (\S+), (\S+)$")
+    inner = {o for e in definitions.values() if (m := add.match(e)) for o in m.groups() if users[o] == 1}
+    starts, out = collections.defaultdict(list), []
+    for line in lines:
+        m = re.match(rf"\s+({NAME}) = (.*)$", line)
+        if not m or m[1] in inner or not add.match(m[2]):
+            out.append(line)
+            continue
+        terms, todo = [], list(add.match(m[2]).groups())
+        while todo:
+            v = todo.pop()
+            more = add.match(definitions.get(v, "")) if users[v] == 1 else None
+            todo += more.groups() if more else ()
+            terms += [] if more else [v]
+        groups = collections.defaultdict(list)
+        for v in terms:
+            if v in home:
+                groups[home[v]].append(v)
+        taken = False
+        for number, (at, phis) in enumerate(groups.items()):
+            ways = collections.defaultdict(collections.Counter)
+            for v in phis:
+                for w, source in dict.fromkeys(re.findall(r"\[ (\S+), %([\w.$-]+) \]", definitions[v])):
+                    ways[source][w] += w != "0"
+            ways = {source: +values for source, values in ways.items()}
+            common = functools.reduce(lambda a, b: a & b, ways.values())
+            left = {source: list((values - common).elements()) for source, values in ways.items()}
+            # A value of the block itself is of the pass before on the way back to it.
+            if not common or at in ways or len(phis) < 2:
+                continue
+            taken = True
+            for v in phis:
+                terms.remove(v)
+            terms += common.elements()
+            for k in range(max(map(len, left.values()))):
+                p = f"%sum{tag}.{m[1][1:]}.{number}.{k}"
+                sources = re.findall(r"%([\w.$-]+) \]", definitions[phis[0]])  # one can be there twice
+                starts[at].append(f"  {p} = phi i64 " + ", ".join(f"[ {left[source][k] if k < len(left[source]) else 0}, %{source} ]" for source in sources))
+                terms.append(p)
+        if taken:
+            last = "0"
+            for k, v in enumerate(terms):
+                out.append(f"  %sum{tag}.{m[1][1:]}.t{k} = add i64 {last}, {v}")
+                last = f"%sum{tag}.{m[1][1:]}.t{k}"
+            line = f"  {m[1]} = add i64 {last}, 0"
+            changed += 1
+        out.append(line)
+    if changed:
+        out = [text for line in out for text in (line, *(starts[line.split(":")[0]] if re.match(r"[\w.$-]+:", line) else ()))]
+    return before + "\n".join(out) + "\n" + after, changed
 
 
 def goes_through_all(expressions, edge, block, bit, start):
