@@ -99,7 +99,8 @@ class Reader(lift.Function):
         result, f = self.value(), known or "call_pointer"
         self.declare(f'declare i64 @"{f}"(...) nounwind')
         self.emit(f'{result} = call i64 (...) @"{f}"({", ".join(values)})')
-        self.emit(f"store i64 {result}, ptr %slot.rax")
+        if "rax" not in keep:  # as of the function that probes the stack, or one that only checks
+            self.emit(f"store i64 {result}, ptr %slot.rax")
         keep = set(keep) | {"rsp", "gs", *CALLEE_SAVED}
         for register in lift.REGISTERS:
             if register not in keep and register != "rax":

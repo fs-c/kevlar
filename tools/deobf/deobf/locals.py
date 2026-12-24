@@ -121,6 +121,15 @@ class Addresses:
             return None
         return tuple(t for t in terms if t not in self.rsp), offset
 
+    def by_way_of_frame(self, p):
+        """Whether an address is computed from a pointer to a place in the frame."""
+        while m := re.match(r"getelementptr [^%]*?(%[\w.$-]+)", self.definitions.get(p, "")):
+            p = m[1]
+            base, terms, constant = self.pointer(p)
+            if base == "@ram" and self.of_rsp(terms, constant):
+                return True
+        return False
+
     def slot(self, p):
         """The offset in the frame that a pointer has, if it is one of the frame's and constant."""
         base, terms, constant = self.pointer(p)
@@ -259,9 +268,15 @@ def lowest(lines, addresses):
 CHECK = "declare void @same_address(ptr captures(none), i64) nounwind willreturn memory(inaccessiblemem: write)"
 
 
+def first_block(lines):
+    """Where the first block's instructions start. LLVM may have made one of it and the next, and kept
+    the other's name."""
+    return next(i for i, l in enumerate(lines) if re.match(r"[\w.$-]+:", l)) + 1
+
+
 def with_stack(out):
     """The lines of a function, with the allocas of the frame if it has none."""
-    at = next(i for i, l in enumerate(out) if l.startswith("entry:")) + 1
+    at = first_block(out)
     for stack in STACK:
         if not any(f" {stack} = alloca" in line for line in out):
             out[at:at] = [f"  {stack} = alloca [{FRAME + ABOVE} x i8], align 16", f"  call void @llvm.memcpy.p0.p0.i64(ptr align 16 {stack}, ptr align 1 @uninitialized, i64 {FRAME + ABOVE}, i1 false)"]
@@ -272,7 +287,7 @@ def with_buffers(out, buffers):
     """The lines of a function, with an alloca for each (first offset in %frame, the one after its last)."""
     names = {f"%local_{FRAME - start:x}" for start, _ in buffers}
     out = [line for line in out if not any(line.startswith(f"  {v} = alloca") or "@uninitialized" in line and f" {v}," in line for v in names)]
-    at = next(i for i, l in enumerate(out) if l.startswith("entry:")) + 1
+    at = first_block(out)
     for start, end in buffers:
         local = f"%local_{FRAME - start:x}"
         out[at:at] = [f"  {local} = alloca [{end - start} x i8], align 16", f"  call void @llvm.memcpy.p0.p0.i64(ptr align 16 {local}, ptr align 1 @uninitialized, i64 {end - start}, i1 false)"]
@@ -341,12 +356,33 @@ def verdicts(ir, name, facts):
     return before + "\n".join(out) + "\n" + after, wrong
 
 
+COPY = re.compile(r"(\s+(?:tail )?call void @llvm\.memcpy\.p0\.p0\.i64\()ptr .*?(%[\w.$-]+), ptr .*?(%[\w.$-]+), i64 (\d+), i1 false\)")
+
+
+def at_the_edge(lines, rsp):
+    """The lines with a copy that starts in the frame and ends above it as two, one on each side."""
+    addresses, out = Addresses(lines, rsp), []
+    for line in lines:
+        m, rest = COPY.match(line), []
+        size = int(m[4]) if m else 0
+        for p in (m[2], m[3]) if m else ():
+            if addresses.pointer(p)[0] == "@ram" and (at := addresses.slot(p)) is not None and at < ABOVE < at + size:
+                rest.append(ABOVE - at)
+        for start, end in itertools.pairwise(sorted({0, *rest, size})) if rest else ():
+            tag = f"%edge{next(SERIAL)}"
+            out += [f"  {tag}.{n} = getelementptr i8, ptr {p}, i64 {start}" for n, p in (("to", m[2]), ("from", m[3]))]
+            out.append(f"{m[1]}ptr align 1 {tag}.to, ptr align 1 {tag}.from, i64 {end - start}, i1 false)")
+        if not rest:
+            out.append(line)
+    return out
+
+
 def to_frame(ir, name, rsp, doubts=None):
     """(the IR with what is at rsp + constant in %frame, how much changed)"""
     before, lines, after = split_function(ir, name)
     doubts = doubts or Doubts()
     doubts.open = set()
-    lines = [line for line in lines if "@touches_locals(" not in line]
+    lines = at_the_edge([line for line in lines if "@touches_locals(" not in line], rsp)
     addresses, out, changed, tag = Addresses(lines, rsp), [], 0, next(SERIAL)
     low = lowest(lines, addresses)
     used = {p for line in lines if " getelementptr " not in line for p in re.findall(r"ptr [^,()]*(%[\w.$-]+)", line)}
@@ -408,6 +444,12 @@ def to_frame(ir, name, rsp, doubts=None):
                     p = f"%x{tag}.{m[1][1:]}.{number}"
                 line = f"  {m[1]} = getelementptr i8, ptr {p}, i64 {at}"
                 changed += base == "@ram" or m[1] in used and addresses.allocated(m[1]) != home
+            elif base == "@ram" and addresses.by_way_of_frame(m[1]):
+                p = "@ram"  # of the caller's frame, as arguments on the stack are, and not past the end of %frame
+                for number, term in enumerate(terms):
+                    out.append(f"  %x{tag}.{m[1][1:]}.{number} = getelementptr i8, ptr {p}, i64 {term}")
+                    p = f"%x{tag}.{m[1][1:]}.{number}"
+                line = f"  {m[1]} = getelementptr i8, ptr {p}, i64 {signed(constant)}"
         elif " call i64 (...) " in line:
             head, arguments, tail = re.match(r"(.*? @\"?[\w.!?$]+\"?\()(.*)(\).*)$", line).groups()
             parts = arguments.split(", ") if arguments else []

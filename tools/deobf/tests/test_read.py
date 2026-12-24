@@ -279,6 +279,18 @@ def test_what_is_proved(body, wanted):
     assert bool(changed) == bool(wanted) and (not wanted or wanted in ir), ir
 
 
+@pytest.mark.parametrize("name", re.search(r"llvm\\\.\((.*?)\)\\\.i", linear.INTRINSIC.pattern)[1].replace("\\", "").split("|"))
+def test_proofs_know_what_linear_knows(name):
+    """Each function of LLVM that linear can evaluate, translated for a proof, has the same value."""
+    of = "i16 %a, i16 %b" + (", i16 5" if name.startswith("fsh") else "")
+    lines = f"  %a = trunc i64 %rcx to i16\n  %b = trunc i64 %rdx to i16\n  %c = call i16 @llvm.{name}.i16({of})\n  %out = zext i16 %c to i64".splitlines()
+    expressions = linear.Expressions(lines, lambda v: True)
+    order, inputs = expressions.order("%out")
+    for x, y in ((0, 0), (1, 2), (2, 1), (0x7FFF, 0x8000), (0x8000, 0x7FFF), (0xFFFF, 1), (1, 0xFFFF), (0xFFFF, 0xFFFF)):
+        values = {"%rcx": (64, x), "%rdx": (64, y)}
+        assert proved.Translated(expressions, "%out", values).sum() == (expressions.value(order, "%out", {"%rcx": x, "%rdx": y}), [])
+
+
 @pytest.mark.parametrize("body, wanted", [
     ("  %n = sub i64 0, %rcx\n  %o = or i64 %rcx, %n\n  %out = ashr i64 %o, 63", ("icmp ne i64 %rcx, 0", "sext")),
     ("  %n = sub i64 1, %rcx\n  %o = or i64 %rcx, %n\n  %out = ashr i64 %o, 63", None),
