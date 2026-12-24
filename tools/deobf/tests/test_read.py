@@ -6,7 +6,7 @@ import pytest
 from obfuscate import FUNCTIONS, TRANSFORMS, arguments, obfuscate
 from support import Program, function
 
-from deobf import adders, calls, lift, linear, locals, parts, plugin, proved, read, show, structs
+from deobf import adders, calls, junk, lift, linear, locals, parts, plugin, proved, read, show, structs
 
 SIMPLE = [t for t in TRANSFORMS if t not in ("masks", "loops", "shared")]
 CASES = [(seed, name, SIMPLE) for seed in range(3) for name in FUNCTIONS]
@@ -517,3 +517,24 @@ four:
     assert changed == 1
     text = plugin.optimize(out, outline=False)
     assert "call_pointer(i64" not in text and "@First(i64 %rdx)" in text and "@Second(i64 %r8, i64 %r9)" in text
+
+
+def test_comparison_of_a_hash_that_always_holds():
+    """Of the same bits of a mask, written as two numbers: not presumed to fail."""
+    body = """  %l = call i64 @left_by_call.i64(i64 1, i64 7)
+  %a = mul i64 %l, 3935559000370003845
+  %b = lshr i64 %a, 29
+  %c = xor i64 %b, %a
+  %h = mul i64 %c, -7046029254386353131
+  %s = ashr i64 %h, 63
+  %x = and i64 %s, 5394330587
+  %x.t = trunc i64 %x to i16
+  %s.t = trunc i64 %s to i16
+  %y = and i16 %s.t, -3109
+  %same = icmp eq i16 %y, %x.t
+  %zero = icmp eq i64 %h, 77
+  %both = select i1 %zero, i64 5, i64 6
+  %out = select i1 %same, i64 %both, i64 7"""
+    ir = "declare i64 @left_by_call.i64(i64, i64)\n" + FUNCTION.format(body)
+    out, changed = junk.tests(ir, "sub_1000", {})
+    assert "ret i64 6" in plugin.optimize(out, outline=False), out

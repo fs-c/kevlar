@@ -180,13 +180,17 @@ class Expressions:
 
     def always(self, root):
         """The value of a condition, if all values tried of what it is computed from give the same."""
+        return next(iter(out)) if len(out := self.outcomes(root)) == 1 else None
+
+    def outcomes(self, root):
+        """What a condition is for some values of what it is computed from."""
         operations, found = self.order(root)
         rng, out = random.Random(1), set()
         for number in range(TRIALS):
             out.add(self.value(operations, root, self.values(found, rng)))
             if len(out) > 1:
-                return None
-        return out.pop()
+                break
+        return out
 
     def sum(self, root, derived=()):
         """(constant, {value: factor}) if a 64-bit value is that sum for all values tried, else None.

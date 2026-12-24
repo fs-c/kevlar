@@ -43,11 +43,21 @@ def tests(ir, name, presumed, spare=()):
     ends = collections.defaultdict(list)  # what to add at the end of a block
     starts = collections.defaultdict(list)  # and at its start
     asked = ask(lines, hashes, home) if SEARCH else {}
+    everywhere = Expressions(lines, lambda v: True)
     for line in lines:
         label = re.match(r"([\w.$-]+):", line)
         block = label[1] if label else block
         m = re.match(r"\s+(%[\w.$-]+) = icmp (eq|ne) i(\d+) (\S+), (\S+)$", line)
         found = hashes.decide(m[4], m[5], int(m[3])) if m else None
+        failing = found and found[0] != "is" or m and m[1] in asked and asked[m[1]].fails()
+        # What is taken to fail has to: `(m & -3109) == (m & 0xf3db)` never does, whatever m is a hash of.
+        if failing and (m[2] == "eq") in (tried := {bool(x) for x in everywhere.outcomes(m[1])}):
+            if len(tried) == 1:
+                out.append(f"  {m[1]} = xor i1 false, {str(tried.pop()).lower()}")
+                changed += 1
+            else:
+                out.append(line)
+            continue
         if m and found is None and (ways := hashes.ways(m[4])) and number_of(m[5]) and home[m[4]] == block:
             # The hash comes from several places: a comparison in each.
             each = [hashes.decide(v, m[5], int(m[3])) if v != m[4] and not number_of(v) else None for v, _ in ways]
