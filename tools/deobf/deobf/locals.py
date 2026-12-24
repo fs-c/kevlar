@@ -5,10 +5,13 @@ at rsp at the entry plus a constant: to_frame() moves those to an alloca, %frame
 fold more, so that read.py repeats it until nothing changes. split() then gives each buffer whose
 address a call gets an alloca of its own, so that LLVM drops what else is stored in the frame.
 
-Until the address of an access or an argument is known, one that is computed from rsp in any way may
-be of the frame: a call of @touches_locals there keeps LLVM from dropping stores that it may read,
-and from using values that it may change. Those left at the end are places where this did not find
-out. What is below every address of the stack that the function computes as a value is where the
+An address that is not understood is taken to be elsewhere, for as long as nothing says that it is of
+the frame: Doubts keeps account of them. One that turns out to be of it only later may have read
+what was dropped, or changed what was used: read.py starts again with the place that it has known
+from the start (known()), and checks at the end that it still comes to that (verdicts()), until no
+address turns out late. One for which this does not find a constant place, or that is of the frame on
+some ways only, gets a call of @touches_locals, which keeps LLVM from dropping stores that it may read, and from using values that
+it may change. What is below every address of the stack that the function computes as a value is where the
 protector saves registers, %scratch, which nothing but accesses of its slots is taken to touch.
 Other addresses (from memory, from calls) are taken to be elsewhere, and a callee to touch no
 more of the frame than the buffers it is given.
@@ -27,6 +30,20 @@ STACK = ("%frame", "%scratch")  # both with offsets from rsp at the entry - FRAM
 MARK = "  call void @touches_locals(ptr %frame)"
 NEEDED = ("declare void @touches_locals(ptr captures(none)) nounwind", "@uninitialized = external constant [0 x i8]", "declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)")
 WIDTH = {"i1": 1, "i8": 1, "i16": 2, "i32": 4, "i64": 8, "i128": 16, "ptr": 8}
+
+
+class Doubts:
+    """What is not certain of the addresses of a function, over the steps of read.settle()."""
+
+    def __init__(self, facts=None):
+        self.facts = facts or {}  # {pointer, or call#argument: offset in the frame, None for one that varies}
+        self.unknown = set()  # those that a step did not take to be of the frame
+        self.late = {}  # those of them that a later one did: as facts
+        self.open = set()  # computed from rsp, and not understood: at the last step
+
+    def of_frame(self, key, offset):
+        if key in self.unknown and key not in self.facts:
+            self.late[key] = offset
 
 
 def signed(n):
@@ -141,6 +158,15 @@ class Addresses:
             return None
         return constant, tuple(t for t in terms if t != by[0]), by[0], "%scratch" if below == {True} else "%frame"
 
+    def either(self, v):
+        """Whether an address is one of the frame on some ways, and has nothing to do with it on others."""
+        terms = self.pointer(v)[1] if "getelementptr" in self.definitions.get(v, "") else self.integer(v)[0]
+        for term in terms:
+            ways = [way for way, _ in self.ways(term)]
+            if any(isinstance(self.leads(way), int) for way in ways) and any(way.startswith("%") and not self.from_rsp(way) for way in ways):
+                return True
+        return False
+
     @functools.cached_property
     def writes(self):
         """[(offset in the frame, bytes, the value stored, or the offset that they are copied from)]"""
@@ -206,9 +232,63 @@ def lowest(lines, addresses):
     return low
 
 
-def to_frame(ir, name, rsp):
+CHECK = "declare void @same_address(ptr captures(none), i64) nounwind willreturn memory(inaccessiblemem: write)"
+
+
+def with_stack(out):
+    """The lines of a function, with the allocas of the frame if it has none."""
+    at = next(i for i, l in enumerate(out) if l.startswith("entry:")) + 1
+    for stack in STACK:
+        if not any(f" {stack} = alloca" in line for line in out):
+            out[at:at] = [f"  {stack} = alloca [{FRAME + ABOVE} x i8], align 16", f"  call void @llvm.memcpy.p0.p0.i64(ptr align 16 {stack}, ptr align 1 @uninitialized, i64 {FRAME + ABOVE}, i1 false)"]
+    return out
+
+
+def known(ir, name, facts):
+    """The IR with the addresses of facts in the frame, each with a check for verdicts()."""
+    if not facts:
+        return ir
+    before, lines, after = split_function(ir, name)
+    out, tag = [], next(SERIAL)
+    for line in lines:
+        m = DEFINITION.match(line)
+        if m and facts.get(m[1]) is not None and m[2].startswith("getelementptr"):
+            out += [f"  %was{tag}.{m[1][1:]} = {m[2]}", f"  call void @same_address(ptr %was{tag}.{m[1][1:]}, i64 {facts[m[1]]})",
+                    f"  {m[1]} = getelementptr i8, ptr %frame, i64 {facts[m[1]] + FRAME}"]
+            continue
+        if m and " call i64 (...) " in line:
+            head, arguments, tail = re.match(r"(.*? @\"?[\w.!?$]+\"?\()(.*)(\).*)$", line).groups()
+            parts = arguments.split(", ") if arguments else []
+            for number, part in enumerate(parts):
+                key = f"{m[1]}#{number}"
+                if facts.get(key) is not None and part.startswith("i64 "):
+                    p = f"%was{tag}.{m[1][1:]}.{number}"
+                    out += [f"  {p} = getelementptr i8, ptr @ram, {part}", f"  call void @same_address(ptr {p}, i64 {facts[key]})", f"  {p}.f = getelementptr i8, ptr %frame, i64 {facts[key] + FRAME}"]
+                    parts[number] = f"ptr captures(none) {p}.f"
+            line = head.replace(" tail call ", " call ") + ", ".join(parts) + tail
+        out.append(line)
+    return before + CHECK + "\n" + "\n".join(with_stack(out)) + "\n" + after
+
+
+def verdicts(ir, name):
+    """(the IR without the checks of known(), {offset: whether all addresses taken to be there are})"""
+    before, lines, after = split_function(ir, name)
+    addresses, out, found = Addresses(lines, "\0"), [], {}
+    for line in lines:
+        m = re.search(r"call void @same_address\(ptr (?:\w+ |captures\(none\) )*(\S+), i64 (-?\d+)\)", line)
+        if m:
+            base, terms, constant = addresses.pointer(m[1])
+            found.setdefault(int(m[2]), []).append(base in STACK and not terms and constant - FRAME == int(m[2]))
+        else:
+            out.append(line)
+    return before + "\n".join(out) + "\n" + after, found
+
+
+def to_frame(ir, name, rsp, doubts=None):
     """(the IR with what is at rsp + constant in %frame, how much changed)"""
     before, lines, after = split_function(ir, name)
+    doubts = doubts or Doubts()
+    doubts.open = set()
     lines = [line for line in lines if "@touches_locals(" not in line]
     addresses, out, changed, tag = Addresses(lines, rsp), [], 0, next(SERIAL)
     low = lowest(lines, addresses)
@@ -242,6 +322,7 @@ def to_frame(ir, name, rsp):
             continue
         if m and m[1] in chosen:
             constant, terms, by, p = chosen[m[1]]
+            doubts.of_frame(m[1], None)
             for number, term in enumerate((*terms, f"%off{tag}.{by[1:]}")):
                 out.append(f"  %x{tag}.{m[1][1:]}.{number} = getelementptr i8, ptr {p}, i64 {term}")
                 p = f"%x{tag}.{m[1][1:]}.{number}"
@@ -251,13 +332,18 @@ def to_frame(ir, name, rsp):
         if (access := re.search(r"(?:= load \S+|store \S+ \S+), ptr (%[\w.$-]+)", line)):
             base, terms, constant = addresses.pointer(access[1])
             if base not in STACK and access[1] not in chosen and base not in moved and not addresses.of_rsp(terms, constant) and addresses.from_rsp(access[1]):
-                out.append(MARK)
+                doubts.open.add(access[1])
+                if access[1] in doubts.facts or addresses.either(access[1]):
+                    out.append(MARK)
         if m and m[2].startswith("getelementptr"):
             base, terms, constant = addresses.pointer(m[1])
             found = addresses.of_rsp(terms, constant) if base == "@ram" else None
             if base in STACK:  # each from its whole address: a step on the way to it may be below low
                 found = terms, constant - FRAME
+            if not found and base == "@ram" and not m[1].startswith("%was"):
+                doubts.unknown.add(m[1])
             if found:
+                doubts.of_frame(m[1], None if found[0] else found[1])
                 p = "%scratch" if found[1] < low else "%frame"
                 for number, term in enumerate(found[0]):
                     out.append(f"  %x{tag}.{m[1][1:]}.{number} = getelementptr i8, ptr {p}, i64 {term}")
@@ -269,8 +355,10 @@ def to_frame(ir, name, rsp):
             parts = arguments.split(", ") if arguments else []
             for number, part in enumerate(parts):
                 t, *_, v = part.split()
+                key = f"{m[1]}#{number}" if m else ""
                 found = addresses.of_rsp(*addresses.integer(v)) if t == "i64" else None
                 if found:
+                    doubts.of_frame(key, None if found[0] else found[1])
                     pointer, base = f"%arg{tag}.{len(out)}.{number}", "%frame"
                     for k, term in enumerate(found[0]):
                         out.append(f"  {pointer}.{k} = getelementptr i8, ptr {base}, i64 {term}")
@@ -278,16 +366,16 @@ def to_frame(ir, name, rsp):
                     out.append(f"  {pointer} = getelementptr i8, ptr {base}, i64 {found[1] + FRAME}")
                     parts[number] = f"ptr captures(none) {pointer}"
                     changed += 1
-                elif t == "i64" and addresses.from_rsp(v):
-                    out.append(MARK)
+                elif t == "i64" and not re.fullmatch(r"-?\d+", v):
+                    doubts.unknown.add(key)
+                    if addresses.from_rsp(v):
+                        doubts.open.add(key)
+                        if key in doubts.facts or addresses.either(v):
+                            out.append(MARK)
             # A tail call promises not to use the locals of the caller, which the stack was none of.
             line = head.replace(" tail call ", " call ") + ", ".join(parts) + tail
         out.append(line)
-    at = next(i for i, l in enumerate(out) if l.startswith("entry:")) + 1
-    for stack in STACK:
-        if not any(f" {stack} = alloca" in line for line in out):
-            out[at:at] = [f"  {stack} = alloca [{FRAME + ABOVE} x i8], align 16", f"  call void @llvm.memcpy.p0.p0.i64(ptr align 16 {stack}, ptr align 1 @uninitialized, i64 {FRAME + ABOVE}, i1 false)"]
-    return (before + "\n".join(out) + "\n" + after, changed) if changed else (ir, 0)
+    return (before + "\n".join(with_stack(out)) + "\n" + after, changed) if changed else (ir, 0)
 
 
 def reloads(ir, name, rsp):

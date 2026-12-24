@@ -16,15 +16,23 @@ import sys
 from pathlib import Path
 
 import pefile
+from capstone import x86_const as cx
 
 from . import abi, adders, analysis, junk, lift, linear, locals, plugin, show, structs
 from .image import Image
-from .semantics import CALLEE_SAVED
+from .semantics import CALLEE_SAVED, FLAGS
 
 HIDDEN = {"__security_check_cookie"}  # calls that say nothing of what the function is for
 ROUNDS = 8  # of moving the stack to locals
+ATTEMPTS = 8  # at finding what is on the stack
 ARGUMENTS = ("rcx", "rdx", "r8", "r9")
+LOOKS = {"str", "sldt", "sgdt", "sidt"}  # instructions that only read: without use for what they read, they are nothing
+SPECIAL = {"swapgs", "iretq", "syscall", "sysenter", "vmlaunch", "vmresume", "vmrun", "int", "int1", "int3", "into", "ud2"}  # that change more than capstone says
 ARITY = {name: len(takes) for name, (_, takes) in show.SIGNATURES.items()}
+WRITE_MEMORY = LOOKS | {"vmptrst"}
+# The slot of each general register, by the names of its parts.
+PARTS = {name: r for r in lift.GENERAL + ["rsp", "gs"] for name in (
+    (r, f"{r}d", f"{r}w", f"{r}b") if r[1].isdigit() else (r, f"e{r[1:]}", r[1:], f"{r[1:]}l" if r[-1] in "ip" else f"{r[1]}l") if r != "gs" else (r,))}
 
 
 class Reader(lift.Function):
@@ -87,6 +95,55 @@ class Reader(lift.Function):
                 local, t, _ = self.slot(register)
                 self.emit(f"store {t} {self.opaque(t, 'left_by_call', self.number, lift.REGISTERS.index(register))}, ptr {local}")
 
+    def system(self, insn):
+        """An instruction of the system, with what it reads, and what it leaves in what it writes."""
+        if insn.mnemonic in SPECIAL:
+            return super().system(insn)
+        raw, values, places = insn.raw, [], []
+        reads, writes = ([PARTS.get(raw.reg_name(r)) for r in regs] for regs in raw.regs_access())
+        for op in raw.operands:
+            if op.type == cx.X86_OP_MEM:
+                places.append((self.address(insn, op.mem), op.size))
+        for register in dict.fromkeys(r for r in reads if r and not (places and r in self.of_addresses(raw))):
+            v = self.value()
+            self.emit(f"{v} = load i64, ptr %slot.{register}")
+            values.append(f"i64 {v}")
+        values += [f"i64 {a}" for a, _ in places] + [f"i64 {op.imm}" for op in raw.operands if op.type == cx.X86_OP_IMM]
+        name = f"x86_{insn.mnemonic}"
+        effect = "none" if insn.mnemonic in LOOKS else "inaccessiblemem: readwrite"
+        self.declare(f'declare i64 @"{name}"(...) nounwind willreturn memory({effect})')
+        result = self.value()
+        self.emit(f'{result} = call i64 (...) @"{name}"({", ".join(values)})')
+        written, stored = list(dict.fromkeys(r for r in writes if r)), [a for a, _ in places] if insn.mnemonic in WRITE_MEMORY else []
+        for number, register in enumerate(written):
+            v = result if not number else self.opaque("i64", "left_by_call", insn.rva, number)
+            self.emit(f"store i64 {v}, ptr %slot.{register}")
+        for number, (address, size) in enumerate(places if stored else ()):
+            t = f"i{min(size, 8) * 8}"
+            v = self.value()
+            self.emit(f"{v}.p = getelementptr i8, ptr @ram, i64 {address}")
+            self.emit(f"{v} = trunc i64 {result} to {t}" if t != "i64" else f"{v} = add i64 {result}, 0")
+            self.emit(f"store {t} {v}, ptr {v}.p, align 1")
+        if any(raw.reg_name(r) in ("eflags", "rflags") for r in raw.regs_access()[1]):
+            for number, flag in enumerate(FLAGS):
+                self.emit(f"store i1 {self.opaque('i1', 'left_by_call', insn.rva, 32 + number)}, ptr %slot.{flag}")
+
+    def of_addresses(self, raw):
+        return {PARTS.get(raw.reg_name(r)) for op in raw.operands if op.type == cx.X86_OP_MEM for r in (op.mem.base, op.mem.index) if r}
+
+    def address(self, insn, mem):
+        if mem.base == cx.X86_REG_RIP:
+            return str(self.image.base + insn.rva + insn.size + mem.disp)
+        out = str(mem.disp)
+        for register, scale in ((mem.base, 1), (mem.index, mem.scale), (mem.segment if mem.segment == cx.X86_REG_GS else 0, 1)):
+            if register:
+                v = self.value()
+                self.emit(f"{v}.r = load i64, ptr %slot.{PARTS[insn.raw.reg_name(register)]}")
+                self.emit(f"{v}.s = mul i64 {v}.r, {scale}")
+                self.emit(f"{v} = add i64 {v}.s, {out}")
+                out = v
+        return out
+
     def for_reading(self):
         """The IR."""
         self.stops, self.failed = set(), []
@@ -142,8 +199,8 @@ def simplify(ir, entry):
     Registers for arguments that hashes are of may be no arguments, but what the caller left. They
     are taken to be that if then nothing uses them in the end.
     """
-    name, presumed = f"sub_{entry:x}", {}
-    base = settle(plugin.optimize(ir, outline=False), name, presumed, ())
+    name = f"sub_{entry:x}"
+    base, presumed, doubts = consistent(plugin.optimize(ir, outline=False), name)
     spare = junk.undecided(base, name)
     while spare:
         also = {b: set(v) for b, v in presumed.items()}
@@ -156,9 +213,25 @@ def simplify(ir, entry):
     return finish(base, name, presumed, ()), presumed
 
 
-def settle(ir, name, presumed, spare):
+def consistent(start, name):
+    """(the IR after settle(), the tests presumed, the Doubts left): once with every address that is
+    not understood taken to be elsewhere, then again for as long as some turn out to be of the frame."""
+    facts = {}
+    for number in range(ATTEMPTS):
+        presumed, doubts = {}, locals.Doubts(facts)
+        ir, checked = locals.verdicts(settle(locals.known(start, name, facts), name, presumed, (), doubts), name)
+        wrong = {offset for offset, held in checked.items() if not all(held)}
+        # A place that the address does not come to any more is not one: it varies, for all that is known.
+        fixed = {key: None if offset in wrong else offset for key, offset in facts.items()}
+        if not doubts.late and fixed == facts:
+            break
+        facts = {**fixed, **doubts.late}
+    return ir, presumed, doubts
+
+
+def settle(ir, name, presumed, spare, doubts=None):
     """The IR after the steps that make room for each other, until none changes it."""
-    steps = (lambda ir: locals.to_frame(ir, name, RSP), lambda ir: locals.reloads(ir, name, RSP),
+    steps = (lambda ir: locals.to_frame(ir, name, RSP, doubts), lambda ir: locals.reloads(ir, name, RSP),
              lambda ir: junk.tests(ir, name, presumed, spare), lambda ir: adders.sums(ir, name), lambda ir: linear.simplify(ir, name))
     return run(ir, steps * ROUNDS, len(steps))
 
@@ -173,13 +246,21 @@ def finish(ir, name, presumed, spare):
 def run(ir, steps, most):
     quiet = 0
     for step in steps:
-        ir, changed = step(ir)
-        quiet = 0 if changed else quiet + 1
+        after, changed = step(ir)
         if changed:
-            ir = plugin.optimize(ir, outline=False)
-        elif quiet == most:
+            after = plugin.optimize(after, outline=False)
+            changed = shape(after) != shape(ir)  # LLVM may have taken back all that the step did
+        ir = after
+        quiet = 0 if changed else quiet + 1
+        if quiet == most:
             break
     return ir
+
+
+def shape(ir):
+    """The IR but for the names of its values."""
+    names = {}
+    return re.sub(r"%[\w.$-]+", lambda m: names.setdefault(m[0], f"%{len(names)}"), ir)
 
 
 def read(image, path, jumps, entry, names):

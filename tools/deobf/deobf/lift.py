@@ -1205,6 +1205,13 @@ class Function:
             self.frame.after(machine)
         return result
 
+    def system(self, insn):
+        """An instruction that becomes a call which takes the registers."""
+        # swapgs, wrmsr and iretq change what the SDM says; others (vmcall, ...) are checked,
+        # also for what resolve took those that run other code to keep.
+        keep = KEEPS.get(insn.mnemonic, ("rsp", "gs")) + (CALLEE_SAVED if insn.mnemonic in LEAVES else ())
+        self.call(f"x86_{insn.mnemonic}", keep=keep, site=None if insn.mnemonic in KEEPS else insn.rva)
+
     def block(self, leader):
         """The IR of one block, up to and including its terminator."""
         block = self.resolver.block(leader)
@@ -1261,10 +1268,7 @@ class Function:
                 machine = Segment(self.image)
             elif splits(insn):
                 self.segment(machine)
-                # swapgs, wrmsr and iretq change what the SDM says; others (vmcall, ...) are checked,
-                # also for what resolve took those that run other code to keep.
-                keep = KEEPS.get(insn.mnemonic, ("rsp", "gs")) + (CALLEE_SAVED if insn.mnemonic in LEAVES else ())
-                self.call(f"x86_{insn.mnemonic}", keep=keep, site=None if insn.mnemonic in KEEPS else insn.rva)
+                self.system(insn)
                 machine = Segment(self.image)
             else:
                 machine.step(insn)
