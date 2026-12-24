@@ -14,6 +14,7 @@ choices(): `x < 0 ? 0 : y` in place of the mask that a compiler makes of it.
 
 import collections
 import functools
+import random
 import re
 
 from . import hashed, searched
@@ -44,6 +45,7 @@ def tests(ir, name, presumed, spare=()):
     starts = collections.defaultdict(list)  # and at its start
     asked = ask(lines, hashes, home) if SEARCH else {}
     everywhere = Expressions(lines, lambda v: True)
+    questions = set()  # comparisons that stay, although values tried say that they fail
     for line in lines:
         label = re.match(r"([\w.$-]+):", line)
         block = label[1] if label else block
@@ -51,6 +53,10 @@ def tests(ir, name, presumed, spare=()):
         found = hashes.decide(m[4], m[5], int(m[3])) if m else None
         failing = found and found[0] != "is" or m and m[1] in asked and asked[m[1]].fails()
         # What is taken to fail has to: `(m & -3109) == (m & 0xf3db)` never does, whatever m is a hash of.
+        if failing and not of_left_over(everywhere, hashes, home, m[4], m[5]):
+            questions.add(m[1])
+            out.append(line)
+            continue
         if failing and (m[2] == "eq") in (tried := {bool(x) for x in everywhere.outcomes(m[1])}):
             if len(tried) == 1:
                 out.append(f"  {m[1]} = xor i1 false, {str(tried.pop()).lower()}")
@@ -84,7 +90,7 @@ def tests(ir, name, presumed, spare=()):
             presumed.setdefault(block, set()).update(found[1])
             changed += 1
         m = re.match(r"(\s+br i1 )(%\S+)(, .*)$", line)
-        if m and hashes.hashed(m[2], deep=True) and (junk := hashes.meaningless(m[2], deep=True)) and (value := expressions.always(m[2])) is not None:
+        if m and hashes.hashed(m[2], deep=True) and (junk := hashes.meaningless(m[2], deep=True)) and questions.isdisjoint(everywhere.order(m[2])[0]) and (value := expressions.always(m[2])) is not None:
             line = f"{m[1]}{'true' if value else 'false'}{m[3]}"
             presumed.setdefault(block, set()).update(junk)
             changed += 1
@@ -92,6 +98,45 @@ def tests(ir, name, presumed, spare=()):
     if starts:
         out = placed(out, starts, ends)
     return before + "\n".join(out) + "\n" + after, changed
+
+
+CHOICES = 24  # of the ways into the merges that a test is of
+TRIES = 4  # values for each
+
+
+def of_left_over(expressions, hashes, home, a, b):
+    """Whether what is left over matters for a == b wherever anything does. Where shared code hands on
+    a number on one way, it may cancel out there, and what is left is a question to be asked."""
+    operations, inputs = [], []
+    for v in (a, b):
+        more, found = expressions.order(v)
+        operations += [o for o in more if o not in operations]
+        inputs += [i for i in found if i not in inputs]
+    junk = {v for v in inputs if any(o in hashes.definitions.get(v, "") for o in OPAQUE) or v in hashes.only_hashed()}
+    merged = {v: hashes.ways(v) for v in inputs if any(number_of(w) for w, _ in hashes.ways(v))}
+    blocks = {home[v]: [source for _, source in ways] for v, ways in merged.items()}
+    if not junk or not merged:
+        return True
+    rng, seen = random.Random(1), set()
+    value = lambda v, values: values[v] if v.startswith("%") else int(v) if number_of(v) else 0
+    for _ in range(CHOICES):
+        way = {block: rng.choice(sources) for block, sources in blocks.items()}
+        if (key := tuple(way.values())) in seen:
+            continue
+        seen.add(key)
+        chosen = {v: next(w for w, source in ways if source == way[home[v]]) for v, ways in merged.items()}
+        fixed = {v: int(w) % 2**64 for v, w in chosen.items() if number_of(w)}
+        changing = junk | {v for v, w in chosen.items() if not number_of(w) and (hashes.meaningless(w, deep=True) or hashes.carries_hash(w, set()))}
+
+        def result(plain, left):
+            given = {v: left[v] if v in changing else plain[v] for v in inputs} | fixed
+            values = expressions.values_of(operations, given)
+            return (value(a, values | given) - value(b, values | given)) % 2**64
+
+        tries = [expressions.values(inputs, rng) for _ in range(TRIES)]
+        if all(len({result(plain, left) for left in tries}) == 1 for plain in tries) and len({result(plain, tries[0]) for plain in tries}) > 1:
+            return False
+    return True
 
 
 def apart(lines, hashes, tag):

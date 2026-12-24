@@ -538,3 +538,35 @@ def test_comparison_of_a_hash_that_always_holds():
     ir = "declare i64 @left_by_call.i64(i64, i64)\n" + FUNCTION.format(body)
     out, changed = junk.tests(ir, "sub_1000", {})
     assert "ret i64 6" in plugin.optimize(out, outline=False), out
+
+
+def test_hash_that_cancels_out_on_one_way():
+    """What shared code asks of a size: with the number that one way has, the left-over register is multiplied away."""
+    body = """  %l = call i64 @left_by_call.i64(i64 1, i64 7)
+  %h = mul i64 %l, 3935559000370003845
+  %h1 = lshr i64 %h, 29
+  %h2 = xor i64 %h1, %h
+  %h3 = mul i64 %h2, -7046029254386353131
+  %h4 = lshr i64 %h3, 32
+  %junk = xor i64 %h4, %h3
+  %size = load i64, ptr @ram, align 1
+  %c = icmp eq i64 %rcx, 0
+  br i1 %c, label %one, label %two
+one:
+  br label %two
+two:
+  %by = phi i64 [ 0, %entry ], [ 2161016721842608525, %one ]
+  %s = phi i64 [ %size, %entry ], [ 4401530175852118016, %one ]
+  %p = mul i64 %junk, %by
+  %t = add i64 %p, %s
+  %m = and i64 %t, -5
+  %is = icmp eq i64 %m, 0
+  br i1 %is, label %yes, label %no
+yes:
+  br label %no
+no:
+  %out = phi i64 [ 1, %yes ], [ 2, %two ]"""
+    ir = "@ram = external global [0 x i8]\ndeclare i64 @left_by_call.i64(i64, i64)\n" + FUNCTION.format(body)
+    out, _ = junk.tests(ir, "sub_1000", {})
+    text = plugin.optimize(out, outline=False)
+    assert "ret i64 2" not in text and "load i64" in text, text
