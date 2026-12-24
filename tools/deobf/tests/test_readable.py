@@ -239,3 +239,23 @@ def test_a_comparison_that_random_values_never_meet():  # the end of a table, by
     assert expressions.outcomes("%go") == {1}
     assert expressions.outcomes("%go", {"%at"}) == {0, 1}
     assert expressions.outcomes("%go", {"%left"}) == {1}
+
+
+@pytest.mark.parametrize("text, bits", [
+    ("call range(i32 0, 33) i32 @llvm.ctpop.i32(i32 %x)", 32),
+    ("tail call range(i32 0, 33) i32 @llvm.ctpop.i32(i32 %x)", 32),
+    ("tail call noundef i32 @f()", 32),
+    ("tail call i64 (...) @g(i64 1)", 64),
+    ("extractvalue { i32, i1 } %x, 0", 32),
+    ("extractvalue { i32, i1 } %x, 1", 1),
+    ("extractelement <4 x i32> %x, i64 0", 32),
+    ("extractelement <2 x i64> %x, i64 0", 64),
+    ("load atomic i32, ptr %x seq_cst, align 4", 32),
+    ("load volatile i32, ptr %x", 32),
+    ("phi i32 [ 0, %a ]", 32),
+    ("trunc nuw nsw i64 %x to i32", 32),
+    ("icmp samesign ult i32 %x, 4", 1),
+    ("atomicrmw add ptr %x, i32 1 seq_cst, align 4", 32),
+])
+def test_the_bits_of_a_value(text, bits):
+    assert linear.Expressions([f"  %v = {text}"]).width_of("%v") == bits

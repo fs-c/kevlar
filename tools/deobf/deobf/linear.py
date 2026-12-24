@@ -136,7 +136,10 @@ class Expressions:
         parsed, e = self.parse(v), self.definitions.get(v, "")
         if parsed:
             return parsed[2]
-        m = re.match(r"(?:tail )?(?:phi|load|call|freeze|select i1 \S+,|\w+) (?:nuw |nsw |disjoint |exact |nneg )*i(\d+)\b", e)
+        if m := re.match(r"extractvalue \{ (.*?) \} \S+, (\d+)$", e):
+            return int(m[1].split(", ")[int(m[2])].lstrip("i"))
+        e = re.sub(r"range\([^)]*\) |\b(?:noundef|atomic|volatile) ", "", e)
+        m = re.match(r"(?:tail )?(?:phi|load|call|freeze|select i1 \S+,|extractelement <\d+ x|atomicrmw (?:volatile )?\w+ ptr [^,]+,|\w+) (?:nuw |nsw |disjoint |exact |nneg )*i(\d+)\b", e)
         return 1 if e.startswith("icmp") else int(e.rsplit(" to i", 1)[1]) if " to i" in e else int(m[1]) if m else 64
 
     def as_wide(self, v, prefix, out):
