@@ -99,10 +99,15 @@ def test_hash_of_what_is_left_is_presumed(program):  # r11 is nothing that a cal
     assert presumed and "mul" not in ir and " br " not in ir
 
 
-def test_hash_that_cannot_be_solved_is_kept(program):  # x * rol(x, 32) has no inverse here; rcx is used
-    body = "mov rax, rcx\n rol rax, 32\n imul rax, rcx\n" + HASH.format("rax") + " movabs r10, 0x1234567890ABCDEF\n cmp rax, r10\n je .L\n lea rax, [rcx + 2]\n ret\n.L: mov eax, 1\n ret"
-    ir, presumed = program(function("f", body)).read("f")
-    assert not presumed and " br " in ir or "select" in ir
+@pytest.mark.parametrize("point", [77, None])
+def test_hash_that_cannot_be_solved_is_searched(program, point):  # x * rol(x, 32) has no inverse here; rcx is used
+    wanted = 0x1234567890ABCDEF if point is None else hash_of(point * (point << 32) % 2**64)
+    body = "mov rax, rcx\n rol rax, 32\n imul rax, rcx\n" + HASH.format("rax") + f" movabs r10, {wanted}\n cmp rax, r10\n je .L\n lea rax, [rcx + 2]\n ret\n.L: mov eax, 1\n ret"
+    p = program(function("f", body))
+    ir, presumed = p.read("f")
+    assert "mul" not in ir and ("icmp eq i64 %rcx, 77" in ir if point else presumed and " br " not in ir)
+    if point:
+        same(p, "f", arguments=lambda rng: {"rcx": rng.choice([77, 78, rng.getrandbits(64)])}, trials=12)
 
 
 FUNCTION = "define i64 @sub_1000(i64 %rcx, i64 %rdx, i64 %r8, i64 %r9) {{\nentry:\n{}\n  ret i64 %out\n}}\n"
