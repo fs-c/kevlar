@@ -131,7 +131,7 @@ at those behind it: `--patience S` ends that S seconds after starting from an en
 | --------------------------- | ---------------------------------------------------------------- |
 | `proven`                    | it goes to one of these targets and nowhere else                 |
 | `import`                    | a call or tail call through the import table                     |
-| `pointer`                   | a tail call through a pointer kept in a global, that a call returned, or that a register had at the entry |
+| `pointer`                   | a tail call through a pointer that is kept in a global or an object, was given as an argument, or that a call returned |
 | `not code`                  | the only value it can have is outside the driver's code          |
 | `depends on unknown values` | the targets depend on values from before the paths it looked at  |
 | `partial`                   | it goes to one of these targets, or to a place that is not known: some ways into the block prove them (or `feedback` found them), and `lift` compares the address with them |
@@ -148,8 +148,15 @@ kernel routines it looked up in a table in `.data` and jumps through it (`add rs
 945 incomplete entries had no others. Or it jumps to what a call has just returned, once it has
 freed its frame (`call FIND; add rsp, 0x38; jmp rax`). Or it is a piece that several functions
 share, which gives all registers back and jumps to the one that each of them put an address in
-(`push rax; ...; pop rax; jmp rdi`): on its own it goes to no place that is known. `summaries` takes them for returns, of a callee that is not
-known.
+(`push rax; ...; pop rax; jmp rdi`): on its own it goes to no place that is known. Or it goes to a pointer that it read from an object
+(`mov rax, [rcx]; ...; jmp [rax + 0x18]`, a virtual function) or was given on the stack. As the
+protector's own jumps read their targets, too, that takes a function that had a frame, and has given
+it and all registers back; a target from read-only data, from an array, or from the function's own
+frame stays open. `summaries` takes all of them for returns, of a callee that is not known.
+
+A jump through a read-only table (a `switch`, or the ends of `memcpy`) is `proven` where the way to
+it allows only so many places in the table, and each holds an address of code. Where the solver finds
+targets but gives up before it has shown that there are no more, it gets five seconds for that, once.
 
 ### Chunks
 

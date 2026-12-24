@@ -11,7 +11,7 @@ from capstone import x86_const as cx
 from triton import AST_NODE, SOLVER_STATE, MemoryAccess
 
 from .image import Image, direct_target, is_branch, is_chunk_call
-from .semantics import CALLEE_SAVED, ENTRY, FLAGS, GENERAL, LEAVES, XMM, Facts, Machine, entry_of
+from .semantics import CALLEE_SAVED, ENTRY, FLAGS, GENERAL, LEAVES, STACK, XMM, Facts, Machine, entry_of
 
 DONE = ("proven", "import", "pointer")
 MAX_BLOCK = 3000  # instructions, but for direct jumps: the entry of a program can be a chain of 65536
@@ -21,6 +21,9 @@ MAX_PASSES = 256  # passes of a loop that induct() unrolls before it can leave
 MAX_SOLVED = 72  # passes that run_loop() asks the solver about: a mask or a carry is gone after 64
 MAX_SOLVED_AGAIN = 16  # the same, for a loop that went round more often once: it counts
 MAX_ROUNDS = 8  # of finding Facts and looking again with them
+HOME = 0x28  # from rsp at the entry to the arguments on the stack
+PATIENT_TIMEOUT = 5000  # ms, to show that a jump has no more targets than those found
+MAX_PATIENT = 4  # ways into a block that get as long
 EXACT_TIMEOUT = 10000  # ms, for each side of a branch with exact products
 
 
@@ -61,6 +64,9 @@ class Resolver:
         self.partial = {}  # leader of a block whose jump resolve() cannot settle: the targets known (settle_partly)
         self.settled_with = {}  # point: the Facts that settle used last, None where no entry reached it
         self.ran = {}  # what run() depends on: what it gave
+        self.hints = {}  # the same: what else can settle it, "time" (patiently) or a "table" (from_table)
+        self.open_for = set()  # that of the path that run_afresh() runs
+        self.patient = {}  # the same, with the time that patiently() gives the solver
         self.reached = set()  # the blocks that find_facts reached from the entries
         self.sided_reached = set()  # branches whose sides refine found where they were reached
         self.summaries_of_loops = {}  # leader: loop_summary()
@@ -196,18 +202,24 @@ class Resolver:
             self.summaries = Summaries(self.image, self.timeout, self.presume)
         return not self.summaries.writes_only_own_frame(target)[0], self.summaries.preserved(target)[0]
 
-    def run(self, path, index=None, free=False):
-        """What run_afresh gives, which is looked up where nothing that it depends on has changed:
-        the solver takes most of the time, and jumps that stay open are looked at in each round."""
+    def depends_on(self, path, index=None, free=False):
+        """What the targets of a path of blocks depend on, to look up what was found for it."""
         calls = tuple(
             (tuple(targets or ()), status)
             for leader in path
             for position, insn in enumerate(self.block(leader).insns)
             if insn.mnemonic == "call" and direct_target(insn) is None
             for targets, status in [self.results.get((leader, position), (None, None))])
-        key = (tuple(path), index, free, self.facts.get(path[0]), calls, tuple(self.tailcalls.get(leader) for leader in path), self.chunked)
+        return (tuple(path), index, free, self.facts.get(path[0]), calls, tuple(self.tailcalls.get(leader) for leader in path), self.chunked)
+
+    def run(self, path, index=None, free=False):
+        """What run_afresh gives, which is looked up where nothing that it depends on has changed:
+        the solver takes most of the time, and jumps that stay open are looked at in each round."""
+        key = self.depends_on(path, index, free)
         if key not in self.ran:
+            self.open_for = set()
             self.ran[key] = self.run_afresh(path, index, free)
+            self.hints[key] = self.open_for
         targets, status = self.ran[key]
         return list(targets), status
 
@@ -237,6 +249,10 @@ class Resolver:
             first = targets, status
             exact, node = run("none")
             tried = exact.targets(node)
+            if tried[1] == "solver gave up" and tried[0]:
+                self.open_for.add("time")
+            if exact.from_elements(node):
+                self.open_for.add("table")
             if tried[1] == "depends on unknown values":
                 return first
             machine, node = run("bits")
@@ -261,14 +277,14 @@ class Resolver:
             targets = [t for t in targets if not machine.impossible(node, t)]
         return targets, status
 
-    def run_once(self, path, abstract, index=None, observe=None, free=False):
+    def run_once(self, path, abstract, index=None, observe=None, free=False, timeout=None):
         """The state at the end of a path of blocks and the address that control goes to there.
 
         With index, the path ends before that instruction of its last block, a computed call.
         observe is called with the machine and each instruction of the path once it has run,
         other than calls.
         """
-        machine = Machine(self.image, self.timeout, abstract, self.facts.get(path[0]))
+        machine = Machine(self.image, timeout or self.timeout, abstract, self.facts.get(path[0]))
         return machine, self.run_path(machine, path, index, observe, free)
 
     def run_path(self, machine, path, index=None, observe=None, free=False, loops=True):
@@ -346,6 +362,95 @@ class Resolver:
         if where is None or not self.image.flags(where) or self.image.is_constant(where) or where in self.image.imports:
             return False
         return self.at_entry_rsp(leader)
+
+    def leaves_to_read(self, leader):
+        """Whether the jump that ends a block leaves the function to a pointer that the function
+        read, from a place that is not known (`jmp [vtable + 8]`), a global, or an argument on
+        the stack: a tail call, as in leaves(). As a jump within the function can read its target
+        too, the function must have had a frame, and have given it back, all registers that a
+        function has to give back must be as at the entry, and the pointer must not come from a place that says that it is of the function: read-only
+        data, an element of an array, or the function's own frame."""
+        if self.block(leader).kind != "jump" or not self.at_entry_rsp(leader):
+            return False
+        machine, node = self.run_once([leader], "none")
+        registers = machine.ctx.registers
+        if not any(address < STACK for address in machine.known):
+            return False
+        if any(entry_of(machine.ctx.getRegisterAst(getattr(registers, name)), 64) != name for name in CALLEE_SAVED if not name.startswith("xmm")):
+            return False
+        load = machine.load_of(node)
+        if load is None:
+            return False
+        where, address, _, known, indexed = load
+        global_at = lambda address: bool(self.image.flags(address - self.image.base)) and not self.image.is_constant(address - self.image.base)
+        if known:
+            offset = machine.stack_offset(where)
+            if offset is not None:
+                return offset >= HOME  # further down are the return address and the slots for registers
+            return global_at(address)
+        if not indexed and machine.values(where, 2, global_at):
+            return True
+        ast = machine.ctx.getAstContext()
+        of_image = lambda value: self.image.flags(value - self.image.base)
+        return not indexed and not any(of_image(number.evaluate()) for number in ast.search(where, AST_NODE.BV))
+
+    def from_table(self, leader, longest):
+        """The targets of the jump that ends a block where it goes to what a read-only table
+        holds, on all ways into the block of up to longest blocks, which say how far into the
+        table it can be (`cmp ecx, 7; ja other` before `jmp [table + 8*rcx]`), or None."""
+        if self.block(leader).kind != "jump":
+            return None
+        for length in range(1, longest + 1):
+            paths = self.paths(leader, length)
+            if paths is None:
+                return None
+            found = set()
+            for path in paths:
+                self.run(path)
+                if "table" not in self.hints[self.depends_on(path)]:
+                    break
+                machine, node = self.run_once(path, "none")
+                targets = machine.table_values(node, lambda value: self.image.is_code(value - self.image.base))
+                if targets is None:
+                    break
+                found.update(target - self.image.base for target in targets)
+            else:
+                return sorted(found)
+        return None
+
+    def patiently(self, leader, longest):
+        """The targets of the jump that ends a block, where the solver found some on each way into
+        it, but gave up before it had shown that there are no more: it gets longer for that. None
+        where that is not enough, too."""
+        if self.block(leader).kind != "jump":
+            return None
+        for length in range(1, longest + 1):
+            paths = self.paths(leader, length)
+            if paths is None:
+                return None
+            found, hard = set(), []
+            for path in paths:
+                targets, status = self.run(path)
+                if status in DONE:
+                    found.update(targets)
+                    continue
+                key = self.depends_on(path)
+                if "time" not in self.hints[key]:
+                    break
+                hard.append((key, path))
+            else:
+                if len(hard) > MAX_PATIENT:
+                    return None
+                for key, path in hard:
+                    if key not in self.patient:
+                        machine, node = self.run_once(path, "none", timeout=PATIENT_TIMEOUT)
+                        self.patient[key] = machine.targets(node)
+                    targets, status = self.patient[key]
+                    if status != "proven":
+                        return None
+                    found.update(targets)
+                return sorted(found)
+        return None
 
     def leaves_to_given(self, leader):
         """Whether the jump that ends a block leaves the function to an address that a register
@@ -464,7 +569,7 @@ class Resolver:
             return machine.ctx.getRegisterAst(getattr(machine.ctx.registers, insn.raw.reg_name(op.reg)))
         machine.ctx.setConcreteRegisterValue(machine.ctx.registers.rip, self.image.base + insn.rva)
         address, unknown = machine.address(insn, op.mem)
-        machine.prepare_read(address, 8, unknown)
+        machine.prepare_read(address, 8, unknown, machine.at)
         return machine.ctx.getMemoryAst(MemoryAccess(address, 8))
 
     def add(self, source, target):
@@ -513,14 +618,18 @@ class Resolver:
                     break
             else:
                 return sorted(found), status
-        if index is None and (self.leaves(leader) or self.leaves_to_returned(leader)):
+        if index is None and (self.leaves(leader) or self.leaves_to_returned(leader) or self.leaves_to_read(leader)):
             return [], "pointer"
+        if index is None and (listed := self.from_table(leader, longest)) is not None:
+            return listed, "proven"
         if index is None and leader in self.partial:
             return self.partial[leader], "partial"
         if index is None:
             induced = self.induct(leader, longest)
             if induced is not None:
                 return induced, "proven"
+        if index is None and (late := self.patiently(leader, longest)) is not None:
+            return late, "proven"
         if index is None and self.presuming and self.block(leader).kind == "jump":
             from .points import presume_jump
             presumed = presume_jump(self, leader, self.presume)

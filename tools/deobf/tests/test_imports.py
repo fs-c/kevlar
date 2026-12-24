@@ -22,6 +22,14 @@ def test_slot_that_is_not_resolved_is_an_import(program):
     assert code == 0, text
 
 
+def test_names_of_imports_can_have_been_among_code(program):
+    """As in the INIT section of a driver. A slot with an address in the image is none."""
+    slots = '.section INIT,"xr"\nname: .asciz "xxencrypted"\n.section .rdata,"dr"\n.p2align 3\nend: .quad 0\nslot: .long name@IMGREL\n.long 0\n.quad 0\nown: .quad g\n'
+    p = program(function("f", "test ecx, ecx\n je other\nsite: jmp qword ptr [rip + slot]\nother: jmp qword ptr [rip + own]") + function("g", "mov eax, 1\n ret") + slots)
+    assert p.image.imports == {p.symbols["slot"]: None}
+    assert p.targets(p.resolve("f"), "site") == (set(), "import")
+
+
 def test_names_of_imports_are_read(program):
     p = program(function("f", "sub rsp, 0x28\nsite: call qword ptr [rip + slot]\n add rsp, 0x28\n ret") + SLOTS)
     Path(f"{p.path}.pointers.tsv").write_text(f"{p.symbols['slot']:#x}\tKERNEL32.DLL!Sleep\n", encoding="utf-8")

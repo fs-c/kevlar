@@ -55,8 +55,9 @@ class Image:
         are filled in when the program is loaded or starts: the import address table that the
         headers name, what tools/unpack.py found (FILE.pointers.tsv), and slots that still hold
         what a linker puts there, though no header says so (a protector that resolves its
-        imports itself): code calls or jumps through one, and it holds the RVA of read-only
-        data, where the name was. The slots around it, up to a zero, are of the same table."""
+        imports itself): code calls or jumps through one, and it holds the RVA of something
+        read-only, where the name was (in a driver often INIT, which is code), rather than an
+        address in the image. The slots around it, up to a zero, are of the same table."""
         table = self.directory[12]
         found = dict.fromkeys(range(table.VirtualAddress, table.VirtualAddress + table.Size, 8))
         pe.parse_data_directories([pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_IMPORT"]])
@@ -70,7 +71,7 @@ class Image:
                 if self.is_constant(int(rva, 16)):
                     found[int(rva, 16)] = name
         quad = lambda rva: struct.unpack_from("<Q", self.data, rva)[0] if 0 <= rva <= len(self.data) - 8 else 0
-        unresolved = lambda rva: 0 < (value := quad(rva)) < len(self.data) and self.is_constant(value) and not self.is_code(value)
+        unresolved = lambda rva: 0 < (value := quad(rva)) < len(self.data) and self.is_constant(value) and not self.flags(value - self.base)
         for low, high, flags in self.sections:
             if not flags & 0x20000000:
                 continue

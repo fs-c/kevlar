@@ -13,6 +13,7 @@ from . import predicates
 from .image import byte_range, is_chunk_call
 
 MAX_TARGETS = 8
+MAX_TABLE = 512  # elements of a jump table
 STACK = 0x7FFF00000000
 IMPORTS = 0x7E0000000000  # made-up addresses of imported functions, by RVA of their import table slot
 CR0_SET = 0x80000001  # PG, PE
@@ -75,10 +76,13 @@ class Machine:
     """Symbolic state along one path."""
 
     def __init__(self, image, timeout, abstract, facts=None):
-        self.image = image
+        self.image, self.timeout = image, timeout
         # What to treat as unknown: "all" products, those of "hashes", sign "bits" (hide_bit) or "none".
         self.abstract = abstract
         self.hidden = 0  # how many sign bits hide_bit hid
+        self.loads_from = []  # reads of unknown memory: (address node, address, bytes, whether the address is known, whether it is in an array of pointers)
+        self.byte_of = {}  # variable that such a read gave: (which of loads_from, which byte)
+        self.at = None  # what address() found last, as in loads_from without the address
         self.returned = {}  # variable that a call left in rax: the stack offset it was called at
         self.ctx = TritonContext(ARCH.X86_64)
         # Without SYMBOLIZE_INDEX_ROTATION, Triton rotates (in rol, ror, rcl, rcr, shld and shrd)
@@ -329,7 +333,9 @@ class Machine:
     def address(self, insn, mem):
         regs = insn.raw
         if mem.base == cx.X86_REG_RIP:
-            return self.image.base + insn.rva + insn.size + mem.disp, False
+            address = self.image.base + insn.rva + insn.size + mem.disp
+            self.at = self.ctx.getAstContext().bv(address, 64), False
+            return address, False
         total, unknown = mem.disp, False
         ast = self.ctx.getAstContext()
         node = ast.bv(mem.disp & 0xFFFFFFFFFFFFFFFF, 64)
@@ -345,9 +351,11 @@ class Machine:
         # An address on the stack is known: where it is is the same whatever the stack is.
         if unknown and self.stack_offset(node) is not None:
             unknown = False
+        self.at = node, bool(mem.index) and mem.scale == 8
         return total & 0xFFFFFFFFFFFFFFFF, unknown
 
-    def prepare_read(self, address, size, unknown):
+    def prepare_read(self, address, size, unknown, at=None):
+        """Makes what a read gets known or unknown. at: the machine's, where address() gave the address."""
         rva = address - self.image.base
         if not unknown and rva in self.image.imports and size == 8:
             self.ctx.setConcreteMemoryValue(MemoryAccess(address, 8), IMPORTS + rva)
@@ -355,11 +363,17 @@ class Machine:
         if not unknown and self.image.is_constant(rva):
             self.ctx.setConcreteMemoryAreaValue(address, self.image.data[rva : rva + size])
             return
+        noted = None
         for a in byte_range(address, size):
             on_stack = not unknown and abs(a - STACK) < 0x1000000
             if on_stack and a in self.known:
                 continue
-            self.ctx.symbolizeMemory(MemoryAccess(a, CPUSIZE.BYTE))
+            variable = self.ctx.symbolizeMemory(MemoryAccess(a, CPUSIZE.BYTE))
+            if at is not None:
+                if at is not noted:
+                    self.loads_from.append((at[0], address, size, not unknown, at[1]))
+                    noted = at
+                self.byte_of[variable.getId()] = len(self.loads_from) - 1, a - address
             if on_stack:
                 self.known.add(a)
 
@@ -398,7 +412,7 @@ class Machine:
                 continue
             address, unknown = self.address(insn, op.mem)
             if op.access & 1 or not op.access:
-                self.prepare_read(address, op.size, unknown)
+                self.prepare_read(address, op.size, unknown, self.at)
             if op.access & 2 and not unknown:
                 stores.append((address, op.size))
         if insn.mnemonic in LEAVES:
@@ -762,6 +776,22 @@ class Machine:
         if node.getType() == AST_NODE.VARIABLE and offset is not None and not is_chunk_call(self.image, insn):
             self.returned[node.getSymbolicVariable().getId()] = offset
 
+    def load_of(self, node):
+        """Of loads_from, the one that gave all bytes of a 64-bit node, as they were in memory, or None."""
+        ast = self.ctx.getAstContext()
+        variables = {v.getSymbolicVariable().getId(): v for v in ast.search(node, AST_NODE.VARIABLE)}
+        if len(variables) != 8 or not all(v in self.byte_of for v in variables):
+            return None
+        places = sorted((*self.byte_of[v], v) for v in variables)
+        number = places[0][0]
+        if [p[:2] for p in places] != [(number, k) for k in range(8)] or self.loads_from[number][2] != 8:
+            return None
+        whole = ast.concat([variables[v] for _, _, v in reversed(places)])
+        if whole.evaluate() != node.evaluate():
+            return None
+        _, state, _ = self.ctx.getModel(ast.distinct(node, whole), True)
+        return self.loads_from[number] if state == SOLVER_STATE.UNSAT else None
+
     @contextlib.contextmanager
     def trying_values(self):
         """While variables are given values to evaluate expressions with: all is as before after it.
@@ -790,6 +820,85 @@ class Machine:
                 self.ctx.setConcreteMemoryValue(a, value)
                 if expression is not None:
                     self.ctx.assignSymbolicExpressionToMemory(expression, MemoryAccess(a, CPUSIZE.BYTE))
+
+    def values(self, node, most, allowed):
+        """All values of an expression where the path was taken, or None where there are more than
+        most, one that is not allowed(value), or the solver gave up."""
+        if not node.isSymbolized():
+            return [node.evaluate()] if allowed(node.evaluate()) else None
+        ast = self.ctx.getAstContext()
+        found, path = [], self.related(node)
+        while len(found) <= most:
+            others = [ast.distinct(node, ast.bv(v, node.getBitvectorSize())) for v in found]
+            query = [*path, *others, ast.equal(node, node)]
+            model, state, _ = self.ctx.getModel(ast.land(query) if len(query) > 1 else query[0], True)
+            if state == SOLVER_STATE.UNSAT:
+                return found
+            if state != SOLVER_STATE.SAT:
+                # One condition of the path, as that a loop left, can be enough, and allows more
+                # at most; what the rest says of other values can be too much for the solver.
+                if any(self.ctx.getModel(ast.land([condition, *others]), True)[1] == SOLVER_STATE.UNSAT for condition in path if others):
+                    return found
+                return None
+            for number, value in model.items():
+                self.ctx.setConcreteVariableValue(self.ctx.getSymbolicVariable(number), value.getValue())
+            value = node.evaluate()
+            if value in found or not allowed(value):
+                return None
+            found.append(value)
+        return None
+
+    def from_elements(self, node):
+        """The loads that an expression is computed from, of loads_from, each one's address from the
+        one before it, and the first one's from what is not known (an index), or None."""
+        ast = self.ctx.getAstContext()
+        ids = lambda n: {v.getSymbolicVariable().getId() for v in ast.search(n, AST_NODE.VARIABLE)}
+
+        def loads(n):
+            """The loads that an expression needs, each after those that its address needs, or None."""
+            out = []
+            for v in ids(n):
+                if v not in self.byte_of:
+                    return None
+                if (load := self.byte_of[v][0]) not in out:
+                    out.append(load)
+            return out
+
+        order, needed = [], loads(node)
+        while needed is not None and len(needed) == 1 and len(order) < 3:
+            order.insert(0, needed[0])
+            needed = loads(self.loads_from[needed[0]][0])
+        if not order or needed == [] or self.loads_from[order[0]][3]:
+            return None
+        return order
+
+    def table_values(self, node, allowed, most=MAX_TABLE):
+        """All values of an expression that is computed from elements of read-only tables, where the
+        path allows only so many places of them, or None. A table of bytes can give the index of
+        another (as compilers do for a switch), so a load can depend on one before it."""
+        order = self.from_elements(node)
+        if order is None:
+            return None
+        first = self.loads_from[order[0]]
+        inside = lambda address, size: self.image.is_constant(address - self.image.base) and self.image.is_constant(address - self.image.base + size - 1)
+        places = self.values(first[0], most, lambda address: inside(address, first[2]))
+        if places is None:
+            return None
+        found = set()
+        for place in places:
+            for number in order:
+                where, _, size, _, _ = self.loads_from[number]
+                address = place if number == order[0] else where.evaluate()
+                if not inside(address, size):
+                    return None
+                data = self.image.data[address - self.image.base :][:size]
+                for v, (load, byte) in self.byte_of.items():
+                    if load == number:
+                        self.ctx.setConcreteVariableValue(self.ctx.getSymbolicVariable(v), data[byte])
+            if not allowed(node.evaluate()):
+                return None
+            found.add(node.evaluate())
+        return sorted(found)
 
     def entry_slots(self):
         """The stack slots that hold values that registers had at the entry: (address, size)."""

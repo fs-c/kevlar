@@ -10,7 +10,7 @@ from triton import MemoryAccess
 
 from deobf import analysis, lift, resolve
 from deobf.image import Image
-from deobf.resolver import Resolver
+from deobf.resolver import PATIENT_TIMEOUT, Resolver
 from deobf.semantics import FLAGS, GENERAL, STACK, XMM, Machine
 
 
@@ -196,6 +196,77 @@ def test_shared_piece_goes_where_a_register_says(program):
 def test_tail_call_through_a_pointer(program):
     p = program(function("f", "sub rsp, 0x28\n inc ecx\n add rsp, 0x28\nsite: jmp qword ptr [rip + pointer]") + ".data\npointer: .quad 0\n")
     assert p.targets(p.resolve("f"), "site") == (set(), "pointer")
+
+
+@pytest.mark.parametrize("body, status", [
+    ("mov rax, qword ptr [rcx]\n add rsp, 0x28\n pop rbx\nsite: jmp qword ptr [rax + 0x18]", "pointer"),  # a virtual function
+    ("mov rax, qword ptr [rcx]\n mov rax, qword ptr [rax + 8]\n add rsp, 0x28\n pop rbx\nsite: jmp rax", "pointer"),
+    ("add rsp, 0x28\n pop rbx\nsite: jmp qword ptr [rsp + 0x28]", "pointer"),  # the fifth argument
+    ("add rsp, 0x28\n pop rbx\nsite: jmp qword ptr [rsp + 8]", None),  # where the function may store
+    ("add rsp, 0x28\n pop rbx\nsite: jmp qword ptr [rsp - 0x10]", None),
+    ("add rsp, 0x28\nsite: jmp qword ptr [rcx + 0x18]", None),  # its frame is still there
+    ("add rsp, 0x30\nsite: jmp qword ptr [rcx + 0x18]", None),  # rbx is not given back
+    ("add rsp, 0x28\n pop rbx\nsite: jmp qword ptr [rcx + 8*rdx]", None),  # can be a table
+    ("lea rax, [rip + table]\n add rax, rcx\n add rsp, 0x28\n pop rbx\nsite: jmp qword ptr [rax]", None),
+    ("mov rax, qword ptr [rcx]\n add rax, 8\n add rsp, 0x28\n pop rbx\nsite: jmp rax", None),  # not what was read
+], ids=["virtual", "loaded", "argument", "home", "below", "frame", "register", "array", "table", "changed"])
+def test_tail_call_to_what_was_read(program, body, status):
+    p = program(function("f", f"push rbx\n sub rsp, 0x28\n mov rbx, rdx\n {body}") + '.section .rdata,"dr"\ntable: .quad 0, 0\n')
+    found = p.targets(p.resolve("f"), "site")
+    assert found == (set(), "pointer") if status else found[1] not in ("pointer", "proven", "import")
+
+
+SWITCH = "{0}\nother: mov eax, 9\n ret\nc0: mov eax, 1\n ret\nc1: mov eax, 2\n ret\nc2: mov eax, 3\n ret"
+TABLES = """.section .rdata,"dr"
+.p2align 3
+small: .long c0@IMGREL, c1@IMGREL, c2@IMGREL
+.p2align 3
+far: .quad c0, c1, c2
+which: .byte 2, 0, 0, 1, 2
+"""
+BASE = "lea rdx, [rip + __ImageBase]"
+
+
+@pytest.mark.parametrize("body, wanted", [
+    (f"cmp ecx, 2\n ja other\n mov eax, ecx\n {BASE}\n mov eax, dword ptr [rdx + 4*rax + small@IMGREL]\n add rax, rdx\nsite: jmp rax", {"c0", "c1", "c2"}),
+    ("cmp ecx, 1\n ja other\n mov eax, ecx\n lea rdx, [rip + far]\nsite: jmp qword ptr [rdx + 8*rax]", {"c0", "c1"}),
+    (f"cmp ecx, 3\n ja other\n mov eax, ecx\n {BASE}\n movzx eax, byte ptr [rdx + rax + which@IMGREL]\n mov eax, dword ptr [rdx + 4*rax + small@IMGREL]\n add rax, rdx\nsite: jmp rax", {"c0", "c1", "c2"}),
+    (f"cmp ecx, 2\n ja other\n mov eax, ecx\n {BASE}\n movzx eax, byte ptr [rdx + rax + which@IMGREL]\n mov eax, dword ptr [rdx + 4*rax + small@IMGREL]\n add rax, rdx\nsite: jmp rax", {"c0", "c2"}),
+    (f"{BASE}\nagain: add r9, 8\n add r10, 8\n sub rcx, 3\n cmp rcx, 3\n jae again\n mov eax, dword ptr [rdx + 4*rcx + small@IMGREL]\n add rax, rdx\nsite: jmp rax", {"c0", "c1", "c2"}),
+    (f"mov eax, ecx\n {BASE}\n mov eax, dword ptr [rdx + 4*rax + small@IMGREL]\n add rax, rdx\nsite: jmp rax", None),  # no bound
+    ("cmp ecx, 40\n ja other\n mov eax, ecx\n lea rdx, [rip + far]\nsite: jmp qword ptr [rdx + 8*rax]", None),  # past the table
+], ids=["small", "far", "two", "part", "loop", "unbounded", "past"])
+def test_jump_table(program, body, wanted):
+    p = program(function("f", SWITCH.format(body)) + TABLES)
+    found = p.targets(p.resolve("f"), "site")
+    if wanted is None:
+        assert found[1] not in ("pointer", "proven", "import")
+        return
+    assert found == (wanted, "proven")
+    code, text = p.check_units("f")
+    assert code == 0, text
+
+
+@pytest.mark.parametrize("enough", [True, False])
+def test_solver_gets_longer_to_show_that_there_are_no_more_targets(program, monkeypatch, enough):
+    """Here it needs no longer, so what it gives in the time that it has at first is made worse."""
+    targets = Machine.targets
+
+    def slow(machine, node):
+        found, status = targets(machine, node)
+        needs = PATIENT_TIMEOUT if enough else PATIENT_TIMEOUT + 1
+        return (found, "solver gave up") if status == "proven" and len(found) == 2 and machine.timeout < needs else (found, status)
+
+    monkeypatch.setattr(Machine, "targets", slow)
+    monkeypatch.setattr(Machine, "few_targets", lambda machine, node: None)
+    p = program(function("f", "lea rax, [rip + one]\n lea rdx, [rip + two]\n test rcx, rcx\n cmovne rax, rdx\nsite: jmp rax\none: mov eax, 1\n ret\ntwo: mov eax, 2\n ret"))
+    resolver = Resolver(p.image, 500)
+    resolver.explore([p.symbols["f"]])
+    (targets, status), = resolver.jump_results().values()
+    if enough:
+        assert (targets, status) == ([p.symbols["one"], p.symbols["two"]], "proven")
+    else:
+        assert status == "solver gave up"
 
 
 def test_trying_values_changes_nothing(program):
