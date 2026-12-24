@@ -14,8 +14,9 @@ depend on how busy the machine is: record does everything --repeat times (2), an
 results differ, the site is unstable, which compare counts but does not judge.
 
 compare says what NEW lost and gained against OLD. There is no ground truth for the samples, so
-  conflict   both are proven and cannot both be right, check-lift finds a new difference, or a
-             run of the function (trace) went where NEW rules it out
+  conflict   both are proven and cannot both be right, check-lift finds a new difference, a run
+             of the function (trace) went where NEW rules it out, or what read makes of it does
+             something else (check-read; only recorded for quick)
   lost       proven before and now open, wider, or not reached; or the function no longer finishes
   gained     the other way around: worth checking, as a wrong proof looks like this too
   slower     by more than half and 5 s
@@ -68,7 +69,7 @@ def run(code, limit, *arguments):
     return done.returncode, done.stdout, time.time() - started
 
 
-def look_at(code, path, rva, limit, lift_jobs):
+def look_at(code, path, rva, limit, lift_jobs, reads=False):
     """What deobf finds in one function."""
     parallel = ["--jobs", lift_jobs] if lift_jobs > 1 and '"--jobs"' in (code / "deobf/check_lift.py").read_text(encoding="utf-8") else []
     with tempfile.TemporaryDirectory() as directory:
@@ -80,6 +81,7 @@ def look_at(code, path, rva, limit, lift_jobs):
         sites = {s: [j["status"], sorted(j["targets"])] for kind in ("jumps", "indirect_calls") for s, j in found[kind].items()}
         status, text, lift_seconds = run(code, limit, "check-lift", "--trials", "4", *parallel, path, out, rva)
         traced = trace(code, path, out, rva, Path(directory) / "run.json") if (code / "deobf/trace.py").exists() else None
+        read = check_read(code, path, out, rva) if reads and (code / "deobf/check_read.py").exists() else None
     # A unit that differs after reading an undefined flag is not a mistake (see check_lift.py).
     differ = [m.group(1) for m in re.finditer(r"^([tc]_[0-9a-f]+) \((?!.*\[reads undefined)", text, re.M)]
     checked = re.search(r"(\d+) checked in", text)
@@ -87,7 +89,7 @@ def look_at(code, path, rva, limit, lift_jobs):
     return {
         "finished": True, "seconds": round(seconds, 1), "blocks": len(found["leaders"]), "sites": sites, "one_way": found["one_way"],
         "lift": {"exit": status, "checked": int(checked.group(1)) if checked else 0, "differ": sorted(set(differ)), "seconds": round(lift_seconds, 1)},
-        **({"trace": traced} if traced else {}),
+        **({"trace": traced} if traced else {}), **({"read": read} if read else {}),
     }
 
 
@@ -102,6 +104,15 @@ def trace(code, path, jumps, rva, out):
         return {"wrong": [], "ran": 0, "failed": text.strip().splitlines()[-1:]}
     said = json.loads(text)
     return {"wrong": sorted(w["site"] for w in said["wrong_targets"] + said["wrong_one_way"]), "ran": len(json.loads(out.read_text(encoding="utf-8"))["targets"])}
+
+
+def check_read(code, path, jumps, rva):
+    """How runs of what read makes of the function compare: {"same": how many, "differ": how many}, or
+    {"failed": why}."""
+    status, text, _ = run(code, 120, "check-read", "--runs", "40", path, jumps, rva)
+    if status not in (0, 1) or not (ends := re.search(rf"^{rva}: (.*)$", text, re.M)):
+        return {"failed": "timeout" if status is None else text.strip().splitlines()[-1:]}
+    return {what: int(m[1]) if (m := re.search(rf"(\d+) {what}\b", ends[1])) else 0 for what in ("same", "differ")}
 
 
 def merge(runs):
@@ -126,7 +137,7 @@ def record(args):
     work.sort(key=lambda w: -known.get(f"{w[0]} {w[2]}", {}).get("seconds", 1e9))
     runs = collections.defaultdict(list)
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
-        futures = {pool.submit(look_at, code, path, rva, args.limit or LIMITS[args.set], 1 if args.set == "quick" else 6): (name, rva) for _ in range(args.repeat) for name, path, rva in work}
+        futures = {pool.submit(look_at, code, path, rva, args.limit or LIMITS[args.set], 1 if args.set == "quick" else 6, args.set == "quick"): (name, rva) for _ in range(args.repeat) for name, path, rva in work}
         for number, future in enumerate(concurrent.futures.as_completed(futures), 1):
             name, rva = futures[future]
             runs[f"{name} {rva}"].append(future.result())
@@ -144,6 +155,7 @@ def record(args):
           f"{sum(f['lift']['checked'] for f in functions if f['finished'])} units checked, "
           f"{sum(len(f['lift']['differ']) for f in functions if f['finished'])} differ; "
           f"{sum(f.get('trace', {}).get('ran', 0) for f in functions)} jumps ran, {sum(len(f.get('trace', {}).get('wrong', ())) for f in functions)} of them where they cannot; "
+          f"read: {sum(bool(f.get('read', {}).get('same')) for f in functions)} functions do the same, {sum(bool(f.get('read', {}).get('differ')) or 'failed' in f.get('read', {}) for f in functions)} not; "
           f"{sum(len(f['unstable']) for f in functions)} unstable sites")
     return 0
 
@@ -200,6 +212,11 @@ def compare(old, new):
             out.append(("conflict", key, f"trace: {' '.join(sorted(worse))} went where resolve rules it out"))
         if "failed" in now and "failed" not in before:
             out.append(("lost", key, f"trace does not finish: {now['failed']}"))
+        before, now = a.get("read", {}), b.get("read", {})
+        if now.get("differ") and not before.get("differ"):
+            out.append(("conflict", key, "check-read: what read makes of it does something else"))
+        if "failed" in now and "failed" not in before:
+            out.append(("lost", key, f"check-read: {now['failed']}"))
         if a["lift"]["exit"] == 0 and b["lift"]["exit"] not in (0, 1):
             out.append(("lost", key, "check-lift does not finish"))
         if b["seconds"] > 1.5 * a["seconds"] + 5:

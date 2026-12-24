@@ -42,6 +42,7 @@ usage. The other modules are what the commands share:
 | `structs`      | C structures with the offsets of their fields, for `read`                     |
 | `show`         | C-like code from LLVM IR, for `read`                                          |
 | `trace`        | running functions in Unicorn, and where their jumps went                      |
+| `check_read`   | running what `read` wrote next to the function                                |
 
 ## Programs and their imports
 
@@ -709,6 +710,21 @@ either side of the comparisons in it. What is left can be as short as this, of 8
 
 A comparison with a hash that can be solved is written as what it asks for: `hash(n) == 0x5bd1...`
 as `n == 5`. Any other stays, and shows as arithmetic.
+
+### check-read
+
+`read` presumes, so what it writes can be wrong. `check-read` compiles it, runs it and the function's
+own code in Unicorn from the same random registers and memory, and compares the calls with their
+arguments, the results, and what is left in memory outside the function's frame:
+
+```sh
+mise exec -- python -m deobf check-read samples/service-e.unpacked.exe jumps.json 0x335ca21
+```
+
+Callees do not run: both sides get the same made-up values from them. A run that faults, or goes past
+a jump that `resolve` left open, says nothing, and random values do not meet the hash tests that
+`read` presumes to fail, so it does not check those. Functions with instructions like `cpuid` are
+left out. `tests/baseline.py` does this for each function of the quick set.
 
 ## check-frame
 
