@@ -121,3 +121,10 @@ def test_a_hash_of_a_part_is_not_a_few_values(part, holds):
     expressions = linear.Expressions(locals.split_function(out, "sub_1000")[1], lambda v: True)
     for x in (0, 1, 2, 3, 5, 77, 2**32 + 5, 2**40 + 5, 2**63 + 1, 2**64 - 1):
         assert expressions.value(expressions.order(value)[0], value, {"%rcx": x}) == holds(x), x
+
+
+def test_bound_of_a_hash():
+    """LLVM writes `h == 0 || h == 1` as `h < 2`: the hash of 5 is made to be 1 here."""
+    body = HASH.replace("%x", "%rcx") + f"  %j = sub i64 %i, {hashed(5) - 1 - (2**64 if hashed(5) >> 63 else 0)}\n  %z = icmp ult i64 %j, 2\n  %y = zext i1 %z to i64\n  %r = add i64 %rcx, %y\n"
+    out, _ = decided(body, "ret i64 %r")
+    assert "icmp eq i64 %rcx, 5" in out and "mul" not in out

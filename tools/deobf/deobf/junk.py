@@ -31,6 +31,7 @@ def tests(ir, name, presumed, spare=()):
     """(the IR with what the tests of hashes ask for, how many); adds to presumed, {block: values}."""
     before, lines, after = split_function(ir, name)
     out, changed, block, tag = [], 0, "entry", next(SERIAL)
+    lines = apart(lines, hashed.Tests(lines, spare), tag)
     hashes = hashed.Tests(lines, spare)
     expressions = Expressions(lines, lambda v: bool(hashes.meaningless(v)))
     home, at = {}, "entry"  # {phi: its block}
@@ -81,6 +82,23 @@ def tests(ir, name, presumed, spare=()):
     if starts:
         out = placed(out, starts, ends)
     return before + "\n".join(out) + "\n" + after, changed
+
+
+def apart(lines, hashes, tag):
+    """The lines with `h == 0 || h == 1` where LLVM made `h < 2` of that, for hashes."""
+    out = []
+    for line in lines:
+        m = re.match(r"\s+(%[\w.$-]+) = icmp (ult|ugt) i64 (\S+), ([1-4])$", line)
+        if not m or not (hashes.hashed(m[3]) or hashes.twisted(m[3])):
+            out.append(line)
+            continue
+        last = "false"
+        for k in range(int(m[4]) + (m[2] == "ugt")):
+            p = f"%apart{tag}.{m[1][1:]}.{k}"
+            out += [f"  {p}.is = icmp eq i64 {m[3]}, {k}", f"  {p} = or i1 {last}, {p}.is"]
+            last = p
+        out.append(f"  {m[1]} = xor i1 {last}, {'true' if m[2] == 'ugt' else 'false'}")
+    return out
 
 
 SEARCH = True  # off for what must not take long
