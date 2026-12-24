@@ -66,6 +66,10 @@ class Tests:
             out += bool(m) and BIG <= int(m[1]) % 2**64 <= 2**64 - BIG
         return out
 
+    def twisted(self, root):
+        """Whether a product of two values is in what a value comes from, as x * rol(x, 32)."""
+        return any(re.match(r"mul (?:nuw |nsw )*i64 %\S+, %", self.definitions.get(v, "")) for v in self.under(root)[0])
+
     def hashed(self, *roots, deep=False):
         return self.factors(*roots, deep=deep) >= FACTORS
 

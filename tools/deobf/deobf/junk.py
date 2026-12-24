@@ -157,7 +157,7 @@ def ask(lines, hashes, home):
             continue
         leaves = hashes.under(m[4], m[5])[1]
         # One factor is enough next to a number that the protector made up: hashed.py may have solved a part.
-        partly = hashes.factors(m[4]) and hashed.patternless(m[5], int(m[3]))
+        partly = hashes.factors(m[4]) and hashed.patternless(m[5], int(m[3])) or hashes.twisted(m[4])
         if partly or hashes.hashed(m[4], m[5]) or any(v in home and hashes.carries_hash(v, set()) for v in leaves):
             way = Way(hashes, home, (m[4], m[5], int(m[3])))
             if not way.lost:

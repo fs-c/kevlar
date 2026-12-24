@@ -44,7 +44,10 @@ class Conditions:
 
     def of(self, v, parsed, operands):
         if parsed is None:
-            return None
+            if not re.match(r"(phi|freeze) i1 |(load|call) i1\b", self.definitions.get(v, "")):
+                return None
+            self.simple[v] = 0, 1
+            return frozenset({v})
         found = [self.atoms.get(o) for o in operands]
         if None not in found:
             union = frozenset().union(*found)
@@ -85,8 +88,7 @@ class Conditions:
     def bits(self, a, prefix, out):
         """A condition as an i1."""
         e = self.definitions[a]
-        width = self.expressions.parse(a)[2]
-        if width == 1:
+        if self.expressions.width_of(a) == 1:
             return a
         m = OPERATION.match(e)
         if f"{prefix}" not in out.names:

@@ -18,7 +18,7 @@ from pathlib import Path
 import pefile
 from capstone import x86_const as cx
 
-from . import abi, adders, analysis, junk, lift, linear, locals, plugin, proved, show, structs, tables
+from . import abi, adders, analysis, junk, lift, linear, locals, plugin, proved, sets, show, structs, tables
 from .image import Image
 from .semantics import CALLEE_SAVED, FLAGS, GENERAL, IMPORTS
 
@@ -257,7 +257,8 @@ def consistent(start, name):
 def settle(ir, name, presumed, spare, doubts=None):
     """The IR after the steps that make room for each other, until none changes it."""
     steps = (lambda ir: locals.to_frame(ir, name, RSP, doubts), lambda ir: locals.reloads(ir, name, RSP),
-             lambda ir: junk.tests(ir, name, presumed, spare), lambda ir: tables.choices(ir, name), lambda ir: adders.sums(ir, name),
+             lambda ir: sets.conditions(ir, name), lambda ir: junk.tests(ir, name, presumed, spare), lambda ir: tables.choices(ir, name),
+             lambda ir: adders.sums(ir, name),
              lambda ir: adders.copies(ir, name), lambda ir: linear.simplify(ir, name), lambda ir: proved.simplify(ir, name))
     return run(ir, steps * ROUNDS, len(steps))
 
@@ -265,7 +266,7 @@ def settle(ir, name, presumed, spare, doubts=None):
 def finish(ir, name, presumed, spare):
     """The IR with local variables in place of the frame, and without what they leave of no use."""
     steps = (lambda ir: locals.split(ir, name, RSP), lambda ir: linear.simplify(ir, name), lambda ir: junk.tests(ir, name, presumed, spare),
-             lambda ir: junk.arguments(ir, name), lambda ir: junk.result(ir, name), lambda ir: junk.choices(ir, name), lambda ir: tables.choices(ir, name), lambda ir: linear.comparisons(ir, name),
+             lambda ir: junk.arguments(ir, name), lambda ir: junk.result(ir, name), lambda ir: junk.choices(ir, name), lambda ir: sets.conditions(ir, name), lambda ir: tables.choices(ir, name), lambda ir: linear.comparisons(ir, name),
              lambda ir: proved.simplify(ir, name))
     return run(ir, steps * 3, len(steps))
 
