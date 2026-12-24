@@ -1,8 +1,10 @@
 """What conditions of a single value ask for (sets.py)."""
 
+import re
+
 import pytest
 
-from deobf import linear, locals, sets
+from deobf import linear, locals, plugin, sets
 
 
 def rewritten(body, root="%z"):
@@ -78,3 +80,14 @@ def test_condition_with_a_single_bit():
         for rdx in (0, 1, 2**63, 2**64 - 1):
             given = {"%rcx": rcx, "%rdx": rdx}
             assert a.value(a.order("%z")[0], "%z", given) == b.value(b.order("%z")[0], "%z", given) == (rcx > (rdx >> 63))
+
+
+@pytest.mark.parametrize("body", [
+    "  %b = trunc i64 %rcx to i8\n  %c = add i8 %b, -1\n  %d = icmp ne i8 %c, 126\n  %e = add i8 %b, -127\n  %f = icmp uge i8 %c, %e\n  %z = and i1 %d, %f",  # 0, or above 0x7f
+    "  %b = trunc i64 %rcx to i8\n  %c = icmp ugt i8 %b, 47\n  %d = icmp ult i8 %b, 58\n  %e = and i1 %c, %d\n  %z = xor i1 %e, true",  # no digit
+])
+def test_range_of_a_byte(body):
+    out, changed = rewritten(body)
+    assert changed and agrees(body, out, range(300))
+    again = plugin.optimize(out, outline=False)
+    assert len(re.findall(" = icmp ", again)) == 1 and sets.conditions(again, "sub_1000")[1] == 0  # and it stays

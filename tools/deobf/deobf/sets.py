@@ -38,7 +38,7 @@ def cuts(expressions, root):
                     below.append(o)
         level = below
         for v in below:
-            if expressions.width_of(v) in (32, 64):
+            if expressions.width_of(v) in (8, 32, 64):
                 operations, bits = [], []
                 for w in expressions.order(root, (v,))[0]:
                     of = [o for o in expressions.parse(w)[1] if o.startswith("%")]
@@ -105,15 +105,17 @@ def wanted(expressions, root):
             if cases[known] is None:
                 break
         else:
-            if any(numbers for _, numbers, _ in cases.values()):
+            # A range is two operations, and should not be found again.
+            if any(numbers for _, numbers, _ in cases.values()) and (len(operations) > 2 or all(how != "range" for how, _, _ in cases.values())):
                 return v, n, cases, bits
     return None
 
 
 def asks(holds, order, n):
-    """("in", numbers, whether it is so for these), or an operator of icmp with one, or None where
-    it is neither: of a condition, by the numbers to try."""
-    results = {x: holds(x) for x in order}
+    """("in", numbers, whether it is so for these), or an operator of icmp with one, or "range" with the
+    first and the one after the last, or None where it is none of these: of a condition, by the numbers to try."""
+    results = {x: holds(x) for x in (range(256) if n == 8 else order)}
+    order = sorted(results)
     true, false = [x for x in order if results[x]], [x for x in order if not results[x]]
     # A number that was tried can stand for many that were not: `(u32)x == 5` is so for 5 and 2**32 more.
     fits = lambda says, numbers: all(holds(x) == says(x) for x in related(numbers, n, random.Random(2)))
@@ -132,6 +134,18 @@ def asks(holds, order, n):
                 low, high = (middle, high) if holds(middle % 2**n) == first else (low, middle)
             if fits(lambda x: (value(x) < high) == bool(first), [low % 2**n, high % 2**n]):
                 return sign + "lt", [high % 2**n], bool(first)
+    changes = [k for k in range(1, len(order)) if results[order[k]] != results[order[k - 1]]]
+    if len(changes) == 2:
+        ends = []
+        for k in changes:
+            low, high = order[k - 1], order[k]
+            while high - low > 1:
+                middle = (low + high) // 2
+                low, high = (middle, high) if holds(middle) == results[order[k - 1]] else (low, middle)
+            ends.append(high)
+        inside = bool(results[order[changes[0]]])
+        if fits(lambda x: (ends[0] <= x < ends[1]) == inside, [*ends, ends[0] - 1, ends[1] - 1]):
+            return "range", ends, inside
     return None
 
 
@@ -139,6 +153,9 @@ def write(prefix, v, n, asked, out):
     """The i1 for what asks() says of a value; adds what computes it to out."""
     how, numbers, positive = asked
     last = "false"
+    if how == "range":
+        out += [f"  {prefix}.from = add i{n} {v}, {to_signed(-numbers[0], n)}", f"  {prefix}.in = icmp ult i{n} {prefix}.from, {to_signed(numbers[1] - numbers[0], n)}"]
+        last, numbers = f"{prefix}.in", ()
     for k, x in enumerate(numbers):
         out += [f"  {prefix}.{k}.is = icmp {'eq' if how == 'in' else how} i{n} {v}, {to_signed(x, n)}", f"  {prefix}.{k} = or i1 {last}, {prefix}.{k}.is"]
         last = f"{prefix}.{k}"

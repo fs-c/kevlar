@@ -51,6 +51,9 @@ def signed(n):
     return n - 2**64 if n >= 2**63 else n
 
 
+FOLDED = r"getelementptr (?:inbounds |nuw |nusw )*\(i8, ptr @ram, i64 (-?\d+)\)"
+
+
 class Addresses:
     """The addresses of an optimized function as a base and a constant."""
 
@@ -84,7 +87,9 @@ class Addresses:
         """(base, terms, constant) of a pointer."""
         if p not in self.places:
             self.places[p] = p, (), 0
-            m = re.match(r"getelementptr (?:inbounds |nuw |nusw )*(\[\d+ x i8\]|i\d+), ptr (\S+), (?:i64 0, )?i64 (\S+)$", self.definitions.get(p, ""))
+            if m := re.fullmatch(FOLDED, p):  # LLVM adds constants to the base where it can
+                self.places[p] = "@ram", (), int(m[1])
+            m = re.match(rf"getelementptr (?:inbounds |nuw |nusw )*(\[\d+ x i8\]|i\d+), ptr ({FOLDED.replace('(-', '(?:-')}|\S+), (?:i64 0, )?i64 (\S+)$", self.definitions.get(p, ""))
             if m:
                 base, terms, constant = self.pointer(m[2])
                 more, by = self.integer(m[3])

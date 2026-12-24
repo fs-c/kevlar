@@ -108,6 +108,7 @@ class Printer:
         self.flow()
         self.memo, self.types_of, self.labels, self.taken = {}, {}, set(), set()
         self.open = None
+        self.taken |= {self.argument(f"%{v}") for v in lift_arguments}
         self.type_locals()
         self.plan()
 
@@ -238,6 +239,13 @@ class Printer:
     def parameters(self):
         text = self.types.get(int(self.name[4:], 16)) if self.name.startswith("sub_") else None
         return [p.strip() for p in text.strip("()").split(",")] if text else []
+
+    def argument(self, v):
+        """The name of a parameter: that of its type, or its register."""
+        params = self.parameters()
+        number = lift_arguments.index(v[1:]) if v[1:] in lift_arguments else len(params)
+        m = re.search(r"[\s*](\w+)$", params[number]) if number < len(params) else None
+        return m[1] if m else v[1:]
 
     def type_locals(self):
         self.locals = {v: None for v, op in self.ops.items() if op.kind == "local"}
@@ -372,6 +380,10 @@ class Printer:
                     weight[key] = 1 + sum(weight.get(v, 1) for v in self.operands(key) if v in self.inline)
                     if weight[key] > MOST and key in self.inline and self.ops[key].kind not in ("address",):
                         self.inline.discard(key)
+        for key in wanted:  # what is compared with both ends of a range is written twice
+            op = self.ops[key]
+            if op.kind == "icmp" and (found := self.range_of(op.extra, *op.args, op.type)):
+                self.inline.discard(found[0])
         self.variables = {}
         for v in (v for keys in self.blocks.values() for v in keys if v in wanted and v.startswith("%")):
             if v not in self.inline and self.ops[v].kind != "local":
@@ -488,7 +500,7 @@ class Printer:
             text = self.constant(v, t)
             return text, 9 if text.startswith("-") else ATOM
         if v not in self.ops:
-            return v[1:], ATOM
+            return self.argument(v), ATOM
         if v in self.locals:
             return self.pointer(v), 11
         if v not in self.inline:
@@ -553,6 +565,41 @@ class Printer:
             return {"BOOLEAN": 8, "NTSTATUS": 32}.get(SIGNATURES.get(op.extra[0], ("",))[0], 64)
         return int(op.extra[1:]) if op and op.kind == "zext" else 64
 
+    def exact(self, v, least, t, signed=True):
+        """A value where it matters that arithmetic on a u8 or u16 is done as int in C."""
+        op, bits = self.ops.get(v), width(t) * 8
+        if op and v in self.inline and op.kind == "binary" and bits < 32 and op.extra in ("add", "sub", "mul", "shl"):
+            return f"(u{bits})({self.text(v, 0, t)})"
+        return self.text(v, least, t, signed)
+
+    def range_of(self, how, a, b, t):
+        """(x, first, last, whether x is one of these) for x - first < number, or None if it is no such test."""
+        op, bits = self.ops.get(a), int(t[1:]) if re.fullmatch(r"i\d+", t) else 0
+        if how not in ("ult", "ule", "ugt", "uge") or not op or op.kind != "binary" or op.extra != "add" or a not in self.inline:
+            return None
+        if not all(re.fullmatch(r"-?\d+", n) for n in (op.args[1], b)):
+            return None
+        first, inside = -int(op.args[1]) % 2**bits, how in ("ult", "ule")
+        last = first + int(b) % 2**bits - (how in ("ult", "uge"))
+        if last >= 2**bits:  # goes round: the numbers that are left are a range
+            first, last, inside = last + 1 - 2**bits, first - 1, not inside
+        return (op.args[0], first, last, inside) if 0 <= first <= last < 2**bits - 1 else None
+
+    def between(self, how, a, b, t):
+        """(`x >= 1 && x <= 0x7f` for x - 1 < 0x7f, how tightly it binds), or None if it is no range."""
+        found = self.range_of(how, a, b, t)
+        if not found or found[0] in self.inline:
+            return None
+        v, first, last, inside = found
+        x, number = self.text(v, 8, t), lambda n: self.constant(str(n), t, False)
+        if first == last:
+            return f"{x} {'==' if inside else '!='} {number(first)}", 6
+        if first == 0:
+            return f"{x} {'<=' if inside else '>'} {number(last)}", 7
+        if inside:
+            return (f"{x} >= {number(first)}" if first > 1 else f"{x} != 0") + f" && {x} <= {number(last)}", 3
+        return (f"{x} < {number(first)}" if first > 1 else f"{x} == 0") + f" || {x} > {number(last)}", 2
+
     def condition(self, v, negate=False, least=0):
         """A condition, or its opposite."""
         op = self.ops.get(v)
@@ -581,8 +628,10 @@ class Printer:
                 text = ("!" if how == "eq" else "") + self.text(a, 11, op.type)
                 binds = 11
             else:
+                if between := self.between(how, a, b, op.type):
+                    return f"({between[0]})" if between[1] < least else between[0]
                 cast = f"(s{op.type[1:]})" if signed and not (left and left.kind == "call" and self.bits(a) == int(op.type[1:])) else ""
-                text = f"{cast}{self.text(a, 11 if cast else 8, op.type)} {COMPARE[how]} {self.text(b, 8, op.type, signed)}"
+                text = f"{cast}{self.exact(a, 11 if cast else 8, op.type)} {COMPARE[how]} {self.exact(b, 8, op.type, signed)}"
                 binds = 7 if how not in ("eq", "ne") else 6
         elif op and op.kind == "binary" and op.type == "i1" and (v in self.inline or v == self.open):
             a, b = op.args

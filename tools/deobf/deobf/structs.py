@@ -13,6 +13,7 @@ SIZES = {
     "KIRQL": 1, "KPROCESSOR_MODE": 1, "LONGLONG": 8, "ULONGLONG": 8, "ULONG64": 8, "ULONG_PTR": 8, "LONG_PTR": 8, "SIZE_T": 8, "HANDLE": 8, "PVOID": 8,
     "PWSTR": 8, "PCHAR": 8, "PWCHAR": 8, "LARGE_INTEGER": 8, "uint8_t": 1, "uint16_t": 2, "uint32_t": 4, "uint64_t": 8,
 }
+MEANT = {"SystemBuffer"}  # members of unions that drivers mean, where another comes first: MasterIrp
 OPEN = re.compile(r"\s*(typedef )?(struct|union|enum)\s*(\w+)?\s*\{?\s*$")
 CLOSE = re.compile(r"\s*\}\s*(.*?);")
 FUNCTION = re.compile(r"\s*.*?\(\s*\*\s*(\w+)(?:\[(\d+)\])?\)\(.*\);\s*(?://\s*0x([0-9a-fA-F]+))?")
@@ -57,6 +58,8 @@ def load(text):
             by = min(found.size, 8) or 1
             found = found._replace(offset=(end + by - 1) // by * by)
         end = found.offset + found.size * (found.count or 1)
+        if found.name in MEANT:
+            out[name] = [f for f in out[name] if (f.offset, f.size) != (found.offset, found.size)]
         out[name].append(found)
     return out
 

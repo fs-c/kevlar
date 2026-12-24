@@ -342,3 +342,15 @@ two:
     value = re.search(r"ret i64 (\S+)", text)[1]
     for r9 in (5, 6):
         assert expressions.value(expressions.order(value)[0], value, {"%rcx": 11, "%rdx": 13, "%r8": 17, "%r9": r9}) == 33 + 91 + (17 if r9 == 5 else 1)
+
+
+def test_what_is_shown_of_bytes_and_parameters(program):
+    p = program(function("f", "movzx eax, byte ptr [rdx + 0x18]\n sub al, 0x30\n cmp al, 9\n mov eax, 1\n ja .L\n mov eax, 2\n.L: ret"))
+    text = p.shown("f", types={"f": "DEVICE_OBJECT *device, IRP *irp"})
+    assert "rdx" not in text and "irp" in text
+    assert re.search(r"(\w+) < 0x30 \|\| \1 > 0x39", text) or re.search(r"(\w+) >= 0x30 && \1 <= 0x39", text)
+
+
+def test_address_with_a_constant_that_is_folded_into_the_base():
+    lines = ["entry:", "  %s = call i64 @at_entry.i64(i64 15)", "  %t = add i64 %s, -280", "  %p = getelementptr i8, ptr getelementptr (i8, ptr @ram, i64 40), i64 %t"]
+    assert locals.Addresses(lines, "at_entry.i64(i64 15)").slot("%p") == -240
