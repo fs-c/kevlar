@@ -21,11 +21,11 @@ import re
 import tempfile
 from pathlib import Path
 
-from . import plugin, points, predicates
+from . import plugin, points, predicates, sets
 from .linear import CAST, ICMP, INTRINSIC, OPERATION, SELECT
 
 BITS, SEVERAL = 32, 26  # as points --bits and --multi-bits
-MOST = 4  # values that are written out
+MOST = points.MAX_HITS - 1  # values that are written out: the search stops at one more, so that there may be others
 LEAST_WIDTH = 48  # of what is compared: shorter ones are satisfied by chance
 CACHE = plugin.ROOT / ".build" / "searched"
 
@@ -180,8 +180,12 @@ class Question:
         if not hits:
             self.never = " and ".join(self.expression.names[i][0] for i in inputs)
         elif len(hits) <= MOST and len(inputs) == 1 and (self.hashes(node) or self.expression.expr.width(node) >= LEAST_WIDTH):
-            i = inputs[0]
-            self.found.append([(self.expression.names[i][0], self.expression.expr.width(i), x[0]) for x in hits])
+            i, some = inputs[0], [x[0] for x in hits]
+            width = self.expression.expr.width(i)
+            # One can stand for many that the search did not get to: a hash of (u32)x is that of 2**32 of them.
+            others = sets.related(some, width, random.Random(2)) - set(some)
+            alone = not any(self.expression.expr.evaluate(node, {i: x}) == value for x in others)
+            self.found.append([(self.expression.names[i][0], width, x) for x in some] if alone else None)
         else:
             self.found.append(None)
 

@@ -105,9 +105,10 @@ def test_hash_that_cannot_be_solved_is_searched(program, point):  # x * rol(x, 3
     body = "mov rax, rcx\n rol rax, 32\n imul rax, rcx\n" + HASH.format("rax") + f" movabs r10, {wanted}\n cmp rax, r10\n je .L\n lea rax, [rcx + 2]\n ret\n.L: mov eax, 1\n ret"
     p = program(function("f", body))
     ir, presumed = p.read("f")
-    assert "mul" not in ir and ("icmp eq i64 %rcx, 77" in ir if point else presumed and " br " not in ir)
-    if point:
-        same(p, "f", arguments=lambda rng: {"rcx": rng.choice([77, 78, rng.getrandbits(64)])}, trials=12)
+    if point:  # of more than one number, as the search finds one and the check another: no `rcx == 77`
+        same(p, "f", arguments=lambda rng: {"rcx": rng.choice([77, 0x8000004D, 77 << 32, 78, rng.getrandbits(64)])}, trials=30)
+    else:
+        assert "mul" not in ir and presumed and " br " not in ir
 
 
 FUNCTION = "define i64 @sub_1000(i64 %rcx, i64 %rdx, i64 %r8, i64 %r9) {{\nentry:\n{}\n  ret i64 %out\n}}\n"

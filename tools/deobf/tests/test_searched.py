@@ -105,3 +105,19 @@ def test_proofs_know_the_intrinsics_that_linear_does(name):
         given = {"%rcx": a, "%rdx": b}
         got = whole.expr.evaluate(whole.root, {whole.nodes[v]: x for v, x in given.items()})
         assert got == expressions.value(whole.operations, "%v", given)
+
+
+@pytest.mark.parametrize("part, holds", [
+    ("trunc i64 %rcx to i32", lambda x: x % 2**32 == 5),  # 5 is one of 2**32
+    ("and i64 %rcx, 1", lambda x: x % 2 == 1),  # more than the search lists
+])
+def test_a_hash_of_a_part_is_not_a_few_values(part, holds):
+    narrow = "trunc" in part
+    body = f"  %p = {part}\n" + ("  %x = zext i32 %p to i64\n" if narrow else "  %x = add i64 %p, 0\n") + HASH
+    wanted = hashed(5 if narrow else 1)
+    body += f"  %z = icmp eq i64 %i, {wanted - 2**64 if wanted >> 63 else wanted}\n  %r = zext i1 %z to i64\n"
+    out, _ = decided(body, "ret i64 %r")
+    value = re.search(r"ret i64 (\S+)", out)[1]
+    expressions = linear.Expressions(locals.split_function(out, "sub_1000")[1], lambda v: True)
+    for x in (0, 1, 2, 3, 5, 77, 2**32 + 5, 2**40 + 5, 2**63 + 1, 2**64 - 1):
+        assert expressions.value(expressions.order(value)[0], value, {"%rcx": x}) == holds(x), x
