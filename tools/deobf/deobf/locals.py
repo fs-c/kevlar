@@ -738,11 +738,14 @@ def split(ir, name, rsp, last=True):
                 given[offset] = max(given.get(offset, 0), size)
                 (filled if m[1] in ("memset", "memcpy", "memmove") else whole).add(offset)
     parts = {start for start in filled - whole}
+    found = [addresses.pointer(m[1]) for line in lines if (m := DEFINITION.match(line)) and m[2].startswith("getelementptr")]
+    indexed = {offset for base, terms, offset in found if base == "%frame" and terms}
     buffers, starts = [], sorted({*(set(given) - parts), *saved, FRAME})
     for number, (start, size) in enumerate(sorted(given.items())):
         # One of a size that is not known goes on to the next, to a saved register or to where rsp was
-        # at the entry. What only memset and memcpy get may be a part of one.
-        size = size or next((s for s in starts if s > start), start + 8) - start
+        # at the entry. What only memset and memcpy get may be a part of one, as where an index goes past it.
+        end = next((s for s in starts if s > start), start + 8)
+        size = end - start if not size or start in parts and any(start + size <= at < end for at in indexed) else size
         if buffers and start < buffers[-1][1]:
             buffers[-1][1] = max(buffers[-1][1], start + size)
         else:

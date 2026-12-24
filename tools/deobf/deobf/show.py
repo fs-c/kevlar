@@ -89,6 +89,8 @@ class Printer:
         before, lines, _ = split_function(ir, function)
         self.result_below = m[1] if (m := re.match(r"define [^@]*range\(i64 0, (\d+)\)", lines[0])) else None
         self.blocks, self.ops, self.where, self.ends = {}, {}, {}, {}
+        self.strict = False  # for compiled.py: with what a compiler needs to know, and a reader does not
+        self.unset = set()  # what is loaded from the stack before anything is written there
         block = "entry"
         lines = iter(lines)
         for line in lines:
@@ -107,6 +109,7 @@ class Printer:
                 self.ends[block] = text
                 continue
             if "@uninitialized" in text or "@llvm.lifetime" in text:
+                self.unset |= set(re.findall(r"^(%[\w.$-]+) = load", text))
                 continue
             m = re.match(r"(%[\w.$-]+) = (.*)$", text)
             key = m[1] if m else f"!{block}.{len(self.blocks[block])}"
@@ -129,6 +132,8 @@ class Printer:
         for op in self.ops.values():
             if op.kind in ("load", "store") and (found := self.address(op.args[0]))[0] == "@ram" and found[1] and (rva := self.rva(found[2])) is not None:
                 self.sizes[rva] = max(self.sizes.get(rva, 0), width(op.type))
+        # Those that have no value of their own here, only an address, are taken for arrays too.
+        self.alone_at = {self.rva(c) for op in self.ops.values() if op.kind in ("load", "store") for b, t, c in [self.address(op.args[0])] if b == "@ram" and not t}
         self.type_locals()
         self.kinds = kinds.Kinds(self, parameters_of, returns)
         self.types_of = {}  # again, by those
@@ -500,7 +505,9 @@ class Printer:
 
     def effect(self, key):
         op = self.ops[key]
-        return op.kind == "store" and key not in self.spilled or op.kind == "raw" or op.kind == "call" and not op.extra[0].startswith(("at_entry.", "left_by_call.", "llvm."))
+        if op.kind == "call":
+            return op.extra[0].startswith("llvm.mem") or not op.extra[0].startswith(("at_entry.", "left_by_call.", "llvm."))
+        return op.kind == "store" and key not in self.spilled or op.kind == "raw"
 
     def clobbers(self, key, load):
         op, other = self.ops[key], self.address(self.ops[load].args[0])
@@ -649,10 +656,28 @@ class Printer:
         fine = lambda v: self.status_merged(v) or v in self.ops and self.ops[v].kind == "call" and returns(self.ops[v].extra[0]) == "NTSTATUS"
         return any(v.startswith("%") for v in given) and all(re.fullmatch(r"\d+", v) or fine(v) for v in given)
 
+    def small_callees(self):
+        """The callees whose results all have 32 bits."""
+        name = lambda v: self.ops[v].extra[0].removesuffix(SELF)
+        calls = [v for v, op in self.ops.items() if op.kind == "call" and self.users.get(v)]
+        return {name(v) for v in calls if v in self.small} - {name(v) for v in calls if v not in self.small}
+
     def gives_small(self):
         """Whether what the function returns has 32 bits: at least one result of a callee, and numbers."""
-        given = [m[1] for b, e in self.ends.items() if b in self.order and (m := re.match(r"ret i64 (\S+)$", e))]
-        return any(v in self.small for v in given) and all(v in self.small or v.isdigit() and int(v) < 2**32 or v in self.ops and self.ops[v].kind == "zext" for v in given)
+        todo, seen, some = [m[1] for b, e in self.ends.items() if b in self.order and (m := re.match(r"ret i64 (\S+)$", e))], set(), False
+        while todo:
+            v = todo.pop()
+            op = self.ops.get(v)
+            if v in seen or v.isdigit() and int(v) < 2**32 or v in ("poison", "undef"):
+                continue
+            seen.add(v)
+            if v in self.small:
+                some = True
+            elif op and op.kind in ("phi", "select"):
+                todo += op.args[op.kind == "select" :]
+            elif not op or op.kind != "zext" and not (op.kind == "call" and op.extra[0].startswith(("sub_", "call_pointer"))) and not (op.kind == "binary" and op.extra == "and" and op.args[1].isdigit() and int(op.args[1]) < 2**32):
+                return False
+        return some
 
     def status_merged(self, v):
         """Whether what a variable takes is an NTSTATUS in some case, and a number in the others."""
@@ -693,7 +718,7 @@ class Printer:
 
     def constant(self, text, t="i64", signed=True):
         if not re.fullmatch(r"-?\d+", text):
-            return {"undef": "?", "poison": "?", "null": "0"}.get(text, text)
+            return {"undef": "uninitialized", "poison": "uninitialized", "null": "0"}.get(text, text)
         n, bits = int(text), int(t[1:]) if re.fullmatch(r"i\d+", t) else 64
         if bits == 64 and (rva := self.rva(n)) is not None:
             return self.place(rva)
@@ -701,6 +726,8 @@ class Printer:
             return str(n) if n > -10 else f"-{hex(-n)}"
         n %= 2**bits
         said = named.characters(n, bits // 8) if bits in (32, 64) else None
+        if n >= 2**64:
+            return f"((u128){hex(n >> 64)} << 0x40 | {hex(n % 2**64)})"
         return str(n) if n < 10 else hex(n) + (f' /* "{said}" */' if said else "")
 
     def place(self, rva):
@@ -708,7 +735,14 @@ class Printer:
         code = self.image.is_code(rva)
         if not code:
             self.globals[rva] = True
-        return (name or f"sub_{rva:x}") if code else "&" + (name or f"g_{rva:x}")
+        return (name or f"sub_{rva:x}") if code else ("" if self.array(rva) else "&") + (name or f"g_{rva:x}")
+
+    def array(self, rva):
+        return rva in self.sizes or rva not in self.alone_at and not self.known_kind(rva)
+
+    def known_kind(self, rva):
+        name = (self.names.get(rva) or "")
+        return name.split("!")[-1] in prototypes.KNOWN or "!" in name or self.types.get(rva) or self.kinds and self.kinds.of_global(rva)
 
     def text(self, v, least=0, t="i64", signed=True):
         """A value, in parentheses if it binds less than `least`."""
@@ -724,21 +758,23 @@ class Printer:
         constant = (constant + 2**63) % 2**64 - 2**63
         rva = self.rva(constant)
         if rva is not None:
-            parts.insert(0, "+ " + self.place(rva))
+            parts.insert(0, "+ " + ("(u64)" if parts and not self.image.is_code(rva) else "") + self.place(rva))
         elif constant or not parts:
             small = abs(constant) < 2**63
             parts.append(("- " if constant < 0 else "+ ") + self.constant(str(abs(constant) if small else constant), "i64"))
         text = " ".join(parts)
-        return (text[2:] if text.startswith("+ ") else "-" + text[2:]), 9 if len(parts) > 1 or text.startswith("-") else 10 if "*" in text else ATOM
+        return (text[2:] if text.startswith("+ ") else "-" + text[2:]), 9 if len(parts) > 1 or text.startswith("-") else 10 if "*" in text else 11 if text.startswith("&") else ATOM
 
     def access(self, p, size):
         """What is at an address."""
         base, terms, constant = self.address(p)
         if base == "@ram" and not terms and (rva := self.rva(constant)) is not None:
             place = self.place(rva)
+            if self.sizes.get(rva) == size:
+                return place + "[0]"
             return place[1:] if place.startswith("&") else f"*(u{size * 8} *){place}"
         if base == "@ram" and self.sizes.get(rva := self.rva(constant)) == size and all(f % size == 0 for f in terms.values()):
-            return f"{self.place(rva)[1:]}[{self.sum({t: f // size for t, f in terms.items()}, 0)[0]}]"
+            return f"{self.place(rva)}[{self.sum({t: f // size for t, f in terms.items()}, 0)[0]}]"
         if found := self.field(base, terms, constant, size):
             return found[0]
         if base == "@arguments" and (found := self.of_caller(terms, constant, size)):
@@ -775,6 +811,8 @@ class Printer:
         if not v.startswith("%"):
             text = self.constant(v, t)
             return text, 9 if text.startswith("-") else ATOM
+        if v in self.unset:
+            return "uninitialized", ATOM
         if v not in self.ops:
             return self.argument(v), ATOM
         if v in self.locals:
@@ -801,9 +839,14 @@ class Printer:
         if op.kind in ("ptrtoint", "inttoptr", "freeze", "bitcast"):
             return (self.pointer(op.args[0]), 9) if op.kind == "ptrtoint" else self.value(op.args[0])
         if op.kind == "zext":
+            if self.strict and op.extra != "i1":  # u32 * 8 is a u32 in C
+                return f"(u{op.type[1:]}){self.text(op.args[0], 11, op.extra)}", 11
             return self.value(op.args[0], op.extra)
         if op.kind == "sext":
-            return f"(s{op.type[1:]})(s{op.extra[1:]}){self.text(op.args[0], 11, op.extra)}", 11
+            if op.extra == "i1":
+                return f"{self.condition(op.args[0], least=3)} ? -1 : 0", 2.5
+            wide = f"s{op.type[1:]}" if op.type == "i64" else f"u{op.type[1:]}"  # a number without a sign is what it is if it is widened again
+            return f"({wide})(s{op.extra[1:]}){self.text(op.args[0], 11, op.extra)}", 11
         if op.kind == "trunc":
             if self.bits(op.args[0]) <= int(op.type[1:]):
                 return self.value(op.args[0])
@@ -876,6 +919,8 @@ class Printer:
             return text
         if v in self.inline and op.kind == "call" and op.extra[0].startswith(("llvm.s", "llvm.abs")):
             return text.removeprefix(f"(u{bits})")
+        if text.startswith(f"(u{bits})(s"):
+            return f"(s{bits})" + text[len(f"(u{bits})") :]
         return text if text.startswith(f"(s{bits})") else f"(s{bits}){text}"
 
     def range_of(self, how, a, b, t):
@@ -981,7 +1026,7 @@ class Printer:
         if name == "call_pointer":
             return f"(*{arguments[0]})({', '.join(arguments[2:])})"
         if name == "llvm.memcpy.p0.p0.i64" or name == "llvm.memmove.p0.p0.i64" or name == "llvm.memset.p0.i64":
-            return f"{name.split('.')[1]}({', '.join(arguments[:3])})"
+            return f"{'llvm_' * self.strict}{name.split('.')[1]}({', '.join(arguments[:3])})"
         if m := re.match(r"llvm\.(\w+)\.i(\d+)$", name):
             what, bits = m.groups()
             if what in ("smin", "smax", "umin", "umax", "abs"):
@@ -1011,6 +1056,8 @@ class Printer:
                 at += found[1].size
             if at == size:
                 return out
+        if v in self.unset and self.address(p)[0] in self.locals:
+            return []  # it stays what it is
         return [f"{self.access(p, size)} = {self.text(v, t=op.type)};"]
 
     def copy(self, key):
@@ -1031,15 +1078,18 @@ class Printer:
                 (a, b, c), (d, e, f) = self.address(to), self.address(source)
                 if (a, b, c + size) == self.address(copied_now[0]) and (d, e, f + size) == self.address(copied_now[1]):
                     copied = to, source, size + copied_now[2]
-                    out[-1] = f"memcpy({self.pointer(to)}, {self.pointer(source)}, {self.constant(str(copied[2]), 'i32')});"
+                    out[-1] = f"{'llvm_' * self.strict}memcpy({self.pointer(to)}, {self.pointer(source)}, {self.constant(str(copied[2]), 'i32')});"
                     continue
             copied = copied_now
             if copied and copied[2] == 16:
-                out.append(f"memcpy({self.pointer(copied[0])}, {self.pointer(copied[1])}, 0x10);")
+                out.append(f"{'llvm_' * self.strict}memcpy({self.pointer(copied[0])}, {self.pointer(copied[1])}, 0x10);")
             elif op.kind == "store":
                 out += self.store(op)
             elif op.kind == "raw":
-                out.append(f"{key + ' = ' if key.startswith('%') else ''}{op.extra};  // not understood")
+                if (m := re.match(r"call (?:\S+|\{.*?\}) @(x86_\w+)\((.*)\)", op.extra)) and not self.users[key]:
+                    out.append(f"{m[1]}({', '.join(self.text(a.split()[-1], t=a.split()[0]) for a in m[2].split(', ') if a)});")
+                else:
+                    out.append(f"{key + ' = ' if key.startswith('%') else ''}{op.extra};  // not understood")
             elif op.kind == "call" and not (key.startswith("%") and self.users[key]):
                 out.append(self.called(op) + ";")
             else:
@@ -1088,7 +1138,7 @@ class Printer:
                 if v in (number, same) and number is not None and self.one.get(same) == self.one[key]:
                     continue
                 v = number if number is not None and v == same else v
-                if self.one[key] != self.one.get(v, v) and v not in ("undef", "poison"):
+                if self.one[key] != self.one.get(v, v) and v not in ("undef", "poison") and v not in self.unset:
                     moves.append((key, v))
         out, late = [], []
         written = set()
@@ -1129,7 +1179,7 @@ class Printer:
             if loop and to == loop[1]:
                 return [*lines, "break;"], True
             self.labels.add(to)
-            return [*lines, f"goto L_{to.removeprefix('b_')};"], True
+            return [*lines, f"goto {label(to)};"], True
         more, leaves = self.tree(to, follow, loop)
         return lines + more, leaves
 
@@ -1154,6 +1204,8 @@ class Printer:
         then = outside[0] if outside else follow
         lines, _ = self.chain(block, inside, block, (block, then))
         lines, leaves = looped(lines), not outside and follow is None
+        if not self.merges(block):  # else it has one: for a jump out of a loop in this one
+            lines.insert(0, ("label", block))
         for number, b in enumerate(outside):
             more, leaves = self.tree(b, outside[number + 1] if number + 1 < len(outside) else follow, loop)
             lines += [("label", b), *more]
@@ -1190,8 +1242,9 @@ class Printer:
             if follow is not None and not (a_leaves or b_leaves):  # what is long goes on, and what is short to the end
                 short, long, no = (a, b, negate) if depth(a) <= depth(b) else (b, a, not negate)
                 if depth(long) >= DEEP and len(short) <= 3 and not depth(short) and all(isinstance(l, str) for l in short):
-                    self.labels.add(follow)
-                    out = f"goto L_{follow.removeprefix('b_')};"
+                    out = "continue;" if loop and follow == loop[0] else "break;" if loop and follow == loop[1] else f"goto {label(follow)};"
+                    if out.startswith("goto"):
+                        self.labels.add(follow)
                     return [*lines, *guarded(self.condition(m[1], no), [*short, out], False), *flat(long, out)], False
             lines += guarded(self.condition(m[1], negate), a, bool(b) and not a_leaves)
             if a_leaves:
@@ -1245,7 +1298,7 @@ class Printer:
             read = any(self.ops[k].kind == "load" and self.rva(self.address(self.ops[k].args[0])[2]) == rva and self.address(self.ops[k].args[0])[0] == "@ram" for k in self.wanted)
             notes = [("read and " if read else "") + "written here" if stored else "only read here" if sizes else "only its address is used here"]
             notes += [f"starts as {hex(starts)}"] if starts and sizes and not among else []
-            out.append(f"{kind}{'' if kind.endswith('*') else ' '}{name}{'[]' if among or not sizes else ''};  // {rva:#x}, {', '.join(notes)}")
+            out.append(f"{kind}{'' if kind.endswith('*') else ' '}{name}{'[]' if self.array(rva) else ''};  // {rva:#x}, {', '.join(notes)}")
         return ["", "// Globals, with types from how they are used here:", *out, ""] if out else []
 
     def show(self):  # the text of the whole function
@@ -1280,7 +1333,7 @@ class Printer:
             if isinstance(text, str):
                 out.append(text)
             elif text[1] in self.labels:
-                out.append(f"{text[2][:-4]}L_{text[1].removeprefix('b_')}:")
+                out.append(f"{text[2][:-4]}{label(text[1])}:")
         return "\n".join([*out, "}"]) + "\n"
 
 
@@ -1324,6 +1377,10 @@ def assigned(name, text):
     """`x += 1;` for `x = x + 1;`"""
     m = re.match(rf"{re.escape(name)} ([-+*|&^]) ([\w.]+)$", text)
     return f"{name} {m[1]}= {m[2]};" if m else f"{name} = {text};"
+
+
+def label(block):
+    return "L_" + re.sub(r"\W", "_", block.removeprefix("b_"))
 
 
 def splits(text, sign):
@@ -1370,7 +1427,8 @@ def guarded(condition, lines, more):
 def looped(lines):
     """The lines of a loop, with its condition where it has one at its start or end."""
     again = any("continue;" in (l if isinstance(l, str) else "") for l in lines)
-    if lines[-3:][1:] == ["    break;", "}"] and isinstance(lines[-3], str) and lines[-3].startswith("if (") and not again and len(lines) > 3:
+    inside = {m[1] for l in lines if isinstance(l, str) and (m := re.match(r"[A-Za-z_]\w* (?:\*)?(\w+)(?: = |;|\[)", l))}
+    if lines[-3:][1:] == ["    break;", "}"] and isinstance(lines[-3], str) and lines[-3].startswith("if (") and not again and len(lines) > 3 and not inside & set(re.findall(r"\w+", lines[-3])):
         return ["do {", *indent(lines[:-3]), f"}} while ({opposite(lines[-3][4:-3])});"]
     if lines[1:3] == ["    break;", "}"] and isinstance(lines[0], str) and lines[0].startswith("if ("):
         return [f"while ({opposite(lines[0][4:-3])}) {{", *indent(lines[3:]), "}"]

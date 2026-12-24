@@ -5,14 +5,14 @@ import json
 import pytest
 from support import function
 
-from deobf import check_read, read
+from deobf import check_read, read, show
 
 
-def checked(p, name, runs=30):
+def checked(p, name, runs=30, printed=False):
     """(how the runs ended, what differs)"""
     path = p.directory / f"{name}.json"
     jumps = p.resolve(name)
-    return check_read.check(p.image, path, jumps, p.symbols[name], runs, 1, p.directory)
+    return check_read.check(p.image, path, jumps, p.symbols[name], runs, 1, p.directory, printed)
 
 
 CALLS = """push rbx
@@ -105,3 +105,21 @@ def test_the_command(program, capsys):
     assert check_read.main(["--runs", "5", str(p.path), str(p.jumps)]) == 0
     assert "same" in capsys.readouterr().out
     assert json.loads(p.jumps.read_text(encoding="utf-8"))["entries"] == [p.symbols["f"]]
+
+
+PRINTED = "push rbx\n sub rsp, 0x20\n mov rbx, rcx\n call g\n test eax, eax\n je 3f\n xor ecx, ecx\n2:\n mov al, [rbx + rcx]\n cmp al, 0xe3\n je 3f\n movsx eax, al\n add [rip + total], eax\n inc ecx\n cmp ecx, 8\n jb 2b\n3:\n add rsp, 0x20\n pop rbx\n ret"
+
+
+@pytest.mark.parametrize("change", [None, ("(rcx + 1)", "(rcx + 2)"), ("(s8)", "")])
+def test_what_is_printed_is_checked_too(program, monkeypatch, change):
+    p, real = program(function("f", PRINTED) + G.replace("slot:", "total: .long 0, 0\nslot:")), show.Printer.show
+    if change:
+        monkeypatch.setattr(show.Printer, "show", lambda self: real(self).replace(*change))
+    ends, bad = checked(p, "f", printed=True)
+    assert bool(bad) == bool(change) and (change or ends["same"] > 10)
+
+
+def test_a_copy_to_memory_is_printed(program):  # it was dropped, as other functions of LLVM are
+    p = program(function("f", "movups xmm0, [rcx]\n movups [rdx], xmm0\n mov rax, [rcx + 0x10]\n mov [rdx + 0x10], rax\n xor eax, eax\n ret"))
+    ends, bad = checked(p, "f", printed=True)
+    assert not bad and ends["same"] > 10 and "memcpy(" in p.shown("f")

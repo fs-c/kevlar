@@ -171,3 +171,17 @@ def test_a_mask_that_is_applied_part_by_part(program):
     p = program(function("f", body))
     same(p, "f")
     assert re.search(r"return (\(u32\))?rcx & 0xfffffbc5;", p.shown("f"))
+
+
+def test_an_array_that_memmove_fills_the_start_of(program):  # and an index goes on from there
+    body = "sub rsp, 0x88\n mov [rsp + 0x80], rbx\n mov rbx, rdx\n mov rdx, rcx\n lea rcx, [rsp + 0x20]\n mov r8d, 0x10\n call copy\n mov r9, rbx\n xor eax, eax\n2:\n mov rcx, [rsp + rax * 8 + 0x20]\n add rcx, [rsp + rax * 8 + 0x28]\n mov [rsp + rax * 8 + 0x30], rcx\n inc rax\n cmp rax, r9\n jb 2b\n mov rax, [rsp + 0x58]\n mov rbx, [rsp + 0x80]\n add rsp, 0x88\n ret"
+    p = program(function("f", body) + function("copy", CALLEE))
+    text = p.shown("f", {"copy": "memmove"})
+    assert "frame" not in text and "rsp" not in text and re.search(r"u8 local_68\[0x[4-6]", text)
+
+
+def test_an_array_is_no_number(program):  # `table == 0` would compare its address
+    body = "mov rax, [rip + table]\n test rax, rax\n je 2f\n lea rax, [rip + table]\n mov rax, [rax + rcx * 8]\n add rax, [rip + one]\n2:\n ret"
+    text = program(function("f", body) + ".data\ntable: .quad 1, 2, 3\none: .quad 5\n").shown("f")
+    name = re.search(r"u64 (\w+)\[\];", text)[1]
+    assert f"{name}[0]" in text and f"{name}[rcx]" in text and not re.search(rf"\b{name}\b(?!\[)", text) and re.search(r"^u64 \w+;  //", text, re.M)

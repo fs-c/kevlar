@@ -32,10 +32,10 @@ import tempfile
 from pathlib import Path
 
 import pefile
-from unicorn import UC_ARCH_X86, UC_MODE_64, UC_HOOK_BLOCK, UC_HOOK_MEM_WRITE, UC_PROT_ALL, Uc, UcError
+from unicorn import UC_ARCH_X86, UC_MODE_64, UC_HOOK_BLOCK, UC_HOOK_MEM_WRITE, UC_PROT_ALL, UC_PROT_READ, UC_PROT_WRITE, Uc, UcError
 from unicorn import x86_const as ux
 
-from . import junk, lift, locals, show, trace
+from . import compiled, junk, lift, locals, show, trace
 from . import read as reading
 from .check_lift import CODE, PAGE, STACK, load_elf
 from .image import Image, byte_range, direct_target
@@ -43,6 +43,7 @@ from .semantics import IMPORTS, XMM
 
 EXTERNAL = 0x0E000000  # where the functions that the IR calls are, 16 bytes apart: nothing is mapped there
 RETURN = EXTERNAL - 16
+LARGEST = 0x100000  # bytes that a callee copies here
 FILLED = 0x10000  # bytes of an unwritten frame that are the same in both
 PASSED = tuple(getattr(ux, f"UC_X86_REG_{r}") for r in ("RDI", "RSI", "RDX", "RCX", "R8", "R9"))
 ARGUMENTS = ("rcx", "rdx", "r8", "r9")
@@ -58,6 +59,10 @@ define ptr @memcpy(ptr %to, ptr %from, i64 %n) noinline {{
 define ptr @memset(ptr %to, i32 %with, i64 %n) noinline {{
   %b = trunc i32 %with to i8
   call void asm sideeffect "rep stosb", "{{di}},{{al}},{{cx}},~{{memory}},~{{dirflag}}"(ptr %to, i8 %b, i64 %n)
+  ret ptr %to
+}}
+define ptr @memmove(ptr %to, ptr %from, i64 %n) noinline {{
+  call void asm sideeffect "cmpq %rsi, %rdi; jbe 1f; leaq -1(%rsi,%rcx), %rsi; leaq -1(%rdi,%rcx), %rdi; std; 1: rep movsb; cld", "{{di}},{{si}},{{cx}},~{{memory}},~{{dirflag}},~{{flags}}"(ptr %to, ptr %from, i64 %n)
   ret ptr %to
 }}
 """.format("\\A5" * 65536)
@@ -99,6 +104,24 @@ class FrameMemory(trace.RunMemory):
             return data
         low, high = max(address, self.frame.start) - address, min(address + PAGE, self.frame.stop) - address
         return data[:low] + b"\xa5" * (high - low) + data[high:]
+
+
+def fills(run, name, given):
+    """Does what a callee does that fills memory; the others do nothing."""
+    if name not in ("memcpy", "memmove", "memset") or not 0 < given[2] <= LARGEST:
+        return
+    to, source, size = given[:3]
+    data = bytes([source & 0xFF]) * size if name == "memset" else bytes(run.memory.read(run.uc, source + n) for n in range(size))
+    if not all(0 <= a < 1 << 47 or 0xFFFF800000000000 <= a < 2**64 for a in (to, to + size)):
+        return
+    for page in range(to & ~(PAGE - 1), to + size, PAGE):
+        try:
+            run.uc.mem_read(page, 1)
+        except UcError:
+            run.uc.mem_map(page, PAGE, UC_PROT_READ | UC_PROT_WRITE)
+            run.uc.mem_write(page, run.memory.page(page))
+    run.uc.mem_write(to, data)
+    run.written.update(byte_range(to, size))
 
 
 class Callees:
@@ -173,6 +196,8 @@ class Original(trace.Run):
                 self.keeps = lift.REGISTERS
             else:
                 self.calls.append((insn.rva, target, [read(r) for r in ARGUMENTS], rsp - 8))
+                name = self.callees.reader.names.get(to if to in self.image.imports else rva, "").split("!")[-1]
+                fills(self, name, self.calls[-1][2])
             self.resume = self.image.base + back, rsp
             self.uc.emu_stop()
 
@@ -206,7 +231,7 @@ def split_arguments(text):
 def build(ir, entry, directory):
     """({"segments", "symbols"} of the compiled IR, [(name, how many arguments, bits of the result)] of
     the functions that it calls, by the number that is in their address)."""
-    called, lines, ir = {}, [], locals.with_arguments(ir, f"sub_{entry:x}")
+    called, lines, ir = {}, [], locals.with_arguments(ir, f"sub_{entry:x}") if "@arguments" in ir else ir
     declared = {name.strip('"') for name in re.findall(r'^declare .*?@("[^"]+"|[\w.$-]+)\(', ir, re.M)}
     outside = {name for name in declared if not name.startswith("llvm.")}
     for line in ir.splitlines():
@@ -238,7 +263,7 @@ class Written:
 
     def __init__(self, program, called, entry, state, memory, world):
         self.called, self.state, self.world, self.memory = called, state, world, memory
-        self.calls, self.results, self.written, self.end, self.steps = [], {}, set(), None, trace.STEPS
+        self.calls, self.results, self.written, self.end, self.steps = [], {}, set(), None, 8 * trace.STEPS  # not optimized, it has more blocks
         self.uc = uc = Uc(UC_ARCH_X86, UC_MODE_64)
         memory.attach(uc)
         for address, data in program["segments"]:
@@ -300,6 +325,7 @@ class Written:
             self.results[name[4:]] = given[0]
         elif name not in QUIET and name != "x86_df":
             self.calls.append((name, given))
+            fills(self, name, given)
             value = self.world.result(len(self.calls))
         value &= (1 << bits) - 1
         uc.reg_write(ux.UC_X86_REG_RAX, value & 2**64 - 1)
@@ -309,8 +335,8 @@ class Written:
         return struct.unpack("<Q", uc.mem_read(rsp, 8))[0]
 
 
-def differences(image, want, got, results, state, one_byte=False):
-    """What a reader of the code would be wrong about. one_byte: of the result, only that says something."""
+def differences(image, names, want, got, results, state, bits=64):
+    """What a reader of the code would be wrong about. bits: of the result, how many say something."""
     out, frame = [], range(state["rsp"] - FILLED, state["rsp"] + 0x28)  # with the home space, which is the function's own
     local = lambda v: STACK <= v < STACK + 0x100000
     if got.end in STOPS:
@@ -328,7 +354,9 @@ def differences(image, want, got, results, state, one_byte=False):
             slot = reading.goes_through(image, rva)
             same = target == (image.base + rva if slot in (None, "rax") else slot + IMPORTS)
         else:
-            same = (image.imports.get(target - IMPORTS) or "").split("!")[-1] == name
+            word = lambda at: int.from_bytes(bytes(want.memory.read(want.uc, image.base + at + n) for n in range(8)), "little")
+            same = name in {(names.get(at) or "").split("!")[-1] for at in (target - IMPORTS, target - image.base)}
+            same = same or any(word(at) == target for at, known in names.items() if known and known.split("!")[-1] == name and not image.is_code(at))
         if not same:
             out.append(f"call {number + 1} is of {name}, not of {target:#x}")
             break
@@ -342,8 +370,8 @@ def differences(image, want, got, results, state, one_byte=False):
         have = {results[0]: got.uc.reg_read(ux.UC_X86_REG_RAX), **got.results} if results else {}
         for name, value in have.items():
             real = want.uc.reg_read(trace.REGISTER[name])
-            if one_byte and name == results[0]:
-                value, real = value & 0xFF, real & 0xFF
+            if name == results[0]:
+                value, real = value % 2**bits, real % 2**bits
             if value != real and not (local(value) and real in frame):
                 out.append(f"{name} is {value:#x}, not {real:#x}")
     if not out:
@@ -367,10 +395,18 @@ def points_to_frames(want, got, address, frame, local):
     return word(want) in frame and local(word(got))
 
 
-def check(image, path, jumps, entry, runs, seed, directory):
-    """({how runs ended: count}, [what differs])"""
-    reader, ir, presumed = reading.read(image, path, jumps, entry, {rva: name for rva, name in image.imports.items() if name})
-    program, called = build(ir, entry, directory)
+def check(image, path, jumps, entry, runs, seed, directory, printed=False, names=None):
+    """({how runs ended: count}, [what differs]). printed: of the code that read prints, else of its IR."""
+    reader, ir, presumed = reading.read(image, path, jumps, entry, {**{rva: name for rva, name in image.imports.items() if name}, **(names or {})})
+    bits, whole = 8 if junk.RESULT in presumed else 64, ir
+    if printed:
+        try:
+            printer = show.Printer(ir, f"sub_{entry:x}", image, reader.names)
+            printer.strict = True
+            whole, bits = compiled.to_ir(printer.show(), entry, image.base, directory, printer.small_callees(), reader.names)
+        except compiled.Uncompiled as error:
+            raise Unchecked(f"what is printed does not compile: {error}") from error
+    program, called = build(whole, entry, directory)
     results = reader.results or ["rax"]
     if "ret i64 poison" in ir or "ret i64 undef" in ir:
         results = []
@@ -391,7 +427,7 @@ def check(image, path, jumps, entry, runs, seed, directory):
             ends[want.end.split(":")[0]] += 1
             continue
         got = Written(program, called, entry, state, memory(), world).go()
-        found = differences(image, want, got, results, state, junk.RESULT in presumed)
+        found = differences(image, reader.names, want, got, results, state, bits)
         ends["differ" if found else "left open" if got.end in STOPS else "same"] += 1
         if found:
             bad.append(f"run {number}: {'; '.join(found[:3])}")
@@ -399,13 +435,13 @@ def check(image, path, jumps, entry, runs, seed, directory):
 
 
 def checked(work):
-    program, path, entry, runs, seed, keep = work
+    program, path, entry, runs, seed, keep, printed, names = work
     image, jumps = Image(program), json.loads(path.read_text(encoding="utf-8"))
     with tempfile.TemporaryDirectory() as temporary:
         directory = keep or Path(temporary)
         directory.mkdir(parents=True, exist_ok=True)
         try:
-            return entry, *check(image, path, jumps, entry, runs, seed, directory)
+            return entry, *check(image, path, jumps, entry, runs, seed, directory, printed, names)
         except Unchecked as error:
             return entry, {f"not checked: {error}": runs}, []
 
@@ -418,17 +454,20 @@ def main(argv=None):
     parser.add_argument("--runs", type=int, default=100, help="of each function (100)")
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--jobs", type=int, default=1)
+    parser.add_argument("--printed", action="store_true", help="compile the code that read prints, instead of its IR")
+    parser.add_argument("--names", type=Path, action="append", default=[], metavar="FILE", help="names of functions and globals, as for read; repeatable")
     parser.add_argument("--keep", type=Path, help="write the builds to this directory")
     args = parser.parse_args(argv)
     try:
         Image(args.program)
         jumps = json.loads(args.jumps.read_text(encoding="utf-8"))
+        names, _ = reading.load_names(args.names)
         if "analysis" not in jumps:
             raise ValueError(f"{args.jumps} is not from this version of resolve: run it again")
     except (OSError, ValueError, pefile.PEFormatError) as error:
         print(error, file=sys.stderr)
         return 2
-    work = [(args.program, args.jumps, entry, args.runs, args.seed, args.keep) for entry in args.rvas or jumps["entries"]]
+    work = [(args.program, args.jumps, entry, args.runs, args.seed, args.keep, args.printed, names) for entry in args.rvas or jumps["entries"]]
     wrong = 0
     with concurrent.futures.ProcessPoolExecutor(args.jobs) as pool:
         for entry, ends, bad in pool.map(checked, work):

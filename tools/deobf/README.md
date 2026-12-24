@@ -55,6 +55,7 @@ usage. The other modules are what the commands share:
 | `guesses`      | names that were made up from reading the output, for `read`                   |
 | `trace`        | running functions in Unicorn, and where their jumps went                      |
 | `check_read`   | running what `read` wrote next to the function                                |
+| `compiled`     | `check-read --printed`: the C that `read` prints as something that compiles   |
 
 ## Programs and their imports
 
@@ -767,22 +768,30 @@ as `n == 5`. Any other stays, and shows as arithmetic.
 
 `read` presumes, so what it writes can be wrong. `check-read` compiles it, runs it and the function's
 own code in Unicorn from the same random registers and memory, and compares the calls with their
-arguments, the results, and what is left in memory outside the function's frame. It checks the IR,
-and so not the printing, nor the types and widths that only the printing has:
+arguments, the results, and what is left in memory outside the function's frame:
 
 ```sh
 mise exec -- python -m deobf check-read samples/service-e.unpacked.exe jumps.json 0x335ca21
+mise exec -- python -m deobf check-read --printed --names names.tsv samples/service-e.unpacked.exe jumps.json 0x335ca21
 ```
 
-Callees do not run: both sides get the same made-up values from them. A run that faults, or goes past
+The first runs the IR, and so says nothing of the printing, nor of the types and widths that only
+the text has. With `--printed` it compiles the text itself (`compiled.py`), with globals as accesses
+to their addresses, which is what to go by: a `memcpy` that the printing dropped was in the IR. The
+text for that differs from what `read` writes in two things that a reader does not need: `(u64)`
+where a small number becomes a wide one, and names for copies that are no calls of a function. A
+function that uses a structure of the kernel by its fields does not compile this way.
+
+Callees do not run: both sides get the same made-up values from them, and only `memcpy`, `memmove`
+and `memset`, where they have their names, fill anything. What a function reads of a buffer that its
+callee should have filled can therefore differ with no mistake behind it. A run that faults, or goes past
 a jump that `resolve` left open, says nothing, and random values do not meet the hash tests that
 `read` presumes to fail, so it does not check those. Functions with instructions like `cpuid` are
 left out. `tests/baseline.py` does this for each function of the quick set.
 
 For a function that does nothing without proper arguments, like device control, random ones check
 little. It takes scenarios made for it: a caller that is let in, a request, what the kernel functions
-return. What `read` prints also compiles, with fields and globals as accesses to their addresses,
-which checks the printing too.
+return.
 
 ## check-frame
 
