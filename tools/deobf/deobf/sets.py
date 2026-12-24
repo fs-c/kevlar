@@ -96,20 +96,36 @@ def related(numbers, n, rng):
 
 
 def wanted(expressions, root):
-    """(value, bits, {what the single bits are: what asks() says of the value then}, those), or None."""
+    """(value, how many of its low bits, [what asks() says of these for each case of the single bits], the
+    single bits), or None."""
     for v, operations, bits in cuts(expressions, root):
-        n, cases = expressions.width_of(v), {}
-        order = sorted(tried(expressions, operations, n, random.Random(1)))
-        for known in itertools.product((0, 1), repeat=len(bits)):
-            given = dict(zip(bits, known))
-            cases[known] = asks(lambda x: expressions.value(operations, root, {**given, v: x}), order, n)
-            if cases[known] is None:
-                break
-        else:
-            # A range is two operations, and should not be found again.
-            if any(numbers for _, numbers, _ in cases.values()) and (len(operations) > 2 or all(how != "range" for how, _, _ in cases.values())):
+        whole = expressions.width_of(v)
+        for n in (whole, 32, 8) if whole == 64 else (whole,):
+            cases = asked(expressions, root, v, n, operations, bits)
+            # A range is two operations, and a part one more: what is found should not be found again.
+            shortest = 1 + (n < whole) + any(case and case[0] == "range" for case in cases or ())
+            if cases and any(numbers for _, numbers, _ in cases) and len(operations) > shortest:
                 return v, n, cases, bits
     return None
+
+
+def asked(expressions, root, v, n, operations, bits):
+    """[what asks() says of the low n bits of a value, for each case of the single bits], or None."""
+    whole, rng, cases = expressions.width_of(v), random.Random(3), []
+    order = sorted(tried(expressions, operations, n, random.Random(1)))
+
+    def holds(x):
+        # What is above the part must not matter: it is another number each time.
+        if n < whole:
+            x |= rng.choice((0, 2**whole - 1, rng.getrandbits(whole), 1 << rng.randrange(n, whole))) >> n << n
+        return expressions.value(operations, root, {**given, v: x})
+
+    for known in itertools.product((0, 1), repeat=len(bits)):
+        given = dict(zip(bits, known))
+        cases.append(asks(holds, order, n))
+        if cases[-1] is None:
+            return None
+    return cases
 
 
 def asks(holds, order, n):
@@ -181,7 +197,10 @@ def conditions(ir, name):
             if found := SHAPES[shape]:
                 v, n, cases, bits = names[found[0]], *found[1:3], [names[k] for k in found[3]]
                 prefix = f"%of{tag}.{m[1][1:]}"
-                values = [write(f"{prefix}.c{k}", v, n, asked, out) for k, asked in enumerate(cases.values())]
+                if n < expressions.width_of(v):
+                    out.append(f"  {prefix}.low = trunc i{expressions.width_of(v)} {v} to i{n}")
+                    v = f"{prefix}.low"
+                values = [write(f"{prefix}.c{k}", v, n, says, out) for k, says in enumerate(cases)]
                 for number, bit in reversed(list(enumerate(bits))):  # the last bit changes fastest
                     out.append(f"  {prefix}.b{number} = icmp ne i{expressions.width_of(bit)} {bit}, 0")
                     for k in range(0, len(values), 2):

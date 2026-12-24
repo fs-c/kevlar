@@ -550,6 +550,8 @@ def split(ir, name, rsp, last=True):
     out, whole_addresses = [], Addresses(lines, rsp)
     for line in lines:
         if "@touches_locals(" in line:
+            if out and "@touches_locals(" in out[-1]:
+                continue  # one is enough
             out += [f"  call void @touches_locals(ptr %local_{FRAME - b[0]:x})" for b in buffers]
         m = re.match(r"(\s+store i64 )(%[\w.$-]+)(, ptr (%[\w.$-]+).*)", line)
         if m and (found := whole_addresses.of_rsp(*whole_addresses.integer(m[2]))) and not found[0]:

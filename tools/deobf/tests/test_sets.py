@@ -101,3 +101,10 @@ def test_value_that_the_lowest_set_bit_is_looked_for_in():
     body = "\n".join([*lines, f"  %m = and i64 {last}, %rcx", "  %x = ashr i64 %m, 63", "  %n = sub i64 %x, %rcx", "  %o = or i64 %n, %rcx", "  %z = icmp slt i64 %o, 0"])
     out, changed = rewritten(body)
     assert changed and "icmp eq i64 %rcx, 0" in out and agrees(body, out, [0, 1, 2, 3, 64, 2**63, 2**64 - 1])
+
+
+def test_low_half_of_a_value():
+    body = "  %n = sub i64 0, %rcx\n  %l = and i64 %n, %rcx\n  %m = mul i64 %l, -4294967296\n  %z = icmp slt i64 %m, 0"  # the lowest bit that is set is one of 32
+    out, changed = rewritten(body)
+    assert changed and re.search(r"trunc i64 %rcx to i32\n.* = icmp eq i32 \S+, 0", out)
+    assert agrees(body, out, [0, 1, 2, 2**31, 2**32, 2**33 + 1, 2**63, 2**64 - 1, 7 << 32])

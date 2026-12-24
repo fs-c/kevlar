@@ -6,7 +6,7 @@ import pytest
 from obfuscate import FUNCTIONS, TRANSFORMS, arguments, obfuscate
 from support import Program, function
 
-from deobf import adders, lift, linear, locals, plugin, proved, read, structs
+from deobf import adders, lift, linear, locals, parts, plugin, proved, read, structs
 
 SIMPLE = [t for t in TRANSFORMS if t not in ("masks", "loops", "shared")]
 CASES = [(seed, name, SIMPLE) for seed in range(3) for name in FUNCTIONS]
@@ -366,3 +366,33 @@ def test_what_is_shown_of_bytes_and_parameters(program):
 def test_address_with_a_constant_that_is_folded_into_the_base():
     lines = ["entry:", "  %s = call i64 @at_entry.i64(i64 15)", "  %t = add i64 %s, -280", "  %p = getelementptr i8, ptr getelementptr (i8, ptr @ram, i64 40), i64 %t"]
     assert locals.Addresses(lines, "at_entry.i64(i64 15)").slot("%p") == -240
+
+
+def test_value_that_goes_through_merges_in_parts():
+    body = """  %c = icmp eq i64 %r8, 0
+  %a0 = trunc i64 %rcx to i8
+  %a1 = lshr i64 %rcx, 8
+  %a2 = trunc i64 %a1 to i56
+  %b0 = trunc i64 %rdx to i8
+  %b1 = lshr i64 %rdx, 8
+  %b2 = trunc i64 %b1 to i56
+  br i1 %c, label %one, label %two
+one:
+  br label %two
+two:
+  %p = phi i8 [ %a0, %entry ], [ %b0, %one ]
+  %q = phi i56 [ %a2, %entry ], [ %b2, %one ]
+  %d = icmp eq i64 %r9, 0
+  br i1 %d, label %three, label %four
+three:
+  br label %four
+four:
+  %s = phi i8 [ %p, %two ], [ 5, %three ]
+  %t = phi i56 [ %q, %two ], [ 0, %three ]
+  %s.w = zext i8 %s to i64
+  %t.w = zext i56 %t to i64
+  %t.s = shl nuw i64 %t.w, 8
+  %out = or disjoint i64 %t.s, %s.w"""
+    ir, changed = parts.joined(FUNCTION.format(body), "sub_1000")
+    text = plugin.optimize(ir, outline=False)
+    assert changed == 1 and "trunc" not in text and "shl" not in text and "%rcx" in text and "%rdx" in text
