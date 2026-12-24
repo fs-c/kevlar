@@ -489,7 +489,7 @@ def test_locals_of_one_value_are_no_arrays():
     ir = "@ram = external global [0 x i8]\ndeclare i64 @other(...)\ndeclare i64 @ObReferenceObjectByHandle(...)\n" + FUNCTION.format(body)
     fields = structs.load("struct _IRP {\n  VOID* SystemBuffer; //0x18\n};\nstruct REQUEST {\n  VOID* Process; //0x8\n};")
     text = show.Printer(ir, "sub_1000", types={0x1000: "IRP *irp"}, structs=fields, views={"SystemBuffer": "REQUEST"}).show()
-    assert "u64 object;" in text and "object = 0;" in text and "1, &object, 0)" in text and "return object;" in text
+    assert "u64 object;" in text and "object = 0;" in text and "UserMode, &object, NULL)" in text and "return object;" in text
     assert "u8 local_20[0x10];" in text and "other(local_20)" in text
     assert "->Process" in text
 

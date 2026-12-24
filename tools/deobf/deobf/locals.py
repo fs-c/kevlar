@@ -20,6 +20,7 @@ Other addresses (from memory, from calls) are taken to be elsewhere, and a calle
 more of the frame than the buffers it is given.
 """
 
+import collections
 import functools
 import itertools
 import math
@@ -93,10 +94,24 @@ class Addresses:
             if m:
                 a, b = self.integer(m[2]), self.integer(m[3])
                 if m[1] != "sub":
-                    self.memo[v] = a[0] + b[0], a[1] + b[1]
+                    self.memo[v] = self.cancelled(a[0] + b[0], a[1] + b[1])
                 elif not b[0]:
                     self.memo[v] = a[0], a[1] - b[1]
         return self.memo[v]
+
+    def cancelled(self, terms, constant):
+        """The same sum without what is in it once and taken off once: `(rsp - p) + p`."""
+        left, by, todo = collections.Counter(), constant, [(t, 1) for t in terms]
+        while todo:
+            t, sign = todo.pop()
+            if m := re.match(r"sub (?:nuw |nsw )*i64 (\S+), (%\S+)$", self.definitions.get(t, "")):
+                for v, s in ((m[1], sign), (m[2], -sign)):
+                    more, n = self.integer(v)
+                    todo += [(u, s) for u in more]
+                    by += s * n
+            else:
+                left[t] += sign
+        return (terms, constant) if any(n < 0 for n in left.values()) or +left == collections.Counter(terms) else (tuple((+left).elements()), by)
 
     def pointer(self, p):
         """(base, terms, constant) of a pointer."""
@@ -112,7 +127,7 @@ class Addresses:
                     if more:
                         return self.places[p]
                     by *= WIDTH[m[1]]
-                self.places[p] = base, terms + more, constant + by
+                self.places[p] = base, *self.cancelled(terms + more, constant + by)
         return self.places[p]
 
     def allocated(self, p):
@@ -472,7 +487,8 @@ def at_the_edge(lines, rsp):
 
 def relative(lines, rsp):
     """(the lines with addresses of the stack that go on by a constant in a loop as where they start
-    and how often they went on, how many)"""
+    and how often they went on, how many, whether some start among the arguments). The same for other
+    addresses that something is relative to: `rsp + p - buffer`, for a p that goes through buffer."""
     addresses = Addresses(lines, rsp)
     ways = {v: addresses.ways(v) for v, e in addresses.definitions.items() if e.startswith("phi ")}
 
@@ -487,6 +503,25 @@ def relative(lines, rsp):
         if base in (None, "@ram") and len(terms) == 1 and terms[0] in ways:
             return terms[0], signed(constant)
         return (base, signed(constant)) if base in ways and not terms else None
+
+    taken_off = {m[1] for e in addresses.definitions.values() if (m := re.match(r"sub (?:nuw |nsw )*i64 \S+, (%[\w.$-]+)$", e))}
+
+    def other(v):
+        """(what a phi of one way into a loop starts from, that way's constant, [step]), or None."""
+        entry, found = [], []
+        for way, _ in ways[v]:
+            base, terms, constant = addresses.pointer(way) if ways_pointer(v) else (None, *addresses.integer(way))
+            if base == "@ram" or base is None:
+                base = terms[0] if len(terms) == 1 else None
+            elif terms:
+                base = None
+            if base is None:
+                return None
+            (found if base == v else entry).append((base, signed(constant)))
+        return (*entry[0], [n for _, n in found]) if len(entry) == 1 and found and entry[0][0] in taken_off and all(n for _, n in found) else None
+
+    def ways_pointer(v):
+        return addresses.definitions[v].startswith("phi ptr")
 
     steps = {v: [step(way) for way, _ in every] for v, every in ways.items()}
     fine = {v for v, every in steps.items() if None not in every}
@@ -503,6 +538,13 @@ def relative(lines, rsp):
         by = [n for v in group for to, n in steps[v] if to and n]
         if offsets and by:  # without a step, merged() knows all the places
             starts.update(dict.fromkeys(group, (min(offsets), math.gcd(*by, *(n - min(offsets) for n in offsets)))))
+    stack, bases = dict(starts), {}
+    for v in ways:
+        if v not in starts and rsp and any(rsp in line for line in lines) and (found := other(v)):
+            bases[v], first, by = found
+            starts[v] = first, math.gcd(*by)
+            steps[v] = [(None, first) if to[0] == bases[v] else (v, to[1]) for to in (step_of(addresses, way, ways_pointer(v)) for way, _ in ways[v])]
+            groups.append({v})
     out, after, tag = [], [], next(SERIAL)
     for line in lines:
         if after and " = phi " not in line and line.startswith("  "):
@@ -517,14 +559,26 @@ def relative(lines, rsp):
             values.append(f"[ {(n - first) // unit if not to else f'%step{tag}.{to[1:]}.{n // unit}' if n else f'%times{tag}.{to[1:]}'}, %{block} ]")
         for n in {n for group in groups if m[1] in group for u in group for to, n in steps[u] if to == m[1] and n}:
             late.append(f"  %step{tag}.{v}.{n // unit} = add i64 %times{tag}.{v}, {n // unit}")
-        late += [f"  %start{tag}.{v}.rsp = call i64 {rsp}", f"  %start{tag}.{v} = add i64 %start{tag}.{v}.rsp, {first}", f"  %by{tag}.{v} = mul i64 %times{tag}.{v}, {unit}"]
+        base = f"call i64 {rsp}" if m[1] in stack else f"add i64 {bases[m[1]]}, 0" if not pointers(addresses, bases[m[1]]) else f"ptrtoint ptr {bases[m[1]]} to i64"
+        late += [f"  %start{tag}.{v}.rsp = {base}", f"  %start{tag}.{v} = add i64 %start{tag}.{v}.rsp, {first}", f"  %by{tag}.{v} = mul i64 %times{tag}.{v}, {unit}"]
         if m[2].startswith("phi ptr"):
             late += [f"  %start{tag}.{v}.p = getelementptr i8, ptr @ram, i64 %start{tag}.{v}", f"  {m[1]} = getelementptr i8, ptr %start{tag}.{v}.p, i64 %by{tag}.{v}"]
         else:
             late.append(f"  {m[1]} = add i64 %start{tag}.{v}, %by{tag}.{v}")
         out.append(f"  %times{tag}.{v} = phi i64 " + ", ".join(values))
         after += late
-    return out, len(starts), any(first >= ARGUMENTS for first, _ in starts.values())
+    return out, len(starts), any(first >= ARGUMENTS for first, _ in stack.values())
+
+
+def step_of(addresses, way, pointer):
+    """(what a value is computed from by adding a constant, that constant)"""
+    base, terms, constant = addresses.pointer(way) if pointer else (None, *addresses.integer(way))
+    return (terms[0] if terms else base), signed(constant)
+
+
+def pointers(addresses, v):
+    """Whether a value is a pointer."""
+    return bool(re.match(r"getelementptr |phi ptr|load ptr|inttoptr|select i1 \S+, ptr", addresses.definitions.get(v, "")))
 
 
 def to_frame(ir, name, rsp, doubts=None):

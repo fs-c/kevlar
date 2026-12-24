@@ -35,7 +35,7 @@ import pefile
 from unicorn import UC_ARCH_X86, UC_MODE_64, UC_HOOK_BLOCK, UC_HOOK_MEM_WRITE, UC_PROT_ALL, Uc, UcError
 from unicorn import x86_const as ux
 
-from . import lift, locals, show, trace
+from . import junk, lift, locals, show, trace
 from . import read as reading
 from .check_lift import CODE, PAGE, STACK, load_elf
 from .image import Image, byte_range, direct_target
@@ -305,8 +305,8 @@ class Written:
         return struct.unpack("<Q", uc.mem_read(rsp, 8))[0]
 
 
-def differences(image, want, got, results, state):
-    """What a reader of the code would be wrong about."""
+def differences(image, want, got, results, state, one_byte=False):
+    """What a reader of the code would be wrong about. one_byte: of the result, only that says something."""
     out, frame = [], range(state["rsp"] - FILLED, state["rsp"] + 0x28)  # with the home space, which is the function's own
     local = lambda v: STACK <= v < STACK + 0x100000
     if got.end in STOPS:
@@ -336,6 +336,8 @@ def differences(image, want, got, results, state):
         have = {results[0]: got.uc.reg_read(ux.UC_X86_REG_RAX), **got.results} if results else {}
         for name, value in have.items():
             real = want.uc.reg_read(trace.REGISTER[name])
+            if one_byte and name == results[0]:
+                value, real = value & 0xFF, real & 0xFF
             if value != real and not (local(value) and real in frame):
                 out.append(f"{name} is {value:#x}, not {real:#x}")
     if not out:
@@ -361,7 +363,7 @@ def points_to_frames(want, got, address, frame, local):
 
 def check(image, path, jumps, entry, runs, seed, directory):
     """({how runs ended: count}, [what differs])"""
-    reader, ir, _ = reading.read(image, path, jumps, entry, {rva: name for rva, name in image.imports.items() if name})
+    reader, ir, presumed = reading.read(image, path, jumps, entry, {rva: name for rva, name in image.imports.items() if name})
     program, called = build(ir, entry, directory)
     results = reader.results or ["rax"]
     if "ret i64 poison" in ir or "ret i64 undef" in ir:
@@ -383,7 +385,7 @@ def check(image, path, jumps, entry, runs, seed, directory):
             ends[want.end.split(":")[0]] += 1
             continue
         got = Written(program, called, entry, state, memory(), world).go()
-        found = differences(image, want, got, results, state)
+        found = differences(image, want, got, results, state, junk.RESULT in presumed)
         ends["differ" if found else "left open" if got.end in STOPS else "same"] += 1
         if found:
             bad.append(f"run {number}: {'; '.join(found[:3])}")

@@ -9,6 +9,9 @@ call, and of one whose low byte alone was written, that byte is shown.
 
 result(): a function that returns, on some way, what no code of it computed returns nothing.
 
+low_byte(): a function that returns some value with another low byte put into it returns that byte:
+`mov al, 1` leaves the rest of rax as it was.
+
 choices(): `x < 0 ? 0 : y` in place of the mask that a compiler makes of it.
 """
 
@@ -21,6 +24,7 @@ from . import hashed, searched
 from .linear import Expressions
 from .locals import DEFINITION, SERIAL, split_function
 
+RESULT = "result"  # among what is presumed of blocks: that of what the function returns
 OPAQUE = ("@left_by_call.", "@at_entry.")
 
 
@@ -377,6 +381,50 @@ def result(ir, name):
             lines[number] = "  ret i64 poison"
             changed += 1
     return before + "\n".join(lines) + "\n" + after, changed
+
+
+def low_byte(ir, name, presumed):
+    """(the IR of a function that returns only a byte without what is above it, 1 if so). That is one
+    that returns something with its low byte cleared or replaced on two ways, or on one if it is a
+    number of one byte on all others."""
+    before, lines, after = split_function(ir, name)
+    definitions, ways, stack, seen = definitions_of(lines), [], [m[1] for line in lines if (m := re.match(r"\s+ret i64 (\S+)$", line))], set()
+    while stack:
+        v = stack.pop()
+        if v in seen:
+            continue
+        seen.add(v)
+        e = definitions.get(v, "")
+        if e.startswith("phi "):
+            stack += re.findall(r"\[ (\S+), %", e)
+        elif (m := re.match(r"(?:shl (?:nuw |nsw )*i64 (%\S+), 8|zext (?:nneg )?i\d+ (%\S+) to i64)$", e)) and definitions.get(m[1] or m[2], "").startswith("phi "):
+            ways += [(w, bool(m[1])) for w in re.findall(r"\[ (\S+), %", definitions[m[1] or m[2]])]
+        else:
+            ways.append((v, False))
+    cleared = lambda v: re.match(r"and i(32|64) %\S+, (-256|4294967040)$|shl (?:nuw |nsw )*i64 %\S+, 8$", definitions.get(v, ""))
+
+    def kind(v, shifted):
+        if re.fullmatch(r"-?\d+", v):
+            return "byte" if 0 <= int(v) < 256 else "more"
+        e = definitions.get(v, "")
+        if m := re.match(r"or (?:disjoint )?i64 (\S+), (\S+)$", e):
+            return "put" if any(cleared(a) for a in m.groups()) else "more"
+        if shifted or cleared(v):
+            return "put"
+        return "byte" if re.match(r"zext (?:nneg )?i[1-8] ", e) or re.match(r"and i64 \S+, 255$", e) else "more"
+
+    kinds = collections.Counter(kind(*way) for way in ways)
+    if not kinds["put"] or kinds["put"] < 2 and kinds["more"]:
+        return ir, 0
+    presumed[RESULT] = {"one byte"}
+    tag = f"%low{next(SERIAL)}"
+    out = []
+    for line in lines:
+        if m := re.match(r"(\s+ret i64 )(%\S+)$", line):
+            out.append(f"  {tag}.{len(out)} = and i64 {m[2]}, 255")
+            line = f"{m[1]}{tag}.{len(out) - 1}"
+        out.append(line)
+    return before + "\n".join(out) + "\n" + after, 1
 
 
 def choices(ir, name):

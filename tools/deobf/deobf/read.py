@@ -18,7 +18,7 @@ from pathlib import Path
 import pefile
 from capstone import x86_const as cx
 
-from . import abi, adders, analysis, calls, junk, lift, linear, locals, parts, plugin, prototypes, proved, sets, show, structs, tables
+from . import abi, adders, analysis, calls, constants, junk, lifetimes, lift, linear, locals, parts, plugin, prototypes, proved, sets, show, structs, tables
 from .image import Image, direct_target
 from .semantics import CALLEE_SAVED, FLAGS, GENERAL, IMPORTS
 
@@ -244,18 +244,18 @@ class Reader(lift.Function):
 RSP = f"@at_entry.i64(i64 {lift.REGISTERS.index('rsp')})"
 
 
-def simplify(ir, entry, callees=None):
+def simplify(ir, entry, callees=None, image=None):
     """(the IR for reading after LLVM, {block: what the tests in it that are taken to fail are of})
 
     Registers for arguments that hashes are of may be no arguments, but what the caller left. They
     are taken to be that if then nothing uses them in the end.
     """
     name = f"sub_{entry:x}"
-    base, presumed, doubts = consistent(plugin.optimize(ir, outline=False), name, callees)
+    base, presumed, doubts = consistent(plugin.optimize(ir, outline=False), name, callees, image)
     spare = junk.undecided(base, name)
     while spare:
         also = {b: set(v) for b, v in presumed.items()}
-        out = finish(settle(base, name, also, spare, callees=callees), name, also, spare)
+        out = finish(settle(base, name, also, spare, callees=callees, image=image), name, also, spare)
         body = "\n".join(line for line in locals.split_function(out, name)[1] if not line.startswith("define"))
         used = {r for r in spare if re.search(rf"%{r}\b", body)}
         if not used:
@@ -264,7 +264,7 @@ def simplify(ir, entry, callees=None):
     return finish(base, name, presumed, ()), presumed
 
 
-def consistent(start, name, callees=None):
+def consistent(start, name, callees=None, image=None):
     """(the IR after settle(), the tests presumed, the Doubts left): once with every address that is
     not understood taken to be elsewhere, then again for as long as some turn out to be of the frame."""
     facts, buffers, corrected = {}, [], set()
@@ -273,11 +273,11 @@ def consistent(start, name, callees=None):
     watch = locals.watched(start, name, RSP)
     for number in range(ATTEMPTS):
         presumed, doubts = {}, locals.Doubts(facts)
-        ir = settle(locals.known(start, name, facts, buffers, watch), name, presumed, (), doubts, callees)
+        ir = settle(locals.known(start, name, facts, buffers, watch), name, presumed, (), doubts, callees, image)
         # With the buffers that calls get apart from what else is on the stack, more of that is known after a call.
         ir, apart = locals.split(ir, name, RSP, last=False)
         if apart:
-            ir = settle(plugin.optimize(ir, outline=False), name, presumed, (), doubts, callees)
+            ir = settle(plugin.optimize(ir, outline=False), name, presumed, (), doubts, callees, image)
         found, buffers = buffers, locals.joined([*buffers, *locals.buffers_of(ir, name)])
         ir, wrong = locals.verdicts(ir, name, facts, watch, doubts)
         # One that comes to another place, now that more is known, is there; one that does so again is taken to vary.
@@ -290,13 +290,13 @@ def consistent(start, name, callees=None):
     return ir, presumed, doubts
 
 
-def settle(ir, name, presumed, spare, doubts=None, callees=None):
+def settle(ir, name, presumed, spare, doubts=None, callees=None, image=None):
     """The IR after the steps that make room for each other, until none changes it."""
     steps = (lambda ir: locals.to_frame(ir, name, RSP, doubts), lambda ir: locals.reloads(ir, name, RSP), lambda ir: parts.joined(ir, name),
              lambda ir: sets.conditions(ir, name), lambda ir: junk.tests(ir, name, presumed, spare), lambda ir: tables.choices(ir, name),
              lambda ir: calls.apart(ir, name, callees or {}), lambda ir: adders.sums(ir, name),
              lambda ir: adders.copies(ir, name), lambda ir: adders.shuffled(ir, name), lambda ir: linear.simplify(ir, name),
-             lambda ir: adders.counted(ir, name))
+             lambda ir: adders.counted(ir, name), *((lambda ir: constants.loads(ir, name, image),) if image else ()))
     for _ in range(ROUNDS):
         ir = run(ir, steps * ROUNDS, len(steps))
         after = run(ir, (lambda ir: proved.simplify(ir, name),), 2)  # takes long, so only of what the others leave
@@ -308,8 +308,8 @@ def settle(ir, name, presumed, spare, doubts=None, callees=None):
 
 def finish(ir, name, presumed, spare):
     """The IR with local variables in place of the frame, and without what they leave of no use."""
-    steps = (lambda ir: locals.split(ir, name, RSP), lambda ir: locals.unread(ir, name), lambda ir: linear.simplify(ir, name), lambda ir: junk.tests(ir, name, presumed, spare),
-             lambda ir: junk.arguments(ir, name), lambda ir: junk.result(ir, name), lambda ir: junk.choices(ir, name), lambda ir: sets.conditions(ir, name), lambda ir: tables.choices(ir, name), lambda ir: linear.comparisons(ir, name),
+    steps = (lambda ir: locals.split(ir, name, RSP), lambda ir: locals.unread(ir, name), lambda ir: lifetimes.apart(ir, name), lambda ir: linear.simplify(ir, name), lambda ir: junk.tests(ir, name, presumed, spare),
+             lambda ir: junk.arguments(ir, name), lambda ir: junk.result(ir, name), lambda ir: junk.low_byte(ir, name, presumed), lambda ir: junk.choices(ir, name), lambda ir: sets.conditions(ir, name), lambda ir: tables.choices(ir, name), lambda ir: linear.comparisons(ir, name),
              lambda ir: proved.simplify(ir, name))
     return run(ir, steps * 3, len(steps))
 
@@ -352,10 +352,10 @@ def read(image, path, jumps, entry, names, pieces=()):
     reader = Reader(image, analysis.load(image, path), jumps, entry, names, found)
     pointed = {rva: name.split("!")[-1] for rva, name in names.items() if name and not image.is_code(rva)}  # pointers to functions, among them
     callees = {at + rva: (name, ARITY.get(name)) for rva, name in pointed.items() for at in (image.base, IMPORTS)}
-    ir, presumed = simplify(reader.for_reading(), entry, callees)
+    ir, presumed = simplify(reader.for_reading(), entry, callees, image)
     reader.pointers = pointers(image, ir)
     if reader.pointers:  # again, now that it is known what the computed calls call, and so take
-        ir, presumed = simplify(reader.for_reading(), entry, callees)
+        ir, presumed = simplify(reader.for_reading(), entry, callees, image)
     return reader, ir, presumed
 
 
@@ -413,8 +413,10 @@ def assumptions(entry, reader, ir, presumed):
         out.append((f"{len(one)} branches always go one way: all values up to 32 bits were tried for the one input that would change that", one))
     if several:
         out.append((f"{len(several)} branches always go one way: the same with several inputs, for which far fewer values were tried", several))
-    if presumed:
-        out.append((f"tests in {len(presumed)} blocks fail: they are of a hash of what a register or the stack is left with (a rule of thumb)", [b.replace("b_", "0x") for b in presumed]))
+    if blocks := [b.replace("b_", "0x") for b in presumed if b != junk.RESULT]:
+        out.append((f"tests in {len(blocks)} blocks fail: they are of a hash of what a register or the stack is left with (a rule of thumb)", blocks))
+    if junk.RESULT in presumed:
+        out.append(("the result is one byte, and what is above it is what a register is left with", []))
     if re.search(r"call i64 \(\.\.\.\) @", ir):
         out.append(("callees follow the calling convention, and touch no locals but those that they are given", []))
     if reader.returns:
