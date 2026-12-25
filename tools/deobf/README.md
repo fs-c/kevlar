@@ -751,6 +751,10 @@ LLVM IR instead.
 
 - `--piece FILE` has the jumps of a piece of the protector (below) that the function calls, from
   `resolve` or `points`: it is then written where it is called, in place of the call.
+- `--pieces DIR` does that for every such piece: it finds those that the function calls, runs `resolve`
+  and `points` for the ones that DIR has no file of, and leaves out those with jumps that stay open.
+  Without it, a function that calls pieces can look as if it did something else: what they compute and
+  copy is missing, and what they give back in registers shows as left over. `check-read` has it too.
 - `--as FIELD=STRUCT` says what a pointer without a type leads to: `SystemBuffer=MEMORY_REQUEST`,
   with the structure in a file of its own as another `--structs`. What is in `include/` is always
   known: the headers of images, and what callbacks get. `x + *(s32 *)(x + 0x3c)` can only be the

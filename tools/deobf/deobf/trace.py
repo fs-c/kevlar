@@ -111,6 +111,14 @@ class Known:
         self.special = {}  # address: instruction to stop at, as Run.at_special needs it
         self.ends = {}  # (address, size) of a block of Unicorn: its last instruction
 
+    def add(self, other):
+        """What is known of a piece of the protector that the function calls."""
+        self.jumps.update(other.jumps)
+        self.one_way.update(other.one_way)
+        self.chunks |= other.chunks
+        self.sites |= other.sites
+        self.tailcalls.update(other.tailcalls)
+
     def last(self, block):
         """The last instruction of a block. Notes the special ones in it."""
         if block not in self.ends:

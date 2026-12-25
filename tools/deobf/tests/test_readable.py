@@ -6,7 +6,7 @@ import pytest
 from support import function
 from test_read import same
 
-from deobf import adders, constants, guesses, hashed, junk, lifetimes, linear, merged, named, parts, plugin, read, show, structs
+from deobf import adders, analysis, check_read, constants, guesses, hashed, junk, lifetimes, linear, merged, named, parts, plugin, read, show, structs
 
 
 def test_a_table_of_constants_is_in_place_of_its_loads(program):
@@ -867,3 +867,42 @@ def test_a_way_into_a_block_that_brings_a_place_of_the_program():
     assert hashed.Tests(["  %p = phi ptr [ getelementptr (i8, ptr @ram, i64 5368884512), %b_1 ], [ %q, %b_2 ]"]).ways("%p") == [("getelementptr (i8, ptr @ram, i64 5368884512)", "b_1"), ("%q", "b_2")]
     ir = MERGED.replace("%n = phi i64 [ %n1, %one ], [ %n2, %two ]", "%n = phi ptr [ getelementptr (i8, ptr @ram, i64 8), %one ], [ %p2, %two ]")
     assert "%n = phi ptr [ getelementptr (i8, ptr @ram, i64 8), %one ], [ %p2, %two ]" in merged.phis(ir, "f")[0]
+
+
+# f copies with a piece of the protector, in a section of its own: this saves what callees may change, computes where
+# to, does the first instruction of memmove itself, and jumps into it, which then returns for the piece.
+COPIES = function("f", "sub rsp, 0x28\n mov r8, rdx\n mov rdx, rcx\n call piece\n mov eax, 7\n add rsp, 0x28\n ret") + function("memmove", """
+ mov rax, rcx
+inside: test r8, r8
+ je .Ldone
+.Lnext: mov r9b, [rdx + r8 - 1]
+ mov [rcx + r8 - 1], r9b
+ dec r8
+ jne .Lnext
+.Ldone: ret""") + function("other", "sub rsp, 0x28\n call memmove\n call memmove\n add rsp, 0x28\n ret") + """
+.section .prot,"xr"
+piece: push r9
+ push r10
+ lea rcx, [rip + room]
+ pop r10
+ pop r9
+ mov rax, rcx
+ jmp inside
+.data
+room: .space 64
+"""
+
+
+def test_a_piece_that_goes_on_in_a_known_function_calls_it(program, tmp_path):
+    p = program(COPIES)
+    jumps = p.resolve("f")
+    names = {p.symbols["memmove"]: "memmove"}
+    files = read.fetch(p.image, p.path, analysis.load(p.image, p.jumps), tmp_path / "pieces")
+    assert [f.name for f in files] == [f"piece-{p.symbols['piece']:x}.points.json"]
+    _, ir, _ = read.read(p.image, p.jumps, jumps, p.symbols["f"], names, files)
+    text = show.Printer(ir, f"sub_{p.symbols['f']:x}", p.image, names, {}, None).show()
+    assert re.search(r"memmove\(\S*room\S*|memmove\(\S*g_[0-9a-f]+, rcx, rdx\)", text) and "for (" not in text and "while" not in text, text
+    assert "return 7;" in text
+    names = {p.symbols["memmove"]: "memmove"}
+    ends, bad = check_read.check(p.image, p.jumps, jumps, p.symbols["f"], 10, 1, tmp_path, printed=True, names=names, pieces=files)
+    assert ends == {"same": 10}, (ends, bad)

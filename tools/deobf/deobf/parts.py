@@ -106,9 +106,9 @@ class Parts:
 
     def together(self, parts, block):
         """Parts put together at the end of a block."""
-        last = "0"
+        last, tag = "0", next(SERIAL)  # of its own: other blocks may put parts together too
         for number, (v, width, at) in enumerate(parts):
-            p = f"%part{self.tag}.{len(self.late[block])}.{number}"
+            p = f"%part{tag}.{number}"
             self.late[block] += [f"  {p}.w = zext i{width} {v} to i64", f"  {p}.s = shl i64 {p}.w, {at}", f"  {p} = or i64 {p}.s, {last}"]
             last = p
         return last

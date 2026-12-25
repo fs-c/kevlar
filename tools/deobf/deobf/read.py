@@ -10,7 +10,10 @@ it presumed. Do not take it for a proof, and do not run it.
 """
 
 import argparse
+import contextlib
+import io
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -18,9 +21,10 @@ from pathlib import Path
 import pefile
 from capstone import x86_const as cx
 
-from . import abi, adders, analysis, calls, constants, guesses, junk, lifetimes, lift, linear, locals, merged, parts, plugin, prototypes, proved, sets, show, structs, tables
+from . import abi, adders, analysis, calls, constants, guesses, junk, lifetimes, lift, linear, locals, merged, parts, plugin, points, prototypes, proved, resolve, sets, show, structs, tables
 from .image import Image, direct_target
 from .remembered import Remembered
+from .resolver import Block
 from .semantics import CALLEE_SAVED, FLAGS, GENERAL, IMPORTS
 
 HIDDEN = {"__security_check_cookie", "__chkstk"}  # calls that say nothing of what the function is for, and keep all registers
@@ -31,6 +35,8 @@ ARGUMENTS = ("rcx", "rdx", "r8", "r9")
 LOOKS = {"str", "sldt", "sgdt", "sidt"}  # instructions that only read: without use for what they read, they are nothing
 SPECIAL = {"swapgs", "iretq", "syscall", "sysenter", "vmlaunch", "vmresume", "vmrun", "int", "int1", "int3", "into", "ud2"}  # that change more than capstone says
 ARITY = prototypes.ARITY
+PATIENCE = 60  # seconds for a piece of the protector, after which one is shown as a call
+STOLEN = 16  # bytes that the protector does itself of a function that it jumps into
 WRITE_MEMORY = LOOKS | {"vmptrst"}
 # The slot of each general register, by the names of its parts.
 PARTS = {name: r for r in lift.GENERAL + ["rsp", "gs"] for name in (
@@ -226,8 +232,18 @@ class Reader(lift.Function):
                 out = v
         return out
 
+    def split_calls(self):
+        """Makes blocks of their own of the functions that others go on in (begins)."""
+        for leader in self.blocks():
+            insns = self.resolver.block(leader).insns
+            for n, (jump, insn) in enumerate(zip(insns, insns[1:])):
+                if jump.mnemonic == "jmp" and self.begins(insn.rva) is not None and self.returns_to(insn.rva) is not None:
+                    self.resolver.blocks[leader] = Block(insns[: n + 1], "chunk", jump.rva, (insn.rva,))
+                    break
+
     def body(self):
         """The lines of all blocks."""
+        self.split_calls()
         self.stops, self.failed = set(), []
         body = []
         for leader in self.blocks():
@@ -275,6 +291,67 @@ class Reader(lift.Function):
 
     def jumps_here(self):
         return list(self.blocks())
+
+    def block(self, leader):
+        """As a call, if it is where a function with a name begins, as `memmove`: pieces of the protector
+        jump there with an address to return to, also past what they did of its first instructions."""
+        callee = self.begins(leader)
+        ways = self.returns_to(leader) if callee is not None else None
+        if ways is None:
+            return super().block(leader)
+        if not ways:  # it returns for this function
+            self.site_of_jump = leader
+            return self.leave(None, callee)
+        back = self.value()
+        self.emit(f"{back}.s = load i64, ptr %slot.rsp")
+        self.emit(f"{back}.p = getelementptr i8, ptr @ram, i64 {back}.s")
+        self.emit(f"{back} = load i64, ptr {back}.p")
+        self.emit(f"{back}.n = add i64 {back}.s, 8")
+        self.emit(f"store i64 {back}.n, ptr %slot.rsp")
+        self.call(f"sub_{callee:x}", f"sub_{callee:x}", site=leader)
+        self.emit(f"switch i64 {back}, label %unknown [ {' '.join(f'i64 {self.image.base + t}, label %b_{t:x}' for t in ways)} ]")
+
+    def begins(self, leader):
+        """The function with a known prototype that a block begins, or whose first instructions it is after
+        and which only set rax; or None."""
+        if leader == self.entry:
+            return None
+        for start in range(leader, leader - STOLEN, -1):
+            if self.names.get(start) in ARITY or self.names.get(start) in HIDDEN:
+                at = start
+                for insn in self.image.detailed.disasm(bytes(self.image.data[start:leader]), start):
+                    written = {insn.reg_name(r) for r in insn.regs_access()[1]}
+                    if not written <= {"rax", "rflags", "eflags"} or any(op.type == cx.X86_OP_MEM for op in insn.operands):
+                        return None
+                    at = insn.address + insn.size
+                return start if at == leader else None
+        return None
+
+    def returns_to(self, leader):
+        """Where the code from a block on returns to within this function, nowhere if it returns from it, or
+        None if that is not known of all of it."""
+        seen, stack, out, own = set(), [leader], set(), False
+        while stack:
+            at = stack.pop()
+            if at in seen:
+                continue
+            seen.add(at)
+            block = self.resolver.block(at)
+            if block.kind == "ret":
+                jump = self.jumps["jumps"].get(hex(block.site))
+                if jump is None:
+                    own = True
+                elif jump["status"] in ("proven", "returns") and jump["targets"]:
+                    out |= set(jump["targets"])
+                else:
+                    return None
+            elif block.next:
+                stack += block.next
+            elif block.kind == "stop":  # the bug check of __security_check_cookie
+                continue
+            else:
+                return None
+        return sorted(out) if not (own and out) else None
 
     def terminate(self, leader, block, machine, last):
         self.site_of_jump = block.site
@@ -421,6 +498,39 @@ def read(image, path, jumps, entry, names, pieces=(), looking=False):
     return reader, ir, presumed
 
 
+def fetch(image, driver, resolver, directory, given=()):
+    """The files of jumps in a directory of the pieces of the protector that a function calls, and of those
+    that these call; made there where it has none. given: files that are there without it."""
+    given = {int(e, 16) if isinstance(e, str) else e for file in given for e in json.loads(Path(file).read_text(encoding="utf-8"))["entries"]}
+    out, seen, stack = [], set(given), [resolver]
+    directory.mkdir(parents=True, exist_ok=True)
+    while stack:
+        resolver = stack.pop()
+        called = {direct_target(insn) for leader in list(resolver.blocks) for insn in resolver.block(leader).insns if insn.mnemonic == "call"} - {None}
+        for rva in sorted(called - seen):
+            seen.add(rva)
+            if image.is_first_code(rva) or not image.is_code(rva) or image.insn(rva).mnemonic != "push":
+                continue
+            file = directory / f"piece-{rva:x}.json"
+            if not file.exists():
+                with contextlib.redirect_stdout(io.StringIO()):
+                    resolve.main([str(driver), f"{rva:x}", "--quiet", "--patience", str(PATIENCE), "--json", str(file)])
+            jumps = json.loads(file.read_text(encoding="utf-8"))
+            if any(j["status"] not in ("proven", "returns", "import", "pointer") for j in jumps["jumps"].values()) or jumps["failed"]:
+                continue
+            found = analysis.load(image, file)
+            if not {insn.ops for leader in found.blocks for insn in found.block(leader).insns if insn.mnemonic == "pop"} & set(GENERAL) - set(CALLEE_SAVED):
+                continue  # a function: no compiler restores what callees may change
+            searched = directory / f"piece-{rva:x}.points.json"  # without, its opaque predicates would show in what calls it
+            if not searched.exists():
+                with contextlib.redirect_stdout(io.StringIO()):
+                    points.main(["--multi", "--bits", "24", "--multi-bits", "24", "--jobs", str(os.cpu_count() or 1), "-o", str(searched), str(driver), str(file)])
+            file = searched
+            out.append(file)
+            stack.append(found)
+    return out
+
+
 def load_names(paths):
     """({rva: name}, {rva: type}) from files with a line `0xRVA<TAB>NAME[<TAB>TYPE]` for each. The type
     of a global is such as `DRIVER_OBJECT *`, that of a function is that of its parameters."""
@@ -525,6 +635,7 @@ def main(argv=None):
     parser.add_argument("--names", type=Path, action="append", default=[], metavar="FILE", help="names of functions and globals, `0xRVA<TAB>NAME[<TAB>TYPE]` a line, as KEVLAR's --dump-image writes them; repeatable")
     parser.add_argument("--structs", type=Path, action="append", default=[], metavar="FILE", help="C structures with the offsets of their fields, like src/nt/ntoskrnl_struct.h; repeatable")
     parser.add_argument("--piece", type=Path, action="append", default=[], metavar="FILE", help="jumps, as JUMPS, of a piece of the protector that the function calls, to show what it does in place of the call; repeatable")
+    parser.add_argument("--pieces", type=Path, metavar="DIR", help="the same for every such piece, with files that are made in DIR where it has none")
     parser.add_argument("--as", dest="views", action="append", default=[], metavar="FIELD=STRUCT", help="what a field that points to anything points to here, as SystemBuffer=REQUEST, with REQUEST from a file of --structs; repeatable")
     parser.add_argument("--guesses", type=Path, action="append", default=[], metavar="FILE", help="names that were made up from reading the output, see guesses.py; repeatable")
     parser.add_argument("--ir", action="store_true", help="write the LLVM IR instead")
@@ -541,6 +652,8 @@ def main(argv=None):
     except (OSError, ValueError, pefile.PEFormatError) as error:
         print(error, file=sys.stderr)
         return 2
+    if args.pieces:
+        args.piece += fetch(image, args.driver, analysis.load(image, args.jumps), args.pieces, args.piece)
     reader, ir, presumed = read(image, args.jumps, jumps, args.rva, names, args.piece)
     text = ir
     if not args.ir:
