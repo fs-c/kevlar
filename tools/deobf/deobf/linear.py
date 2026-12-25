@@ -109,7 +109,7 @@ class Expressions:
                 start, by = self.turning[v]
                 out = (lambda a, k: a + by * (k & 0xFFFF)), (start, f"%turns.{v[1:]}"), 64, 64
             elif v in self.taken:
-                n = self.taken_width or int(re.match(r"phi i(\d+)", e)[1])
+                n = self.taken_width or self.width(v)
                 out = (lambda a: a), (self.taken[v],), n, n
             elif m := OPERATION.match(e):
                 f, n = BINARY[m[1]], int(m[2])
@@ -418,16 +418,53 @@ class Expressions:
         ways = {w for v in inputs for w in re.findall(r"\[ (%[^\s,]+), %", self.definitions.get(v, ""))}
         return len(set(operations).union(*(self.order(w)[0] for w in ways)))
 
-    def sum_by_ways(self, root):
-        """sum(), of what is the same sum whichever way some phis of it come from."""
-        (operations, inputs), merged = self.order(root), {}  # {(block, where it is come from): {phi: its ways}}
+    def merged_in(self, root):
+        """{(block, where it is come from): {phi: its ways}} for the phis that a value is computed from, or None."""
+        inputs, merged = self.order(root)[1], {}
         for v in inputs:
             e = self.definitions.get(v, "")
             ways = {source: w for w, source in re.findall(r"\[ (.+?), %([\w.$-]+) \]", e)} if re.match(r"phi i\d+ ", e) else {}
             if len(ways) == 2 and not any(v in self.order(w)[1] for w in ways.values()):
                 merged.setdefault((self.homes.get(v, v), frozenset(ways)), {})[v] = ways
         merged = {key: phis for key, phis in merged.items() if any(self.parse(w) for ways in phis.values() for w in ways.values())}
-        if not merged or len(merged) > MOST_MERGED:
+        return merged if 0 < len(merged) <= MOST_MERGED else None
+
+    def bits_by_ways(self, root, equal):
+        """(phi, mask, flipped) if a value is `phi & mask ^ flipped` whichever way that phi comes from.
+        equal: {block: {value: the number that it is there}}"""
+        n, merged, tried = self.width_of(root), self.merged_in(root), []
+        phis = [v for those in (merged or {}).values() for v in those if self.width(v) == n]
+        if not phis or not any(e.startswith(("and ", "or ", "xor ")) for v in self.order(root)[0] if (e := self.definitions.get(v, ""))):
+            return None
+        rng = random.Random(1)
+        try:
+            for sources in itertools.product(*(sorted(sources) for _, sources in merged)):
+                self.taken = {v: number for source in sources for v, number in equal.get(source, {}).items()}
+                self.taken |= {v: ways[source] for those, source in zip(merged.values(), sources) for v, ways in those.items()}
+                self.parsed = {v: p for v, p in self.parsed.items() if v not in self.taken}
+                operations, inputs = self.order(root)
+                orders = {v: self.order(v, inputs) for v in phis}
+                inputs = sorted({*inputs, *(w for _, more in orders.values() for w in more)})
+                rows = [{v: rng.getrandbits(self.width_of(v)) for v in inputs} for _ in range(BY_WAYS)]
+                if len(inputs) > MOST_INPUTS or (more := self.turned(operations, inputs, rows)) is None:
+                    return None
+                tried += [(self.value(operations, root, row), {v: self.value(o, v, row) for v, (o, _) in orders.items()}) for row in rows + more]
+        finally:
+            self.parsed = {v: p for v, p in self.parsed.items() if v not in self.taken}
+            self.taken = {}
+        for v in phis:
+            (first, start), ones, changes, differs = tried[0], 2**n - 1, 0, 0
+            for result, values in tried:
+                changes |= result ^ first
+                differs |= result ^ first ^ values[v] ^ start[v]
+            if changes and not changes & differs:  # each bit is always the same, or goes with that of the phi
+                return v, changes, (first ^ start[v] & changes) & ones
+        return None
+
+    def sum_by_ways(self, root):
+        """sum(), of what is the same sum whichever way some phis of it come from."""
+        (operations, inputs), merged = self.order(root), self.merged_in(root)
+        if not merged:
             return None
         found, here = None, {*operations, *inputs}
         try:
@@ -593,7 +630,33 @@ def simplify(ir, name):
     return before + "\n".join(out) + "\n" + after, len(found) + len(limits)
 
 
+def equal_in(lines):
+    """{block: {value: number}} for what a block is only reached with, by the tests before it."""
+    entered, tests, block = {}, {}, "entry"
+    for line in lines:
+        block = m[1] if (m := re.match(r"([\w.$-]+):", line)) else block
+        if m := re.match(r"\s+(%\S+) = icmp (?:samesign )?(eq|ne) i\d+ (%[\w.$-]+), (-?\d+)$", line):
+            tests[m[1]] = m.groups()[1:]
+        elif m := re.match(r"\s+br i1 (\S+), label %([\w.$-]+), label %([\w.$-]+)", line):
+            for way, to in enumerate(m.groups()[1:]):
+                entered.setdefault(to, []).append((block, m[1], way))
+        else:
+            for to in re.findall(r"label %([\w.$-]+)", line):
+                entered.setdefault(to, []).append((block, None, 0))
+
+    @functools.cache
+    def known(block):
+        if len(entered.get(block, ())) != 1:
+            return {}
+        before, test, way = entered[block][0]
+        how, v, number = tests.get(test, (None, None, None))
+        return {**(known(before) if before != block else {}), **({v: number} if how == ("eq", "ne")[way] else {})}
+
+    return {block: found for block in entered if (found := known(block))}
+
+
 LEAST_BITWISE = 5  # operations
+BY_WAYS = 100  # sets of values for each way
 LEAST_FEW = 6
 DEEP_BITS = 4  # operations that possible() looks through
 NEAREST = 60  # operations that cuts() goes through
@@ -704,6 +767,11 @@ def masks(ir, name):
     of one value, where each bit of the result is for all values tried what the same bit of it says."""
     before, lines, after = split_function(ir, name)
     expressions, out, changed, tag = Expressions(lines), [], 0, next(SERIAL)
+    equal, block = equal_in(lines), "entry"
+    for line in lines:
+        block = m[1] if (m := re.match(r"([\w.$-]+):", line)) else block
+        if m := re.match(r"\s+(%[\w.$-]+) = phi ", line):
+            expressions.homes[m[1]] = block
     ends = {v for line in lines if not re.match(r"\s+%[\w.$-]+ = (?:add|sub) ", line) for v in re.findall(r"%[\w.$-]+", line.split(" = ", 1)[-1])}  # that are not only terms of a sum
     for line in lines:
         m = re.match(r"\s+(%[\w.$-]+) = (?:(or|and|xor|shl|add|sub) (?:disjoint |nuw |nsw )*|(?:tail )?call )i(8|16|32|64) ", line)
@@ -714,6 +782,10 @@ def masks(ir, name):
         made = mask(expressions, m[1], int(m[3]), m[1] in ends, m[2] in ("add", "sub"), new)
         if not made and m[2] in ("or", "add") and len(expressions.order(m[1])[0]) > LEAST_BITWISE:
             made = next(filter(None, (mask(expressions, m[1], int(m[3]), False, False, new, cut) for cut in cuts(expressions, m[1], int(m[3])))), None)
+        if not made and m[2] and m[1] in ends and len(expressions.order(m[1])[0]) >= LEAST_BITWISE and (found := expressions.bits_by_ways(m[1], equal)):
+            v, bits, flip = found
+            n = int(m[3])
+            made = [f"  %bits{new}.0 = and i{n} {v}, {to_signed(bits, n)}", f"  {m[1]} = xor i{n} %bits{new}.0, {to_signed(flip, n)}"]
         if made:
             out[-1:] = made
             changed += 1

@@ -3,6 +3,7 @@ and what follows for the callers of a function that may go to a place that is no
 
 import json
 
+import pytest
 from support import function
 
 from deobf import abi, analysis, lift
@@ -169,3 +170,18 @@ def test_the_whole_search_can_stop_in_a_callee(program, monkeypatch):
     resolver.explore([p.symbols["f"]])
     assert resolver.out_of_time and not resolver.given_up
     assert not any(key[1] == p.symbols["g"] for key in resolver.summaries.known)  # nothing half known stays
+
+
+def test_a_long_block_is_no_bad_code(program, monkeypatch):
+    """0x9e6c has a block of 5,000 instructions; that counted as bytes that are no code, so what leads there as impossible."""
+    p = program(function("f", "test ecx, ecx\n je 1f\n mov eax, 2\n ret\n1: " + "\n".join(["add eax, 1"] * 30) + "\n ret"))
+    resolver = Resolver(p.image, 500)
+    resolver.explore([p.symbols["f"]])
+    assert "ret" in {block.kind for block in resolver.blocks.values()} and "too long" not in {block.kind for block in resolver.blocks.values()}
+    monkeypatch.setattr("deobf.resolver.MAX_BLOCK", 20)
+    resolver = Resolver(p.image, 500)
+    resolver.explore([p.symbols["f"]])
+    long = next(leader for leader, block in resolver.blocks.items() if block.kind == "too long")
+    written = lift.Function(p.image, resolver, {"jumps": {}, "indirect_calls": {}}, p.symbols["f"])
+    with pytest.raises(lift.LiftError):
+        written.block(long)

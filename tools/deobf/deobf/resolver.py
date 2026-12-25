@@ -15,7 +15,7 @@ from .image import Image, direct_target, is_branch, is_chunk_call
 from .semantics import CALLEE_SAVED, ENTRY, FLAGS, GENERAL, LEAVES, STACK, XMM, Facts, Machine, entry_of
 
 DONE = ("proven", "import", "pointer")
-MAX_BLOCK = 3000  # instructions, but for direct jumps: the entry of a program can be a chain of 65536
+MAX_BLOCK = 20000  # instructions, but for direct jumps: the entry of a program can be a chain of 65536. Hashes in a row take some thousand
 MAX_INLINE = 60
 MAX_CHAIN = 6
 MAX_PASSES = 256  # passes of a loop that induct() unrolls before it can leave
@@ -155,6 +155,8 @@ class Resolver:
         else:
             if rva in seen:
                 kind = "loop"
+            elif self.image.is_code(rva):
+                kind = "too long"
         result = Block(insns, kind, insns[-1].rva if insns else leader, successors)
         self.blocks[leader] = result
         return result

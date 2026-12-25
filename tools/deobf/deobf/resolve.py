@@ -162,6 +162,8 @@ def main(argv=None):
     bad = sorted(leader for leader, block in resolver.blocks.items() if block.kind == "bad code")
     if bad:
         print(f"{len(bad)} blocks run into bytes that are no code: " + " ".join(f"{leader:#x}" for leader in bad))
+    if long := sorted(leader for leader, block in resolver.blocks.items() if block.kind == "too long"):
+        print(f"{len(long)} blocks are too long, and not followed to their end: " + " ".join(f"{leader:#x}" for leader in long))
     if resolver.failed:
         print(f"{len(resolver.failed)} entries failed: " + ", ".join(f"{e:#x} ({m})" for e, m in sorted(resolver.failed.items())))
     print(f"{len(resolver.calls)} called functions, instructions treated as unknown: {dict(resolver.havocked)}")

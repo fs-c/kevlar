@@ -1427,6 +1427,8 @@ class Function:
             machine.step(last)
             self.segment(machine)
             self.emit(f"br label %b_{block.next[0]:x}")
+        elif block.kind == "too long":  # no end: what is behind it is not known
+            raise LiftError(f"goes on after {len(block.insns)} instructions")
         else:
             self.segment(machine)
             self.call("unexpected_end")

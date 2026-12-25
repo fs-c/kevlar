@@ -1123,3 +1123,47 @@ b_2:
 """
     text = show.Printer(ir, "f").show()
     assert "info.ebx" in text and "info_2.ebx" in text and "ecx" not in text, text
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_a_number_that_two_ways_make_and_hide(known):
+    """0x9e6c: a pointer is kept with some bits flipped, and what takes that back was mixed with hashes of both ways."""
+    ir = f"""declare i64 @call_pointer(...)
+define i64 @f(i64 %rcx, i64 %rdx) {{
+entry:
+  %old = load i64, ptr @g, align 1
+  %c = icmp eq i64 {'%old' if known else '%rdx'}, 0
+  br i1 %c, label %b_1, label %b_2
+
+b_1:
+  %new = call i64 (...) @call_pointer(i64 1, i64 2)
+  %k = xor i64 %new, 81985529216486895
+  %n = xor i64 %new, -81985529216486896
+  br label %b_3
+
+b_2:
+  %o = xor i64 %old, -1
+  %s = add i64 %old, 77
+  %t = and i64 %o, %s
+  br label %b_3
+
+b_3:
+  %v = phi i64 [ %k, %b_1 ], [ %old, %b_2 ]
+  %w = phi i64 [ %n, %b_1 ], [ %o, %b_2 ]
+  %z = phi i64 [ 0, %b_1 ], [ 0, %b_2 ]
+  %u = phi i64 [ %n77, %b_1 ], [ %t, %b_2 ]
+  %plus = add i64 %old, 77
+  %a = and i64 %v, 81985529216486895
+  %b = and i64 %w, 81985529216486895
+  %c1 = and i64 %v, -81985529216486896
+  %d = and i64 %w, %plus
+  %e = sub i64 %d, %u
+  %f1 = or i64 %b, %c1
+  %r = add i64 %f1, %e
+  ret i64 %r
+}}
+@g = external global i64
+"""
+    ir = ir.replace("  br label %b_3\n\nb_2", "  %n77 = and i64 %n, 77\n  br label %b_3\n\nb_2")
+    out, changed = linear.masks(ir, "f")
+    assert bool(changed) == known and bool(re.search(r"%r = xor i64 %bits\S+, -?81985529216486\d+$", out, re.M)) == known, out
