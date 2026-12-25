@@ -46,6 +46,7 @@ import random
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import pefile
@@ -53,7 +54,7 @@ from triton import AST_NODE, SYMBOLIC
 
 from . import analysis, hashed, predicates
 from .image import Image
-from .resolver import DONE, parallel_map
+from .resolver import DONE, Clock, OutOfTime, parallel_map
 from .semantics import STACK, test_node
 
 SAMPLES = 8  # random inputs on which the C has to compute what Expr does
@@ -206,6 +207,15 @@ def examine(resolver, leader):
     }
 
 
+def examine_in_time(resolver, leader):
+    """(what examine() finds, the callees given up on until then), with OutOfTime for what is not looked at any more."""
+    try:
+        resolver.clock.check()
+        return examine(resolver, leader), sorted(resolver.given_up)
+    except OutOfTime:
+        return OutOfTime, sorted(resolver.given_up)
+
+
 def domains(widths, bits):
     """(first value, how many) for each input: 2^(bits + 1) values in all, two's complement
     values around 0, as many bits of them for each input that is wider than a byte, and all
@@ -354,8 +364,10 @@ class BuildError(Exception):
     pass
 
 
-def search(conjuncts, threads, directory):
-    """The inputs found for each conjunct (dicts from examine, with "domain"), as tuples."""
+def search(conjuncts, threads, directory, clock=None):
+    """The inputs found for each conjunct (dicts from examine, with "domain"), as tuples.
+    With a clock, None for each that was not searched to the end when it ran out."""
+    left = lambda: max(clock.stop_at - time.time(), 0.01) if clock and clock.stop_at is not None else None
     functions, holds, cases, targets = [], [], [], []
     pad = lambda values: "{" + ", ".join(values + ["0"] * (MAX_INPUTS - len(values))) + "}"
     for i, c in enumerate(conjuncts):
@@ -380,7 +392,9 @@ def search(conjuncts, threads, directory):
     program = directory / "points"
     try:
         # Without AVX-512: clang 23.1.5 gets some of these functions wrong with it.
-        subprocess.run(["clang", "-O2", "-march=native", "-mno-avx512f", "-pthread", "-w", "-o", program, directory / "points.c"], check=True)
+        subprocess.run(["clang", "-O2", "-march=native", "-mno-avx512f", "-pthread", "-w", "-o", program, directory / "points.c"], check=True, timeout=left())
+    except subprocess.TimeoutExpired:
+        return [None] * len(conjuncts)
     except subprocess.CalledProcessError as error:
         raise BuildError(f"the search does not build: {error}") from error
     # The C has to compute what Expr does, or what it finds means nothing.
@@ -398,13 +412,15 @@ def search(conjuncts, threads, directory):
     # The loops are compiled on their own: each has to find inputs by the values that the function has there.
     if wrong := subprocess.run([program, "check", "loops"], capture_output=True, text=True, check=True).stdout.split():
         raise BuildError(f"the loops of conjuncts {' '.join(wrong)} miss inputs that they should find")
-    hits = collections.defaultdict(set)
-    out = subprocess.run([program], capture_output=True, text=True, check=True).stdout
-    for line in out.splitlines():
+    hits = [None] * len(conjuncts)
+    try:
+        out = subprocess.run([program], capture_output=True, check=True, timeout=left()).stdout
+    except subprocess.TimeoutExpired as error:
+        out = error.stdout or b""
+    for line in out.decode().split("\n")[:-1]:  # one for each that was searched to the end
         index, *found = line.split()
-        for tuple_ in found:
-            hits[int(index)].add(tuple(int(h, 16) << 64 | int(l, 16) for h, l in (v.split(":") for v in tuple_.split(","))))
-    return [sorted(hits[i]) for i in range(len(conjuncts))]
+        hits[int(index)] = sorted({tuple(int(h, 16) << 64 | int(l, 16) for h, l in (v.split(":") for v in tuple_.split(","))) for tuple_ in found})
+    return hits
 
 
 MAX_PRESUME_CHAIN = 24  # blocks of the paths along which presume_jump looks at a jump
@@ -551,6 +567,8 @@ def main(argv=None):
     parser.add_argument("--bits", type=int, default=32)
     parser.add_argument("--multi-bits", type=int, default=26)
     parser.add_argument("--multi", action="store_true", help="also presume through conjuncts of several inputs")
+    parser.add_argument("--stop-after", type=float, metavar="S", help="look at branches and search for S seconds at most; what is not done then stays two-way")
+    parser.add_argument("--callee-patience", type=float, metavar="S", help="as for resolve")
     parser.add_argument("--jobs", type=int, default=1)
     parser.add_argument("-o", "--output", type=Path)
     args = parser.parse_args(argv)
@@ -562,7 +580,12 @@ def main(argv=None):
         print(error, file=sys.stderr)
         return 2
     leaders = sorted(set(l for l, s in resolver.sides.items() if len(s) > 1) | set(resolver.two_way()))
-    examined = dict(zip(leaders, parallel_map(examine, resolver, leaders, args.jobs)))
+    resolver.clock, resolver.callee_patience = Clock(args.stop_after), args.callee_patience
+    examined, late = {}, collections.Counter()
+    for leader, (found, given_up) in zip(leaders, parallel_map(examine_in_time, resolver, leaders, args.jobs)):
+        resolver.given_up.update(given_up)
+        late["branches and jumps"] += found is OutOfTime
+        examined[leader] = None if found is OutOfTime else found
     # Each distinct conjunct is searched once.
     distinct = {}
     for leader, found in examined.items():
@@ -572,19 +595,20 @@ def main(argv=None):
                 c["key"] = (c["c"], c["target"], c["result_width"])
                 if c["domain"] is not None:
                     distinct.setdefault(c["key"], c)
-    keys = list(distinct)
+    keys = sorted(distinct, key=lambda k: len(k[0])) if args.stop_after else list(distinct)  # the quick ones first
     try:
         with tempfile.TemporaryDirectory() as directory:
-            hits = search([distinct[k] for k in keys], max(args.jobs, 1), Path(directory))
+            hits = search([distinct[k] for k in keys], max(args.jobs, 1), Path(directory), resolver.clock)
     except BuildError as error:
         print(error, file=sys.stderr)
         return 2
-    found_for = dict(zip(keys, hits))
+    found_for = {k: found for k, found in zip(keys, hits) if found is not None}
+    late["conjuncts"] = len(keys) - len(found_for)
     lines, never_goes, counts = {}, {}, collections.Counter()  # never_goes: leader: (found, conjunct)
     for leader, found in sorted(examined.items()):
         if not found:
             continue
-        searched = [c for c in found["conjuncts"] if c.get("domain")]
+        searched = [c for c in found["conjuncts"] if c.get("domain") and c["key"] in found_for]
         if not searched:
             counts["no conjunct searched"] += 1
             continue
@@ -637,7 +661,9 @@ def main(argv=None):
         }
     for leader, line in sorted(lines.items()):
         print(f"{leader:#x}: {line}")
-    print(f"{len(examined)} two-way branches and jumps, {len(keys)} distinct conjuncts searched, 2^{args.bits + 1} "
+    if any(late.values()):
+        print(f"out of time: {' and '.join(f'{n} {what}' for what, n in late.items() if n)} were not looked at, and stay as they are", file=sys.stderr)
+    print(f"{len(examined)} two-way branches and jumps, {len(found_for)} distinct conjuncts searched, 2^{args.bits + 1} "
           f"values each, 2^{args.multi_bits + 1} for several inputs: {dict(counts)}", file=sys.stderr)
     if args.output:
         out = dict(jumps)
@@ -652,6 +678,9 @@ def main(argv=None):
         # By block, for lift: a block's condition is presumed for the paths through it.
         out["presumed_blocks"] = {**jumps.get("presumed_blocks", {}),
                                   **{hex(leader): found["other"] for leader, (found, _) in sorted(never_goes.items())}}
+        resolver.clock = Clock()
         settle_presumed(resolver, out)
+        if resolver.given_up:
+            out["given_up"] = sorted(resolver.given_up)
         args.output.write_text(json.dumps(out, indent=1), encoding="utf-8")
     return 0

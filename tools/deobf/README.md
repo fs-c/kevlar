@@ -385,6 +385,10 @@ by default 26): every value of the inputs of a byte or less, and the bits left s
 between the wider ones, so two registers get `|x|, |y| < 2^13`. For 0x7e940 that takes an hour
 in 16 threads; `--bits 24 --multi-bits 24` takes 25 seconds.
 
+`--stop-after S` ends it: what was not searched by then stays two-way, and the output says how much
+that is. The shortest conjuncts are searched first. `--callee-patience S` is for callees that take
+long to look at, as for `resolve`; one can keep `points` busy for hours before it searches anything.
+
 ```sh
 mise exec -- python -m deobf points --jobs 16 -o points.json ../../build/driver.sys jumps.json
 ```
