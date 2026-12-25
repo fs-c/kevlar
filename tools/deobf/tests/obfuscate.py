@@ -20,6 +20,22 @@ each function with what the protector of the samples does, as far as that is und
   loops    an address is added up in a loop that goes on until nothing is left to carry
   shared   hashes are computed by a piece of code that several places jump to, which goes on
            where a register, or the top of the stack, says
+  products hashes that are no more one-to-one: a value times itself rotated, sums and shifts of two such
+  halves   a 64-bit value is compared in two halves, each by a hash of its own: ((H(x) ^ K) | (G(y) ^ L)) == 0
+  numbers  the number that a value is compared with is selected by a test of junk that never comes out
+  flags    the flags of a comparison are saved with lahf and seto, and a bit of them is the condition
+  sums     xor written as a + b - 2 * (a & b) or as (a | b) - (a & b)
+  zeros    an address has a sum added that is always 0: the last bit of x * (x - 1) * y
+  bits     an address is changed bit by bit, in a loop with a mask that doubles
+  calls    `push BACK; jmp REG` for a call
+  pieces   hashes are computed by a function of the protector, in a section of its own, which saves all
+           registers but the one that it gives its result in
+  nested   the chunk is entered through another chunk
+  stubs    the function is only a jump to its code, as where its first instructions were taken away
+
+What of the samples it does not do: text that is decoded on the stack, sums whose parts are added on the
+two sides of a branch, tail calls, and timing by rdtsc or cpuid. test_readable.py and test_check_read.py
+have small functions with these.
 
 It is not meant to be strong, only to look like the samples to deobf. What it makes depends on the
 seed alone. It gives the assembly and, for each computed jump, the labels that it can go to.
@@ -30,6 +46,9 @@ which a seed that fails still does. Exits with 1 if one fails.
 
 import argparse
 import concurrent.futures
+import contextlib
+import io
+import json
 import os
 import random
 import re
@@ -41,7 +60,10 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-TRANSFORMS = ("jumps", "select", "hash", "opaque", "chunks", "junk", "masks", "loops", "shared")
+FIRST = ("jumps", "select", "hash", "opaque", "chunks", "junk", "masks", "loops", "shared")
+# With these, the ones above make the same of a seed as without: tests name seeds of them.
+LATER = ("products", "halves", "numbers", "flags", "sums", "zeros", "bits", "calls", "pieces", "nested", "stubs")
+TRANSFORMS = FIRST + LATER
 FUNCTIONS = ("checksum", "choose", "scan", "rewrite", "divide", "weigh", "caller")
 MASK = (1 << 64) - 1
 LIMIT = 60  # seconds for one function: taking longer is no mistake, but counted
@@ -50,6 +72,7 @@ READS_FLAGS = re.compile(r"(j(?!mp)|set|cmov|adc|sbb|rcl|rcr|pushf|lahf)")
 KEEPS_FLAGS = re.compile(r"(mov|lea|push|pop|not|nop|bswap|xchg|cdq|cqo|cwd)")
 WIDE = {"al": "rax", "bl": "rbx", "cl": "rcx", "dl": "rdx", "sil": "rsi", "dil": "rdi", "bpl": "rbp", "r8b": "r8", "r9b": "r9"}
 WIDE |= {f"e{r}": f"r{r}" for r in ("ax", "bx", "cx", "dx", "si", "di", "bp")} | {f"r{n}d": f"r{n}" for n in (8, 9)}
+NEGATED = {"ae": ("b", True), "a": ("be", True), "ge": ("l", True), "g": ("le", True)}
 LIVE = ("rax", "rcx", "rdx", "r8", "r9", "rsi", "rdi", "rbx", "rbp", "rsp")  # any value will do
 
 
@@ -90,17 +113,35 @@ class Obfuscator:
     def odd(self):
         return self.random.getrandbits(64) | 1 << 63 | 1
 
+    def xor(self, register, other):
+        """Emits register ^= other; r13 is lost."""
+        if not self.chance("sums", 0.5):
+            return self.emit(f"xor {register}, {other}")
+        self.emit(f"mov r13, {register}", f"and r13, {other}")
+        if self.random.random() < 0.5:
+            return self.emit(f"or {register}, {other}", f"sub {register}, r13")
+        return self.emit(f"add {register}, {other}", "add r13, r13", f"sub {register}, r13")
+
     def hash(self, register, other):
-        """Emits a hash of a register, one-to-one on 64 bits, and returns it as a function."""
+        """Emits a hash of a register, one-to-one on 64 bits but for products, and returns it as a function."""
         steps = [(self.odd(), self.random.randrange(20, 45)) for _ in range(self.random.randrange(1, 4))]
         for factor, shift in steps:
-            self.emit(f"movabs {other}, {factor}", f"imul {register}, {other}", f"mov {other}, {register}", f"shr {other}, {shift}", f"xor {register}, {other}")
+            self.emit(f"movabs {other}, {factor}", f"imul {register}, {other}", f"mov {other}, {register}", f"shr {other}, {shift}")
+            self.xor(register, other)
+        turn = self.random.randrange(1, 64) if self.chance("products", 0.5) else 0
+        both = turn and self.random.random() < 0.5
+        if both:  # (x + rol(x, turn)) ^ (x >> 7)
+            self.emit(f"mov {other}, {register}", f"rol {other}, {turn}", f"add {other}, {register}", f"shr {register}, 7")
+            self.xor(register, other)
+        elif turn:
+            self.emit(f"mov {other}, {register}", f"rol {other}, {turn}", f"imul {register}, {other}")
 
         def compute(x):
             for factor, shift in steps:
                 x = x * factor & MASK
                 x ^= x >> shift
-            return x
+            turned = (x << turn | x >> 64 - turn) & MASK
+            return x + turned & MASK ^ x >> 7 if both else x * turned & MASK if turn else x
 
         return compute
 
@@ -126,6 +167,13 @@ class Obfuscator:
             part = [f"mov {other}, {r.choice(LIVE)}", f"rol {other}, {r.randrange(1, 64)}"] if r.random() < 0.5 else [f"movabs {other}, {r.getrandbits(64)}"]
             carry = [*part, *self.add_by_carry(register, other)]
             self.emit(*part, f"sub {register}, {other}")
+        if self.chance("bits", 0.15):  # the mask doubles until it is 0
+            value, again = r.getrandbits(31), self.new("bits")
+            self.emit(f"mov {other}, 1", f"{again}:", f"mov r13, {value}", f"and r13, {other}", f"xor {register}, r13", f"add {other}, {other}", f"jne {again}")
+            undo.append([f"xor {register}, {value}"])
+        if self.chance("zeros", 0.3):
+            nothing = [f"mov {other}, {r.choice(LIVE)}", f"lea r13, [{other} - 1]", f"imul {other}, r13", f"imul {other}, {r.choice(LIVE)}", f"and {other}, 1"]
+            self.emit(*nothing, f"add {register}, {other}")
         for _ in range(r.randrange(1, 4)):
             kind, value = r.choice(("constant", "rotate", "register", "stack")), r.getrandbits(31)
             if kind == "constant":
@@ -196,9 +244,21 @@ class Obfuscator:
             self.shared = {"label": label, "compute": compute, "ret": ret, "back": self.truth[site]}
         return self.shared
 
+    def never(self):
+        """Emits what sets r11 to whether the hash of r11 is a number that it hardly ever is: that of one 64-bit
+        value, or, where a hash is not one-to-one, of none as far as anyone knows."""
+        if self.chance("products", 0.6):
+            self.hash("r11", "r12")
+            return self.emit(f"movabs r12, {self.random.getrandbits(64)}", "cmp r11, r12", "sete r11b", "movzx r11d, r11b")
+        return self.equal(self.random.getrandbits(64))
+
     def equal(self, value):
         """Emits what sets r11 to whether the hash of r11 is that of a value."""
-        if self.chance("shared", 0.5):
+        if self.chance("pieces", 0.4):
+            wanted = self.piece()(value & MASK)
+        elif self.chance("halves", 0.4):
+            return self.equal_halves(value & MASK)
+        elif self.chance("shared", 0.5):
             shared, back = self.helper(), self.new("back")
             shared["back"].append(back)
             self.address("r10", back, "r12")
@@ -209,6 +269,43 @@ class Obfuscator:
         self.junk()
         self.emit(f"movabs r12, {wanted}", "cmp r11, r12", "sete r11b", "movzx r11d, r11b")
 
+    def equal_halves(self, value):
+        self.emit("mov r10, r11", "mov r11d, r11d")
+        first = self.hash("r11", "r12")(value & 0xFFFFFFFF)
+        self.emit(f"movabs r12, {first}", "xor r11, r12", "push r11", "mov r11, r10", "shr r11, 32")
+        second = self.hash("r11", "r12")(value >> 32)
+        self.emit(f"movabs r12, {second}", "xor r11, r12", "pop r12", "or r11, r12", "sete r11b", "movzx r11d, r11b")
+
+    def piece(self):
+        """Emits a call of the function that hashes r11, and returns the hash as a function."""
+        if self.pieces is None:
+            label, out = f"{self.name}_piece", self.out
+            self.out, saved = [], [r for r in (*LIVE[:-1], "r10", "r12", "r13", "r14", "r15") if r != "r11"]
+            self.emit(*(f"push {r}" for r in saved), "mov rax, r11")
+            compute = self.hash("rax", "rcx")
+            self.emit("mov r11, rax", *(f"pop {r}" for r in reversed(saved)), "ret")
+            self.pieces, self.out = (label, compute, self.out), out
+        self.emit(f"call {self.pieces[0]}")
+        return self.pieces[1]
+
+    def number(self, register, value):
+        """Emits what sets r11 to whether a register is value, which is selected by a test that never comes out."""
+        r = self.random
+        self.emit(f"mov r11, {r.choice(LIVE)}")
+        self.never()
+        self.emit(f"mov r12, {r.choice(LIVE)}", "neg r11", "and r12, r11", "not r11", f"movabs r13, {value}", "and r11, r13", "or r12, r11")
+        self.emit(*register, "cmp r11, r12", "sete r11b", "movzx r11d, r11b")
+
+    def saved_flags(self, condition):
+        """Emits what sets r11 to the condition, from flags that were saved."""
+        base, negated = (condition[1:], True) if condition[0] == "n" else NEGATED[condition] if condition in NEGATED else (condition, False)
+        self.emit("push rax", "lahf", "seto al", "mov r11, rax", "pop rax")
+        first, *rest = {"e": (14,), "b": (8,), "s": (15,), "p": (10,), "o": (0,), "l": (15, 0), "be": (8, 14), "le": (15, 0, 14)}[base]
+        self.emit("mov r12, r11", f"shr r12, {first}")
+        for bit in rest:
+            self.emit("mov r13, r11", *([f"shr r13, {bit}"] if bit else []), f"{'xor' if bit == 0 else 'or'} r12, r13")
+        self.emit("mov r11, r12", *(["not r11"] if negated else []), "and r11d, 1")
+
     # The transforms.
 
     def conditional(self, condition, taken, other, before):
@@ -217,12 +314,19 @@ class Obfuscator:
         if self.chance("hash", 0.6) and condition in ("e", "ne") and compared and (compared[1] or compared[2]) in WIDE.keys() | set(LIVE):
             register, value = compared[1] or compared[2], int(compared[3] or 0)
             bits = 64 if register in LIVE else 32 if register[0] == "e" or register[-1] == "d" else 8
-            self.emit({64: f"mov r11, {register}", 32: f"mov r11d, {register}", 8: f"movzx r11d, {register}"}[bits])
-            self.equal(value & (1 << bits) - 1)
+            load = {64: f"mov r11, {register}", 32: f"mov r11d, {register}", 8: f"movzx r11d, {register}"}[bits]
+            if self.chance("numbers", 0.4):
+                self.number([load], value & (1 << bits) - 1)
+            else:
+                self.emit(load)
+                self.equal(value & (1 << bits) - 1)
             if condition == "ne":
                 taken, other = other, taken
         else:
-            self.emit(f"set{condition} r11b", "movzx r11d, r11b")
+            if self.chance("flags", 0.5):
+                self.saved_flags(condition)
+            else:
+                self.emit(f"set{condition} r11b", "movzx r11d, r11b")
             if self.chance("hash", 0.6):
                 self.equal(1)
         self.select(taken, other)
@@ -235,14 +339,15 @@ class Obfuscator:
             self.emit(f"mov r11, {self.random.choice(LIVE)}", "lea r12, [r11 + 1]", "and r11d, 1", "and r12d, 1", "test r11d, r12d", f"jne {bogus}")
         else:
             self.emit(f"mov r11, {self.random.choice(LIVE)}")
-            self.equal(self.random.getrandbits(64))
+            self.never()
             self.select(bogus, on)
         self.emit(f"{on}:")
         self.after += [f"{bogus}:", f"xor eax, {self.random.getrandbits(31)}", f"lea rcx, [rcx + {self.random.choice(LIVE[:-1])} + 1]", f"jmp {on}"]
 
     def function(self, name, lines):
-        self.name, self.out, self.after, self.shared = name, [], [], None
+        self.name, self.out, self.after, self.shared, self.pieces = name, [], [], None, None
         chunked = self.chance("chunks", 0.6)
+        nested, stub = chunked and self.chance("nested", 0.4), self.chance("stubs", 0.3)
         labels = {line[:-1]: n for n, line in enumerate(lines) if line.endswith(":")}
 
         def flags_matter(n, depth=0):
@@ -287,11 +392,18 @@ class Obfuscator:
                 else:
                     self.emit(line)
                 self.emit(f"{on}:")
+            elif words[0] == "call" and self.chance("calls", 0.7):
+                back, site = self.new("back"), self.new("site")
+                self.address("r10", back)
+                self.emit("push r10")
+                self.address("r10", words[1])
+                self.truth[site] = [words[1]]
+                self.emit(f"{site}: jmp r10", f"{back}:")
             elif line == "ret":
                 if chunked:
                     self.address("r14", f"{name}_back")
                     site = self.new("site")
-                    self.truth[site] = [f"{name}_enter"]
+                    self.truth[site] = [f"{name}_{'inner' if nested else 'enter'}"]
                     self.emit(f"{site}: ret")
                 else:
                     self.emit(*leave)
@@ -299,15 +411,24 @@ class Obfuscator:
                 if free and self.random.random() < 0.3:
                     self.junk()
                 self.emit(line)
-        body = "\n".join(self.out + self.after)
+        body, more = "\n".join(self.out + self.after), ""
         enter = [f"push {r}" for r in SAVED]
         from support import function
 
+        if self.pieces:
+            more = ".section .prot,\"xr\"\n" + function(self.pieces[0], "\n".join(self.pieces[2])) + ".text\n"
+        first = f"{name}_moved" if stub else name
+        if stub:
+            more += function(name, f"jmp {first}\nint3")
         if not chunked:
-            return function(name, "\n".join([*enter, body]))
+            return function(first, "\n".join([*enter, body])) + more
         self.truth[f"{name}_enter"] = [f"{name}_back"]
-        stub = [*enter, f"call {name}_chunk", f"{name}_enter: jmp r14", "int3", f"{name}_back:", *leave]
-        return function(name, "\n".join(stub)) + function(f"{name}_chunk", body)
+        entry = [*enter, f"call {name}_chunk", f"{name}_enter: jmp r14", "int3", f"{name}_back:", *leave]
+        if nested:  # the inner chunk goes back into the outer one, which goes back to the function
+            self.truth |= {f"{name}_inner": [f"{name}_passed"], f"{name}_leaves": [f"{name}_enter"]}
+            outer = [f"lea r15, [rip + {name}_passed]", f"call {name}_deep", f"{name}_inner: jmp r15", "int3", f"{name}_passed:", f"{name}_leaves: ret"]
+            more += function(f"{name}_chunk", "\n".join(outer))
+        return function(first, "\n".join(entry)) + function(f"{name}_{'deep' if nested else 'chunk'}", body) + more
 
 
 def obfuscate(seed, transforms=TRANSFORMS):
@@ -381,7 +502,22 @@ def check(seed, name, directory, transforms=TRANSFORMS, trials=40):
     if all(jump["status"] == "proven" for jump in jumps.values()):  # read has no run past an open jump
         mistakes += [f"read: {d}" for d in p.runs_as_read(name, trials=20, arguments=arguments, seed=seed)[0]][:3]
         counts["read"] = 1
+        mistakes += [f"with points: {d}" for d in read_with_points(p, name, seed)][:3]
     return mistakes, counts
+
+
+def read_with_points(p, name, seed):
+    """What differs in what read prints of a function from what points gives, with the pieces of the protector:
+    as someone reads the driver. Points presumes that a hash that no value has is that of none."""
+    from deobf import analysis, check_read, points, read, trace
+
+    path = p.directory / f"{name}.points.json"
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        points.main(["--multi", "--bits", "20", "--multi-bits", "20", "-o", str(path), str(p.path), str(p.directory / f"{name}.json")])
+    jumps, at = json.loads(path.read_text(encoding="utf-8")), p.symbols[name]
+    trace.LONGEST = 0.5  # seconds: some go through loops of 2^32 passes
+    pieces = read.fetch(p.image, p.path, analysis.load(p.image, path), p.directory / "pieces")
+    return check_read.check(p.image, path, jumps, at, 40, seed, p.directory, printed=True, pieces=pieces)[1]
 
 
 def reduce(seed, name, transforms):

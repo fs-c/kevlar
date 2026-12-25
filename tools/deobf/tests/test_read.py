@@ -3,15 +3,15 @@
 import re
 
 import pytest
-from obfuscate import FUNCTIONS, TRANSFORMS, arguments, obfuscate
+from obfuscate import FIRST, FUNCTIONS, arguments, obfuscate
 from support import Program, function
 
 from deobf import abi, adders, calls, check_read, junk, lift, linear, locals, parts, plugin, prototypes, proved, read, show, structs, summaries
 
-SIMPLE = [t for t in TRANSFORMS if t not in ("masks", "loops", "shared")]
+SIMPLE = [t for t in FIRST if t not in ("masks", "loops", "shared")]
 CASES = [(seed, name, SIMPLE) for seed in range(3) for name in FUNCTIONS]
 # Seeds that rules of read got wrong once: hashes that shared code makes, comparisons within sums.
-CASES += [(seed, name, TRANSFORMS) for seed, name in ((5, "scan"), (7, "divide"), (4, "choose"), (0, "rewrite"), (1, "caller"), (13, "scan"), (13, "divide"), (15, "divide"), (18, "weigh"), (18, "caller"))]
+CASES += [(seed, name, FIRST) for seed, name in ((5, "scan"), (7, "divide"), (4, "choose"), (0, "rewrite"), (1, "caller"), (13, "scan"), (13, "divide"), (15, "divide"), (18, "weigh"), (18, "caller"))]
 
 
 def same(p, name, **options):
