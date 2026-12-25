@@ -2,6 +2,7 @@
 #include "base/logger.h"
 #include "user/handlers.h"
 
+#include <algorithm>
 #include <cstdio>
 
 static std::mutex FileLock;
@@ -37,6 +38,33 @@ void User::EndConsoleLine(Process& P) {
     P.ConsoleLine.clear();
 }
 
+// ---- the title: every process has its own, the program's path at first ----
+
+template <typename Char> static int SetTitle(const Char* Text) {
+    auto& P = *User::Current();
+    auto Title = std::basic_string<Char>(UcString(Text));
+    std::lock_guard Guard(P.ConsoleLock);
+    if constexpr (sizeof(Char) == 1) P.ConsoleTitle = Widen(Title);
+    else P.ConsoleTitle = std::move(Title);
+    return 1;
+}
+
+// What fits is stored. If that is not all, the result is 0 without an error.
+template <typename Char> static uint32_t GetTitle(Char* Out, uint32_t Size) {
+    auto& P = *User::Current();
+    std::basic_string<Char> Title;
+    {
+        std::lock_guard Guard(P.ConsoleLock);
+        if constexpr (sizeof(Char) == 1) Title = Narrow(std::wstring_view(P.ConsoleTitle));
+        else Title = P.ConsoleTitle;
+    }
+    User::SetLastError(0);
+    if (!Size) return 0;
+    size_t Length = std::min<size_t>(Title.size(), Size - 1);
+    memcpy(UcOutput(Out, (Length + 1) * sizeof(Char)), Title.substr(0, Length).c_str(), (Length + 1) * sizeof(Char));
+    return Length == Title.size() ? (uint32_t)Length : 0;
+}
+
 void User::RegisterConsole() {
     AddHandler("WriteConsoleW", [](HANDLE, const wchar_t* Text, uint32_t Count, uint32_t* Written, void*) {
         Print(Narrow(std::wstring_view(UcBuffer(Text, 2ULL * Count), Count)));
@@ -50,11 +78,13 @@ void User::RegisterConsole() {
     });
     for (auto Name : { "GetConsoleCP", "GetConsoleOutputCP" }) AddHandler(Name, [] { return 437u; });
     for (auto Name : { "SetConsoleCP", "SetConsoleOutputCP" }) AddHandler(Name, [](uint32_t) { return 1; });
-    for (auto Name : { "SetConsoleTitleA", "SetConsoleTitleW" }) AddHandler(Name, [](void*) { return 1; });
+    AddHandler("SetConsoleTitleA", SetTitle<char>);
+    AddHandler("SetConsoleTitleW", SetTitle<wchar_t>);
+    AddHandler("GetConsoleTitleA", GetTitle<char>);
+    AddHandler("GetConsoleTitleW", GetTitle<wchar_t>);
     AddHandler("SetConsoleTextAttribute", [](HANDLE, uint16_t) { return 1; });
     AddHandler("SetConsoleCtrlHandler", [](void*, int) { return 1; });
     // What only a console can do. ERROR_INVALID_HANDLE is what these say about a file or a pipe.
     for (auto Name : { "GetConsoleMode", "SetConsoleMode", "GetConsoleScreenBufferInfo", "GetConsoleScreenBufferInfoEx", "GetConsoleCursorInfo" })
         AddHandler(Name, [](HANDLE, uint64_t) { return Fail(6, 0); });
-    AddHandler("GetConsoleTitleW", [](wchar_t*, uint32_t) { return Fail(6, 0u); });
 }

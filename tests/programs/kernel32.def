@@ -74,3 +74,5 @@ EXPORTS
   WaitForSingleObjectEx
   SuspendThread
   WriteConsoleA
+  GetConsoleTitleA
+  SetConsoleTitleA

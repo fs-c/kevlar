@@ -89,5 +89,10 @@ void start(void) {
     Mappings();
     Registry();
     EXPECT(WriteFile(GetStdHandle(-11), "files: 1\nfiles: 2", 17, &count, 0) && WriteConsoleA(GetStdHandle(-11), " and 3\n", 7, &count, 0));
+    char title[64] = "";
+    DWORD size = GetConsoleTitleA(title, sizeof(title));
+    EXPECT(size > 9 && Same(title + size - 9, "files.exe", 10));
+    EXPECT(SetConsoleTitleA("Some title") && GetConsoleTitleA(title, sizeof(title)) == 10 && Same(title, "Some title", 11));
+    EXPECT(GetConsoleTitleA(title, 5) == 0 && Same(title, "Some", 5));
     ExitProcess(42);
 }

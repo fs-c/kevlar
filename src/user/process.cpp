@@ -148,6 +148,7 @@ static bool MapProgram(Process& P) {
     UnicornMem::TrackExisting(L->Base, Host, L->Size, L->Name.c_str(), PAGE_EXECUTE_WRITECOPY);
     ProcessMemory::ProtectImage(L->Base);
     P.Program = L;
+    P.ConsoleTitle = Widen(L->GuestPath);
     P.Modules.push_back(L);
     return true;
 }

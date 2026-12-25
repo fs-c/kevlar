@@ -75,6 +75,7 @@ struct Process {
 
     std::mutex ConsoleLock;
     std::string ConsoleLine; // written to the console, but without its end so far
+    std::wstring ConsoleTitle;
 
     std::mutex HandlerLock;
     std::vector<std::pair<uint64_t, uint64_t>> VectoredHandlers; // for exceptions: a handle and an address each

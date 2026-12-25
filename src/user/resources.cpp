@@ -189,7 +189,21 @@ static NTSTATUS FindEntry(uint64_t Module, const uint64_t* Path, uint32_t Levels
     return Status;
 }
 
+// Of winbrand.dll: a text with the names that differ between the editions of Windows filled in. The caller frees it.
+static uint64_t FormatBranding(const wchar_t* Format) {
+    static constexpr std::pair<std::wstring_view, std::wstring_view> kNames[] = {
+        { L"%WINDOWS_COPYRIGHT%", L"\u00A9 Microsoft Corporation. All rights reserved." },
+        { L"%WINDOWS_GENERIC%", L"Windows" },
+        { L"%MICROSOFT_COMPANYNAME%", L"Microsoft" },
+    };
+    std::wstring Text(UcString(Format));
+    for (auto [Name, Value] : kNames)
+        for (size_t At; (At = Text.find(Name)) != std::wstring::npos;) Text.replace(At, Name.size(), Value);
+    return User::CopyString(Text);
+}
+
 void User::RegisterResources() {
+    AddHandler("BrandingFormatString", FormatBranding);
     AddHandler("FindResourceA", [](uint64_t Module, uint64_t Name, uint64_t Type) { return FindResource(Module, Type, Name, false); });
     AddHandler("FindResourceW", [](uint64_t Module, uint64_t Name, uint64_t Type) { return FindResource(Module, Type, Name, true); });
     AddHandler("FindResourceExA", [](uint64_t Module, uint64_t Type, uint64_t Name, uint16_t) { return FindResource(Module, Type, Name, false); });
