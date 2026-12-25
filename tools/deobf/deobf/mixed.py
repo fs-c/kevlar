@@ -84,6 +84,24 @@ def sums(ir, name):
     return before + "\n".join(out) + "\n" + after, changed
 
 
+def chosen(ir, name):
+    """(the IR with y in place of `x == 0 ? 0 : y` where y is the same as x, how many)"""
+    before, lines, after = split_function(ir, name)
+    expressions, changed, tag = Expressions(lines, lambda v: True), 0, next(SERIAL)
+    for number, line in enumerate(lines):
+        m = re.match(r"  (%[\w.$-]+) = select i1 (%[\w.$-]+), i(\d+) 0, i\d+ (%[\w.$-]+)$", line)
+        test = m and re.match(rf"icmp eq i{m[3]} (%[\w.$-]+), 0$", expressions.definitions.get(m[2], ""))
+        if not test or int(m[3]) not in (8, 16, 32, 64):
+            continue
+        less = f"%less{tag}.{number}"
+        expressions.definitions[less] = f"sub i{m[3]} {test[1]}, {m[4]}"
+        operations, atoms = region(expressions, less)
+        if 0 < len(atoms) <= MOST and parts(expressions, less, operations, atoms, int(m[3])) == (0, {}):
+            lines[number] = f"  {m[1]} = add i{m[3]} {m[4]}, 0"
+            changed += 1
+    return before + "\n".join(lines) + "\n" + after, changed
+
+
 def parts(expressions, root, operations, atoms, n):
     """(constant, {values: factor of their &}) for a sum of bitwise expressions, or None."""
     given_all, ones, rng = expressions.compiled(operations, root, atoms), 2**n - 1, random.Random(1)

@@ -7,7 +7,7 @@ import pytest
 from support import function
 from test_read import same
 
-from deobf import adders, analysis, check_read, constants, guesses, hashed, junk, lifetimes, linear, locals, merged, mixed, named, parts, plugin, read, show, structs
+from deobf import adders, analysis, check_read, constants, guesses, hashed, junk, lifetimes, linear, locals, loops, merged, mixed, named, parts, plugin, read, show, structs
 
 
 def test_a_table_of_constants_is_in_place_of_its_loads(program):
@@ -1438,3 +1438,72 @@ def test_words_that_are_made_in_lanes(what):
     v = re.search(r"ret i1 (\S+)", ir)[1]
     for x, y in ((-77 % 2**64, 0), (-77 % 2**64, 1 << 40), (5, 5), (5, 6), (1 << 60, 0)):
         assert expressions.value(expressions.order(v)[0], v, {"%x": x, "%y": y}) == ((x + 77) % 2**64 | y == 0 if what == "or" else x == y)
+
+
+def test_a_loop_of_two_blocks_that_is_a_formula():
+    """From 0x16dd: x & 0x7f, bit by bit, with a test before each."""
+    ir = """define i64 @f(i64 %x, i64 %from) {
+entry:
+  %c = icmp eq i64 %from, 0
+  %first = select i1 %c, i64 4294967041, i64 1
+  br label %head
+head:
+  %out = phi i64 [ 0, %entry ], [ %more, %body ]
+  %bit = phi i64 [ 1, %entry ], [ %next, %body ]
+  %low = and i64 %bit, 127
+  %end = icmp eq i64 %low, 0
+  br i1 %end, label %done, label %body
+body:
+  %some = and i64 %bit, %x
+  %more = or i64 %some, %out
+  %twice = shl i64 %bit, 1
+  %next = and i64 %twice, 254
+  br label %head
+done:
+  ret i64 %out
+}
+"""
+    out, changed = loops.formulas(ir, "f")
+    out = plugin.optimize(out, outline=False)
+    assert changed == 1 and "phi" not in out and re.search(r"and i64 %x, 127", out), out
+
+
+def test_a_choice_that_makes_no_difference():
+    """From 0x16dd: `(a & b) * 4 == 0 ? 0 : (b - (b & ~a)) * 4`."""
+    ir = """define i8 @f(i8 %a, i8 %b) {
+  %x1 = and i8 %a, %b
+  %x = mul i8 %x1, 4
+  %t = icmp eq i8 %x, 0
+  %na = xor i8 %a, -1
+  %y1 = and i8 %b, %na
+  %y2 = sub i8 %b, %y1
+  %y = mul i8 %y2, KKK
+  %r = select i1 %t, i8 0, i8 %y
+  ret i8 %r
+}
+"""
+    assert mixed.chosen(ir.replace("KKK", "4"), "f")[1] == 1
+    assert mixed.chosen(ir.replace("KKK", "5"), "f")[1] == 0
+
+
+def test_sums_of_low_bits_are_done_in_those():
+    """From 0x16dd: LLVM leaves the constant as it is where the sum has several uses."""
+    ir = """define i8 @f(i8 %a, i64 %b, i64 %c) {
+  %one = add i8 %a, -25
+  %wide = zext i8 %one to i64
+  %sum = add i64 %wide, 253403070405
+  %x = trunc i64 %sum to i8
+  %y1 = and i64 %sum, %b
+  %y = trunc i64 %y1 to i8
+  %z1 = xor i64 %sum, %c
+  %z = and i64 %z1, 255
+  %z8 = trunc i64 %z to i8
+  %r1 = mul i8 %x, %y
+  %r = add i8 %r1, %z8
+  ret i8 %r
+}
+"""
+    out, changed = parts.cut(ir, "f")
+    out = plugin.optimize(out, outline=False)
+    assert changed and "253403070405" not in out and re.search(r"add i8 %a, -84", out), out
+    assert parts.cut(ir.replace("ret i8 %r", "store i64 %sum, ptr @ram\n  ret i8 %r"), "f")[0].count("253403070405") == 1

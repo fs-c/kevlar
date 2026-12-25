@@ -314,3 +314,62 @@ def lanes(ir, name):
                 changed += 1
         out.append(line)
     return before + "\n".join(out) + "\n" + after, changed
+
+
+def cut(ir, name):
+    """(the IR with sums and the like of which only low bits are used done with those bits, how many)
+
+    LLVM does that where a value has one use. A constant shows what is needless: `(u8)(x + 0x3affffffc5)`."""
+    before, lines, after = split_function(ir, name)
+    expressions, users = Expressions(lines), collections.defaultdict(list)  # {value: [(what it is used for, in)]}
+    definitions = expressions.definitions
+    for line in lines:
+        m = DEFINITION.match(line)
+        for v in set(re.findall(NAME, m[2] if m else line)):
+            users[v].append((m[1], m[2]) if m else (None, line))
+    small = lambda v: int(v).bit_length() if v.isdigit() else int(m[1]) if (m := re.match(r"zext (?:nneg )?i(\d+) ", definitions.get(v, ""))) else 64
+
+    def asked(v, user, e):
+        """How many low bits of a value one use of it looks at."""
+        whole = 128
+        if user is None:
+            return whole
+        if m := re.match(r"(add|sub|mul|and|or|xor|shl|trunc|zext|phi|select) ", e):
+            kind, result = m[1], needed[user]
+            if kind in ("trunc", "zext"):
+                return min(result, expressions.width_of(user))
+            if kind == "shl":
+                m = re.match(r"shl (?:nuw |nsw )*i\d+ (\S+), (\d+)$", e)
+                return max(result - int(m[2]), 0) if m and m[1] == v else whole
+            if kind == "and" and (m := re.match(r"and i\d+ (\S+), (\S+)$", e)):
+                return min(result, small(m[2] if m[1] == v else m[1]))
+            if kind == "select" and re.match(rf"select i1 {re.escape(v)},", e):
+                return 1
+            return result
+        return whole
+
+    needed = dict.fromkeys(definitions, 0)
+    todo = list(definitions)
+    while todo:
+        v = todo.pop()
+        most = min(max((asked(v, *use) for use in users[v]), default=0), 128)
+        if most > needed[v]:
+            needed[v] = most
+            todo += [o for o in re.findall(NAME, definitions[v]) if o in needed]
+    out, changed, tag = [], 0, next(SERIAL)
+    for line in lines:
+        m = re.match(rf"\s+({NAME}) = (add|sub|mul|and|or|xor) (?:nuw |nsw |disjoint )*i(16|32|64) (\S+), (\S+)$", line)
+        n = m and next((n for n in (8, 16, 32) if needed[m[1]] <= n), 64)
+        if m and 0 < needed[m[1]] and n < int(m[3]) and (len(users[m[1]]) > 1 or any(CONSTANT.match(o) and not -(2 ** (n - 1)) <= int(o) < 2**n for o in m.groups()[3:])):
+            p, of = f"%cut{tag}.{changed}", []
+            for side, o in enumerate(m.groups()[3:]):
+                if CONSTANT.match(o):
+                    of.append(str((int(o) + 2 ** (n - 1)) % 2**n - 2 ** (n - 1)))
+                else:
+                    of.append(f"{p}.{side}")
+                    out.append(f"  {p}.{side} = trunc i{m[3]} {o} to i{n}")
+            out.append(f"  {p} = {m[2]} i{n} {of[0]}, {of[1]}")
+            line = f"  {m[1]} = zext i{n} {p} to i{m[3]}"
+            changed += 1
+        out.append(line)
+    return before + "\n".join(out) + "\n" + after, changed

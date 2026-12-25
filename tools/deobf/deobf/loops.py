@@ -19,6 +19,7 @@ from .locals import SERIAL, split_function
 
 NAME = r"%[\w.$-]+"
 EDGE = re.compile(rf"\s+br i1 ({NAME}), label %([\w.$-]+), label %([\w.$-]+)")
+PURE = re.compile(rf"\s+{NAME} = (add|sub|mul|and|or|xor|shl|lshr|ashr|icmp|select|zext|sext|trunc|(tail )?call i\d+ @llvm\.(fsh|u|s))")
 TRIED = 60  # sets of values
 ROUNDS = 130  # of a loop, at most
 MOST = 8  # values that a loop is of
@@ -34,7 +35,7 @@ class Loop:
         self.inside = {m[1] for n in numbers if (m := re.match(rf"\s+({NAME}) = ", lines[n]))}
         self.phis = {v: {s: w for w, s in re.findall(r"\[ (.+?), %([\w.$-]+) \]", definitions[v])} for v in self.inside if re.match(r"phi i\d+ ", definitions[v])}
         self.width = {v: int(re.match(r"phi i(\d+)", definitions[v])[1]) for v in self.phis}
-        self.starts = {v: {w for s, w in ways.items() if s != block} for v, ways in self.phis.items()}
+        self.starts = {v: {str(k) for s, w in ways.items() if s != block for k in (w.startswith("%") and expressions.choices(w) or [w])} for v, ways in self.phis.items()}
         self.fixed = {v: [int(k) % 2 ** self.width[v] for k in sorted(w)] for v, w in self.starts.items() if w and all(re.fullmatch(r"-?\d+", k) for k in w)}  # numbers that it starts as
         self.next = {v: ways.get(block) for v, ways in self.phis.items()}
         self.test = edge[1]
@@ -76,8 +77,45 @@ class Loop:
         return functions["function"]
 
 
+def in_one(ir, name):
+    """The IR with loops of two blocks as ones of one: a block that tests, and one that only computes and goes back."""
+    before, lines, after = split_function(ir, name)
+    blocks, label = {}, "entry"
+    for n, line in enumerate(lines):
+        label = m[1] if (m := re.match(r"([\w.$-]+):", line)) else label
+        blocks.setdefault(label, []).append(n)
+    goes = {b: [t for n in numbers for t in re.findall(r"label %([\w.$-]+)", lines[n])] for b, numbers in blocks.items()}
+    changed = 0
+    for block, numbers in blocks.items():
+        body = [n for n in numbers if lines[n].startswith("  ")]
+        froms = [b for b, to in goes.items() if block in to]
+        if goes[block] != froms or len(froms) != 1 or froms[0] == block or len(body) + len(blocks[froms[0]]) > LARGEST or not all(PURE.match(lines[n]) for n in body[:-1]) or goes[froms[0]].count(block) != 1:
+            continue
+        head = froms[0]
+        last = next((n for n in blocks[head] if EDGE.match(lines[n])), None)
+        if last is None or not any(re.match(rf"\s+{NAME} = phi ", lines[n]) for n in blocks[head]):
+            continue
+        for n in blocks[head]:
+            if re.match(rf"\s+{NAME} = phi ", lines[n]):
+                lines[n] = re.sub(rf", %{re.escape(block)} \]", f", %{head} ]", lines[n])
+        lines[last] = "\n".join([*(lines[n] for n in body[:-1]), re.sub(rf"label %{re.escape(block)}(?![\w.$-])", f"label %{head}", lines[last])])
+        for n in numbers:
+            lines[n] = ""
+        changed += 1
+    return (before + "\n".join(line for line in "\n".join(lines).split("\n") if line) + "\n" + after) if changed else ir
+
+
 def formulas(ir, name):
     """(the IR with formulas in place of what loops give, how many loops)"""
+    for start in dict.fromkeys((in_one(ir, name), ir)):
+        out, changed = formulas_of(start, name)
+        if changed:
+            return out, changed
+    return ir, 0
+
+
+def formulas_of(ir, name):
+    """formulas() for the loops of one block."""
     before, lines, after = split_function(ir, name)
     expressions, tag, changed = Expressions(lines, lambda v: True), next(SERIAL), 0
     blocks, label = {}, "entry"
