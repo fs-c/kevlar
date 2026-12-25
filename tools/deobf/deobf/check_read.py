@@ -201,7 +201,7 @@ class Original(trace.Run):
                 if self.end is None and self.resume is not None:
                     address = self.after_call()
                 elif self.end is None and 0 <= rip - self.image.base < len(self.image.data):
-                    self.end = f"faulted: {error}"
+                    self.end = "returned" if self.is_returning(rip - self.image.base) else f"faulted: {error}"
                 elif self.end is None:
                     address = self.finish(rip)
         return self
@@ -259,6 +259,15 @@ class Original(trace.Run):
         self.uc.emu_stop()
         return True
 
+    def is_returning(self, rva):
+        """Whether there are only pops from here to a `ret` that read takes to return, as the heading says, though rsp
+        is not known: a call before gave it, which gives any number here."""
+        if self.inside or self.pieces:
+            return False
+        while (insn := self.image.insn(rva)) is not None and insn.mnemonic == "pop":
+            rva += insn.size
+        return insn is not None and insn.mnemonic == "ret" and rva in self.callees.reader.returns
+
     def returns_for_piece(self, rsp):
         """Whether what is jumped to now returns to where the piece was called."""
         return (struct.unpack("<Q", self.uc.mem_read(rsp, 8))[0] - self.image.base, rsp + 8) == self.pieces[-1][1:]
@@ -268,6 +277,10 @@ class Original(trace.Run):
             return
         if insn.rva in self.callees.reader.tails and insn.mnemonic == "jmp" and not self.inside:
             self.leave(self.image.base + rva, self.uc.reg_read(trace.REGISTER["rsp"]))
+            self.uc.emu_stop()
+            return
+        if insn is not None and insn.mnemonic == "ret" and self.is_returning(insn.rva):
+            self.end = "returned"
             self.uc.emu_stop()
             return
         was = self.inside

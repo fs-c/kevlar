@@ -932,6 +932,9 @@ registers and memory that some comparisons of the function ask for (`wishes.py`)
 that came to new code. It prints how many of the blocks of what `read` wrote ran, and `--verbose` which did
 not: agreement says nothing of those.
 
+Where the heading of `read` says that a `ret` returns "though the stack pointer is not known there",
+`check-read` takes it to return, too: a callee gave rsp, and here gives any number. So it does not check that.
+
 For a function that does nothing without proper arguments, like device control, random ones check
 little. It takes scenarios made for it: a caller that is let in, a request, what the kernel functions
 return.

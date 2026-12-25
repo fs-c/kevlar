@@ -289,3 +289,13 @@ def test_blocks_without_a_name_are_not_counted():
     """clang numbers a block that nothing goes to, and LLVM takes no address of it: 0x2ce8 could not be checked."""
     table = check_read.reached(["define i64 @sub_10() {", "entry:", "  br label %b", "178:", "  unreachable", "b:", "  ret i64 0", "}"], 0x10)
     assert "%b)" in table and "178" not in table
+
+
+def test_a_ret_that_is_taken_to_return(program, tmp_path):
+    """The end of a function that is in a piece of the protector: it gives rsp in r11, and the rest pops from there."""
+    p = program(function("f", "push rbx\n sub rsp, 0x20\n mov [rcx], rdx\n call far\n mov rsp, r11\n pop rbx\nend: ret") + function("far", "lea r11, [rsp + 0x28]\n jmp r8"))
+    p.shown("f")
+    reader, *_ = read.read(p.image, p.jumps, json.loads(p.jumps.read_text()), p.symbols["f"], {})
+    assert reader.returns == [p.symbols["end"]]
+    ends, bad = check_read.check(p.image, p.jumps, json.loads(p.jumps.read_text()), p.symbols["f"], 30, 1, tmp_path)
+    assert ends["same"] > 10 and not bad, (ends, bad)
