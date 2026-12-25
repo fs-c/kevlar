@@ -472,7 +472,8 @@ def assumptions(entry, reader, ir, presumed):
     one, several = ([line for _, n, line in tried(reader.jumps) if (n > 1) == more] for more in (False, True))
     out = []
     if one:
-        out.append((f"{len(one)} branches always go one way: all values up to 32 bits were tried for the one input that would change that", one))
+        least = min((int(n) for line in one for n in re.findall(r"\|v\| < 2\^(\d+)", line)), default=32)
+        out.append((f"{len(one)} branches always go one way: all values up to {least} bits were tried for the one input that would change that", one))
     if several:
         out.append((f"{len(several)} branches always go one way: the same with several inputs, for which far fewer values were tried", several))
     if blocks := [b.replace("b_", "0x") for b in presumed if b != junk.RESULT]:
@@ -489,7 +490,7 @@ def assumptions(entry, reader, ir, presumed):
     return out
 
 
-def heading(entry, reader, ir, presumed):
+def heading(entry, reader, ir, presumed, text=""):
     """What the output rests on, as comments."""
     blocks = reader.jumps_here()
     out = [f"// The function at {entry:#x} ({len(blocks)} blocks), for reading: not proved to be the same."]
@@ -505,6 +506,8 @@ def heading(entry, reader, ir, presumed):
         out.append("// `points` did not look at the conditions of these jumps: hashes that decide nothing are likely left.")
     if reader.results:
         out.append(f"// It has a convention of its own: it keeps all registers but {', '.join(reader.results)}, and returns {reader.results[0]}.")
+    if any(re.search(rf"(?<![\w>.&]){v}(?: \+=? | -=? )", text) for v in re.findall(r"\b(?:(?!PVOID|HANDLE)[A-Z][A-Z_0-9]+) \*(\w+)", text)):
+        out.append("// What is added to pointers here is in bytes.")
     if reader.failed:
         out.append(f"// Not lifted: {', '.join(f'{site:#x} ({why})' for site, why in reader.failed)}.")
     if n := len(re.findall(r"call void @jump_unresolved\(", ir)):
@@ -541,7 +544,7 @@ def main(argv=None):
     if not args.ir:
         text = show.Printer(ir, f"sub_{args.rva:x}", image, names, types, fields, dict(v.split("=", 1) for v in args.views)).show()
         text, said, why = guesses.apply(text, args.rva, guessed)
-        text = heading(args.rva, reader, ir, presumed) + said + text
+        text = heading(args.rva, reader, ir, presumed, text) + said + text
         for reason in why:
             print(f"guess not used: {reason}", file=sys.stderr)
     if args.assumed:

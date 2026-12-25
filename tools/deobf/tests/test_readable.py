@@ -393,6 +393,25 @@ def test_an_address_by_way_of_where_a_loop_started():
     assert expressions.sum_by_turns("%root") == (96, {"%v": 1}) and not expressions.turning
 
 
+def test_a_value_that_is_one_on_the_way_to_it_again():  # -8 - (a & b), with noise of what makes no difference
+    noise = "\n".join(f"  %n{k} = xor i64 %n{k - 1}, %a\n  %m{k} = and i64 %n{k}, 0" for k in range(1, 9))
+    lines = f"""  %w = and i64 %a, %b
+  %not = xor i64 %w, -1
+  %n0 = mul i64 %b, 77
+{noise}
+  %more = or i64 %m7, %m8
+  %off = add i64 %not, %more
+  %root = add i64 %off, -7""".splitlines()
+    expressions = linear.Expressions(lines)
+    assert expressions.sum("%root") is None and expressions.alike("%root") == ["%w"]
+    assert expressions.sum("%root", ("%w",)) == (2**64 - 8, {"%w": 2**64 - 1})
+
+
+def test_a_wide_text_with_room_behind_it():
+    text = "Protocol".encode("utf-16-le")
+    assert named.written(text + b"\0" * 6) == 'L"Protocol\\0\\0"' and named.written(text + b"\0" * 20) is None
+
+
 def test_a_limit_that_is_one_of_two():  # not i <= 22, which differs only for i of 22 and a version up to 3
     lines = """  %version = load i32, ptr %p
   %i = load i32, ptr %q

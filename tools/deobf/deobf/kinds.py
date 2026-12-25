@@ -9,7 +9,7 @@ compared with each other, unless that would give two types: an object of any typ
 import collections
 import re
 
-from . import structs
+from . import headers, structs
 
 OBJECTS = {"PsProcessType": "EPROCESS *", "PsThreadType": "ETHREAD *", "IoFileObjectType": "FILE_OBJECT *", "IoDriverObjectType": "DRIVER_OBJECT *"}
 
@@ -42,6 +42,8 @@ class Kinds:
                 if says(returns(op.extra[0])):
                     self.facts[v].add(returns(op.extra[0]))
                 self.passed(op, parameters_of(op))
+        for v, t in headers.facts(printer).items():
+            self.facts[v].add(t)
         for v in list(self.facts):
             self.facts[self.root(v)] |= self.facts.pop(v) if self.root(v) != v else set()
         for a, b in compared:

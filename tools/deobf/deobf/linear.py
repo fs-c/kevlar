@@ -24,6 +24,7 @@ TRIALS = 200
 SOLVED = 8  # values for each comparison that is made to hold
 LEAST = 4  # operations that an expression has to have for this to look at it
 LEAST_NARROW = 6  # and one of less than 64 bits
+LEAST_ALIKE = 12  # and one that may be another value of it again
 LEAST_ADDRESS = 3  # and an address: one that is not understood keeps all that is on the stack
 MOST_INPUTS = 10
 STACK = f"@at_entry.i64(i64 {(*GENERAL, 'rsp').index('rsp')})"
@@ -356,6 +357,19 @@ class Expressions:
                 out.append(v)
         return out[:12]
 
+    def alike(self, root):
+        """A value on the way to a large one that this is again but for its sign and a constant, as for
+        what is left from an address to another: [] or [the simplest]."""
+        operations, inputs = self.order(root)
+        width = self.width_of(root)
+        if len(operations) < LEAST_ALIKE or width != 64:
+            return []
+        rng = random.Random(1)
+        rows = [self.values_of(operations, self.values(inputs, rng)) for _ in range(12)]
+        same = lambda v, sign: len({(row[root] - sign * row[v]) % 2**64 for row in rows}) == 1
+        found = [v for v in operations if v != root and self.width_of(v) == 64 and len(self.order(v)[0]) * 3 <= len(operations) and (same(v, 1) or same(v, -1))]
+        return sorted(found, key=lambda v: len(self.order(v)[0]))[:1]
+
 
 SUMS = {}  # {shape of an expression: the sum that it is, of the numbers of its values, or None}
 
@@ -401,7 +415,7 @@ def simplify(ir, name):
             continue
         SUMS[shape] = None
         small = expressions.small(v)
-        for derived in itertools.chain([()], ((s,) for s in small), itertools.combinations(small, 2)):
+        for derived in itertools.chain([()], ((s,) for s in small), itertools.combinations(small, 2), ((s,) for s in expressions.alike(v))):
             result = expressions.sum(v, derived)
             if result and len(result[1]) + 1 < len(expressions.order(v, derived)[0]):
                 found[v] = result

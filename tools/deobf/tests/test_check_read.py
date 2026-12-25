@@ -1,11 +1,12 @@
 """That `check-read` finds what is wrong in the code for reading, and the mistakes that it found."""
 
 import json
+import re
 
 import pytest
 from support import function
 
-from deobf import check_read, read, show
+from deobf import check_read, read, show, structs
 
 
 def checked(p, name, runs=30, printed=False):
@@ -136,3 +137,32 @@ def test_a_run_that_ends_in_fastfail(program):
     for printed in (False, True):
         ends, bad = checked(program(function("f", body) + G), "f", printed=printed)
         assert not bad and ends["same"] > 10
+
+
+SECTIONS = """movsxd rax, dword ptr [rcx + 0x3c]
+ movzx r8d, word ptr [rcx + rax + 6]
+ movzx edx, word ptr [rcx + rax + 0x14]
+ add rax, rcx
+ lea rdx, [rdx + rax + 0x24]
+ xor eax, eax
+ and r8d, 7
+ je 3f
+2:
+ add eax, [rdx]
+ add eax, [rdx + 0x18]
+ add rdx, 0x28
+ dec r8d
+ jne 2b
+3:
+ ret"""
+
+
+def test_the_sections_of_an_image(program):  # with a pointer that starts at a field of the first
+    p = program(function("f", SECTIONS))
+    text = p.shown("f", structs=structs.load("".join(path.read_text() for path in read.STRUCTS)))
+    assert "(IMAGE_DOS_HEADER *rcx)" in text and "IMAGE_NT_HEADERS *ntHeader = rcx + rcx->e_lfanew;" in text
+    assert "ntHeader + ntHeader->FileHeader.SizeOfOptionalHeader + 0x18" in text
+    assert re.search(r"(\w+)->Characteristics.*\1->VirtualAddress|(\w+)->VirtualAddress.*\2->Characteristics", text)
+    for printed in (False, True):
+        ends, bad = checked(p, "f", printed=printed)
+        assert not bad, bad

@@ -37,11 +37,13 @@ from unicorn import x86_const as ux
 
 from . import compiled, junk, lift, locals, show, trace
 from . import read as reading
-from .check_lift import CODE, PAGE, STACK, load_elf
+from .check_lift import PAGE, load_elf
 from .image import Image, byte_range, direct_target
 from .semantics import IMPORTS, XMM
 
-EXTERNAL = 0x0E000000  # where the functions that the IR calls are, 16 bytes apart: nothing is mapped there
+# Where the compiled code, its stack and the functions that the IR calls are (16 bytes apart: nothing is
+# mapped there): at numbers that no function comes to by itself, as it does to 0x10000069.
+EXTERNAL, CODE, STACK = 0x5B2D0000, 0x5B6D0000, 0x5DAD0000
 RETURN = EXTERNAL - 16
 LARGEST = 0x100000  # bytes that a callee copies here
 FILLED = 0x10000  # bytes of an unwritten frame that are the same in both

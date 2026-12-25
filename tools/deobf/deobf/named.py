@@ -80,6 +80,6 @@ def written(data):
     if end < 4 or not all(32 <= c < 127 for c in text[:end]):
         return None
     zeros = len(text) - end - 1  # C adds one
-    if zeros > (1 if wide else 7):
+    if zeros > (min(max(end // 4, 1), 7) if wide else 7):
         return None
     return ("L" if wide else "") + '"' + text[:end].decode().replace("\\", "\\\\").replace('"', '\\"') + "\\0" * max(zeros, 0) + '"'

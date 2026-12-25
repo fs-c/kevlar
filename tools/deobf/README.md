@@ -748,7 +748,8 @@ LLVM IR instead.
   `resolve` or `points`: it is then written where it is called, in place of the call.
 - `--as FIELD=STRUCT` says what a pointer without a type leads to: `SystemBuffer=MEMORY_REQUEST`,
   with the structure in a file of its own as another `--structs`. What is in `include/` is always
-  known: the headers of images, and what callbacks get.
+  known: the headers of images, and what callbacks get. `x + *(s32 *)(x + 0x3c)` can only be the
+  headers of an image at `x`, so `x`, that and the sections after it get their types.
 
 The output starts with what it takes for granted in this function, and with the globals that it uses,
 their types, whether it writes them, and what the file has there. `--assumed FILE` writes each case,

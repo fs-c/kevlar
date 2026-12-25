@@ -10,7 +10,7 @@ import collections
 import re
 from collections import defaultdict, namedtuple
 
-from . import kinds, lift, named, prototypes, shared, structs as structures
+from . import headers, kinds, lift, named, prototypes, shared, structs as structures
 from .linear import to_signed
 from .locals import RETURN, split_function
 from .semantics import IMPORTS
@@ -121,8 +121,11 @@ class Printer:
             self.where[key] = block, len(self.blocks[block])
             self.blocks[block].append(key)
         self.statuses()
+        self.scaled, self.headers, self.heads, self.within = {}, {}, {}, {}
         self.twins()
+        headers.find(self)
         self.scale()
+        headers.sections(self)
         self.flow()
         self.on_stack()
         self.naming, self.kinds = set(), None
@@ -262,7 +265,6 @@ class Printer:
     def scale(self):
         """Has what is only ever a few multiples of the size of what it leads to in a global be a number
         for each: an index, and no offset."""
-        self.scaled = {}
         for v, op in self.ops.items():
             if op.kind == "phi" and op.type == "i64" and all(a.isdigit() for a in op.args) and any(int(a) for a in op.args):
                 users = [key for key, user in self.ops.items() if v in user.args]
@@ -324,6 +326,8 @@ class Printer:
             return {}, int(v)
         if v in self.scaled:
             return {v: self.scaled[v]}, 0
+        if v in self.heads or v in self.within:
+            return {v: 1}, self.within.get(v, 0)
         op = self.ops.get(v)
         if op and op.kind == "binary" and op.type == "i64":
             a, b = op.args
@@ -332,7 +336,7 @@ class Printer:
                 sign, out = 1 if op.extra == "add" else -1, dict(x)
                 for t, f in y.items():
                     out[t] = out.get(t, 0) + sign * f
-                return {t: f for t, f in out.items() if f}, c + sign * d
+                return headers.through(self, {t: f for t, f in out.items() if f}), c + sign * d
             if op.extra in ("shl", "mul") and re.fullmatch(r"\d+", b) and int(b) < (64 if op.extra == "shl" else 2**16):
                 x, c = self.linear(a)
                 by = 2 ** int(b) if op.extra == "shl" else int(b)
@@ -369,7 +373,7 @@ class Printer:
             terms = dict(terms)
             for t, f in more.items():
                 terms[t] = terms.get(t, 0) + f * op.extra
-            return base, {t: f for t, f in terms.items() if f}, constant + by * op.extra
+            return base, headers.through(self, {t: f for t, f in terms.items() if f}), constant + by * op.extra
         if op and op.kind == "inttoptr":
             terms, constant = self.linear(op.args[0])
             return "@ram", terms, constant
@@ -466,9 +470,14 @@ class Printer:
             return None
         owner, rest = typed[0], {t: f for t, f in terms.items() if t != typed[0]}
         if not rest:
-            found = structures.find(self.structs, self.pointee(owner), constant, size)
+            found, number = structures.find(self.structs, self.pointee(owner), constant, size), 0
+            if not found and self.pointee(owner) == "IMAGE_SECTION_HEADER":  # they come one after the other
+                number = constant // headers.SECTION
+                found = structures.find(self.structs, self.pointee(owner), constant % headers.SECTION, size)
             if not found:
                 return None
+            if number:
+                return f"{self.text(owner, ATOM)}[{number}].{found[0]}", found[1]
             text = re.sub(r"^MajorFunction\[(\d+)\]", lambda m: f"MajorFunction[{MAJOR.get(int(m[1]), m[1])}]", found[0])
             return f"{self.text(owner, ATOM)}->{text}", found[1]
         found = structures.find(self.structs, self.pointee(owner), constant, size)
@@ -574,7 +583,7 @@ class Printer:
                     else:
                         fine = spot[1] == len(keys) and not any(self.effect(k) or self.ops[k].kind == "load" for k in between) and "phi" not in {self.ops[u].kind for _, u in uses if u in self.ops}
                         fine = fine and self.decides(key)
-                if fine:
+                if fine and key not in self.heads:
                     self.inline.add(key)
                 at[key] = spot if fine and spot else (b, i)
         for keys in self.blocks.values():  # expressions that get too long
@@ -638,6 +647,8 @@ class Printer:
         if name and name not in ("result", "index"):
             return name
         op = self.ops[v]
+        if v in self.heads:
+            return "ntHeader"
         if op.kind == "call" and (found := prototypes.result_name(op.extra[0])):
             return found
         if op.kind == "phi" and self.status_merged(v):
@@ -865,6 +876,8 @@ class Printer:
             self.open = before
             return text, 2
         if op.kind == "binary":
+            if v in self.heads and not self.strict and op.args[1] in self.inline and self.pointee(op.args[0]):
+                return f"{self.text(op.args[0], 9)} + {self.text(self.ops[op.args[1]].args[0], 10, 'i32')}", 9
             if op.type == "i64":
                 terms, constant = self.linear(v)
                 if list(terms) != [v]:
@@ -1373,7 +1386,7 @@ class Printer:
             lines.pop()
             if lines and not isinstance(lines[-1], str) and lines[-1][1] in self.labels:
                 lines.append("return;")
-        params = self.parameters() or [f"u64 {v}" for v in lift_arguments]
+        params = self.parameters() or [f"{t} *{v}" if (t := self.pointee(f"%{v}")) else f"u64 {v}" for v in lift_arguments]
         used = {v[1:] for v in self.users if v[1:] in lift_arguments}
         if not self.parameters():
             params = params[: max((lift_arguments.index(v) + 1 for v in used), default=0) if self.varies or not self.arity else None]
