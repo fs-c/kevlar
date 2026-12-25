@@ -24,7 +24,7 @@ NTSTATUS DriverEntry(PVOID driver, PVOID path) {
     RtlInitUnicodeString(&name, L"KevlarVariable");
     CALL("KeAlertThread", Buffer, 0);
     CALL("KfRaiseIrql", 2);
-    CALL("RtlWalkFrameChain", Buffer, 4, 0);
+    CALL("RtlWalkFrameChain", Buffer, 4, 1); // of the user-mode stack
     CALL("MmUnmapViewOfSection", Buffer, 0x10000);
     CALL("ZwQueryVirtualMemory", -1, Buffer, 6, Buffer, 0x20, 0);
     CALL("ZwTraceControl", 1, 0, 0, 0, 0, &Length);

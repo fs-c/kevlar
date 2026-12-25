@@ -36,7 +36,6 @@ NTSTATUS h_IoCreateDevice(_DRIVER_OBJECT* DriverObject, ULONG DeviceExtensionSiz
 NTSTATUS h_IoCreateFileEx(PHANDLE FileHandle, ACCESS_MASK DesiredAccess, OBJECT_ATTRIBUTES* ObjectAttributes, void* IoStatusBlock,
     PLARGE_INTEGER AllocationSize, ULONG FileAttributes, ULONG ShareAccess, ULONG Disposition, ULONG CreateOptions, PVOID EaBuffer, ULONG EaLength,
     void* CreateFileType, PVOID InternalParameters, ULONG Options, void* DriverContext);
-void h_IoDeleteController(PVOID ControllerObject);
 NTSTATUS h_IoDeleteSymbolicLink(PUNICODE_STRING SymbolicLinkName);
 NTSTATUS h_IoCreateSymbolicLink(PUNICODE_STRING SymbolicLinkName, PUNICODE_STRING DeviceName);
 BOOL h_IoIsSystemThread(_ETHREAD* Thread);

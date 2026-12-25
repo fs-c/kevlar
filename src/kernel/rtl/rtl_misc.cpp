@@ -2,6 +2,7 @@
 #include "engine/gaps.h"
 #include "kernel/rtl/rtl_misc.h"
 #include "engine/exceptions.h"
+#include "engine/stack_walk.h"
 #include "engine/unwind.h"
 #include "env/kuser_shared_data.h"
 #include "user/process.h"
@@ -154,9 +155,21 @@ NTSTATUS h_RtlStringFromGUID(GUID* Guid, PUNICODE_STRING GuidString) {
     return STATUS_SUCCESS;
 }
 
-ULONG h_RtlWalkFrameChain(PVOID* /*Callers*/, ULONG /*Count*/, ULONG /*Flags*/) {
-    Gaps::Report(Gaps::Kind::Unimplemented, "RtlWalkFrameChain", "no frames");
-    return 0;
+ULONG h_RtlWalkFrameChain(PVOID* Callers, ULONG Count, ULONG Flags) {
+    constexpr ULONG kUserStack = 1, kSkipShift = 8; // the other bits: how many frames to leave out
+    if (Flags & kUserStack) {
+        Gaps::Report(Gaps::Kind::Unimplemented, "RtlWalkFrameChain", "no frames of user-mode stacks");
+        return 0;
+    }
+    size_t Skip = Flags >> kSkipShift;
+    auto Frames = StackWalk::KernelFrames(Skip + Count);
+    if (Frames.size() <= Skip) return 0;
+    Frames.erase(Frames.begin(), Frames.begin() + (ptrdiff_t)Skip);
+    memcpy(UcOutput(Callers, Frames.size() * sizeof(uint64_t)), Frames.data(), Frames.size() * sizeof(uint64_t));
+    std::string Text;
+    for (uint64_t Frame : Frames) Text += " " + UnicornEmu::DescribeAddress(Frame);
+    Logger::Log("{GRY}\tRtlWalkFrameChain:%s{RESET}\n", Text.c_str());
+    return (ULONG)Frames.size();
 }
 
 PVOID h_RtlPcToFileHeader(PVOID PcValue, PVOID* BaseOfImage) {

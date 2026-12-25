@@ -36,9 +36,14 @@ struct Registration {
     uint64_t ObjectType = 0; // the OBJECT_TYPE, e.g. the value of PsProcessType
     uint32_t Operations = 0; // OB_OPERATION_HANDLE_CREATE 1, _DUPLICATE 2
     uint64_t PostRoutine = 0;
+    uint32_t Flags = 0;  // of a thread callback: see kOnNewThread
     uint64_t Handle = 0; // what the driver unregisters with, if not Routine
+    uint64_t Entry = 0;  // in the kernel's own list, see CallbackLists
     uint64_t Calls = 0;
 };
+
+// As in the kernel's list. PsCreateThreadNotifyNonSystem: only for threads of programs, and on the thread that starts.
+constexpr uint32_t kOnNewThread = 1, kAllSubsystems = 2;
 
 void Register(Registration Registration);
 // Removes the registrations of a kind with this routine or handle; false if there was none.
@@ -57,6 +62,8 @@ int ProcessEnded(uint64_t Pid, uint64_t Eprocess, uint64_t ParentPid);
 // A thread's start is announced in the process that creates it, which is the thread's own if
 // CreatorPid is 0.
 int ThreadStarted(uint64_t Pid, uint64_t Tid, bool Create, uint64_t CreatorPid = 0);
+// The same for a thread that a driver created, on the calling guest thread: its creator, or itself at its end.
+int SystemThreadStarted(uint64_t Tid, uint64_t Ethread, bool Create);
 int ImageLoaded(uint64_t Pid, const std::wstring& Path, uint64_t Base, uint64_t Size, bool KernelImage);
 
 // A handle to a process (or thread) is opened or duplicated; the object callbacks may take away access
@@ -66,6 +73,7 @@ struct HandleOpen {
     bool Thread = false;
     uint32_t DesiredAccess = 0x1FFFFF;
     bool KernelHandle = false;
+    bool ByDriver = false;           // the callbacks run on the calling guest thread, which can hold locks that they take
     uint64_t FromPid = 0, ToPid = 0; // of a duplicate: the processes that have the old handle and get the new one
     uint32_t GrantedAccess = 0;      // the result
 };

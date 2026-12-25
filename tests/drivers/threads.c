@@ -1,9 +1,23 @@
 // Threads, events, timers with DPCs and callbacks.
 #include "ddk.h"
 
+__declspec(dllimport) NTSTATUS PsRemoveCreateThreadNotifyRoutine(void (*)(HANDLE, HANDLE, BOOLEAN));
+
 static KEVENT Started, Finish, DpcRan;
 static volatile ULONG64 Result;
 static PVOID WorkerThread;
+
+// A thread's start is announced by its creator before it runs, its end by itself.
+static HANDLE Announced;
+static int StartIsGood, EndIsGood;
+static void OnThread(HANDLE process, HANDLE thread, BOOLEAN create) {
+    if (create) {
+        StartIsGood = !Announced && process == (HANDLE)4 && PsGetCurrentThreadId() == (HANDLE)8 && !WorkerThread;
+        Announced = thread;
+    } else {
+        EndIsGood = thread == Announced && PsGetCurrentThread() == WorkerThread && Result == 42;
+    }
+}
 
 static void Worker(PVOID context) {
     WorkerThread = PsGetCurrentThread();
@@ -27,6 +41,7 @@ NTSTATUS DriverEntry(PVOID driver, UNICODE_STRING* registryPath) {
 
     HANDLE handle;
     PVOID thread;
+    CHECK(PsSetCreateThreadNotifyRoutine(OnThread) == STATUS_SUCCESS);
     CHECK(PsCreateSystemThread(&handle, 0x1FFFFF, 0, 0, 0, Worker, (PVOID)41) == STATUS_SUCCESS);
     CHECK(ObReferenceObjectByHandle(handle, 0x1FFFFF, 0, 0, &thread, 0) == STATUS_SUCCESS);
     CHECK(KeWaitForSingleObject(&Started, 0, 0, 0, &seconds) == STATUS_SUCCESS);
@@ -34,7 +49,8 @@ NTSTATUS DriverEntry(PVOID driver, UNICODE_STRING* registryPath) {
     KeSetEvent(&Finish, 0, 0);
     CHECK(KeWaitForSingleObject(thread, 0, 0, 0, &seconds) == STATUS_SUCCESS);
     CHECK(Result == 42);
-    CHECK(WorkerThread == thread);
+    CHECK(WorkerThread == thread && StartIsGood && EndIsGood && Announced == PsGetThreadId(thread));
+    CHECK(PsRemoveCreateThreadNotifyRoutine(OnThread) == STATUS_SUCCESS);
     ZwClose(handle);
 
     PVOID systemThread = 0;

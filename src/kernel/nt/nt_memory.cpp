@@ -312,16 +312,18 @@ NTSTATUS h_ZwDuplicateObject(HANDLE SourceProcessHandle, HANDLE SourceHandle, HA
     uint64_t From = ProcessIdFromHandle(SourceProcessHandle), To = TargetProcessHandle ? ProcessIdFromHandle(TargetProcessHandle) : 0;
     if (!From || (TargetProcessHandle && !To)) return STATUS_INVALID_HANDLE;
     HANDLE New = nullptr;
+    uint64_t ForDriver = 0;
     {
         UnicornMem::InSpace Space(From);
         uint64_t Object = To ? ObjectFromHandle(SourceHandle) : 0;
         if (To && User::Find(To) && !(HandleAttributes & kKernelHandle) && User::AccessOf(SourceHandle))
             New = User::Duplicate(
                 SourceHandle, To, Options & kSameAccess ? std::nullopt : std::optional<uint32_t>(DesiredAccess), (HandleAttributes & kInherit) != 0);
-        else if (Object) New = AddDriverHandle(Object);
+        else if (Object) New = AddDriverHandle(ForDriver = Object);
         else if (To && !User::AccessOf(SourceHandle)) return STATUS_INVALID_HANDLE;
         if (Options & kCloseSource && !User::CloseObject(SourceHandle)) CloseObjectHandle(SourceHandle);
     }
+    if (ForDriver) AskCallbacks(ForDriver, Options & kSameAccess ? User::kAllAccess : DesiredAccess, HandleAttributes & kKernelHandle, From, To);
     Logger::Log("{CYN}\tZwDuplicateObject: %p of process %llu -> %p in process %llu{RESET}\n", SourceHandle, From, New, To);
     if (To && !New) {
         Gaps::Report(Gaps::Kind::Missing, "ZwDuplicateObject", Gaps::Text("handle %p is to an object that drivers cannot have here", SourceHandle));

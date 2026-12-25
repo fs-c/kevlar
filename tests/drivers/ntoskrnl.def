@@ -60,8 +60,11 @@ EXPORTS
     ExRaiseStatus
     PsSetCreateProcessNotifyRoutineEx
     PsSetCreateThreadNotifyRoutine
+    PsRemoveCreateThreadNotifyRoutine
     PsSetLoadImageNotifyRoutine
     ObRegisterCallbacks
+    ObUnRegisterCallbacks
+    RtlWalkFrameChain
     ObGetObjectType
     ObQueryNameString
     ZwDuplicateObject
@@ -112,6 +115,7 @@ EXPORTS
     PsGetCurrentThreadId
     KeInitializeApc
     KeInsertQueueApc
+    KeDelayExecutionThread
     PsProcessType DATA
     PsThreadType DATA
     PsGetThreadId

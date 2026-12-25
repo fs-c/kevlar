@@ -155,6 +155,7 @@ static DWORD WINAPI RunThread(LPVOID Param) {
     Logger::MarkThreadEnd(Ok ? "returned" : "stopped");
     Ctx->Result = Ctx->ExitCode ? *Ctx->ExitCode : Rax;
     if (Ctx->User) User::ThreadEnded(*Ctx);
+    if (Ctx->AtEnd && !Ctx->StopRequested) Ctx->AtEnd();
     Ctx->Outcome = Ok ? "returned" : "stopped";
     Events::Emit("thread_end", Json::Object().Add("outcome", Json::String(Ctx->Outcome.load())));
     if (Ctx->Borrowed) ReturnEthread(Ctx);
@@ -325,8 +326,15 @@ static bool BorrowEthread(ThreadContext* Ctx, uint64_t Ethread) {
     return true;
 }
 
-static ThreadContext* Start(
-    uint64_t StartRoutine, std::vector<uint64_t> Args, PHANDLE OutHandle, uint64_t BorrowedEthread, UnicornThread::UserStart* User = nullptr) {
+// What else there is to say about a new thread.
+struct Settings {
+    ThreadContext* CalledBy = nullptr;
+    bool IsApc = false;
+    bool Suspended = false;
+};
+
+static ThreadContext* Start(uint64_t StartRoutine, std::vector<uint64_t> Args, PHANDLE OutHandle, uint64_t BorrowedEthread, Settings Settings = {},
+    UnicornThread::UserStart* User = nullptr) {
     auto CallerEngine = UnicornThread::GetCurrentEngine();
     auto HostOutHandle = (PHANDLE)UnicornMem::UcToHost((uint64_t)OutHandle); // in the caller's process
     auto Setup = std::make_unique<GuestClock::Working>();
@@ -341,10 +349,12 @@ static ThreadContext* Start(
         } while (ProcessTable::IsIdUsed(Ctx->ThreadId));
     }
     Ctx->User = Ctx->ForProgram = User != nullptr;
-    Ctx->SuspendCount = User && User->Suspended;
+    Ctx->SuspendCount = User ? User->Suspended : Settings.Suspended;
     Ctx->StartRoutine = StartRoutine;
     Ctx->Origin = Coverage::CurrentOrigin();
     Ctx->CallDepth = TlsCallDepth;
+    Ctx->CalledBy = Settings.CalledBy;
+    Ctx->IsApc = Settings.IsApc;
     if (BorrowedEthread) Ctx->EthreadHostPtr = (_ETHREAD*)UnicornMem::UcToHost(BorrowedEthread);
     if (Ctx->EthreadHostPtr) Ctx->ProcessId = (uint64_t)Ctx->EthreadHostPtr->Cid.UniqueProcess;
     else if (CreatePid && CreateEprocess) Ctx->ProcessId = CreatePid;
@@ -379,13 +389,13 @@ static ThreadContext* Start(
     return Ctx.release();
 }
 
-ThreadContext* UnicornThread::Create(uint64_t StartRoutine, const std::array<uint64_t, 4>& Args, PHANDLE OutHandle) {
+ThreadContext* UnicornThread::Create(uint64_t StartRoutine, const std::array<uint64_t, 4>& Args, PHANDLE OutHandle, bool Suspended) {
     AsProcess System(0, 0);
-    return Start(StartRoutine, { Args.begin(), Args.end() }, OutHandle, 0);
+    return Start(StartRoutine, { Args.begin(), Args.end() }, OutHandle, 0, { .Suspended = Suspended });
 }
 
 ThreadContext* UnicornThread::CreateUser(UserStart Request) {
-    return Start(Request.Routine, { Request.First, Request.Second }, nullptr, 0, &Request);
+    return Start(Request.Routine, { Request.First, Request.Second }, nullptr, 0, {}, &Request);
 }
 
 void UnicornThread::ParkIfSuspended() {
@@ -467,7 +477,7 @@ int UnicornThread::Resume(ThreadContext* Ctx) {
 
 ThreadContext* UnicornThread::CreateForCaller(uint64_t Routine, const std::array<uint64_t, 4>& Args) {
     bool AsCaller = TlsContext && TlsContext->ForProgram && CreatePid == TlsContext->ProcessId;
-    return Start(Routine, { Args.begin(), Args.end() }, nullptr, AsCaller ? TlsContext->EthreadUcAddr : 0);
+    return Start(Routine, { Args.begin(), Args.end() }, nullptr, AsCaller ? TlsContext->EthreadUcAddr : 0, { .CalledBy = TlsContext });
 }
 
 bool UnicornThread::WaitUntil(const std::function<bool(DWORD Ms)>& Poll, DWORD TimeoutMs) {
@@ -489,11 +499,25 @@ static std::optional<uint64_t> Await(ThreadContext* Ctx, DWORD TimeoutMs) {
     return Ctx->Result.load();
 }
 
-std::optional<uint64_t> UnicornThread::RunAsThread(
-    uint64_t Ethread, uint64_t Routine, const std::vector<uint64_t>& Args, DWORD TimeoutMs, const std::function<void()>& Started) {
-    auto Ctx = Start(Routine, Args, nullptr, Ethread);
+std::optional<uint64_t> UnicornThread::RunAsThread(uint64_t Ethread, uint64_t Routine, const std::vector<uint64_t>& Args, DWORD TimeoutMs) {
+    return Await(Start(Routine, Args, nullptr, Ethread), TimeoutMs);
+}
+
+// Of the threads that run code as a guest thread, the one that the others wait for.
+static ThreadContext* Innermost(uint64_t Ethread) {
+    {
+        std::lock_guard Guard(ThreadLock);
+        for (auto It = BorrowingThreads.rbegin(); It != BorrowingThreads.rend(); ++It)
+            if ((*It)->Running && (*It)->EthreadUcAddr == Ethread) return *It;
+    }
+    return UnicornThread::FindByObject(Ethread);
+}
+
+std::optional<uint64_t> UnicornThread::RunAsApc(
+    uint64_t Ethread, uint64_t Routine, const std::vector<uint64_t>& Args, const std::function<void()>& Started) {
+    auto Ctx = Start(Routine, Args, nullptr, Ethread, { .CalledBy = Innermost(Ethread), .IsApc = true });
     if (Started) Started();
-    return Await(Ctx, TimeoutMs);
+    return Await(Ctx, 30000);
 }
 
 void UnicornThread::RequestStop(ThreadContext* Ctx) {

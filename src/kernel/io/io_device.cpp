@@ -158,10 +158,6 @@ NTSTATUS h_IoCreateFileEx(PHANDLE FileHandle, ACCESS_MASK DesiredAccess, OBJECT_
         { .Access = DesiredAccess, .Disposition = Disposition, .Options = CreateOptions, .Attributes = FileAttributes, .Share = ShareAccess });
 }
 
-void h_IoDeleteController(PVOID ControllerObject) {
-    Gaps::Report(Gaps::Kind::Unimplemented, "controller objects", Gaps::Text("0x%llx is not deleted", (uint64_t)ControllerObject));
-}
-
 NTSTATUS h_IoDeleteSymbolicLink(PUNICODE_STRING SymbolicLinkName) {
     auto Name = ReadUnicodeString(SymbolicLinkName);
     std::lock_guard Guard(DeviceTracker::DeviceLock);

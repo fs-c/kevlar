@@ -234,6 +234,7 @@ bool Drivers::CreateObjects(Driver& D) {
     Object.DriverSection = (PVOID)D.LoaderEntry;
     Object.DriverExtension = (_DRIVER_EXTENSION*)Extension.Uc;
     Object.HardwareDatabase = (decltype(Object.HardwareDatabase))Hardware.Uc;
+    for (auto& Routine : Object.MajorFunction) Routine = (decltype(+Routine))UnicornEmu::InvalidDeviceRequest();
     return true;
 }
 

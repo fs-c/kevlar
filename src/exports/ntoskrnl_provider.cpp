@@ -83,10 +83,8 @@ static uint64_t h_DbgSetDebugPrintCallback(uint64_t Callback, uint64_t Enable) {
     return 0;
 }
 
-static uint64_t h_FsRtlNumberOfRunsInBaseMcb(uint64_t /*Mcb*/) {
-    Gaps::Report(Gaps::Kind::Unimplemented, "map control blocks (MCB)", "no runs");
-    return 0;
-}
+// The second number of the BASE_MCB, which drivers can fill in themselves. KeReadStateEvent and others are the same code.
+static uint32_t h_FsRtlNumberOfRunsInBaseMcb(uint32_t* Mcb) { return UcPtr(Mcb)[1]; }
 
 static void h_RtlGetDefaultCodePage(PUSHORT AnsiCodePage, PUSHORT OemCodePage) {
     auto HostAnsi = UcPtr(AnsiCodePage);
@@ -154,7 +152,6 @@ void NtoskrnlProvider::Initialize() {
     Provider::AddFuncImpl("ExCreateCallback", h_ExCreateCallback);
     Provider::AddFuncImpl("IoCreateFileEx", h_IoCreateFileEx);
     Provider::AddFuncImpl("RtlDuplicateUnicodeString", h_RtlDuplicateUnicodeString);
-    Provider::AddFuncImpl("IoDeleteController", h_IoDeleteController);
     Provider::AddFuncImpl("SeQueryInformationToken", h_SeQueryInformationToken);
     Provider::AddFuncImpl("PsReferencePrimaryToken", h_PsReferencePrimaryToken);
     Provider::AddFuncImpl("PsIsProtectedProcess", h_PsIsProtectedProcess);
@@ -235,6 +232,8 @@ void NtoskrnlProvider::Initialize() {
     Provider::AddFuncImpl("IoWMIQueryAllData", h_IoWMIQueryAllData);
     Provider::AddFuncImpl("ObfDereferenceObject", h_ObfDereferenceObject);
     Provider::AddFuncImpl("ObDereferenceObject", h_ObfDereferenceObject);
+    Provider::AddFuncImpl("IoDeleteController", h_ObfDereferenceObject);
+    Provider::AddFuncImpl("PsDereferencePrimaryToken", h_ObfDereferenceObject);
     Provider::AddFuncImpl("PsLookupThreadByThreadId", h_PsLookupThreadByThreadId);
     Provider::AddFuncImpl("ExSystemTimeToLocalTime", h_ExSystemTimeToLocalTime);
     Provider::AddFuncImpl("ProbeForRead", h_ProbeForRead);
@@ -250,6 +249,7 @@ void NtoskrnlProvider::Initialize() {
     Provider::AddFuncImpl("PsTerminateSystemThread", h_PsTerminateSystemThread);
     Provider::AddFuncImpl("IofCompleteRequest", h_IofCompleteRequest);
     Provider::AddFuncImpl("IoCreateSymbolicLink", h_IoCreateSymbolicLink);
+    Provider::AddFuncImpl("IopInvalidDeviceRequest", h_IopInvalidDeviceRequest);
     Provider::AddFuncImpl("IofCallDriver", h_IofCallDriver);
     Provider::AddFuncImpl("IoAllocateIrp", h_IoAllocateIrp);
     Provider::AddFuncImpl("IoAllocateIrpEx", h_IoAllocateIrpEx);

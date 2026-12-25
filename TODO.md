@@ -51,7 +51,7 @@ names, RVAs, process IDs or scenario data in `src/` or core tests.
 - No loopback sockets, no listing of `C:\Windows\System32`, no TLS callbacks, and DLLs do not
   hear of new threads. Services in a shared host process do not start.
 - System calls on files work for files; devices and pipes need the Win32 functions.
-- Registry callbacks are not called, and object callbacks not for handles that drivers open.
+- Registry callbacks are not called.
 - APCs to threads that a driver created stay queued.
 - An event that a driver had a handle to keeps its name when all handles are closed, as kernel
   objects are never freed. Drivers cannot open mutexes and semaphores of programs.

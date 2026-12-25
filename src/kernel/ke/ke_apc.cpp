@@ -121,10 +121,10 @@ void Deliver(uint64_t Apc, std::unique_ptr<GuestClock::Working> Preparing) {
     auto Program = UnicornThread::FindByObject(Thread);
     if (Program) UnicornThread::Suspend(Program);
     auto& Values = Taken->Normal;
-    bool KernelResult = RunKernelRoutine(
-        Apc, *Taken, [&](auto& Args) { return UnicornThread::RunAsThread(Thread, Kernel, Args, 30000, [&] { Preparing.reset(); }); });
+    bool KernelResult =
+        RunKernelRoutine(Apc, *Taken, [&](auto& Args) { return UnicornThread::RunAsApc(Thread, Kernel, Args, [&] { Preparing.reset(); }); });
     std::optional<uint64_t> NormalResult;
-    if (KernelResult && Values[0]) NormalResult = UnicornThread::RunAsThread(Thread, Values[0], { Values[1], Values[2], Values[3] });
+    if (KernelResult && Values[0]) NormalResult = UnicornThread::RunAsApc(Thread, Values[0], { Values[1], Values[2], Values[3] });
     if (Program) UnicornThread::Resume(Program);
 
     const char* Outcome = !KernelResult                ? "kernel routine did not return"
@@ -187,7 +187,7 @@ BOOLEAN h_KeInsertQueueApc(_KAPC* Apc, void* SystemArgument1, void* SystemArgume
             auto Taken = Take(Address);
             if (!Taken) return;
             bool Ran = !Taken->Kernel ||
-                       RunKernelRoutine(Address, *Taken, [&](auto& Args) { return UnicornThread::RunAsThread(Taken->Thread, Taken->Kernel, Args); });
+                       RunKernelRoutine(Address, *Taken, [&](auto& Args) { return UnicornThread::RunAsApc(Taken->Thread, Taken->Kernel, Args); });
             if (Ran) Routine = Taken->Normal[0];
             Arguments = { Taken->Normal[1], Taken->Normal[2], Taken->Normal[3], 0 };
         });

@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <string>
 #include <unordered_map>
@@ -36,6 +37,22 @@ struct ServiceTable {
 // Finds the table in the mapped kernel and does what boot does to it. systemCall64 is the RVA
 // of KiSystemCall64, which refers to the descriptors.
 ServiceTable InitializeServiceTable(uint8_t* Image, size_t Size, uint64_t Base, uint64_t SystemCall64);
+
+// What drivers find in the kernel although it is not exported, by the code of the functions that are. RVAs, 0 if not found.
+struct KernelInternals {
+    static constexpr int kMaxNotifyRoutines = 64;
+    uint64_t ProcessNotify = 0, ThreadNotify = 0, ImageNotify = 0; // arrays of EX_FAST_REF to EX_CALLBACK_ROUTINE_BLOCK
+    uint64_t RegistryCallbacks = 0;                                // LIST_ENTRY of CM_CALLBACK_CONTEXT_BLOCK
+    uint64_t InvalidDeviceRequest = 0;                             // the default dispatch routine
+    uint64_t ApcInterrupt = 0, ApcInterruptReturn = 0;             // KiApcInterrupt, and behind its call of DeliverApc
+    uint64_t DeliverApc = 0;                                       // KiDeliverApc
+};
+// Export: the RVA of an export, 0 if there is none.
+KernelInternals FindKernelInternals(
+    const uint8_t* Image, size_t Size, const KernelEntryPoints& Entries, const std::function<uint64_t(const char*)>& Export);
+
+// The return address of the first call in the function at an RVA; the RVA itself if it calls nothing.
+uint64_t FirstReturnAddress(const uint8_t* Image, size_t Size, uint64_t Function);
 
 // The service numbers of ntdll.dll's system call stubs (mov r10, rcx; mov eax, number), by
 // number. exports: names by RVA.

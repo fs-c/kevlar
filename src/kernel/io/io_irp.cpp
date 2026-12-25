@@ -133,6 +133,16 @@ bool DriverIrps::Finish(uint64_t Address) {
 
 // ---- making requests ----
 
+NTSTATUS h_IopInvalidDeviceRequest(PVOID /*DeviceObject*/, PVOID Irp) {
+    constexpr NTSTATUS kInvalidDeviceRequest = (NTSTATUS)0xC0000010;
+    if (auto HostIrp = (_IRP*)UcPtr(Irp)) {
+        HostIrp->IoStatus.Status = kInvalidDeviceRequest;
+        HostIrp->IoStatus.Information = 0;
+    }
+    h_IofCompleteRequest(Irp, 0);
+    return kInvalidDeviceRequest;
+}
+
 PVOID h_IoAllocateIrp(CHAR StackSize, BOOLEAN /*ChargeQuota*/) { return (PVOID)Allocate(StackSize); }
 PVOID h_IoAllocateIrpEx(_DEVICE_OBJECT* /*DeviceObject*/, CHAR StackSize, BOOLEAN /*ChargeQuota*/) { return (PVOID)Allocate(StackSize); }
 

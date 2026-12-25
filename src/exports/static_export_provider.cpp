@@ -11,19 +11,26 @@
 namespace NtoskrnlExport {
 void Initialize() { InitializeExport(); }
 
-static uint64_t CreateObjectType(const char* Name) {
-    uint64_t Address = UnicornMem::AllocateVariable(UnicornEmu::PrimaryEngine, sizeof(_OBJECT_TYPE) * 2, Name);
-    if (auto Host = (_OBJECT_TYPE*)UnicornMem::UcToHost(Address)) Host->TotalNumberOfObjects = 1;
+static uint64_t CreateObjectType(const char* Variable, const std::wstring& Name) {
+    size_t Size = Name.size() * sizeof(wchar_t);
+    uint64_t Address = UnicornMem::AllocateVariable(UnicornEmu::PrimaryEngine, sizeof(_OBJECT_TYPE) * 2, Variable);
+    if (auto Host = (_OBJECT_TYPE*)UnicornMem::UcToHost(Address)) {
+        Host->TypeList.Flink = Host->TypeList.Blink = (PLIST_ENTRY)Address;
+        Host->Name = { (USHORT)Size, (USHORT)(Size + sizeof(wchar_t)), (PWSTR)(Address + sizeof(_OBJECT_TYPE)) };
+        memcpy((void*)(Host + 1), Name.c_str(), Size + sizeof(wchar_t));
+        Host->TotalNumberOfObjects = 1;
+        Host->CallbackList.Flink = Host->CallbackList.Blink = (PLIST_ENTRY)(Address + offsetof(_OBJECT_TYPE, CallbackList));
+    }
     return Address;
 }
 
 void InitializeObjectType() {
-    PsProcessType = (_OBJECT_TYPE*)CreateObjectType("PsProcessType");
-    PsThreadType = (_OBJECT_TYPE*)CreateObjectType("PsThreadType");
-    IoFileObjectType = CreateObjectType("IoFileObjectType");
-    IoDriverObjectType = CreateObjectType("IoDriverObjectType");
-    IoDeviceObjectType = CreateObjectType("IoDeviceObjectType");
-    ExEventObjectType = CreateObjectType("ExEventObjectType");
+    PsProcessType = (_OBJECT_TYPE*)CreateObjectType("PsProcessType", L"Process");
+    PsThreadType = (_OBJECT_TYPE*)CreateObjectType("PsThreadType", L"Thread");
+    IoFileObjectType = CreateObjectType("IoFileObjectType", L"File");
+    IoDriverObjectType = CreateObjectType("IoDriverObjectType", L"Driver");
+    IoDeviceObjectType = CreateObjectType("IoDeviceObjectType", L"Device");
+    ExEventObjectType = CreateObjectType("ExEventObjectType", L"Event");
 }
 
 void InitializeRuntimeValues() {

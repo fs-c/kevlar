@@ -191,17 +191,6 @@ uint64_t LoaderEntry(uint64_t Base) {
     return 0;
 }
 
-// The dispatch routine of every major function a driver does not handle.
-NTSTATUS h_IopInvalidDeviceRequest(PVOID /*DeviceObject*/, PVOID Irp) {
-    constexpr NTSTATUS kInvalidDeviceRequest = (NTSTATUS)0xC0000010;
-    if (auto HostIrp = (_IRP*)UcPtr(Irp)) {
-        HostIrp->IoStatus.Status = kInvalidDeviceRequest;
-        HostIrp->IoStatus.Information = 0;
-    }
-    h_IofCompleteRequest(Irp, 0);
-    return kInvalidDeviceRequest;
-}
-
 // Places text in guest memory as a UNICODE_STRING's buffer.
 class Strings {
 public:
@@ -254,8 +243,7 @@ uint64_t CreateObject(Driver& D) {
     Text.Put(Drv->DriverName, Path);
     Text.Put(*(UNICODE_STRING*)(Host + kDatabaseString), kHardwareDatabase);
     Drv->HardwareDatabase = (_PRIMITIVE_UNICODE_STRING*)(Object + kDatabaseString);
-    static uint64_t InvalidRequest = UnicornEmu::AllocateSentinel("IopInvalidDeviceRequest", (PVOID)h_IopInvalidDeviceRequest);
-    for (auto& Routine : Drv->MajorFunction) Routine = (decltype(Routine))InvalidRequest;
+    for (auto& Routine : Drv->MajorFunction) Routine = (decltype(+Routine))UnicornEmu::InvalidDeviceRequest();
 
     // IoCreateDevice puts new devices first.
     for (auto& Spec : D.Devices) {

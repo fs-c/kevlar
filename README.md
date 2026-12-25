@@ -398,9 +398,12 @@ are (`.clang-format-ignore`). Compiler warnings (`-Wall -Wextra`) are errors unl
 - Kernel structures and version numbers are those of Windows 11 24H2 (build 26100).
 - There are no interrupts and no IRQLs. APCs to threads that a driver created stay queued, and so do
   user-mode APCs to threads that run no program.
-- Only programs and scenarios send requests to the driver and trigger its process, thread, image
-  and object callbacks; minifilter callbacks also see the drivers' own file I/O. Registry and other
-  callbacks are recorded but never called.
+- Only programs and scenarios send requests to the driver and trigger its process and image
+  callbacks; thread and object callbacks also see the threads and handles of drivers, and
+  minifilter callbacks their file I/O. Registry and other callbacks are recorded but never called.
+- `RtlWalkFrameChain` finds the frames of drivers. KEVLAR does not run the kernel's own code, so one
+  address in the function that a driver called stands for all frames of the kernel there, and
+  the frames below a thread's start routine are missing.
 - The processes of `--process` and of scenarios are entries in a list. They have no address
   space, PEB or modules; the images a scenario loads exist only in the callbacks' arguments.
 - Programs are x64 only. There are no windows, no console input and no network, and nobody

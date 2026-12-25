@@ -165,6 +165,58 @@ TEST(KernelImage, FindsEntryPoints) {
     EXPECT_EQ(Nothing.Interrupts[0].Handler, 0u);
 }
 
+// Functions that refer to what drivers look for, as in Windows 11 24H2.
+TEST(KernelImage, FindsInternals) {
+    std::vector<uint8_t> Image(0x6000);
+    auto Nt = (IMAGE_NT_HEADERS*)&Image[0x80];
+    ((IMAGE_DOS_HEADER*)Image.data())->e_lfanew = 0x80;
+    Nt->FileHeader = { .NumberOfSections = 2, .SizeOfOptionalHeader = sizeof(Nt->OptionalHeader) };
+    auto Sections = IMAGE_FIRST_SECTION(Nt);
+    Sections[0] = { .Misc = { .VirtualSize = 0x3000 }, .VirtualAddress = 0x1000, .Characteristics = IMAGE_SCN_MEM_EXECUTE };
+    Sections[1] = { .Misc = { .VirtualSize = 0x1000 }, .VirtualAddress = 0x5000, .Characteristics = IMAGE_SCN_MEM_WRITE };
+    // Appends an instruction that ends with the distance to Target.
+    uint64_t At = 0;
+    auto Add = [&](std::initializer_list<uint8_t> Bytes, uint64_t Target = 0) {
+        for (uint8_t Byte : Bytes) Image[At++] = Byte;
+        if (!Target) return;
+        auto Distance = (int32_t)(Target - (At + 4));
+        memcpy(&Image[At], &Distance, 4);
+        At += 4;
+    };
+    At = 0x1000; // PsSetCreateProcessNotifyRoutine: xor edx, edx; jmp or call the one that does it; ret
+    Add({ 0x33, 0xD2 });
+    Add({ 0xE8 }, 0x1100);
+    Add({ 0xC3 });
+    At = 0x1100; // lea rcx, [read-only data]; lea rcx, [the array]; ret
+    Add({ 0x48, 0x8D, 0x0D }, 0x1800);
+    Add({ 0x48, 0x8D, 0x0D }, 0x5100);
+    Add({ 0xC3 });
+    At = 0x1200; // CmUnRegisterCallback
+    Add({ 0x48, 0x8D, 0x0D }, 0x5200);
+    Add({ 0xC3, 0xCC });
+    At = 0x1300; // IoCreateDriver: lea rax, [IopInvalidDeviceRequest]; mov ecx, 28; rep stosq; ret
+    Add({ 0x48, 0x8D, 0x05 }, 0x1700);
+    Add({ 0xB9, 0x1C, 0, 0, 0, 0xF3, 0x48, 0xAB, 0xC3 });
+    At = 0x1400; // the handler of vector 0x1F: nop; xor edx, edx; lea r8, [rbp-80h]; call KiDeliverApc
+    Add({ 0x90, 0x33, 0xD2, 0x4C, 0x8D, 0x45, 0x80, 0xE8 }, 0x1600);
+    uint64_t Return = At;
+
+    KernelEntryPoints Entries;
+    Entries.Interrupts[0x1F].Handler = 0x1400;
+    std::map<std::string, uint64_t> Exports = { { "PsSetCreateProcessNotifyRoutine", 0x1000 }, { "CmUnRegisterCallback", 0x1200 },
+        { "IoCreateDriver", 0x1300 } };
+    auto Found = FindKernelInternals(Image.data(), Image.size(), Entries, [&](const char* Name) { return Exports[Name]; });
+    EXPECT_EQ(Found.ProcessNotify, 0x5100u);
+    EXPECT_EQ(Found.ThreadNotify, 0u);
+    EXPECT_EQ(Found.RegistryCallbacks, 0x5200u);
+    EXPECT_EQ(Found.InvalidDeviceRequest, 0x1700u);
+    EXPECT_EQ(Found.ApcInterrupt, 0x1400u);
+    EXPECT_EQ(Found.ApcInterruptReturn, Return);
+    EXPECT_EQ(Found.DeliverApc, 0x1600u);
+    EXPECT_EQ(FirstReturnAddress(Image.data(), Image.size(), 0x1000), 0x1007u);
+    EXPECT_EQ(FirstReturnAddress(Image.data(), Image.size(), 0x1200), 0x1200u);
+}
+
 // A kernel with a service table of RVAs as Windows 11 24H2 has it, and KiSystemServiceRepeat.
 TEST(KernelImage, InitializesServiceTable) {
     const uint64_t Base = 0xFFFFF80300000000;

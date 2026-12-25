@@ -80,11 +80,11 @@ PVOID h_MmGetSystemRoutineAddress(PUNICODE_STRING SystemRoutineName) {
         return (PVOID)Data;
     }
     PVOID Function = Provider::FindFunction(Name);
-    if (!Function && !MayExist(Name)) {
+    if (!MayExist(Name)) {
         Logger::Log("{YEL}\tMmGetSystemRoutineAddress: %s does not exist{RESET}\n", Name.c_str());
         return nullptr;
     }
-    uint64_t Address = UnicornEmu::AllocateSentinel(Name.c_str(), Function ? Function : (PVOID)UnimplementedRoutine);
+    uint64_t Address = UnicornEmu::AddressOf("hal.dll", Name, Function ? Function : (PVOID)UnimplementedRoutine);
     Logger::Log("{CYN}\tMmGetSystemRoutineAddress: %s -> 0x%llx%s{RESET}\n", Name.c_str(), Address, Function ? "" : " {YEL}(no handler)");
     return (PVOID)Address;
 }

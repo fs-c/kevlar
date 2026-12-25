@@ -1,5 +1,5 @@
 #include "nt/common.h"
-#include "kernel/callbacks.h"
+#include "kernel/callback_lists.h"
 #include "engine/gaps.h"
 #include "kernel/ob/ob_object.h"
 #include "kernel/nt/nt_memory.h"
@@ -63,8 +63,6 @@ uint64_t h_ObGetObjectType(uint64_t Object) { return ObjectTypeOf(Object); }
 
 // A handle to a process, thread or event for the current program, which can use it itself. Null for other objects.
 static HANDLE AddProgramHandle(uint64_t Object, uint32_t Access, bool Inherit) {
-    constexpr ACCESS_MASK kMaximumAllowed = 0x02000000, kGenericAll = 0x10000000;
-    if (Access & (kMaximumAllowed | kGenericAll)) Access = User::kAllAccess;
     uint64_t Type = ObjectTypeOf(Object);
     if (Type == (uint64_t)PsProcessType) {
         auto Pid = (uint64_t)((_EPROCESS*)UnicornMem::UcToHost(Object))->UniqueProcessId;
@@ -78,13 +76,20 @@ static HANDLE AddProgramHandle(uint64_t Object, uint32_t Access, bool Inherit) {
     return Event ? User::Own(DuplicateHandle(Event), Inherit) : nullptr;
 }
 
-// Object callbacks (ObRegisterCallbacks) are called for the handles of programs. Windows calls them for a driver's own, too.
-static void ReportSkippedCallbacks(uint64_t Object) {
+uint32_t AskCallbacks(uint64_t Object, uint32_t Access, bool KernelHandle, uint64_t FromPid, uint64_t ToPid) {
+    constexpr uint32_t kMaximumAllowed = 0x02000000, kGenericAll = 0x10000000;
+    if (Access & (kMaximumAllowed | kGenericAll)) Access = User::kAllAccess;
     uint64_t Type = ObjectTypeOf(Object);
-    if (Type != (uint64_t)PsProcessType && Type != (uint64_t)PsThreadType) return;
-    for (auto& R : Callbacks::List())
-        if (R.Type == Callbacks::Kind::Object && R.ObjectType == Type && (R.Operations & 1)) // OB_OPERATION_HANDLE_CREATE
-            return Gaps::Report(Gaps::Kind::Undelivered, "object callbacks for handles of drivers", UnicornEmu::DescribeData(Object));
+    if (Type != (uint64_t)PsProcessType && Type != (uint64_t)PsThreadType) return Access;
+    Callbacks::HandleOpen Open{ .TargetObject = Object,
+        .Thread = Type == (uint64_t)PsThreadType,
+        .DesiredAccess = Access,
+        .KernelHandle = KernelHandle,
+        .ByDriver = true,
+        .FromPid = FromPid,
+        .ToPid = ToPid };
+    Callbacks::HandleOpened(Open);
+    return Open.GrantedAccess;
 }
 
 NTSTATUS h_ObOpenObjectByPointer(PVOID Object, ULONG HandleAttributes, PVOID /*PassedAccessState*/, ACCESS_MASK DesiredAccess,
@@ -96,10 +101,9 @@ NTSTATUS h_ObOpenObjectByPointer(PVOID Object, ULONG HandleAttributes, PVOID /*P
     auto HostHandle = UcPtr(Handle);
     if (!HostHandle) return STATUS_ACCESS_VIOLATION;
     constexpr ULONG kInherit = 0x2, kKernelHandle = 0x200;
-    HANDLE ForProgram = User::Current() && !(HandleAttributes & kKernelHandle)
-                            ? AddProgramHandle((uint64_t)Object, DesiredAccess, (HandleAttributes & kInherit) != 0)
-                            : nullptr;
-    if (!ForProgram) ReportSkippedCallbacks((uint64_t)Object);
+    const bool KernelHandle = HandleAttributes & kKernelHandle;
+    uint32_t Access = AskCallbacks((uint64_t)Object, DesiredAccess, KernelHandle);
+    HANDLE ForProgram = User::Current() && !KernelHandle ? AddProgramHandle((uint64_t)Object, Access, (HandleAttributes & kInherit) != 0) : nullptr;
     *HostHandle = ForProgram ? ForProgram : AddDriverHandle((uint64_t)Object);
     Logger::Log("{GRY}\tObOpenObjectByPointer: object %p -> handle %p{RESET}\n", Object, *HostHandle);
     return STATUS_SUCCESS;
@@ -259,7 +263,7 @@ NTSTATUS h_ObRegisterCallbacks(PVOID CallbackRegistration, PVOID* RegistrationHa
     uint16_t Count = 0;
     if (!Read(Registration + 2, Count) || !Read(Registration + 0x18, Context) || !Read(Registration + 0x20, Operations) || !Count || Count > 16)
         return STATUS_INVALID_PARAMETER;
-    uint64_t Handle = UnicornMem::AllocatePool(CurrentEngine(), 0x40);
+    uint64_t Handle = CallbackLists::CreateObjectHandle(Count, Context, ReadUnicodeString((PUNICODE_STRING)(Registration + 8)));
     for (uint16_t I = 0; I < Count; I++) {
         uint64_t Entry = Operations + I * 0x20, TypePointer = 0, Type = 0, Pre = 0, Post = 0;
         uint32_t Ops = 0;
@@ -279,7 +283,8 @@ NTSTATUS h_ObRegisterCallbacks(PVOID CallbackRegistration, PVOID* RegistrationHa
 }
 
 void h_ObUnRegisterCallbacks(PVOID RegistrationHandle) {
-    while (Callbacks::Unregister(Callbacks::Kind::Object, (uint64_t)RegistrationHandle)) {}
+    if (Callbacks::Unregister(Callbacks::Kind::Object, (uint64_t)RegistrationHandle))
+        UnicornMem::FreePool(CurrentEngine(), (uint64_t)RegistrationHandle);
 }
 
 USHORT h_ObGetFilterVersion() { return 0x100; } // OB_FLT_REGISTRATION_VERSION

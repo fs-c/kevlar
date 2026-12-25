@@ -28,6 +28,8 @@ public:
     const char* GetExport(uint64_t Rva) const;         // name, or null
     const char* GetExportByOrdinal(uint32_t Ordinal) const;
     const std::unordered_map<uint64_t, std::string>& GetAllExports() const { return NameByRva_; }
+    // The same with every name: several can have one address.
+    const std::unordered_map<std::string, uint64_t>& GetExportNames() const { return RvaByName_; }
 
 private:
     struct AlignedFree {

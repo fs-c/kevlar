@@ -178,10 +178,10 @@ PACCESS_TOKEN h_PsReferencePrimaryToken(_EPROCESS* Process) {
     return (PACCESS_TOKEN)(Value & ~0xFULL);
 }
 
-static NTSTATUS SetNotifyRoutine(Callbacks::Kind Kind, void* NotifyRoutine, bool Remove) {
+static NTSTATUS SetNotifyRoutine(Callbacks::Kind Kind, void* NotifyRoutine, bool Remove, uint32_t Flags = 0) {
     if (Remove) return Callbacks::Unregister(Kind, (uint64_t)NotifyRoutine) ? STATUS_SUCCESS : STATUS_PROCEDURE_NOT_FOUND;
     if (!NotifyRoutine) return STATUS_INVALID_PARAMETER;
-    Callbacks::Register({ .Type = Kind, .Routine = (uint64_t)NotifyRoutine });
+    Callbacks::Register({ .Type = Kind, .Routine = (uint64_t)NotifyRoutine, .Flags = Flags });
     return STATUS_SUCCESS;
 }
 
@@ -196,16 +196,27 @@ NTSTATUS h_PsSetCreateProcessNotifyRoutineEx(void* NotifyRoutine, BOOLEAN Remove
     return SetNotifyRoutine(Callbacks::Kind::ProcessNotifyEx, NotifyRoutine, Remove);
 }
 
-NTSTATUS h_PsCreateSystemThread(PHANDLE ThreadHandle, ULONG /*DesiredAccess*/, OBJECT_ATTRIBUTES* /*ObjectAttributes*/, HANDLE ProcessHandle,
-    void* ClientId, void* StartRoutine, PVOID StartContext) {
+// The attributes for a handle, of which OBJ_KERNEL_HANDLE says that it is not one of the program that runs.
+static ULONG HandleAttributes(PVOID ObjectAttributes) {
+    auto Attributes = UcPtr((OBJECT_ATTRIBUTES*)ObjectAttributes);
+    return Attributes ? Attributes->Attributes : 0;
+}
+
+NTSTATUS h_PsCreateSystemThread(PHANDLE ThreadHandle, ULONG DesiredAccess, OBJECT_ATTRIBUTES* ObjectAttributes, HANDLE ProcessHandle, void* ClientId,
+    void* StartRoutine, PVOID StartContext) {
     if (uint64_t Pid = ProcessHandle ? ProcessIdFromHandle(ProcessHandle) : kSystemPid; Pid != kSystemPid)
         Gaps::Report(Gaps::Kind::Ignored, "threads of drivers in other processes", Gaps::Text("process %llu: it runs in the System process", Pid));
-    auto Ctx = UnicornThread::Create((uint64_t)StartRoutine, { (uint64_t)StartContext, 0, 0, 0 }, ThreadHandle);
+    auto Ctx = UnicornThread::Create((uint64_t)StartRoutine, { (uint64_t)StartContext, 0, 0, 0 }, ThreadHandle, true);
     if (!Ctx) return STATUS_NO_MEMORY;
+    constexpr ULONG kKernelHandle = 0x200;
+    AskCallbacks(Ctx->EthreadUcAddr, DesiredAccess, HandleAttributes(ObjectAttributes) & kKernelHandle);
+    Callbacks::SystemThreadStarted(Ctx->ThreadId, Ctx->EthreadUcAddr, true);
+    Ctx->AtEnd = [Ctx] { Callbacks::SystemThreadStarted(Ctx->ThreadId, Ctx->EthreadUcAddr, false); };
     struct {
         uint64_t Process, Thread;
     } Id = { kSystemPid, Ctx->ThreadId };
     if (ClientId) UnicornMem::Write(CurrentEngine(), (uint64_t)ClientId, &Id, sizeof(Id));
+    UnicornThread::Resume(Ctx);
     return STATUS_SUCCESS;
 }
 
@@ -218,8 +229,10 @@ NTSTATUS h_PsTerminateSystemThread(NTSTATUS ExitStatus) {
 NTSTATUS h_PsSetCreateThreadNotifyRoutine(PVOID NotifyRoutine) { return SetNotifyRoutine(Callbacks::Kind::ThreadNotify, NotifyRoutine, false); }
 
 // PsCreateThreadNotifyNonSystem 0 and PsCreateThreadNotifySubsystems 1 have the same routine type.
-NTSTATUS h_PsSetCreateThreadNotifyRoutineEx(uint32_t /*NotifyType*/, PVOID NotifyInformation) {
-    return SetNotifyRoutine(Callbacks::Kind::ThreadNotify, NotifyInformation, false);
+NTSTATUS h_PsSetCreateThreadNotifyRoutineEx(uint32_t NotifyType, PVOID NotifyInformation) {
+    if (NotifyType > 1) return STATUS_INVALID_PARAMETER;
+    return SetNotifyRoutine(
+        Callbacks::Kind::ThreadNotify, NotifyInformation, false, NotifyType ? Callbacks::kAllSubsystems : Callbacks::kOnNewThread);
 }
 
 NTSTATUS h_PsSetLoadImageNotifyRoutine(PVOID NotifyRoutine) { return SetNotifyRoutine(Callbacks::Kind::ImageNotify, NotifyRoutine, false); }
@@ -408,12 +421,6 @@ NTSTATUS h_ZwQueryInformationThread(HANDLE ThreadHandle, ULONG InfoClass, PVOID 
 }
 
 // CLIENT_ID: UniqueProcess, UniqueThread.
-// The attributes for a handle, of which OBJ_KERNEL_HANDLE says that it is not one of the program that runs.
-static ULONG HandleAttributes(PVOID ObjectAttributes) {
-    auto Attributes = UcPtr((OBJECT_ATTRIBUTES*)ObjectAttributes);
-    return Attributes ? Attributes->Attributes : 0;
-}
-
 NTSTATUS h_ZwOpenProcess(PHANDLE ProcessHandle, ACCESS_MASK DesiredAccess, PVOID ObjectAttributes, PVOID ClientId) {
     auto Cid = UcPtr((_CLIENT_ID*)ClientId);
     if (!Cid) return STATUS_INVALID_PARAMETER;

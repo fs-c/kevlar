@@ -1,8 +1,8 @@
 // Calls from the guest to kernel functions: they end in a handler (kernel/), run on the host.
 //
-// Imports and addresses returned by MmGetSystemRoutineAddress() point to sentinels, addresses
-// that have a handler each. Drivers also find functions on their own, in the export tables of
-// the mapped system modules; those calls are intercepted where the function starts.
+// Functions of the mapped system modules are intercepted where they start: imports, MmGetSystemRoutineAddress() and
+// the export tables all lead there. Functions that no mapped module has are at sentinels, addresses that have a handler
+// each.
 #include "base/events.h"
 #include "engine/gaps.h"
 #include "base/logger.h"
@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <map>
 #include <optional>
+#include <set>
 
 static std::shared_mutex SentinelLock;
 static auto& Sentinels = *new std::unordered_map<uint64_t, StubEntry>;
@@ -43,6 +44,22 @@ static thread_local uint64_t HandlerCaller = 0;
 
 const char* UnicornEmu::CurrentHandler() { return HandlerName; }
 uint64_t UnicornEmu::CurrentCaller() { return HandlerCaller; }
+
+HandlerState& UnicornEmu::CurrentState() {
+    static thread_local HandlerState OfDriverEntry; // the only code that runs without a ThreadContext
+    auto Thread = UnicornThread::GetCurrent();
+    return Thread ? Thread->Handlers : OfDriverEntry;
+}
+
+uint64_t UnicornEmu::AddressOf(const std::string& Module, const std::string& FuncName, PVOID HostFunc) {
+    // The kernel has the functions of the HAL, whose exports only refer to it.
+    for (auto Name : { Module.c_str(), "ntoskrnl.exe" }) {
+        for (auto& Mapped : MappedSysMods)
+            if (uint64_t Rva = _stricmp(Mapped.Name.c_str(), Name) == 0 ? Mapped.Pe->GetExport(FuncName) : 0) return Mapped.UcBase + Rva;
+        if (_stricmp(Module.c_str(), "hal.dll") != 0) break;
+    }
+    return AllocateSentinel(FuncName.c_str(), HostFunc);
+}
 
 uint64_t UnicornEmu::AllocateSentinel(const char* FuncName, PVOID HostFunc) {
     auto Function = Provider::FindFunctionInfo(FuncName);
@@ -70,6 +87,12 @@ std::string UnicornEmu::GetSentinelName(uint64_t Addr) {
 std::vector<uint64_t> UnicornEmu::KernelServiceRoutines;
 std::map<uint32_t, std::string> UnicornEmu::SystemServiceNames;
 
+uint64_t UnicornEmu::ServiceAddress(const std::string& Name) {
+    for (auto& [Address, Function] : SysModFunctions)
+        if (Function.Name == Name && _stricmp(Function.Module.c_str(), "ntoskrnl.exe") == 0) return Address;
+    return 0;
+}
+
 std::string UnicornEmu::ExportNear(uint64_t Addr, uint64_t MaxDistance) {
     auto It = SysModFunctions.upper_bound(Addr);
     if (It == SysModFunctions.begin()) return "";
@@ -85,11 +108,15 @@ void UnicornEmu::BuildSysModFuncCache() {
     int Handled = 0;
     SysModFunctions.clear();
     for (auto& Module : MappedSysMods) {
-        for (auto& [Rva, Name] : Module.Pe->GetAllExports()) {
+        // Of the names that one address can have, the first with a handler counts, or the usual one.
+        static const std::set<std::string> kUsual = { "KeInitializeSpinLock", "KeWaitForSingleObject", "RtlFreeUnicodeString" };
+        auto& Exports = Module.Pe->GetExportNames();
+        for (auto& [Name, Rva] : std::map<std::string, uint64_t>(Exports.begin(), Exports.end())) {
             auto Function = Provider::FindFunctionInfo(Name);
+            auto [Known, IsNew] = SysModFunctions.try_emplace(Module.UcBase + Rva);
+            if (!IsNew && (Known->second.HostFunc || !Function) && !kUsual.contains(Name)) continue;
+            Known->second = { Module.Name, Name, Function ? Function->Handler : nullptr, Function ? Function->Info : Provider::Signature{} };
             Handled += Function != nullptr;
-            SysModFunctions[Module.UcBase + Rva] = { Module.Name, Name, Function ? Function->Handler : nullptr,
-                Function ? Function->Info : Provider::Signature{} };
         }
     }
     // Service routines that ntoskrnl does not export, such as NtReadVirtualMemory, under their
@@ -106,6 +133,8 @@ void UnicornEmu::BuildSysModFuncCache() {
         Handled += Function != nullptr;
         Services++;
     }
+    if (auto Function = Provider::FindFunctionInfo("IopInvalidDeviceRequest"); Function && Internals.InvalidDeviceRequest)
+        SysModFunctions[Internals.InvalidDeviceRequest] = { "ntoskrnl.exe", "IopInvalidDeviceRequest", Function->Handler, Function->Info };
     Logger::Log("{GRN}%zu functions in %zu system modules (%d system services that are not exported), %d have a handler{RESET}\n",
         SysModFunctions.size(), MappedSysMods.size(), Services, Handled);
 }
@@ -173,7 +202,8 @@ static uint64_t HandleBadPointer(const char* Name, const GuestFault& Fault) {
 
 // Calls a handler with the arguments of the guest function that was just entered, and stores
 // the result in RAX. The return to the caller is up to the hook.
-static void RunHandler(uc_engine* Uc, const char* Name, PVOID HostFunc, const Provider::Signature& Info) {
+// Address: of the function; 0 for a system service.
+static void RunHandler(uc_engine* Uc, uint64_t Address, const char* Name, PVOID HostFunc, const Provider::Signature& Info) {
     UnicornMem::GuestCode Paused(Uc, false);
     uint64_t Rsp = ReadReg(Uc, UC_X86_REG_RSP);
     uint64_t Frame[5 + 12] = {}; // return address, home space, stack arguments
@@ -196,6 +226,9 @@ static void RunHandler(uc_engine* Uc, const char* Name, PVOID HostFunc, const Pr
     auto OuterCaller = HandlerCaller;
     HandlerName = Name;
     HandlerCaller = Caller;
+    auto& State = UnicornEmu::CurrentState();
+    auto OuterService = State.Service.exchange(Address ? nullptr : Name);
+    auto OuterAddress = State.Address.exchange(Address);
     uint64_t Result = 0;
     try {
         Result = ((uint64_t (*)(...))HostFunc)(Rcx, Rdx, R8, R9, Stack[0], Stack[1], Stack[2], Stack[3], Stack[4], Stack[5], Stack[6], Stack[7],
@@ -207,6 +240,8 @@ static void RunHandler(uc_engine* Uc, const char* Name, PVOID HostFunc, const Pr
     }
     HandlerName = OuterHandler;
     HandlerCaller = OuterCaller;
+    State.Address = OuterAddress;
+    State.Service = OuterService;
     WriteReg(Uc, UC_X86_REG_RAX, Result);
 
     bool Handled = HostFunc != (PVOID)Provider::UnimplementedStub;
@@ -234,7 +269,7 @@ void UnicornEmu::Hooks::OnSyscall(uc_engine* Uc, void*) {
     if (Known != Names.end() && Thread && Thread->User) Service = User::HandlerOf("ntdll.dll", Name);
     if (Service) {
         WriteReg(Uc, UC_X86_REG_RCX, ReadReg(Uc, UC_X86_REG_R10));
-        RunHandler(Uc, Known->second.c_str(), Service->Handler, Service->Info);
+        RunHandler(Uc, 0, Known->second.c_str(), Service->Handler, Service->Info);
     } else {
         Gaps::Report(Gaps::Kind::Unimplemented, "SYSCALL " + Name, "returns STATUS_NOT_SUPPORTED", Rip);
         WriteReg(Uc, UC_X86_REG_RAX, 0xC00000BB);
@@ -255,7 +290,7 @@ void UnicornEmu::Hooks::OnSentinelExec(uc_engine* Uc, uint64_t Addr, uint32_t, v
         Entry = It->second;
     }
     if (IsStackProbe(Entry.Name)) return; // the sentinel itself is a ret instruction
-    RunHandler(Uc, Entry.Name.c_str(), Entry.HostFunc, Entry.Info);
+    RunHandler(Uc, Addr, Entry.Name.c_str(), Entry.HostFunc, Entry.Info);
     // Without the ret: an engine that was asked to stop in the meantime would start again before it, with the handler.
     uint64_t Rsp = ReadReg(Uc, UC_X86_REG_RSP), Caller = 0;
     if (!ReadGuest64(Uc, Rsp, Caller)) return;
@@ -284,7 +319,7 @@ void UnicornEmu::Hooks::OnSysModExec(uc_engine* Uc, uint64_t Addr, uint32_t, voi
     if (Function && IsStackProbe(Function->Name)) {
         // falls through to the return
     } else if (Function && Function->HostFunc) {
-        RunHandler(Uc, Function->Name.c_str(), Function->HostFunc, Function->Info);
+        RunHandler(Uc, It->first, Function->Name.c_str(), Function->HostFunc, Function->Info);
     } else if (Caller - Module->UcBase >= Module->Size) {
         Gaps::Report(
             Gaps::Kind::Unimplemented, Function ? Function->Module + "!" + Function->Name : DescribeAddress(Addr), "no handler, returns 0", Caller);
@@ -304,7 +339,7 @@ void UnicornEmu::Hooks::OnUserDllExec(uc_engine* Uc, uint64_t Addr, uint32_t, vo
     if (!Function || (!Function->Handler && Function->RunsOwnCode)) return;
     uint64_t Rsp = ReadReg(Uc, UC_X86_REG_RSP), Caller = 0;
     if (Function->Handler) {
-        RunHandler(Uc, Function->Name.c_str(), Function->Handler, Function->Info);
+        RunHandler(Uc, Addr, Function->Name.c_str(), Function->Handler, Function->Info);
     } else {
         ReadGuest64(Uc, Rsp, Caller);
         Gaps::Report(Gaps::Kind::Unimplemented, Function->Module + "!" + Function->Name, "no handler, returns 0", Caller);

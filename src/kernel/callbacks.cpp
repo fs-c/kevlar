@@ -8,6 +8,7 @@
 #include "engine/memory.h"
 #include "engine/threading.h"
 #include "exports/static_export_provider.h"
+#include "kernel/callback_lists.h"
 #include "kernel/io/flt_manager.h"
 #include "kernel/ps/ps_process.h"
 
@@ -76,18 +77,18 @@ void CountCall(const Callbacks::Registration& R) {
 }
 
 // Calls a callback on a thread of the given process and logs it. kCallerContext keeps the
-// process of the caller's UnicornThread::AsProcess scope.
-constexpr uint64_t kCallerContext = ~0ULL;
+// process of the caller's UnicornThread::AsProcess scope; kThisThread is for handlers.
+constexpr uint64_t kCallerContext = ~0ULL, kThisThread = ~1ULL;
 std::optional<uint64_t> Call(
     const Callbacks::Registration& R, uint64_t Routine, uint64_t Pid, const std::array<uint64_t, 4>& Args, const char* Event) {
     CountCall(R);
     std::optional<UnicornThread::AsProcess> Context;
-    if (Pid != kCallerContext) {
+    if (Pid != kCallerContext && Pid != kThisThread) {
         uint64_t Eprocess = Pid == 4 ? 0 : GetProcessObject(Pid);
         Context.emplace(Eprocess ? Pid : 0, Eprocess);
     }
     Logger::Log("{CYN}Calling the %s callback %s for %s{RESET}\n", Callbacks::KindName(R.Type), UnicornEmu::DescribeAddress(Routine).c_str(), Event);
-    auto Result = UnicornThread::RunAndWait(Routine, Args);
+    auto Result = Pid == kThisThread ? UnicornEmu::CallGuest(Routine, Args) : UnicornThread::RunAndWait(Routine, Args);
     if (!Result)
         Logger::Log("{YEL}The %s callback %s did not return{RESET}\n", Callbacks::KindName(R.Type), UnicornEmu::DescribeAddress(Routine).c_str());
     Events::Emit("callback", Json::Object()
@@ -126,6 +127,7 @@ void Callbacks::Register(Registration Registration) {
                                             .Add("type", Json::String(KindName(Registration.Type)))
                                             .Add("routine", Json::String(UnicornEmu::DescribeAddress(Registration.Routine)))
                                             .Add("via", Json::String(Registration.Via)));
+    Registration.Entry = CallbackLists::Add(Registration);
     std::lock_guard Guard(Lock);
     Registrations.push_back(Registration);
 }
@@ -133,8 +135,11 @@ void Callbacks::Register(Registration Registration) {
 bool Callbacks::Unregister(Kind Type, uint64_t RoutineOrHandle) {
     std::lock_guard Guard(Lock);
     auto IsMeant = [&](auto& R) { return R.Type == Type && (R.Routine == RoutineOrHandle || (R.Handle && R.Handle == RoutineOrHandle)); };
-    for (auto& R : Registrations)
-        if (IsMeant(R) && !R.Calls) Uncalled.push_back(R);
+    for (auto& R : Registrations) {
+        if (!IsMeant(R)) continue;
+        CallbackLists::Remove(R.Entry);
+        if (!R.Calls) Uncalled.push_back(R);
+    }
     return std::erase_if(Registrations, IsMeant) > 0;
 }
 
@@ -196,7 +201,21 @@ int Callbacks::ThreadStarted(uint64_t Pid, uint64_t Tid, bool Create, uint64_t C
     snprintf(
         Event, sizeof(Event), "the %s of thread %llu in process %llu", Create ? "start" : "end", (unsigned long long)Tid, (unsigned long long)Pid);
     for (auto& R : OfKind(Kind::ThreadNotify)) {
-        Call(R, R.Routine, CreatorPid ? CreatorPid : Pid, { Pid, Tid, Create ? 1u : 0u, 0 }, Event);
+        Call(R, R.Routine, CreatorPid && !(R.Flags & kOnNewThread) ? CreatorPid : Pid, { Pid, Tid, Create ? 1u : 0u, 0 }, Event);
+        Count++;
+    }
+    return Count;
+}
+
+int Callbacks::SystemThreadStarted(uint64_t Tid, uint64_t Ethread, bool Create) {
+    constexpr uint64_t kSystemPid = 4;
+    int Count = 0;
+    char Event[96];
+    snprintf(Event, sizeof(Event), "the %s of thread %llu, which a driver created", Create ? "start" : "end", (unsigned long long)Tid);
+    for (auto& R : OfKind(Kind::ThreadNotify)) {
+        if (R.Flags & kOnNewThread) continue;
+        if (Create) Call(R, R.Routine, kThisThread, { kSystemPid, Tid, 1, 0 }, Event);
+        else Invoke(R, R.Routine, Ethread, { kSystemPid, Tid, 0 }, Event);
         Count++;
     }
     return Count;
@@ -228,6 +247,7 @@ int Callbacks::HandleOpened(HandleOpen& Open) {
     const uint32_t Operation = Open.ToPid ? kHandleDuplicate : kHandleCreate;
     uint64_t Type = (uint64_t)(Open.Thread ? PsThreadType : PsProcessType);
     int Count = 0;
+    const uint64_t Context = Open.ByDriver ? kThisThread : kCallerContext;
     Open.GrantedAccess = Open.DesiredAccess;
     char Event[96];
     snprintf(Event, sizeof(Event), "%s a %s handle with access 0x%x", Open.ToPid ? "duplicating" : "opening", Open.Thread ? "thread" : "process",
@@ -248,12 +268,13 @@ int Callbacks::HandleOpened(HandleOpen& Open) {
         Pre.Put<uint64_t>(0x10, Type);
         Pre.Put<uint64_t>(0x20, Parameters.Address);
         if (R.Routine) {
-            Call(R, R.Routine, kCallerContext, { R.Context, Pre.Address, 0, 0 }, Event);
+            Call(R, R.Routine, Context, { R.Context, Pre.Address, 0, 0 }, Event);
             uint32_t Granted = Parameters.Get<uint32_t>(0);
             if (Granted != Open.GrantedAccess)
-                Logger::Log("{MAG}The object callback %s reduces the access from 0x%x to 0x%x{RESET}\n",
-                    UnicornEmu::DescribeAddress(R.Routine).c_str(), Open.GrantedAccess, Granted);
-            Open.GrantedAccess = Granted;
+                Logger::Log("{MAG}The object callback %s reduces the access from 0x%x to 0x%x%s{RESET}\n",
+                    UnicornEmu::DescribeAddress(R.Routine).c_str(), Open.GrantedAccess, Granted,
+                    Open.KernelHandle ? ", which does not count for kernel handles" : "");
+            if (!Open.KernelHandle) Open.GrantedAccess = Granted;
         }
         if (R.PostRoutine) {
             // OB_POST_OPERATION_INFORMATION and OB_POST_CREATE_HANDLE_INFORMATION
@@ -265,7 +286,7 @@ int Callbacks::HandleOpened(HandleOpen& Open) {
             Post.Put<uint64_t>(0x10, Type);
             Post.Put<uint64_t>(0x18, Pre.Get<uint64_t>(0x18)); // CallContext from the pre-operation
             Post.Put<uint64_t>(0x28, PostParameters.Address);
-            Call(R, R.PostRoutine, kCallerContext, { R.Context, Post.Address, 0, 0 }, Event);
+            Call(R, R.PostRoutine, Context, { R.Context, Post.Address, 0, 0 }, Event);
         }
         Count++;
     }

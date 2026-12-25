@@ -1,6 +1,7 @@
 #pragma once
 // The emulator: engines (one per guest thread), mapped images and the calls into handlers.
 
+#include "engine/kernel_image.h"
 #include "exports/provider.h"
 #include "win32/win32.h"
 
@@ -11,6 +12,7 @@
 #include <unicorn/x86.h>
 
 #include <array>
+#include <atomic>
 #include <mutex>
 #include <shared_mutex>
 #include <string>
@@ -65,6 +67,34 @@ struct MemoryRegion {
     uint32_t Perms;
 };
 
+// The handlers that a guest thread is in.
+struct HandlerState {
+    // Guest code that a handler called.
+    struct GuestCall {
+        uint64_t Frame;   // where its return address is
+        uint64_t Handler; // the address of the function that called it
+        CONTEXT Caller;   // the registers at the start of that function
+    };
+    std::atomic<uint64_t> Address = 0;          // of the innermost function that the guest called, 0 if it runs code of its own
+    std::atomic<const char*> Service = nullptr; // or the system service
+    std::vector<GuestCall> CallList() {
+        std::lock_guard Guard(Lock);
+        return Calls;
+    }
+    void Enter(const GuestCall& Call) {
+        std::lock_guard Guard(Lock);
+        Calls.push_back(Call);
+    }
+    void Leave() {
+        std::lock_guard Guard(Lock);
+        Calls.pop_back();
+    }
+
+private:
+    std::mutex Lock; // other threads look at it, see StackWalk
+    std::vector<GuestCall> Calls;
+};
+
 namespace UnicornEmu {
 
 // ---- options, set before Initialize() ----
@@ -94,6 +124,15 @@ extern std::vector<SysModInfo> MappedSysMods;
 extern std::vector<uint64_t> KernelServiceRoutines;
 extern std::map<uint32_t, std::string> SystemServiceNames;
 
+// Addresses, unlike what FindKernelInternals returns; all 0 without a kernel image.
+extern KernelInternals Internals;
+extern uint64_t SystemCallAddress;                // KiSystemCall64
+uint64_t ServiceAddress(const std::string& Name); // the routine of a system service in ntoskrnl, 0 if unknown
+// The dispatch routine that driver objects have for all requests that the driver does not handle.
+uint64_t InvalidDeviceRequest();
+// The return address of the first call in a function of a system module; other addresses stay as they are.
+uint64_t FirstReturnAddressIn(uint64_t Function);
+
 // Engines can map memory for each other's threads; that is serialized.
 extern std::mutex UcMapLock;
 // For memory that an engine unmaps. Only for the thread that runs the engine, or if none does.
@@ -119,6 +158,8 @@ void BuildSentinelIat(const Drivers::Driver& Driver);
 void PatchSystemModuleExports();
 // Connects the functions that system modules export with their handlers.
 void BuildSysModFuncCache(); // after the system modules and SystemServiceNames are set
+// Where drivers find a function of a system module: at its export, if the module is mapped and has it, else at a sentinel.
+uint64_t AddressOf(const std::string& Module, const std::string& FuncName, PVOID HostFunc);
 uint64_t AllocateSentinel(const char* FuncName, PVOID HostFunc);
 uint64_t AllocateSentinel(const char* FuncName, const Provider::Function& Function); // for one that has another name there
 extern int MaxCallEvents;                                                            // per function, caller and result in events.jsonl; 0: no limit
@@ -135,6 +176,7 @@ bool RunDriverEntry(const Drivers::Driver& Driver, NTSTATUS& OutStatus);
 bool RunUntilReturn(uc_engine* Uc, uint64_t Rip);
 // Calls a guest function from a handler, on the calling guest thread.
 uint64_t CallGuest(uint64_t Function, const std::array<uint64_t, 4>& Args);
+HandlerState& CurrentState(); // of the calling guest thread
 // Where such a call has its return address, for the RSP that it starts with.
 uint64_t GuestCallFrame(uint64_t Rsp);
 // The calling guest thread continues with these registers once the current handler returned, if need be in a frame of guest

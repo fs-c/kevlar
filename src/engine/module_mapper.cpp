@@ -22,6 +22,23 @@ std::string UnicornEmu::ImportAt(uint64_t Slot) {
 
 static uint64_t NextSysModAddr = SYSMOD_BASE_UC;
 
+KernelInternals UnicornEmu::Internals;
+uint64_t UnicornEmu::SystemCallAddress = 0;
+
+uint64_t UnicornEmu::InvalidDeviceRequest() {
+    constexpr const char* kName = "IopInvalidDeviceRequest";
+    static uint64_t Address =
+        Internals.InvalidDeviceRequest ? Internals.InvalidDeviceRequest : AllocateSentinel(kName, Provider::FindFunction(kName));
+    return Address;
+}
+
+uint64_t UnicornEmu::FirstReturnAddressIn(uint64_t Function) {
+    for (auto& Module : MappedSysMods)
+        if (auto Image = Function - Module.UcBase < Module.Size ? (const uint8_t*)UnicornMem::UcToHost(Module.UcBase) : nullptr)
+            return Module.UcBase + FirstReturnAddress(Image, Module.Size, Function - Module.UcBase);
+    return Function;
+}
+
 static uint64_t ReserveModuleRange(uint64_t Size) {
     uint64_t Base = NextSysModAddr;
     NextSysModAddr = (Base + Size + 0x1FFFF) & ~0xFFFFULL; // with a gap of at least 64 KiB
@@ -91,6 +108,13 @@ uint64_t UnicornEmu::MapSystemModule(PEFile* Module, const char* Name) {
     if (_stricmp(Name, "ntoskrnl.exe") == 0) {
         auto Entries = FindKernelEntryPoints(Host, Size, Base);
         SetKernelEntryPoints(PrimaryEngine, Base, Entries);
+        if (Entries.SystemCall64) SystemCallAddress = Base + Entries.SystemCall64;
+        Internals = FindKernelInternals(Host, Size, Entries, [&](const char* Export) { return Module->GetExport(Export); });
+        for (auto Address : { &Internals.ProcessNotify, &Internals.ThreadNotify, &Internals.ImageNotify, &Internals.RegistryCallbacks,
+                 &Internals.InvalidDeviceRequest, &Internals.ApcInterrupt, &Internals.ApcInterruptReturn, &Internals.DeliverApc }) {
+            if (*Address) *Address += Base;
+            else Logger::Log("{YEL}This ntoskrnl has an unknown layout: not everything that drivers look for in it is found{RESET}\n");
+        }
         auto Services = InitializeServiceTable(Host, Size, Base, Entries.SystemCall64);
         KernelServiceRoutines = Services.Routines;
         if (Services.Table && Services.Descriptor)
@@ -151,10 +175,10 @@ void UnicornEmu::BuildSentinelIat(const Drivers::Driver& Driver) {
             } else if (Target) {
                 DataExports++;
             } else if (auto HostFunc = Provider::FindFunction(Name)) {
-                Target = AllocateSentinel(Name.c_str(), HostFunc);
+                Target = AddressOf(Dll, Name, HostFunc);
                 Functions++;
             } else {
-                Target = AllocateSentinel(Name.c_str(), (PVOID)Provider::UnimplementedStub);
+                Target = AddressOf(Dll, Name, (PVOID)Provider::UnimplementedStub);
                 if (Name != "__chkstk") Missing += "\n  " + Dll + "!" + Name;
             }
             memcpy(Image + Slot, &Target, sizeof(Target));

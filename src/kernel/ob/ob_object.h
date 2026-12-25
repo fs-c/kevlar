@@ -11,6 +11,9 @@ NTSTATUS h_ObOpenObjectByPointer(PVOID Object, ULONG HandleAttributes, PVOID Pas
 uint64_t ObjectFromHandle(HANDLE Handle);
 // A handle for drivers, in any process.
 HANDLE AddDriverHandle(uint64_t Object);
+// Asks the object callbacks about a handle that a driver opens, or duplicates to the process ToPid. Returns the access
+// that they leave.
+uint32_t AskCallbacks(uint64_t Object, uint32_t Access, bool KernelHandle, uint64_t FromPid = 0, uint64_t ToPid = 0);
 // The OBJECT_TYPE of a process, thread, file, driver or device; 0 for others.
 uint64_t ObjectTypeOf(uint64_t Object);
 bool CloseObjectHandle(HANDLE Handle);

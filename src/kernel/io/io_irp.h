@@ -21,6 +21,7 @@ uint64_t TopOf(uint64_t Device);
 }
 
 NTSTATUS h_IofCallDriver(_DEVICE_OBJECT* DeviceObject, _IRP* Irp);
+NTSTATUS h_IopInvalidDeviceRequest(PVOID DeviceObject, PVOID Irp); // see UnicornEmu::InvalidDeviceRequest
 PVOID h_IoAllocateIrp(CHAR StackSize, BOOLEAN ChargeQuota);
 PVOID h_IoAllocateIrpEx(_DEVICE_OBJECT* DeviceObject, CHAR StackSize, BOOLEAN ChargeQuota);
 void h_IoFreeIrp(_IRP* Irp);

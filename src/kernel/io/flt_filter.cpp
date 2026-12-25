@@ -141,7 +141,7 @@ PVOID h_FltGetRoutineAddress(const char* FltRoutineName) {
     bool IsAscii = std::all_of(Name.begin(), Name.end(), [](char C) { return C >= 0x20 && C <= 0x7E; });
     if (IsAscii && !Name.empty()) {
         Logger::Log("{CYN}FltGetRoutineAddress: %s{RESET}\n", Name.c_str());
-        if (auto Func = Provider::FindFunction(Name)) return (PVOID)UnicornEmu::AllocateSentinel(Name.c_str(), Func);
+        if (auto Func = Provider::FindFunction(Name)) return (PVOID)UnicornEmu::AddressOf("fltMgr.sys", Name, Func);
     } else {
         Logger::Log("{YEL}FltGetRoutineAddress: (encrypted/unreadable, returning generic stub){RESET}\n");
     }

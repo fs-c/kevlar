@@ -187,6 +187,8 @@ uint64_t UnicornEmu::CallGuest(uint64_t Function, const std::array<uint64_t, 4>&
     auto Uc = UnicornThread::GetCurrentEngine();
     uint64_t Saved[std::size(kSaved)];
     for (size_t I = 0; I < std::size(kSaved); I++) Saved[I] = ReadReg(Uc, kSaved[I]);
+    CONTEXT Caller;
+    Exceptions::CaptureContext(Uc, Caller);
     HookRequest OuterRequest = Request;
 
     for (size_t I = 0; I < std::size(kArgs); I++) WriteReg(Uc, kArgs[I], Args[I]);
@@ -196,7 +198,12 @@ uint64_t UnicornEmu::CallGuest(uint64_t Function, const std::array<uint64_t, 4>&
     WriteReg(Uc, UC_X86_REG_RSP, Rsp);
 
     uint64_t OuterFrame = std::exchange(LevelFrame, Rsp);
+    auto& State = CurrentState();
+    uint64_t Handler = State.Address.exchange(0);
+    State.Enter({ Rsp, Handler, Caller });
     bool Returned = RunUntilReturn(Uc, Function);
+    State.Leave();
+    State.Address = Handler;
     LevelFrame = OuterFrame;
     uint64_t Result = ReadReg(Uc, UC_X86_REG_RAX);
 

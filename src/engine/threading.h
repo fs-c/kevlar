@@ -2,6 +2,7 @@
 // Guest threads: each runs in its own Unicorn engine on its own host thread.
 
 #include <unicorn/unicorn.h>
+#include "engine/engine.h"
 #include "engine/memory.h"
 #include "win32/win32.h"
 #include <array>
@@ -50,13 +51,17 @@ struct ThreadContext {
     bool ForProgram = false; // it is one of a program, or runs kernel code that such a thread waits for
     int Origin = 0;          // what led to the thread, see Coverage
     int CallDepth = 0;       // see UnicornThread::CallDepth
+    HandlerState Handlers;
+    ThreadContext* CalledBy = nullptr; // the thread whose kernel stack this one's is on: it waits for this one, or is interrupted
+    bool IsApc = false;                // it interrupts the thread that it runs as
+    std::function<void()> AtEnd;       // on the thread, unless the run ends before it
 };
 
 namespace UnicornThread {
 
 // Starts a system thread. The contexts live as long as the process. If OutHandle (a guest
-// address) is given, the thread id is stored there as the handle.
-ThreadContext* Create(uint64_t StartRoutine, const std::array<uint64_t, 4>& Args, PHANDLE OutHandle = nullptr);
+// address) is given, the thread id is stored there as the handle. A suspended one waits for Resume.
+ThreadContext* Create(uint64_t StartRoutine, const std::array<uint64_t, 4>& Args, PHANDLE OutHandle = nullptr, bool Suspended = false);
 
 // Starts a thread of a program (--program), with a TEB and a user-mode stack, in the process of
 // the caller's AsProcess scope.
@@ -114,8 +119,8 @@ std::optional<uint64_t> RunAndWait(uint64_t Routine, const std::array<uint64_t, 
 // its process current, as code does that Windows runs in another thread's context, such as APCs.
 // The thread gets a fresh kernel stack, which its KTHREAD then names. Args may be more than
 // four; the rest go on the stack. Waits like RunAndWait; calls Started before that.
-std::optional<uint64_t> RunAsThread(
-    uint64_t Ethread, uint64_t Routine, const std::vector<uint64_t>& Args, DWORD TimeoutMs = 30000, const std::function<void()>& Started = {});
+std::optional<uint64_t> RunAsThread(uint64_t Ethread, uint64_t Routine, const std::vector<uint64_t>& Args, DWORD TimeoutMs = 30000);
+std::optional<uint64_t> RunAsApc(uint64_t Ethread, uint64_t Routine, const std::vector<uint64_t>& Args, const std::function<void()>& Started = {});
 
 // Asks a thread to stop. Again, if it is about to run code at this moment and misses it.
 void RequestStop(ThreadContext* Ctx);

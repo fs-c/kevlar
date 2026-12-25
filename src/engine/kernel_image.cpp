@@ -1,5 +1,8 @@
 #include "engine/kernel_image.h"
 
+#include "win32/pe_image.h"
+
+#include <Zydis/Zydis.h>
 #include <algorithm>
 #include <cstring>
 
@@ -130,6 +133,110 @@ ServiceTable InitializeServiceTable(uint8_t* Image, size_t Size, uint64_t Base, 
     for (uint64_t At : { Result.Descriptor, Result.ShadowDescriptor })
         if (At && At + sizeof(Descriptor) <= Size) memcpy(Image + At, Descriptor, sizeof(Descriptor));
     return Result;
+}
+
+namespace {
+
+// Decodes a function from its start.
+class Code {
+public:
+    Code(const uint8_t* Image, size_t Size, uint64_t Rva) : Image_(Image), Size_(Size), Next(Rva) {
+        ZydisDecoderInit(&Decoder_, ZYDIS_MACHINE_MODE_LONG_64, ZYDIS_STACK_WIDTH_64);
+    }
+    // Goes to the next instruction. False if there is none.
+    bool Advance() {
+        if (Next >= Size_ || !ZYAN_SUCCESS(ZydisDecoderDecodeFull(&Decoder_, Image_ + Next, Size_ - Next, &Instruction, Operands))) return false;
+        Next += Instruction.length;
+        return true;
+    }
+    bool Is(ZydisMnemonic Mnemonic) const { return Instruction.mnemonic == Mnemonic; }
+    // The RVA that a direct call, or an instruction with an address relative to it, refers to; 0 if it does not.
+    uint64_t Target() const {
+        for (int I = 0; I < Instruction.operand_count_visible; I++) {
+            auto& Operand = Operands[I];
+            if (Operand.type == ZYDIS_OPERAND_TYPE_IMMEDIATE && Operand.imm.is_relative) return Next + Operand.imm.value.s;
+            if (Operand.type == ZYDIS_OPERAND_TYPE_MEMORY && Operand.mem.base == ZYDIS_REGISTER_RIP) return Next + Operand.mem.disp.value;
+        }
+        return 0;
+    }
+
+private:
+    const uint8_t* Image_;
+    size_t Size_;
+    ZydisDecoder Decoder_;
+
+public:
+    uint64_t Next; // RVA of the instruction after this one
+    ZydisDecodedInstruction Instruction;
+    ZydisDecodedOperand Operands[ZYDIS_MAX_OPERAND_COUNT];
+};
+
+bool IsWritable(const uint8_t* Image, uint64_t Rva) {
+    auto Nt = (const IMAGE_NT_HEADERS*)(Image + ((const IMAGE_DOS_HEADER*)Image)->e_lfanew);
+    auto Section = IMAGE_FIRST_SECTION(Nt);
+    for (int I = 0; I < Nt->FileHeader.NumberOfSections; I++)
+        if (Rva - Section[I].VirtualAddress < Section[I].Misc.VirtualSize) return Section[I].Characteristics & IMAGE_SCN_MEM_WRITE;
+    return false;
+}
+
+// The first variable that a function takes the address of, or one that it calls.
+uint64_t FirstVariable(const uint8_t* Image, size_t Size, uint64_t Function, int Depth = 1) {
+    if (!Function) return 0;
+    std::vector<uint64_t> Calls;
+    for (Code C(Image, Size, Function); C.Advance() && !C.Is(ZYDIS_MNEMONIC_RET) && !C.Is(ZYDIS_MNEMONIC_INT3);) {
+        uint64_t Target = C.Target();
+        if (C.Is(ZYDIS_MNEMONIC_LEA) && Target && IsWritable(Image, Target)) return Target;
+        if (C.Is(ZYDIS_MNEMONIC_CALL) && Target) Calls.push_back(Target);
+    }
+    for (uint64_t Call : Calls)
+        if (uint64_t Found = Depth ? FirstVariable(Image, Size, Call, Depth - 1) : 0) return Found;
+    return 0;
+}
+
+// IoCreateDriver fills MajorFunction with the address of IopInvalidDeviceRequest: lea rax, [rip+...]; ...; rep stosq
+uint64_t FindInvalidDeviceRequest(const uint8_t* Image, size_t Size, uint64_t CreateDriver) {
+    constexpr uint64_t kMaxSize = 0x400;
+    uint64_t Address = 0;
+    if (!CreateDriver) return 0;
+    for (Code C(Image, Size, CreateDriver); C.Advance() && C.Next - CreateDriver < kMaxSize;) {
+        if (C.Is(ZYDIS_MNEMONIC_LEA) && C.Operands[0].reg.value == ZYDIS_REGISTER_RAX) Address = C.Target();
+        if (C.Is(ZYDIS_MNEMONIC_STOSQ)) return Address;
+    }
+    return 0;
+}
+
+} // namespace
+
+KernelInternals FindKernelInternals(
+    const uint8_t* Image, size_t Size, const KernelEntryPoints& Entries, const std::function<uint64_t(const char*)>& Export) {
+    KernelInternals Result;
+    Result.ProcessNotify = FirstVariable(Image, Size, Export("PsSetCreateProcessNotifyRoutine"));
+    Result.ThreadNotify = FirstVariable(Image, Size, Export("PsSetCreateThreadNotifyRoutine"));
+    Result.ImageNotify = FirstVariable(Image, Size, Export("PsSetLoadImageNotifyRoutineEx"));
+    Result.RegistryCallbacks = FirstVariable(Image, Size, Export("CmUnRegisterCallback"));
+    Result.InvalidDeviceRequest = FindInvalidDeviceRequest(Image, Size, Export("IoCreateDriver"));
+
+    // KiDeliverApc(KernelMode, NULL, TrapFrame): xor edx, edx; lea r8, [rbp-80h]; call
+    constexpr int kApcVector = 0x1F;
+    static const uint8_t kCall[] = { 0x33, 0xD2, 0x4C, 0x8D, 0x45, 0x80, 0xE8 };
+    constexpr size_t kMaxSize = 0x600;
+    uint64_t Interrupt = Entries.Interrupts[kApcVector].Handler;
+    if (!Interrupt || Interrupt + kMaxSize > Size) return Result;
+    auto Found = std::search(Image + Interrupt, Image + Interrupt + kMaxSize, std::begin(kCall), std::end(kCall));
+    if (Found == Image + Interrupt + kMaxSize) return Result;
+    Code Call(Image, Size, Found - Image + sizeof(kCall) - 1);
+    if (!Call.Advance() || !Call.Target()) return Result;
+    Result.ApcInterrupt = Interrupt;
+    Result.ApcInterruptReturn = Call.Next;
+    Result.DeliverApc = Call.Target();
+    return Result;
+}
+
+uint64_t FirstReturnAddress(const uint8_t* Image, size_t Size, uint64_t Function) {
+    constexpr uint64_t kMaxSize = 0x1000;
+    for (Code C(Image, Size, Function); C.Advance() && C.Next - Function < kMaxSize && !C.Is(ZYDIS_MNEMONIC_INT3);)
+        if (C.Is(ZYDIS_MNEMONIC_CALL)) return C.Next;
+    return Function;
 }
 
 std::map<uint32_t, std::string> ReadSystemCallNumbers(const uint8_t* Image, size_t Size, const std::unordered_map<uint64_t, std::string>& Exports) {

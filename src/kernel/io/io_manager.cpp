@@ -191,7 +191,7 @@ IoManager::Result IoManager::Send(const Request& R, std::function<void(const Res
     uint64_t Routine = Driver ? (uint64_t)Driver->MajorFunction[R.Major] : 0;
     char What[64];
     snprintf(What, sizeof(What), R.Major == kDeviceControl ? "%s 0x%08x" : "%s", NameOf(R.Major), R.Code);
-    if (!Routine) {
+    if (!Routine || Routine == UnicornEmu::InvalidDeviceRequest()) {
         Logger::Log("{YEL}The driver has no dispatch routine for %s requests{RESET}\n", What);
         return { kInvalidRequest };
     }
@@ -297,7 +297,8 @@ std::vector<std::pair<const char*, uint64_t>> IoManager::DispatchRoutines(const 
     auto Object = (_DRIVER_OBJECT*)UnicornMem::UcToHost(Driver.Object);
     std::vector<std::pair<const char*, uint64_t>> Result;
     for (int Major = 0; Object && Major < 28; Major++)
-        if (auto Routine = (uint64_t)Object->MajorFunction[Major]) Result.push_back({ NameOf((uint8_t)Major), Routine });
+        if (auto Routine = (uint64_t)Object->MajorFunction[Major]; Routine && Routine != UnicornEmu::InvalidDeviceRequest())
+            Result.push_back({ NameOf((uint8_t)Major), Routine });
     return Result;
 }
 

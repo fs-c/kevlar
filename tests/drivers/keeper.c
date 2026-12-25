@@ -11,6 +11,8 @@ __declspec(dllimport) NTSTATUS ZwTerminateProcess(HANDLE, NTSTATUS);
 __declspec(dllimport) BOOLEAN ExEnumHandleTable(PVOID, BOOLEAN (*)(PVOID, ULONG64*, HANDLE, PVOID), PVOID, HANDLE*);
 __declspec(dllimport) void ExfUnblockPushLock(PVOID, PVOID);
 __declspec(dllimport) NTSTATUS PsSuspendProcess(PVOID);
+__declspec(dllimport) ULONG RtlWalkFrameChain(PVOID*, ULONG, ULONG Flags);
+__declspec(dllimport) NTSTATUS KeDelayExecutionThread(char, BOOLEAN, LONG64*);
 __declspec(dllimport) NTSTATUS PsResumeProcess(PVOID);
 __declspec(dllimport) NTSTATUS PsGetContextThread(PVOID, PVOID, char);
 
@@ -29,18 +31,20 @@ typedef struct {
 } Request;
 
 static PVOID Kept;
-static ULONG Duplicates, Walked;
+static ULONG Duplicates, Walked, KernelHandles;
+static int Opens; // the driver itself, for a program
 
 #define EXPECT(condition)                                                                                                                            \
     do {                                                                                                                                             \
         if (!(condition)) DbgPrint("FAILED: %s:%d: %s\n", __FILE__, __LINE__, #condition);                                                           \
     } while (0)
 
-// OB_PRE_OPERATION_INFORMATION: Operation at 0, Object at 8, Parameters at 0x20: DesiredAccess first, for duplicates the
+// OB_PRE_OPERATION_INFORMATION: Operation at 0, KernelHandle in bit 0 at 4, Object at 8, Parameters at 0x20: DesiredAccess first, for duplicates the
 // processes at 8 and 0x10.
 static ULONG OnHandle(PVOID context, UCHAR* info) {
     UCHAR* parameters = *(UCHAR**)(info + 0x20);
-    if (*(PVOID*)(info + 8) != Kept) return 0;
+    if (*(PVOID*)(info + 8) != Kept || Opens) return 0;
+    if (*(ULONG*)(info + 4) & 1) KernelHandles++;
     if (*(ULONG*)info == 2) {
         EXPECT(*(PVOID*)(parameters + 8) == PsGetCurrentProcess() && *(PVOID*)(parameters + 0x10) == PsGetCurrentProcess());
         Duplicates++;
@@ -74,10 +78,17 @@ static ULONG64 Apc[2][12];
 static KEVENT Interrupted;
 static ULONG InterruptedThread;
 static int OnItsStack;
+static PVOID Callers[8];
 
 // As the thread, on its kernel stack: KTHREAD.StackLimit at 0x30, StackBase at 0x38.
 static void OnInterrupt(PVOID apc, PVOID* routine, PVOID* context, PVOID* first, PVOID* second) {
     UCHAR* thread = PsGetCurrentThread();
+    LONG64 delay = -20000; // 2 ms: most likely, the thread that asks waits then
+    KeDelayExecutionThread(0, 0, &delay);
+    ULONG count = RtlWalkFrameChain(Callers, 8, 0);
+    EXPECT((UCHAR*)Callers[0] > (UCHAR*)OnInterrupt && (UCHAR*)Callers[0] < (UCHAR*)OnInterrupt + 0x200);
+    // Beneath is a program, or the function of the kernel that this driver called.
+    EXPECT(count == 1 || (count > 2 && (Callers[1] == (PVOID)KeWaitForSingleObject || Callers[1] == (PVOID)KeInsertQueueApc)));
     OnItsStack = (UCHAR*)&thread > *(UCHAR**)(thread + 0x30) && (UCHAR*)&thread < *(UCHAR**)(thread + 0x38);
     InterruptedThread = apc == Apc[0] && !*routine && *second == (PVOID)8 ? (ULONG)(ULONG64)PsGetCurrentThreadId() : 0;
     KeSetEvent(&Interrupted, 0, 0);
@@ -145,11 +156,23 @@ static void Handle(ULONG code, Request* request) {
         request->Status = ObQueryNameString(object, &name, sizeof(name), &length);
         for (int i = 0; i < 63 && i < name.Name.Length / 2; i++) request->Name[i] = name.Name.Buffer[i];
         break;
-    case OPEN: request->Status = ObOpenObjectByPointer(object, 0, 0, request->Access, PsProcessType, 0, &request->Handle); break;
+    case OPEN:
+        // Its own callback sees such handles, too.
+        EXPECT(ObOpenObjectByPointer(object, 0, 0, request->Access | 0x400, PsProcessType, 0, &handle) == STATUS_SUCCESS);
+        EXPECT(ObReferenceObjectByHandle(handle, 0, PsProcessType, 0, &object, information) == STATUS_SUCCESS && information[1] == 0x400);
+        EXPECT(ZwClose(handle) == STATUS_SUCCESS);
+        Opens = 1;
+        request->Status = ObOpenObjectByPointer(object, 0, 0, request->Access, PsProcessType, 0, &request->Handle);
+        Opens = 0;
+        break;
     case TAKE: request->Status = ZwDuplicateObject((HANDLE)-1, request->Handle, 0, 0, 0, 0, 1); break; // DUPLICATE_CLOSE_SOURCE
     case PAUSE: request->Status = PsSuspendProcess(object); break;
     case RESUME: request->Status = PsResumeProcess(object); break;
-    case OPEN_KERNEL: request->Status = ZwOpenProcess(&request->Handle, request->Access, &attributes, &client); break;
+    case OPEN_KERNEL:
+        length = KernelHandles;
+        request->Status = ZwOpenProcess(&request->Handle, request->Access, &attributes, &client);
+        EXPECT(KernelHandles == length + 1);
+        break;
     case END:
         EXPECT(ObOpenObjectByPointer(object, KERNEL_HANDLE, 0, 1, PsProcessType, 0, &handle) == STATUS_SUCCESS);
         request->Status = ZwTerminateProcess(handle, 0x77);

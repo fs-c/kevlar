@@ -69,7 +69,7 @@ function(kevlar_add_driver_test test driver)
   set_tests_properties(driver.${test} PROPERTIES TIMEOUT 60)
 endfunction()
 
-foreach(Driver basic threads exceptions status imports system pci memory objects minifilter devices probes locks watch processes guards gate keeper bell silent)
+foreach(Driver basic threads exceptions status imports system pci memory objects minifilter devices probes locks watch processes guards gate keeper bell silent callers)
   kevlar_add_driver(${Driver})
 endforeach()
 kevlar_add_driver(minifilter_quiet SOURCE minifilter DEFINES MINIFILTER_NO_OWN_IO)
@@ -113,6 +113,7 @@ kevlar_add_driver_test(devices devices OUTPUT "devices: all checks passed"
   FILE summary.json MATCHES "undelivered[^}]*interprocessor interrupts" "undelivered[^}]*I/O APIC interrupts"
     "undelivered[^}]*HPET interrupts" "AHCI command lists" "ATA command 0xb0"
     "device registers: SATA controller BAR 5")
+kevlar_add_driver_test(callers callers OUTPUT "callers: all checks passed" NOT_OUTPUT "FAILED|unimplemented|undelivered|Dispatch routines")
 # Functions that seem to succeed without doing what they are for are reported.
 kevlar_add_driver_test(silent silent OUTPUT "silent: done" FILE summary.json
   MATCHES "undelivered[^}]*alerts of threads" "ignored[^}]*raised IRQLs" "RtlWalkFrameChain" "MmUnmapViewOfSection" "ZwQueryVirtualMemory class 6"
@@ -286,9 +287,8 @@ kevlar_add_program_test(direct direct "" 42 ARGS --dlls "${CMAKE_CURRENT_BINARY_
 # File operations and images of programs go through a filter, which holds threads until a program answers.
 kevlar_add_program_test(gated gated gate 42 NOT_OUTPUT "FAILED|unimplemented|did not (return|complete)")
 # A driver takes rights from handles to a process, by callbacks and in a handle table, and finds the objects behind handles.
-# Its callbacks would also see the handles that it opens itself.
-kevlar_add_program_test(kept kept keeper 42 OUTPUT "undelivered +object callbacks for handles of drivers"
-  NOT_OUTPUT "FAILED|unimplemented|undelivered +(object callbacks\n|process|thread|image)|did not return")
+# Its callbacks also see the handles that it opens itself.
+kevlar_add_program_test(kept kept keeper 42 NOT_OUTPUT "FAILED|unimplemented|undelivered +(object|process|thread|image)|did not return")
 # A driver and a program share events by name, whoever made them.
 kevlar_add_program_test(ring ring bell 42 NOT_OUTPUT "FAILED|unimplemented|invented")
 # A program installs itself as a service, talks to it through a named pipe, and stops it.

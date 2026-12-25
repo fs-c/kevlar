@@ -22,7 +22,7 @@
 #include "exports/ntoskrnl_provider.h"
 #include "exports/static_export_provider.h"
 #include "engine/trace.h"
-#include "kernel/callbacks.h"
+#include "kernel/callback_lists.h"
 #include "kernel/ke/ke_apc.h"
 #include "kernel/io/driver_loader.h"
 #include "kernel/io/io_device.h"
@@ -112,6 +112,7 @@ static bool PrepareGuest(const Options& Options, const std::string& OutputDirect
     NtoskrnlExport::Initialize();
     UnicornEmu::PatchSystemModuleExports();
     UnicornEmu::BuildSysModFuncCache();
+    CallbackLists::Initialize();
 
     if (!Options.Programs.empty()) {
         User::SetSystemDirectory(Options.DllDirectory);
