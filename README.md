@@ -406,8 +406,8 @@ are (`.clang-format-ignore`). Compiler warnings (`-Wall -Wextra`) are errors unl
 - Minifilters are attached to one volume, `C:` (`\Device\HarddiskVolume3`, NTFS). They see
   create, read, write, query and set information, directory listings, cleanup, close and section
   synchronization, from scenarios, programs and the drivers' own `Zw*` and `Flt*` file functions. A
-  filter that pends an operation is waited for. They do not see sections that drivers make, queries
-  by path (`GetFileAttributes`), or the pages of mapped files as they are read and written. Other
+  filter that pends an operation is waited for. They do not see queries by path
+  (`GetFileAttributes`), or the pages of mapped files as they are read and written. Other
   operations (file system controls, locks, EAs, ...) are never sent; registering for them is reported.
 - The PCI bus holds the devices of a typical Intel desktop chipset. Configuration space works,
   through the ports, the HAL and the memory window that PCIEXBAR announces, and so do the SMBus

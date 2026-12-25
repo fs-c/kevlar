@@ -29,7 +29,7 @@ enum { CALLBACK_DATA_FAST_IO = 2, IRP_PAGING_IO = 2 };
 static PVOID Filter, Instance;
 static int Failures, Setups, Creates, Reads, FastReads, Reissued, PagingReads, Writes, Denied, Queries, Cleanups, Closes, ContextsFreed;
 static int Sections, DeniedSections, Releases, Renames, RenamedNames, Deletes, Listings;
-static int KernelCreates, KernelWrites, KernelReads, KernelCleanups, OwnListed, AsyncRead;
+static int KernelCreates, KernelWrites, KernelReads, KernelCleanups, KernelSections, OwnListed, AsyncRead;
 static KEVENT AsyncDone;
 
 // Records a failure; callbacks cannot end DriverEntry.
@@ -272,15 +272,17 @@ static ULONG PostDirectoryControl(FLT_CALLBACK_DATA* data, const FLT_RELATED_OBJ
     return 0;
 }
 
-// Sections: executable ones are refused.
+// Sections: executable ones are refused, also to the driver itself.
 static ULONG PreAcquireForSection(FLT_CALLBACK_DATA* data, const FLT_RELATED_OBJECTS* objects, PVOID* context) {
-    if (!IsTarget(objects)) return PRE_SUCCESS_NO_CALLBACK;
+    int own = IsOwn(objects);
+    if (!own && !IsTarget(objects)) return PRE_SUCCESS_NO_CALLBACK;
     EXPECT((data->Flags & 4) && data->Iopb->Parameters.AcquireForSectionSynchronization.SyncType == 1); // FS filter operation, SyncTypeCreateSection
-    Sections++;
+    Sections += !own;
+    KernelSections += own;
     if (data->Iopb->Parameters.AcquireForSectionSynchronization.PageProtection & 0xF0) {                   // PAGE_EXECUTE*
         EXPECT(data->Iopb->Parameters.AcquireForSectionSynchronization.AllocationAttributes == 0x1000000); // SEC_IMAGE
         data->IoStatus.Status = (ULONG64)STATUS_ACCESS_DENIED;
-        DeniedSections++;
+        DeniedSections += !own;
         return PRE_COMPLETE;
     }
     return PRE_SUCCESS_NO_CALLBACK;
@@ -359,6 +361,14 @@ static NTSTATUS OwnFileIo(void) {
     LONG64 offset = 0;
     CHECK(ZwReadFile(file, 0, 0, 0, &io, buffer, sizeof(buffer), &offset, 0) == STATUS_SUCCESS && io.Information == 3 && buffer[2] == 'c');
     CHECK(KernelReads == 1);
+
+    HANDLE section = 0;
+    CHECK(ZwCreateSection(&section, 0xF001F, 0, 0, 2, 0x8000000, file) == STATUS_SUCCESS && KernelSections == 1); // PAGE_READONLY, SEC_COMMIT
+    CHECK(ZwClose(section) == STATUS_SUCCESS);
+    CHECK(ZwCreateSection(&section, 0xF001F, 0, 0, 0x10, 0x1000000, file) == STATUS_ACCESS_DENIED && KernelSections == 2); // PAGE_EXECUTE, SEC_IMAGE
+    UNICODE_STRING* path = 0; // an OBJECT_NAME_INFORMATION
+    CHECK(IoQueryFileDosDeviceName(object, (PVOID*)&path) == STATUS_SUCCESS && Is(path, L"C:" OWN));
+    ExFreePoolWithTag(path, 0);
 
     // I/O below the instance: the filter's own callbacks do not see it.
     FLT_CALLBACK_DATA* data = 0;

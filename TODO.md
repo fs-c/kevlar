@@ -22,9 +22,6 @@ names, RVAs, process IDs or scenario data in `src/` or core tests.
   other majors; registering for them is reported once.
 - A pended operation is waited for, and paging I/O happens only when a scenario asks for it (no
   cache manager or memory-mapped file paging).
-- Sections that drivers make of files (`ZwCreateSection`) do not go through the filters, and
-  `IoQueryFileDosDeviceName` fails for the file objects that filters see. Both are small changes,
-  but they let a driver run code that it does not reach today.
 - `GetFileAttributes` and `NtQueryAttributesFile` look at the file system directly; Windows sends
   `IRP_MJ_NETWORK_QUERY_OPEN`, or opens the file if a filter refuses that.
 - `LoadLibrary` opens a DLL and all that it imports before it maps the first of them.

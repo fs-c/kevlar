@@ -220,7 +220,7 @@ NTSTATUS h_IoQueryFileDosDeviceName(PVOID FileObject, PVOID* ObjectNameInformati
     auto HostInformation = UcPtr(ObjectNameInformation);
     if (!HostInformation) return STATUS_INVALID_PARAMETER;
     auto File = FilterManager::FindFile((uint64_t)FileObject);
-    auto Path = File && File->IsImage ? L"C:" + File->Path : VirtualFs::GetPath(FileObject);
+    auto Path = File ? L"C:" + File->Path : VirtualFs::GetPath(FileObject);
     if (Path.empty()) return STATUS_OBJECT_NAME_NOT_FOUND;
 
     // OBJECT_NAME_INFORMATION: a UNICODE_STRING followed by its text. The caller frees it.

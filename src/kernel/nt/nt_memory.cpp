@@ -1,4 +1,5 @@
 #include "engine/memory.h"
+#include "kernel/nt/nt_file.h"
 #include "kernel/nt/nt_memory.h"
 #include "engine/gaps.h"
 #include "kernel/mm/physical_memory.h"
@@ -122,6 +123,9 @@ NTSTATUS h_ZwCreateSection(PHANDLE SectionHandle, ACCESS_MASK DesiredAccess, OBJ
     auto HostHandle = UcPtr(SectionHandle);
     auto HostSize = UcPtr(MaximumSize);
     if (!HostHandle) return STATUS_ACCESS_VIOLATION;
+    if (NTSTATUS Refused = FileHandle ? GuestFile::CreateSection(FileHandle, SectionPageProtection, AllocationAttributes & kSecImage) : 0;
+        Refused < 0)
+        return Refused; // by a filter
     if (auto Name = ReadObjectName(ObjectAttributes); !Name.empty())
         return CreateShared(HostHandle, Name, HostSize ? HostSize->QuadPart : 0, SectionPageProtection, AllocationAttributes, FileHandle);
     std::vector<uint8_t> Contents;
