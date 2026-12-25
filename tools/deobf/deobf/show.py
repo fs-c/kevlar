@@ -968,8 +968,8 @@ class Printer:
     def between(self, how, a, b, t):
         """(`x >= 1 && x <= 0x7f` for x - 1 < 0x7f, how tightly it binds), or None if it is no range."""
         found = self.range_of(how, a, b, t)
-        if not found or found[0] in self.inline:
-            return None
+        if not found or found[0] in self.inline or found[0] in self.ops and found[0] not in self.one and found[0] not in self.locals:
+            return None  # shown as a part of what it is in: `x * 2` of `x * 2 + 1`
         v, first, last, inside = found
         x, number = self.text(v, 8, t), lambda n: self.constant(str(n), t, False)
         if first == last:

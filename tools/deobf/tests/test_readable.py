@@ -536,6 +536,12 @@ def test_what_two_ways_compute_alike_is_computed_after_them():
     assert merged.phis(MERGED.replace("  %x = phi i64 [ %x1, %one ], [ %x2, %two ]\n", ""), "f")[1] == 1  # only t, of n
 
 
+def test_a_range_of_what_only_sums_have(program):  # the shift is no variable of its own: x * 2 - 14 < 10 and x * 2 + 2
+    p = program(function("f", "add rcx, rcx\n mov [rdx + rcx], cl\n lea rax, [rcx - 14]\n mov r8, [rdx + rcx + 2]\n cmp rax, 10\n jb .Lin\n mov [rdx], r8\n.Lin: mov [rdx + rcx + 8], rax\n ret"))
+    p.resolve("f")
+    assert "if (" in p.shown("f")
+
+
 def test_what_nothing_uses_is_not_written():
     lines = ["    u64 v1 = *(u64 *)r8;", "    u64 v2 = v1 * 3;", "    u8 v3 = rotl9(v2, 1) & 0xff;", "    u64 v4 = f(v1);", "    u64 result = v1;"]
     assert show.without_unused(lines) == [lines[0], *lines[3:]]
