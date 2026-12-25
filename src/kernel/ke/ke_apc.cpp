@@ -158,7 +158,7 @@ void h_KeInitializeApc(_KAPC* Apc, _KTHREAD* Thread, uint8_t Environment, void* 
     HostApc->NormalContext = NormalRoutine ? NormalContext : nullptr;
 }
 
-BOOLEAN h_KeInsertQueueApc(_KAPC* Apc, void* SystemArgument1, void* SystemArgument2, uint8_t Increment) {
+BOOLEAN h_KeInsertQueueApc(_KAPC* Apc, void* SystemArgument1, void* SystemArgument2, uint8_t /*Increment*/) {
     auto ApcHost = UcPtr(Apc);
     if (!ApcHost) return FALSE;
     uint64_t Address = (uint64_t)Apc, Thread = (uint64_t)ApcHost->Thread, Kernel = (uint64_t)ApcHost->Reserved[0];

@@ -196,8 +196,8 @@ NTSTATUS h_PsSetCreateProcessNotifyRoutineEx(void* NotifyRoutine, BOOLEAN Remove
     return SetNotifyRoutine(Callbacks::Kind::ProcessNotifyEx, NotifyRoutine, Remove);
 }
 
-NTSTATUS h_PsCreateSystemThread(PHANDLE ThreadHandle, ULONG DesiredAccess, OBJECT_ATTRIBUTES* ObjectAttributes, HANDLE ProcessHandle, void* ClientId,
-    void* StartRoutine, PVOID StartContext) {
+NTSTATUS h_PsCreateSystemThread(PHANDLE ThreadHandle, ULONG /*DesiredAccess*/, OBJECT_ATTRIBUTES* /*ObjectAttributes*/, HANDLE ProcessHandle,
+    void* ClientId, void* StartRoutine, PVOID StartContext) {
     if (uint64_t Pid = ProcessHandle ? ProcessIdFromHandle(ProcessHandle) : kSystemPid; Pid != kSystemPid)
         Gaps::Report(Gaps::Kind::Ignored, "threads of drivers in other processes", Gaps::Text("process %llu: it runs in the System process", Pid));
     auto Ctx = UnicornThread::Create((uint64_t)StartRoutine, { (uint64_t)StartContext, 0, 0, 0 }, ThreadHandle);
@@ -218,7 +218,7 @@ NTSTATUS h_PsTerminateSystemThread(NTSTATUS ExitStatus) {
 NTSTATUS h_PsSetCreateThreadNotifyRoutine(PVOID NotifyRoutine) { return SetNotifyRoutine(Callbacks::Kind::ThreadNotify, NotifyRoutine, false); }
 
 // PsCreateThreadNotifyNonSystem 0 and PsCreateThreadNotifySubsystems 1 have the same routine type.
-NTSTATUS h_PsSetCreateThreadNotifyRoutineEx(uint32_t NotifyType, PVOID NotifyInformation) {
+NTSTATUS h_PsSetCreateThreadNotifyRoutineEx(uint32_t /*NotifyType*/, PVOID NotifyInformation) {
     return SetNotifyRoutine(Callbacks::Kind::ThreadNotify, NotifyInformation, false);
 }
 
@@ -293,7 +293,7 @@ void h_PsReleaseProcessExitSynchronization(_EPROCESS* Process) {
     if (Process) ExReleaseRundownProtectionImpl(ExitRundown(Process));
 }
 
-NTSTATUS h_PsSetCreateProcessNotifyRoutineEx2(uint32_t NotifyType, PVOID NotifyInformation, BOOLEAN Remove) {
+NTSTATUS h_PsSetCreateProcessNotifyRoutineEx2(uint32_t /*NotifyType*/, PVOID NotifyInformation, BOOLEAN Remove) {
     return SetNotifyRoutine(Callbacks::Kind::ProcessNotifyEx, NotifyInformation, Remove);
 }
 
@@ -326,9 +326,9 @@ void* h_PsGetProcessWin32Process(void* Process) {
 }
 
 ULONG h_PsGetProcessSessionId(void* Process) { return (uint64_t)UcPtr((_EPROCESS*)Process)->UniqueProcessId == kSystemPid ? 0 : 1; }
-PVOID h_PsReferenceSiloContext(PVOID Object) { return nullptr; }
+PVOID h_PsReferenceSiloContext(PVOID /*Object*/) { return nullptr; }
 
-NTSTATUS h_PsGetContextThread(PVOID Thread, PCONTEXT Context, uint8_t PreviousMode) {
+NTSTATUS h_PsGetContextThread(PVOID Thread, PCONTEXT Context, uint8_t /*PreviousMode*/) {
     if (auto HostContext = UcPtr(Context)) {
         auto Flags = HostContext->ContextFlags;
         auto Ctx = UnicornThread::FindByObject((uint64_t)Thread);

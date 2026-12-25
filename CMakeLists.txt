@@ -39,8 +39,7 @@ list(REMOVE_ITEM KEVLAR_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/main.cpp")
 # The warnings for KEVLAR's own code: kevlar_core, kevlar and the tests.
 add_library(kevlar_warnings INTERFACE)
 target_compile_options(kevlar_warnings INTERFACE
-  # Handlers have the signatures of the Windows functions they implement, so many parameters
-  # go unused.
+  # Hooks have the signatures that Unicorn wants, so many parameters go unused. For handlers, see below.
   -Wall -Wextra -Wno-unused-parameter
   # Structures are filled in partly, the rest by default member initializers.
   -Wno-missing-field-initializers
@@ -52,6 +51,11 @@ endif()
 
 add_library(kevlar_core STATIC ${KEVLAR_SOURCES})
 target_include_directories(kevlar_core PUBLIC src)
+# A handler that ignores what it was asked for reports a gap (engine/gaps.h). Where that makes no difference, the name of
+# the parameter is in a comment.
+set(KEVLAR_HANDLERS ${KEVLAR_SOURCES})
+list(FILTER KEVLAR_HANDLERS INCLUDE REGEX "/src/(exports|kernel|user)/")
+set_property(SOURCE ${KEVLAR_HANDLERS} APPEND PROPERTY COMPILE_OPTIONS -Wunused-parameter)
 target_compile_options(kevlar_core
   PUBLIC
     -march=${KEVLAR_ARCH}

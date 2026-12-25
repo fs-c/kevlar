@@ -38,7 +38,7 @@ static LONG ChangeEvent(_KEVENT* Event, bool Set) {
     return PreviousState;
 }
 
-LONG h_KeSetEvent(_KEVENT* Event, LONG Increment, BOOLEAN Wait) { return ChangeEvent(Event, true); }
+LONG h_KeSetEvent(_KEVENT* Event, LONG /*Increment*/, BOOLEAN /*Wait*/) { return ChangeEvent(Event, true); }
 LONG h_KeResetEvent(_KEVENT* Event) { return ChangeEvent(Event, false); }
 void h_KeClearEvent(_KEVENT* Event) { h_KeResetEvent(Event); }
 
@@ -108,7 +108,7 @@ static NTSTATUS WaitForHeader(PVOID Object, PLARGE_INTEGER Timeout) {
     return STATUS_SUCCESS;
 }
 
-NTSTATUS h_KeWaitForSingleObject(PVOID Object, void* WaitReason, void* WaitMode, BOOLEAN Alertable, PLARGE_INTEGER Timeout) {
+NTSTATUS h_KeWaitForSingleObject(PVOID Object, void* /*WaitReason*/, void* /*WaitMode*/, BOOLEAN /*Alertable*/, PLARGE_INTEGER Timeout) {
     auto Handle = HandleManager::GetHandle((uintptr_t)Object);
     if (!Handle) return WaitForHeader(Object, Timeout);
     NTSTATUS Status = WaitForHostObjects("KeWaitForSingleObject", Object, { (HANDLE)Handle }, true, Timeout);
@@ -116,8 +116,8 @@ NTSTATUS h_KeWaitForSingleObject(PVOID Object, void* WaitReason, void* WaitMode,
     return Status;
 }
 
-NTSTATUS h_KeWaitForMultipleObjects(ULONG Count, PVOID Object[], uint32_t WaitType, _KWAIT_REASON WaitReason, uint32_t WaitMode, BOOLEAN Alertable,
-    PLARGE_INTEGER Timeout, _KWAIT_BLOCK* WaitBlockArray) {
+NTSTATUS h_KeWaitForMultipleObjects(ULONG Count, PVOID Object[], uint32_t WaitType, _KWAIT_REASON /*WaitReason*/, uint32_t /*WaitMode*/,
+    BOOLEAN /*Alertable*/, PLARGE_INTEGER Timeout, _KWAIT_BLOCK* /*WaitBlockArray*/) {
     constexpr uint32_t kWaitAll = 0;
     auto HostObjects = UcPtr(Object);
     if (!HostObjects || Count == 0 || Count > 64) return STATUS_INVALID_PARAMETER;

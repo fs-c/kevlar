@@ -49,12 +49,12 @@ void h_ExInitializePushLock(volatile uint64_t* PushLock) {
     *HostLock = 0;
 }
 
-void h_ExAcquirePushLockExclusiveEx(volatile uint64_t* PushLock, uint32_t Flags) {
+void h_ExAcquirePushLockExclusiveEx(volatile uint64_t* PushLock, uint32_t /*Flags*/) {
     auto HostLock = (volatile LONG64*)UcPtr((uint64_t*)PushLock);
     while (_InterlockedCompareExchange64(HostLock, 1, 0) != 0) _mm_pause();
 }
 
-void h_ExReleasePushLockExclusiveEx(volatile uint64_t* PushLock, uint32_t Flags) {
+void h_ExReleasePushLockExclusiveEx(volatile uint64_t* PushLock, uint32_t /*Flags*/) {
     auto HostLock = (volatile LONG64*)UcPtr((uint64_t*)PushLock);
     _InterlockedExchange64(HostLock, 0);
 }
@@ -75,11 +75,11 @@ static BOOLEAN AcquireResource() {
     return TRUE;
 }
 
-BOOLEAN h_ExAcquireResourceExclusiveLite(_ERESOURCE* Resource, BOOLEAN Wait) { return AcquireResource(); }
+BOOLEAN h_ExAcquireResourceExclusiveLite(_ERESOURCE* /*Resource*/, BOOLEAN /*Wait*/) { return AcquireResource(); }
 
-BOOLEAN h_ExAcquireResourceSharedLite(_ERESOURCE* Resource, BOOLEAN Wait) { return AcquireResource(); }
+BOOLEAN h_ExAcquireResourceSharedLite(_ERESOURCE* /*Resource*/, BOOLEAN /*Wait*/) { return AcquireResource(); }
 
-void h_ExReleaseResourceLite(_ERESOURCE* Resource) {}
+void h_ExReleaseResourceLite(_ERESOURCE* /*Resource*/) {}
 
 NTSTATUS h_ExInitializeResourceLite(_ERESOURCE* Resource) {
     auto HostRes = UcPtr(Resource);
@@ -87,14 +87,14 @@ NTSTATUS h_ExInitializeResourceLite(_ERESOURCE* Resource) {
     return STATUS_SUCCESS;
 }
 
-NTSTATUS h_ExDeleteResourceLite(_ERESOURCE* Resource) { return STATUS_SUCCESS; }
+NTSTATUS h_ExDeleteResourceLite(_ERESOURCE* /*Resource*/) { return STATUS_SUCCESS; }
 
 static BOOLEAN IsResourceAcquired() {
     Gaps::Report(Gaps::Kind::Invented, "whether a thread has a resource (ERESOURCE)", "never");
     return FALSE;
 }
-BOOLEAN h_ExIsResourceAcquiredSharedLite(_ERESOURCE* Resource) { return IsResourceAcquired(); }
-BOOLEAN h_ExIsResourceAcquiredExclusiveLite(_ERESOURCE* Resource) { return IsResourceAcquired(); }
+BOOLEAN h_ExIsResourceAcquiredSharedLite(_ERESOURCE* /*Resource*/) { return IsResourceAcquired(); }
+BOOLEAN h_ExIsResourceAcquiredExclusiveLite(_ERESOURCE* /*Resource*/) { return IsResourceAcquired(); }
 
 // EX_SPIN_LOCK: bit 31 is set while a thread holds the lock exclusively, bit 30 while a thread
 // waits for the shared holders to leave, and the low bits count the shared holders. There are
@@ -128,14 +128,14 @@ uint64_t h_ExAcquireSpinLockShared(EX_SPIN_LOCK* SpinLock) {
     return 0;
 }
 
-void h_ExReleaseSpinLockShared(EX_SPIN_LOCK* SpinLock, uint32_t OldIrql) {
+void h_ExReleaseSpinLockShared(EX_SPIN_LOCK* SpinLock, uint32_t /*OldIrql*/) {
     if (auto Lock = SpinLockOf(SpinLock)) {
         Lock->fetch_and(~kSpinLockWaiting);
         Lock->fetch_sub(1);
     }
 }
 
-void h_ExReleaseSpinLockExclusive(EX_SPIN_LOCK* SpinLock, uint32_t OldIrql) {
+void h_ExReleaseSpinLockExclusive(EX_SPIN_LOCK* SpinLock, uint32_t /*OldIrql*/) {
     if (auto Lock = SpinLockOf(SpinLock)) Lock->store(0);
 }
 

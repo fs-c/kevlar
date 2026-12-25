@@ -150,8 +150,8 @@ NTSTATUS h_IoCreateDevice(_DRIVER_OBJECT* DriverObject, ULONG DeviceExtensionSiz
 }
 
 NTSTATUS h_IoCreateFileEx(PHANDLE FileHandle, ACCESS_MASK DesiredAccess, OBJECT_ATTRIBUTES* ObjectAttributes, void* IoStatusBlock,
-    PLARGE_INTEGER AllocationSize, ULONG FileAttributes, ULONG ShareAccess, ULONG Disposition, ULONG CreateOptions, PVOID EaBuffer, ULONG EaLength,
-    void* CreateFileType, PVOID InternalParameters, ULONG Options, void* DriverContext) {
+    PLARGE_INTEGER /*AllocationSize*/, ULONG FileAttributes, ULONG ShareAccess, ULONG Disposition, ULONG CreateOptions, PVOID EaBuffer,
+    ULONG EaLength, void* CreateFileType, PVOID /*InternalParameters*/, ULONG /*Options*/, void* DriverContext) {
     ReportIgnoredCreation(
         { .EaLength = EaBuffer ? EaLength : 0, .Type = (uint32_t)(uint64_t)CreateFileType, .DriverContext = DriverContext != nullptr });
     return OpenGuestFile("IoCreateFileEx", FileHandle, ObjectAttributes, IoStatusBlock,
@@ -252,17 +252,17 @@ NTSTATUS h_IoWMIOpenBlock(LPCGUID Guid, ULONG DesiredAccess, PVOID* DataBlockObj
     return STATUS_SUCCESS;
 }
 
-NTSTATUS h_IoWMIQueryAllData(PVOID DataBlockObject, PULONG InOutBufferSize, PVOID OutBuffer) {
+NTSTATUS h_IoWMIQueryAllData(PVOID /*DataBlockObject*/, PULONG /*InOutBufferSize*/, PVOID /*OutBuffer*/) {
     Gaps::Report(Gaps::Kind::Unimplemented, "IoWMIQueryAllData", "returning success, but no data");
     return STATUS_SUCCESS;
 }
 
-void h_IofCompleteRequest(void* Irp, CHAR Boost) {
+void h_IofCompleteRequest(void* Irp, CHAR /*Boost*/) {
     if (!DriverIrps::CallCompletionRoutines((uint64_t)Irp)) return;
     if (!DriverIrps::Finish((uint64_t)Irp)) IoManager::Complete((uint64_t)Irp);
 }
 
-NTSTATUS h_IoGetDeviceInterfaces(const GUID* InterfaceClassGuid, _DEVICE_OBJECT* PhysicalDeviceObject, ULONG Flags, wchar_t** SymbolicLinkList) {
+NTSTATUS h_IoGetDeviceInterfaces(const GUID* InterfaceClassGuid, _DEVICE_OBJECT* PhysicalDeviceObject, ULONG /*Flags*/, wchar_t** SymbolicLinkList) {
     GUID LocalGuid = {};
     auto HostGuid = UcPtrSafe((GUID*)InterfaceClassGuid, LocalGuid);
     auto HostLinkList = UcPtr(SymbolicLinkList);
@@ -294,7 +294,7 @@ NTSTATUS h_IoRegisterPlugPlayNotification(uint32_t EventCategory, ULONG EventCat
     return STATUS_SUCCESS;
 }
 
-NTSTATUS h_IoUnregisterPlugPlayNotificationEx(PVOID NotificationEntry) { return STATUS_SUCCESS; }
+NTSTATUS h_IoUnregisterPlugPlayNotificationEx(PVOID /*NotificationEntry*/) { return STATUS_SUCCESS; }
 
 void* h_IoThreadToProcess(void* Thread) {
     Logger::Log("{CYN}\tIoThreadToProcess: thread=%p{RESET}\n", Thread);
@@ -374,14 +374,14 @@ NTSTATUS h_IoRegisterShutdownNotification(_DEVICE_OBJECT* DeviceObject) {
 }
 
 NTSTATUS h_IoCreateDeviceSecure(_DRIVER_OBJECT* DriverObject, ULONG DeviceExtensionSize, PUNICODE_STRING DeviceName, DWORD DeviceType,
-    ULONG DeviceCharacteristics, BOOLEAN Exclusive, PUNICODE_STRING DefaultSDDLString, void* DeviceClassGuid, _DEVICE_OBJECT** DeviceObject) {
+    ULONG DeviceCharacteristics, BOOLEAN Exclusive, PUNICODE_STRING DefaultSDDLString, void* /*DeviceClassGuid*/, _DEVICE_OBJECT** DeviceObject) {
     Gaps::Report(Gaps::Kind::Ignored, "security of devices",
         Gaps::Text(
             "%ls can be opened by everyone, not as in %ls", ReadUnicodeString(DeviceName).c_str(), ReadUnicodeString(DefaultSDDLString).c_str()));
     return h_IoCreateDevice(DriverObject, DeviceExtensionSize, DeviceName, DeviceType, DeviceCharacteristics, Exclusive, DeviceObject);
 }
 
-NTSTATUS h_IoValidateDeviceIoControlAccess(void* Irp, ULONG RequiredAccess) {
+NTSTATUS h_IoValidateDeviceIoControlAccess(void* /*Irp*/, ULONG RequiredAccess) {
     Gaps::Report(Gaps::Kind::Ignored, "IoValidateDeviceIoControlAccess", Gaps::Text("access 0x%x is granted to everyone", RequiredAccess));
     return STATUS_SUCCESS;
 }

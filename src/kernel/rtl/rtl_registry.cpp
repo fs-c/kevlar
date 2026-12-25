@@ -40,7 +40,7 @@ NTSTATUS h_RtlDeleteRegistryValue(ULONG RelativeTo, PCWSTR Path, PCWSTR ValueNam
     return Status;
 }
 
-NTSTATUS h_RtlQueryRegistryValues(ULONG RelativeTo, PCWSTR Path, PVOID QueryTable, PVOID Context, PVOID Environment) {
+NTSTATUS h_RtlQueryRegistryValues(ULONG RelativeTo, PCWSTR Path, PVOID /*QueryTable*/, PVOID /*Context*/, PVOID /*Environment*/) {
     Gaps::Report(Gaps::Kind::Unimplemented, "RtlQueryRegistryValues",
         Gaps::Text("%ls, returning STATUS_OBJECT_NAME_NOT_FOUND", ReadRelativePath(RelativeTo, Path).c_str()));
     return STATUS_OBJECT_NAME_NOT_FOUND;

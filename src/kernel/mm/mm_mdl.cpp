@@ -36,7 +36,7 @@ void MmInitializeMdl(PMDL MemoryDescriptorList, PVOID BaseVa, SIZE_T Length) {
     MemoryDescriptorList->ByteCount = (ULONG)Length;
 }
 
-PMDL NTAPI h_IoAllocateMdl(IN PVOID VirtualAddress, IN ULONG Length, IN BOOLEAN SecondaryBuffer, IN BOOLEAN ChargeQuota, IN _IRP* Irp) {
+PMDL NTAPI h_IoAllocateMdl(IN PVOID VirtualAddress, IN ULONG Length, IN BOOLEAN SecondaryBuffer, IN BOOLEAN /*ChargeQuota*/, IN _IRP* Irp) {
     PMDL Mdl = nullptr;
     ULONG Flags = 0;
     ULONG Size;
@@ -103,7 +103,7 @@ static bool LockPages(MDL* HostMdl) {
     return true;
 }
 
-void h_MmProbeAndLockPages(PMDL Mdl, uint32_t AccessMode, uint32_t Operation) {
+void h_MmProbeAndLockPages(PMDL Mdl, uint32_t /*AccessMode*/, uint32_t Operation) {
     auto HostMdl = UcPtr(Mdl);
     bool Writes = Operation != 0; // IoReadAccess
     uint64_t Start = (uint64_t)HostMdl->StartVa + HostMdl->ByteOffset;
@@ -142,7 +142,7 @@ void h_MmBuildMdlForNonPagedPool(PMDL Mdl) {
 // and let Unicorn notice changes to code. Those of a program's memory are new addresses, as its own
 // ones mean something else in other processes. User-mode mappings map the same host memory in user space.
 PVOID h_MmMapLockedPagesSpecifyCache(
-    PMDL Mdl, uint32_t AccessMode, uint32_t CacheType, PVOID RequestedAddress, ULONG BugCheckOnFailure, uint32_t Priority) {
+    PMDL Mdl, uint32_t AccessMode, uint32_t /*CacheType*/, PVOID RequestedAddress, ULONG /*BugCheckOnFailure*/, uint32_t /*Priority*/) {
     auto HostMdl = UcPtr(Mdl);
     uint64_t KernelVa = (uint64_t)HostMdl->StartVa + HostMdl->ByteOffset;
 

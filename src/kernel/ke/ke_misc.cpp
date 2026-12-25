@@ -17,7 +17,7 @@ uint64_t h_KeAreApcsDisabled() { return AreApcsDisabled(); }
 
 ULONG h_KeQueryTimeIncrement() { return GuestClock::kTimeIncrement; }
 
-NTSTATUS h_KeDelayExecutionThread(char WaitMode, BOOLEAN Alertable, PLARGE_INTEGER Interval) {
+NTSTATUS h_KeDelayExecutionThread(char /*WaitMode*/, BOOLEAN /*Alertable*/, PLARGE_INTEGER Interval) {
     GuestClock::SleepUntil(GuestClock::Deadline(UcPtr(Interval)));
     return STATUS_SUCCESS;
 }
@@ -40,8 +40,8 @@ uint64_t h_KeRaiseIrqlToDpcLevel() {
     return 0;
 }
 void h_KfRaiseIrql(UCHAR NewIrql) { RaiseIrql(NewIrql); }
-void h_KeLowerIrql(UCHAR NewIrql) {}
-void h_KfLowerIrql(UCHAR NewIrql) {}
+void h_KeLowerIrql(UCHAR /*NewIrql*/) {}
+void h_KfLowerIrql(UCHAR /*NewIrql*/) {}
 
 LARGE_INTEGER h_KeQueryPerformanceCounter(PLARGE_INTEGER PerformanceFrequency) {
     LARGE_INTEGER Result;

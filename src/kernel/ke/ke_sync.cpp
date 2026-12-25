@@ -10,7 +10,7 @@ UCHAR h_KeAcquireSpinLockRaiseToDpc(PKSPIN_LOCK SpinLock) {
     return (UCHAR)0x00;
 }
 
-void h_KeReleaseSpinLock(PKSPIN_LOCK SpinLock, UCHAR NewIrql) {
+void h_KeReleaseSpinLock(PKSPIN_LOCK SpinLock, UCHAR /*NewIrql*/) {
     auto HostLock = UcPtr(SpinLock);
     _InterlockedExchange64((volatile LONG64*)HostLock, 0);
 }
@@ -92,7 +92,7 @@ void h_KeInitializeSemaphore(PVOID Semaphore, LONG Count, LONG Limit) {
     HandleManager::Replace((uintptr_t)Semaphore, (uintptr_t)CreateSemaphoreW(nullptr, Count, Limit, nullptr));
 }
 
-LONG h_KeReleaseSemaphore(PVOID Semaphore, LONG Increment, LONG Adjustment, BOOLEAN Wait) {
+LONG h_KeReleaseSemaphore(PVOID Semaphore, LONG /*Increment*/, LONG Adjustment, BOOLEAN /*Wait*/) {
     Logger::Log("{MAG}\tKeReleaseSemaphore: sem=%p adj=%d{RESET}\n", Semaphore, Adjustment);
     LONG PreviousCount = 0;
     if (auto Handle = HandleManager::GetHandle((uintptr_t)Semaphore))
@@ -100,8 +100,8 @@ LONG h_KeReleaseSemaphore(PVOID Semaphore, LONG Increment, LONG Adjustment, BOOL
     return PreviousCount;
 }
 
-void h_KeCapturePersistentThreadState(PVOID Thread, ULONG BugCheckCode, ULONG BugCheckParameter1, ULONG BugCheckParameter2, ULONG BugCheckParameter3,
-    ULONG BugCheckParameter4, PVOID Context) {
+void h_KeCapturePersistentThreadState(PVOID Thread, ULONG BugCheckCode, ULONG /*BugCheckParameter1*/, ULONG /*BugCheckParameter2*/,
+    ULONG /*BugCheckParameter3*/, ULONG /*BugCheckParameter4*/, PVOID /*Context*/) {
     Gaps::Report(Gaps::Kind::Unimplemented, "KeCapturePersistentThreadState",
         Gaps::Text("thread=%p bugcheck=0x%x: the header of the dump stays as it was", Thread, BugCheckCode));
 }

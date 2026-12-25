@@ -47,17 +47,17 @@ static NTSTATUS OpenKey(PHANDLE KeyHandle, OBJECT_ATTRIBUTES* ObjectAttributes) 
     return Status;
 }
 
-NTSTATUS h_ZwOpenKey(PHANDLE KeyHandle, ACCESS_MASK DesiredAccess, OBJECT_ATTRIBUTES* ObjectAttributes) {
+NTSTATUS h_ZwOpenKey(PHANDLE KeyHandle, ACCESS_MASK /*DesiredAccess*/, OBJECT_ATTRIBUTES* ObjectAttributes) {
     return OpenKey(KeyHandle, ObjectAttributes);
 }
 
-NTSTATUS h_ZwOpenKeyEx(PHANDLE KeyHandle, ACCESS_MASK DesiredAccess, OBJECT_ATTRIBUTES* ObjectAttributes, ULONG OpenOptions) {
+NTSTATUS h_ZwOpenKeyEx(PHANDLE KeyHandle, ACCESS_MASK /*DesiredAccess*/, OBJECT_ATTRIBUTES* ObjectAttributes, ULONG OpenOptions) {
     if (OpenOptions & 8) Gaps::Report(Gaps::Kind::Ignored, "symbolic links in the registry", "REG_OPTION_OPEN_LINK");
     return OpenKey(KeyHandle, ObjectAttributes);
 }
 
-NTSTATUS h_ZwCreateKey(PHANDLE KeyHandle, ACCESS_MASK DesiredAccess, OBJECT_ATTRIBUTES* ObjectAttributes, ULONG TitleIndex, PUNICODE_STRING Class,
-    ULONG CreateOptions, PULONG Disposition) {
+NTSTATUS h_ZwCreateKey(PHANDLE KeyHandle, ACCESS_MASK /*DesiredAccess*/, OBJECT_ATTRIBUTES* ObjectAttributes, ULONG /*TitleIndex*/,
+    PUNICODE_STRING /*Class*/, ULONG CreateOptions, PULONG Disposition) {
     auto Path = ReadKeyPath(ObjectAttributes);
     if (CreateOptions & 2)
         Gaps::Report(Gaps::Kind::Ignored, "symbolic links in the registry", Gaps::Text("%ls becomes an ordinary key", Path.c_str()));
@@ -78,7 +78,7 @@ NTSTATUS h_ZwDeleteKey(HANDLE KeyHandle) {
     return Status;
 }
 
-NTSTATUS h_ZwSetValueKey(HANDLE KeyHandle, PUNICODE_STRING ValueName, ULONG TitleIndex, ULONG Type, PVOID Data, ULONG DataSize) {
+NTSTATUS h_ZwSetValueKey(HANDLE KeyHandle, PUNICODE_STRING ValueName, ULONG /*TitleIndex*/, ULONG Type, PVOID Data, ULONG DataSize) {
     auto Path = VirtualReg::GetPath(KeyHandle);
     auto Name = ReadUnicodeString(ValueName);
     NTSTATUS Status = Path.empty()                                                                   ? STATUS_INVALID_HANDLE

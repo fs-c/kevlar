@@ -192,7 +192,7 @@ uint64_t LoaderEntry(uint64_t Base) {
 }
 
 // The dispatch routine of every major function a driver does not handle.
-NTSTATUS h_IopInvalidDeviceRequest(PVOID DeviceObject, PVOID Irp) {
+NTSTATUS h_IopInvalidDeviceRequest(PVOID /*DeviceObject*/, PVOID Irp) {
     constexpr NTSTATUS kInvalidDeviceRequest = (NTSTATUS)0xC0000010;
     if (auto HostIrp = (_IRP*)UcPtr(Irp)) {
         HostIrp->IoStatus.Status = kInvalidDeviceRequest;
@@ -332,7 +332,7 @@ std::vector<ObjectDirectory::MissingModule> ObjectDirectory::MissingModules() {
     return Missing;
 }
 
-NTSTATUS h_NtOpenDirectoryObject(PHANDLE DirectoryHandle, ACCESS_MASK DesiredAccess, OBJECT_ATTRIBUTES* ObjectAttributes) {
+NTSTATUS h_NtOpenDirectoryObject(PHANDLE DirectoryHandle, ACCESS_MASK /*DesiredAccess*/, OBJECT_ATTRIBUTES* ObjectAttributes) {
     auto Path = ReadObjectName(ObjectAttributes);
     uint64_t Handle = 0;
     for (auto& Directory : kDirectories)

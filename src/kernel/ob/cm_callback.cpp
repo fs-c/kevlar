@@ -5,7 +5,8 @@
 
 static std::atomic<int64_t> NextCookie = 0x1CAFEBABE;
 
-NTSTATUS h_CmRegisterCallbackEx(PVOID Function, PUNICODE_STRING Altitude, PVOID Driver, PVOID Context, PLARGE_INTEGER Cookie, PVOID Reserved) {
+NTSTATUS h_CmRegisterCallbackEx(
+    PVOID Function, PUNICODE_STRING /*Altitude*/, PVOID /*Driver*/, PVOID Context, PLARGE_INTEGER Cookie, PVOID /*Reserved*/) {
     int64_t Value = NextCookie++;
     if (auto HostCookie = UcPtr(Cookie)) HostCookie->QuadPart = Value;
     Callbacks::Register(

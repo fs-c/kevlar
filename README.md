@@ -383,7 +383,9 @@ installed). The tests include the quick checks: formatting and comments.
   - `/* */` is only for short annotations within a line, such as the name of a constant:
     `1 /* FILE_OPEN */`.
   - No TODO or FIXME: where the emulation falls short of Windows, the code reports it with
-    `Gaps::Report()` (see [Gaps](#gaps)) or a comment explains the limitation.
+    `Gaps::Report()` (see [Gaps](#gaps)) or a comment explains the limitation. Handlers do not
+    compile with unused parameters: either the call reports that it ignores one, or the
+    parameter's name is in a comment, `ULONG /*Tag*/`, as ignoring it makes no difference.
   - No commented-out code and no register comments from a decompiler (`// rdi`); code taken
     from a disassembly is rewritten with names that say what things are.
 

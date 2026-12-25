@@ -1,7 +1,7 @@
 #include "nt/common.h"
 #include "kernel/ex/ex_pool.h"
 
-void* h_ExAllocatePoolWithTag(uint32_t PoolType, size_t Size, ULONG Tag) {
+void* h_ExAllocatePoolWithTag(uint32_t /*PoolType*/, size_t Size, ULONG Tag) {
     __try {
         return (void*)UnicornMem::AllocatePoolWithTag(CurrentEngine(), Size, Tag);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -12,7 +12,7 @@ void* h_ExAllocatePoolWithTag(uint32_t PoolType, size_t Size, ULONG Tag) {
     }
 }
 
-void* h_ExAllocatePool(uint32_t PoolType, size_t Size) {
+void* h_ExAllocatePool(uint32_t /*PoolType*/, size_t Size) {
     __try {
         return (void*)UnicornMem::AllocatePool(CurrentEngine(), Size);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -21,11 +21,11 @@ void* h_ExAllocatePool(uint32_t PoolType, size_t Size) {
     }
 }
 
-void h_ExFreePoolWithTag(uintptr_t Ptr, ULONG Tag) { UnicornMem::FreePool(CurrentEngine(), (uint64_t)Ptr); }
+void h_ExFreePoolWithTag(uintptr_t Ptr, ULONG /*Tag*/) { UnicornMem::FreePool(CurrentEngine(), (uint64_t)Ptr); }
 
 void h_ExFreePool(uintptr_t Ptr) { UnicornMem::FreePool(CurrentEngine(), (uint64_t)Ptr); }
 
-void* h_ExAllocatePool2(uint64_t Flags, size_t NumberOfBytes, ULONG Tag) {
+void* h_ExAllocatePool2(uint64_t /*Flags*/, size_t NumberOfBytes, ULONG Tag) {
     __try {
         return (void*)UnicornMem::AllocatePoolWithTag(CurrentEngine(), NumberOfBytes, Tag);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -34,7 +34,7 @@ void* h_ExAllocatePool2(uint64_t Flags, size_t NumberOfBytes, ULONG Tag) {
     }
 }
 
-void* h_ExAllocatePool3(uint64_t Flags, size_t NumberOfBytes, ULONG Tag, PVOID ExtendedParameters, ULONG ExtendedParametersCount) {
+void* h_ExAllocatePool3(uint64_t /*Flags*/, size_t NumberOfBytes, ULONG Tag, PVOID /*ExtendedParameters*/, ULONG /*ExtendedParametersCount*/) {
     __try {
         return (void*)UnicornMem::AllocatePoolWithTag(CurrentEngine(), NumberOfBytes, Tag);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -43,7 +43,7 @@ void* h_ExAllocatePool3(uint64_t Flags, size_t NumberOfBytes, ULONG Tag, PVOID E
     }
 }
 
-PVOID h_ExAllocatePoolZero(uint32_t PoolType, size_t NumberOfBytes) {
+PVOID h_ExAllocatePoolZero(uint32_t /*PoolType*/, size_t NumberOfBytes) {
     __try {
         return (void*)UnicornMem::AllocatePool(CurrentEngine(), NumberOfBytes);
     } __except (EXCEPTION_EXECUTE_HANDLER) {

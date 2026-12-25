@@ -84,7 +84,7 @@ static NTSTATUS MapShared(
     return STATUS_SUCCESS;
 }
 
-NTSTATUS h_ZwOpenSection(PHANDLE SectionHandle, ACCESS_MASK DesiredAccess, OBJECT_ATTRIBUTES* ObjectAttributes) {
+NTSTATUS h_ZwOpenSection(PHANDLE SectionHandle, ACCESS_MASK /*DesiredAccess*/, OBJECT_ATTRIBUTES* ObjectAttributes) {
     auto Name = ReadObjectName(ObjectAttributes);
     if (auto Section = SharedSections::Find(User::ObjectName(Name))) {
         HANDLE Handle = HandleTo(std::move(Section));
@@ -117,7 +117,7 @@ static NTSTATUS ReadSectionContents(HANDLE FileHandle, bool AsImage, std::vector
     return STATUS_SUCCESS;
 }
 
-NTSTATUS h_ZwCreateSection(PHANDLE SectionHandle, ACCESS_MASK DesiredAccess, OBJECT_ATTRIBUTES* ObjectAttributes, PLARGE_INTEGER MaximumSize,
+NTSTATUS h_ZwCreateSection(PHANDLE SectionHandle, ACCESS_MASK /*DesiredAccess*/, OBJECT_ATTRIBUTES* ObjectAttributes, PLARGE_INTEGER MaximumSize,
     ULONG SectionPageProtection, ULONG AllocationAttributes, HANDLE FileHandle) {
     constexpr ULONG kSecImage = 0x1000000;
     auto HostHandle = UcPtr(SectionHandle);
@@ -139,8 +139,8 @@ NTSTATUS h_ZwCreateSection(PHANDLE SectionHandle, ACCESS_MASK DesiredAccess, OBJ
     return Status;
 }
 
-NTSTATUS h_ZwMapViewOfSection(HANDLE SectionHandle, HANDLE ProcessHandle, PVOID* BaseAddress, uint64_t ZeroBits, uint64_t CommitSize,
-    PLARGE_INTEGER SectionOffset, uint64_t* ViewSize, uint32_t InheritDisposition, ULONG AllocationType, ULONG Win32Protect) {
+NTSTATUS h_ZwMapViewOfSection(HANDLE SectionHandle, HANDLE ProcessHandle, PVOID* BaseAddress, uint64_t /*ZeroBits*/, uint64_t /*CommitSize*/,
+    PLARGE_INTEGER SectionOffset, uint64_t* ViewSize, uint32_t /*InheritDisposition*/, ULONG /*AllocationType*/, ULONG Win32Protect) {
     auto HostBaseAddress = UcPtr(BaseAddress);
     auto HostViewSize = UcPtr(ViewSize);
     auto HostOffset = UcPtr(SectionOffset);
@@ -233,23 +233,23 @@ NTSTATUS h_ZwProtectVirtualMemory(HANDLE ProcessHandle, PVOID* BaseAddress, uint
     return Status;
 }
 
-NTSTATUS h_ZwLockVirtualMemory(HANDLE ProcessHandle, PVOID* BaseAddress, uint64_t* RegionSize, ULONG MapType) {
+NTSTATUS h_ZwLockVirtualMemory(HANDLE ProcessHandle, PVOID* /*BaseAddress*/, uint64_t* /*RegionSize*/, ULONG /*MapType*/) {
     Logger::Log("{BLU}\tZwLockVirtualMemory: handle=%p{RESET}\n", ProcessHandle);
     return STATUS_SUCCESS;
 }
 
-NTSTATUS h_ZwUnlockVirtualMemory(HANDLE ProcessHandle, PVOID* BaseAddress, uint64_t* RegionSize, ULONG MapType) {
+NTSTATUS h_ZwUnlockVirtualMemory(HANDLE ProcessHandle, PVOID* /*BaseAddress*/, uint64_t* /*RegionSize*/, ULONG /*MapType*/) {
     Logger::Log("{BLU}\tZwUnlockVirtualMemory: handle=%p{RESET}\n", ProcessHandle);
     return STATUS_SUCCESS;
 }
 
-NTSTATUS h_ZwFlushInstructionCache(HANDLE ProcessHandle, void* BaseAddress, uint64_t Length) {
+NTSTATUS h_ZwFlushInstructionCache(HANDLE ProcessHandle, void* BaseAddress, uint64_t /*Length*/) {
     Logger::Log("{BLU}\tZwFlushInstructionCache: handle=%p base=%p{RESET}\n", ProcessHandle, BaseAddress);
     return STATUS_SUCCESS;
 }
 
 NTSTATUS h_ZwAllocateVirtualMemory(
-    HANDLE ProcessHandle, PVOID* BaseAddress, uint64_t ZeroBits, uint64_t* RegionSize, ULONG AllocationType, ULONG Protect) {
+    HANDLE ProcessHandle, PVOID* BaseAddress, uint64_t /*ZeroBits*/, uint64_t* RegionSize, ULONG AllocationType, ULONG Protect) {
     auto HostBase = UcPtr((uint64_t*)BaseAddress);
     auto HostSize = UcPtr(RegionSize);
     uint64_t Pid = ProcessIdFromHandle(ProcessHandle), Base = HostBase ? *HostBase : 0, Size = HostSize ? *HostSize : 0;

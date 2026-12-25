@@ -83,14 +83,14 @@ PIMAGE_NT_HEADERS h_RtlImageNtHeader(PVOID ImageBase) {
 
 static bool ReadGuest(uint64_t Address, void* Out, size_t Size) { return UnicornMem::Read(CurrentEngine(), Address, Out, Size); }
 
-PRUNTIME_FUNCTION h_RtlLookupFunctionEntry(uint64_t ControlPc, uint64_t* ImageBase, PVOID HistoryTable) {
+PRUNTIME_FUNCTION h_RtlLookupFunctionEntry(uint64_t ControlPc, uint64_t* ImageBase, PVOID /*HistoryTable*/) {
     auto Function = Unwind::FindFunction(ReadGuest, ControlPc);
     if (auto HostImageBase = UcPtr(ImageBase)) *HostImageBase = Function ? Function->ImageBase : 0;
     return Function ? (PRUNTIME_FUNCTION)Function->EntryAddress : nullptr;
 }
 
 PVOID h_RtlVirtualUnwind(DWORD HandlerType, uint64_t ImageBase, uint64_t ControlPc, PRUNTIME_FUNCTION FunctionEntry, PCONTEXT ContextRecord,
-    PVOID* HandlerData, uint64_t* EstablisherFrame, PVOID ContextPointers) {
+    PVOID* HandlerData, uint64_t* EstablisherFrame, PVOID /*ContextPointers*/) {
     Unwind::Function Function = { ImageBase, (uint64_t)FunctionEntry };
     Unwind::Frame Frame;
     CONTEXT Context;
@@ -154,7 +154,7 @@ NTSTATUS h_RtlStringFromGUID(GUID* Guid, PUNICODE_STRING GuidString) {
     return STATUS_SUCCESS;
 }
 
-ULONG h_RtlWalkFrameChain(PVOID* Callers, ULONG Count, ULONG Flags) {
+ULONG h_RtlWalkFrameChain(PVOID* /*Callers*/, ULONG /*Count*/, ULONG /*Flags*/) {
     Gaps::Report(Gaps::Kind::Unimplemented, "RtlWalkFrameChain", "no frames");
     return 0;
 }

@@ -3,7 +3,7 @@
 #include "kernel/callbacks.h"
 #include "kernel/ex/ex_misc.h"
 
-NTSTATUS h_ExCreateCallback(void* Object, void* ObjectAttributes, bool Create, bool AllowMultipleCallbacks) {
+NTSTATUS h_ExCreateCallback(void* Object, void* ObjectAttributes, bool /*Create*/, bool /*AllowMultipleCallbacks*/) {
     auto HostCo = UcPtr((CallbackObject**)Object);
     auto Name = ReadObjectName((OBJECT_ATTRIBUTES*)ObjectAttributes);
     Logger::Log("{CYN}\tCallback object : %llx{RESET}\n", Object);
@@ -27,7 +27,8 @@ void h_ExSystemTimeToLocalTime(PLARGE_INTEGER SystemTime, PLARGE_INTEGER LocalTi
     HostLocal->QuadPart = HostSys->QuadPart; // the guest is in UTC
 }
 
-NTSTATUS h_ExGetFirmwareEnvironmentVariable(PUNICODE_STRING VariableName, LPGUID VendorGuid, PVOID Value, PULONG ValueLength, PULONG Attributes) {
+NTSTATUS h_ExGetFirmwareEnvironmentVariable(
+    PUNICODE_STRING VariableName, LPGUID VendorGuid, PVOID /*Value*/, PULONG ValueLength, PULONG /*Attributes*/) {
     auto Name = ReadUnicodeString(VariableName);
     GUID LocalGuid = {};
     auto HostGuid = UcPtrSafe(VendorGuid, LocalGuid);

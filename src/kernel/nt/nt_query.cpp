@@ -228,7 +228,7 @@ NTSTATUS h_ZwQueryVirtualMemory(
 }
 
 NTSTATUS h_ZwTraceControl(
-    ULONG FunctionCode, PVOID InputBuffer, ULONG InputBufferLength, PVOID OutputBuffer, ULONG OutputBufferLength, PULONG ReturnLength) {
+    ULONG FunctionCode, PVOID /*InputBuffer*/, ULONG /*InputBufferLength*/, PVOID OutputBuffer, ULONG OutputBufferLength, PULONG ReturnLength) {
     Gaps::Report(Gaps::Kind::Ignored, Gaps::Text("ZwTraceControl function %u", FunctionCode), "returning success and zeroes");
     if (OutputBuffer) memset(UcBuffer(OutputBuffer, OutputBufferLength), 0, OutputBufferLength);
     if (auto Host = UcPtr(ReturnLength)) *Host = 0;

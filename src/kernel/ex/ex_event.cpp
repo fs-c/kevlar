@@ -53,7 +53,7 @@ static void Give(HANDLE Host, ULONG Attributes, PHANDLE Out) {
     CloseHandle(Host);
 }
 
-NTSTATUS h_ZwCreateEvent(PHANDLE Handle, ACCESS_MASK Access, OBJECT_ATTRIBUTES* Attributes, uint32_t Type, BOOLEAN InitialState) {
+NTSTATUS h_ZwCreateEvent(PHANDLE Handle, ACCESS_MASK /*Access*/, OBJECT_ATTRIBUTES* Attributes, uint32_t Type, BOOLEAN InitialState) {
     constexpr ULONG kOpenIf = 0x80;
     auto Name = Attributes ? ReadObjectName(Attributes) : std::wstring();
     ULONG Flags = Attributes ? UcPtr(Attributes)->Attributes : 0;
@@ -67,7 +67,7 @@ NTSTATUS h_ZwCreateEvent(PHANDLE Handle, ACCESS_MASK Access, OBJECT_ATTRIBUTES* 
     return Status;
 }
 
-NTSTATUS h_ZwOpenEvent(PHANDLE Handle, ACCESS_MASK Access, OBJECT_ATTRIBUTES* Attributes) {
+NTSTATUS h_ZwOpenEvent(PHANDLE Handle, ACCESS_MASK /*Access*/, OBJECT_ATTRIBUTES* Attributes) {
     auto Name = ReadObjectName(Attributes);
     bool Existed = false;
     HANDLE Kind = CreateEventW(nullptr, FALSE, FALSE, nullptr);

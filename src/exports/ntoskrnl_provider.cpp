@@ -72,7 +72,7 @@ static ULONG h_HalSetBusData(ULONG BusDataType, ULONG BusNumber, ULONG SlotNumbe
     return h_HalSetBusDataByOffset(BusDataType, BusNumber, SlotNumber, Buffer, 0, Length);
 }
 
-static uint64_t h_HalAcpiGetTableEx(uint64_t Signature, uint64_t Instance, uint64_t OutTable, uint64_t OutSize) {
+static uint64_t h_HalAcpiGetTableEx(uint64_t Signature, uint64_t Instance, uint64_t /*OutTable*/, uint64_t /*OutSize*/) {
     Gaps::Report(Gaps::Kind::Unimplemented, Gaps::Text("ACPI table %.4s", (const char*)&Signature), Gaps::Text("instance %llu: not found", Instance));
     return (uint32_t)STATUS_NOT_FOUND;
 }
@@ -83,7 +83,7 @@ static uint64_t h_DbgSetDebugPrintCallback(uint64_t Callback, uint64_t Enable) {
     return 0;
 }
 
-static uint64_t h_FsRtlNumberOfRunsInBaseMcb(uint64_t Mcb) {
+static uint64_t h_FsRtlNumberOfRunsInBaseMcb(uint64_t /*Mcb*/) {
     Gaps::Report(Gaps::Kind::Unimplemented, "map control blocks (MCB)", "no runs");
     return 0;
 }

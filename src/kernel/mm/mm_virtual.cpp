@@ -136,8 +136,8 @@ void h_MmUnmapIoSpace(PVOID BaseAddress, SIZE_T NumberOfBytes) {
         Unmapped ? "" : " (not mapped)", DescribeCaller().c_str());
 }
 
-PVOID h_MmMapVideoDisplay(uint64_t PhysicalAddress, SIZE_T NumberOfBytes, uint32_t CacheType) {
+PVOID h_MmMapVideoDisplay(uint64_t PhysicalAddress, SIZE_T NumberOfBytes, uint32_t /*CacheType*/) {
     return (PVOID)PhysicalMemory::MapView(CurrentEngine(), PhysicalAddress, NumberOfBytes ? NumberOfBytes : 0x1000, "MmMapVideoDisplay");
 }
 
-void h_MmUnmapVideoDisplay(PVOID BaseAddress, SIZE_T NumberOfBytes) { PhysicalMemory::UnmapView(CurrentEngine(), (uint64_t)BaseAddress); }
+void h_MmUnmapVideoDisplay(PVOID BaseAddress, SIZE_T /*NumberOfBytes*/) { PhysicalMemory::UnmapView(CurrentEngine(), (uint64_t)BaseAddress); }

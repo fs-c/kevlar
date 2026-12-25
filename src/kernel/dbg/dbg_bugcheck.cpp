@@ -157,7 +157,7 @@ void h_KeBugCheckEx(ULONG BugCheckCode, ULONG_PTR P1, ULONG_PTR P2, ULONG_PTR P3
 
 void h_KeBugCheck(ULONG BugCheckCode) { h_KeBugCheckEx(BugCheckCode, 0, 0, 0, 0); }
 
-void h___security_check_cookie(uint64_t StackCookie) {}
+void h___security_check_cookie(uint64_t /*StackCookie*/) {}
 
 void h___report_gsbufferoverrun() {
     Logger::Log("{RED}__report_gsbufferoverrun: GS buffer overrun detected, stopping emulation{RESET}\n");
