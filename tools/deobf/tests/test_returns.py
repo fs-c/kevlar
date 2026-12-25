@@ -3,7 +3,7 @@ and what follows for the callers of a function that may go to a place that is no
 
 from support import function
 
-from deobf import abi
+from deobf import abi, analysis
 from deobf.remembered import Remembered
 from deobf.summaries import Summaries
 
@@ -43,6 +43,16 @@ def test_the_ret_of_the_function_is_not_that_of_a_chunk(program):
     found = p.resolve("f")
     assert p.targets(found, "end_one") == ({"first"}, "returns")
     assert (p.targets(found, "end") or (set(), None))[0] == set()
+
+
+def test_a_chunk_that_returns_with_a_jump_ends_there(program):
+    p = program(
+        function("f", "push r14\n sub rsp, 0x20\n call one\nfirst: jmp r14\n int3\nback: add rsp, 0x20\n pop r14\nend: ret")
+        + function("one", "lea r14, [rip + back]\n pop r8\nend_one: jmp r8"))
+    assert p.targets(p.resolve("f"), "end_one") == ({"first"}, "proven")
+    resolver = analysis.load(p.image, p.directory / "f.json")
+    leader = next(leader for leader, block in resolver.blocks.items() if block.site == p.symbols["end"])
+    assert resolver.returns_of(leader) == []
 
 
 def test_the_way_that_proves_a_target_is_kept(program):

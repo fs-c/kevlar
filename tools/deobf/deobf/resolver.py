@@ -170,7 +170,8 @@ class Resolver:
             seen, stack = set(), list(block.next)
             while stack and leader not in seen:
                 at = stack.pop()
-                if at in seen or at not in self.blocks:
+                # At the address that the call pushed it has come back: one that pops it and jumps there does.
+                if at in seen or at not in self.blocks or at == block.site + 5:
                     continue
                 seen.add(at)
                 inner = self.blocks[at]
