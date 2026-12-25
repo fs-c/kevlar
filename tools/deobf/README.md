@@ -410,7 +410,17 @@ hides a point outside it, as random as the hash's constants, and `points` takes 
 never go that way. That is an assumption, not a proof: 24 bits miss the NTSTATUS codes and
 SHA-256 constants that 32 bits find, and with several inputs the range is smaller still, so a
 presumption that only such conjuncts support is weaker: such a branch stays two-way, printed as
-"may never go to", unless `--multi` is given, and `"presumed"` lists the inputs. `-o` writes the jumps file with those branches one-way, for `lift` and
+"may never go to", unless `--multi` is given, and `"presumed"` lists the inputs.
+
+A conjunct that only compares its inputs, such as `[pointer] == rbx ^ 0xf678`, is not presumed: no
+two small numbers satisfy it, but each value of one has a number of the other that does
+(`points.relates`). It says "one for each value of the others". 0x384c lost such a test of a PCI
+capability before that. One with a multiplication is taken for a hash as before.
+
+A file that `points` wrote keeps its presumptions when `points` or `feedback` reads it. To have them
+looked at again, as after a fix of `points`, start from the file that `resolve` wrote.
+
+`-o` writes the jumps file with those branches one-way, for `lift` and
 `check-jumps`, and lists them under `"presumed"`, so that a run tests them: `check-jumps`
 reports a branch that went the way it was taken to never go. A presumption is about the block
 whose condition it is; where blocks from several leaders end with the same jump, the jump is
