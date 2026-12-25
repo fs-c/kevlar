@@ -52,7 +52,7 @@ EXTERNAL, CODE, STACK = 0x5B2D0000, 0x5B6D0000, 0x5DAD0000
 RETURN = EXTERNAL - 16
 MOST = 40  # arguments on the stack that are looked at
 LARGEST = 0x100000  # bytes that a callee copies here
-FILLED = 0x10000  # bytes of an unwritten frame that are the same in both
+FILLED = locals.FRAME + PAGE  # bytes of an unwritten frame that are the same in both: more than read copies
 PASSED = tuple(getattr(ux, f"UC_X86_REG_{r}") for r in ("RDI", "RSI", "RDX", "RCX", "R8", "R9"))
 ARGUMENTS = ("rcx", "rdx", "r8", "r9")
 STOPS = ("jump_unresolved", "unexpected_target", "lift_failed")  # it is not known what comes then
@@ -61,7 +61,7 @@ QUIET = ("touches_locals", "x86_df", *(f"x86_{name}" for name in trace.SKIPPED))
 HELPERS = tuple(f"x86_{name}" for name in lift.HELPERS)  # instructions with made-up results, which check_lift.RUNTIME gives
 LOOPS = {"strlen": 1, "wcslen": 2}  # {what LLVM makes of a loop: the bytes of a character}
 RUNTIME = """
-@uninitialized = constant [65536 x i8] c"{}"
+@uninitialized = constant [{} x i8] c"{}"
 define ptr @memcpy(ptr %to, ptr %from, i64 %n) noinline {{
   call void asm sideeffect "rep movsb", "{{di}},{{si}},{{cx}},~{{memory}},~{{dirflag}}"(ptr %to, ptr %from, i64 %n)
   ret ptr %to
@@ -75,7 +75,7 @@ define ptr @memmove(ptr %to, ptr %from, i64 %n) noinline {{
   call void asm sideeffect "cmpq %rsi, %rdi; jbe 1f; leaq -1(%rsi,%rcx), %rsi; leaq -1(%rdi,%rcx), %rdi; std; 1: rep movsb; cld", "{{di}},{{si}},{{cx}},~{{memory}},~{{dirflag}},~{{flags}}"(ptr %to, ptr %from, i64 %n)
   ret ptr %to
 }}
-""".format("\\A5" * 65536)
+""".format(FILLED, "\\A5" * FILLED)
 
 
 class Unchecked(Exception):

@@ -973,3 +973,12 @@ def test_a_carry_that_is_tested_in_halves():
     of = linear.Expressions(locals.split_function(out, "sub_1000")[1], lambda v: True)
     for given, want in (((1 << 40, 1 << 40), 0), ((1, 1), 0), ((1 << 40, 1), 1)):
         assert of.value(of.order("%c")[0], "%c", dict(zip(("%rcx", "%rdx"), given))) == want, out
+
+
+@pytest.mark.parametrize("size", [0x3000, 0x8e20])
+def test_a_large_frame_is_the_functions_own(program, size):
+    """The main loop of a program has one of 0x8e20 bytes: its text wrote to rsp_at_entry - 0x8e78 and the like in 1,540 lines."""
+    p = program(function("f", f"push rbx\n sub rsp, {size}\n mov [rsp + 0x30], rcx\n mov [rsp + {size - 0x10}], rdx\n push rcx\n mov [rsp - 0x20], rdx\n pop rcx\n mov rbx, [rsp + 0x30]\n lea rcx, [rsp + 0x40]\n call g\n add rax, rbx\n add rsp, {size}\n pop rbx\n ret")
+                + function("g", "mov eax, [rcx]\n ret"))
+    text = p.shown("f")
+    assert "return rcx + " in text and "rsp_at_entry" not in text and " = rdx;" not in text, text

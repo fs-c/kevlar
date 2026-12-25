@@ -31,7 +31,7 @@ from .semantics import CALLEE_SAVED, GENERAL, XMM
 
 SERIAL = itertools.count()  # for names that no step before gave
 DEFINITION = re.compile(r"^\s+(%[\w.$-]+) = (.*)$")
-FRAME = 0x4000  # bytes below rsp at the entry
+FRAME = 0x10000  # bytes below rsp at the entry: what is further down is not taken to be of the stack
 ABOVE = 0x28  # and above it: the return address, and where a function may save its arguments
 STACK = ("%frame", "%scratch")  # both with offsets from rsp at the entry - FRAME
 MARK = "  call void @touches_locals(ptr %frame)"
