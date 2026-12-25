@@ -140,7 +140,7 @@ static IoManager::DispatchResult DispatchDeviceIoControlSeh(uint64_t DeviceObjUc
     Logger::Log("{CYN}IoManager::DispatchIoctl IOCTL=0x%08x Method=%u InLen=%u OutLen=%u -> 0x%llx{RESET}\n", IoControlCode, Method, InputLength,
         OutputLength, DispatchAddr);
 
-    ThreadContext* DispatchThread = UnicornThread::Create(DispatchAddr, { DeviceObjUcAddr, IrpUcAddr, 0, 0 });
+    ThreadContext* DispatchThread = UnicornThread::CreateForCaller(DispatchAddr, { DeviceObjUcAddr, IrpUcAddr, 0, 0 });
 
     if (!DispatchThread) {
         Logger::Log("{RED}IoManager::DispatchIoctl: failed to create dispatch thread{RESET}\n");

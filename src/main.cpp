@@ -154,6 +154,9 @@ struct RunResult {
     double Seconds = 0;
 };
 
+static std::atomic<int> StartingPrograms = 0; // that the drivers hear about
+static constexpr double kProgramEndSeconds = 10;
+
 // Guest time since the driver was loaded, in microseconds.
 static int64_t LoadTime = 0;
 static int64_t GuestMicroseconds() { return (GuestClock::InterruptTime() - LoadTime) / 10; }
@@ -189,6 +192,7 @@ static void RunDriver(const Options& Options, PEFile* Driver, const std::shared_
     });
 
     bool Started = false, HasProgram = !Options.Program.Program.empty();
+    std::optional<Clock::time_point> Ending;
     for (int LastReport = 0;;) {
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
         if (State->Done && !Started) {
@@ -197,15 +201,27 @@ static void RunDriver(const Options& Options, PEFile* Driver, const std::shared_
             if (State->Returned)
                 Returned.Add("status", Json::Hex((uint32_t)State->Status.load())).Add("name", Json::String(NtStatusName(State->Status)));
             Scenario::Start(std::exchange(Scenario, {}), Options.ClientCommand, Returned.Str());
-            if (HasProgram && !User::Start()) User::End(1);
+            // On a thread of its own, as it waits for the driver's callbacks.
+            if (HasProgram)
+                StartingPrograms = 1, std::thread([] {
+                    User::Start();
+                    StartingPrograms = 0;
+                }).detach();
             Started = true;
         }
-        if (HasProgram && User::HasEnded()) {
-            State->End = "exit";
-            break;
+        if (HasProgram && User::IsEnding()) {
+            if (!Ending) Ending = Clock::now();
+            bool Stuck = SecondsSince(*Ending) > kProgramEndSeconds;
+            if (Stuck) Logger::Log("{YEL}The program's threads do not end{RESET}\n");
+            if (User::HasEnded() || Stuck) {
+                State->End = "exit";
+                break;
+            }
+            User::End(0); // again, for threads that did not notice
         }
         auto Threads = UnicornThread::Count();
-        bool Active = !State->Done || Threads.Running || TimerManager::PendingDpcs() || !Scenario::Finished() || Apcs::Delivering();
+        bool Active =
+            !State->Done || StartingPrograms || Threads.Running || TimerManager::PendingDpcs() || !Scenario::Finished() || Apcs::Delivering();
         if (Active) LastActive = Clock::now();
         if (!Active && SecondsSince(LastActive) >= Options.LingerSeconds) {
             Logger::Log("{CYN}The driver is idle, %d threads finished{RESET}\n", Threads.Total);
@@ -273,8 +289,8 @@ static void WriteSummary(const Options& Options, const PEFile* Driver, const std
         Missing.push_back(Json::Object().Add("driver", Json::String(Narrow(M.Driver))).Add("module", Json::String(Narrow(M.Module))).Str());
     if (!Options.Program.Program.empty()) {
         Json::Object Program;
-        Program.Add("path", Json::String(User::GuestPath())).Add("ended", Json::Bool(User::HasEnded()));
-        if (User::HasEnded()) Program.Add("exit_code", Json::Number((uint64_t)User::ExitCode()));
+        Program.Add("path", Json::String(User::GuestPath())).Add("ended", Json::Bool(User::IsEnding()));
+        if (User::IsEnding()) Program.Add("exit_code", Json::Number((uint64_t)User::ExitCode()));
         Run.Add("program", Program.Str());
     }
     Json::Object Summary;

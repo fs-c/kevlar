@@ -5,10 +5,15 @@
 #include "engine/gaps.h"
 #include "engine/memory.h"
 #include "engine/threading.h"
+#include "engine/clock.h"
 #include "env/process_table.h"
 #include "env/virtual_fs.h"
+#include "kernel/callbacks.h"
+#include "kernel/io/flt_manager.h"
+#include "kernel/ke/ke_apc.h"
 #include "kernel/ps/ps_process.h"
 #include "pe/pe_file.h"
+#include "user/handlers.h"
 #include "win32/pe_image.h"
 #include "win32/text.h"
 
@@ -31,9 +36,10 @@ static constexpr uint64_t kUserSharedData = 0x7FFE0000;
 static User::Settings Current;
 static auto& Loaded = *new std::vector<User::Module>;
 static auto& Functions = *new std::unordered_map<uint64_t, User::DllFunction>;
-static uint64_t ProgramPid = 0, Parameters = 0, LineA = 0, LineW = 0, EnvironmentBlock = 0;
-static std::atomic<bool> EndedFlag = false;
+static uint64_t ProgramPid = 0, ProgramTid = 0, Parameters = 0, LineA = 0, LineW = 0, EnvironmentBlock = 0;
+static std::atomic<bool> EndingFlag = false, EndedFlag = false;
 static std::atomic<uint32_t> Code = 0;
+static std::atomic<int> LiveThreads = 0;
 
 // ---- memory ----
 
@@ -345,6 +351,9 @@ void User::FillTeb(ThreadContext& Thread) {
 
 // ---- loading ----
 
+// "C:\..." -> "\Device\HarddiskVolume3\...", as drivers see it.
+static std::wstring DevicePath(const std::wstring& Path) { return FilterManager::VolumeName() + Path.substr(2); }
+
 static bool AddModule(PEFile* Pe, const std::string& Name, uint64_t Base) {
     if (!UnicornEmu::MapUserImage(Pe, Base, Name.c_str())) return false;
     Loaded.push_back({ Name, Base, PAGE_ALIGN_UP(Pe->GetVirtualSize()), Pe });
@@ -426,13 +435,15 @@ bool User::Load(const Settings& Settings) {
     std::string Error;
     ProcessTable::Process Process;
     Process.Name = GuestName;
-    Process.ImagePath = L"\\??\\" + Widen(Current.GuestPath);
+    Process.ImagePath = DevicePath(Widen(Current.GuestPath));
+    Process.StartedAfterBoot = GuestClock::InterruptTime();
     std::vector<ProcessTable::Process> Added;
     if (!ProcessTable::Add({ Process }, Error, &Added)) {
         Logger::Log("{RED}Cannot add the program's process: %s{RESET}\n", Error.c_str());
         return false;
     }
     ProgramPid = Added.front().Pid;
+    ProgramTid = Added.front().Tid;
     VirtualFs::AddOverlay(Process.ImagePath, Settings.Program);
     LineA = CopyString("\"" + Current.GuestPath + "\"");
     LineW = CopyString(Widen("\"" + Current.GuestPath + "\""));
@@ -451,18 +462,98 @@ bool User::Load(const Settings& Settings) {
     return true;
 }
 
-ThreadContext* User::Start() {
-    UnicornThread::AsProcess Context(ProgramPid, GetProcessObject(ProgramPid));
+// ---- the life of the process ----
+
+// Runs on the first thread before the program does.
+static void Prepare() {
+    // The images: the program, ntdll and the rest.
+    for (auto& M : Loaded) {
+        bool IsProgram = &M == &Loaded.front();
+        auto Path = DevicePath(IsProgram ? Widen(Current.GuestPath) : L"C:\\Windows\\System32\\" + Widen(M.Name));
+        Callbacks::ImageLoaded(ProgramPid, Path, M.Base, M.Size, false);
+    }
     // The C runtimes run their own code, which needs their initialization.
     for (auto Name : { "ucrtbase.dll", "msvcrt.dll", "vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll" }) {
-        auto Module = FindModule(Name);
+        auto Module = User::FindModule(Name);
         if (!Module || !Module->Pe->GetEP()) continue;
-        auto Thread = UnicornThread::CreateUser(Module->Base + Module->Pe->GetEP(), Module->Base, 1); // DLL_PROCESS_ATTACH
-        if (Thread && WaitForSingleObject(Thread->HostThread, 10000) != 0) Logger::Log("{YEL}The entry point of %s does not return{RESET}\n", Name);
-        else if (Thread && !(uint32_t)Thread->Result) Logger::Log("{YEL}%s cannot be initialized{RESET}\n", Name);
+        constexpr uint64_t kProcessAttach = 1;
+        if (!(uint32_t)UnicornEmu::CallGuest(Module->Base + Module->Pe->GetEP(), { Module->Base, kProcessAttach }))
+            Logger::Log("{YEL}%s cannot be initialized{RESET}\n", Name);
     }
+}
+
+bool User::Start() {
+    UnicornThread::AsProcess Context(ProgramPid, GetProcessObject(ProgramPid));
     uint64_t Entry = Current.EntryRva.empty() ? Loaded.front().Pe->GetEP() : std::stoull(Current.EntryRva, nullptr, 16);
-    return UnicornThread::CreateUser(Loaded.front().Base + Entry, kPebBase);
+    LiveThreads++;
+    auto Thread = UnicornThread::CreateUser(
+        { .Routine = Loaded.front().Base + Entry, .First = kPebBase, .ThreadId = ProgramTid, .Suspended = true, .Before = Prepare });
+    if (!Thread) {
+        LiveThreads--;
+        End(1);
+        return false;
+    }
+    // As on Windows: the process and its first thread are announced before the thread runs, and
+    // the images once it does.
+    Callbacks::ProcessStart Start;
+    Start.Pid = ProgramPid;
+    Start.Tid = ProgramTid;
+    Start.ImagePath = L"\\??\\" + Widen(Current.GuestPath);
+    Start.CommandLine = Widen("\"" + Current.GuestPath + "\"");
+    Callbacks::ProcessStarted(Start);
+    if (Start.CreationStatus < 0) End((uint32_t)Start.CreationStatus);
+    else Callbacks::ThreadStarted(ProgramPid, ProgramTid, true);
+    UnicornThread::Resume(Thread);
+    return Start.CreationStatus >= 0;
+}
+
+ThreadContext* User::StartThread(uint64_t Routine, uint64_t First, uint64_t Second, bool Suspended) {
+    if (IsEnding()) return nullptr;
+    uint64_t Tid = ProcessTable::AddThread(ProgramPid, 0);
+    LiveThreads++;
+    auto Thread = UnicornThread::CreateUser({ .Routine = Routine, .First = First, .Second = Second, .ThreadId = Tid, .Suspended = true });
+    if (!Thread) {
+        LiveThreads--;
+        ProcessTable::RemoveThread(Tid);
+        return nullptr;
+    }
+    Callbacks::ThreadStarted(ProgramPid, Tid, true);
+    if (!Suspended) UnicornThread::Resume(Thread);
+    return Thread;
+}
+
+static void Signal(uint64_t Object) {
+    if (auto Header = (_DISPATCHER_HEADER*)UnicornMem::UcToHost(Object)) Header->SignalState = 1;
+}
+
+void User::ThreadEnded(ThreadContext& Thread) {
+    Callbacks::ThreadStarted(ProgramPid, Thread.ThreadId, false);
+    Apcs::ThreadEnding(Thread.EthreadUcAddr);
+    if (--LiveThreads) {
+        ProcessTable::RemoveThread(Thread.ThreadId);
+        return;
+    }
+    // The last thread ends the process.
+    if (!EndingFlag.exchange(true)) {
+        Code = (uint32_t)Thread.Result;
+        Logger::Log("{CYN}The program ends with exit code %u (0x%x), as its last thread did{RESET}\n", Code.load(), Code.load());
+    }
+    uint64_t Eprocess = GetProcessObject(ProgramPid);
+    Callbacks::ProcessEnded(ProgramPid, Eprocess, 4);
+    ProcessTable::Remove(ProgramPid);
+    Signal(Eprocess);
+    EndedFlag = true;
+}
+
+void User::End(uint32_t ExitCode) {
+    if (!EndingFlag.exchange(true)) {
+        Code = ExitCode;
+        Logger::Log("{CYN}The program ends with exit code %u (0x%x){RESET}\n", ExitCode, ExitCode);
+    }
+    if (!LiveThreads) EndedFlag = true;
+    for (auto Thread : UnicornThread::List())
+        if (Thread->User && Thread->Running && Thread != UnicornThread::GetCurrent()) UnicornThread::RequestStop(Thread);
+    if (UnicornThread::GetCurrent()) UnicornEmu::StopCurrentThread();
 }
 
 uint64_t User::Pid() { return ProgramPid; }
@@ -473,13 +564,6 @@ uint64_t User::CommandLineA() { return LineA; }
 uint64_t User::CommandLineW() { return LineW; }
 uint64_t User::Environment() { return EnvironmentBlock; }
 
-void User::End(uint32_t ExitCode) {
-    if (EndedFlag.exchange(true)) return;
-    Code = ExitCode;
-    Logger::Log("{CYN}The program ends with exit code %u (0x%x){RESET}\n", ExitCode, ExitCode);
-    for (auto Thread : UnicornThread::List())
-        if (Thread->User && Thread->Running && Thread != UnicornThread::GetCurrent()) uc_emu_stop(Thread->Engine);
-    if (UnicornThread::GetCurrent()) UnicornEmu::StopCurrentThread();
-}
+bool User::IsEnding() { return EndingFlag; }
 bool User::HasEnded() { return EndedFlag; }
 uint32_t User::ExitCode() { return Code; }

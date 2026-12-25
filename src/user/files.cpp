@@ -26,12 +26,6 @@ static void Complete(Overlapped* Guest, uint64_t Status, uint64_t Transferred) {
     if (Status != kPending && Host->Event) SetEvent((HANDLE)((uint64_t)Host->Event & ~1ULL));
 }
 
-// Requests come from the program's process.
-template <typename Request> static auto FromProgram(Request&& Send) {
-    UnicornThread::AsProcess Context(User::Pid(), GetProcessObject(User::Pid()));
-    return Send();
-}
-
 static HANDLE Open(std::wstring Path, uint32_t Access, uint32_t Disposition, uint32_t Flags) {
     if (Path.starts_with(L"\\\\.\\") && !(Path.size() > 5 && Path[5] == L':')) {
         auto Name = Path.substr(4);
@@ -42,7 +36,7 @@ static HANDLE Open(std::wstring Path, uint32_t Access, uint32_t Disposition, uin
             return User::Fail(2, INVALID_HANDLE_VALUE);
         }
         uint64_t File = IoManager::AllocateFileObject(UnicornEmu::PrimaryEngine, Device);
-        auto Result = FromProgram([&] { return IoManager::DispatchCreate(Device, File); });
+        auto Result = IoManager::DispatchCreate(Device, File);
         Logger::Log("{CYN}\tThe program opens device %ls -> 0x%x{RESET}\n", Name.c_str(), (uint32_t)Result.Status);
         if (Result.Status < 0) return User::Fail(User::ErrorOf(Result.Status), INVALID_HANDLE_VALUE);
         return User::AddObject({ .Type = Object::Kind::Device, .Device = Device, .File = File });
@@ -85,7 +79,7 @@ static int Read(HANDLE Handle, void* Buffer, uint32_t Size, uint32_t* Read, Over
     if (Object && Object->Type == Object::Kind::Pipe) return ReadPipe(*Object, Buffer, Size, Read, Request);
     if (Object && Object->Type == Object::Kind::Device) {
         ULONG Count = 0;
-        auto Result = FromProgram([&] { return IoManager::DispatchRead(Object->Device, Object->File, UcPtr(Buffer), Size, 0, &Count); });
+        auto Result = IoManager::DispatchRead(Object->Device, Object->File, UcPtr(Buffer), Size, 0, &Count);
         Store(Read, Count);
         Complete(Request, (uint32_t)Result.Status, Count);
         return Result.Status >= 0 ? 1 : User::Fail(User::ErrorOf(Result.Status), 0);
@@ -105,7 +99,7 @@ static int Write(HANDLE Handle, const void* Buffer, uint32_t Size, uint32_t* Wri
     DWORD Count = 0;
     if (Object && Object->Type == Object::Kind::Device) {
         ULONG Sent = 0;
-        auto Result = FromProgram([&] { return IoManager::DispatchWrite(Object->Device, Object->File, (void*)UcPtr(Buffer), Size, 0, &Sent); });
+        auto Result = IoManager::DispatchWrite(Object->Device, Object->File, (void*)UcPtr(Buffer), Size, 0, &Sent);
         Store(Written, Sent);
         Complete(Request, (uint32_t)Result.Status, Sent);
         return Result.Status >= 0 ? 1 : User::Fail(User::ErrorOf(Result.Status), 0);
@@ -160,17 +154,16 @@ void User::RegisterFiles() {
     });
     AddHandler("ReadFile", Read);
     AddHandler("WriteFile", Write);
-    AddHandler("DeviceIoControl", [](HANDLE Handle, uint32_t Code, void* In, uint32_t InSize, void* Out, uint32_t OutSize, uint32_t* Returned,
-                                      Overlapped* Request) {
-        auto Object = FindObject(Handle);
-        if (!Object || Object->Type != Object::Kind::Device) return Fail(6, 0);
-        ULONG Count = 0;
-        auto Result = FromProgram(
-            [&] { return IoManager::DispatchDeviceIoControl(Object->Device, Object->File, Code, UcPtr(In), InSize, UcPtr(Out), OutSize, &Count); });
-        Store(Returned, (uint32_t)Count);
-        Complete(Request, (uint32_t)Result.Status, Count);
-        return Result.Status >= 0 ? 1 : Fail(ErrorOf(Result.Status), 0);
-    });
+    AddHandler("DeviceIoControl",
+        [](HANDLE Handle, uint32_t Code, void* In, uint32_t InSize, void* Out, uint32_t OutSize, uint32_t* Returned, Overlapped* Request) {
+            auto Object = FindObject(Handle);
+            if (!Object || Object->Type != Object::Kind::Device) return Fail(6, 0);
+            ULONG Count = 0;
+            auto Result = IoManager::DispatchDeviceIoControl(Object->Device, Object->File, Code, UcPtr(In), InSize, UcPtr(Out), OutSize, &Count);
+            Store(Returned, (uint32_t)Count);
+            Complete(Request, (uint32_t)Result.Status, Count);
+            return Result.Status >= 0 ? 1 : Fail(ErrorOf(Result.Status), 0);
+        });
     AddHandler("GetFileSizeEx", [](HANDLE Handle, int64_t* Size) {
         int64_t Value = 0;
         if (!IsFileHandle(Handle) || !GetFileSizeEx(Handle, &Value)) return Fail(6, 0);
@@ -227,7 +220,7 @@ void User::RegisterFiles() {
     AddHandler("GetOverlappedResult", [](HANDLE, Overlapped* Request, uint32_t* Count, int Wait) {
         auto Host = UcPtr(Request);
         while (__atomic_load_n(&Host->Status, __ATOMIC_ACQUIRE) == kPending) {
-            if (!Wait || HasEnded()) return Fail(996, 0);
+            if (!Wait || IsEnding()) return Fail(996, 0);
             Sleep(1);
         }
         Store(Count, (uint32_t)Host->Transferred);

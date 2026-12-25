@@ -51,6 +51,7 @@ void UnicornEmu::StopCurrentThread() {
 bool UnicornEmu::RunUntilReturn(uc_engine* Uc, uint64_t Rip) {
     for (;;) {
         Request = {};
+        if (auto Thread = UnicornThread::GetCurrent(); Thread && Thread->StopRequested) return false;
         uc_err Err = uc_emu_start(Uc, Rip, SENTINEL_RET_ADDR, 0, 0);
         if (Request.Stop) return false;
         if (Request.Exception) {

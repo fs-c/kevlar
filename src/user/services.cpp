@@ -27,7 +27,7 @@ static int RunDispatcher(const uint64_t* Table, bool) {
     Store((void*)Arguments, Name);
     Logger::Log("{CYN}\tThe program is a service; ServiceMain is %s{RESET}\n", UnicornEmu::DescribeAddress(Main).c_str());
     if (!User::StartThread(Main, 1, Arguments)) return User::Fail(8, 0);
-    while (!User::HasEnded() && OwnState != 1) Sleep(5);
+    while (!User::IsEnding() && OwnState != 1) Sleep(5);
     return 1;
 }
 

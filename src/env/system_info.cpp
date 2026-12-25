@@ -75,8 +75,11 @@ struct ThreadRecord {
 // still run (those the driver started belong to System). Idle has one thread per processor.
 static std::vector<ThreadRecord> ThreadsOf(const ProcessTable::Process& Process, int64_t CreateTime) {
     if (Process.Pid == 0) return std::vector<ThreadRecord>(GuestProcessorCount(), { 0, 0, CreateTime });
-    std::vector<ThreadRecord> Threads = { { Process.Tid, 0, CreateTime } };
-    for (uint64_t Tid : Process.OtherThreads) Threads.push_back({ Tid, 0, CreateTime });
+    std::vector<ThreadRecord> Threads;
+    auto Ids = Process.OtherThreads;
+    Ids.insert(Ids.begin(), Process.Tid);
+    for (uint64_t Tid : Ids)
+        if (!UnicornThread::FindById(Tid)) Threads.push_back({ Tid, 0, CreateTime });
     for (auto Thread : UnicornThread::List())
         if (Thread->Running && Thread->ProcessId == Process.Pid)
             Threads.push_back({ Thread->ThreadId, Thread->StartRoutine, GuestClock::SystemTime() });

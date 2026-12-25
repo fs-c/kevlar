@@ -68,6 +68,8 @@ EXPORTS
     KeInitializeApc
     KeInsertQueueApc
     PsProcessType DATA
+    PsThreadType DATA
+    PsGetThreadId
     KevlarNoSuchFunction
     __C_specific_handler
     NtBuildNumber DATA

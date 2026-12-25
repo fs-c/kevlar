@@ -36,6 +36,7 @@ struct ThreadStartInfo {
     ThreadContext* Context;
     uint64_t StartRoutine;
     std::vector<uint64_t> Args;
+    std::function<void()> Before;
 };
 static auto& BorrowingThreads = *new std::vector<ThreadContext*>; // kept, as their engines are read
 
@@ -75,6 +76,12 @@ static DWORD WINAPI RunThread(LPVOID Param) {
         uc_mem_write(Ctx->Engine, Rsp + 8 * (I + 1), &Info->Args[I], 8);
     uc_reg_write(Ctx->Engine, UC_X86_REG_RSP, &Rsp);
 
+    // What a program's thread starts belongs to its process.
+    std::optional<UnicornThread::AsProcess> Process;
+    if (Ctx->User) Process.emplace(Ctx->ProcessId, (uint64_t)Ctx->EthreadHostPtr->Tcb.Process);
+    while (Ctx->SuspendCount && !Ctx->StopRequested) Sleep(1);
+    if (Info->Before && !Ctx->StopRequested) Info->Before();
+
     Logger::Log("{MAG}Thread %llu starting at 0x%llx{RESET}\n", Ctx->ThreadId, Info->StartRoutine);
     bool Traced = Trace::IsTraced(Info->StartRoutine);
     if (Traced) Trace::Attach(Ctx);
@@ -86,8 +93,9 @@ static DWORD WINAPI RunThread(LPVOID Param) {
     uc_reg_read(Ctx->Engine, UC_X86_REG_RAX, &Rax);
     Logger::Log("{MAG}Thread %llu %s with 0x%llx{RESET}\n", Ctx->ThreadId, Ok ? "finished" : "stopped", Rax);
     Logger::MarkThreadEnd(Ok ? "returned" : "stopped");
+    Ctx->Result = Ctx->ExitCode ? *Ctx->ExitCode : Rax;
+    if (Ctx->User) User::ThreadEnded(*Ctx);
     Ctx->Outcome = Ok ? "returned" : "stopped";
-    Ctx->Result = Rax;
     Events::Emit("thread_end", Json::Object().Add("outcome", Json::String(Ctx->Outcome.load())));
     if (!Ctx->Borrowed) Ctx->EthreadHostPtr->Tcb.Header.SignalState = 1; // a thread object is signaled once the thread ends
     Ctx->Running = false;
@@ -247,18 +255,21 @@ static bool BorrowEthread(ThreadContext* Ctx, uint64_t Ethread) {
     return true;
 }
 
-static ThreadContext* Start(uint64_t StartRoutine, std::vector<uint64_t> Args, PHANDLE OutHandle, uint64_t BorrowedEthread, bool User = false) {
+static ThreadContext* Start(
+    uint64_t StartRoutine, std::vector<uint64_t> Args, PHANDLE OutHandle, uint64_t BorrowedEthread, UnicornThread::UserStart* User = nullptr) {
     auto CallerEngine = UnicornThread::GetCurrentEngine();
     std::lock_guard Guard(ThreadLock);
 
     auto Ctx = std::make_unique<ThreadContext>();
-    if (!BorrowedEthread) {
+    if (User) Ctx->ThreadId = User->ThreadId;
+    if (!BorrowedEthread && !Ctx->ThreadId) {
         do { // ids are multiples of 4 and shared with processes
             Ctx->ThreadId = NextThreadId;
             NextThreadId += 4;
         } while (ProcessTable::IsIdUsed(Ctx->ThreadId));
     }
-    Ctx->User = User;
+    Ctx->User = User != nullptr;
+    Ctx->SuspendCount = User && User->Suspended;
     Ctx->StartRoutine = StartRoutine;
     Ctx->Origin = Coverage::CurrentOrigin();
 
@@ -279,7 +290,8 @@ static ThreadContext* Start(uint64_t StartRoutine, std::vector<uint64_t> Args, P
         Args.size() > 4 ? ", ..." : "", Ctx->EthreadUcAddr);
 
     Ctx->Running = true;
-    Ctx->HostThread = CreateThread(nullptr, 0, RunThread, new ThreadStartInfo{ Ctx.get(), StartRoutine, std::move(Args) }, 0, nullptr);
+    Ctx->HostThread = CreateThread(
+        nullptr, 0, RunThread, new ThreadStartInfo{ Ctx.get(), StartRoutine, std::move(Args), User ? std::move(User->Before) : nullptr }, 0, nullptr);
     if (BorrowedEthread) {
         BorrowingThreads.push_back(Ctx.get()); // not listed: the thread they act for is not emulated
     } else {
@@ -293,8 +305,19 @@ ThreadContext* UnicornThread::Create(uint64_t StartRoutine, const std::array<uin
     return Start(StartRoutine, { Args.begin(), Args.end() }, OutHandle, 0);
 }
 
-ThreadContext* UnicornThread::CreateUser(uint64_t StartRoutine, uint64_t First, uint64_t Second) {
-    return Start(StartRoutine, { First, Second }, nullptr, 0, true);
+ThreadContext* UnicornThread::CreateUser(UserStart Request) {
+    return Start(Request.Routine, { Request.First, Request.Second }, nullptr, 0, &Request);
+}
+
+int UnicornThread::Resume(ThreadContext* Ctx) {
+    int Count = Ctx->SuspendCount;
+    while (Count > 0 && !Ctx->SuspendCount.compare_exchange_weak(Count, Count - 1)) {}
+    return Count;
+}
+
+ThreadContext* UnicornThread::CreateForCaller(uint64_t Routine, const std::array<uint64_t, 4>& Args) {
+    bool AsCaller = TlsContext && TlsContext->User && CreatePid == TlsContext->ProcessId;
+    return Start(Routine, { Args.begin(), Args.end() }, nullptr, AsCaller ? TlsContext->EthreadUcAddr : 0);
 }
 
 static std::optional<uint64_t> Await(ThreadContext* Ctx, DWORD TimeoutMs) {
@@ -308,8 +331,13 @@ std::optional<uint64_t> UnicornThread::RunAsThread(uint64_t Ethread, uint64_t Ro
     return Await(Start(Routine, Args, nullptr, Ethread), TimeoutMs);
 }
 
-bool UnicornThread::Terminate(ThreadContext* Ctx, DWORD TimeoutMs) {
+void UnicornThread::RequestStop(ThreadContext* Ctx) {
+    Ctx->StopRequested = true;
     if (Ctx->Running) uc_emu_stop(Ctx->Engine);
+}
+
+bool UnicornThread::Terminate(ThreadContext* Ctx, DWORD TimeoutMs) {
+    RequestStop(Ctx);
     return WaitForSingleObject(Ctx->HostThread, TimeoutMs) != WAIT_TIMEOUT;
 }
 
@@ -320,13 +348,12 @@ void UnicornThread::TerminateAll() {
         All = Threads;
         All.insert(All.end(), BorrowingThreads.begin(), BorrowingThreads.end());
     }
-    for (auto Ctx : All)
-        if (Ctx->Running) uc_emu_stop(Ctx->Engine);
+    for (auto Ctx : All) RequestStop(Ctx);
     for (auto Ctx : All) Terminate(Ctx, 100);
 }
 
 std::optional<uint64_t> UnicornThread::RunAndWait(uint64_t Routine, const std::array<uint64_t, 4>& Args, DWORD TimeoutMs) {
-    return Await(Create(Routine, Args), TimeoutMs);
+    return Await(CreateForCaller(Routine, Args), TimeoutMs);
 }
 
 std::vector<ThreadContext*> UnicornThread::List() {
@@ -336,8 +363,8 @@ std::vector<ThreadContext*> UnicornThread::List() {
 
 ThreadContext* UnicornThread::FindById(uint64_t ThreadId) {
     std::lock_guard Guard(ThreadLock);
-    for (auto Ctx : Threads)
-        if (Ctx->ThreadId == ThreadId) return Ctx;
+    for (auto It = Threads.rbegin(); It != Threads.rend(); ++It) // ids of threads that ended are used again
+        if ((*It)->ThreadId == ThreadId) return *It;
     return nullptr;
 }
 

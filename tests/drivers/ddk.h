@@ -109,6 +109,7 @@ __declspec(dllimport) NTSTATUS PsSetLoadImageNotifyRoutine(void (*)(UNICODE_STRI
 __declspec(dllimport) NTSTATUS ObRegisterCallbacks(PVOID, PVOID*);
 __declspec(dllimport) HANDLE PsGetCurrentProcessId(void);
 __declspec(dllimport) HANDLE PsGetProcessId(PVOID);
+__declspec(dllimport) HANDLE PsGetThreadId(PVOID);
 __declspec(dllimport) NTSTATUS IoCreateDevice(PVOID, ULONG, UNICODE_STRING*, ULONG, ULONG, BOOLEAN, PVOID*);
 __declspec(dllimport) NTSTATUS IoCreateSymbolicLink(UNICODE_STRING*, UNICODE_STRING*);
 __declspec(dllimport) void IofCompleteRequest(PVOID, char);

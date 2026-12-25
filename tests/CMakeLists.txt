@@ -64,7 +64,7 @@ function(kevlar_add_driver_test test driver)
   set_tests_properties(driver.${test} PROPERTIES TIMEOUT 60)
 endfunction()
 
-foreach(Driver basic threads exceptions status imports system pci memory objects minifilter devices probes locks)
+foreach(Driver basic threads exceptions status imports system pci memory objects minifilter devices probes locks watch)
   kevlar_add_driver(${Driver})
 endforeach()
 kevlar_add_driver(minifilter_quiet SOURCE minifilter DEFINES MINIFILTER_NO_OWN_IO)
@@ -148,7 +148,7 @@ set(Kernel32 "${CMAKE_CURRENT_BINARY_DIR}/kernel32.lib")
 add_custom_command(OUTPUT "${Kernel32}"
   COMMAND "${KEVLAR_LLD_LINK}" /lib /machine:x64 "/def:${CMAKE_CURRENT_SOURCE_DIR}/programs/kernel32.def" "/out:${Kernel32}"
   DEPENDS programs/kernel32.def VERBATIM)
-foreach(Program threads device)
+foreach(Program threads device watched)
   set(Object "${CMAKE_CURRENT_BINARY_DIR}/program_${Program}.obj")
   add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/${Program}.exe"
     COMMAND "${CMAKE_CXX_COMPILER}" --target=x86_64-pc-windows-msvc -x c -std=c11 -O1 -Wall -Werror -ffreestanding -fno-stack-protector
@@ -159,16 +159,20 @@ foreach(Program threads device)
 endforeach()
 add_custom_target(kevlar_test_programs ALL DEPENDS ${Programs})
 
-# kevlar_add_program_test(<test> <program> <driver or ""> <exit code of the program>)
+# kevlar_add_program_test(<test> <program> <driver or ""> <exit code of the program> [OUTPUT regex] [NOT_OUTPUT regex])
 function(kevlar_add_program_test test program driver code)
+  cmake_parse_arguments(PARSE_ARGV 4 Arg "" "OUTPUT;NOT_OUTPUT" "")
   if(driver)
     set(driver "${CMAKE_CURRENT_BINARY_DIR}/${driver}.sys")
   endif()
   add_test(NAME program.${test}
     COMMAND "${CMAKE_COMMAND}" "-DKEVLAR=$<TARGET_FILE:kevlar>" "-DDRIVER=${driver}" "-DMODULES=${Modules}"
       "-DOUT=${CMAKE_CURRENT_BINARY_DIR}/out/program_${test}" "-DARGS=--program|${CMAKE_CURRENT_BINARY_DIR}/${program}.exe"
-      -DEXIT_CODE=0 "-DOUTPUT=The program ends with exit code ${code} " -P "${CMAKE_CURRENT_SOURCE_DIR}/run_driver.cmake")
+      -DEXIT_CODE=0 "-DOUTPUT=The program ends with exit code ${code} .*${Arg_OUTPUT}" "-DNOT_OUTPUT=${Arg_NOT_OUTPUT}" -P "${CMAKE_CURRENT_SOURCE_DIR}/run_driver.cmake")
   set_tests_properties(program.${test} PROPERTIES TIMEOUT 60)
 endfunction()
 kevlar_add_program_test(threads threads "" 1067)
 kevlar_add_program_test(device device system 42)
+# The driver sees the process, its threads, images and handles, and runs requests on the thread that sent them.
+kevlar_add_program_test(watched watched watch 42 OUTPUT "watch: the program ended after 3 of its 3 threads: ok"
+  NOT_OUTPUT "FAILED|undelivered +(process|thread|object|image)")

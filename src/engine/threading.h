@@ -6,6 +6,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <vector>
 
@@ -29,10 +30,13 @@ struct ThreadContext {
     _ETHREAD* EthreadHostPtr = nullptr;
     std::atomic<bool> Running = false;          // true from creation until the start routine returned
     std::atomic<const char*> Outcome = nullptr; // once it ended: "returned" or "stopped"
-    std::atomic<uint64_t> Result = 0;           // RAX once it ended
-    bool User = false;                          // a thread of the program (--program): KpcrAddr is its TEB
-    bool Borrowed = false;                      // runs code for another thread, with its ETHREAD (see RunAsThread)
-    int Origin = 0;                             // what led to the thread, see Coverage
+    std::atomic<uint64_t> Result = 0;           // RAX once it ended, or what it passed to ExitThread
+    std::optional<uint32_t> ExitCode;           // from ExitThread
+    std::atomic<bool> StopRequested = false;
+    std::atomic<int> SuspendCount = 0; // it does not start before this is 0
+    bool User = false;                 // a thread of the program (--program): KpcrAddr is its TEB
+    bool Borrowed = false;             // runs code for another thread, with its ETHREAD (see RunAsThread)
+    int Origin = 0;                    // what led to the thread, see Coverage
 };
 
 namespace UnicornThread {
@@ -42,7 +46,19 @@ namespace UnicornThread {
 ThreadContext* Create(uint64_t StartRoutine, const std::array<uint64_t, 4>& Args, PHANDLE OutHandle = nullptr);
 
 // Starts a thread of the program (--program), with a TEB and a user-mode stack.
-ThreadContext* CreateUser(uint64_t StartRoutine, uint64_t First, uint64_t Second = 0);
+struct UserStart {
+    uint64_t Routine = 0, First = 0, Second = 0;
+    uint64_t ThreadId = 0;        // 0: a free one
+    bool Suspended = false;       // until Resume
+    std::function<void()> Before; // called on the thread before its start routine
+};
+ThreadContext* CreateUser(UserStart Start);
+int Resume(ThreadContext* Ctx); // returns the suspend count before
+
+// Starts kernel code that the calling thread asked for, such as a dispatch routine or a
+// callback: it runs as that thread if it is one of a program, and otherwise on a new thread in
+// the process of the caller's AsProcess scope.
+ThreadContext* CreateForCaller(uint64_t Routine, const std::array<uint64_t, 4>& Args);
 
 // While an instance exists, the threads that the calling host thread creates belong to the
 // given process instead of System, as the threads that run callbacks and requests from user
@@ -58,7 +74,7 @@ private:
     uint64_t OuterPid_, OuterEprocess_;
 };
 
-// Runs a guest routine on a new guest thread, as the system does with callbacks, and waits
+// Runs a guest routine as CreateForCaller does, as the system does with callbacks, and waits
 // until it returns. Its result, or nothing if it did not start or return within TimeoutMs of
 // real time.
 std::optional<uint64_t> RunAndWait(uint64_t Routine, const std::array<uint64_t, 4>& Args, DWORD TimeoutMs = 30000);
@@ -70,7 +86,9 @@ std::optional<uint64_t> RunAndWait(uint64_t Routine, const std::array<uint64_t, 
 // four; the rest go on the stack. Waits like RunAndWait.
 std::optional<uint64_t> RunAsThread(uint64_t Ethread, uint64_t Routine, const std::vector<uint64_t>& Args, DWORD TimeoutMs = 30000);
 
-// Asks a thread to stop and waits for it. False if it still runs after the timeout.
+// Asks a thread to stop. Again, if it is about to run code at this moment and misses it.
+void RequestStop(ThreadContext* Ctx);
+// The same, and waits for it. False if it still runs after the timeout.
 bool Terminate(ThreadContext* Ctx, DWORD TimeoutMs = 5000);
 void TerminateAll();
 

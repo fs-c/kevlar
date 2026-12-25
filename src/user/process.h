@@ -37,7 +37,9 @@ struct DllFunction {
 
 // Maps the program and its DLLs. Requires an initialized engine and KUSER_SHARED_DATA.
 bool Load(const Settings& Settings);
-ThreadContext* Start();
+// Announces the process to the drivers and starts its first thread. False if that is not possible,
+// or if a driver denied it; then the process has ended.
+bool Start();
 void RegisterHandlers();
 
 // Constant once the program runs.
@@ -65,8 +67,11 @@ uint64_t AllocatePages(uint64_t Size);
 uint64_t CopyString(const std::string& Text);
 uint64_t CopyString(const std::wstring& Text);
 
-void End(uint32_t ExitCode);
-bool HasEnded();
+void End(uint32_t ExitCode); // of the process: its threads stop
+bool IsEnding();             // waits end early then
+bool HasEnded();             // all its threads did, and the drivers know
 uint32_t ExitCode();
+// For the engine: a thread is about to end.
+void ThreadEnded(ThreadContext& Thread);
 
 }

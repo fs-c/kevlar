@@ -220,7 +220,7 @@ static IoManager::DispatchResult DispatchSimpleIrpSeh(uint64_t DeviceObjUcAddr, 
     Logger::Log(
         "{CYN}IoManager::Dispatch MJ=0x%02x -> 0x%llx DevObj=0x%llx IRP=0x%llx{RESET}\n", MajorFunction, DispatchAddr, DeviceObjUcAddr, IrpUcAddr);
 
-    ThreadContext* DispatchThread = UnicornThread::Create(DispatchAddr, { DeviceObjUcAddr, IrpUcAddr, 0, 0 });
+    ThreadContext* DispatchThread = UnicornThread::CreateForCaller(DispatchAddr, { DeviceObjUcAddr, IrpUcAddr, 0, 0 });
 
     if (!DispatchThread) {
         Logger::Log("{RED}IoManager::Dispatch MJ=0x%02x: failed to create dispatch thread{RESET}\n", MajorFunction);

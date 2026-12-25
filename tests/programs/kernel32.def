@@ -4,6 +4,11 @@ EXPORTS
   SetEvent
   WaitForSingleObject
   CreateThread
+  ResumeThread
+  GetExitCodeThread
+  GetCurrentThreadId
+  OpenProcess
+  GetModuleHandleA
   Sleep
   GetCurrentProcessId
   GetLastError

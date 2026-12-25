@@ -4,6 +4,7 @@
 #include "engine/gaps.h"
 #include "env/process_table.h"
 #include "env/virtual_fs.h"
+#include "kernel/callbacks.h"
 #include "kernel/nt/nt_file.h"
 #include "kernel/ps/ps_process.h"
 #include "user/handlers.h"
@@ -73,19 +74,16 @@ std::wstring User::NtPathOf(std::wstring Path) {
     return L"\\??\\" + Own.substr(0, Own.find_last_of(L'\\') + 1) + Path;
 }
 
-ThreadContext* User::StartThread(uint64_t Routine, uint64_t First, uint64_t Second) {
-    UnicornThread::AsProcess Context(Pid(), GetProcessObject(Pid()));
-    return UnicornThread::CreateUser(Routine, First, Second);
-}
-
 uint32_t User::WaitFor(uint32_t Count, const HANDLE* Handles, bool All, uint32_t Milliseconds) {
     std::vector<HANDLE> List(Handles, Handles + Count);
+    for (auto& Handle : List)
+        if (auto Object = FindObject(Handle); Object && Object->Thread) Handle = Object->Thread->HostThread;
     int64_t Deadline = Milliseconds == INFINITE ? GuestClock::kForever : GuestClock::InterruptTime() + Milliseconds * 10000LL;
     // Waiting for another process: until it is gone.
     if (Count == 1)
         if (auto Object = FindObject(List[0]); Object && Object->Type == Object::Kind::Process) {
             bool Gone = GuestClock::WaitUntil(Deadline, [&](DWORD Ms) {
-                if (HasEnded() || !ProcessTable::FindByPid(Object->Pid)) return true;
+                if (IsEnding() || !ProcessTable::FindByPid(Object->Pid)) return true;
                 if (Ms) Sleep(Ms);
                 return false;
             });
@@ -94,14 +92,14 @@ uint32_t User::WaitFor(uint32_t Count, const HANDLE* Handles, bool All, uint32_t
     DWORD Result = WAIT_TIMEOUT;
     GuestClock::WaitUntil(Deadline, [&](DWORD Ms) {
         Result = WaitForMultipleObjects(Count, List.data(), All, Ms);
-        return Result != WAIT_TIMEOUT || HasEnded();
+        return Result != WAIT_TIMEOUT || IsEnding();
     });
     if (Result == 0xFFFFFFFF) SetLastError(6);
     return Result;
 }
 
 void User::WaitForEnd() {
-    while (!HasEnded()) Sleep(5);
+    while (!IsEnding()) Sleep(5);
 }
 
 // ---- strings ----
@@ -288,16 +286,71 @@ static uint64_t OpenEvent(void*, int Manual, int Initial, const void* Name) {
     return (uint64_t)CreateEventW(nullptr, Manual, Initial, nullptr);
 }
 
+// Shows the drivers that the program opens a process or thread. The access that they leave.
+static uint32_t Announce(uint64_t Object, bool Thread, uint32_t Access) {
+    Callbacks::HandleOpen Open;
+    Open.TargetObject = Object;
+    Open.Thread = Thread;
+    Open.DesiredAccess = Access;
+    Callbacks::HandleOpened(Open);
+    return Open.GrantedAccess;
+}
+
+// The emulated thread that a handle names; null if it names none.
+static ThreadContext* ThreadOf(HANDLE Handle) {
+    if (Handle == (HANDLE)-2) return UnicornThread::GetCurrent();
+    if (auto Object = User::FindObject(Handle)) return Object->Thread;
+    for (auto Thread : UnicornThread::List())
+        if (Thread->User && Thread->HostThread == Handle) return Thread;
+    return nullptr;
+}
+
+static void ExitThread(uint32_t Code) {
+    UnicornThread::GetCurrent()->ExitCode = Code;
+    UnicornEmu::StopCurrentThread();
+}
+
 static void RegisterThreads() {
     AddHandler("CreateThread", [](void*, uint64_t, uint64_t Routine, uint64_t Argument, uint32_t Flags, uint32_t* Id) {
-        if (Flags & 4) Gaps::Report(Gaps::Kind::Ignored, "CREATE_SUSPENDED", "the thread starts at once");
-        auto Thread = User::StartThread(Routine, Argument);
+        constexpr uint32_t kSuspended = 4;
+        auto Thread = User::StartThread(Routine, Argument, 0, true);
         if (!Thread) return User::Fail(8, (HANDLE) nullptr);
+        Announce(Thread->EthreadUcAddr, true, 0x1FFFFF);
         Store(Id, (uint32_t)Thread->ThreadId);
+        if (!(Flags & kSuspended)) UnicornThread::Resume(Thread);
         return Thread->HostThread;
     });
-    AddHandler("ExitThread", [](uint32_t) { UnicornEmu::StopCurrentThread(); });
-    AddHandler("RtlExitUserThread", [](uint32_t) { UnicornEmu::StopCurrentThread(); });
+    AddHandler("ResumeThread", [](HANDLE Handle) {
+        auto Thread = ThreadOf(Handle);
+        return Thread ? (uint32_t)UnicornThread::Resume(Thread) : User::Fail(6, 0xFFFFFFFFu);
+    });
+    AddHandler("SuspendThread", [](HANDLE Handle) {
+        auto Thread = ThreadOf(Handle);
+        if (!Thread) return User::Fail(6, 0xFFFFFFFFu);
+        if (Thread->SuspendCount) return (uint32_t)Thread->SuspendCount++;
+        Gaps::Report(Gaps::Kind::Ignored, "SuspendThread", "the thread goes on");
+        return 0u;
+    });
+    AddHandler("OpenThread", [](uint32_t Access, int, uint32_t Tid) {
+        uint64_t Thread = GetThreadObject(Tid);
+        if (!Thread) return User::Fail(87, (HANDLE) nullptr);
+        return User::AddObject(
+            { .Type = User::Object::Kind::Thread, .Tid = Tid, .Thread = UnicornThread::FindById(Tid), .Access = Announce(Thread, true, Access) });
+    });
+    AddHandler("GetThreadId", [](HANDLE Handle) {
+        auto Object = User::FindObject(Handle);
+        if (Object && Object->Type == User::Object::Kind::Thread) return (uint32_t)Object->Tid;
+        auto Thread = ThreadOf(Handle);
+        return Thread ? (uint32_t)Thread->ThreadId : User::Fail(6, 0u);
+    });
+    AddHandler("GetExitCodeThread", [](HANDLE Handle, uint32_t* Code) {
+        auto Thread = ThreadOf(Handle);
+        if (!Thread) return User::Fail(6, 0);
+        Store(Code, Thread->Running ? 259u : (uint32_t)Thread->Result); // STILL_ACTIVE
+        return 1;
+    });
+    AddHandler("ExitThread", ExitThread);
+    AddHandler("RtlExitUserThread", ExitThread);
     AddHandler("ExitProcess", [](uint32_t Code) { User::End(Code); });
     AddHandler("RtlExitUserProcess", [](uint32_t Code) { User::End(Code); });
     AddHandler("TerminateProcess", [](HANDLE Process, uint32_t Code) {
@@ -317,7 +370,7 @@ static void RegisterThreads() {
         int64_t Deadline = GuestClock::InterruptTime() + Ms * 10000LL;
         GuestClock::WaitUntil(Deadline, [](DWORD Host) {
             if (Host) Sleep(Host);
-            return User::HasEnded();
+            return User::IsEnding();
         });
     });
     AddHandler("CreateEventA", OpenEvent);
@@ -376,7 +429,7 @@ static void RegisterThreads() {
     });
     AddHandler("RtlDeleteCriticalSection", [](CriticalSection*) { return 0; });
     AddHandler("RtlEnterCriticalSection", [](CriticalSection* Section) {
-        for (auto Host = UcPtr(Section); !TryEnter(Host) && !User::HasEnded();) Sleep(1);
+        for (auto Host = UcPtr(Section); !TryEnter(Host) && !User::IsEnding();) Sleep(1);
         return 0;
     });
     AddHandler("RtlTryEnterCriticalSection", [](CriticalSection* Section) { return TryEnter(UcPtr(Section)) ? 1 : 0; });
@@ -641,10 +694,11 @@ static void RegisterProcesses() {
     AddHandler("Thread32Next", [](HANDLE S, uint8_t* Out) { return ThreadEntry(S, Out, false); });
     AddHandler("Module32First", [](HANDLE S, uint8_t* Out) { return ModuleEntry(S, Out, true); });
     AddHandler("Module32Next", [](HANDLE S, uint8_t* Out) { return ModuleEntry(S, Out, false); });
-    AddHandler("OpenProcess", [](uint32_t, int, uint32_t Pid) {
-        if (!ProcessTable::FindByPid(Pid)) return User::Fail(87, (HANDLE) nullptr);
+    AddHandler("OpenProcess", [](uint32_t Access, int, uint32_t Pid) {
+        uint64_t Process = GetProcessObject(Pid);
+        if (!Process || !Pid) return User::Fail(87, (HANDLE) nullptr);
         if (Pid == 4) return User::Fail(5, (HANDLE) nullptr);
-        return User::AddObject({ .Type = User::Object::Kind::Process, .Pid = Pid });
+        return User::AddObject({ .Type = User::Object::Kind::Process, .Pid = Pid, .Access = Announce(Process, false, Access) });
     });
     AddHandler("QueryFullProcessImageNameW", [](HANDLE Handle, uint32_t, wchar_t* Out, uint32_t* Size) {
         auto Object = User::FindObject(Handle);

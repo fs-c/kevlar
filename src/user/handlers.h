@@ -15,8 +15,10 @@ namespace User {
 
 // Objects the host's handle table does not know.
 struct Object {
-    enum class Kind { Process, Device, Pipe, Snapshot, Service, ServiceManager, Token, Search, Socket, Other } Type;
-    uint64_t Pid = 0;                           // process
+    enum class Kind { Process, Thread, Device, Pipe, Snapshot, Service, ServiceManager, Token, Search, Socket, Other } Type;
+    uint64_t Pid = 0, Tid = 0;                  // process, thread
+    ThreadContext* Thread = nullptr;            // if it is emulated
+    uint32_t Access = 0;                        // what the drivers' callbacks left of it
     uint64_t Device = 0, File = 0;              // device: guest addresses
     std::string Name;                           // service
     std::vector<std::vector<uint8_t>> Messages; // pipe: what the client still has to send
@@ -43,7 +45,8 @@ template <typename T> void Store(void* Guest, T Value) {
     if (Guest) memcpy(UcPtr(Guest), &Value, sizeof(Value));
 }
 
-ThreadContext* StartThread(uint64_t Routine, uint64_t First, uint64_t Second = 0);
+// Null if that is not possible, or the process ends.
+ThreadContext* StartThread(uint64_t Routine, uint64_t First, uint64_t Second = 0, bool Suspended = false);
 // Waits like WaitForSingleObject; ends early when the program does.
 uint32_t WaitFor(uint32_t Count, const HANDLE* Handles, bool All, uint32_t Milliseconds);
 void WaitForEnd();
