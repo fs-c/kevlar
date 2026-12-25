@@ -46,6 +46,7 @@ BACK = 0x5A5A5A5A0000  # where a function returns to
 STEPS, LONGEST = 200_000, 3  # blocks and seconds of one run
 VOLATILE = [r for r in GENERAL if r not in CALLEE_SAVED]
 REGISTER = {name: getattr(ux, f"UC_X86_REG_{name.upper()}") for name in GENERAL + ["rsp"] + XMM}
+SKIPPED = {"xsetbv", "clac", "stac", "wbinvd", "invd"}  # instructions that do nothing which a run would show, and that Unicorn may not run
 OUTSIDE = "outside"  # of the image
 
 
@@ -57,6 +58,11 @@ def number(rng):
     """A value as programs have them: seldom any 64 bits."""
     return rng.choice((lambda: 0, lambda: 1, lambda: rng.randrange(0x100), lambda: rng.randrange(0x100), lambda: rng.getrandbits(32),
                        lambda: 2**64 - 1 - rng.randrange(0x100), lambda: rng.getrandbits(64)))()
+
+
+def whole(address):
+    """An address that Unicorn gives a hook: of one of the kernel it has the low 52 bits."""
+    return address | 0xFFF << 52 if address >> 51 == 1 else address
 
 
 class RunMemory(Memory):
@@ -81,19 +87,26 @@ class RunMemory(Memory):
         def unmapped(uc, access, address, size, value, data):
             self.again = True
             for page in range(address & ~(PAGE - 1), address + size, PAGE):
-                inside = 0 <= page - self.image.base < len(self.image.data)
+                full = whole(page)
+                inside = 0 <= full - self.image.base < len(self.image.data)
                 if not inside and access == 21:  # UC_MEM_FETCH_UNMAPPED: Run.leave goes on from there
                     return False
-                if 1 << 47 <= page < 0xFFFF800000000000:
+                if 1 << 47 <= full < 0xFFFF800000000000:
                     return False
                 try:
                     uc.mem_map(page, PAGE, UC_PROT_ALL if inside else UC_PROT_READ | UC_PROT_WRITE)
                 except UcError:
                     continue  # mapped already, by the first part of this access
-                uc.mem_write(page, self.page(page))
+                uc.mem_write(page, self.page(full))
             return True
 
         uc.hook_add(UC_HOOK_MEM_UNMAPPED, unmapped)
+
+    def read(self, uc, address):
+        try:
+            return uc.mem_read(address & (1 << 52) - 1, 1)[0]
+        except UcError:
+            return self.page(whole(address) & ~(PAGE - 1))[address % PAGE]
 
 
 class Known:
@@ -125,7 +138,7 @@ class Known:
             at, size = block
             end, insn = at + size, None
             while at < end and (insn := self.image.insn(at)):
-                if insn.mnemonic in lift.HELPERS or insn.mnemonic in LEAVES or insn.mnemonic == "smsw" or semantics.special_move(insn):
+                if insn.mnemonic in lift.HELPERS or insn.mnemonic in SKIPPED or insn.mnemonic in LEAVES or insn.mnemonic == "smsw" or semantics.special_move(insn):
                     self.special[self.image.base + at] = insn
                 at += insn.size
             if insn and insn.mnemonic.startswith(("j", "loop")):
@@ -142,6 +155,7 @@ class Run:
     def __init__(self, known, state, memory, seed, steps=STEPS):
         self.known, self.image, self.steps, self.rng = known, known.image, steps, random.Random(seed)
         self.targets, self.sides = collections.defaultdict(collections.Counter), collections.defaultdict(collections.Counter)
+        self.came = set()  # (address, size) of the blocks that ran
         self.end, self.until = None, time.time() + LONGEST  # why it ended, and when it has to
         self.block = None  # (address, size) of the block that runs
         self.inside = None  # (address, rsp) that a callee returns to, while it runs, and what it has to keep, or None
@@ -192,6 +206,7 @@ class Run:
             uc.emu_stop()
             return
         self.block = rva, size
+        self.came.add(self.block)
         self.known.last(self.block)
         self.steps -= 1
         if len(self.known.special) > len(self.special):
@@ -215,7 +230,7 @@ class Run:
             name = insn.raw.reg_name(operand.reg)
             wide = lift.PARENT.get(name, name) if operand.size == 4 else name
             uc.reg_write(getattr(ux, f"UC_X86_REG_{wide.upper()}"), CR0 & (1 << 8 * operand.size) - 1)
-        else:
+        elif insn.mnemonic not in SKIPPED:
             run_helper(uc, insn)
         self.memory.again = True
         uc.reg_write(ux.UC_X86_REG_RIP, address + insn.size)

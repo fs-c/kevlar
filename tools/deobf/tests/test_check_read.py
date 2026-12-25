@@ -74,6 +74,13 @@ def test_what_is_above_the_frame_is_the_callers(program):
     assert "u64 arg5, u64 arg6)" in text and "arg6 + arg5" in text and "*(u64 *)(rsp_at_entry + 0x80) = rcx;" in text
 
 
+def test_a_local_in_the_space_for_registers(program):
+    """What is there at the start is no more known than the rest of the frame."""
+    p = program(function("f", "push rbx\n sub rsp, 0x20\n mov rbx, r8\n lea r8, [rsp + 0x48]\n call g\n mov eax, [rsp + 0x48]\n mov [rbx], eax\n xor eax, eax\n add rsp, 0x20\n pop rbx\n ret") + G)
+    ends, bad = checked(p, "f")
+    assert not bad and ends["same"] > 10
+
+
 def test_the_return_address(program):
     p = program(function("f", "sub rsp, 0x18\n mov rax, [rsp + 0x18]\n mov [rcx], rax\n add rsp, 0x18\n ret"))
     ends, bad = checked(p, "f")
@@ -106,6 +113,80 @@ def test_the_command(program, capsys):
     assert check_read.main(["--runs", "5", str(p.path), str(p.jumps)]) == 0
     assert "same" in capsys.readouterr().out
     assert json.loads(p.jumps.read_text(encoding="utf-8"))["entries"] == [p.symbols["f"]]
+
+
+RARE = """mov rax, 0x123456789
+ cmp rcx, rax
+ jne 2f
+ mov dword ptr [rdx], 1
+2:
+ cmp dword ptr [rdx + 8], 0xC0000185
+ jne 2f
+ mov dword ptr [rdx + 4], 2
+2:
+ mov r8, [rdx + 0x10]
+ cmp r8, [rip + owner]
+ jne 2f
+ cmp word ptr [rdx + 0x18], 0x5A4D
+ jne 2f
+ mov dword ptr [rdx + 0x20], 3
+2:
+ xor eax, eax
+ ret"""
+
+
+@pytest.mark.parametrize("line", [None, "store i32 1,", "store i32 2,", "store i32 3,"])
+def test_what_only_rare_values_reach_is_checked(program, monkeypatch, line):
+    """No random argument is 0x123456789: a store after such a comparison could be lost unnoticed."""
+    p, real, missed = program(function("f", RARE) + ".data\nowner: .quad 0\n"), read.read, []
+
+    def mistaken(*arguments):
+        reader, ir, presumed = real(*arguments)
+        assert not line or line in ir
+        return reader, ir.replace(line, "; " + line) if line else ir, presumed
+
+    monkeypatch.setattr(read, "read", mistaken)
+    path = p.directory / "f.json"
+    p.resolve("f")
+    ends, bad = check_read.check(p.image, path, p.resolve("f"), p.symbols["f"], 100, 1, p.directory, missed=missed)
+    assert bool(bad) == bool(line) and ends["same"] > 10
+    assert missed[1] > 4 and not missed[0], missed
+
+
+def test_blocks_that_did_not_run_are_told(program, capsys):
+    body = "mov eax, [rcx]\n imul eax, eax\n add eax, [rcx + 4]\n imul eax, [rcx + 8]\n cmp eax, 0x1234567\n jne 2f\n mov dword ptr [rdx], 1\n2:\n xor eax, eax\n ret"
+    p = program(function("f", body))
+    p.resolve("f")
+    assert check_read.main(["--runs", "20", "--verbose", str(p.path), str(p.jumps)]) == 0
+    out = capsys.readouterr().out
+    assert re.search(r"same; (\d) of its (?!\1)\d blocks ran\n  did not run: 0x", out), out
+
+
+SPECIAL = {
+    "cpuid": "push rbx\n mov r8, rdx\n mov eax, 1\n xor ecx, ecx\n cpuid\n mov [r8], ebx\n mov [r8 + 4], edx\n mov eax, ecx\n shr eax, 31\n pop rbx\n ret",
+    "rdtsc": "rdtsc\n shl rdx, 32\n or rax, rdx\n mov r8, rax\n lfence\n rdtsc\n shl rdx, 32\n or rax, rdx\n sub rax, r8\n ret",
+    "xgetbv": "xor ecx, ecx\n xgetbv\n shl rdx, 32\n or rax, rdx\n ret",
+    "rdmsr": "mov ecx, 0xC0000082\n rdmsr\n shl rdx, 32\n or rax, rdx\n ret",
+    "wbinvd": "mov [rcx], rdx\n wbinvd\n mov eax, 1\n ret",
+}
+
+
+@pytest.mark.parametrize("printed", [False, True])
+@pytest.mark.parametrize("name", SPECIAL)
+def test_instructions_with_made_up_results(program, name, printed):
+    ends, bad = checked(program(function("f", SPECIAL[name])), "f", printed=printed)
+    assert not bad and ends["same"] > 10, ends
+
+
+def test_a_clock_is_read_twice(program):
+    """A difference of two reads of the system time was 0: LLVM takes both to give the same."""
+    body = "mov r8, 0xFFFFF78000000014\n mov r9, [r8]\n mov ecx, 100\n2:\n pause\n dec ecx\n jne 2b\n mov rax, [r8]\n sub rax, r9\n ret"
+    p = program(function("f", body))
+    text = p.shown("f")
+    assert text.count("0xfffff78000000014") >= 2 and "return 0;" not in text, text
+    for printed in (False, True):
+        ends, bad = checked(p, "f", printed=printed)
+        assert not bad and ends["same"] > 10
 
 
 PRINTED = "push rbx\n sub rsp, 0x20\n mov rbx, rcx\n call g\n test eax, eax\n je 3f\n xor ecx, ecx\n2:\n mov al, [rbx + rcx]\n cmp al, 0xe3\n je 3f\n movsx eax, al\n add [rip + total], eax\n inc ecx\n cmp ecx, 8\n jb 2b\n3:\n add rsp, 0x20\n pop rbx\n ret"
@@ -172,3 +253,12 @@ def test_what_is_tested_for_failure_is_a_status(program):
     p = program(function("f", "sub rsp, 0x28\n call g\n test eax, eax\n js 2f\n call g\n mov [rip + slot], eax\n2:\n xor eax, eax\n add rsp, 0x28\n ret") + G)
     ends, bad = checked(p, "f", printed=True)
     assert not bad and ends["same"] > 10 and "NT_SUCCESS(sub_" in p.shown("f")
+
+
+@pytest.mark.parametrize("store", ["movups xmm0, [rdx]\n movups [rip + owner], xmm0", "mov eax, [rdx]\n mov [rip + owner], eax"], ids=["16", "4"])
+def test_a_store_of_another_size_to_a_global_of_a_known_type(program, monkeypatch, store):
+    """Two handles that one instruction copies were written as one."""
+    p = program(function("f", f"mov rcx, rdx\n {store}\n mov rax, [rip + owner]\n ret") + ".data\n.balign 16\nowner: .quad 1, 2\n")
+    monkeypatch.setattr(show.Printer, "__init__", lambda self, *a, real=show.Printer.__init__: (real(self, *a), self.types.update({p.symbols["owner"]: "HANDLE"}))[0])
+    ends, bad = checked(p, "f", printed=True)
+    assert not bad and ends["same"] > 10
