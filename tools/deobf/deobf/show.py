@@ -113,6 +113,9 @@ class Printer:
             if "@uninitialized" in text or "@llvm.lifetime" in text:
                 self.unset |= set(re.findall(r"^(%[\w.$-]+) = load", text))
                 continue
+            if (m := re.match(r"(%[\w.$-]+) = (?:trunc|zext) (?:nneg |nuw |nsw )*i\d+ (\S+) to ", text)) and m[2] in self.unset:
+                self.unset.add(m[1])
+                continue
             m = re.match(r"(%[\w.$-]+) = (.*)$", text)
             key = m[1] if m else f"!{block}.{len(self.blocks[block])}"
             op = parse(m[2] if m else text)

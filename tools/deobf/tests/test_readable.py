@@ -906,3 +906,20 @@ def test_a_piece_that_goes_on_in_a_known_function_calls_it(program, tmp_path):
     names = {p.symbols["memmove"]: "memmove"}
     ends, bad = check_read.check(p.image, p.jumps, jumps, p.symbols["f"], 10, 1, tmp_path, printed=True, names=names, pieces=files)
     assert ends == {"same": 10}, (ends, bad)
+
+
+def test_what_is_never_written_is_not_shown_as_a_value_of_a_local():
+    ir = """@uninitialized = external constant [0 x i8]
+declare void @other(ptr)
+define void @f() {
+entry:
+  %local_8 = alloca [4 x i8], align 4
+  %v = load i64, ptr getelementptr inbounds nuw (i8, ptr @uninitialized, i64 8), align 1
+  %low = trunc i64 %v to i32
+  store i32 %low, ptr %local_8, align 4
+  call void @other(ptr %local_8)
+  ret void
+}
+"""
+    text = show.Printer(ir, "f", None, {}, {}, None).show()
+    assert "uninitialized" not in text and "other(" in text, text
