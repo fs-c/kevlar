@@ -49,7 +49,7 @@ static void OnThread(HANDLE process, HANDLE thread, BOOLEAN create) {
     }
 }
 
-// IMAGE_INFO: ImageBase at 8, ImageSize at 0x18.
+// IMAGE_INFO: Properties at 0, ImageBase at 8, ImageSize at 0x18. In an IMAGE_INFO_EX, the FILE_OBJECT follows at 0x28.
 static void OnImage(UNICODE_STRING* name, HANDLE process, UCHAR* info) {
     if ((ULONG64)process != Seen.Process) return;
     Seen.Images++;
@@ -57,6 +57,11 @@ static void OnImage(UNICODE_STRING* name, HANDLE process, UCHAR* info) {
     Seen.ImageBase = *(ULONG64*)(info + 8);
     USHORT* header = (USHORT*)Seen.ImageBase; // the program's memory is there, as the callback runs in its process
     if (*header != 0x5A4D || *(SIZE_T*)(info + 0x18) < 0x1000) DbgPrint("FAILED: the image\n");
+    UNICODE_STRING* dosName = 0; // an OBJECT_NAME_INFORMATION
+    PVOID file = *(PVOID*)(info + 0x28);
+    if (!(*(ULONG*)info & 0x400) || !EndsWith((UNICODE_STRING*)((UCHAR*)file + 0x58), L"\\watched.exe")) DbgPrint("FAILED: the file\n");
+    if (IoQueryFileDosDeviceName(file, (PVOID*)&dosName) != STATUS_SUCCESS || dosName->Buffer[1] != ':') DbgPrint("FAILED: the path\n");
+    else ExFreePoolWithTag(dosName, 0);
 }
 
 // OB_PRE_OPERATION_INFORMATION: Object at 8, ObjectType at 0x10, Parameters at 0x20 (DesiredAccess first).

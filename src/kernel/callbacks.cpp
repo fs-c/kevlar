@@ -8,6 +8,7 @@
 #include "engine/memory.h"
 #include "engine/threading.h"
 #include "exports/static_export_provider.h"
+#include "kernel/io/flt_manager.h"
 #include "kernel/ps/ps_process.h"
 
 #include <cstring>
@@ -203,12 +204,17 @@ int Callbacks::ImageLoaded(uint64_t Pid, const std::wstring& Path, uint64_t Base
     std::string Event = "loading " + std::string(Path.begin(), Path.end()) + " into process " + std::to_string(Pid);
     for (auto& R : OfKind(Kind::ImageNotify)) {
         GuestString Name(Path);
-        GuestBlock Info(0x28);                                  // IMAGE_INFO
-        uint32_t Properties = 0x40 | (KernelImage ? 0x100 : 0); // ImageAddressingMode 64 bit, SystemModeImage
-        Info.Put<uint32_t>(0x00, Properties);
-        Info.Put<uint64_t>(0x08, Base);
-        Info.Put<uint64_t>(0x18, Size);
-        Call(R, R.Routine, KernelImage ? 4 : Pid, { Name.Address, KernelImage ? 0 : Pid, Info.Address, 0 }, Event.c_str());
+        // IMAGE_INFO_EX: Size, the IMAGE_INFO that the callback gets, FileObject
+        constexpr uint64_t kInfo = 8;
+        constexpr uint32_t kAddressingMode = 3, kSystemModeImage = 0x100, kExtendedInfoPresent = 0x400;
+        GuestBlock Info(0x38);
+        uint64_t File = FilterManager::ImageObject(Path);
+        Info.Put<uint64_t>(0x00, 0x38);
+        Info.Put<uint32_t>(kInfo, kAddressingMode | (KernelImage ? kSystemModeImage : 0) | (File ? kExtendedInfoPresent : 0));
+        Info.Put<uint64_t>(kInfo + 0x08, Base);
+        Info.Put<uint64_t>(kInfo + 0x18, Size);
+        Info.Put<uint64_t>(kInfo + 0x28, File);
+        Call(R, R.Routine, KernelImage ? 4 : Pid, { Name.Address, KernelImage ? 0 : Pid, Info.Address + kInfo, 0 }, Event.c_str());
         Count++;
     }
     return Count;

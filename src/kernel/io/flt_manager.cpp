@@ -177,8 +177,9 @@ std::vector<Filter> Filters; // from the highest altitude down
 int Registrations = 0;
 uint64_t VolumeObject = 0, VolumeDeviceObject = 0, FsDeviceObject = 0;
 std::map<uint64_t, FileState> Files;
-std::map<HANDLE, uint64_t> Objects;     // the file objects of Files by handle
-std::map<std::wstring, Stream> Streams; // by the lower-case path on the volume
+std::map<HANDLE, uint64_t> Objects;      // the file objects of Files by handle
+std::map<std::wstring, uint64_t> Images; // those of ImageObject by the lower-case path on the volume
+std::map<std::wstring, Stream> Streams;  // by the lower-case path on the volume
 std::map<uint64_t, ContextRecord> Contexts;
 std::map<std::tuple<uint64_t, uint16_t, uint64_t>, uint64_t> SetContexts; // (filter, type, key) -> context
 std::map<uint64_t, OperationState> Operations;                            // by FLT_CALLBACK_DATA
@@ -1000,6 +1001,29 @@ uint64_t FilterManager::FilteredObject(HANDLE Handle) {
     if (!Object) return 0;
     Opened(Object, Handle, kUnknownAccess);
     Put<int64_t>(Object + offsetof(_FILE_OBJECT, CurrentByteOffset), Position);
+    return Object;
+}
+
+uint64_t FilterManager::ImageObject(const std::wstring& NtPath) {
+    auto Path = VirtualFs::DosPath(NtPath);
+    if (Path.size() < 3 || towupper(Path[0]) != L'C') return 0;
+    Path = Path.substr(2);
+    constexpr ACCESS_MASK kReadExecute = 0x100021;
+    constexpr ULONG kSynchronousFile = 0x60;
+    auto Now = VirtualFs::Query(NtPath);
+    std::lock_guard Guard(Lock);
+    auto& Object = Images[Lower(Path)];
+    if (Object) { // unless another file has the path by now
+        auto Then = VirtualFs::Query(Files[Object].File.Handle);
+        if (!Now || (Then && Then->Id == Now->Id)) return Object;
+    }
+    Object = NewFileObject(Path, kSynchronousFile, 0);
+    if (!Object) return 0;
+    HANDLE Handle = nullptr;
+    ULONG Information = 0;
+    if (Now && VirtualFs::Open({ .Path = NtPath, .Access = kReadExecute, .Options = kSynchronousFile }, &Handle, &Information) >= 0)
+        Opened(Object, Handle, kReadExecute);
+    Files[Object].File.IsImage = true;
     return Object;
 }
 

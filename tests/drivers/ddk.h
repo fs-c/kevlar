@@ -151,6 +151,7 @@ __declspec(dllimport) PVOID IoBuildDeviceIoControlRequest(
     ULONG Code, PVOID Device, PVOID In, ULONG InLength, PVOID Out, ULONG OutLength, BOOLEAN Internal, KEVENT*, IO_STATUS_BLOCK*);
 __declspec(dllimport) NTSTATUS IoGetDeviceObjectPointer(UNICODE_STRING*, ULONG, PVOID* File, PVOID* Device);
 __declspec(dllimport) PVOID IoGetRelatedDeviceObject(PVOID File);
+__declspec(dllimport) NTSTATUS IoQueryFileDosDeviceName(PVOID FileObject, PVOID* Information);
 __declspec(dllimport) PVOID IoGetAttachedDeviceReference(PVOID Device);
 __declspec(dllimport) PVOID IoAttachDeviceToDeviceStack(PVOID Source, PVOID Target);
 __declspec(dllimport) NTSTATUS ZwDeviceIoControlFile(

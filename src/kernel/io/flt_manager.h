@@ -45,6 +45,7 @@ struct File {
     std::wstring Path;       // on the volume: "\Users\a.txt"
     HANDLE Handle = nullptr; // of the virtual file system; null until opened
     uint64_t Stream = 0;     // FsContext: the same for every file object of the file
+    bool IsImage = false;    // from ImageObject
 };
 std::optional<File> FindFile(uint64_t FileObject);
 // The file object of a handle that an operation below opened, 0 if there is none.
@@ -52,6 +53,10 @@ uint64_t FileObjectOf(HANDLE Handle);
 // The same for operations that filters see: 0 if there are no filters, and a new one for a file on
 // C: that was opened before.
 uint64_t FilteredObject(HANDLE Handle);
+// The file object behind a loaded image, the same one for all processes. It stays, and no filter saw
+// it being opened. It has a name, but nothing to read if there is no such file; 0 for a file that is
+// not on C:.
+uint64_t ImageObject(const std::wstring& NtPath);
 void Duplicated(HANDLE Handle, HANDLE New); // another handle to the same file object, if it has one
 bool IsSynchronous(uint64_t FileObject);    // the I/O manager keeps the position, without the file system
 void SetPosition(uint64_t FileObject, int64_t Position);

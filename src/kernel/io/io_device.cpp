@@ -212,7 +212,8 @@ void* h_IoGetTopLevelIrp() { return (void*)UnicornThread::GetCurrentEthread()->T
 NTSTATUS h_IoQueryFileDosDeviceName(PVOID FileObject, PVOID* ObjectNameInformation) {
     auto HostInformation = UcPtr(ObjectNameInformation);
     if (!HostInformation) return STATUS_INVALID_PARAMETER;
-    auto Path = VirtualFs::GetPath(FileObject);
+    auto File = FilterManager::FindFile((uint64_t)FileObject);
+    auto Path = File && File->IsImage ? L"C:" + File->Path : VirtualFs::GetPath(FileObject);
     if (Path.empty()) return STATUS_OBJECT_NAME_NOT_FOUND;
 
     // OBJECT_NAME_INFORMATION: a UNICODE_STRING followed by its text. The caller frees it.
