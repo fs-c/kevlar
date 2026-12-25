@@ -266,7 +266,7 @@ class Original(trace.Run):
         if self.keeps is not None:
             back, rsp, _ = self.inside
             self.inside = None
-            if self.callees.reader.names.get(to if to in self.image.imports else rva, "").split("!")[-1] in reading.HIDDEN:
+            if self.callees.reader.names.get(to if to in self.image.imports else rva, "").split("!")[-1] in reading.HIDDEN or self.image.is_stack_probe(rva):
                 self.keeps = lift.REGISTERS
             else:
                 self.calls.append((insn.rva, target, self.given(rsp - 8)))

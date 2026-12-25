@@ -78,13 +78,13 @@ class Summaries:
         """The registers that the callee at rva gives back as it found them, on every way that
         returns: (frozenset of names, why not all)."""
         found = self.in_time(rva, lambda: self.answer("preserved", rva, self.prove_preserved, frozenset()), (frozenset(CALLEE_SAVED), TOO_LONG))
-        if rva in self.given_up:
+        if rva in self.given_up and not self.image.is_stack_probe(rva):
             self.assumed.add(rva)
         return found
 
     def in_time(self, rva, ask, otherwise):
         """The answer to a question about a callee, or otherwise, where that took too long now or before."""
-        if rva in self.given_up:
+        if rva in self.given_up and not self.image.is_stack_probe(rva):
             return otherwise
         if self.asking or self.patience is None:  # those that a callee calls count as part of it
             return ask()
@@ -102,6 +102,8 @@ class Summaries:
 
     def on_stack(self, rva):
         """How many arguments the callee at rva takes, if it reads some from the stack, else 0, or None (abi.on_stack)."""
+        if self.image.is_stack_probe(rva):
+            return 0
         resolver, _ = self.explore(rva) if rva not in self.given_up else (None, TOO_LONG)
         return resolver and abi.on_stack(resolver, rva)
 
@@ -132,6 +134,8 @@ class Summaries:
         return frozenset(kept), None if kept == set(KEPT) else f"not {', '.join(sorted(set(KEPT) - kept))}"
 
     def answer(self, question, rva, prove, unknown=False):
+        if self.image.is_stack_probe(rva):
+            return frozenset(KEPT) if question == "preserved" else True, None
         key = (question, rva)
         if key not in self.known:
             self.known[key] = (unknown, "calls itself")  # while it is looked at
@@ -359,6 +363,8 @@ def reads(self, rva):
     """(R, L) for the callee at rva, as frozensets of names (see the module), or None where they
     are not known: a jump on a returning way not proven, a call to a place that is not known or
     whose reads are not known, or an instruction that lift does not run."""
+    if self.image.is_stack_probe(rva):
+        return frozenset({"rax"}), frozenset({"rax"})  # how much of the stack it touches
     if rva in self.given_up:
         return None
     if rva in self.read:

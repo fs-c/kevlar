@@ -279,3 +279,41 @@ def test_what_was_found_is_written_whenever_the_time_runs_out(program):
         analysis.save(resolver, file)
         analysis.load(p.image, file)
     assert late == {True, False}
+
+
+PROBE = """sub rsp, 0x10
+ mov [rsp], r10
+ mov [rsp + 8], r11
+ xor r11, r11
+ lea r10, [rsp + 0x18]
+ sub r10, rax
+ cmovb r10, r11
+ mov r11, gs:[0x10]
+ cmp r10, r11
+ jae 2f
+ and r10w, 0xf000
+1: lea r11, [r11 - 0x1000]
+ mov byte ptr [r11], 0
+ cmp r10, r11
+ jne 1b
+2: mov r10, [rsp]
+ mov r11, [rsp + 8]
+ add rsp, 0x10
+ ret"""
+
+
+@pytest.mark.parametrize("body, known", [(PROBE, True), (PROBE.replace("mov r11, [rsp + 8]", "mov rax, [rsp + 8]"), False)], ids=["the same", "another"])
+def test_the_probe_of_a_large_frame_changes_nothing(program, body, known):
+    """What it does to rax is not proven, as its loop ends where Windows says that the stack does. Where it is not
+    known, rsp is not after `sub rsp, rax`, nor where the function returns to."""
+    large = "push rbx\n mov eax, 0x8e20\n call probe\n sub rsp, rax\n lea rbx, [rip + there]\n mov [rsp + 0x20], rcx\n jmp rbx\nthere:\n mov rax, [rsp + 0x20]\n lea rax, [rax + 5]\n add rsp, 0x8e20\n pop rbx\nend: ret"
+    p = program(function("f", large) + function("probe", body))
+    assert p.image.is_stack_probe(p.symbols["probe"]) == known and not p.image.is_stack_probe(p.symbols["f"])
+    if not known:
+        return
+    resolver = Resolver(p.image, 500)
+    resolver.given_up = {p.symbols["probe"]}  # as a file from before says
+    resolver.explore([p.symbols["f"]])
+    assert resolver.facts[p.symbols["there"]].rsp == -0x8e28
+    text = p.shown("f")
+    assert "return rcx + 5;" in text and "probe" not in text and "sub_" not in text.split("{", 1)[1], text

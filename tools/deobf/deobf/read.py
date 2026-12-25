@@ -138,7 +138,7 @@ class Reader(lift.Function):
                 v = self.value()
                 self.emit(f"{v} = load i64, ptr %slot.rax")
                 name, arguments, rva = "call_indirect", (v, self.site), None
-        if self.names.get(rva) in HIDDEN:
+        if self.names.get(rva) in HIDDEN or rva is not None and self.image.is_stack_probe(rva):
             return
         if rva in self.pieces:
             v = self.value()

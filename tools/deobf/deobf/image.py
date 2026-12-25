@@ -29,6 +29,15 @@ class Insn:
         return self.image.detail(self.rva)
 
 
+# The instructions of __chkstk, with where in it a jump goes.
+STACK_PROBE = (
+    ("sub", "rsp, 0x10"), ("mov", "qword ptr [rsp], r10"), ("mov", "qword ptr [rsp + 8], r11"), ("xor", "r11, r11"), ("lea", "r10, [rsp + 0x18]"),
+    ("sub", "r10, rax"), ("cmovb", "r10, r11"), ("mov", "r11, qword ptr gs:[0x10]"), ("cmp", "r10, r11"), ("jae", 0x40), ("and", "r10w, 0xf000"),
+    ("lea", "r11, [r11 - 0x1000]"), ("mov", "byte ptr [r11], 0"), ("cmp", "r10, r11"), ("jne", 0x30), ("mov", "r10, qword ptr [rsp]"),
+    ("mov", "r11, qword ptr [rsp + 8]"), ("add", "rsp, 0x10"), ("ret", ""),
+)
+
+
 class Image:
     def __init__(self, path):
         pe = pefile.PE(path, fast_load=True)
@@ -149,6 +158,21 @@ class Image:
             inside = lambda rva: any(start < rva < start + size for start, size in listed.items())
             self.helpers_found = {to for to, sites in counted.items() if len(sites) > 1 and not inside(to) and self.insn(to)}
         return self.helpers_found
+
+    def is_stack_probe(self, rva):
+        """Whether __chkstk of Microsoft's compiler is there, which a function with a large frame calls with its size in
+        rax before `sub rsp, rax`. It changes no register, and touches only what is below rsp, a page at a time: that
+        cannot be proven, as it rests on what Windows keeps at gs:[0x10], the end of the stack."""
+        at, start = rva, rva
+        for mnemonic, operands in STACK_PROBE:
+            insn = self.insn(at)
+            if insn is None or insn.mnemonic != mnemonic:
+                return False
+            to = operands if isinstance(operands, str) else f"{start + operands:#x}"
+            if insn.raw.op_str != to:
+                return False
+            at += insn.size
+        return True
 
     def is_first_code(self, rva):
         """Whether it is in the first section of code: the driver's own, before what a protector adds."""
