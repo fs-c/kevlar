@@ -124,6 +124,7 @@ class Printer:
         self.result_below = m[1] if (m := re.match(r"define [^@]*range\(i64 0, (\d+)\)", lines[0])) else None
         self.blocks, self.ops, self.where, self.ends = {}, {}, {}, {}
         self.strict = False  # for compiled.py: with what a compiler needs to know, and a reader does not
+        self.in_range = set()  # sums and the like that LLVM knows not to go past the bits of their type
         self.unset = set()  # what is loaded from the stack before anything is written there
         block = "entry"
         lines = iter(lines)
@@ -154,6 +155,8 @@ class Printer:
             if op.kind == "raw" and (a := re.match(r"alloca \[(\d+) x i8\]", op.extra)):
                 op = Op("local", "ptr", (), int(a[1]))
             self.ops[key] = op
+            if re.match(r"\w+ (?:nsw )?nuw ", m[2] if m else ""):
+                self.in_range.add(key)
             self.where[key] = block, len(self.blocks[block])
             self.blocks[block].append(key)
         self.statuses()
@@ -905,8 +908,8 @@ class Printer:
         if op.kind in ("ptrtoint", "inttoptr", "freeze", "bitcast"):
             return (self.pointer(op.args[0]), 9) if op.kind == "ptrtoint" else self.value(op.args[0])
         if op.kind == "zext":
-            of = self.ops.get(op.args[0])  # what a shift moves out of 16 bits stays in an int of C
-            if of and op.args[0] in self.inline and op.extra in ("i8", "i16") and of.kind == "binary" and of.extra == "shl" and not self.fits(of, int(op.extra[1:])):
+            of = self.ops.get(op.args[0])  # what goes past 16 bits stays in an int of C
+            if of and op.args[0] in self.inline and op.extra in ("i8", "i16") and of.kind == "binary" and op.args[0] not in self.in_range and not (of.extra == "shl" and self.fits(of, int(op.extra[1:]))):
                 return f"(u{op.type[1:]})" * self.strict + self.exact(op.args[0], 11, op.extra), 11
             if self.strict and op.extra != "i1":  # u32 * 8 is a u32 in C
                 return f"(u{op.type[1:]}){self.text(op.args[0], 11, op.extra)}", 11

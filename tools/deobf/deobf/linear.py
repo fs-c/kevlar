@@ -310,7 +310,7 @@ class Expressions:
                 seen.add(every[v])
         same = set()
         for v, seen in compared.items():
-            if len(seen) == 1 and not self.random(v) and not self.constant(v):
+            if len(seen) == 1 and not self.settled(v):
                 other = self.flipped(v, seen.pop(), rng)
                 if other is None:
                     same.add(v)
@@ -324,6 +324,11 @@ class Expressions:
             self.set_free(set())
             return again and self.sum_of_kept(again, (constant, {v: f for v, f in factors.items() if f}))
         return constant, {v: f for v, f in factors.items() if f}
+
+    def settled(self, v):
+        """Whether a comparison that came out the same for all values tried is taken to do so always. One of
+        nothing but the stack pointer is: no function does something else for a certain one."""
+        return self.random(v) or all(STACK in self.definitions.get(w, "") for w in self.order(v)[1]) or self.constant(v)
 
     def constant(self, v):
         """Whether a condition is the same for all values of the few bits that it depends on."""
@@ -355,7 +360,7 @@ class Expressions:
             if all(len(values) == 2 for values in seen.values()):
                 return []
         for v, values in seen.items():
-            if len(values) == 1 and not self.random(v) and not self.constant(v):
+            if len(values) == 1 and not self.settled(v):
                 other = self.flipped(v, *values, rng, cut)
                 if other is None:
                     return None

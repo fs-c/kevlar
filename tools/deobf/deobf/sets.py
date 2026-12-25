@@ -3,7 +3,7 @@
 The protector writes `x != 0` as the sign of `(x > 63 ? 0 : x >> min(x, 63)) - x | x`, and `x == 4 || x == 8`
 as `(x - 4 & -5) == 0`. conditions() looks for a value that all of a condition goes through, tries
 the condition with values of it: numbers in the condition and around them, sums of two, powers of two,
-random ones. If it is the other way for a few of them only, it is a comparison with those; if it
+random ones, and all of up to 16 bits. If it is the other way for a few of them only, it is a comparison with those; if it
 changes once from the lowest to the highest, with or without sign, it is a bound. What this finds holds for
 all values that were tried: a test, and no proof. So it is only for conditions of that one value, without
 products that mix its bits, and of single bits, for each case: of another value, or of a hash, a part that holds for few would go unseen.
@@ -39,7 +39,7 @@ def cuts(expressions, root):
                     below.append(o)
         level = below
         for v in below:
-            if expressions.width_of(v) in (8, 32, 64):
+            if expressions.width_of(v) in (8, 16, 32, 64):
                 operations, bits = [], []
                 for w in expressions.order(root, (v,))[0]:
                     of = [o for o in expressions.parse(w)[1] if o.startswith("%")]
@@ -142,7 +142,7 @@ def asked(expressions, root, v, n, operations, bits):
 def asks(holds, order, n):
     """("in", numbers, whether it is so for these), or an operator of icmp with one, or "range" with the
     first and the one after the last, or None where it is none of these: of a condition, by the numbers to try."""
-    results = {x: holds(x) for x in (range(256) if n == 8 else order)}
+    results = {x: holds(x) for x in (range(2**n) if n <= 16 else order)}
     order = sorted(results)
     true, false = [x for x in order if results[x]], [x for x in order if not results[x]]
     # A number that was tried can stand for many that were not: `(u32)x == 5` is so for 5 and 2**32 more.

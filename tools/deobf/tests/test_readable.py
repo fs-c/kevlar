@@ -1171,3 +1171,54 @@ b_3:
     ir = ir.replace("  br label %b_3\n\nb_2", "  %n77 = and i64 %n, 77\n  br label %b_3\n\nb_2")
     out, changed = linear.masks(ir, "f")
     assert bool(changed) == known and bool(re.search(r"%r = xor i64 %bits\S+, -?81985529216486\d+$", out, re.M)) == known, out
+
+
+def test_a_range_of_16_bits_that_is_hidden(program):
+    """The build numbers that 0x12941 knows: 7600 to 18962."""
+    body = "mov eax, 0x1daf\n sub ax, cx\n lea edx, [rcx - 0x4a13]\n and ax, dx\n shr ax, 15\n movzx eax, ax\n test eax, eax\n je 1f\n mov eax, 7\n ret\n1: mov eax, 9\n ret"
+    text = program(function("f", body)).shown("f")
+    assert re.search(r"v1 < 0x1db0 \|\| v1 > 0x4a12", text), text
+
+
+def test_addresses_of_the_stack_need_no_doubts():
+    """In 0x16dd they are hidden by comparisons that hold for no stack pointer."""
+    ir = """declare i64 @at_entry.i64(i64)
+@ram = external global [0 x i8]
+define void @f(i64 %rcx) {
+entry:
+  %s = call i64 @at_entry.i64(i64 15)
+  %a = add i64 %s, -104
+  %t = trunc i64 %a to i16
+  %u = sext i16 %t to i32
+  %v = lshr i32 %u, 7
+  %w = and i32 %v, 3
+  %c = icmp eq i32 %w, 9
+  %d = select i1 %c, i64 77, i64 0
+  %n = xor i64 %a, -1
+  %e = mul i64 %a, 5
+  %f = mul i64 %n, 4
+  %g = add i64 %e, %f
+  %h = add i64 %g, %d
+  %p = getelementptr i8, ptr @ram, i64 %h
+  store i64 %rcx, ptr %p, align 1
+  ret void
+}
+"""
+    out, changed = linear.simplify(ir, "f")
+    assert changed and "-108" in out and "77" not in out.split("%h = ")[1], out
+
+
+@pytest.mark.parametrize("flag, shown", [("", "(u8)((u8)rcx - 0x44)"), ("nuw ", "(u8)rcx - 0x44")])
+def test_arithmetic_of_bytes_that_goes_below_0(flag, shown):
+    """In C it is done as int: `x | (u8)y - 0x44` was all ones above the byte."""
+    ir = f"""define i64 @f(i64 %rcx, i64 %rdx) {{
+entry:
+  %x = and i64 %rdx, -256
+  %a = trunc i64 %rcx to i8
+  %b = add {flag}i8 %a, -68
+  %z = zext i8 %b to i64
+  %o = or disjoint i64 %x, %z
+  ret i64 %o
+}}
+"""
+    assert f"| {shown};" in show.Printer(ir, "f").show()
