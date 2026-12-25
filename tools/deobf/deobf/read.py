@@ -23,6 +23,7 @@ from .image import Image, direct_target
 from .semantics import CALLEE_SAVED, FLAGS, GENERAL, IMPORTS
 
 HIDDEN = {"__security_check_cookie", "__chkstk"}  # calls that say nothing of what the function is for, and keep all registers
+PE = Path(__file__).parent.parent / "include" / "pe.h"
 ROUNDS = 8  # of moving the stack to locals
 ATTEMPTS = 8  # at finding what is on the stack
 ARGUMENTS = ("rcx", "rdx", "r8", "r9")
@@ -244,7 +245,7 @@ class Reader(lift.Function):
         self.inside, self.number = True, self.entry << 20  # numbers that no other has: they tell what calls leave
         parameters = ", ".join(f"ptr {self.slot(r)[0]}" for r in lift.REGISTERS)
         return [f"define internal void @piece_{self.entry:x}({parameters}) alwaysinline {{", "entry:", "  %rsp.entry = load i64, ptr %slot.rsp", "  %state = alloca [4096 x i8]",
-                f"  br label %b_{self.entry:x}", *self.body(), "returned:", "  ret void", "unknown:", "  call void @unexpected_target(ptr %state)", "  unreachable", "}"]
+                f"  br label %b_{self.entry:x}", *self.body(), "returned:", "  ret void", "unknown:", "  unreachable", "}"]
 
     def for_reading(self):
         """The IR."""
@@ -264,9 +265,9 @@ class Reader(lift.Function):
         self.emit("%state = alloca [4096 x i8]")
         declared = {d.split("(")[0]: d.replace(" noinline ", " alwaysinline ") for d in sorted(self.declared)}.values()
         return "\n".join([
-            "@ram = external global [0 x i8]", *declared, "declare void @lift_failed(ptr, i64)", "declare void @unexpected_target(ptr)",
+            "@ram = external global [0 x i8]", *declared, "declare void @lift_failed(ptr, i64)",
             f"define i64 @sub_{self.entry:x}({', '.join(f'i64 %{r}' for r in ARGUMENTS)}) {{", "entry:", *self.lines,
-            f"  br label %b_{self.entry:x}", *body, "unknown:", "  call void @unexpected_target(ptr %state)", "  unreachable", "}", *pieces]) + "\n"
+            f"  br label %b_{self.entry:x}", *body, "unknown:", "  unreachable", "}", *pieces]) + "\n"
 
     def jumps_here(self):
         return list(self.blocks())
@@ -347,7 +348,7 @@ def consistent(start, name, callees=None, image=None):
 
 def settle(ir, name, presumed, spare, doubts=None, callees=None, image=None):
     """The IR after the steps that make room for each other, until none changes it."""
-    steps = (lambda ir: locals.to_frame(ir, name, RSP, doubts), lambda ir: locals.reloads(ir, name, RSP), lambda ir: parts.joined(ir, name),
+    steps = (lambda ir: locals.to_frame(ir, name, RSP, doubts), lambda ir: locals.reloads(ir, name, RSP), lambda ir: parts.joined(ir, name), lambda ir: parts.doubled(ir, name),
              lambda ir: sets.conditions(ir, name), lambda ir: junk.tests(ir, name, presumed, spare), lambda ir: tables.choices(ir, name),
              lambda ir: calls.apart(ir, name, callees or {}), lambda ir: adders.sums(ir, name),
              lambda ir: adders.copies(ir, name), lambda ir: adders.shuffled(ir, name), lambda ir: linear.simplify(ir, name),
@@ -363,8 +364,8 @@ def settle(ir, name, presumed, spare, doubts=None, callees=None, image=None):
 
 def finish(ir, name, presumed, spare):
     """The IR with local variables in place of the frame, and without what they leave of no use."""
-    steps = (lambda ir: locals.split(ir, name, RSP), lambda ir: locals.unread(ir, name), lambda ir: lifetimes.apart(ir, name), lambda ir: linear.simplify(ir, name), lambda ir: linear.masks(ir, name), lambda ir: junk.tests(ir, name, presumed, spare),
-             lambda ir: junk.arguments(ir, name), lambda ir: junk.result(ir, name), lambda ir: junk.low_byte(ir, name, presumed), lambda ir: junk.choices(ir, name), lambda ir: sets.conditions(ir, name), lambda ir: tables.choices(ir, name), lambda ir: linear.comparisons(ir, name),
+    steps = (lambda ir: locals.split(ir, name, RSP), lambda ir: constants.unrolled(ir, name), lambda ir: locals.unread(ir, name), lambda ir: lifetimes.apart(ir, name), lambda ir: linear.simplify(ir, name), lambda ir: linear.masks(ir, name), lambda ir: junk.tests(ir, name, presumed, spare),
+             lambda ir: junk.arguments(ir, name), lambda ir: junk.unset(ir, name), lambda ir: junk.result(ir, name), lambda ir: junk.low_byte(ir, name, presumed), lambda ir: junk.choices(ir, name), lambda ir: sets.conditions(ir, name), lambda ir: tables.choices(ir, name), lambda ir: linear.comparisons(ir, name),
              lambda ir: proved.simplify(ir, name))
     return run(ir, steps * 3, len(steps))
 
@@ -526,7 +527,7 @@ def main(argv=None):
         names, types = load_names(args.names)
         names = {**image.imports, **names}
         guessed = [guess for path in args.guesses for guess in guesses.load(path.read_text(encoding="utf-8"))]
-        fields = {k: v for path in args.structs for k, v in structs.load(path.read_text(encoding="utf-8")).items()}
+        fields = {k: v for path in (PE, *args.structs) for k, v in structs.load(path.read_text(encoding="utf-8")).items()}
     except (OSError, ValueError, pefile.PEFormatError) as error:
         print(error, file=sys.stderr)
         return 2
@@ -561,10 +562,20 @@ def goes_through(image, rva):
 def pointers(image, ir):
     """{site: the RVA of the global, or import table slot, that the target of a computed call is loaded from}"""
     definitions, out = dict(abi.DEFINITION.findall(ir)), {}
-    for value, site in re.findall(r'@(?:call_pointer|jump_unresolved)\(i64 (\S+), i64 (\d+)', ir):
+
+    def sites(v, seen=()):  # LLVM joins calls that differ in nothing else
+        if v.isdecimal():
+            return {int(v)}
+        e = "" if v in seen else definitions.get(v, "")
+        ways = re.findall(r"i64 ([^\s,]+)", e) if e.startswith("select ") else re.findall(r"\[ (\S+), %", e) if e.startswith("phi ") else ()
+        return set().union(*(sites(w, (*seen, v)) for w in ways))
+
+    for value, at in re.findall(r'@(?:call_pointer|jump_unresolved)\(i64 (\S+), i64 ([^\s,)]+)', ir):
         load = abi.LOAD.match(definitions.get(value, ""))
         slot = int(value) - IMPORTS if value.isdecimal() else None  # what an import table slot holds, in the lift
-        out.setdefault(int(site), set()).add(int(load.group(1)) - image.base if load else slot if slot in image.imports else None)
+        found = (int(load.group(1)) - image.base if load else slot if slot in image.imports else None)
+        for site in sites(at):
+            out.setdefault(site, set()).add(found)
     return {site: where.pop() for site, where in out.items() if len(where) == 1 and None not in where}
 
 

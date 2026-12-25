@@ -57,6 +57,39 @@ class Data:
         return (found[0], values) if values and None not in values else None
 
 
+def unrolled(ir, name):
+    """(the IR with loops that only change constants in a local variable marked for LLVM to work out,
+    how many): text that is not written as it is, but as its complement, say."""
+    before, lines, after = split_function(ir, name)
+    addresses, blocks, at = Addresses(lines, "\0"), {}, "entry"
+    for number, line in enumerate(lines):
+        if m := re.match(r"([\w.$-]+):", line):
+            at = m[1]
+        blocks.setdefault(at, []).append(number)
+    own = {v for v, e in addresses.definitions.items() if e.startswith("alloca ")} | {"%frame"}  # which Addresses takes the others to be parts of
+    tag, notes = next(SERIAL), []
+    for block, numbers in blocks.items():
+        last = next((n for n in numbers if re.match(r"\s+br i1 ", lines[n])), None)
+        if last is None or f"%{block}" not in re.findall(r"label (%[\w.$-]+)", lines[last]) or "!llvm.loop" in lines[last]:
+            continue
+        text = [lines[n] for n in numbers]
+        places = [re.search(r"\bptr ([^\s,]+)", line)[1] for line in text if re.search(r" = load | store ", line)]
+        starts = [m[1] for line in text if " = phi " in line for m in re.finditer(r"\[ (\S+), %([\w.$-]+) \]", line) if m[2] != block]
+        if not any(" store " in line for line in text) or any(" call " in line for line in text) or not all(re.fullmatch(r"-?\d+", v) for v in starts):
+            continue
+        if not all(addresses.pointer(p)[0] in own for p in places) or not any(written_there(lines[:numbers[0]], addresses, addresses.pointer(p)[0]) for p in places):
+            continue
+        number = 90000 + 10 * tag + len(notes)
+        lines[last] = re.sub(r"(, !.*)?$", f", !llvm.loop !{number}", lines[last], count=1)
+        notes.append(f"!{number} = distinct !{{!{number}, !{{!\"llvm.loop.unroll.full\"}}}}\n")
+    return before + "\n".join(lines) + "\n" + after + ("\n" if notes and not after.endswith("\n") else "") + "".join(notes), len(notes)
+
+
+def written_there(lines, addresses, base):
+    """Whether constants are written to a local variable."""
+    return any((m := re.match(r"\s+store i\d+ -?\d+, ptr (%[\w.$-]+)", line)) and addresses.pointer(m[1])[0] == base for line in lines)
+
+
 def loads(ir, name, image):
     """(the IR with constant data in place of loads from it, how many)"""
     before, lines, after = split_function(ir, name)

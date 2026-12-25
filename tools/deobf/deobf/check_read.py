@@ -49,7 +49,7 @@ PASSED = tuple(getattr(ux, f"UC_X86_REG_{r}") for r in ("RDI", "RSI", "RDX", "RC
 ARGUMENTS = ("rcx", "rdx", "r8", "r9")
 STOPS = ("jump_unresolved", "unexpected_target", "lift_failed")  # it is not known what comes then
 TRAPS = {"__debugbreak": "int3", "__fastfail": "int", **{f"x86_{name}": name for name in ("int", "int1", "ud2")}}  # a run ends there
-QUIET = ("touches_locals",)
+QUIET = ("touches_locals", "x86_df", "x86_lfence", "x86_mfence", "x86_sfence", "x86_pause")  # nothing to see in a run
 RUNTIME = """
 @uninitialized = constant [65536 x i8] c"{}"
 define ptr @memcpy(ptr %to, ptr %from, i64 %n) noinline {{
@@ -251,7 +251,7 @@ def build(ir, entry, directory):
                 number = called.setdefault((name, m[2], tuple(types)), len(called))
                 line = f"{m[1]}{m[2]} @external.{number}({m[5]}){m[6]}"
         lines.append(line)
-    if odd := {name[4:] for name in outside if name.startswith("x86_") and name not in (*TRAPS, "x86_df") and re.search(rf"call .*@{re.escape(name)}\(", ir)}:
+    if odd := {name[4:] for name in outside if name.startswith("x86_") and name not in (*TRAPS, *QUIET) and re.search(rf"call .*@{re.escape(name)}\(", ir)}:
         raise Unchecked(f"it uses {', '.join(sorted(odd))}")
     text = "\n".join(line for line in lines if not line.startswith("@uninitialized"))
     text += RUNTIME + "".join(f"declare {t} @external.{n}({', '.join(types)})\n" for (_, t, types), n in called.items())
@@ -330,7 +330,7 @@ class Written:
             value = self.world.left(lift.REGISTERS[given[1]])
         elif name.startswith("set_"):
             self.results[name[4:]] = given[0]
-        elif name not in QUIET and name != "x86_df":
+        elif name not in QUIET:
             self.calls.append((name, given))
             fills(self, name, given)
             value = self.world.result(len(self.calls))

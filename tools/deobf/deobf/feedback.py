@@ -125,12 +125,18 @@ def look_reading(image, path, rva, names):
     return left, len(reader.blocks()), reader.failed, called
 
 
+def not_followed(resolver, data):
+    """{leader: targets} of the jumps that points settled by what it presumes, to code that resolve has not seen."""
+    known = {int(site, 16): jump["targets"] for site, jump in data["jumps"].items()}
+    return {leader: targets for leader, block in resolver.blocks.items() if block.kind == "jump" and (targets := known.get(block.site)) and set(targets) - resolver.blocks.keys()}
+
+
 def go_on(image, path, found, output, jobs, called=None):
     """Adds {site: targets} to a file's analysis, lets resolve go on, and writes the result."""
     old = json.loads(path.read_text(encoding="utf-8"))
     resolver = analysis.load(image, path)
     before = set(resolver.blocks)
-    changed = resolver.go_on({
+    changed = resolver.go_on(not_followed(resolver, old) | {
         leader: targets for leader, block in resolver.blocks.items()
         if block.kind == "jump" and (targets := found.get(block.site))
     }, jobs, {leader: called[block.site] for leader, block in resolver.blocks.items() if block.kind == "jump" and block.site in (called or {})})
@@ -187,7 +193,7 @@ def main(argv=None):
                     continue  # the switch of lift that no value gets past
                 print(f"round {number}: {site:#x} " + (f"goes to {' '.join(map(hex, sorted(targets)))}" if targets else "is open"))
             print(f"round {number}: {blocks} blocks, {len(failed)} not lifted, {len(left)} jumps open, {len(found)} with new targets", flush=True)
-            if not found and not called:
+            if not found and not called and not not_followed(analysis.load(image, args.output), json.loads(args.output.read_text(encoding="utf-8"))):
                 open_sites = close(args.output, left, image.base)
                 print(f"left open: {' '.join(map(hex, open_sites)) or 'none'}")
                 return int(bool(open_sites))

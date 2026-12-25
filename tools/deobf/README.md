@@ -487,6 +487,19 @@ round 1: resolve went on: 22 new blocks
 granted, so the result is for `read`, and not for `lift`. Start from a file of that function alone: in
 one with many entries, what callers of its blocks do not agree on (rsp, mostly) is unknown, and stays so.
 
+A function that `resolve` follows for a hundred blocks and more before it stops at some jump is
+better taken the other way round. Its open jumps are mostly behind branches that never go there, and
+with all of those `read` takes very long. So run `points` first, for which `--bits 24 --multi-bits 24`
+will do, and `read`. Where a jump is still open, `feedback --read --rounds 1` follows it from what
+`points` wrote, also into code behind the jumps that `points` settled, and then `points` again looks
+at the new conditions:
+
+```sh
+mise exec -- python -m deobf points --multi --bits 24 --multi-bits 24 -o points.json ../../build/driver.sys jumps.json
+mise exec -- python -m deobf feedback --read --rounds 1 --names names.tsv -o more.json ../../build/driver.sys points.json 0x6688
+mise exec -- python -m deobf points --multi --bits 24 --multi-bits 24 -o points.json ../../build/driver.sys more.json
+```
+
 ## origins
 
 Where the condition of each presumed branch comes from: lifts the function, runs `-O2`, and
@@ -734,11 +747,15 @@ LLVM IR instead.
 - `--piece FILE` has the jumps of a piece of the protector (below) that the function calls, from
   `resolve` or `points`: it is then written where it is called, in place of the call.
 - `--as FIELD=STRUCT` says what a pointer without a type leads to: `SystemBuffer=MEMORY_REQUEST`,
-  with the structure in a file of its own as another `--structs`.
+  with the structure in a file of its own as another `--structs`. The headers of images are always
+  known, from `include/pe.h`.
 
 The output starts with what it takes for granted in this function, and with the globals that it uses,
 their types, whether it writes them, and what the file has there. `--assumed FILE` writes each case,
 such as the blocks whose test is presumed to fail.
+
+Text that a function decodes on the stack, as `~` of each character, is written as text: LLVM works
+out loops that only change constants in a local.
 
 Names and types come from rules: a value has the name of the field, or of the parameter in `kernel.h`,
 that it comes from or goes to, and globals and locals have the type that these say. What needs
@@ -759,7 +776,10 @@ What it takes to be so, where `lift` would prove or check it:
 - A comparison of a hash that cannot be solved fails, if the hash is of what a call or the caller
   left in a register, or of an argument that nothing else uses; so does one of a value with a
   64-bit number without a pattern. The output's first lines list where.
-- Arithmetic that gives the same as a sum, or as a comparison, for all values tried is that.
+- Arithmetic that gives the same as a sum, or as a comparison, for all values tried is that. So a
+  hash that a condition is mixed with, and that makes no difference to it for any of them, goes.
+- A computed jump goes to one of the targets that were found.
+- The bits above an argument of 32 bits or less on the stack, which nothing writes, are 0.
 - An access whose address is not known does not touch the function's locals, unless one of the
   addresses that it is found to have in the course of simplifying is that of a local: then `read`
   starts over with it.

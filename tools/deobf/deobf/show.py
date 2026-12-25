@@ -840,6 +840,9 @@ class Printer:
         if op.kind in ("ptrtoint", "inttoptr", "freeze", "bitcast"):
             return (self.pointer(op.args[0]), 9) if op.kind == "ptrtoint" else self.value(op.args[0])
         if op.kind == "zext":
+            of = self.ops.get(op.args[0])  # what a shift moves out of 16 bits stays in an int of C
+            if of and op.args[0] in self.inline and op.extra in ("i8", "i16") and of.kind == "binary" and of.extra == "shl" and not self.fits(of, int(op.extra[1:])):
+                return f"(u{op.type[1:]})" * self.strict + self.exact(op.args[0], 11, op.extra), 11
             if self.strict and op.extra != "i1":  # u32 * 8 is a u32 in C
                 return f"(u{op.type[1:]}){self.text(op.args[0], 11, op.extra)}", 11
             return self.value(op.args[0], op.extra)
@@ -901,6 +904,11 @@ class Printer:
         if op and op.kind == "call":
             return {"BOOLEAN": 8, "NTSTATUS": 32}.get(returns(op.extra[0]), 64)
         return int(op.extra[1:]) if op and op.kind == "zext" else 64
+
+    def fits(self, op, bits):
+        """Whether a shift to the left moves nothing out."""
+        of = self.ops.get(op.args[0])
+        return op.args[1].isdigit() and of is not None and of.kind in ("zext", "icmp") and (1 if of.kind == "icmp" else int(of.extra[1:])) + int(op.args[1]) <= bits
 
     def exact(self, v, least, t, signed=True):
         """A value where it matters that arithmetic on a u8 or u16 is done as int in C."""
@@ -1035,6 +1043,10 @@ class Printer:
                 return ("" if what[0] == "u" else f"(u{bits})") + f"{what.lstrip('su') if what != 'abs' else what}({', '.join(self.signed(a, f'i{bits}') if what[0] != 'u' else self.text(a, t=f'i{bits}') for a in every)})"
             if what in ("fshl", "fshr") and op.args[0] == op.args[1]:
                 return f"rot{what[-1]}{bits}({arguments[0]}, {self.constant(op.args[2], 'i8') if op.args[2].isdigit() else arguments[2]})"
+            if what in ("fshl", "fshr") and op.args[2].isdigit() and (by := int(op.args[2]) % int(bits)):
+                left = by if what == "fshl" else int(bits) - by
+                a, b = (self.exact(v, 11, f"i{bits}") for v in op.args[:2])
+                return f"(u{bits})({a} << {self.constant(str(left), 'i8')} | {b} >> {self.constant(str(int(bits) - left), 'i8')})"
             return f"{what}{bits}({', '.join(a for a in arguments if a not in ('true', 'false'))})"
         if name == "jump_unresolved":
             return f"jump_unresolved({arguments[0]}, {arguments[1]})"
@@ -1382,16 +1394,34 @@ class Printer:
         out += [f"    {self.declared(v)};" for v in phis]
         if len(out) > 2 + len(self.taken_globals):
             out.append("")
+        body = []
         for line in indent(lines):
-            text, depth = (line, 0) if isinstance(line, str) else (line, 0)
-            if isinstance(text, str):
-                out.append(text)
-            elif text[1] in self.labels:
-                out.append(f"{text[2][:-4]}{label(text[1])}:")
-        return "\n".join([*out, "}"]) + "\n"
+            if isinstance(line, str):
+                body.append(line)
+            elif line[1] in self.labels:
+                body.append(f"{line[2][:-4]}{label(line[1])}:")
+        above, body = hoisted(body)
+        if above and out[-1]:
+            out.append("")
+        return "\n".join([*out[:-1], *above, "", *body, "}"] if above else [*out, *body, "}"]) + "\n"
 
 
 lift_arguments = ("rcx", "rdx", "r8", "r9")
+
+
+def hoisted(lines):
+    """(declarations of the variables that are declared inside a block and used after it, which
+    loops that a goto or a break leaves can have, the lines without them)"""
+    out, lines = [], list(lines)
+    for number, line in enumerate(lines):
+        m = re.match(r"( +)((?:bool|[us]\d+|[A-Z][A-Z_0-9]+) \*?)(\w+)(?= = )", line)
+        if not m or len(m[1]) == 4:
+            continue
+        end = next((n for n in range(number + 1, len(lines)) if lines[n].strip() and not lines[n].endswith(":") and len(lines[n]) - len(lines[n].lstrip()) < len(m[1])), len(lines))
+        if any(re.search(rf"\b{m[3]}\b", later) for later in lines[end:]):
+            out.append(f"    {m[2]}{m[3]};")
+            lines[number] = m[1] + line[m.start(3) :]
+    return out, lines
 
 
 def merged(lines):

@@ -22,7 +22,8 @@ from .semantics import GENERAL
 
 TRIALS = 200
 SOLVED = 8  # values for each comparison that is made to hold
-LEAST = 6  # operations that an expression has to have for this to look at it
+LEAST = 4  # operations that an expression has to have for this to look at it
+LEAST_NARROW = 6  # and one of less than 64 bits
 LEAST_ADDRESS = 3  # and an address: one that is not understood keeps all that is on the stack
 MOST_INPUTS = 10
 STACK = f"@at_entry.i64(i64 {(*GENERAL, 'rsp').index('rsp')})"
@@ -142,11 +143,11 @@ class Expressions:
         m = re.match(r"(?:tail )?(?:phi|load|call|freeze|select i1 \S+,|extractelement <\d+ x|atomicrmw (?:volatile )?\w+ ptr [^,]+,|\w+) (?:nuw |nsw |disjoint |exact |nneg )*i(\d+)\b", e)
         return 1 if e.startswith("icmp") else int(e.rsplit(" to i", 1)[1]) if " to i" in e else int(m[1]) if m else 64
 
-    def as_wide(self, v, prefix, out):
-        """An input as 64 bits."""
-        if (n := self.width_of(v)) == 64:
+    def as_wide(self, v, prefix, out, to=64):
+        """An input as 64 bits, or as many."""
+        if (n := self.width_of(v)) == to:
             return v
-        out.append(f"  {prefix}.w = zext i{n} {v} to i64")
+        out.append(f"  {prefix}.w = {'zext' if n < to else 'trunc'} i{n} {v} to i{to}")
         return f"{prefix}.w"
 
     def value(self, operations, root, given):
@@ -215,35 +216,35 @@ class Expressions:
         return out
 
     def sum(self, root, derived=()):
-        """(constant, {value: factor}) if a 64-bit value is that sum for all values tried, else None.
+        """(constant, {value: factor}) if a value is that sum for all values tried, else None.
         The values are inputs, or `derived` ones, which stand for the inputs that they come from."""
         operations, found = self.order(root)
         orders = {v: self.order(v) for v in derived}
         if not found or len(found) > MOST_INPUTS or any(not set(o[1]) <= set(found) for o in orders.values()):
             return None
-        rng, zero = random.Random(1), {v: 0 for v in found}
+        rng, zero, all_ = random.Random(1), {v: 0 for v in found}, 2 ** self.width_of(root)
 
         def at(given):
             return self.value(operations, root, given), {**given, **{v: self.value(o[0], v, given) for v, o in orders.items()}}
 
         start, values = at(zero)
-        factors = {v: (at({**zero, v: 1})[0] - start) % 2**64 for v in found if not any(v in o[1] for o in orders.values())}
+        factors = {v: (at({**zero, v: 1})[0] - start) % all_ for v in found if not any(v in o[1] for o in orders.values())}
         for v, order in orders.items():
             for number in range(TRIALS):
                 result, changed = at({**zero, **self.values(order[1], rng)})
                 by = changed[v] - values[v]
                 if by % 2 and all(changed[w] == values[w] for w in orders if w != v):
-                    factors[v] = (result - start) * pow(by, -1, 2**64) % 2**64
+                    factors[v] = (result - start) * pow(by, -1, all_) % all_
                     break
             else:
                 return None
-        constant = (start - sum(factors[v] * values[v] for v in factors)) % 2**64
+        constant = (start - sum(factors[v] * values[v] for v in factors)) % all_
         compared = {v: set() for v in operations if self.definitions.get(v, "").startswith("icmp")}
         for number in range(TRIALS):
             given = self.values(found, rng)
             every = self.values_of(operations, given)
             result, values = every[root], {**given, **{v: every[v] if v in every else self.value(o[0], v, given) for v, o in orders.items()}}
-            if result != (constant + sum(factors[v] * values[v] for v in factors)) % 2**64:
+            if result != (constant + sum(factors[v] * values[v] for v in factors)) % all_:
                 return None
             for v, seen in compared.items():
                 seen.add(every[v])
@@ -255,7 +256,7 @@ class Expressions:
                     same.add(v)
                 for number in range(8 if other else 0):
                     result, values = at({**self.values(found, rng), **other})
-                    if result != (constant + sum(factors[v] * values[v] for v in factors)) % 2**64:
+                    if result != (constant + sum(factors[v] * values[v] for v in factors)) % all_:
                         return None
         if same:
             self.set_free(same)
@@ -339,7 +340,7 @@ def simplify(ir, name):
     for line in lines:
         m = DEFINITION.match(line)
         if m is None or m[2].startswith(("getelementptr", "icmp", "phi")) or " call i64 (...) " in line or m[2].startswith("trunc"):
-            wanted += re.findall(r"i64 (%[\w.$-]+)", line) + re.findall(r"\[ (%[\w.$-]+), %", line if " phi i64 " in line else "")
+            wanted += re.findall(r"\bi(?:8|16|32|64) (%[\w.$-]+)", line) + re.findall(r"\[ (%[\w.$-]+), %", line if re.search(r" phi i(8|16|32|64) ", line) else "")
     # An address: a base and a sum that is spread over a chain of getelementptr.
     addresses, chains = Addresses(lines, "\0"), {}
     for p in dict.fromkeys(p for line in lines if " getelementptr " not in line for p in re.findall(r"ptr (?:captures\(none\) )?(%[\w.$-]+)", line)):
@@ -360,10 +361,10 @@ def simplify(ir, name):
     wanted = list(dict.fromkeys(wanted))
     for v in wanted:  # which grows
         # Where a mask or a shift is not a sum, what it is of may be one: `(size - 4 & ~4) == 0`.
-        under = re.match(r"(?:and|or|xor|shl|lshr|ashr) (?:nuw |nsw |disjoint |exact )*i64 (%[\w.$-]+), -?\d+$", expressions.definitions.get(v, ""))
+        under = re.match(r"(?:and|or|xor|shl|lshr|ashr) (?:nuw |nsw |disjoint |exact )*i(?:8|16|32|64) (%[\w.$-]+), -?\d+$", expressions.definitions.get(v, ""))
         if under and under[1] not in wanted:
             wanted.append(under[1])
-        if expressions.parse(v) is None or len(expressions.order(v)[0]) < (LEAST_ADDRESS if v.startswith("%chain.") else LEAST):
+        if expressions.parse(v) is None or len(expressions.order(v)[0]) < (LEAST_ADDRESS if v.startswith("%chain.") else LEAST if expressions.width_of(v) == 64 else LEAST_NARROW):
             continue
         shape, names = expressions.shape(v)
         if shape in SUMS:
@@ -394,13 +395,14 @@ def simplify(ir, name):
             line = f"  {m[1]} = getelementptr i8, ptr {last}, i64 {total if total < 2**63 else total - 2**64}"
         elif m and (m[1] in found or equal.get(m[1]) in found):
             constant, factors = found[m[1] if m[1] in found else equal[m[1]]]
-            last = str(constant if constant < 2**63 else constant - 2**64)
+            n = expressions.width_of(m[1]) if m[1] in found else 64
+            last = str(to_signed(constant, n))
             for number, (v, factor) in enumerate(factors.items()):
                 p = f"%sum{tag}.{m[1][1:]}.{number}"
-                v = expressions.as_wide(v, p, out)
-                out += [f"  {p}.f = mul i64 {v}, {factor if factor < 2**63 else factor - 2**64}", f"  {p} = add i64 {p}.f, {last}"]
+                v = expressions.as_wide(v, p, out, n)
+                out += [f"  {p}.f = mul i{n} {v}, {to_signed(factor, n)}", f"  {p} = add i{n} {p}.f, {last}"]
                 last = p
-            line = f"  {m[1]} = add i64 {last}, 0" if m[1] in found else re.sub(r"i64 .*", f"i64 {last}, 0", line)
+            line = f"  {m[1]} = add i{n} {last}, 0" if m[1] in found else re.sub(r"i64 .*", f"i64 {last}, 0", line)
         out.append(line)
     return before + "\n".join(out) + "\n" + after, len(found)
 
@@ -411,19 +413,21 @@ def masks(ir, name):
     before, lines, after = split_function(ir, name)
     expressions, out, changed, tag = Expressions(lines), [], 0, next(SERIAL)
     for line in lines:
-        m = re.match(r"\s+(%[\w.$-]+) = (?:or|and|xor) (?:disjoint )?i(32|64) ", line)
+        m = re.match(r"\s+(%[\w.$-]+) = (?:(?:or|and|xor|shl) (?:disjoint |nuw |nsw )*|(?:tail )?call )i(8|16|32|64) ", line)
         out.append(line)
         if not m or expressions.parse(m[1]) is None:
             continue
         (operations, inputs), n = expressions.order(m[1]), int(m[2])
-        if len(inputs) != 1 or len(operations) < 5 or expressions.width_of(inputs[0]) != n:
+        if len(inputs) != 1 or len(operations) < (2 if any("@llvm.fsh" in expressions.definitions[v] for v in operations) else 5) or expressions.width_of(inputs[0]) < n:
             continue
         rng, at = random.Random(1), lambda x: expressions.value(operations, m[1], {inputs[0]: x}) % 2**n
         flip = at(0)
         mask = at(2**n - 1) ^ flip
         tried = [*(1 << k for k in range(n)), *(rng.getrandbits(n) for _ in range(TRIALS))]
-        if all(at(x) == (x & mask) ^ flip for x in tried):
-            out[-1:] = [f"  %mask{tag}.{changed} = and i{n} {inputs[0]}, {mask}", f"  {m[1]} = xor i{n} %mask{tag}.{changed}, {flip}"]
+        wide = expressions.width_of(inputs[0])
+        if all(at(x) == (x & mask) ^ flip for x in tried) and (wide == n or all(at(x | rng.getrandbits(wide - n) << n) == (x & mask) ^ flip for x in tried)):
+            of = expressions.as_wide(inputs[0], f"%mask{tag}.{changed}", cast := [], n)
+            out[-1:] = [*cast, f"  %mask{tag}.{changed} = and i{n} {of}, {mask}", f"  {m[1]} = xor i{n} %mask{tag}.{changed}, {flip}"]
             changed += 1
     return before + "\n".join(out) + "\n" + after, changed
 
@@ -432,46 +436,135 @@ NEAR = 160  # sets of values that a comparison is tried with
 MOST_VALUES = 24  # that it may be of
 
 
+def condition(expressions, x):
+    """(operator, bits, a, b) if a condition holds where a comparison of two of the values that it is
+    computed from does, else None: of flags, or with a hash that makes no difference."""
+    operations, inputs = expressions.order(x)
+    if not LEAST_CONDITION <= len(operations) <= MOST_CONDITION or not 0 < len(inputs) <= 4:
+        return None
+    shape, names = expressions.shape(x)
+    if shape not in CONDITIONS:
+        CONDITIONS[shape] = None
+        for n in sorted({expressions.width_of(v) for v in names} - {1}):
+            if n <= 64 and (found := comparison(expressions, x, n)):
+                CONDITIONS[shape] = found[0], n, *(names.index(v) if v.startswith("%") else v for v in found[1:])
+                break
+    found = CONDITIONS[shape]
+    return found and (*found[:2], *(names[v] if isinstance(v, int) else v for v in found[2:]))
+
+
+CONDITIONS = {}  # {shape of a condition: what condition() found, by the numbers of the values}
+LEAST_CONDITION, MOST_CONDITION = 5, 400  # operations
+VIA = "%via"
+
+
+def by_way(expressions, x, homes):
+    """(block, {the one before: (operator, a, b), or whether it is so}) for the sign of a value that is
+    computed from phis of that block, and from arguments, or None."""
+    n, (operations, inputs) = expressions.width_of(x), expressions.order(x)
+    phis = [v for v in inputs if v in homes]
+    if len(operations) > 6 or len({homes[v] for v in phis}) != 1 or any(v in expressions.definitions for v in inputs if v not in homes):
+        return None
+    out, tag = {}, next(SERIAL)
+    ways = {v: {b: w for w, b in re.findall(r"\[ (\S+), %([\w.$-]+) \]", expressions.definitions[v])} for v in phis}
+    for number, block in enumerate(ways[phis[0]]):
+        named = {v: ways[v][block] for v in phis}
+        for v in operations:
+            named[v] = f"{VIA}{tag}.{number}.{v[1:]}"
+            expressions.definitions[named[v]] = re.sub(r"%[\w.$-]+", lambda m: named.get(m[0], m[0]), expressions.definitions[v])
+        root = named[x]
+        if re.fullmatch(r"-?\d+", root):
+            out[block] = bool(int(root) >> (n - 1) & 1)
+        elif found := comparison(expressions, root, n):
+            out[block] = found
+        else:
+            return None
+    return homes[phis[0]], out
+
+
+def written_out(expressions, v, done):
+    """The lines that compute a value that by_way() made up."""
+    if not v.startswith(VIA) or v in done:
+        return []
+    done.add(v)
+    return [*(line for w in re.findall(r"%[\w.$-]+", expressions.definitions[v]) for line in written_out(expressions, w, done)), f"  {v} = {expressions.definitions[v]}"]
+
+
 def comparison(expressions, x, n):
-    """(operator, a, b) if the sign of x, of n bits, is set where a is less than b, else None; for
+    """(operator, a, b) of n bits if the highest bit of x is set where a is less than b, else None; for
     `not less`, the operator is that of b and a."""
     operations, inputs = expressions.order(x)
     if len(operations) < 2 or not 0 < len(inputs) <= 4:
         return None
+    top = expressions.width_of(x) - 1
     sized = {v: expressions.width_of(v) for v in (*inputs, *operations)}
     values = [v for v in (*inputs, *operations) if v != x and sized[v] == n][:MOST_VALUES]
     numbers = {int(c) for v in operations for c in re.findall(r"(?<![\w%.])-?\d+(?![\w.])", expressions.definitions[v])}
     numbers = sorted({(m + by) % 2**n for k in numbers for m in (k, -k) for by in (-1, 0, 1)} | {0}, key=lambda k: min(k, 2**n - k))[:MOST_VALUES]
     rng, columns, signs = random.Random(1), {v: [] for v in values}, []
+    choices, rows = {v: set() for v in operations if sized[v] == 1 and v != x} if not top else {}, []
     for number in range(NEAR):
         given, pool = {}, [rng.getrandbits(64), rng.getrandbits(8), 2**63, 2 ** (n - 1), *numbers]
         about = rng.choice(pool)
         for v in inputs:
             few = expressions.choices(v)
             given[v] = (rng.choice(few) if few else rng.choice((about, about, rng.choice(pool), rng.getrandbits(64))) + rng.randrange(-2, 3)) % 2 ** sized[v]
-        found = expressions.values_of(operations, given)
-        signs.append(found[x] >> (n - 1) & 1)
+        rows.append(given)
+    rows += [{**rows[k % NEAR], v: at % 2 ** sized[v]} for v in inputs if not expressions.choices(v) for k, at in enumerate(numbers)]
+    tried = len(rows)
+    for number in itertools.count():
+        if number == tried:  # what was the same so far, but need not be
+            for v, seen in choices.items():
+                if len(seen) == 1 and (other := expressions.flipped(v, *seen, rng)):
+                    rows += [{**given, **other} for given in rows[:8]]
+        if number == len(rows):
+            break
+        found = expressions.values_of(operations, rows[number])
+        signs.append(found[x] >> top & 1)
+        for v, seen in choices.items():
+            seen.add(found[v])
         for v in values:
             columns[v].append(found[v])
     if len(set(signs)) == 1:
         return None
-    columns |= {str(to_signed(k, n)): [k] * NEAR for k in numbers}
-    for a, b in itertools.permutations(columns, 2):
+    columns |= {str(to_signed(k, n)): [k] * len(signs) for k in numbers}
+    simple = {v: k + 100 * len(expressions.order(v)[0]) for k, v in enumerate(columns)}
+    for a, b in sorted(itertools.permutations(columns, 2), key=lambda pair: simple[pair[0]] + simple[pair[1]]):
         if a.startswith("%") or b.startswith("%"):
-            for how in ("ult", "slt"):
-                less = [int(COMPARE[how](p, q, n)) for p, q in zip(columns[a], columns[b])]
-                if less == signs:
-                    return how, a, b
-                if all(p != q for p, q in zip(less, signs)):
-                    return how[0] + "ge", a, b
+            for how in ("ult", "slt") if top else ("ult", "slt", "eq"):
+                compare, first = COMPARE[how], None
+                for p, q, sign in zip(columns[a], columns[b], signs):
+                    same = int(compare(p, q, n)) == sign
+                    if first is None:
+                        first = same
+                    elif same != first:
+                        break
+                else:
+                    return how if first else {"ult": "uge", "slt": "sge", "eq": "ne"}[how], a, b
     return None
 
 
 def comparisons(ir, name):
     """(the IR with comparisons in place of the arithmetic of their flags, how many)"""
     before, lines, after = split_function(ir, name)
-    expressions, found, out, tag = Expressions(lines), {}, [], next(SERIAL)
+    expressions, found, out, tag, changed = Expressions(lines, lambda v: True), {}, [], next(SERIAL), 0
+    homes, at, late, phis, conditions, made = {}, "entry", {}, {}, {}, set()
     for line in lines:
+        if m := re.match(r"([\w.$-]+):", line):
+            at = m[1]
+        elif m := re.match(r"\s+(%[\w.$-]+) = phi ", line):
+            homes[m[1]] = at
+    for line in lines:
+        if m := re.match(r"\s+br i1 (%[\w.$-]+),|\s+%[\w.$-]+ = select i1 (%[\w.$-]+),", line):
+            v = m[1] or m[2]
+            if v not in conditions and (how := condition(expressions, v)):
+                conditions[v] = how
+    for line in lines:
+        if (m := DEFINITION.match(line)) and m[1] in conditions:
+            how, n, a, b = conditions[m[1]]
+            out.append(f"  {m[1]} = icmp {how} i{n} {a}, {b}")
+            changed += 1
+            continue
         m = re.match(r"\s+(%[\w.$-]+) = icmp (slt|sgt) i(\d+) (%[\w.$-]+), (0|-1)$", line)
         shift = re.match(r"\s+(%[\w.$-]+) = lshr (?:exact )?i(\d+) (%[\w.$-]+), (\d+)$", line)
         if m and (m[2] == "slt") == (m[5] == "0"):
@@ -483,6 +576,22 @@ def comparisons(ir, name):
             continue
         if x not in found:
             found[x] = comparison(expressions, x, n)
+            if found[x] is None and (ways := by_way(expressions, x, homes)):
+                sign, values, (block, ways) = f"%sign{tag}.{len(found)}", [], ways
+                for source, way in ways.items():
+                    if isinstance(way, bool):
+                        values.append(f"[ {str(way).lower()}, %{source} ]")
+                    else:
+                        late.setdefault(source, []).extend(line for v in way[1:] for line in written_out(expressions, v, made))
+                        late[source].append(f"  {sign}.{len(values)} = icmp {way[0]} i{n} {way[1]}, {way[2]}")
+                        values.append(f"[ {sign}.{len(values)}, %{source} ]")
+                phis.setdefault(block, []).append(f"  {sign} = phi i1 {', '.join(values)}")
+                found[x] = sign
+        if isinstance(found[x], str):
+            v = m[1] if m else shift[1]
+            out.append(f"  {v} = xor i1 {found[x]}, {str(not negative).lower()}" if m else f"  {v} = zext i1 {found[x]} to i{n}")
+            changed += 1
+            continue
         if found[x] is None:
             out.append(line)
             continue
@@ -493,4 +602,15 @@ def comparisons(ir, name):
         out.append(f"  {v if m else f'%is{tag}.{v[1:]}'} = icmp {how} i{n} {a}, {b}")
         if shift:
             out.append(f"  {v} = zext i1 %is{tag}.{v[1:]} to i{n}")
-    return before + "\n".join(out) + "\n" + after, sum(a != b for a, b in zip(lines, out)) and sum(f is not None for f in found.values())
+        changed += 1
+    if phis:
+        lines, out, at = out, [], "entry"
+        for line in lines:
+            if m := re.match(r"([\w.$-]+):", line):
+                at = m[1]
+                out += [line, *phis.get(at, ())]
+                continue
+            if re.match(r"\s+(br|switch) ", line):
+                out += late.pop(at, [])
+            out.append(line)
+    return before + "\n".join(out) + "\n" + after, changed

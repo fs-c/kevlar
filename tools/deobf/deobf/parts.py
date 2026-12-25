@@ -26,6 +26,7 @@ class Parts:
             elif m := re.match(rf"\s+({NAME}) = phi ", line):
                 self.home[m[1]] = at
         self.made, self.phis = {}, collections.defaultdict(list)  # {parts: value}, {block: [line]}
+        self.late = collections.defaultdict(list)  # {block: [line for its end]}
         self.sources = {}  # {(part, where its bits are): what source() found}
 
     def of_sum(self, v, by=0):
@@ -90,22 +91,87 @@ class Parts:
         block = blocks.pop()
         name = self.made[parts] = f"%whole{self.tag}.{len(self.made)}"
         ways = [re.findall(r"\[ (\S+), %([\w.$-]+) \]", self.definitions[v]) for v, _, _ in parts]
-        arms = {}
+        arms, put = {}, 0
         for source in dict.fromkeys(b for _, b in ways[0]):
             on = tuple((next(w for w, b in way if b == source), width, at) for way, (_, width, at) in zip(ways, parts))
             arms[source] = self.whole(on)
             if arms[source] is None:
-                self.made[parts] = None
-                return None
+                arms[source], put = self.together(on, source), put + 1
+        if put == len(arms):
+            self.made[parts] = None
+            return None
         self.phis[block].append(f"  {name} = phi i64 " + ", ".join(f"[ {arms[b]}, %{b} ]" for _, b in ways[0]))
         return name
+
+
+    def together(self, parts, block):
+        """Parts put together at the end of a block."""
+        last = "0"
+        for number, (v, width, at) in enumerate(parts):
+            p = f"%part{self.tag}.{len(self.late[block])}.{number}"
+            self.late[block] += [f"  {p}.w = zext i{width} {v} to i64", f"  {p}.s = shl i64 {p}.w, {at}", f"  {p} = or i64 {p}.s, {last}"]
+            last = p
+        return last
+
+
+def doubled(ir, name):
+    """(the IR with a part of a phi in place of another phi that always is that, how many)"""
+    before, lines, after = split_function(ir, name)
+    expressions, phis, at = Expressions(lines), collections.defaultdict(dict), "entry"  # {block: {phi: (bits, {from: value})}}
+    for line in lines:
+        if m := re.match(r"([\w.$-]+):", line):
+            at = m[1]
+        elif m := re.match(rf"\s+({NAME}) = phi i(\d+) (.*)", line):
+            phis[at][m[1]] = int(m[2]), {b: v for v, b in re.findall(r"\[ (\S+), %([\w.$-]+) \]", m[3])}
+
+    def cut(v, at, bits):
+        """(value, from which bit, how many) that some bits of a value are, by way of casts and shifts."""
+        while not CONSTANT.match(v):
+            e, wide = expressions.definitions.get(v, ""), expressions.width_of(v)
+            bits = min(bits, wide - at)
+            if bits <= 0:
+                return "0", 0, 0
+            if m := re.match(r"(?:trunc|zext) (?:nuw |nsw |nneg )*i\d+ (%\S+) to i\d+$", e):
+                v = m[1]
+            elif m := re.match(r"lshr (?:exact )?i\d+ (%\S+), (\d+)$", e):
+                v, at = m[1], at + int(m[2])
+            else:
+                return v, at, bits
+        n = (int(v) >> at) % 2**bits
+        return str(n), 0, n.bit_length()
+
+    pairs = {(p, q, at) for every in phis.values() for p, (n, _) in every.items() for q, (wide, _) in every.items() if n < wide <= 64 for at in range(0, wide, 8)}
+    home = {p: block for block, every in phis.items() for p in every}
+
+    def fits(p, q, at):
+        (n, ways), (_, others) = phis[home[p]][p], phis[home[q]][q]
+        found = [(cut(v, 0, n), cut(others[b], at, n)) for b, v in ways.items()]
+        return all(a == b or a[1] == 0 and (a[0], b[0], b[1]) in pairs and phis[home[a[0]]][a[0]][0] == n for a, b in found)
+
+    while wrong := {pair for pair in pairs if not fits(*pair)}:
+        pairs -= wrong
+    instead = {p: (q, at) for p, q, at in sorted(pairs, reverse=True) if q not in {a for a, _, _ in pairs}}
+    if not instead:
+        return ir, 0
+    out, late = [], []
+    for line in lines:
+        if late and " = phi " not in line and line.startswith("  "):
+            out, late = out + late, []
+        m = re.match(rf"\s+({NAME}) = phi ", line)
+        if m and m[1] in instead:
+            (n, _), (q, at) = phis[home[m[1]]][m[1]], instead[m[1]]
+            wide = phis[home[m[1]]][q][0]
+            late += [f"  {m[1]}.of = lshr i{wide} {q}, {at}", f"  {m[1]} = trunc i{wide} {m[1]}.of to i{n}"]
+        else:
+            out.append(line)
+    return before + "\n".join(out) + "\n" + after, len(instead)
 
 
 def joined(ir, name):
     """(the IR with whole values in place of sums of their parts, how many)"""
     before, lines, after = split_function(ir, name)
     out, changed, taken = [], 0, Parts(lines, next(SERIAL))
-    phis = collections.defaultdict(list)
+    phis, late = collections.defaultdict(list), collections.defaultdict(list)
     for line in lines:
         m = DEFINITION.match(line)
         address = bool(m) and m[2].startswith("getelementptr ")
@@ -114,15 +180,26 @@ def joined(ir, name):
             found = tuple(sorted(found, key=lambda p: p[2]))
             if found[0][2] == 0 and all(a[2] + a[1] == b[2] for a, b in zip(found, found[1:])) and found[-1][1] + found[-1][2] == 64:
                 taken.phis.clear()
+                taken.late.clear()
                 v = taken.whole(found)
                 if v is None:  # what it made on the way may need what it could not
                     taken = Parts(lines, next(SERIAL))
                 else:
                     for block, new in taken.phis.items():
                         phis[block] += new
+                    for block, new in taken.late.items():
+                        late[block] += new
                     line = f"  {m[1]} = getelementptr i8, ptr @ram, i64 {v}" if address else f"  {m[1]} = add i64 {v}, 0"
                     changed += 1
         out.append(line)
     if changed:
-        out = [text for line in out for text in (line, *(phis[line.split(":")[0]] if re.match(r"[\w.$-]+:", line) else ()))]
+        out, lines, at = [], out, "entry"
+        for line in lines:
+            if m := re.match(r"([\w.$-]+):", line):
+                at = m[1]
+                out += [line, *phis[at]]
+                continue
+            if re.match(r"\s+(br|switch) ", line):
+                out += late.pop(at, [])
+            out.append(line)
     return before + "\n".join(out) + "\n" + after, changed

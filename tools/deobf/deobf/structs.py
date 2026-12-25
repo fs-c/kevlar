@@ -47,7 +47,7 @@ def load(text):
         if m := FUNCTION.match(line):
             found = Field(m[1], "function", True, int(m[2] or 0), int(m[3], 16) if m[3] else None, 8)
         elif (m := FIELD.match(line)) and not m[6]:
-            size = 8 if m[3] else SIZES.get(m[2]) or sum_size(out.get(bare(m[2]), ()))
+            size = 8 if m[3] else SIZES.get(m[2]) or sum_size(out.get(bare(m[2]), ())) or (8 if re.match(r"P[A-Z]", m[2]) else 0)
             count = 1
             for part in re.findall(r"\d+", m[5]):
                 count *= int(part)

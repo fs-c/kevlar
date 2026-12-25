@@ -6,7 +6,7 @@ import pytest
 from support import function
 from test_read import same
 
-from deobf import guesses, lifetimes, linear, named, plugin, show
+from deobf import constants, guesses, junk, lifetimes, linear, named, parts, plugin, read, show, structs
 
 
 def test_a_table_of_constants_is_in_place_of_its_loads(program):
@@ -259,3 +259,225 @@ def test_a_comparison_that_random_values_never_meet():  # the end of a table, by
 ])
 def test_the_bits_of_a_value(text, bits):
     assert linear.Expressions([f"  %v = {text}"]).width_of("%v") == bits
+
+
+def test_text_that_is_decoded_on_the_stack(program):
+    written = "\n".join(f" mov dword ptr [rsp + {0x20 + 4 * n}], {hex(int.from_bytes(bytes(255 - b for b in 'Logger'.encode('utf-16-le')[4 * n : 4 * n + 4]), 'little'))}" for n in range(3))
+    body = f"sub rsp, 0x48\n mov rbx, rcx\n{written}\n xor eax, eax\n2:\n not word ptr [rsp + rax * 2 + 0x20]\n inc rax\n cmp rax, 6\n jb 2b\n mov word ptr [rsp + 0x2c], 0\n lea rcx, [rsp + 0x20]\n call [rip + there]\n add rsp, 0x48\n ret"
+    text = program(function("f", body) + ".data\nthere: .quad 0\n").shown("f", {"there": "Open"})
+    assert 'L"Logger"' in text and "for (" not in text and "while" not in text
+
+
+def test_a_loop_over_what_was_passed_stays(program):
+    ir = """define void @f(i64 %rcx) {
+entry:
+  %local_20 = alloca [16 x i8], align 16
+  store i64 %rcx, ptr %local_20
+  br label %loop
+loop:
+  %n = phi i64 [ %rcx, %entry ], [ %next, %loop ]
+  %p = getelementptr i8, ptr %local_20, i64 %n
+  %v = load i8, ptr %p
+  %w = xor i8 %v, -1
+  store i8 %w, ptr %p
+  %next = add i64 %n, 1
+  %go = icmp ult i64 %next, 8
+  br i1 %go, label %loop, label %out
+out:
+  ret void
+}
+"""
+    assert constants.unrolled(ir, "f")[1] == 0
+    assert constants.unrolled(ir.replace("[ %rcx, %entry ]", "[ 0, %entry ]"), "f")[1] == 0  # nothing constant in it
+    assert constants.unrolled(ir.replace("[ %rcx, %entry ]", "[ 0, %entry ]").replace("store i64 %rcx", "store i64 77"), "f")[1] == 1
+
+
+def test_a_variable_in_two_halves_and_flags_that_two_ways_set(program):  # a search in a sorted table
+    body = """mov r10d, 0
+ mov r11d, edx
+2:
+ lea eax, [r10 + r11]
+ shr eax, 1
+ cmp r8b, byte ptr [rcx + rax]
+ je 5f
+ jb 3f
+ lea r10d, [rax + 1]
+ jmp 4f
+3:
+ lea r11d, [rax - 1]
+4:
+ cmp r11d, r10d
+ jge 2b
+ mov eax, -1
+5:
+ ret"""
+    p = program(function("f", body))
+    text = p.shown("f")
+    assert ">> 0x10" not in text and "^" not in text
+
+
+SIGNS = """define i64 @f(i64 %rcx, i64 %rdx, i8 %a, i8 %b) {
+entry:
+  %p = add i8 %a, 0
+  %q = add i8 %b, 0
+  %c = icmp eq i64 %rcx, 0
+  br i1 %c, label %one, label %two
+one:
+  %r = sub i8 %p, %q
+  %x = xor i8 %r, %p
+  %y = xor i8 %q, %p
+  %z = and i8 %x, %y
+  %s = xor i8 %z, %r
+  br label %out
+two:
+  br label %out
+out:
+  %sign = phi i8 [ %s, %one ], [ -1, %two ]
+  %less = icmp slt i8 %sign, 0
+  %v = zext i1 %less to i64
+  ret i64 %v
+}
+"""
+
+
+def test_a_sign_that_is_of_a_comparison_on_one_way():
+    ir, changed = linear.comparisons(SIGNS, "f")
+    assert changed == 1 and re.search(r"icmp slt i8 %p, %q\n  br label %out", ir)
+    assert re.search(r"%sign\S+ = phi i1 \[ %sign\S+, %one \], \[ true, %two \]", ir)
+    plugin.optimize(ir, outline=False)
+
+
+def test_a_hash_that_decides_nothing():
+    lines = """  %h = mul i64 %left, 7046029254386353131
+  %i = lshr i64 %h, 32
+  %j = xor i64 %h, %i
+  %flag = icmp slt i64 %j, 0
+  %over = icmp slt i32 %n, -2147483646
+  %t = add i32 %n, -2
+  %s = lshr i32 %t, 24
+  %high = select i1 %flag, i32 33792, i32 512
+  %low = select i1 %flag, i32 1664, i32 -1
+  %f = or i32 %high, %s
+  %g = and i32 %f, %low
+  %b = and i32 %g, 128
+  %m = icmp ne i32 %b, 0
+  %go = xor i1 %over, %m""".splitlines()
+    expressions = linear.Expressions(["  %left = phi i64 [ 0, %a ]", "  %n = load i32, ptr %p", *lines], lambda v: True)
+    del expressions.definitions["%left"]
+    assert linear.condition(expressions, "%go") == ("sge", 32, "1", "%n")
+    rare = linear.Expressions([*lines[:-1], "  %n = load i32, ptr %p", "  %one = icmp eq i32 %n, 305419896", "  %go = xor i1 %m, %one"], lambda v: True)
+    assert linear.condition(rare, "%go") is None  # what makes a difference for one value only
+
+
+def test_a_sum_of_less_than_64_bits(program):  # n + 1, by way of the bits that n and what is left in r9 share
+    body = "mov eax, ecx\n and eax, r9d\n mov edx, r9d\n not edx\n and edx, ecx\n add eax, edx\n mov r8d, ecx\n imul r8d, r8d, 0x363440a3\n imul eax, eax, 0x49cbbf5e\n or eax, 1\n add eax, r8d\n imul ecx, ecx, 0x80000000\n add eax, ecx\n ret"
+    p = program(function("f", body))
+    text = p.shown("f")
+    assert "r9" not in text.split("{")[1] and "*" not in text
+    same(p, "f")
+
+
+def test_what_nothing_was_written_to():
+    ir = """@uninitialized = external constant [0 x i8]
+define i64 @f() {
+entry:
+  %v = load i32, ptr getelementptr inbounds nuw (i8, ptr @uninitialized, i64 8), align 1
+  %w = zext i32 %v to i64
+  %x = shl nuw i64 %w, 32
+  %y = or disjoint i64 %x, 7
+  ret i64 %y
+}
+"""
+    assert "ret i64 7" in plugin.optimize(junk.unset(ir, "f")[0], outline=False)
+
+
+def test_calls_that_differ_in_where_they_return_to_only():
+    class Image:
+        base, imports = 0x140000000, {0x2000: "ExFreePoolWithTag"}
+
+    ir = "  %t = load i64, ptr getelementptr (i8, ptr @ram, i64 5368717312), align 1\n  %back = select i1 %c, i64 16, i64 32\n  %r = tail call i64 (...) @call_pointer(i64 %t, i64 %back, i64 %p)\n"
+    assert read.pointers(Image, ir) == {16: 0x2000, 32: 0x2000}
+
+
+def test_a_shift_out_of_16_bits_is_cut_off_in_the_text(program):
+    p = program(function("f", "movzx eax, cx\n xor eax, edx\n shl ax, 3\n movzx eax, ax\n add rax, r8\n ret"))
+    text = p.shown("f")
+    assert "(u16)(" in text or "& 0xfff8" in text
+
+
+def test_a_rotation_of_two_values():
+    ir = "declare i16 @llvm.fshl.i16(i16, i16, i16)\ndefine i64 @sub_1000(i64 %rcx, i64 %rdx) {\nentry:\n  %a = trunc i64 %rcx to i16\n  %b = trunc i64 %rdx to i16\n  %v = call i16 @llvm.fshl.i16(i16 %a, i16 %b, i16 3)\n  %w = zext i16 %v to i64\n  ret i64 %w\n}\n"
+    assert "(u16)((u16)rcx << 3 | (u16)rdx >> 0xd)" in show.Printer(ir, "sub_1000").show()
+
+
+def test_a_variable_that_is_used_after_the_loop_that_sets_it():
+    lines = ["    for (;;) {", "        u32 v8 = f();", "        u32 v9 = v8 + 1;", "        if (v9) {", "            break;", "        }", "    }", "    return v8;"]
+    above, body = show.hoisted(lines)
+    assert above == ["    u32 v8;"] and body[1:3] == ["        v8 = f();", "        u32 v9 = v8 + 1;"]
+
+
+def test_structures():
+    fields = structs.load("typedef struct _OBJECT_ATTRIBUTES {\n    ULONG Length;\n    HANDLE RootDirectory;\n    PUNICODE_STRING ObjectName;\n    ULONG Attributes;\n    PVOID SecurityDescriptor;\n} OBJECT_ATTRIBUTES;\n")
+    assert [structs.find(fields, "OBJECT_ATTRIBUTES", at)[0] for at in (0x10, 0x18, 0x20)] == ["ObjectName", "Attributes", "SecurityDescriptor"]
+    headers = structs.load(read.PE.read_text())
+    assert structs.find(headers, "IMAGE_NT_HEADERS", 0x50, 4)[0] == "OptionalHeader.SizeOfImage"
+    assert structs.find(headers, "IMAGE_NT_HEADERS", 0x88, 4)[0] == "OptionalHeader.DataDirectory[0].VirtualAddress"
+
+
+HALVES = """define i64 @f(i64 %rcx, i32 %rdx) {
+entry:
+  %a = trunc i64 %rcx to i16
+  %b = lshr i64 %rcx, 16
+  %c = trunc i64 %b to i48
+  br label %loop
+loop:
+  %low = phi i16 [ %a, %entry ], [ %d, %loop ]
+  %high = phi i48 [ %c, %entry ], [ %f, %loop ]
+  %l = zext i16 %low to i64
+  %h = zext i48 %high to i64
+  %s = shl nuw i64 %h, 16
+  %v = or disjoint i64 %s, %l
+  %next = call i32 @g(i64 %v)
+  %d = trunc i32 %next to i16
+  %e = lshr i32 %next, 16
+  %f = zext i32 %e to i48
+  %go = icmp eq i32 %next, %rdx
+  br i1 %go, label %loop, label %out
+out:
+  ret i64 %v
+}
+declare i32 @g(i64)
+"""
+
+
+def test_halves_that_come_from_a_value_of_32_bits_on_one_way():
+    ir, changed = parts.joined(HALVES, "f")
+    assert changed == 1
+    assert " or " not in (out := plugin.optimize(ir, outline=False)) and "phi i64" in out
+
+
+def test_a_part_that_is_kept_next_to_the_whole():
+    ir = """define i64 @f(i64 %rcx, i1 %c) {
+entry:
+  %low = trunc i64 %rcx to i16
+  %b = lshr i64 %rcx, 16
+  %high = trunc i64 %b to i32
+  br label %loop
+loop:
+  %v = phi i64 [ %rcx, %entry ], [ %next, %loop ]
+  %l = phi i16 [ %low, %entry ], [ %d, %loop ]
+  %h = phi i32 [ %high, %entry ], [ %f, %loop ]
+  %k = phi i16 [ 5, %entry ], [ %d, %loop ]
+  %next = call i64 @g(i16 %l, i32 %h, i16 %k)
+  %d = trunc i64 %next to i16
+  %e = lshr i64 %next, 16
+  %f = trunc i64 %e to i32
+  br i1 %c, label %loop, label %out
+out:
+  ret i64 %v
+}
+declare i64 @g(i16, i32, i16)
+"""
+    out, changed = parts.doubled(ir, "f")
+    assert changed == 2 and re.search(r"%h.of = lshr i64 %v, 16", out) and "%k = phi i16" in out
+    plugin.optimize(out, outline=False)

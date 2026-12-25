@@ -345,6 +345,26 @@ def arguments(ir, name):
     return before + "\n".join(out) + "\n" + after, changed
 
 
+def unset(ir, name):
+    """(the IR with 0 for bits that are taken out of a variable that nothing has been written to, how
+    many). A callee gets them above an argument of 32 bits or less."""
+    before, lines, after = split_function(ir, name)
+    definitions, uses = definitions_of(lines), collections.defaultdict(list)
+    for line in lines:
+        for v in set(re.findall(r"%[\w.$-]+", line.split(" = ", 1)[-1])):
+            uses[v].append(line)
+    empty = {v for v, e in definitions.items() if e.startswith("alloca ") and all(" = load " in u or "@uninitialized" in u or "@llvm.lifetime" in u for u in uses[v])}
+    nothing = {v for v, e in definitions.items() if (m := re.match(r"load i\d+, ptr ([^\s,]+)", e)) and (m[1] in empty or "@uninitialized" in e)}
+    nothing |= {v for v, e in definitions.items() if (m := re.match(r"(?:zext|trunc) (?:nneg |nuw |nsw )*i\d+ (\S+) to ", e)) and m[1] in nothing}
+    changed = 0
+    for number, line in enumerate(lines):
+        m = re.match(r"(  %[\w.$-]+) = (?:and|shl|lshr|mul) (?:nuw |nsw |exact )*(i\d+) (%[\w.$-]+), -?\d+$", line)
+        if m and m[3] in nothing:
+            lines[number] = f"{m[1]} = add {m[2]} 0, 0"
+            changed += 1
+    return before + "\n".join(lines) + "\n" + after, changed
+
+
 def result(ir, name):
     """(the IR returning nothing if what it returns is left over on some way, whether it changed)
 

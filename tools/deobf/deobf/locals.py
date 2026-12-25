@@ -759,7 +759,7 @@ def split(ir, name, rsp, last=True):
             buffers[-1][1] = max(buffers[-1][1], start + size)
         else:
             buffers.append([start, start + size])
-    tag = next(SERIAL)
+    tag, out_of_frame = next(SERIAL), copied_out(lines, addresses)
     out = []
     for line in lines:
         if "@escapes(" in line and last:
@@ -773,7 +773,7 @@ def split(ir, name, rsp, last=True):
             at = FRAME + found[1]
             home = next((b for b in buffers if last and b[0] <= at < b[1]), None)
             base, terms, offset = addresses.pointer(m[4])
-            if home and base == "%frame" and any(b[0] <= offset < b[1] for b in buffers):
+            if home and base == "%frame" and any(start <= offset < end for start, end in [*buffers, *out_of_frame]):
                 p = f"%q{tag}.{len(out)}"
                 out += [f"  {p}.p = getelementptr i8, ptr %local_{FRAME - home[0]:x}, i64 {at - home[0]}", f"  {p} = ptrtoint ptr {p}.p to i64"]
                 line = f"{m[1]}{p}{m[3]}"
@@ -792,10 +792,23 @@ def split(ir, name, rsp, last=True):
     return before + "\n".join(with_buffers(out, buffers, () if last else pointed)) + "\n" + after, sum((start, end) not in old for start, end in buffers)
 
 
+def copied_out(lines, addresses):
+    """[(start, end)] in %frame of what is copied to memory elsewhere."""
+    loaded, out = {}, []
+    for line in lines:
+        if m := re.match(r"\s+(%[\w.$-]+) = load i(\d+), ptr (%[\w.$-]+)", line):
+            base, terms, offset = addresses.pointer(m[3])
+            if base == "%frame" and not terms and int(m[2]) > 64:
+                loaded[m[1]] = offset, offset + int(m[2]) // 8
+        elif (m := re.match(r"\s+store i\d+ (%[\w.$-]+), ptr (\S+?)(?:,|$)", line)) and m[1] in loaded and addresses.pointer(m[2])[0] == "@ram":
+            out.append(loaded[m[1]])
+    return out
+
+
 def pointed_to(lines, rsp, buffers=()):
     """The offsets in %frame of what a buffer or a global points to, as the characters of a UNICODE_STRING."""
     addresses, frames, out = Addresses(lines, "\0"), Addresses(lines, rsp), set()
-    inside = [(start, end) for start, end in buffers] + [(start, end) for _, start, end in addresses.buffers]
+    inside = [(start, end) for start, end in buffers] + [(start, end) for _, start, end in addresses.buffers] + copied_out(lines, addresses)
     for line in lines:
         m = re.match(r"\s+store i64 (%[\w.$-]+), ptr (%[\w.$-]+)", line)
         found = m and frames.of_rsp(*frames.integer(m[1]))
