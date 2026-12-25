@@ -1581,3 +1581,49 @@ def test_steps_that_llvm_takes_back_do_not_go_on():
     ir = plugin.optimize("define i8 @f(i8 %a) {\n  %r = shl i8 %a, 1\n  ret i8 %r\n}\n", outline=False)
     read.run(ir, (swap,) * 50, 1)
     assert len(calls) <= 2
+
+
+def test_a_local_or_an_argument_for_a_call():
+    """From 0x16174: `name = is_wow64 ? L"ntdll.dll" : name`, a string that was dropped."""
+    size = locals.FRAME + locals.ABOVE
+    ir = f"""@ram = external global [0 x i8]
+declare i64 @use(...)
+define i64 @f(i64 %rcx, i1 %c, ptr %state) {{
+entry:
+  %frame = alloca [{size} x i8]
+  %rsp = call i64 {read.RSP}
+  %p = getelementptr i8, ptr %frame, i64 {locals.FRAME - 0x28}
+  store i64 1684234849, ptr %p
+  %at = add i64 %rsp, -40
+  br i1 %c, label %one, label %two
+one:
+  call i64 (...) @use(i64 1)
+  br label %two
+two:
+  %v = phi i64 [ %rcx, %entry ], [ %at, %one ]
+  %r = call i64 (...) @use(i64 %v)
+  ret i64 %r
+}}
+"""
+    out, _ = locals.split(ir, "f", read.RSP)
+    assert re.search(r"%v = phi i64 \[ %rcx, %entry \], \[ %w", out) and "ptr %local_28, i64 0" in out, out
+
+
+def test_an_address_of_a_local_after_the_frame_is_split():
+    """From 0x17dc0: a sum of an address that a way chose was written with %frame, which was not there any more."""
+    ir = f"""@ram = external global [0 x i8]
+define void @f(i64 %x) {{
+entry:
+  %local_40 = alloca [64 x i8]
+  %a = xor i64 %x, -1
+  %b = add i64 %a, 9
+  %c = mul i64 %b, 1
+  %q = getelementptr i8, ptr %local_40, i64 %x
+  %p = getelementptr i8, ptr %q, i64 %c
+  store i64 1, ptr %p
+  ret void
+}}
+"""
+    out, changed = linear.simplify(ir, "f")
+    assert "%frame" not in out, out
+    plugin.optimize(out, outline=False)

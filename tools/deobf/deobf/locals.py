@@ -772,7 +772,7 @@ def split(ir, name, rsp, last=True):
             buffers[-1][1] = max(buffers[-1][1], start + size)
         else:
             buffers.append([start, start + size])
-    tag, out_of_frame = next(SERIAL), copied_out(lines, addresses)
+    tag, out_of_frame, ways, first = next(SERIAL), copied_out(lines, addresses), given_by_ways(lines, whole_addresses) if last else {}, []
     out = []
     for line in lines:
         if "@escapes(" in line and last:
@@ -791,6 +791,11 @@ def split(ir, name, rsp, last=True):
                 out += [f"  {p}.p = getelementptr i8, ptr %local_{FRAME - home[0]:x}, i64 {at - home[0]}", f"  {p} = ptrtoint ptr {p}.p to i64"]
                 line = f"{m[1]}{p}{m[3]}"
         m = DEFINITION.match(line)
+        for v, at in ways.get(m[1], {}).items() if m else ():
+            if home := next((b for b in buffers if b[0] <= FRAME + at < b[1]), None):
+                p = f"%w{tag}.{len(first)}"
+                first += [f"  {p}.p = getelementptr i8, ptr %local_{FRAME - home[0]:x}, i64 {FRAME + at - home[0]}", f"  {p} = ptrtoint ptr {p}.p to i64"]
+                line = line.replace(f"[ {v}, ", f"[ {p}, ")
         if m and m[2].startswith("getelementptr"):
             base, terms, offset = addresses.pointer(m[1])
             home = next((b for b in buffers if base == "%frame" and b[0] <= offset < b[1]), None)
@@ -801,6 +806,8 @@ def split(ir, name, rsp, last=True):
                     p = f"%y{tag}.{m[1][1:]}.{number}"
                 line = f"  {m[1]} = getelementptr i8, ptr {p}, i64 {offset - home[0]}"
         out.append(line)
+    at = first_block(out)
+    out[at:at] = first  # what the ways of phis are is computed before all blocks that these come from
     old = {(start, end) for _, start, end in addresses.buffers}
     return before + "\n".join(with_buffers(out, buffers, () if last else pointed)) + "\n" + after, sum((start, end) not in old for start, end in buffers)
 
@@ -829,6 +836,20 @@ def pointed_to(lines, rsp, buffers=()):
             base, terms, offset = addresses.pointer(m[2])
             if base == "@ram" and not frames.of_rsp(terms, offset) or base == "%frame" and not terms and any(start <= offset < end for start, end in inside):
                 out.add(FRAME + found[1])
+    return out | {FRAME + at for ways in given_by_ways(lines, frames).values() for at in ways.values()}
+
+
+def given_by_ways(lines, frames):
+    """{a phi that a call gets: {a way of it: the offset from rsp at the entry that this is}}, as for a string
+    that is either one of the locals or what the function got."""
+    given = {v for line in lines if " call i64 (...) " in line for v in re.findall(r"i64 (%[\w.$-]+)", line.split("(...)", 1)[1])}
+    out = {}
+    for line in lines:
+        m = re.match(r"\s+(%[\w.$-]+) = phi i64 (.*)", line)
+        for v in re.findall(r"\[ (%[^\s,]+), ", m[2]) if m and m[1] in given else ():
+            found = frames.of_rsp(*frames.integer(v))
+            if found and not found[0] and -FRAME <= found[1] < 0:
+                out.setdefault(m[1], {})[v] = found[1]
     return out
 
 

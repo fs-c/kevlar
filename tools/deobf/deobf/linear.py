@@ -691,6 +691,11 @@ def simplify(ir, name):
         if chain in found:
             constant, factors = found[chain]
             last, by = chains[m[1]]
+            if last == "%frame" and last not in addresses.definitions:  # which is locals now
+                last, by = next(((v, by - start) for v, start, end in addresses.buffers if start <= (constant + by) % 2**64 < end), (None, 0))
+            if last is None:
+                out.append(line)
+                continue
             for number, (v, factor) in enumerate(factors.items()):
                 p = f"%sum{tag}.{m[1][1:]}.{number}"
                 v = expressions.as_wide(v, p, out)

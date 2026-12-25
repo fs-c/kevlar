@@ -123,6 +123,7 @@ class Printer:
         lines = by_part(lines)
         self.result_below = m[1] if (m := re.match(r"define [^@]*range\(i64 0, (\d+)\)", lines[0])) else None
         self.blocks, self.ops, self.where, self.ends = {}, {}, {}, {}
+        self.asking = 0  # see asked()
         self.strict = False  # for compiled.py: with what a compiler needs to know, and a reader does not
         self.in_range = set()  # sums and the like that LLVM knows not to go past the bits of their type
         self.unset = set()  # what is loaded from the stack before anything is written there
@@ -437,7 +438,7 @@ class Printer:
                 base, terms, constant = self.address(op.args[0])
                 if base == "@ram" and not terms and (rva := self.rva(constant)) is not None:
                     t = self.types.get(rva)
-                elif found := self.field(base, terms, constant, 8):
+                elif found := self.asked(self.field, base, terms, constant, 8):
                     t = f"{self.views.get(found[1].name, found[1].type)} *" if found[1].pointer else None
             elif op and op.kind == "call":
                 t = returns(op.extra[0])
@@ -806,8 +807,18 @@ class Printer:
         name = (self.names.get(rva) or "")
         return name.split("!")[-1] in prototypes.KNOWN or "!" in name or self.types.get(rva) or self.kinds and self.kinds.of_global(rva)
 
+    def asked(self, what, *arguments):
+        """What a method says, where only types are asked for: how values are written is not known yet."""
+        self.asking += 1
+        try:
+            return what(*arguments)
+        finally:
+            self.asking -= 1
+
     def text(self, v, least=0, t="i64", signed=True):
         """A value, in parentheses if it binds less than `least`."""
+        if self.asking:
+            return ""
         text, binds = self.value(v, t) if signed or v.startswith("%") else (self.constant(v, t, False), ATOM)
         return f"({text})" if binds < least else text
 
@@ -1230,7 +1241,8 @@ class Printer:
                 else:
                     out.append(f"{key + ' = ' if key.startswith('%') else ''}{op.extra};  // not understood")
             elif op.kind == "call" and not (key.startswith("%") and self.users[key]):
-                out.append(self.called(op) + ";")
+                if self.strict or op.extra[0] != "touches_locals":  # which the heading counts
+                    out.append(self.called(op) + ";")
             else:
                 text = self.expression(key)[0] if op.kind != "call" else self.called(op)
                 out.append(f"{self.declared(key) if len(self.members[self.one[key]]) == 1 else self.variable(key)} = {text};")

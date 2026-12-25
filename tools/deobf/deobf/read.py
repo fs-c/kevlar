@@ -31,6 +31,8 @@ from .semantics import CALLEE_SAVED, FLAGS, GENERAL, IMPORTS
 HIDDEN = {"__security_check_cookie", "__chkstk"}  # calls that say nothing of what the function is for, and keep all registers
 STRUCTS = sorted((Path(__file__).parent.parent / "include").glob("*.h"))  # that are always known
 ROUNDS = 8  # of moving the stack to locals
+SAVED_VECTOR = re.compile(r"movdq[ua] xmmword ptr \[rsp(?: \+ \w+)?\], xmm[0-5]")
+PASSES = 4  # over a function, each with the calls and jumps that the one before found the targets of
 ATTEMPTS = 8  # at finding what is on the stack
 ARGUMENTS = ("rcx", "rdx", "r8", "r9")
 LOOKS = {"str", "sldt", "sgdt", "sidt"}  # instructions that only read: without use for what they read, they are nothing
@@ -553,8 +555,11 @@ def read(image, path, jumps, entry, names, pieces=(), looking=False):
     pointed = {rva: name.split("!")[-1] for rva, name in names.items() if name and not image.is_code(rva)}  # pointers to functions, among them
     callees = {at + rva: (name, ARITY.get(name)) for rva, name in pointed.items() for at in (image.base, IMPORTS)}
     ir, presumed = simplify(reader.for_reading(), entry, callees, image)
-    reader.pointers, reader.tails = pointers(image, ir), left_to(image, ir)
-    if reader.pointers or reader.tails:  # again, now that it is known what the computed calls call, and so take
+    for _ in range(PASSES):  # again, now that it is known what the computed calls call, and so take
+        known = {**reader.pointers, **pointers(image, ir)}, {**reader.tails, **left_to(image, ir)}
+        if known == (reader.pointers, reader.tails):
+            break
+        reader.pointers, reader.tails = known
         ir, presumed = simplify(reader.for_reading(), entry, callees, image)
     return reader, ir, presumed
 
@@ -584,7 +589,8 @@ def fetch(image, driver, resolver, directory, given=()):
                 if len(jumps["leaders"]) > LARGEST_OPEN or not (file := closed(driver, file, rva)):
                     continue
             found = analysis.load(image, file)
-            if not {insn.ops for leader in found.blocks for insn in found.block(leader).insns if insn.mnemonic == "pop"} & set(GENERAL) - set(CALLEE_SAVED):
+            insns = [insn for leader in found.blocks for insn in found.block(leader).insns]
+            if not any(insn.mnemonic == "pop" and insn.ops in set(GENERAL) - set(CALLEE_SAVED) or SAVED_VECTOR.fullmatch(f"{insn.mnemonic} {insn.ops}") for insn in insns):
                 continue  # a function: no compiler restores what callees may change
             searched = directory / f"piece-{rva:x}.points.json"  # without, its opaque predicates would show in what calls it
             if not searched.exists():
