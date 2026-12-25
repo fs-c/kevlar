@@ -177,14 +177,14 @@ function(kevlar_add_program file)
   endif()
   add_custom_command(OUTPUT "${Output}" ${ImportLibrary}
     COMMAND "${CMAKE_CXX_COMPILER}" --target=x86_64-pc-windows-msvc -x c -std=c11 -O1 -Wall -Werror -Wno-unused-parameter -ffreestanding -fno-stack-protector
-      -fms-extensions ${Define} -c "${CMAKE_CURRENT_SOURCE_DIR}/programs/${Arg_SOURCE}.c" -o "${CMAKE_CURRENT_BINARY_DIR}/program_${file}.obj"
+      -fms-extensions -fasynchronous-unwind-tables ${Define} -c "${CMAKE_CURRENT_SOURCE_DIR}/programs/${Arg_SOURCE}.c" -o "${CMAKE_CURRENT_BINARY_DIR}/program_${file}.obj"
     COMMAND "${KEVLAR_LLD_LINK}" /nologo ${Kind} /entry:start /nodefaultlib "/out:${Output}" "${CMAKE_CURRENT_BINARY_DIR}/program_${file}.obj" ${ProgramImports}
       ${Arg_LIBRARIES}
     DEPENDS programs/${Arg_SOURCE}.c programs/win32.h ${ProgramImports} ${Arg_LIBRARIES} ${Arg_NEEDS}
     COMMAND_EXPAND_LISTS VERBATIM)
   set(Programs ${Programs} "${Output}" PARENT_SCOPE)
 endfunction()
-foreach(Program threads device watched pointers known asker)
+foreach(Program threads device watched pointers known asker locks)
   kevlar_add_program(${Program}.exe SOURCE ${Program})
 endforeach()
 kevlar_add_program(shared.dll SOURCE shared DLL)
@@ -251,5 +251,7 @@ kevlar_add_program_test(family family "" 42 NOT_OUTPUT "FAILED|undelivered" FILE
 # The drivers' callbacks see the processes that a program starts.
 kevlar_add_program_test(family_watched family watch 42 BEFORE "start of process 4104.*end of thread 4108 in process 4104.*end of process 4104"
   OUTPUT "end of process 4096" NOT_OUTPUT "FAILED")
+# Locks of threads that run in parallel.
+kevlar_add_program_test(locks locks "" 42)
 # A program installs itself as a service, talks to it through a named pipe, and stops it.
 kevlar_add_program_test(hosted hosted "" 42 BEFORE "The service KevlarHosted starts.*The service's state is 1" NOT_OUTPUT "FAILED|undelivered")
