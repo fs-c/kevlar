@@ -86,10 +86,28 @@ def sums(ir, name):
 
 def parts(expressions, root, operations, atoms, n):
     """(constant, {values: factor of their &}) for a sum of bitwise expressions, or None."""
-    value, ones, rng = expressions.compiled(operations, root, atoms), 2**n - 1, random.Random(1)
+    given_all, ones, rng = expressions.compiled(operations, root, atoms), 2**n - 1, random.Random(1)
+    places, turned = {}, []  # {what a value is computed as: its number}; for each value (its number, whether it is the ~ of that)
+    for v in atoms:
+        e = expressions.definitions.get(v, "")
+        m = OPERATION.match(e)
+        key, no = e if m or CAST.match(e) else v, 0
+        if m and m[1] == "sub" and re.fullmatch(r"-?\d+", m[3]):  # K - x is ~(x - K - 1)
+            key, no = f"add i{m[2]} {m[4]}, {to_signed((-int(m[3]) - 1) % 2 ** int(m[2]), int(m[2]))}", 1
+        elif m and m[1] == "add":
+            key = f"add i{m[2]} {m[3]}, {m[4]}"
+        turned.append((places.setdefault(key, len(places)), no))
+    of = {k: next((v for v, t in zip(atoms, turned) if t == (k, 0)), None) for k in places.values()}
+    for k, v in of.items():
+        if v is None:  # only its ~ is there: that is the value then
+            of[k] = atoms[turned.index((k, 1))]
+            turned = [(j, 0) if j == k else (j, no) for j, no in turned]
+    atoms = list(of.values())
     widths = [expressions.width_of(v) for v in atoms]
     if any(w < n for w in widths):
         return None
+    wide = [2**w - 1 for w in widths]
+    value = lambda *given: given_all(*(given[k] ^ wide[k] if no else given[k] for k, no in turned))
     every = [frozenset(s) for k in range(len(atoms) + 1) for s in itertools.combinations(range(len(atoms)), k)]
     at = {s: value(*(2**w - 1 if k in s else 0 for k, w in enumerate(widths))) & ones for s in every}
     constant, factors = at[frozenset()], {}

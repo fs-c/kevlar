@@ -16,6 +16,7 @@ are arithmetic in the lift, such as the highest bit of ((a - b ^ a) & (a ^ b)) ^
 import collections
 import functools
 import itertools
+import math
 import random
 import re
 
@@ -27,6 +28,7 @@ SOLVED = 8  # values for each comparison that is made to hold
 LEAST = 4  # operations that an expression has to have for this to look at it
 LEAST_NARROW = 6  # and one of less than 64 bits
 MOST_OUTCOMES = 4  # of a value that decides where a jump goes
+MOST_WAYS = 4096  # that its inputs can be, if all are tried
 MOST_MERGED = 2  # blocks with phis of one that are looked at by way
 LEAST_LIMITED = 3
 LEAST_ALIKE = 4  # and one that may be another value of it again
@@ -900,6 +902,12 @@ def telling(expressions, x):
 def outcomes(expressions, x, fine, homes):
     """All that a value comes to for the values tried of what it is computed from, or None where that
     is not only what is `fine`. homes: {phi: its block}: they come from the same block, one after the other."""
+    operations, inputs = expressions.order(x)
+    most = {v: expressions.most(v) for v in inputs}
+    if inputs and None not in most.values() and math.prod(k + 1 for k in most.values()) <= MOST_WAYS and not any(expressions.choices(v) for v in inputs):  # of all that it can be
+        value = expressions.compiled(operations, x, inputs)
+        found = {value(*given) for given in itertools.product(*(range(k + 1) for k in most.values()))}
+        return found if len(found) <= MOST_OUTCOMES and all(map(fine, found)) else None
     found = set()
     for given in telling(expressions, x):
         found.add(expressions.value(expressions.order(x)[0], x, given))

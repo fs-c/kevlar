@@ -1305,3 +1305,67 @@ def test_rep_with_any_count(program):
     text = p.shown("f")
     assert "memcpy(rcx, rdx, v1)" in text and "v1 = r8 & 0x3f" in text and re.search(r"memset\(\S+.*, 0x55, ", text), text
     same(p, "f")
+
+
+def test_sums_with_the_complement_of_an_address():
+    """From 0x16dd: x + y, by way of rsp - 0x68 and 0x67 - rsp."""
+    ir = """define i64 @f(i64 %x, i64 %y, i64 %z) {
+entry:
+  %a = add i64 %z, -104
+  %na = sub i64 103, %z
+  %xy = and i64 %x, %y
+  %one = and i64 %xy, %a
+  %two = and i64 %xy, %na
+  %both = add i64 %one, %two
+  %twice = mul i64 %both, 2
+  %other = xor i64 %x, %y
+  %o1 = and i64 %other, %a
+  %o2 = and i64 %other, %na
+  %o = add i64 %o1, %o2
+  %sum = add i64 %twice, %o
+  ret i64 %sum
+}
+"""
+    out, changed = mixed.sums(ir, "f")
+    out = plugin.optimize(out, outline=False)
+    assert changed == 1 and " and " not in out and "xor" not in out and "add i64 %y, %x" in out, out
+
+
+def test_a_hash_of_a_few_bits_is_not_taken_to_be_all_ones():
+    """From 0x16dd: the end of a loop that adds with carries was taken to come at once."""
+    ir = """define i64 @f(i64 %x) {
+entry:
+  %h1 = mul i64 %x, -1587073923963460909
+  %h2 = lshr i64 %h1, 37
+  %h3 = xor i64 %h2, %h1
+  %h4 = mul i64 %h3, -5300186944557499335
+  %s = lshr i64 %h4, 31
+  %a = and i64 %s, 5397697152
+  %b = and i64 %s, 9324
+  %c = add i64 %a, 20519524822466
+  %d = mul i64 %b, 3
+  %h = add i64 %c, %d
+  %no = xor i64 %h, -1
+  %m = and i64 %no, 5398102027
+  %t = icmp eq i64 %m, 0
+  %r = select i1 %t, i64 1, i64 2
+  ret i64 %r
+}
+"""
+    lines = locals.split_function(ir, "f")[1]
+    expressions = linear.Expressions(lines, lambda v: True)
+    operations, inputs = expressions.order("%t")
+    holds = expressions.compiled(operations, "%t", inputs)
+    assert not any(holds(k) for k in range(1000))
+    assert hashed.Tests(lines).solve("%m", "0", 64) != []
+
+
+def test_a_condition_with_more_than_equations_is_not_taken_for_those():
+    lines = """  %hash = mul i64 %x, -5300186944557499335
+  %a = icmp eq i64 %hash, 1234
+  %b = icmp ult i64 %y, 5
+  %both = select i1 %a, i1 %b, i1 false
+  %z = zext i1 %both to i64
+  %w = zext i1 %a to i64""".splitlines()
+    assert hashed.Tests(lines).solve("%w", "1", 64)
+    assert hashed.Tests(lines).solve("%z", "1", 64) in (None, [[("%z", 64, 1)]])

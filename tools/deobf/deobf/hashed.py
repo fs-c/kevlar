@@ -151,8 +151,12 @@ class Tests:
         expr, values = predicates.Expr(), {}
         self.made = {}
         a, b = self.node(expr, a, width, values), self.node(expr, b, width, values)
-        out = []
-        for node, target in predicates.conjuncts(expr, expr.make("eq", 0, a, b)):
+        equal, out = expr.make("eq", 0, a, b), []
+        if expr.is_const(equal):
+            return [] if expr.value(equal) else [[]]
+        if not splits(expr, equal):
+            return None
+        for node, target in predicates.conjuncts(expr, equal):
             found, last, numbers = None, node, [target]
             if expr.is_const(node):
                 if expr.value(node) == target:
@@ -221,6 +225,35 @@ class Tests:
         if found and len(found) == len(found[0]) == 1 and found[0][0][0] in (a, b):
             return None  # not a step further
         return None if found is None else ("is", found)
+
+
+def splits(expr, formula):
+    """Whether predicates.conjuncts gives all that a formula asks for: it leaves out what is no equation, like x < 5."""
+    op, _, args = expr.nodes[formula]
+    if op == "land":
+        return all(splits(expr, a) for a in args)
+    if op != "eq":
+        return False
+    a, b = args
+    if expr.is_const(b) or expr.is_const(a):
+        return splits_equal(expr, *((a, expr.value(b)) if expr.is_const(b) else (b, expr.value(a))))
+    return splits_equal(expr, expr.make("xor", expr.width(a), a, b), 0)
+
+
+def splits_equal(expr, node, value):
+    """splits() of node == value, the way that predicates.equal_parts takes it apart."""
+    op, width, args = expr.nodes[node]
+    if value == 0 and op == "or":
+        return all(splits_equal(expr, a, 0) for a in args)
+    if value == 0 and op in ("xor", "sub") and len(args) == 2 and any(map(expr.is_const, args)):
+        a, b = args
+        return splits_equal(expr, *((a, expr.value(b)) if expr.is_const(b) else (b, expr.value(a))))
+    if op in ("xor", "add") and len(args) == 2 and expr.is_const(args[1]):
+        by = expr.value(args[1])
+        return splits_equal(expr, args[0], value ^ by if op == "xor" else (value - by) & predicates.mask(width))
+    if op == "ite" and expr.is_const(args[1]) and expr.is_const(args[2]) and value == expr.value(args[1]) != expr.value(args[2]):
+        return splits(expr, args[0])
+    return True
 
 
 def patternless(text, width):

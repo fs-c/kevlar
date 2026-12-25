@@ -21,7 +21,7 @@ import re
 import tempfile
 from pathlib import Path
 
-from . import plugin, points, predicates, sets
+from . import hashed, plugin, points, predicates, sets
 from .linear import CAST, ICMP, INTRINSIC, OPERATION, SELECT
 
 BITS, SEVERAL = 32, 26  # as points --bits and --multi-bits
@@ -136,7 +136,7 @@ class Question:
         parts = predicates.conjuncts(expr, equal)
         if expr.is_const(equal):
             self.never = None if expr.value(equal) else "a constant"
-        elif not parts:  # what it is of is known, but not in parts
+        elif not hashed.splits(expr, equal):  # what it is of is known, but not in parts, or not in all
             self.found.append(None)
         self.leaves = set()  # (value, level)
         for node, value in parts:

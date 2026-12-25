@@ -63,6 +63,24 @@ def test_all_that_a_value_comes_to():  # x < 2 ? 5000 + x * (x - 1) * y : 6000
     assert linear.outcomes(expressions, "%always", fine, {}) is None
 
 
+def test_all_that_a_value_comes_to_where_it_is_small():
+    """From 0x16dd: of an index that a branch keeps below 10."""
+    lines = """entry:
+  %x = load i32, ptr %p
+  %big = icmp ugt i32 %x, 9
+  br i1 %big, label %out, label %in
+in:
+  %a = lshr i32 %x, 4
+  %where = add i32 %a, 5000
+  br label %out
+out:
+  ret void""".splitlines()
+    expressions = linear.Expressions(lines, lambda v: True)
+    assert linear.outcomes(expressions, "%where", lambda v: v == 5000, {}) is None
+    expressions.bounds, expressions.at = linear.bounded(lines), "in"
+    assert linear.outcomes(expressions, "%where", lambda v: v == 5000, {}) == {5000}
+
+
 def test_all_that_a_value_comes_to_by_the_ways_into_its_block():
     lines = """  %x = phi i64 [ 2, %first ], [ 3, %second ]
   %y = phi i64 [ 500, %first ], [ 1000, %second ]

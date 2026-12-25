@@ -122,11 +122,14 @@ def look_reading(image, path, rva, names):
     reader, ir, _ = reading.read(image, path, jumps, rva, names, looking=True)
     definitions = dict(abi.DEFINITION.findall(ir))
     lines = locals.split_function(ir, f"sub_{rva:x}")[1]
-    expressions, homes, at = linear.Expressions(lines, lambda v: True), {}, "entry"
+    expressions, homes, jumps_from, at = linear.Expressions(lines, lambda v: True), {}, {}, "entry"
+    expressions.bounds = linear.bounded(lines)
     for line in lines:
         at = m[1] if (m := re.match(r"([\w.$-]+):", line)) else at
         if m := re.match(r"\s+(%[\w.$-]+) = phi ", line):
             homes[m[1]] = at
+        if m := re.search(r"@jump_unresolved\(i64 \S+, i64 (\d+),", line):
+            jumps_from.setdefault(int(m[1]), set()).add(at)
     top, left, called, starts = collections.defaultdict(set), {}, {}, set(image.functions()) | image.helpers()
     for value, site in re.findall(r"@top_of_stack\(i64 (\S+), i64 (\d+)\)", ir):
         top[int(site)].add(value)
@@ -139,6 +142,7 @@ def look_reading(image, path, rva, names):
             left.setdefault(site, set())
             continue
         if found is None and value in expressions.definitions and expressions.parse(value):
+            expressions.at = next(iter(jumps_from[site])) if len(jumps_from.get(site, ())) == 1 else None
             found = linear.outcomes(expressions, value, lambda v: image.is_code(v - image.base), homes)
             tried |= {site} if found else set()
         known = left.get(site, set())
