@@ -79,6 +79,7 @@ static bool OpenLogs(const std::string& Directory, bool Json) {
 static void ApplyEngineOptions(const Options& Options, const std::string& OutputDirectory) {
     Logger::SetFolding(Options.Fold);
     Coverage::SetEnabled(Options.Coverage);
+    User::SetConsoleFile(OutputDirectory + "/console.txt");
     UnicornEmu::DiagnosticHooksEnabled = Options.Diagnostics;
     Trace::Routines = Options.TracedRoutines;
     Probes::Set(Options.AtProbes);
@@ -115,6 +116,7 @@ static bool PrepareGuest(const Options& Options, const std::string& OutputDirect
     if (!Options.Programs.empty()) {
         User::SetSystemDirectory(Options.DllDirectory);
         User::RegisterHandlers();
+        User::AddRegistryDefaults();
     }
     for (auto& File : Options.Drivers) {
         auto FileName = fs::path(File).filename().string();

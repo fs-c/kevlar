@@ -15,6 +15,37 @@ static NTSTATUS Change(PVOID device, UCHAR* irp, PVOID context) {
     return STATUS_SUCCESS;
 }
 
+// The section is a program's, and the view is in that program.
+static NTSTATUS AddOne(const WCHAR* path) {
+    HANDLE section;
+    UNICODE_STRING name;
+    OBJECT_ATTRIBUTES attributes = ObjectAttributes(&name);
+    int* view = 0;
+    SIZE_T size = 0;
+    RtlInitUnicodeString(&name, path);
+    CHECK(ZwOpenSection(&section, 6, &attributes) == STATUS_SUCCESS);
+    CHECK(ZwMapViewOfSection(section, (HANDLE)-1, (PVOID*)&view, 0, 0, 0, &size, 1, 0, 4) == STATUS_SUCCESS && size == 0x1000);
+    CHECK((SIZE_T)view < 0x800000000000);
+    ++*view;
+    CHECK(ZwUnmapViewOfSection((HANDLE)-1, view) == STATUS_SUCCESS && ZwClose(section) == STATUS_SUCCESS);
+    return STATUS_SUCCESS;
+}
+
+// A section of the driver, which programs open.
+static NTSTATUS Offer(void) {
+    HANDLE section;
+    UNICODE_STRING name;
+    OBJECT_ATTRIBUTES attributes = ObjectAttributes(&name);
+    int* view = 0;
+    SIZE_T size = 0;
+    LONG64 whole = 0x2000;
+    RtlInitUnicodeString(&name, L"\\BaseNamedObjects\\KevlarOffer");
+    CHECK(ZwCreateSection(&section, 0xF001F, &attributes, &whole, 4, 0x8000000, 0) == STATUS_SUCCESS);
+    CHECK(ZwMapViewOfSection(section, (HANDLE)-1, (PVOID*)&view, 0, 0, 0, &size, 1, 0, 4) == STATUS_SUCCESS && size == 0x2000);
+    view[0x400] = 1234;
+    return STATUS_SUCCESS;
+}
+
 static NTSTATUS Dispatch(PVOID device, UCHAR* irp) {
     UCHAR *location = LOCATION(irp), *next = location - 0x48;
     if (device == Filter) {
@@ -34,6 +65,7 @@ static NTSTATUS Dispatch(PVOID device, UCHAR* irp) {
         KeSetEvent(second, 0, 0);
         return Complete(irp, STATUS_SUCCESS, 0);
     }
+    if (CONTROL_CODE(location) == IOCTL_SHARE) return Complete(irp, AddOne((WCHAR*)SYSTEM_BUFFER(irp)), 0);
     if (OUTPUT_LENGTH(location) < 5) return Complete(irp, STATUS_BUFFER_TOO_SMALL, 0);
     return Complete(irp, STATUS_SUCCESS, Answer(irp, "upper"));
 }
@@ -112,7 +144,7 @@ static NTSTATUS UseLower(DRIVER_OBJECT* driver) {
 NTSTATUS DriverEntry(DRIVER_OBJECT* driver, UNICODE_STRING* path) {
     driver->MajorFunction[0x00] = driver->MajorFunction[0x02] = driver->MajorFunction[0x0E] = driver->MajorFunction[0x12] = Dispatch;
     CHECK(CreateNamedDevice(driver, L"\\Device\\KevlarUpper", L"\\DosDevices\\KevlarUpper", &Own) == STATUS_SUCCESS);
-    CHECK(UseLower(driver) == STATUS_SUCCESS);
+    CHECK(UseLower(driver) == STATUS_SUCCESS && Offer() == STATUS_SUCCESS);
 
     UNICODE_STRING name;
     PVOID file, device;

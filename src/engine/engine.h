@@ -120,8 +120,9 @@ void PatchSystemModuleExports();
 // Connects the functions that system modules export with their handlers.
 void BuildSysModFuncCache(); // after the system modules and SystemServiceNames are set
 uint64_t AllocateSentinel(const char* FuncName, PVOID HostFunc);
-extern int MaxCallEvents;                   // per function, caller and result in events.jsonl; 0: no limit
-std::string GetSentinelName(uint64_t Addr); // "" if there is no sentinel at that address
+uint64_t AllocateSentinel(const char* FuncName, const Provider::Function& Function); // for one that has another name there
+extern int MaxCallEvents;                                                            // per function, caller and result in events.jsonl; 0: no limit
+std::string GetSentinelName(uint64_t Addr);                                          // "" if there is no sentinel at that address
 
 // Logs what the driver reads. Requires the diagnostic hooks or the module read log.
 void InstallWatchpoints(uc_engine* Uc);
@@ -134,6 +135,14 @@ bool RunDriverEntry(const Drivers::Driver& Driver, NTSTATUS& OutStatus);
 bool RunUntilReturn(uc_engine* Uc, uint64_t Rip);
 // Calls a guest function from a handler, on the calling guest thread.
 uint64_t CallGuest(uint64_t Function, const std::array<uint64_t, 4>& Args);
+// Where such a call has its return address, for the RSP that it starts with.
+uint64_t GuestCallFrame(uint64_t Rsp);
+// The calling guest thread continues with these registers once the current handler returned, if need be in a frame of guest
+// code that called handlers which called the guest code that runs now.
+void ContinueWith(const CONTEXT& Context);
+// Whether the calling thread stops or continues elsewhere: a handler that called guest code has to return then.
+bool IsLeaving();
+bool IsUndefined(uc_engine* Uc, uint64_t Rip); // whether real processors do not know the instruction either
 // Raises an exception in the caller of the current handler.
 void RaiseFromHandler(uint32_t Code);
 // Ends the calling guest thread once the current handler returned.

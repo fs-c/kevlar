@@ -314,9 +314,15 @@ NTSTATUS h_ZwDeviceIoControlFile(HANDLE FileHandle, HANDLE Event, PVOID ApcRouti
     return STATUS_SUCCESS;
 }
 
+// Devices and sections are objects that programs have too.
+static bool IsForPrograms(HANDLE Handle) {
+    auto Object = User::FindObject(Handle);
+    return Object && (Object->Type == User::Object::Kind::Device || Object->Type == User::Object::Kind::Section);
+}
+
 NTSTATUS h_ZwClose(HANDLE Handle) {
     Logger::Log("{CYN}\tZwClose: handle=%p{RESET}\n", Handle);
-    if (CloseObjectHandle(Handle) || (DeviceOf(Handle) && User::CloseObject(Handle))) return STATUS_SUCCESS;
+    if (CloseObjectHandle(Handle) || (IsForPrograms(Handle) && User::CloseObject(Handle))) return STATUS_SUCCESS;
     if (uint64_t Object = FilterManager::FileObjectOf(Handle)) {
         FilterManager::Close(Object, FilterManager::Requestor::Caller()); // closes the handle too
         return STATUS_SUCCESS;

@@ -23,6 +23,7 @@ inline constexpr uint32_t kNativeProcessorArchitecture = 0x26A;
 inline constexpr uint32_t kNtMajorVersion = 0x26C;
 inline constexpr uint32_t kNtMinorVersion = 0x270;
 inline constexpr uint32_t kSuiteMask = 0x2D0;
+inline constexpr uint32_t kCyclesPerYield = 0x2D6;
 inline constexpr uint32_t kQpcFrequency = 0x300;
 inline constexpr uint32_t kTickCount = 0x320;
 inline constexpr uint32_t kActiveProcessorCount = 0x3C0;

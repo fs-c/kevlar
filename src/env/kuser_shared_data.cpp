@@ -20,7 +20,8 @@ void Kusd::WriteStaticFields(uint8_t* Page) {
     Put<uint16_t>(Page, kNativeProcessorArchitecture, 9); // PROCESSOR_ARCHITECTURE_AMD64
     Put<uint32_t>(Page, kNtMajorVersion, kMajorVersion);
     Put<uint32_t>(Page, kNtMinorVersion, kMinorVersion);
-    Put<uint32_t>(Page, kSuiteMask, 0x110); // terminal services, single user
+    Put<uint32_t>(Page, kSuiteMask, 0x110);    // terminal services, single user
+    Put<uint16_t>(Page, kCyclesPerYield, 140); // of PAUSE; ntdll divides by it
     Put<int64_t>(Page, kQpcFrequency, GuestClock::kQpcFrequency);
     Put<uint32_t>(Page, kActiveProcessorCount, GuestProcessorCount());
     Put<uint8_t>(Page, kActiveGroupCount, 1);

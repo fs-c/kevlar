@@ -45,6 +45,11 @@ const char* UnicornEmu::CurrentHandler() { return HandlerName; }
 uint64_t UnicornEmu::CurrentCaller() { return HandlerCaller; }
 
 uint64_t UnicornEmu::AllocateSentinel(const char* FuncName, PVOID HostFunc) {
+    auto Function = Provider::FindFunctionInfo(FuncName);
+    return AllocateSentinel(FuncName, { HostFunc, Function && Function->Handler == HostFunc ? Function->Info : Provider::Signature{} });
+}
+
+uint64_t UnicornEmu::AllocateSentinel(const char* FuncName, const Provider::Function& Function) {
     std::unique_lock Guard(SentinelLock);
     if (NextSentinelAddr + kSentinelSize > SENTINEL_BASE_UC + SENTINEL_RANGE_SIZE) {
         Logger::Log("{RED}Too many functions: no address left for %s{RESET}\n", FuncName);
@@ -52,8 +57,7 @@ uint64_t UnicornEmu::AllocateSentinel(const char* FuncName, PVOID HostFunc) {
     }
     uint64_t Addr = NextSentinelAddr;
     NextSentinelAddr += kSentinelSize;
-    auto Function = Provider::FindFunctionInfo(FuncName);
-    Sentinels[Addr] = { FuncName, HostFunc, Function && Function->Handler == HostFunc ? Function->Info : Provider::Signature{} };
+    Sentinels[Addr] = { FuncName, Function.Handler, Function.Info };
     return Addr;
 }
 
@@ -211,6 +215,29 @@ static void RunHandler(uc_engine* Uc, const char* Name, PVOID HostFunc, const Pr
     }
     if (Capture) EmitCall(Name, Info, Args, Caller, Result, Repeats, *Capture);
     GuestClock::Charge(kHandlerCycles);
+}
+
+// System calls, of programs and of drivers. The service's number is in RAX, and the first argument
+// in R10, as SYSCALL overwrites RCX. The stub in ntdll has the others where a function has them.
+void UnicornEmu::Hooks::OnSyscall(uc_engine* Uc, void*) {
+    uint64_t Rip = ReadReg(Uc, UC_X86_REG_RIP), Flags = ReadReg(Uc, UC_X86_REG_RFLAGS);
+    auto Number = (uint32_t)ReadReg(Uc, UC_X86_REG_RAX);
+    auto Thread = UnicornThread::GetCurrent();
+    auto& Names = Thread && Thread->User ? User::SystemServiceNames() : SystemServiceNames;
+    auto Known = Names.find(Number);
+    auto Name = Known == Names.end() ? "system service " + std::to_string(Number) : Known->second;
+    const Provider::Function* Service = nullptr;
+    if (Known != Names.end() && Thread && Thread->User) Service = User::HandlerOf("ntdll.dll", Name);
+    if (Service) {
+        WriteReg(Uc, UC_X86_REG_RCX, ReadReg(Uc, UC_X86_REG_R10));
+        RunHandler(Uc, Known->second.c_str(), Service->Handler, Service->Info);
+    } else {
+        Gaps::Report(Gaps::Kind::Unimplemented, "SYSCALL " + Name, "returns STATUS_NOT_SUPPORTED", Rip);
+        WriteReg(Uc, UC_X86_REG_RAX, 0xC00000BB);
+    }
+    Stats::Count("syscalls", std::to_string(Number) + " at " + DescribeAddress(Rip));
+    WriteReg(Uc, UC_X86_REG_R11, Flags);
+    WriteReg(Uc, UC_X86_REG_RCX, Rip + 2);
 }
 
 static bool IsStackProbe(const std::string& Name) { return Name == "__chkstk" || Name == "_chkstk"; } // takes RAX, changes nothing

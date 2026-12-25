@@ -7,12 +7,19 @@
 #include "engine/memory.h"
 #include "engine/threading.h"
 #include "engine/unwind.h"
+#include "nt/common.h"
 #include "nt/nt_define.h"
 #include "nt/nt_status.h"
+#include "user/process.h"
+
+#include <algorithm>
+#include <vector>
 
 static constexpr int kMaxFrames = 128;
-static constexpr DWORD kUnwinding = 2, kTargetUnwind = 0x20; // EXCEPTION_RECORD.ExceptionFlags
-static constexpr uint32_t kControlPcIsUnwound = 1;           // _DISPATCHER_CONTEXT.Fill0
+static constexpr size_t kMaxNesting = 16;                                     // exceptions in handlers of exceptions
+static constexpr DWORD kUnwinding = 2, kExitUnwind = 4, kTargetUnwind = 0x20; // EXCEPTION_RECORD.ExceptionFlags
+static constexpr DWORD kUnwindCode = 0xC0000027, kLongJump = 0x80000026, kConsolidate = 0x80000029;
+static constexpr uint32_t kControlPcIsUnwound = 1; // _DISPATCHER_CONTEXT.Fill0
 
 // Where a language handler wants to continue, set while it runs.
 struct UnwindTarget {
@@ -26,7 +33,24 @@ struct alignas(16) HandlerArguments {
     CONTEXT Context;
     EXCEPTION_RECORD Record;
     _DISPATCHER_CONTEXT Dispatcher;
+    EXCEPTION_POINTERS Pointers;
 };
+
+// A handler that runs. Its return address says nothing about what is behind it on the stack: the frames that it is for.
+struct HandlerCall {
+    uint64_t Frame; // where its return address is
+    CONTEXT Context;
+    bool InCaller;           // Context.Rip is a return address
+    uint64_t Dispatcher = 0; // of a termination handler: it says which scopes are done
+};
+static thread_local std::vector<HandlerCall> HandlerCalls;
+
+static uint64_t CallAs(uc_engine* Uc, const HandlerCall& Call, uint64_t Function, const std::array<uint64_t, 4>& Arguments) {
+    HandlerCalls.push_back(Call);
+    uint64_t Result = UnicornEmu::CallGuest(Function, Arguments);
+    HandlerCalls.pop_back();
+    return Result;
+}
 
 GuestException GuestException::AccessViolation(uint64_t Rip, uint64_t Address, AccessType Type) {
     return { .Code = (uint32_t)STATUS_ACCESS_VIOLATION, .Rip = Rip, .ParameterCount = 2, .Parameters = { Type, Address } };
@@ -69,9 +93,17 @@ void Exceptions::CaptureContext(uc_engine* Uc, CONTEXT& Out) {
     Out.SegSs = (WORD)ReadReg(Uc, UC_X86_REG_SS);
 }
 
-static void ApplyContext(uc_engine* Uc, const CONTEXT& Context) {
-    for (size_t I = 0; I < std::size(kGeneralRegisters); I++) WriteReg(Uc, kGeneralRegisters[I], (&Context.Rax)[I]);
-    for (int I = 0; I < 16; I++) uc_reg_write(Uc, UC_X86_REG_XMM0 + I, &Context.FltSave.XmmRegisters[I]);
+void Exceptions::ApplyContext(uc_engine* Uc, const CONTEXT& Context) {
+    constexpr DWORD kControl = 1, kInteger = 2, kFloatingPoint = 8;
+    for (size_t I = 0; I < std::size(kGeneralRegisters); I++)
+        if (Context.ContextFlags & (kGeneralRegisters[I] == UC_X86_REG_RSP ? kControl : kInteger))
+            WriteReg(Uc, kGeneralRegisters[I], (&Context.Rax)[I]);
+    if (Context.ContextFlags & kFloatingPoint) {
+        for (int I = 0; I < 16; I++) uc_reg_write(Uc, UC_X86_REG_XMM0 + I, &Context.FltSave.XmmRegisters[I]);
+        uint32_t Mxcsr = Context.MxCsr;
+        uc_reg_write(Uc, UC_X86_REG_MXCSR, &Mxcsr);
+    }
+    if (!(Context.ContextFlags & kControl)) return;
     WriteReg(Uc, UC_X86_REG_RFLAGS, Context.EFlags);
     WriteReg(Uc, UC_X86_REG_RIP, Context.Rip);
 }
@@ -97,7 +129,12 @@ static bool FindReturnAddress(const Unwind::Reader& Read, CONTEXT& Context) {
     constexpr uint64_t kMaxDistance = 0x8000;
     for (uint64_t Rsp = Context.Rsp; Rsp < Context.Rsp + kMaxDistance; Rsp += 8) {
         uint64_t Value;
-        if (!Read(Rsp, &Value, sizeof(Value)) || Value == SENTINEL_RET_ADDR) return false;
+        if (!Read(Rsp, &Value, sizeof(Value))) return false;
+        if (Value == SENTINEL_RET_ADDR) {
+            Context.Rip = Value;
+            Context.Rsp = Rsp + 8;
+            return true;
+        }
         if (!Unwind::IsInImage(Value) || !Unwind::FindFunction(Read, Value) || !FollowsCall(Read, Value)) continue;
         Logger::Log("{YEL}  wrong unwind data, continuing with the return address %s{RESET}\n", UnicornEmu::DescribeAddress(Value).c_str());
         Context.Rip = Value;
@@ -107,15 +144,25 @@ static bool FindReturnAddress(const Unwind::Reader& Read, CONTEXT& Context) {
     return false;
 }
 
+// Drivers go on after exceptions that nothing handles. One in a filter would only lead to the same filter again.
+static bool IsProgram() {
+    auto Thread = UnicornThread::GetCurrent();
+    return Thread && Thread->User;
+}
+
 // Walks from the function that raised the exception to its callers.
 class FrameWalker {
 public:
-    FrameWalker(const Unwind::Reader& Read, const CONTEXT& Start, bool InCaller) : Read(Read), Next(Start), NextIsCaller(InCaller) {}
+    // LeavesHandlers: whether it goes on where a handler of an exception was called for.
+    FrameWalker(const Unwind::Reader& Read, const CONTEXT& Start, bool InCaller, bool LeavesHandlers)
+        : Read(Read), Next(Start), NextIsCaller(InCaller), LeavesHandlers(LeavesHandlers) {}
 
     // Goes to the next frame. False at the end of the stack.
     bool Advance(uint32_t WantedHandler) {
-        if (++Count > kMaxFrames || Next.Rip == SENTINEL_RET_ADDR) return false;
-        if (!Unwind::IsInImage(Next.Rip) && Count > 1 && !FindReturnAddress(Read, Next)) return false;
+        if (++Count > kMaxFrames) return false;
+        ScopeIndex = 0;
+        if (Next.Rip != SENTINEL_RET_ADDR && !Unwind::IsInImage(Next.Rip) && Count > 1 && !FindReturnAddress(Read, Next)) return false;
+        if (Next.Rip == SENTINEL_RET_ADDR && !(LeavesHandlers && LeaveHandler())) return false;
         Current = Next;
         IsCaller = NextIsCaller;
         // A call can be the last instruction of a function, so its return address can be outside.
@@ -132,17 +179,32 @@ public:
     CONTEXT Current; // registers in this frame
     CONTEXT Next;    // registers in its caller
     bool IsCaller = false, NextIsCaller;
+    bool LeavesHandlers;
+    uint32_t ScopeIndex = 0; // the first scope that is not done
     std::optional<Unwind::Function> Function;
     Unwind::Frame Frame;
     int Count = 0;
+
+private:
+    // Goes from the end of a handler's stack to the frames that it was called for.
+    bool LeaveHandler() {
+        auto Call = std::find_if(HandlerCalls.rbegin(), HandlerCalls.rend(), [&](auto& C) { return C.Frame == Next.Rsp - 8; });
+        if (Call == HandlerCalls.rend()) return false;
+        Next = Call->Context;
+        NextIsCaller = Call->InCaller;
+        if (Call->Dispatcher) Read(Call->Dispatcher + offsetof(_DISPATCHER_CONTEXT, ScopeIndex), &ScopeIndex, sizeof(ScopeIndex));
+        return true;
+    }
 };
 
 // ---- dispatching ----
 
 static uint64_t ArgumentsAddress(const CONTEXT& Start) { return (Start.Rsp - 0x80 - sizeof(HandlerArguments)) & ~0xFULL; }
 
-// Calls a frame's language handler.
-static EXCEPTION_DISPOSITION CallHandler(uc_engine* Uc, const FrameWalker& Walker, HandlerArguments& Arguments, uint64_t Address) {
+// Calls a frame's language handler. An exception in it goes on to the frames of the same context if it looks for an
+// exception handler, and to the frame that it cleans up otherwise.
+static EXCEPTION_DISPOSITION CallHandler(
+    uc_engine* Uc, const FrameWalker& Walker, HandlerArguments& Arguments, uint64_t Address, const CONTEXT& Start, bool InCaller) {
     auto& Dispatcher = Arguments.Dispatcher;
     uint64_t TargetIp = Dispatcher.TargetIp;
     Dispatcher = { .ControlPc = Walker.Current.Rip,
@@ -153,30 +215,50 @@ static EXCEPTION_DISPOSITION CallHandler(uc_engine* Uc, const FrameWalker& Walke
         .ContextRecord = (void*)(Address + offsetof(HandlerArguments, Context)),
         .LanguageHandler = (void*)Walker.Frame.Handler,
         .HandlerData = (void*)Walker.Frame.HandlerData,
+        .ScopeIndex = Walker.ScopeIndex,
         .Fill0 = Walker.IsCaller ? kControlPcIsUnwound : 0 };
     UnicornMem::Write(Uc, Address, &Arguments, sizeof(Arguments));
     WriteReg(Uc, UC_X86_REG_RSP, Address);
-    return (EXCEPTION_DISPOSITION)UnicornEmu::CallGuest(
-        Walker.Frame.Handler, { Address + offsetof(HandlerArguments, Record), Walker.Frame.Establisher, Address + offsetof(HandlerArguments, Context),
-                                  Address + offsetof(HandlerArguments, Dispatcher) });
+    bool Unwinding = Arguments.Record.ExceptionFlags & kUnwinding;
+    HandlerCall Call = { .Frame = UnicornEmu::GuestCallFrame(Address),
+        .Context = Unwinding ? Walker.Current : Start,
+        .InCaller = Unwinding ? Walker.IsCaller : InCaller,
+        .Dispatcher = Unwinding ? Address + offsetof(HandlerArguments, Dispatcher) : 0 };
+    return (EXCEPTION_DISPOSITION)CallAs(Uc, Call, Walker.Frame.Handler,
+        { Address + offsetof(HandlerArguments, Record), Walker.Frame.Establisher, Address + offsetof(HandlerArguments, Context),
+            Address + offsetof(HandlerArguments, Dispatcher) });
+}
+
+// Calls a function that gets EXCEPTION_POINTERS, such as a vectored handler. True if it wants to continue with the context.
+static bool CallFilter(uc_engine* Uc, uint64_t Function, HandlerArguments& Arguments, uint64_t Address, const CONTEXT& Start, bool InCaller) {
+    Arguments.Pointers = { (EXCEPTION_RECORD*)(Address + offsetof(HandlerArguments, Record)),
+        (CONTEXT*)(Address + offsetof(HandlerArguments, Context)) };
+    UnicornMem::Write(Uc, Address, &Arguments, sizeof(Arguments));
+    WriteReg(Uc, UC_X86_REG_RSP, Address);
+    auto Result = (int32_t)CallAs(Uc, { .Frame = UnicornEmu::GuestCallFrame(Address), .Context = Start, .InCaller = InCaller }, Function,
+        { Address + offsetof(HandlerArguments, Pointers), 0, 0, 0 });
+    if (UnicornEmu::IsLeaving()) return false;
+    UnicornMem::Read(Uc, Address, &Arguments.Context, sizeof(Arguments.Context));
+    return Result == EXCEPTION_CONTINUE_EXECUTION;
 }
 
 // Runs the termination handlers up to the target frame, then continues there.
 static bool UnwindToTarget(uc_engine* Uc, const CONTEXT& Start, bool InCaller, HandlerArguments& Arguments, uint64_t Address) {
     UnwindTarget Destination = Target;
     auto Read = ReaderFor(Uc);
-    FrameWalker Walker(Read, Start, InCaller);
+    FrameWalker Walker(Read, Start, InCaller, IsProgram());
     Arguments.Dispatcher.TargetIp = Destination.Rip;
     while (Walker.Advance(Unwind::kTerminationHandler)) {
         bool IsTarget = Walker.Frame.Establisher == Destination.Frame;
         Arguments.Record.ExceptionFlags = kUnwinding | (IsTarget ? kTargetUnwind : 0);
-        if (Walker.Frame.Handler) CallHandler(Uc, Walker, Arguments, Address);
+        if (Walker.Frame.Handler) CallHandler(Uc, Walker, Arguments, Address, Start, InCaller);
+        if (UnicornEmu::IsLeaving()) return false;
         if (!IsTarget) continue;
         CONTEXT Final = Walker.Current;
         Final.Rip = Destination.Rip;
         Final.Rax = Arguments.Record.ExceptionCode; // what __except expects there
         Final.EFlags = Start.EFlags;
-        ApplyContext(Uc, Final);
+        Exceptions::ApplyContext(Uc, Final);
         return true;
     }
     Logger::Log("{RED}  the frame 0x%llx of the handler does not exist{RESET}\n", Destination.Frame);
@@ -232,6 +314,7 @@ bool Exceptions::Dispatch(uc_engine* Uc, const GuestException& Exception) {
     HandlerArguments Arguments = {};
     Arguments.Context = Start;
     Arguments.Record.ExceptionCode = Exception.Code;
+    Arguments.Record.ExceptionFlags = Exception.Flags;
     Arguments.Record.ExceptionAddress = (PVOID)Exception.Rip;
     Arguments.Record.NumberParameters = Exception.ParameterCount;
     for (uint32_t I = 0; I < Exception.ParameterCount; I++) Arguments.Record.ExceptionInformation[I] = Exception.Parameters[I];
@@ -240,11 +323,29 @@ bool Exceptions::Dispatch(uc_engine* Uc, const GuestException& Exception) {
     auto OuterTarget = Target;
     bool Handled = false;
     auto Read = ReaderFor(Uc);
-    FrameWalker Walker(Read, Start, Exception.InCaller);
+    if (HandlerCalls.size() >= kMaxNesting) {
+        Logger::Log("{YEL}  %zu handlers of exceptions run already: no handler gets it{RESET}\n", HandlerCalls.size());
+        return false;
+    }
+    if (IsProgram())
+        for (auto Handler : User::ExceptionHandlers()) {
+            if (CallFilter(Uc, Handler, Arguments, Address, Start, Exception.InCaller)) {
+                Logger::Log("{GRN}  the vectored handler %s continues at %s{RESET}\n", UnicornEmu::DescribeAddress(Handler).c_str(),
+                    UnicornEmu::DescribeAddress(Arguments.Context.Rip).c_str());
+                ApplyContext(Uc, Arguments.Context);
+                return true;
+            }
+            if (UnicornEmu::IsLeaving()) return false;
+        }
+    FrameWalker Walker(Read, Start, Exception.InCaller, IsProgram());
     while (Walker.Advance(Unwind::kExceptionHandler)) {
         if (!Walker.Frame.Handler) continue;
         Target = {};
-        auto Disposition = CallHandler(Uc, Walker, Arguments, Address);
+        auto Disposition = CallHandler(Uc, Walker, Arguments, Address, Start, Exception.InCaller);
+        if (UnicornEmu::IsLeaving()) {
+            Target = OuterTarget;
+            return false;
+        }
         UnicornMem::Read(Uc, Address, &Arguments.Context, sizeof(Arguments.Context)); // filters can change it
         if (Target.Requested) {
             Logger::Log("{GRN}  handled by %s, continuing at %s{RESET}\n", UnicornEmu::DescribeAddress(Walker.Current.Rip).c_str(),
@@ -262,9 +363,109 @@ bool Exceptions::Dispatch(uc_engine* Uc, const GuestException& Exception) {
     }
     Target = OuterTarget;
     if (Handled) return true;
+    if (UnicornEmu::IsLeaving()) return false;
     Logger::Log("{YEL}  no handler in %d frames{RESET}\n", Walker.Count - 1);
+    if (uint64_t Filter = IsProgram() ? User::UnhandledFilter() : 0) {
+        if (CallFilter(Uc, Filter, Arguments, Address, Start, Exception.InCaller)) {
+            Logger::Log(
+                "{GRN}  the filter for unhandled exceptions continues at %s{RESET}\n", UnicornEmu::DescribeAddress(Arguments.Context.Rip).c_str());
+            ApplyContext(Uc, Arguments.Context);
+            return true;
+        }
+        if (UnicornEmu::IsLeaving()) return false;
+    }
     ApplyContext(Uc, Start);
     return false;
+}
+
+// ---- unwinding for guest code ----
+
+// The registers that setjmp stored (_JUMP_BUFFER).
+static void TakeJumpBuffer(const Unwind::Reader& Read, uint64_t Address, CONTEXT& Context) {
+    uint64_t Fields[11]; // the frame, then registers
+    if (!Read(Address, Fields, sizeof(Fields))) return;
+    DWORD64* const Registers[] = { &Context.Rbx, &Context.Rsp, &Context.Rbp, &Context.Rsi, &Context.Rdi, &Context.R12, &Context.R13, &Context.R14,
+        &Context.R15, &Context.Rip };
+    for (size_t I = 0; I < std::size(Registers); I++) *Registers[I] = Fields[I + 1];
+    Read(Address + 0x60, &Context.FltSave.XmmRegisters[6], 10 * sizeof(M128A));
+}
+
+// The last step of an unwind: goes on in the target's frame. What the record says can change where.
+static void ContinueIn(uc_engine* Uc, CONTEXT Final, bool InCaller, const EXCEPTION_RECORD& Record, uint64_t RecordAddress, uint64_t Below) {
+    bool HasParameter = Record.NumberParameters > 0;
+    if (Record.ExceptionCode == kLongJump && HasParameter) {
+        TakeJumpBuffer(ReaderFor(Uc), (uint64_t)Record.ExceptionInformation[0], Final);
+    } else if (Record.ExceptionCode == kConsolidate && HasParameter) {
+        // C++: this runs the catch block and says where to continue. The exception is in frames that end only then.
+        WriteReg(Uc, UC_X86_REG_RSP, Below);
+        Final.Rip = CallAs(Uc, { .Frame = UnicornEmu::GuestCallFrame(Below), .Context = Final, .InCaller = InCaller },
+            (uint64_t)Record.ExceptionInformation[0], { RecordAddress, 0, 0, 0 });
+        if (UnicornEmu::IsLeaving()) return;
+    }
+    Logger::Log("{GRN}  continuing at %s{RESET}\n", UnicornEmu::DescribeAddress(Final.Rip).c_str());
+    UnicornEmu::ContinueWith(Final);
+}
+
+// The registers as they are after the call of the current handler.
+static CONTEXT CallerContext(uc_engine* Uc) {
+    CONTEXT Context;
+    Exceptions::CaptureContext(Uc, Context);
+    UnicornMem::Read(Uc, Context.Rsp, &Context.Rip, sizeof(Context.Rip));
+    Context.Rsp += 8;
+    return Context;
+}
+
+void Exceptions::UnwindEx(uint64_t TargetFrame, uint64_t TargetIp, EXCEPTION_RECORD* Record, uint64_t ReturnValue, CONTEXT*, void*) {
+    auto Uc = UnicornThread::GetCurrentEngine();
+    auto Read = ReaderFor(Uc);
+    CONTEXT Start = CallerContext(Uc);
+    HandlerArguments Arguments = {};
+    if (!Record || !Read((uint64_t)Record, &Arguments.Record, sizeof(Arguments.Record)))
+        Arguments.Record = { .ExceptionCode = kUnwindCode, .ExceptionAddress = (PVOID)Start.Rip };
+    Arguments.Record.ExceptionFlags |= kUnwinding | (TargetFrame ? 0 : kExitUnwind);
+    Arguments.Dispatcher.TargetIp = TargetIp;
+    uint64_t Address = ArgumentsAddress(Start);
+
+    FrameWalker Walker(Read, Start, true, true);
+    while (Walker.Advance(Unwind::kTerminationHandler)) {
+        bool IsTarget = Walker.Frame.Establisher == TargetFrame;
+        if (IsTarget) Arguments.Record.ExceptionFlags |= kTargetUnwind;
+        Arguments.Context = Walker.Current;
+        if (Walker.Frame.Handler) CallHandler(Uc, Walker, Arguments, Address, Start, true);
+        if (UnicornEmu::IsLeaving()) return;
+        if (!IsTarget) continue;
+        CONTEXT Final = Walker.Current;
+        Final.Rax = ReturnValue;
+        Final.EFlags = Start.EFlags;
+        if (Arguments.Record.ExceptionCode != kConsolidate) Final.Rip = TargetIp;
+        UnicornMem::Write(Uc, Address, &Arguments, sizeof(Arguments));
+        return ContinueIn(Uc, Final, Walker.IsCaller, Arguments.Record, Address + offsetof(HandlerArguments, Record), Address);
+    }
+    Logger::Log("{RED}\tRtlUnwindEx: the frame 0x%llx does not exist{RESET}\n", TargetFrame);
+    UnicornEmu::RaiseFromHandler((uint32_t)STATUS_BAD_STACK);
+}
+
+void Exceptions::Unwind(uint64_t TargetFrame, uint64_t TargetIp, EXCEPTION_RECORD* Record, uint64_t ReturnValue) {
+    UnwindEx(TargetFrame, TargetIp, Record, ReturnValue, nullptr, nullptr);
+}
+
+void Exceptions::RestoreContext(CONTEXT* Context, EXCEPTION_RECORD* Record) {
+    auto Uc = UnicornThread::GetCurrentEngine();
+    CONTEXT Final;
+    EXCEPTION_RECORD HostRecord = {};
+    if (!UnicornMem::Read(Uc, (uint64_t)Context, &Final, sizeof(Final))) throw GuestFault((uint64_t)Context);
+    if (Record) UnicornMem::Read(Uc, (uint64_t)Record, &HostRecord, sizeof(HostRecord));
+    ContinueIn(Uc, Final, true, HostRecord, (uint64_t)Record, ReadReg(Uc, UC_X86_REG_RSP));
+}
+
+void Exceptions::Raise(EXCEPTION_RECORD* Record) {
+    EXCEPTION_RECORD Host;
+    if (!UnicornMem::Read(UnicornThread::GetCurrentEngine(), (uint64_t)Record, &Host, sizeof(Host))) throw GuestFault((uint64_t)Record);
+    GuestException Exception = { .Code = Host.ExceptionCode,
+        .Flags = Host.ExceptionFlags,
+        .ParameterCount = std::min<uint32_t>(Host.NumberParameters, GuestException::kMaxParameters) };
+    for (uint32_t I = 0; I < Exception.ParameterCount; I++) Exception.Parameters[I] = (uint64_t)Host.ExceptionInformation[I];
+    UnicornEmu::RaiseFromHandler(Exception, {});
 }
 
 // ---- __C_specific_handler ----
@@ -305,7 +506,11 @@ EXCEPTION_DISPOSITION Exceptions::CSpecificHandler(
                 break;
             if (Scope.Jump) continue;
             Logger::Log("{GRY}  running the __finally block %s{RESET}\n", UnicornEmu::DescribeAddress(Base + Scope.Handler).c_str());
+            // An exception in the block does not run it again.
+            uint32_t Following = I + 1;
+            UnicornMem::Write(Uc, (uint64_t)Dispatcher + offsetof(_DISPATCHER_CONTEXT, ScopeIndex), &Following, sizeof(Following));
             UnicornEmu::CallGuest(Base + Scope.Handler, { TRUE, EstablisherFrame });
+            if (UnicornEmu::IsLeaving()) return ExceptionContinueSearch;
             continue;
         }
 
@@ -314,6 +519,7 @@ EXCEPTION_DISPOSITION Exceptions::CSpecificHandler(
             EXCEPTION_POINTERS HostPointers = { Record, Context };
             UnicornMem::Write(Uc, Pointers, &HostPointers, sizeof(HostPointers));
             auto Result = (int32_t)UnicornEmu::CallGuest(Base + Scope.Handler, { Pointers, EstablisherFrame });
+            if (UnicornEmu::IsLeaving()) return ExceptionContinueSearch;
             Logger::Log("{GRY}  filter %s returned %d{RESET}\n", UnicornEmu::DescribeAddress(Base + Scope.Handler).c_str(), Result);
             if (Result < 0) return ExceptionContinueExecution;
             if (Result == 0) continue;

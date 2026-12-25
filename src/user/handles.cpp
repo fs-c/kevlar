@@ -28,6 +28,12 @@ std::mutex Lock;
 auto& Table = *new std::map<uint64_t, Entry>;
 uint64_t NextHandle = 0x40000;
 
+// Requires the lock. The two lowest bits of a handle are for its owner; the system ignores them.
+auto Lookup(uint64_t Handle) {
+    auto It = Table.find(Handle);
+    return It == Table.end() && (int64_t)Handle > 0 ? Table.find(Handle & ~3ULL) : It;
+}
+
 HANDLE Add(std::shared_ptr<Object> Object, uint64_t Pid, bool Everywhere, bool Inherit) {
     std::lock_guard Guard(Lock);
     Object->Handles++;
@@ -57,12 +63,13 @@ bool Close(uint64_t Handle, uint64_t Pid) {
     std::shared_ptr<Object> Object;
     {
         std::lock_guard Guard(Lock);
-        auto It = Table.find(Handle);
+        auto It = Lookup(Handle);
         if (It == Table.end() || !It->second.IsFor(Pid)) return false;
         auto& Of = It->second.Processes;
         std::erase(Of, Pid);
         if (!Of.empty() && !It->second.Everywhere) return true;
         Object = std::move(It->second.Object);
+        Handle = It->first;
         Table.erase(It);
         if (Object && --Object->Handles) return true;
     }
@@ -87,13 +94,13 @@ HANDLE User::Own(HANDLE Host, bool Inherit) {
 
 bool User::IsOwn(HANDLE Handle) {
     std::lock_guard Guard(Lock);
-    auto It = Table.find((uint64_t)Handle);
+    auto It = Lookup((uint64_t)Handle);
     return It == Table.end() || It->second.IsFor(UnicornMem::Space());
 }
 
 std::shared_ptr<Object> User::FindObject(HANDLE Handle) {
     std::lock_guard Guard(Lock);
-    auto It = Table.find((uint64_t)Handle);
+    auto It = Lookup((uint64_t)Handle);
     return It == Table.end() || !It->second.IsFor(UnicornMem::Space()) ? nullptr : It->second.Object;
 }
 
@@ -117,7 +124,7 @@ void User::InheritHandles(uint64_t From, uint64_t To) {
 
 bool User::SetInherit(HANDLE Handle, bool Inherit) {
     std::lock_guard Guard(Lock);
-    auto It = Table.find((uint64_t)Handle);
+    auto It = Lookup((uint64_t)Handle);
     if (It == Table.end() || !It->second.IsFor(UnicornMem::Space())) return false;
     It->second.Inherit = Inherit;
     return true;
@@ -125,7 +132,7 @@ bool User::SetInherit(HANDLE Handle, bool Inherit) {
 
 bool User::GetInherit(HANDLE Handle) {
     std::lock_guard Guard(Lock);
-    auto It = Table.find((uint64_t)Handle);
+    auto It = Lookup((uint64_t)Handle);
     return It != Table.end() && It->second.Inherit;
 }
 
@@ -172,15 +179,15 @@ bool User::Inherits(const void* SecurityAttributes) {
 // ---- objects with names ----
 
 // "Global\X" and "Local\X" are the same X: there is one session.
-static std::wstring NameOf(const std::wstring& Path) {
-    for (std::wstring Prefix : { L"Global\\", L"Local\\", L"\\BaseNamedObjects\\", L"\\BaseNamedObjects\\Global\\" })
-        if (Path.size() > Prefix.size() && _wcsnicmp(Path.c_str(), Prefix.c_str(), Prefix.size()) == 0) return NameOf(Path.substr(Prefix.size()));
+std::wstring User::ObjectName(const std::wstring& Path) {
+    for (std::wstring Prefix : { L"Global\\", L"Local\\", L"\\BaseNamedObjects\\", L"\\Sessions\\0\\BaseNamedObjects\\" })
+        if (Path.size() > Prefix.size() && _wcsnicmp(Path.c_str(), Prefix.c_str(), Prefix.size()) == 0) return ObjectName(Path.substr(Prefix.size()));
     return Path;
 }
 
 HANDLE User::CreateNamed(const std::wstring& Path, const void* SecurityAttributes, HANDLE New) {
     bool Inherit = Inherits(SecurityAttributes), Existed = false;
-    HANDLE Result = Path.empty() ? New : NameHandle(New, NameOf(Path).c_str(), &Existed);
+    HANDLE Result = Path.empty() ? New : NameHandle(New, ObjectName(Path).c_str(), &Existed);
     if (!Result) return Fail(6, (HANDLE) nullptr); // another kind of object has the name
     SetLastError(Existed ? 183 : 0);
     return Own(Result, Inherit);
@@ -188,7 +195,7 @@ HANDLE User::CreateNamed(const std::wstring& Path, const void* SecurityAttribute
 
 HANDLE User::OpenNamed(const std::wstring& Path, HANDLE Kind, bool Inherit) {
     bool Existed = false;
-    HANDLE Result = FindNamedHandle(Kind, NameOf(Path).c_str(), &Existed);
+    HANDLE Result = FindNamedHandle(Kind, ObjectName(Path).c_str(), &Existed);
     CloseHandle(Kind);
     if (!Result) return Fail(Existed ? 6 : 2, (HANDLE) nullptr);
     return Own(Result, Inherit);

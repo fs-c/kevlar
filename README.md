@@ -57,6 +57,7 @@ KEVLAR runs until `DriverEntry` returned, all threads ended and no timer is pend
 | `threads/`     | the same, split by thread                                             |
 | `summary.json` | counts for the whole run, see below                                   |
 | `events.jsonl` | calls and log messages as JSON (`--json`)                             |
+| `console.txt`  | what [programs](#programs) wrote to the console                       |
 | `vfs/`         | the guest's file system, `vfs/C` is `C:\`                             |
 | `vreg/`        | the guest's registry, one directory per key                           |
 | `modreads.tsv` | reads of system modules (`--modreads`)                                |
@@ -102,26 +103,36 @@ path in the guest) and the other `--program-...` options belong to the `--progra
 build/kevlar example.sys --program client.exe --dlls /path/to/system32
 ```
 
-- The DLLs of `--dlls DIR` are mapped, and their code runs as far as KEVLAR does not implement
-  the function itself: `src/user` has the Win32 functions that need the system, such as threads,
-  files, the registry and services. Without a DLL, imports are bound to those functions
-  directly. A function that neither has is a [gap](#gaps).
+- The DLLs of `--dlls DIR` are mapped. `src/user` has the functions that need the system, such
+  as threads, files, the registry and services. Of all others, those of `ntdll.dll`,
+  `kernelbase.dll`, `kernel32.dll` and the C and C++ runtimes run their own code, down to the
+  system calls. Functions of other DLLs, and the loader, heaps, thread pool and event tracing
+  of `ntdll.dll`, are [gaps](#gaps), which return 0. Without a DLL, imports are bound to the
+  functions of `src/user` directly.
+- System calls get their numbers from the `ntdll.dll` of that directory, so they also work from
+  the program's own code. They reach the handlers of the `Zw` functions for drivers, or one that
+  is for programs only.
 - Every process has its own address space. Drivers see the process, its threads, images and
   handles through their callbacks, and can attach to it, copy its memory and map it.
 - Files and registry are those of the drivers: `vfs/` and `vreg/`. `\\.\Name` opens the device of
   a driver, and requests run in its dispatch routine, on the thread that sent them.
 - Programs can start others with `CreateProcess`: files of `vfs/`, and those of the DLL directory
   as `C:\Windows\System32`. Processes share inherited handles, pipes, and events, mutexes and
-  semaphores with names, and can read and write each other's memory. `--pipe-message HEX` stands
-  for a client of the program's first pipe instead: it sends these messages and nothing else.
+  semaphores with names, and can read and write each other's memory. Sections with names share
+  memory between processes, and with drivers. `--pipe-message HEX` stands for a client of the
+  program's first pipe instead: it sends these messages and nothing else.
 - A program can install a driver as a service and start it: the driver is loaded from the file
   that the program wrote and gets its own range of addresses, coverage and entry in
   `summary.json`. If a driver on the command line has the same content or file name, the service
   has that one. This is the way to run a changed or unpacked version of it.
 - A service can also be a program, which `StartService` runs in a process of its own. A program
   of the command line that is a service runs as if the system had started it.
-- A program that handles no exception, or calls a function with a pointer that is not valid,
-  ends as on Windows, with the exception's code.
+- What programs write to the console is in the log, line by line, and in `console.txt`. Reading
+  from it finds the end of the input. Texts and messages come from the DLLs and their language
+  files, `en-US/*.mui` in the DLL directory.
+- Exceptions of the processor and of the program reach vectored handlers, `__try` blocks, C++
+  `catch` blocks and the filter for unhandled exceptions. A program that handles none, or calls a
+  function with a pointer that is not valid, ends as on Windows, with the exception's code.
 
 `summary.json` has the programs with their exit codes under `run.programs`, also those that
 others started. With more than one
@@ -368,15 +379,18 @@ are (`.clang-format-ignore`). Compiler warnings (`-Wall -Wextra`) are errors unl
 
 - Kernel structures and version numbers are those of Windows 11 24H2 (build 26100).
 - There are no interrupts and no IRQLs. Kernel APCs are delivered only to threads of processes
-  in the process table, which run no emulated code of their own; APCs to emulated threads and
-  user-mode APCs stay queued.
+  in the process table, which run no emulated code of their own; APCs that drivers queue to
+  emulated threads or to user mode stay queued.
 - Only programs and scenarios send requests to the driver and trigger its process, thread, image
   and object callbacks; minifilter callbacks also see the driver's own file I/O. Registry and other
   callbacks are recorded but never called.
 - The processes of `--process` and of scenarios are entries in a list. They have no address
   space, PEB or modules; the images a scenario loads exist only in the callbacks' arguments.
-- Programs are x64 only. There are no windows, no console input and no network, and system calls
-  have to go through `ntdll.dll`.
+- Programs are x64 only. There are no windows, no console input and no network, and nobody
+  checks access rights: programs run as SYSTEM.
+- All memory of programs can be read, written and executed, whatever its protection says; guard
+  pages raise nothing. What a program writes to a mapped file reaches the file when the view is
+  flushed or unmapped.
 - Minifilters are attached to one volume, `C:` (`\Device\HarddiskVolume3`, NTFS). They see
   create, read, write, query and set information, directory listings, cleanup, close and section
   synchronization, from scenarios and from the driver's own `Zw*` and `Flt*` file functions, one

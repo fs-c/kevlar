@@ -100,14 +100,11 @@ static std::wstring DevicePath(const std::string& Path) { return FilterManager::
 
 static void AnnounceImage(const Process& P, const Library& L) { Callbacks::ImageLoaded(P.Pid, DevicePath(L.GuestPath), L.Base, L.Size, false); }
 
-// Runs the entry points of DLLs that run their own code: private ones and the C runtimes. On a
-// thread of the process.
+// Runs the entry points of DLLs that run their own code. On a thread of the process.
 static void InitializeLibraries(Process& P) {
-    static constexpr const char* kRuntimes[] = { "ucrtbase.dll", "msvcrt.dll", "vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll" };
     for (auto L : std::exchange(P.Uninitialized, {})) {
         constexpr uint64_t kProcessAttach = 1;
-        bool Runs = L->IsPrivate || std::find(std::begin(kRuntimes), std::end(kRuntimes), L->Name) != std::end(kRuntimes);
-        if (!Runs || !L->Pe->GetEP()) continue;
+        if (!L->RunsOwnCode || !L->Pe->GetEP()) continue;
         if (!(uint32_t)UnicornEmu::CallGuest(L->Base + L->Pe->GetEP(), { L->Base, kProcessAttach }))
             Logger::Log("{YEL}%s cannot be initialized{RESET}\n", L->Name.c_str());
     }
@@ -248,6 +245,7 @@ ThreadContext* User::Start(Process& P, bool Suspended) {
     auto Prepare = [&P] {
         for (auto L : Modules()) AnnounceImage(P, *L);
         InitializeLibraries(P);
+        RunApcs();
     };
     auto Thread = UnicornThread::CreateUser(
         { .Routine = P.Program->Base + Entry, .First = PebAddress(), .ThreadId = P.Tid, .Suspended = true, .Before = Prepare });
@@ -285,7 +283,8 @@ ThreadContext* User::StartThread(uint64_t Routine, uint64_t First, uint64_t Seco
     UnicornThread::AsProcess Context(P.Pid, GetProcessObject(P.Pid));
     uint64_t Tid = ProcessTable::AddThread(P.Pid, 0);
     P.LiveThreads++;
-    auto Thread = UnicornThread::CreateUser({ .Routine = Routine, .First = First, .Second = Second, .ThreadId = Tid, .Suspended = true });
+    auto Thread = UnicornThread::CreateUser(
+        { .Routine = Routine, .First = First, .Second = Second, .ThreadId = Tid, .Suspended = true, .Before = [] { RunApcs(); } });
     if (!Thread) {
         P.LiveThreads--;
         ProcessTable::RemoveThread(Tid);
@@ -313,6 +312,7 @@ void User::ThreadEnded(ThreadContext& Thread) {
     Callbacks::ThreadStarted(P.Pid, Thread.ThreadId, false);
     Apcs::ThreadEnding(Thread.EthreadUcAddr);
     AbandonMutexes();
+    ForgetApcs(Thread.ThreadId);
     IoManager::Cancel({ .Tid = Thread.ThreadId });
     if (--P.LiveThreads) {
         ProcessTable::RemoveThread(Thread.ThreadId);
@@ -324,11 +324,13 @@ void User::ThreadEnded(ThreadContext& Thread) {
         Object->ExitStatus = (NTSTATUS)P.ExitCode.load();
         Object->ExitTime.QuadPart = GuestClock::SystemTime();
     }
+    SharedSections::ProcessEnded(P.Pid);
     Callbacks::ProcessEnded(P.Pid, Eprocess, P.ParentPid);
     Pipes::CancelAll(P.Pid);
     CloseHandles(P.Pid); // after the callbacks, as on Windows
     IoManager::Forget(P.Pid);
     ServiceEnded(P);
+    EndConsoleLine(P);
     P.Ended = true;
     ProcessTable::Remove(P.Pid);
     Signal(Eprocess);

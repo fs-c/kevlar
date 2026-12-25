@@ -1,5 +1,6 @@
 #include "kernel/mm/process_memory.h"
 #include "engine/engine.h"
+#include "kernel/mm/shared_section.h"
 #include "user/process.h"
 
 #include <algorithm>
@@ -76,7 +77,7 @@ MEMORY_BASIC_INFORMATION ProcessMemory::Query(uint64_t Address) {
         Info.AllocationProtect = Info.Protect = PAGE_EXECUTE_READWRITE;
         Info.RegionSize = Base + Length - Page;
         Info.State = MEM_COMMIT;
-        Info.Type = MEM_PRIVATE;
+        Info.Type = SharedSections::IsView(Base) ? MEM_MAPPED : MEM_PRIVATE;
         for (auto Module : User::Current() ? User::Modules() : std::vector<const User::Library*>())
             if (Module->Base == Base) Info.Type = MEM_IMAGE;
     } else {

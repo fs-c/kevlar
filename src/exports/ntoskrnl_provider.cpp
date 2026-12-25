@@ -203,6 +203,10 @@ void NtoskrnlProvider::Initialize() {
     Provider::AddFuncImpl("DbgPrintEx", h_DbgPrintEx);
     Provider::AddFuncImpl("DbgPrint", h_DbgPrint);
     Provider::AddFuncImpl("__C_specific_handler", Exceptions::CSpecificHandler);
+    Provider::AddFuncImpl("RtlUnwindEx", Exceptions::UnwindEx);
+    Provider::AddFuncImpl("RtlUnwind", Exceptions::Unwind);
+    Provider::AddFuncImpl("RtlRestoreContext", Exceptions::RestoreContext);
+    Provider::AddFuncImpl("RtlRaiseException", Exceptions::Raise);
     Provider::AddFuncImpl("ExRaiseStatus", h_ExRaiseStatus);
     Provider::AddFuncImpl("RtlRaiseStatus", h_ExRaiseStatus);
     Provider::AddFuncImpl("ExRaiseAccessViolation", h_ExRaiseAccessViolation);

@@ -1,4 +1,7 @@
 #include "win32/text.h"
+
+#include <clocale>
+#include <cwctype>
 #include "win32/win32.h"
 
 void AppendUtf8(std::string& Out, char32_t C) {
@@ -66,3 +69,10 @@ std::wstring Widen(std::string_view S) {
     }
     return Out;
 }
+
+static locale_t AllLanguages() {
+    static locale_t Locale = newlocale(LC_CTYPE_MASK, "C.UTF-8", nullptr);
+    return Locale;
+}
+wchar_t ToUpper(wchar_t C) { return AllLanguages() ? (wchar_t)towupper_l(C, AllLanguages()) : (wchar_t)towupper(C); }
+wchar_t ToLower(wchar_t C) { return AllLanguages() ? (wchar_t)towlower_l(C, AllLanguages()) : (wchar_t)towlower(C); }

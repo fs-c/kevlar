@@ -48,3 +48,27 @@ EXPORTS
   SetNamedPipeHandleState
   CancelIo
   GetModuleFileNameA
+  AddVectoredExceptionHandler
+  RemoveVectoredExceptionHandler
+  SetUnhandledExceptionFilter
+  RtlCaptureContext
+  RtlRestoreContext
+  SetFilePointerEx
+  GetFileSizeEx
+  GetFileType
+  SetEndOfFile
+  DeleteFileA
+  SetCurrentDirectoryA
+  GetCurrentDirectoryA
+  GetFinalPathNameByHandleW
+  CreateFileMappingA
+  OpenFileMappingA
+  MapViewOfFile
+  UnmapViewOfFile
+  FlushViewOfFile
+  VirtualQueryEx
+  QueueUserAPC
+  SleepEx
+  WaitForSingleObjectEx
+  SuspendThread
+  WriteConsoleA

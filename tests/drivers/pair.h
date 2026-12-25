@@ -5,6 +5,7 @@
 #define IOCTL_NAME 0x222000       // answers with the name of the driver
 #define IOCTL_NAME_LATER 0x222004 // the same, on another thread
 #define IOCTL_SIGNAL 0x222008     // waits for the first of two events of the program, and sets the second one
+#define IOCTL_SHARE 0x22200C      // adds one to the first number in a section, whose name the program gives
 
 #define FIELD(type, base, offset) (*(type*)((UCHAR*)(base) + (offset)))
 #define SYSTEM_BUFFER(irp) FIELD(char*, irp, 0x18)

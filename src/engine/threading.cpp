@@ -1,6 +1,7 @@
 #include "engine/threading.h"
 #include "engine/coverage.h"
 #include "engine/engine.h"
+#include "engine/exceptions.h"
 #include "base/events.h"
 #include "engine/memory.h"
 #include "engine/record.h"
@@ -11,6 +12,7 @@
 #include "exports/ntoskrnl_provider.h"
 #include "kernel/ob/handle_manager.h"
 #include "nt/ntoskrnl_struct.h"
+#include "user/library.h"
 #include "user/process.h"
 #include "base/logger.h"
 #include "win32/win32.h"
@@ -57,6 +59,21 @@ struct SpareEngine {
 static auto& SpareEngines = *new std::vector<SpareEngine>; // guarded by ThreadLock
 static void ReleaseEngine(ThreadContext* Ctx);
 
+static std::mutex StartLock; // for StartContext and Started
+static uint64_t ThreadStartAddress(const ThreadContext* Ctx);
+
+// Another thread changed the registers of this one before it started.
+static void TakeStartContext(ThreadContext* Ctx, uint64_t& StartRoutine) {
+    auto& Context = *Ctx->StartContext;
+    if (Context.Rip != ThreadStartAddress(Ctx)) {
+        StartRoutine = Context.Rip;
+        return Exceptions::ApplyContext(Ctx->Engine, Context);
+    }
+    if (!(Context.ContextFlags & 2)) return; // not the integer registers
+    StartRoutine = Context.Rcx;
+    uc_reg_write(Ctx->Engine, UC_X86_REG_RCX, &Context.Rdx);
+}
+
 static DWORD WINAPI RunThread(LPVOID Param) {
     std::unique_ptr<ThreadStartInfo> Info((ThreadStartInfo*)Param);
     auto Ctx = Info->Context;
@@ -85,7 +102,7 @@ static DWORD WINAPI RunThread(LPVOID Param) {
     // What a program's thread starts belongs to its process.
     std::optional<UnicornThread::AsProcess> Process;
     if (Ctx->User) Process.emplace(Ctx->ProcessId, (uint64_t)Ctx->EthreadHostPtr->Tcb.Process);
-    while (Ctx->SuspendCount && !Ctx->StopRequested) Sleep(1);
+    UnicornThread::ParkIfSuspended();
     if (Info->Before && !Ctx->StopRequested) Info->Before();
     if (Ctx->User) Ctx->StartName = UnicornEmu::DescribeAddress(Info->StartRoutine);
 
@@ -93,6 +110,11 @@ static DWORD WINAPI RunThread(LPVOID Param) {
     bool Traced = Trace::IsTraced(Info->StartRoutine);
     if (Traced) Trace::Attach(Ctx);
     Traced |= Record::Attach(Ctx);
+    {
+        std::lock_guard Guard(StartLock);
+        Ctx->Started = true;
+        if (Ctx->StartContext) TakeStartContext(Ctx, Info->StartRoutine);
+    }
     bool Ok = UnicornEmu::RunUntilReturn(Ctx->Engine, Info->StartRoutine);
     Record::Finish(Ctx);
 
@@ -303,6 +325,7 @@ static ThreadContext* Start(
         BorrowedEthread ? "Running code as" : "Created", Ctx->ThreadId, StartRoutine, Args[0], Args[1], Args[2], Args[3],
         Args.size() > 4 ? ", ..." : "", Ctx->EthreadUcAddr);
 
+    Ctx->StartArgument = Args[0];
     Ctx->Running = true;
     auto Info = new ThreadStartInfo{ Ctx.get(), StartRoutine, std::move(Args), User ? std::move(User->Before) : nullptr, std::move(Setup) };
     Ctx->HostThread = CreateThread(nullptr, 0, RunThread, Info, 0, nullptr);
@@ -321,6 +344,77 @@ ThreadContext* UnicornThread::Create(uint64_t StartRoutine, const std::array<uin
 
 ThreadContext* UnicornThread::CreateUser(UserStart Request) {
     return Start(Request.Routine, { Request.First, Request.Second }, nullptr, 0, &Request);
+}
+
+void UnicornThread::ParkIfSuspended() {
+    auto Ctx = TlsContext;
+    if (!Ctx || !Ctx->SuspendCount) return;
+    Ctx->Parked = true;
+    while (Ctx->SuspendCount && !Ctx->StopRequested) Sleep(1);
+    Ctx->Parked = false;
+}
+
+// RunUntilReturn parks the thread once its engine stops. An engine that starts just now takes no
+// notice, so it is asked again. A thread in a handler stands still too, as long as the handler waits.
+static bool StandsStill(ThreadContext* Ctx) {
+    Ctx->WasSuspended = true;
+    for (int Tries = 0; Tries < 20 && !Ctx->Parked && Ctx->Running; Tries++) {
+        uc_emu_stop(Ctx->Engine);
+        Sleep(1);
+    }
+    return Ctx->SuspendCount > 0;
+}
+
+int UnicornThread::Suspend(ThreadContext* Ctx) {
+    int Before = Ctx->SuspendCount++;
+    if (Ctx == TlsContext) ParkIfSuspended();
+    else if (Ctx->Started && Ctx->User && Ctx->Running) StandsStill(Ctx);
+    return Before;
+}
+
+// Where threads of programs start on Windows; without ntdll.dll, at their start routine.
+static uint64_t ThreadStartAddress(const ThreadContext* Ctx) {
+    UnicornMem::InSpace Space(Ctx->ProcessId);
+    auto Ntdll = User::FindModule("ntdll.dll");
+    uint64_t Found = Ntdll ? User::FindExport(*Ntdll, "RtlUserThreadStart").Address : 0;
+    return Found ? Found : Ctx->StartRoutine;
+}
+
+bool UnicornThread::GetContext(ThreadContext* Ctx, CONTEXT& Out) {
+    {
+        std::lock_guard Guard(StartLock);
+        if (!Ctx->Started) {
+            if (Ctx->StartContext) return Out = *Ctx->StartContext, true;
+            memset(&Out, 0, sizeof(Out));
+            Out.ContextFlags = CONTEXT_FULL | CONTEXT_SEGMENTS; // NOLINT(misc-redundant-expression): both contain CONTEXT_AMD64
+            Out.Rip = ThreadStartAddress(Ctx);
+            Out.Rcx = Ctx->StartRoutine;
+            Out.Rdx = Ctx->StartArgument;
+            Out.Rsp = Ctx->StackBase + Ctx->StackSize - 0x108;
+            Out.EFlags = 0x200;
+            Out.SegCs = 0x33;
+            Out.SegDs = Out.SegEs = Out.SegGs = Out.SegSs = 0x2B;
+            Out.SegFs = 0x53;
+            Out.MxCsr = Out.FltSave.MxCsr = 0x1F80;
+            return true;
+        }
+    }
+    if (!StandsStill(Ctx)) return false;
+    Exceptions::CaptureContext(Ctx->Engine, Out);
+    return true;
+}
+
+bool UnicornThread::SetContext(ThreadContext* Ctx, const CONTEXT& Context) {
+    {
+        std::lock_guard Guard(StartLock);
+        if (!Ctx->Started) {
+            Ctx->StartContext = std::make_unique<CONTEXT>(Context);
+            return true;
+        }
+    }
+    if (!StandsStill(Ctx) || !Ctx->Parked) return false;
+    Exceptions::ApplyContext(Ctx->Engine, Context);
+    return true;
 }
 
 int UnicornThread::Resume(ThreadContext* Ctx) {

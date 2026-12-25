@@ -16,7 +16,8 @@ set(KEVLAR_GTEST_VERSION 1.17.0)
 # to mapped memory take the fast path while hooks for unmapped memory exist, keep
 # IA32_APIC_BASE, hand out RAM block offsets without searching for gaps, and count the
 # executions of each block in its translated code (for coverage, without a block hook).
-# Instructions with a lock prefix are atomic for the engines of all threads.
+# Instructions with a lock prefix are atomic for the engines of all threads. A second
+# exception is not a double fault, as none is ever delivered inside of Unicorn.
 message(STATUS "Unicorn ${KEVLAR_UNICORN_VERSION} (fetched, patched)")
 # The patches' hash is part of the patch command, so that a build directory whose sources were
 # fetched before a patch was added or changed applies it when it is configured again.

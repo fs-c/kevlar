@@ -68,9 +68,15 @@ struct Process {
     // What the PEB and the functions about the process show (peb.cpp).
     uint8_t* Peb = nullptr;
     uint64_t PebNext = 0;
-    uint64_t Heap = 0, Parameters = 0, CommandLineA = 0, CommandLineW = 0, Environment = 0;
-    std::mutex DirectoryLock;
-    std::wstring Directory; // the current one, with a backslash at the end
+    uint64_t Heap = 0, Parameters = 0, CommandLineA = 0, CommandLineW = 0;
+    std::mutex DirectoryLock; // for the current one, which the process parameters have
+
+    std::mutex ConsoleLock;
+    std::string ConsoleLine; // written to the console, but without its end so far
+
+    std::mutex HandlerLock;
+    std::vector<std::pair<uint64_t, uint64_t>> VectoredHandlers; // for exceptions: a handle and an address each
+    std::atomic<uint64_t> UnhandledFilter = 0;
 
     std::atomic<uint64_t> TlsUsed = 0, FlsUsed = 0; // slots, a bit each
     std::atomic<bool> HasPipe = false;              // its first named pipe exists: the one for PipeMessages
@@ -89,6 +95,7 @@ Process* Create(const Settings& Settings, const Creation& From = {});
 // why, and the process has ended.
 ThreadContext* Start(Process& P, bool Suspended = false);
 void RegisterHandlers();
+void AddRegistryDefaults(); // where nothing is set yet
 
 // The process that the calling host thread is in (UnicornMem::Space()); null if it is no program.
 Process* Current();
@@ -111,20 +118,30 @@ uint64_t HeapSizeOf(uint64_t Address);
 // Zeroed, in units of 64 KB. At Address if it is not 0. 0 on failure.
 uint64_t AllocatePages(uint64_t Address, uint64_t Size);
 bool ReleasePages(uint64_t Base);
+// The same for memory that others see too: Host belongs to the caller, and UnicornMem::Untrack ends it.
+uint64_t MapPages(uint64_t Address, uint64_t Size, uint8_t* Host);
 // Whether KEVLAR puts things into this range later (heap segments, TEBs and stacks, DLLs), or it is no range for programs.
 bool IsReserved(uint64_t Base, uint64_t Size);
 uint64_t CopyString(const std::string& Text);
 uint64_t CopyString(const std::wstring& Text);
 
-// The process's environment as texts that each end with a zero.
+// The process's environment: texts that each end with a zero.
+uint64_t EnvironmentOf(const Process& P);
 std::wstring ReadEnvironmentOf(const Process& P);
 
 bool IsEnding();
+
+// For exceptions: what the process wants to be asked before its frames, and after them. Guest addresses.
+std::vector<uint64_t> ExceptionHandlers();
+uint64_t UnhandledFilter(); // 0 if there is none
 
 // ---- the end ----
 
 void End(Process& P, uint32_t ExitCode); // its threads stop
 bool HasEnded(uint64_t Pid);
+// Where the output of all programs to the console goes, besides the log. The file is created with the first line.
+void SetConsoleFile(const std::string& Path);
+
 // Whether all programs ended. Threads that did not notice are told again; a program whose threads
 // do not end counts as ended after a while.
 bool AllEnded();
@@ -135,5 +152,6 @@ void ThreadEnded(ThreadContext& Thread);
 
 bool CreatePeb(Process& P); // requires the modules
 void AddLoaderEntry(Process& P, const Library& L);
+void EndConsoleLine(Process& P); // the last one can lack its end
 
 }

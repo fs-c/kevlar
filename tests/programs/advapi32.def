@@ -11,3 +11,8 @@ EXPORTS
   StartServiceCtrlDispatcherA
   RegisterServiceCtrlHandlerA
   SetServiceStatus
+  RegCreateKeyExA
+  RegOpenKeyExA
+  RegSetValueExA
+  RegQueryValueExA
+  RegCloseKey

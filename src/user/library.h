@@ -8,6 +8,7 @@
 #include "exports/provider.h"
 
 #include <cstdint>
+#include <map>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -23,6 +24,10 @@ struct DllFunction {
     bool RunsOwnCode = false; // without a handler, the code in the DLL runs
 };
 
+// The handler for a function of a DLL of Windows: one for this DLL only ("ntdll.dll!NtClose"), or for all functions with
+// the name. Null if there is none.
+const Provider::Function* HandlerOf(const std::string& Dll, const std::string& Name);
+
 struct Library {
     std::string Name;      // "kernel32.dll", in lower case
     std::string GuestPath; // "C:\Windows\System32\kernel32.dll"
@@ -30,24 +35,34 @@ struct Library {
     uint64_t Base = 0, Size = 0;
     PEFile* Pe = nullptr;
     bool IsPrivate = false;                              // not a DLL of Windows: runs its own code only, no handlers
+    bool RunsOwnCode = false;                            // where there is no handler: private ones and some of Windows
     std::vector<const Library*> Imports;                 // that it needs in the same process
     std::unordered_map<std::string, uint32_t> Exports;   // RVAs by name and "#ordinal"; also of forwarders
     std::unordered_map<uint32_t, DllFunction> Functions; // by RVA, for DLLs
     int Image = -1;                                      // the prepared image, as a file in memory
 };
 
+// The system services by number, as ntdll.dll of the DLL directory calls them.
+const std::map<uint32_t, std::string>& SystemServiceNames();
+
 // The directory with the DLLs of a Windows installation: System32. Before the first Load.
 void SetSystemDirectory(const std::string& HostPath);
 // The host path of a file in it; empty if there is none.
 std::string SystemFile(const std::string& Name);
 
+// The host path of a module's language file ("en-US\\<module>.mui" next to it); empty if there is none.
+std::string LanguageFile(const Library& Module);
+
 // The file name that a name stands for: in lower case, with an extension, and of the DLL behind an
 // API set. Empty for unknown API sets.
-std::string ResolveName(const std::string& Name);
+std::string ResolveName(const std::string& Wanted);
+
+// The table of the API sets, as the PEB names it. Empty without apisetschema.dll.
+const std::vector<uint8_t>& ApiSetMap();
 
 // Prepares a DLL and what it imports. The names of API sets give the DLL behind them. Private DLLs
 // are found next to From, the image that asks for them. Null if there is no such DLL.
-const Library* LoadLibraryFile(const std::string& Name, const Library* From);
+const Library* LoadLibraryFile(const std::string& Wanted, const Library* From);
 // The same for a certain file.
 const Library* LoadLibraryAt(const std::string& HostPath, const std::string& GuestPath);
 

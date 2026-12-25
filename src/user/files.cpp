@@ -2,6 +2,7 @@
 #include "engine/engine.h"
 #include "engine/gaps.h"
 #include "env/virtual_fs.h"
+#include "kernel/io/flt_manager.h"
 #include "kernel/io/io_device.h"
 #include "kernel/io/io_manager.h"
 #include "kernel/ps/ps_process.h"
@@ -28,7 +29,7 @@ void User::CompleteRequest(Overlapped* Guest, uint64_t Status, uint64_t Transfer
 static HANDLE Open(std::wstring Path, uint32_t Access, uint32_t Disposition, uint32_t Flags, const void* Security = nullptr) {
     bool Inherit = User::Inherits(Security);
     if (Pipes::IsPath(Path)) return (HANDLE)Pipes::Open(Path, Access, Flags, Inherit);
-    if (Path.starts_with(L"\\\\.\\") && !(Path.size() > 5 && Path[5] == L':')) {
+    if (Path.starts_with(L"\\\\.\\") && (Path.size() <= 5 || Path[5] != L':')) {
         auto Name = Path.substr(4), Rest = std::wstring(); // the driver gets what follows the device's name
         uint64_t Device = DeviceTracker::FindByPath(Path, Rest);
         if (!Device) {
@@ -76,6 +77,10 @@ static int Read(HANDLE Handle, void* Buffer, uint32_t Size, uint32_t* Read, Over
     if (Object && Object->Type == Object::Kind::Pipe) return Pipes::Read(*Object->Pipe, Buffer, Size, Read, Request);
     if (Object && Object->Type == Object::Kind::Device)
         return SendToDevice(*Object, { .Major = IoManager::kRead, .Out = { .Guest = (uint64_t)Buffer, .Size = Size } }, Read, Request);
+    if (Handle && (uint64_t)Handle <= 0x30) { // nobody types anything
+        Store(Read, 0u);
+        return 1;
+    }
     if (!IsFile(Handle)) return User::Fail(6, 0);
     DWORD Count = 0;
     int64_t Offset = Request ? (int64_t)UcPtr(Request)->Offset : 0;
@@ -93,7 +98,7 @@ static int Write(HANDLE Handle, const void* Buffer, uint32_t Size, uint32_t* Wri
         return SendToDevice(*Object, { .Major = IoManager::kWrite, .In = { .Guest = (uint64_t)Buffer, .Size = Size } }, Written, Request);
     if (Object && Object->Type == Object::Kind::Pipe) return Pipes::Write(*Object->Pipe, Buffer, Size, Written, Request);
     if ((uint64_t)Handle <= 0x30) {
-        Logger::Log("{CYN}\tThe program writes %u bytes to the console{RESET}\n", Size);
+        User::Print({ (const char*)UcBuffer(Buffer, Size), Size });
         Count = Size;
     } else if (!IsFile(Handle)) {
         return User::Fail(6, 0);
@@ -131,6 +136,31 @@ static int Delete(const std::wstring& Path) {
     if (Handle == INVALID_HANDLE_VALUE) return 0;
     VirtualFs::Close(Handle);
     return 1;
+}
+
+// Changes to a directory, if it is one.
+static NTSTATUS ChangeDirectory(const std::wstring& Path) {
+    auto NtPath = User::NtPathOf(Path);
+    auto Info = VirtualFs::Query(NtPath);
+    if (!Info) return (NTSTATUS)0xC0000034;
+    if (!Info->Directory) return (NTSTATUS)0xC0000103; // STATUS_NOT_A_DIRECTORY
+    User::SetCurrentDirectory(VirtualFs::DosPath(NtPath));
+    return 0;
+}
+
+// The usual rule for texts: the length, or the room that it needs with its terminator.
+template <typename Char> static uint32_t CopyDirectory(uint32_t Room, Char* Out) {
+    std::basic_string<Char> Text;
+    if constexpr (sizeof(Char) == 1) Text = Narrow(std::wstring_view(User::CurrentDirectory()));
+    else Text = User::CurrentDirectory();
+    if (Text.size() >= Room) return (uint32_t)Text.size() + 1;
+    User::CopyText(Out, Text);
+    return (uint32_t)Text.size();
+}
+
+static int SetDirectory(const std::wstring& Path) {
+    auto Status = ChangeDirectory(Path);
+    return Status >= 0 ? 1 : User::Fail(User::ErrorOf(Status), 0);
 }
 
 void User::RegisterFiles() {
@@ -188,13 +218,33 @@ void User::RegisterFiles() {
         *Place = Handle;
         return 1;
     });
-    AddHandler("GetConsoleMode", [](HANDLE, uint32_t*) { return Fail(6, 0); });
     AddHandler("GetFileAttributesW", [](const wchar_t* Path) { return Attributes(TextOf(Path)); });
     AddHandler("GetFileAttributesA", [](const char* Path) { return Attributes(TextOf(Path)); });
     AddHandler("SetFileAttributesW", [](const wchar_t* Path, uint32_t) { return Attributes(TextOf(Path)) == 0xFFFFFFFF ? 0 : 1; });
     AddHandler("DeleteFileW", [](const wchar_t* Path) { return Delete(TextOf(Path)); });
     AddHandler("DeleteFileA", [](const char* Path) { return Delete(TextOf(Path)); });
 
+    AddHandler("GetCurrentDirectoryW", CopyDirectory<wchar_t>);
+    AddHandler("GetCurrentDirectoryA", CopyDirectory<char>);
+    AddHandler("RtlGetCurrentDirectory_U", [](uint32_t Bytes, wchar_t* Out) { return CopyDirectory(Bytes / 2, Out) * 2; });
+    AddHandler("SetCurrentDirectoryW", [](const wchar_t* Path) { return SetDirectory(TextOf(Path)); });
+    AddHandler("SetCurrentDirectoryA", [](const char* Path) { return SetDirectory(TextOf(Path)); });
+    AddHandler("RtlSetCurrentDirectory_U", [](UNICODE_STRING* Path) {
+        auto Host = UcPtr(Path);
+        return ChangeDirectory({ UcBuffer(Host->Buffer, Host->Length), Host->Length / 2u });
+    });
+
+    AddHandler("GetFinalPathNameByHandleW", [](HANDLE Handle, wchar_t* Out, uint32_t Room, uint32_t Flags) {
+        auto Path = IsFile(Handle) ? VirtualFs::GetPath(Handle) : std::wstring();
+        if (Path.size() < 3) return Fail(6, 0u);
+        if (Flags & 4) Path = Path.substr(2);                                    // without a volume
+        else if (Flags & 2) Path = FilterManager::VolumeName() + Path.substr(2); // the volume's NT name
+        else
+            Path = Flags & 1 ? L"\\\\?\\Volume{4b45564c-4152-0000-0000-100000000000}" + Path.substr(2) : L"\\\\?\\" + Path; // its GUID, or its letter
+        if (Path.size() >= Room) return (uint32_t)Path.size() + 1;
+        CopyText(Out, Path);
+        return (uint32_t)Path.size();
+    });
     AddHandler("GetOverlappedResult", [](HANDLE, Overlapped* Request, uint32_t* Count, int Wait) {
         auto Host = UcPtr(Request);
         while (__atomic_load_n(&Host->Status, __ATOMIC_ACQUIRE) == kPending) {

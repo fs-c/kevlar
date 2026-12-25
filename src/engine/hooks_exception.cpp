@@ -34,6 +34,12 @@ static DecodedInstruction DecodeAt(uc_engine* Uc, uint64_t Addr) {
     return Result;
 }
 
+bool UnicornEmu::IsUndefined(uc_engine* Uc, uint64_t Rip) {
+    auto Instruction = DecodeAt(Uc, Rip);
+    auto Name = Instruction.Info.mnemonic;
+    return !Instruction.Valid || Name == ZYDIS_MNEMONIC_UD0 || Name == ZYDIS_MNEMONIC_UD1 || Name == ZYDIS_MNEMONIC_UD2;
+}
+
 static bool IsDivision(const DecodedInstruction& I) {
     return I.Valid && (I.Info.mnemonic == ZYDIS_MNEMONIC_DIV || I.Info.mnemonic == ZYDIS_MNEMONIC_IDIV);
 }
@@ -129,17 +135,6 @@ void UnicornEmu::Hooks::OnInterrupt(uc_engine* Uc, uint32_t IntNo, void*) {
         WriteReg(Uc, UC_X86_REG_RIP, Rip + (Instruction.Valid ? Instruction.Info.length : 2));
         return true;
     });
-}
-
-void UnicornEmu::Hooks::OnSyscall(uc_engine* Uc, void*) {
-    uint64_t Rip = ReadReg(Uc, UC_X86_REG_RIP);
-    uint64_t Number = ReadReg(Uc, UC_X86_REG_RAX);
-    auto Name = SystemServiceNames.contains((uint32_t)Number) ? SystemServiceNames[(uint32_t)Number] : "system service " + std::to_string(Number);
-    Gaps::Report(Gaps::Kind::Unimplemented, "SYSCALL " + Name, "returns STATUS_NOT_SUPPORTED", Rip);
-    Stats::Count("syscalls", std::to_string(ReadReg(Uc, UC_X86_REG_RAX)) + " at " + DescribeAddress(Rip));
-    WriteReg(Uc, UC_X86_REG_RAX, 0xC00000BB);
-    WriteReg(Uc, UC_X86_REG_R11, ReadReg(Uc, UC_X86_REG_RFLAGS));
-    WriteReg(Uc, UC_X86_REG_RCX, Rip + 2);
 }
 
 // The device behind the ports that drivers commonly use; one gap per device. Other ports are

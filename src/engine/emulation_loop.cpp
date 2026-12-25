@@ -12,8 +12,10 @@
 
 #include <condition_variable>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <thread>
+#include <utility>
 
 // What a hook asked for before it stopped the engine.
 struct HookRequest {
@@ -23,6 +25,12 @@ struct HookRequest {
     uint64_t Rsp = 0;
 };
 static thread_local HookRequest Request;
+
+// Handlers call guest code, which calls handlers: every such call has a level of its own on the host's stack. When guest
+// code continues in a frame of an outer level, as it does after an exception, the inner ones return first.
+static thread_local std::shared_ptr<const CONTEXT> Leaving; // where to continue
+static thread_local int Levels = 0;                         // that run
+static thread_local uint64_t LevelFrame = 0;                // where the innermost one has its return address
 
 struct TraceEntry {
     uint64_t Rip, Rax;
@@ -54,12 +62,47 @@ void UnicornEmu::StopCurrentThread() {
     uc_emu_stop(UnicornThread::GetCurrentEngine());
 }
 
+void UnicornEmu::ContinueWith(const CONTEXT& Context) {
+    Leaving = std::make_shared<const CONTEXT>(Context);
+    uc_emu_stop(UnicornThread::GetCurrentEngine());
+}
+
+bool UnicornEmu::IsLeaving() { return Request.Stop || Leaving; }
+
+// Whether the frame to continue in belongs to the innermost level. If so, the registers are set for it.
+static bool ContinuesHere(uc_engine* Uc, uint64_t& Rip) {
+    if (Levels > 1 && Leaving->Rsp > LevelFrame) return false;
+    Exceptions::ApplyContext(Uc, *Leaving);
+    Rip = Leaving->Rip;
+    Leaving = nullptr;
+    return true;
+}
+
 bool UnicornEmu::RunUntilReturn(uc_engine* Uc, uint64_t Rip) {
+    struct Level {
+        Level() { Levels++; }
+        ~Level() { Levels--; }
+    } Here;
     for (;;) {
         Request = {};
         if (auto Thread = UnicornThread::GetCurrent(); Thread && Thread->StopRequested) return false;
         uc_err Err = uc_emu_start(Uc, Rip, SENTINEL_RET_ADDR, 0, 0);
         if (Request.Stop) return false;
+        if (Leaving) {
+            if (!ContinuesHere(Uc, Rip)) return false;
+            continue;
+        }
+        if (Err == UC_ERR_INSN_INVALID && !Request.Exception) {
+            Rip = ReadReg(Uc, UC_X86_REG_RIP);
+            if (InsnEmulator::TryEmulate(Uc, Rip)) {
+                Rip = ReadReg(Uc, UC_X86_REG_RIP);
+                continue;
+            }
+            if (IsUndefined(Uc, Rip)) {
+                Request.Exception = GuestException::FromInterrupt(6, Rip);
+                Request.Rsp = ReadReg(Uc, UC_X86_REG_RSP);
+            }
+        }
         if (Request.Exception) {
             auto Raised = std::move(Request);
             WriteReg(Uc, UC_X86_REG_RSP, Raised.Rsp);
@@ -67,9 +110,13 @@ bool UnicornEmu::RunUntilReturn(uc_engine* Uc, uint64_t Rip) {
             Request = {};
             bool Continue = Exceptions::Dispatch(Uc, *Raised.Exception);
             if (Request.Stop) return false; // a handler ended the thread
+            if (Leaving) {
+                if (!ContinuesHere(Uc, Rip)) return false;
+                continue;
+            }
             // Drivers go on without the memory that they miss, so that a run shows more than the first gap. A program ends, as on Windows.
             auto Thread = UnicornThread::GetCurrent();
-            bool Ends = Thread && Thread->User && Raised.Exception->Code == (uint32_t)STATUS_ACCESS_VIOLATION;
+            bool Ends = Thread && Thread->User;
             if (!Continue && Raised.IfUnhandled && !Ends) Continue = Raised.IfUnhandled();
             if (!Continue) {
                 Logger::Log("{RED}Nothing handles exception 0x%08x (%s) at %s{RESET}\n", Raised.Exception->Code, NtStatusName(Raised.Exception->Code),
@@ -84,18 +131,22 @@ bool UnicornEmu::RunUntilReturn(uc_engine* Uc, uint64_t Rip) {
         Rip = ReadReg(Uc, UC_X86_REG_RIP);
         if (Err == UC_ERR_OK) {
             if (Rip == SENTINEL_RET_ADDR) return true;
+            if (auto Thread = UnicornThread::GetCurrent(); Thread && Thread->User && Thread->WasSuspended) {
+                UnicornThread::ParkIfSuspended();
+                Rip = ReadReg(Uc, UC_X86_REG_RIP);
+                continue;
+            }
             Logger::Log("{YEL}Stopped at %s{RESET}\n", DescribeAddress(Rip).c_str());
             return false;
-        }
-        if (Err == UC_ERR_INSN_INVALID && InsnEmulator::TryEmulate(Uc, Rip)) {
-            Rip = ReadReg(Uc, UC_X86_REG_RIP);
-            continue;
         }
         Logger::Log("{RED}Emulation error at %s: %s{RESET}\n", DescribeAddress(Rip).c_str(), uc_strerror(Err));
         LogCpuState(Uc);
         return false;
     }
 }
+
+// Below the caller's frame: return address and home space, aligned as after a call.
+uint64_t UnicornEmu::GuestCallFrame(uint64_t Rsp) { return ((Rsp - 0x40) & ~0xFULL) - 8; }
 
 uint64_t UnicornEmu::CallGuest(uint64_t Function, const std::array<uint64_t, 4>& Args) {
     // RIP is missing on purpose: writing it would make the engine run the handler again.
@@ -111,18 +162,20 @@ uint64_t UnicornEmu::CallGuest(uint64_t Function, const std::array<uint64_t, 4>&
     HookRequest OuterRequest = Request;
 
     for (size_t I = 0; I < std::size(kArgs); I++) WriteReg(Uc, kArgs[I], Args[I]);
-    // Below the caller's frame: return address and home space, aligned as after a call.
-    uint64_t Rsp = ((ReadReg(Uc, UC_X86_REG_RSP) - 0x40) & ~0xFULL) - 8;
+    uint64_t Rsp = GuestCallFrame(ReadReg(Uc, UC_X86_REG_RSP));
     uint64_t Return = SENTINEL_RET_ADDR;
     UnicornMem::Write(Uc, Rsp, &Return, sizeof(Return));
     WriteReg(Uc, UC_X86_REG_RSP, Rsp);
 
+    uint64_t OuterFrame = std::exchange(LevelFrame, Rsp);
     bool Returned = RunUntilReturn(Uc, Function);
+    LevelFrame = OuterFrame;
     uint64_t Result = ReadReg(Uc, UC_X86_REG_RAX);
 
     Request = OuterRequest;
     for (size_t I = 0; I < std::size(kSaved); I++) WriteReg(Uc, kSaved[I], Saved[I]);
-    if (!Returned) StopCurrentThread(); // there is no way back to the caller either
+    if (Leaving) uc_emu_stop(Uc);
+    else if (!Returned) StopCurrentThread(); // there is no way back to the caller either
     return Result;
 }
 
@@ -191,7 +244,7 @@ void UnicornEmu::LogCpuState(uc_engine* Uc) {
     for (uint64_t Offset = 0, Found = 0; Offset < 0x1000 && Found < 16; Offset += 8) {
         uint64_t Value = 0;
         if (!UnicornMem::Read(Uc, Rsp + Offset, &Value, sizeof(Value))) break;
-        if (!IsDriverAddress(Value) && Value - SYSMOD_BASE_UC >= SYSMOD_RANGE_SIZE) continue;
+        if (!IsDriverAddress(Value) && Value - SYSMOD_BASE_UC >= SYSMOD_RANGE_SIZE && !User::ModuleAt(Value)) continue;
         Logger::Log("{GRY}    [rsp+0x%llx] %s{RESET}\n", Offset, DescribeAddress(Value).c_str());
         Found++;
     }

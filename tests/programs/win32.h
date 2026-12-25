@@ -87,7 +87,54 @@ IMPORT int SetNamedPipeHandleState(HANDLE pipe, DWORD* mode, DWORD* count, DWORD
 IMPORT int CancelIo(HANDLE file);
 IMPORT DWORD GetModuleFileNameA(void* module, char* name, DWORD size);
 
+IMPORT void* AddVectoredExceptionHandler(DWORD first, int (*handler)(EXCEPTION_POINTERS*));
+IMPORT DWORD RemoveVectoredExceptionHandler(void* handle);
+IMPORT void* SetUnhandledExceptionFilter(int (*filter)(EXCEPTION_POINTERS*));
+
+// Files and mappings.
+IMPORT int SetFilePointerEx(HANDLE file, long long distance, long long* position, DWORD method);
+IMPORT int GetFileSizeEx(HANDLE file, long long* size);
+IMPORT DWORD GetFileType(HANDLE file);
+IMPORT int SetEndOfFile(HANDLE file);
+IMPORT int DeleteFileA(const char* path);
+IMPORT int SetCurrentDirectoryA(const char* path);
+IMPORT DWORD GetCurrentDirectoryA(DWORD size, char* path);
+IMPORT DWORD GetFinalPathNameByHandleW(HANDLE file, unsigned short* path, DWORD size, DWORD flags);
+IMPORT HANDLE CreateFileMappingA(HANDLE file, void* security, DWORD protection, DWORD high, DWORD low, const char* name);
+IMPORT HANDLE OpenFileMappingA(DWORD access, int inherit, const char* name);
+IMPORT void* MapViewOfFile(HANDLE mapping, DWORD access, DWORD high, DWORD low, SIZE_T size);
+IMPORT int UnmapViewOfFile(void* view);
+IMPORT int FlushViewOfFile(void* view, SIZE_T size);
+IMPORT int WriteConsoleA(HANDLE console, const char* text, DWORD size, DWORD* written, void* reserved);
+
+// Threads.
+IMPORT DWORD QueueUserAPC(void (*routine)(SIZE_T), HANDLE thread, SIZE_T argument);
+IMPORT DWORD SleepEx(DWORD ms, int alertable);
+IMPORT DWORD WaitForSingleObjectEx(HANDLE handle, DWORD ms, int alertable);
+IMPORT DWORD SuspendThread(HANDLE thread);
+
+// A CONTEXT, of which only some registers have names here.
+typedef struct __declspec(align(16)) {
+    SIZE_T Home[6];
+    DWORD Flags, Mxcsr, Segments[3], EFlags;
+    SIZE_T Debug[6], Rax, Rcx, Rdx, Rbx, Rsp, Rbp, Rsi, Rdi, Others[8], Rip, Rest[122];
+} CONTEXT;
+_Static_assert(sizeof(CONTEXT) == 0x4D0, "the size of a CONTEXT");
+IMPORT __attribute__((returns_twice)) void RtlCaptureContext(CONTEXT* context);
+IMPORT void RtlRestoreContext(CONTEXT* context, EXCEPTION_RECORD* record);
+// ntdll.dll
+IMPORT void RtlRaiseException(EXCEPTION_RECORD* record);
+IMPORT int NtGetContextThread(HANDLE thread, CONTEXT* context);
+IMPORT int NtSetContextThread(HANDLE thread, const CONTEXT* context);
+IMPORT int NtClose(HANDLE handle);
+
 // advapi32.dll
+IMPORT int RegCreateKeyExA(
+    HANDLE root, const char* name, DWORD reserved, char* type, DWORD options, DWORD access, void* security, HANDLE* key, DWORD* disposition);
+IMPORT int RegOpenKeyExA(HANDLE root, const char* name, DWORD options, DWORD access, HANDLE* key);
+IMPORT int RegSetValueExA(HANDLE key, const char* name, DWORD reserved, DWORD type, const void* data, DWORD size);
+IMPORT int RegQueryValueExA(HANDLE key, const char* name, DWORD* reserved, DWORD* type, void* data, DWORD* size);
+IMPORT int RegCloseKey(HANDLE key);
 typedef struct {
     const char* Name;
     void (*Main)(DWORD, char**);

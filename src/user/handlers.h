@@ -2,10 +2,12 @@
 // Shared by the handlers of Win32 functions. They run on the guest thread's host thread, so
 // blocking there blocks only that thread.
 #include "nt/common.h"
+#include "kernel/mm/shared_section.h"
 #include "user/pipes.h"
 #include "user/process.h"
 #include "win32/text.h"
 
+#include <array>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -16,7 +18,7 @@ namespace User {
 
 // Objects the host's handle table does not know.
 struct Object {
-    enum class Kind { Process, Thread, Device, Pipe, Snapshot, Service, ServiceManager, Token, Search, Socket, Other } Type;
+    enum class Kind { Process, Thread, Device, Pipe, Snapshot, Service, ServiceManager, Token, Search, Socket, Section, Other } Type;
     uint64_t Pid = 0, Tid = 0;       // process, thread
     ThreadContext* Thread = nullptr; // if it is emulated
     Process* Target = nullptr;       // process: if it runs a program
@@ -25,6 +27,7 @@ struct Object {
     bool Overlapped = false;         // device: requests with an OVERLAPPED do not wait
     std::string Name;                // service
     std::shared_ptr<Pipes::End> Pipe;
+    std::shared_ptr<SharedSections::Section> Section;
     std::vector<uint64_t> Items; // snapshot
     size_t Next = 0;
     int Handles = 0; // to it
@@ -47,15 +50,19 @@ bool Inherits(const void* SecurityAttributes); // of the guest; can be null
 
 // Events, mutexes and semaphores that processes and drivers find by name. Takes New, unless there
 // is one with the name; the last error says which. Null if it is of another kind.
-HANDLE CreateNamed(const std::wstring& Name, const void* SecurityAttributes, HANDLE New);
+HANDLE CreateNamed(const std::wstring& Path, const void* SecurityAttributes, HANDLE New);
+std::wstring ObjectName(const std::wstring& Path); // what is left of "Global\X", "\BaseNamedObjects\X": X
 // Opens one of the same kind as Kind, which is closed.
-HANDLE OpenNamed(const std::wstring& Name, HANDLE Kind, bool Inherit);
+HANDLE OpenNamed(const std::wstring& Path, HANDLE Kind, bool Inherit);
 
 // The id of the program's process that a process handle names. 0, with the last error set, if it
 // names none, does not give this access, or names a process that runs no program.
 uint64_t ProcessOf(HANDLE Handle, uint32_t Access);
 // The emulated thread that a handle names; null if it names none.
 ThreadContext* ThreadOf(HANDLE Handle);
+
+// Text that the current process writes to the console.
+void Print(const std::string& Text);
 
 void SetLastError(uint32_t Error);
 uint32_t GetLastError();
@@ -69,6 +76,7 @@ std::wstring TextOf(const wchar_t* Guest);
 std::wstring TextOf(const char* Guest);
 std::wstring NtPathOf(std::wstring Path); // "\??\C:\..."
 std::wstring CurrentDirectory();          // without a backslash at the end, except of a drive's root
+void SetCurrentDirectory(const std::wstring& Path);
 // The host's file of a program: from the guest's files, or the DLL directory for System32. Empty
 // if there is none.
 std::string ProgramFile(const std::wstring& Path);
@@ -86,6 +94,12 @@ template <typename Char> void CopyText(Char* Guest, const std::basic_string<Char
 ThreadContext* StartThread(uint64_t Routine, uint64_t First, uint64_t Second = 0, bool Suspended = false);
 // Waits like WaitForSingleObject; ends early when the program does.
 uint32_t WaitFor(uint32_t Count, const HANDLE* Handles, bool All, uint32_t Milliseconds);
+// The same for waits that end when an APC arrives: it runs, and the result is kUserApc. Count can be 0.
+constexpr uint32_t kUserApc = 0xC0;
+uint32_t WaitAlertably(uint32_t Count, const HANDLE* Handles, bool All, uint32_t Milliseconds);
+bool QueueApc(ThreadContext& Thread, uint64_t Routine, const std::array<uint64_t, 4>& Arguments);
+bool RunApcs(); // of the current thread; false if there were none
+void ForgetApcs(uint64_t Tid);
 void WaitForEnd();
 // The path of a module, of the program for 0. Returns its length; 0, with the last error set, if there is none.
 uint32_t ModuleFileName(uint64_t Base, std::wstring& Path);
@@ -95,8 +109,14 @@ std::wstring ProgramOf(const std::wstring& CommandLine);
 void ServiceEnded(const Process& P); // a process ends, which can have been a service
 
 void RegisterKernel32();
+void RegisterNtdll();
 void RegisterProcesses();
 void RegisterModules();
+void RegisterResources();
+void RegisterConsole();
+void RegisterExceptions();
+void RegisterApcs();
+void RegisterSections();
 void RegisterFiles();
 void RegisterAdvapi();
 void RegisterServices();

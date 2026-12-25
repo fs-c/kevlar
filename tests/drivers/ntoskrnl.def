@@ -15,6 +15,10 @@ EXPORTS
     ZwOpenKey
     ZwQueryValueKey
     ZwClose
+    ZwOpenSection
+    ZwCreateSection
+    ZwMapViewOfSection
+    ZwUnmapViewOfSection
     ZwQuerySystemInformation
     MmGetSystemRoutineAddress
     MmIsAddressValid

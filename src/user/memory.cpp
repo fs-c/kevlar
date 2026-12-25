@@ -88,6 +88,16 @@ bool User::IsReserved(uint64_t Base, uint64_t Size) {
     return Base < kUnit || Base + Size > UnicornMem::kUserEnd - kUnit;
 }
 
+// Requires the lock. Where nothing was before.
+static uint64_t FreshAddress(User::Process& P, uint64_t Size) {
+    if (!P.PagesNext) P.PagesNext = kPagesBase;
+    while (P.PagesNext < kPagesLimit && !UnicornMem::IsFree(P.PagesNext, Size)) P.PagesNext += kUnit;
+    if (P.PagesNext >= kPagesLimit || Size > kPagesLimit - P.PagesNext) return 0;
+    uint64_t Base = P.PagesNext;
+    P.PagesNext += Size;
+    return Base;
+}
+
 // Every call gets an allocation of its own, so accesses past its end are found. Engines of other
 // threads can still have released pages mapped: these addresses keep their host memory.
 uint64_t User::AllocatePages(uint64_t Address, uint64_t Size) {
@@ -109,11 +119,8 @@ uint64_t User::AllocatePages(uint64_t Address, uint64_t Size) {
     }
     if (!Host) {
         if (!Address) {
-            if (!P.PagesNext) P.PagesNext = kPagesBase;
-            while (!UnicornMem::IsFree(P.PagesNext, Total) && P.PagesNext < kPagesLimit) P.PagesNext += kUnit;
-            if (P.PagesNext >= kPagesLimit || Total > kPagesLimit - P.PagesNext) return 0;
-            Base = P.PagesNext;
-            P.PagesNext += Total;
+            Base = FreshAddress(P, Total);
+            if (!Base) return 0;
         } else if (IsReserved(Base, Total) || !UnicornMem::IsFree(Base, Total)) {
             return 0;
         }
@@ -122,6 +129,22 @@ uint64_t User::AllocatePages(uint64_t Address, uint64_t Size) {
     }
     UnicornMem::TrackExisting(Base, Host, Total, "user pages");
     P.Regions[Base] = { Total, Host };
+    return Base;
+}
+
+// Addresses that were released stay with their host memory, so they are not for this one.
+uint64_t User::MapPages(uint64_t Address, uint64_t Size, uint8_t* Host) {
+    auto& P = *Current();
+    uint64_t Total = (Size + kUnit - 1) & ~(kUnit - 1);
+    if (!Size || Total < Size || Total > kPagesLimit - kPagesBase || Address % kUnit) return 0;
+    std::lock_guard Guard(P.MemoryLock);
+    if (Address) {
+        if (IsReserved(Address, Total) || !UnicornMem::IsFree(Address, Total)) return 0;
+        for (auto& [Start, Region] : P.FreeRegions)
+            if (Start < Address + Total && Address < Start + Region.Size) return 0;
+    }
+    uint64_t Base = Address ? Address : FreshAddress(P, Total);
+    if (Base) UnicornMem::TrackExisting(Base, Host, Size, "section view");
     return Base;
 }
 

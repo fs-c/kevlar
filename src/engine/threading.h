@@ -8,6 +8,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <vector>
 
@@ -38,10 +39,15 @@ struct ThreadContext {
     std::atomic<uint64_t> Result = 0;           // RAX once it ended, or what it passed to ExitThread
     std::optional<uint32_t> ExitCode;           // from ExitThread
     std::atomic<bool> StopRequested = false;
-    std::atomic<int> SuspendCount = 0; // it does not start before this is 0
-    bool User = false;                 // a thread of a program (--program): KpcrAddr is its TEB
-    bool Borrowed = false;             // runs code for another thread, with its ETHREAD (see RunAsThread)
-    int Origin = 0;                    // what led to the thread, see Coverage
+    std::atomic<int> SuspendCount = 0;      // it does not run before this is 0
+    std::atomic<bool> WasSuspended = false; // while it ran: its engine can have stopped for that
+    std::atomic<bool> Parked = false;       // it stands still for that, with its registers in the engine
+    std::atomic<bool> Started = false;      // its start routine runs, or did
+    std::unique_ptr<CONTEXT> StartContext;  // from SetContext before that
+    uint64_t StartArgument = 0;
+    bool User = false;     // a thread of a program (--program): KpcrAddr is its TEB
+    bool Borrowed = false; // runs code for another thread, with its ETHREAD (see RunAsThread)
+    int Origin = 0;        // what led to the thread, see Coverage
 };
 
 namespace UnicornThread {
@@ -58,8 +64,14 @@ struct UserStart {
     bool Suspended = false;       // until Resume
     std::function<void()> Before; // called on the thread before its start routine
 };
-ThreadContext* CreateUser(UserStart Start);
-int Resume(ThreadContext* Ctx); // returns the suspend count before
+ThreadContext* CreateUser(UserStart Request);
+int Resume(ThreadContext* Ctx);  // returns the suspend count before
+int Suspend(ThreadContext* Ctx); // the same; a program's thread stands still then, or once its handler returns
+// Of another thread, which should be suspended. False if it does not stand still.
+bool GetContext(ThreadContext* Ctx, CONTEXT& Out);
+bool SetContext(ThreadContext* Ctx, const CONTEXT& Context);
+// The calling thread waits while it is suspended.
+void ParkIfSuspended();
 
 // Starts kernel code that the calling thread asked for, such as a dispatch routine or a
 // callback: it runs as that thread if it is one of a program, and otherwise on a new thread in

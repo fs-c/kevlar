@@ -155,7 +155,7 @@ kevlar_add_driver_test(dump_image basic ARGS --dump-image FILE image/basic.sys.p
 
 # Programs (--program), built the same way. They run without any DLLs: their imports are bound to the handlers directly.
 set(ProgramImports)
-foreach(Module kernel32 advapi32)
+foreach(Module kernel32 advapi32 ntdll)
   set(Library "${CMAKE_CURRENT_BINARY_DIR}/${Module}.lib")
   add_custom_command(OUTPUT "${Library}"
     COMMAND "${KEVLAR_LLD_LINK}" /lib /machine:x64 "/def:${CMAKE_CURRENT_SOURCE_DIR}/programs/${Module}.def" "/out:${Library}"
@@ -167,6 +167,8 @@ endforeach()
 function(kevlar_add_program file)
   cmake_parse_arguments(PARSE_ARGV 1 Arg "DLL" "SOURCE;DEFINE" "LIBRARIES;NEEDS")
   set(Output "${CMAKE_CURRENT_BINARY_DIR}/${file}")
+  string(REPLACE "/" "_" Object "${file}")
+  set(Object "${CMAKE_CURRENT_BINARY_DIR}/program_${Object}.obj")
   set(Define $<$<BOOL:${Arg_DEFINE}>:-D${Arg_DEFINE}>)
   set(ImportLibrary)
   if(Arg_DLL)
@@ -177,14 +179,14 @@ function(kevlar_add_program file)
   endif()
   add_custom_command(OUTPUT "${Output}" ${ImportLibrary}
     COMMAND "${CMAKE_CXX_COMPILER}" --target=x86_64-pc-windows-msvc -x c -std=c11 -O1 -Wall -Werror -Wno-unused-parameter -ffreestanding -fno-stack-protector
-      -fms-extensions -fasynchronous-unwind-tables ${Define} -c "${CMAKE_CURRENT_SOURCE_DIR}/programs/${Arg_SOURCE}.c" -o "${CMAKE_CURRENT_BINARY_DIR}/program_${file}.obj"
-    COMMAND "${KEVLAR_LLD_LINK}" /nologo ${Kind} /entry:start /nodefaultlib "/out:${Output}" "${CMAKE_CURRENT_BINARY_DIR}/program_${file}.obj" ${ProgramImports}
+      -fms-extensions -fasynchronous-unwind-tables ${Define} -c "${CMAKE_CURRENT_SOURCE_DIR}/programs/${Arg_SOURCE}.c" -o "${Object}"
+    COMMAND "${KEVLAR_LLD_LINK}" /nologo ${Kind} /entry:start /nodefaultlib "/out:${Output}" "${Object}" ${ProgramImports}
       ${Arg_LIBRARIES}
     DEPENDS programs/${Arg_SOURCE}.c programs/win32.h ${ProgramImports} ${Arg_LIBRARIES} ${Arg_NEEDS}
     COMMAND_EXPAND_LISTS VERBATIM)
   set(Programs ${Programs} "${Output}" PARENT_SCOPE)
 endfunction()
-foreach(Program threads device watched pointers known asker locks)
+foreach(Program threads device watched pointers known asker faults files paused direct locks)
   kevlar_add_program(${Program}.exe SOURCE ${Program})
 endforeach()
 kevlar_add_program(shared.dll SOURCE shared DLL)
@@ -194,6 +196,8 @@ kevlar_add_program(installer.exe SOURCE installer DEFINE "DRIVERS=\"${CMAKE_CURR
   NEEDS "${CMAKE_CURRENT_BINARY_DIR}/started.sys" "${CMAKE_CURRENT_BINARY_DIR}/refusing.sys")
 kevlar_add_program(family.exe SOURCE family)
 kevlar_add_program(hosted.exe SOURCE hosted)
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/dlls")
+kevlar_add_program(dlls/ntdll.dll SOURCE services DLL)
 add_custom_target(kevlar_test_programs ALL DEPENDS ${Programs})
 add_dependencies(kevlar_test_programs kevlar_test_drivers)
 
@@ -251,7 +255,16 @@ kevlar_add_program_test(family family "" 42 NOT_OUTPUT "FAILED|undelivered" FILE
 # The drivers' callbacks see the processes that a program starts.
 kevlar_add_program_test(family_watched family watch 42 BEFORE "start of process 4104.*end of thread 4108 in process 4104.*end of process 4104"
   OUTPUT "end of process 4096" NOT_OUTPUT "FAILED")
+# Exceptions of frames, of the whole process, and of nobody.
+kevlar_add_program_test(faults faults "" 42 NOT_OUTPUT "Nothing handles")
+# Files, mappings of them, the registry and the console.
+kevlar_add_program_test(files files "" 42 BEFORE "files.exe. files: 1\n.*files.exe. files: 2 and 3" FILE console.txt MATCHES "^files: 1\nfiles: 2 and 3\n$")
+# APCs, contexts, and threads that are suspended.
+kevlar_add_program_test(paused paused "" 42 NOT_OUTPUT "ignored")
 # Locks of threads that run in parallel.
 kevlar_add_program_test(locks locks "" 42)
+# System calls of the program, with the numbers from an ntdll.dll.
+kevlar_add_program_test(direct direct "" 42 ARGS --dlls "${CMAKE_CURRENT_BINARY_DIR}/dlls"
+  BEFORE "unimplemented SYSCALL NtNoSuchService")
 # A program installs itself as a service, talks to it through a named pipe, and stops it.
 kevlar_add_program_test(hosted hosted "" 42 BEFORE "The service KevlarHosted starts.*The service's state is 1" NOT_OUTPUT "FAILED|undelivered")

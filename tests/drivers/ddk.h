@@ -60,6 +60,11 @@ __declspec(dllimport) NTSTATUS ZwQueryDirectoryFile(
 __declspec(dllimport) NTSTATUS ZwOpenKey(HANDLE*, ULONG, OBJECT_ATTRIBUTES*);
 __declspec(dllimport) NTSTATUS ZwQueryValueKey(HANDLE, UNICODE_STRING*, ULONG, PVOID, ULONG, ULONG*);
 __declspec(dllimport) NTSTATUS ZwClose(HANDLE);
+__declspec(dllimport) NTSTATUS ZwOpenSection(HANDLE*, ULONG, OBJECT_ATTRIBUTES*);
+__declspec(dllimport) NTSTATUS ZwCreateSection(HANDLE*, ULONG, OBJECT_ATTRIBUTES*, LONG64* Size, ULONG Protect, ULONG Attributes, HANDLE File);
+__declspec(dllimport) NTSTATUS ZwMapViewOfSection(
+    HANDLE, HANDLE Process, PVOID*, ULONG64, SIZE_T, LONG64* Offset, SIZE_T*, ULONG, ULONG, ULONG Protect);
+__declspec(dllimport) NTSTATUS ZwUnmapViewOfSection(HANDLE Process, PVOID);
 __declspec(dllimport) NTSTATUS ZwQuerySystemInformation(ULONG, PVOID, ULONG, ULONG*);
 __declspec(dllimport) PVOID MmGetSystemRoutineAddress(UNICODE_STRING*);
 __declspec(dllimport) BOOLEAN MmIsAddressValid(PVOID);

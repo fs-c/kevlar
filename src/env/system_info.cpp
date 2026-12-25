@@ -12,6 +12,8 @@
 #include <cstring>
 
 enum InfoClass : uint32_t {
+    SystemBasic = 0x00,
+    SystemProcessor = 0x01,
     SystemTimeOfDay = 0x03,
     SystemProcess = 0x05,
     SystemModule = 0x0B,
@@ -29,8 +31,8 @@ enum InfoClass : uint32_t {
 
 const char* SystemInfo::ClassName(uint32_t InfoClass) {
     switch (InfoClass) {
-    case 0x00: return "SystemBasicInformation";
-    case 0x01: return "SystemProcessorInformation";
+    case SystemBasic: return "SystemBasicInformation";
+    case SystemProcessor: return "SystemProcessorInformation";
     case 0x02: return "SystemPerformanceInformation";
     case SystemTimeOfDay: return "SystemTimeOfDayInformation";
     case SystemProcess: return "SystemProcessInformation";
@@ -203,6 +205,27 @@ static SystemInfo::Result FirmwareTable(const std::vector<uint8_t>& Input) {
 SystemInfo::Result SystemInfo::Query(uint32_t InfoClass, const std::vector<uint8_t>& Input, const AllocateText& Allocate) {
     std::vector<uint8_t> Data;
     switch (InfoClass) {
+    case SystemBasic: {
+        constexpr uint32_t kPhysicalPages = 0x800000;              // of 4 KB: 32 GB
+        Put<uint32_t>(Data, 0x04, 156250);                         // TimerResolution
+        Put<uint32_t>(Data, 0x08, 0x1000);                         // PageSize
+        Put<uint32_t>(Data, 0x0C, kPhysicalPages);                 // NumberOfPhysicalPages
+        Put<uint32_t>(Data, 0x10, 1);                              // LowestPhysicalPageNumber
+        Put<uint32_t>(Data, 0x14, kPhysicalPages);                 // HighestPhysicalPageNumber
+        Put<uint32_t>(Data, 0x18, 0x10000);                        // AllocationGranularity
+        Put<uint64_t>(Data, 0x20, 0x10000);                        // MinimumUserModeAddress
+        Put<uint64_t>(Data, 0x28, UnicornMem::kUserEnd - 0x10001); // MaximumUserModeAddress
+        Put<uint64_t>(Data, 0x30, (1ULL << std::min(GuestProcessorCount(), 63u)) - 1);
+        Put<uint64_t>(Data, 0x38, GuestProcessorCount());
+        break;
+    }
+    case SystemProcessor:
+        Put<uint16_t>(Data, 0, 9); // x64
+        Put<uint16_t>(Data, 2, 6); // family; the model and the stepping follow
+        Put<uint16_t>(Data, 4, 0x9E0A);
+        Put<uint16_t>(Data, 6, (uint16_t)GuestProcessorCount());
+        Data.resize(12);
+        break;
     case SystemTimeOfDay: {
         Put<int64_t>(Data, 0x00, GuestClock::BootTime());   // BootTime
         Put<int64_t>(Data, 0x08, GuestClock::SystemTime()); // CurrentTime

@@ -1,0 +1,17 @@
+diff --git a/qemu/target/i386/excp_helper.c b/qemu/target/i386/excp_helper.c
+index d820b18..3c514f8 100644
+--- a/qemu/target/i386/excp_helper.c
++++ b/qemu/target/i386/excp_helper.c
+@@ -71,11 +71,7 @@ static int check_exception(CPUX86State *env, int intno, int *error_code,
+         *error_code = 0;
+     }
+ 
+-    if (second_contributory || (intno == EXCP0E_PAGE) ||
+-        (intno == EXCP08_DBLE)) {
+-        env->old_exception = intno;
+-    }
+-
++    /* Kevlar: the hook for interrupts delivers all exceptions, so none is in flight at the next one. */
+     return intno;
+ }
+ 

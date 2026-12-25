@@ -57,6 +57,9 @@ uint32_t User::ErrorOf(NTSTATUS Status) {
     case 0xC00000B3: return 536;
     case 0xC00000B5: return 121;
     case 0xC00000BB: return 50;
+    case 0xC000001F: return 5;
+    case 0xC0000103: return 267;
+    case 0xC0000220: return 1132;
     case 0xC000010E: return 1056;
     case 0xC00000D9: return 232;
     case 0xC0000120: return 995;
@@ -70,19 +73,32 @@ uint32_t User::ErrorOf(NTSTATUS Status) {
 std::wstring User::TextOf(const wchar_t* Guest) { return Guest ? std::wstring(UcString(Guest)) : std::wstring(); }
 std::wstring User::TextOf(const char* Guest) { return Guest ? Widen(UcString(Guest)) : std::wstring(); }
 
+// Takes "." and ".." out of "C:\\x\\..\\y", and double backslashes; what is above the root is the root.
+static std::wstring Normalize(const std::wstring& Path) {
+    std::vector<std::wstring> Parts;
+    bool Trailing = Path.ends_with(L'\\');
+    for (size_t At = 2; At < Path.size();) {
+        size_t End = std::min(Path.find(L'\\', At), Path.size());
+        auto Part = Path.substr(At, End - At);
+        if (Part == L"..") {
+            if (!Parts.empty()) Parts.pop_back();
+        } else if (!Part.empty() && Part != L".") {
+            Parts.push_back(Part);
+        }
+        At = End + 1;
+    }
+    auto Result = Path.substr(0, 2);
+    for (auto& Part : Parts) Result += L"\\" + Part;
+    return Trailing || Parts.empty() ? Result + L"\\" : Result;
+}
+
 std::wstring User::NtPathOf(std::wstring Path) {
     std::replace(Path.begin(), Path.end(), L'/', L'\\');
     if (Path.starts_with(L"\\\\?\\") || Path.starts_with(L"\\\\.\\")) return L"\\??\\" + Path.substr(4);
-    if (Path.size() > 1 && Path[1] == L':') return L"\\??\\" + Path;
+    if (Path.size() > 1 && Path[1] == L':') return L"\\??\\" + Normalize(Path);
     auto Directory = CurrentDirectory();
-    if (Path.starts_with(L"\\")) return L"\\??\\" + Directory.substr(0, 2) + Path;
-    return L"\\??\\" + Directory + (Directory.ends_with(L'\\') ? L"" : L"\\") + Path;
-}
-
-std::wstring User::CurrentDirectory() {
-    auto& P = *Current();
-    std::lock_guard Guard(P.DirectoryLock);
-    return P.Directory.size() > 3 ? P.Directory.substr(0, P.Directory.size() - 1) : P.Directory;
+    if (Path.starts_with(L'\\')) return L"\\??\\" + Normalize(Directory.substr(0, 2) + Path);
+    return L"\\??\\" + Normalize(Directory + L"\\" + Path);
 }
 
 std::string User::ProgramFile(const std::wstring& Path) {
@@ -136,7 +152,7 @@ void User::WaitForEnd() {
 template <typename Char> static int CopyOut(const std::basic_string<Char>& Text, Char* Guest, int Size) {
     if (!Size) return (int)Text.size();
     if ((size_t)Size < Text.size()) return User::Fail(122, 0);
-    memcpy(UcBuffer(Guest, Text.size() * sizeof(Char)), Text.data(), Text.size() * sizeof(Char));
+    std::copy_n(Text.data(), Text.size(), UcBuffer(Guest, Text.size() * sizeof(Char)));
     return (int)Text.size();
 }
 
@@ -146,7 +162,7 @@ static std::wstring Take(const wchar_t* Guest, int Count) {
 }
 
 static std::wstring MapCase(std::wstring Text, uint32_t Flags) {
-    for (auto& C : Text) C = Flags & 0x200 ? towupper(C) : Flags & 0x100 ? towlower(C) : C;
+    for (auto& C : Text) C = Flags & 0x200 ? ToUpper(C) : Flags & 0x100 ? ToLower(C) : C;
     return Text;
 }
 
@@ -164,6 +180,8 @@ static void RegisterStrings() {
     AddHandler("LCMapStringEx", [](const wchar_t*, uint32_t Flags, const wchar_t* Text, int Count, wchar_t* Out, int Size) {
         return CopyOut(MapCase(Take(Text, Count), Flags), Out, Size);
     });
+    AddHandler("ntdll.dll!RtlUpcaseUnicodeChar", [](wchar_t C) { return (uint32_t)ToUpper(C); });
+    AddHandler("ntdll.dll!RtlDowncaseUnicodeChar", [](wchar_t C) { return (uint32_t)ToLower(C); });
     AddHandler("CompareStringW", [](uint32_t, uint32_t Flags, const wchar_t* A, int CountA, const wchar_t* B, int CountB) {
         auto Left = MapCase(Take(A, CountA), Flags & 1 ? 0x100 : 0), Right = MapCase(Take(B, CountB), Flags & 1 ? 0x100 : 0);
         return Left < Right ? 1 : Left == Right ? 2 : 3;
@@ -236,7 +254,14 @@ static void RegisterMemory() {
     AddHandler("HeapCreate", [](uint32_t, uint64_t, uint64_t) { return User::HeapAllocate(0x100); });
     AddHandler("HeapDestroy", [](void*) { return 1; });
     AddHandler("HeapSetInformation", [](void*, uint32_t, void*, uint64_t) { return 1; });
-    AddHandler("LocalAlloc", [](uint32_t, uint64_t Size) { return User::HeapAllocate(Size); });
+    AddHandler("RtlCreateHeap", [](uint32_t, void*, uint64_t, uint64_t, void*, void*) { return User::HeapAllocate(0x100); });
+    AddHandler("RtlDestroyHeap", [](void*) { return 0ULL; });
+    for (auto Name : { "HeapLock", "HeapUnlock", "RtlLockHeap", "RtlUnlockHeap" }) AddHandler(Name, [](void*) { return 1; });
+    AddHandler("RtlSetHeapInformation", [](void*, uint32_t, void*, uint64_t) { return 0; });
+    for (auto Name : { "HeapValidate", "RtlValidateHeap" })
+        AddHandler(Name, [](void*, uint32_t, uint64_t Block) { return !Block || User::HeapSizeOf(Block) != ~0ULL ? 1 : 0; });
+    // Movable blocks do not move: their handles are their addresses.
+    for (auto Name : { "LocalAlloc", "GlobalAlloc" }) AddHandler(Name, [](uint32_t, uint64_t Size) { return User::HeapAllocate(Size); });
     AddHandler("LocalFree", [](uint64_t Address) { return !Address || User::HeapRelease(Address) ? 0ULL : User::Fail(6, Address); });
     AddHandler("VirtualAlloc", [](uint64_t Address, uint64_t Size, uint32_t Type, uint32_t) { return AllocateVirtual(Address, Size, Type); });
     AddHandler("VirtualAllocEx", [](HANDLE Process, uint64_t Address, uint64_t Size, uint32_t Type, uint32_t) {
@@ -380,9 +405,7 @@ static void RegisterThreads() {
     AddHandler("SuspendThread", [](HANDLE Handle) {
         auto Thread = User::ThreadOf(Handle);
         if (!Thread) return User::Fail(6, 0xFFFFFFFFu);
-        if (Thread->SuspendCount) return (uint32_t)Thread->SuspendCount++;
-        Gaps::Report(Gaps::Kind::Ignored, "SuspendThread", "the thread goes on");
-        return 0u;
+        return (uint32_t)UnicornThread::Suspend(Thread);
     });
     AddHandler("GetThreadId", [](HANDLE Handle) {
         auto Object = User::FindObject(Handle);
@@ -393,7 +416,8 @@ static void RegisterThreads() {
     AddHandler("GetExitCodeThread", [](HANDLE Handle, uint32_t* Code) {
         auto Thread = User::ThreadOf(Handle);
         if (!Thread) return User::Fail(6, 0);
-        Store(Code, Thread->Running ? 259u : (uint32_t)Thread->Result); // STILL_ACTIVE
+        bool Running = Thread->Running && !User::HasEnded(Thread->ProcessId);
+        Store(Code, Running ? 259u : (uint32_t)Thread->Result); // STILL_ACTIVE
         return 1;
     });
     AddHandler("ExitThread", ExitThread);
@@ -407,12 +431,18 @@ static void RegisterThreads() {
     AddHandler("SetThreadPriority", [](HANDLE, int) { return 1; });
     AddHandler("SetPriorityClass", [](HANDLE, uint32_t) { return 1; });
     AddHandler("SetThreadInformation", [](HANDLE, uint32_t, void*, uint32_t) { return 1; });
-    AddHandler("Sleep", [](uint32_t Ms) {
+    static constexpr auto kSleep = [](uint32_t Ms) {
         int64_t Deadline = GuestClock::InterruptTime() + Ms * 10000LL;
         GuestClock::WaitUntil(Deadline, [](DWORD Host) {
             if (Host) Sleep(Host);
             return User::IsEnding();
         });
+    };
+    AddHandler("Sleep", kSleep);
+    AddHandler("SleepEx", [](uint32_t Ms, int Alertable) {
+        if (Alertable) return User::WaitAlertably(0, nullptr, false, Ms) == User::kUserApc ? User::kUserApc : 0u;
+        kSleep(Ms);
+        return 0u;
     });
     AddSynchronization<char>("A");
     AddSynchronization<wchar_t>("W");
@@ -423,7 +453,13 @@ static void RegisterThreads() {
         return User::IsOwn(Semaphore) && ReleaseSemaphore(Semaphore, Count, UcPtr(Previous)) ? 1 : User::Fail(298, 0);
     });
     AddHandler("WaitForSingleObject", [](HANDLE Handle, uint32_t Ms) { return User::WaitFor(1, &Handle, false, Ms); });
-    AddHandler("WaitForSingleObjectEx", [](HANDLE Handle, uint32_t Ms, int) { return User::WaitFor(1, &Handle, false, Ms); });
+    AddHandler("WaitForSingleObjectEx", [](HANDLE Handle, uint32_t Ms, int Alertable) {
+        return Alertable ? User::WaitAlertably(1, &Handle, false, Ms) : User::WaitFor(1, &Handle, false, Ms);
+    });
+    AddHandler("WaitForMultipleObjectsEx", [](uint32_t Count, const HANDLE* Handles, int All, uint32_t Ms, int Alertable) {
+        auto Host = UcBuffer(Handles, Count * sizeof(HANDLE));
+        return Alertable ? User::WaitAlertably(Count, Host, All, Ms) : User::WaitFor(Count, Host, All, Ms);
+    });
     AddHandler("WaitForMultipleObjects", [](uint32_t Count, const HANDLE* Handles, int All, uint32_t Ms) {
         return User::WaitFor(Count, UcBuffer(Handles, Count * sizeof(HANDLE)), All, Ms);
     });
@@ -486,11 +522,11 @@ static void RegisterThreads() {
 static void RegisterProcess() {
     AddHandler("GetCommandLineA", [] { return User::Current()->CommandLineA; });
     AddHandler("GetCommandLineW", [] { return User::Current()->CommandLineW; });
-    AddHandler("GetEnvironmentStringsW", [] { return User::Current()->Environment; });
+    AddHandler("GetEnvironmentStringsW", [] { return User::EnvironmentOf(*User::Current()); });
     AddHandler("FreeEnvironmentStringsW", [](uint64_t) { return 1; });
     AddHandler("GetEnvironmentVariableW", [](const wchar_t* Name, wchar_t* Out, uint32_t Size) {
         auto Wanted = User::TextOf(Name) + L"=";
-        for (auto Entry = (const wchar_t*)User::Current()->Environment;;) {
+        for (auto Entry = (const wchar_t*)User::EnvironmentOf(*User::Current());;) {
             auto Text = User::TextOf(Entry);
             if (Text.empty()) break;
             Entry += Text.size() + 1;
@@ -514,8 +550,6 @@ static void RegisterProcess() {
     AddHandler("RtlGetLastWin32Error", [] { return User::GetLastError(); });
     AddHandler("SetLastError", [](uint32_t Error) { User::SetLastError(Error); });
     AddHandler("RtlSetLastWin32Error", [](uint32_t Error) { User::SetLastError(Error); });
-    AddHandler("SetUnhandledExceptionFilter", [](uint64_t) { return 0ULL; });
-    AddHandler("UnhandledExceptionFilter", [](void*) { return 1; });
     AddHandler("IsDebuggerPresent", [] { return 0; });
     AddHandler("CheckRemoteDebuggerPresent", [](HANDLE, uint32_t* Present) {
         Store(Present, 0u);
@@ -573,8 +607,14 @@ void User::RegisterKernel32() {
 
 void User::RegisterHandlers() {
     RegisterKernel32();
+    RegisterNtdll();
     RegisterProcesses();
     RegisterModules();
+    RegisterResources();
+    RegisterConsole();
+    RegisterExceptions();
+    RegisterApcs();
+    RegisterSections();
     RegisterFiles();
     Pipes::RegisterHandlers();
     RegisterAdvapi();
