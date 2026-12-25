@@ -82,6 +82,7 @@ exports by itself, and fills the slots after a direct system call to make them w
 | obfuscated functions         | `mise run test`: a few fixed seeds      | no                |
 | more seeds                   | `python tests/obfuscate.py --seeds A-B` | no                |
 | real functions               | `mise run baseline`                     | yes               |
+| how much work it takes       | `python tests/speed.py`                 | yes               |
 
 `tests/test_mechanisms.py` has a small function for each thing that deobf has to get right, and
 `tests/test_read.py` does so for `read`, whose code has to do the same as the machine code there, and
