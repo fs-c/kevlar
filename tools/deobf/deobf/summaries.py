@@ -24,7 +24,8 @@ Found by liveness over the callee's blocks, run as lift runs them (lift.Segment)
 read where a load, store, call, condition or jump target, or a register that is read later,
 depends on its value.
 
-A callee can take hours, where it calls much protected code. With patience, one that takes longer is
+A callee can take hours, where it calls much protected code. With patience, one that takes longer (in
+processor time, so that it does not depend on what else runs) is
 given up: it is taken to follow the calling convention, as a call to a place that is not known is. The
 callees that this happened to are in what resolve saves, so that lift and read take them the same.
 
@@ -57,7 +58,7 @@ class Summaries:
         """given_up: callees that are not looked at, a set that those are added to which take too long."""
         self.image, self.timeout, self.presume = image, timeout, presume
         self.given_up = set() if given_up is None else given_up
-        self.patience, self.asking = None, False  # seconds for a question from outside, if limited; whether one is asked
+        self.patience, self.asking = None, False  # seconds of work for a question from outside, if limited; whether one is asked
         self.known = {}  # (question, rva): (bool, why not)
         self.explored = {}  # rva: (resolver, leaders of the blocks that can reach a ret) or (None, why not)
         self.assumed = set()  # callees whose preserved() rests on CALLEE_SAVED for some call, or on a presumption
@@ -88,7 +89,7 @@ class Summaries:
         if self.asking or self.patience is None:  # those that a callee calls count as part of it
             return ask()
         outer, self.asking = self.clock, True
-        self.clock = Clock(self.patience, outer)
+        self.clock = Clock(self.patience, outer, work=True)
         try:
             return ask()
         except OutOfTime:

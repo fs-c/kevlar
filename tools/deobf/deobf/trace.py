@@ -43,7 +43,7 @@ from .image import Image, direct_target, is_branch
 from .semantics import CALLEE_SAVED, GENERAL, LEAVES, XMM
 
 BACK = 0x5A5A5A5A0000  # where a function returns to
-STEPS, LONGEST = 200_000, 3  # blocks and seconds of one run
+STEPS, LONGEST = 200_000, 3  # blocks and seconds of processor time of one run
 VOLATILE = [r for r in GENERAL if r not in CALLEE_SAVED]
 REGISTER = {name: getattr(ux, f"UC_X86_REG_{name.upper()}") for name in GENERAL + ["rsp"] + XMM}
 SKIPPED = {"xsetbv", "clac", "stac", "wbinvd", "invd"}  # instructions that do nothing which a run would show, and that Unicorn may not run
@@ -156,7 +156,7 @@ class Run:
         self.known, self.image, self.steps, self.rng = known, known.image, steps, random.Random(seed)
         self.targets, self.sides = collections.defaultdict(collections.Counter), collections.defaultdict(collections.Counter)
         self.came = set()  # (address, size) of the blocks that ran
-        self.end, self.until = None, time.time() + LONGEST  # why it ended, and when it has to
+        self.end, self.until = None, time.process_time() + LONGEST  # why it ended, and when it has to
         self.block = None  # (address, size) of the block that runs
         self.inside = None  # (address, rsp) that a callee returns to, while it runs, and what it has to keep, or None
         self.jumped = False  # whether the jump that ends the block ran, where it can go into the block
@@ -211,7 +211,7 @@ class Run:
         self.steps -= 1
         if len(self.known.special) > len(self.special):
             self.stop("again")  # with hooks for the instructions that it just came to
-        elif not self.steps or not self.steps % 64 and time.time() > self.until:
+        elif not self.steps or not self.steps % 64 and time.process_time() > self.until:
             self.stop("took too long")
 
     def at_special(self, uc, address, size, data):
@@ -328,10 +328,10 @@ def start(rng, old=None):
 
 def trace(image, jumps, entry, runs, seconds, seed=1, known=None):
     """What runs of one function did: {"ends", "targets", "sides"}."""
-    known, rng, began = known or Known(image, jumps), random.Random(f"{seed} {entry}"), time.time()
+    known, rng, began = known or Known(image, jumps), random.Random(f"{seed} {entry}"), time.process_time()
     ends, targets, sides, good = collections.Counter(), collections.defaultdict(collections.Counter), collections.defaultdict(collections.Counter), []
     for _ in range(runs):
-        if time.time() - began > seconds:
+        if time.process_time() - began > seconds:
             break
         state, memory_seed = start(rng, rng.choice(good) if good and rng.random() < 0.5 else None)
         run_seed = rng.getrandbits(32)
@@ -372,7 +372,7 @@ def main(argv=None):
     parser.add_argument("jumps", type=Path)
     parser.add_argument("rvas", nargs="*", type=lambda v: int(v, 16), metavar="RVA")
     parser.add_argument("--runs", type=int, default=200, help="of each function (200)")
-    parser.add_argument("--seconds", type=float, default=30, help="after which no run of a function starts any more (30)")
+    parser.add_argument("--seconds", type=float, default=30, help="of processor time, after which no run of a function starts any more (30)")
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--jobs", type=int, default=1)
     parser.add_argument("-o", "--output", type=Path, required=True)

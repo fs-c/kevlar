@@ -650,3 +650,33 @@ data: .byte 0x06, 0x06, 0x06, 0x06"""))
     assert "@unexpected_end(" in p.lifted("f")
     read.read(p.image, p.jumps, found, p.symbols["f"], {})
     assert p.runs_as_lifted("f", arguments=lambda rng: {"rcx": 2}) == ([], 6)
+
+
+def test_a_clock_for_work_does_not_count_what_others_do(monkeypatch):
+    from deobf import resolver
+
+    now = {"wall": 100.0, "work": 5.0, "process": 1}
+    monkeypatch.setattr(resolver.time, "time", lambda: now["wall"])
+    monkeypatch.setattr(resolver, "worked", lambda: now["work"])
+    monkeypatch.setattr(resolver.os, "getpid", lambda: now["process"])
+    wall, work = Clock(10), Clock(10, work=True)
+    both = Clock(10, outer=wall, work=True)  # as of a callee, with resolve --stop-after
+    now.update(wall=200.0, work=6.0)  # it waited for the processor
+    assert (wall.ran_out(), work.ran_out(), both.ran_out()) == (True, False, True)
+    now.update(process=2, work=9.0)  # in a fork, that starts at 0
+    assert not work.ran_out()
+    now.update(work=11.0)
+    assert work.ran_out()
+    now.update(process=1, work=16.0)
+    assert work.ran_out() and not Clock(work=True).ran_out()
+
+
+def test_work_counts_that_of_processes_it_waited_for():
+    import subprocess
+    import sys
+
+    from deobf.resolver import worked
+
+    before = worked()
+    subprocess.run([sys.executable, "-c", "import time\nwhile time.process_time() < 0.3: pass"], check=True)
+    assert worked() - before >= 0.25

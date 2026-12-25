@@ -13,7 +13,7 @@ HERE = Path(__file__).parent
 KEPT_IN = HERE.parent / ".build"
 YES_OR_NO = ("preserves", "own frame")  # (whether it is so, why not)
 NUMBER = "on stack"
-GIVEN_UP = "given up"  # after so many seconds
+GIVEN_UP = "given up"  # after so many seconds of work
 
 
 def sources(module="summaries"):

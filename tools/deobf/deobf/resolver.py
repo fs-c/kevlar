@@ -3,6 +3,7 @@
 import collections
 import contextlib
 import multiprocessing
+import os
 import sys
 import time
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
@@ -35,15 +36,34 @@ class OutOfTime(BaseException):  # not for those that take any Exception for "no
     """That a Clock has run out."""
 
 
-class Clock:
-    """When to stop, for a Resolver and those that look at callees for it."""
+def worked():
+    """The seconds of processor time that this process took, with the processes that it waited for."""
+    times = os.times()
+    return time.process_time() + times.children_user + times.children_system
 
-    def __init__(self, seconds=None, outer=None):
-        """outer: another Clock, which stops this one too."""
-        self.stop_at, self.outer = time.time() + seconds if seconds else None, outer
+
+class Clock:
+    """When to stop, for a Resolver and those that look at callees for it.
+
+    Seconds are of two kinds. How long to wait for an answer is about the clock on the wall. How much work something is
+    worth is about processor time: on a busy machine the work would else be given up sooner, and what is
+    found would depend on what else runs.
+    """
+
+    def __init__(self, seconds=None, outer=None, work=False):
+        """outer: another Clock, which stops this one too. work: whether the seconds are of processor time."""
+        self.stop_at, self.outer = time.time() + seconds if seconds and not work else None, outer
+        self.work = seconds if work else None
+        self.began = worked(), os.getpid()
 
     def ran_out(self):
-        return self.stop_at is not None and time.time() > self.stop_at or self.outer is not None and self.outer.ran_out()
+        if self.stop_at is not None and time.time() > self.stop_at:
+            return True
+        if self.work is not None:
+            began, process = self.began
+            if worked() - (began if process == os.getpid() else 0) > self.work:  # a fork starts at 0
+                return True
+        return self.outer is not None and self.outer.ran_out()
 
     def check(self):
         if self.ran_out():
@@ -83,9 +103,9 @@ class Resolver:
         self.returns = set()  # the addresses that calls of chunks push
         self.tailcalls = {}  # leader of a block whose jump is a call: (callee, where it returns to)
         self.partly = True  # whether explore() goes on along the ways of jumps that settle_partly finds
-        self.patience = None  # seconds after which explore() follows no more of those ways, if limited
+        self.patience = None  # seconds of work after which explore() follows no more of those ways, if limited
         self.clock = Clock()  # explore() stops when it runs out, with what it has until then
-        self.callee_patience = None  # seconds after which summaries gives up a callee, if limited
+        self.callee_patience = None  # seconds of work after which summaries gives up a callee, if limited
         self.given_up = set()  # those callees: taken to follow the calling convention, as unknown ones are
         self.out_of_time = False  # whether it did
         self.partial = {}  # leader of a block whose jump resolve() cannot settle: the targets known (settle_partly)
@@ -1010,7 +1030,7 @@ class Resolver:
         for entry in entries:
             self.add(None, entry)
         pending, rounds = {point for point, (_, status) in self.results.items() if status == LATE}, 0
-        self.started = time.time()
+        self.following = Clock(self.patience, work=True)
         while True:
             while self.queue and not (self.limit and len(self.blocks) >= self.limit):
                 leader = self.queue.popleft()
@@ -1050,7 +1070,7 @@ class Resolver:
         along which they are. Then the status is "partial": lift compares the address with the
         targets, and stops where it is none of them. True if that found a target."""
         changed = False
-        late = self.patience is not None and time.time() - self.started > self.patience
+        late = self.following.ran_out()
         for leader, index in sorted(pending) if self.partly and not late else []:
             if self.block(leader).insns[index].mnemonic != "jmp" or self.results[leader, index][1] == "returns":
                 continue
