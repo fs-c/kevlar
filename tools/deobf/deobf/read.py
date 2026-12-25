@@ -62,6 +62,7 @@ class Reader(lift.Function):
         self.trusted = self.convention = True
         self.looking = False  # for feedback, which needs to know what is on top of the stack at an open jump
         self.pointers, self.tails, self.site_of_jump = {}, {}, None  # what pointers() and left_to() found in the IR before
+        self.constant = {}  # what constant_calls() did
         self.partly = {}  # {site of a jump that is taken to go only where it is known to: how many places}
         self.returns = []  # the sites of `ret` with an address that resolve does not know
         self.results = self.own_results()  # the registers it gives results in, if it has a convention of its own
@@ -127,6 +128,8 @@ class Reader(lift.Function):
             self.declare("declare void @__debugbreak() nounwind")
             self.emit("call void @__debugbreak()")
             return
+        if name == "call_indirect" and (to := self.constant.get(arguments[1])) is not None:
+            name, site = f"sub_{to:x}", arguments[1]
         rva = int(name[4:], 16) if name.startswith("sub_") else None
         if rva is not None and (to := goes_through(self.image, rva)) is not None:
             if to != "rax" and self.names.get(to):
@@ -309,7 +312,7 @@ class Reader(lift.Function):
         """The IR."""
         body, pieces = self.body(), []
         for piece in self.pieces.values():
-            piece.pointers, piece.tails = self.pointers, self.tails
+            piece.pointers, piece.tails, piece.constant = self.pointers, self.tails, self.constant
             pieces += piece.as_piece()
             self.declared |= piece.declared
         self.lines = []
@@ -560,10 +563,10 @@ def read(image, path, jumps, entry, names, pieces=(), looking=False):
     callees = {at + rva: (name, ARITY.get(name)) for rva, name in pointed.items() for at in (image.base, IMPORTS)}
     ir, presumed = simplify(reader.for_reading(), entry, callees, image)
     for _ in range(PASSES):  # again, now that it is known what the computed calls call, and so take
-        known = {**reader.pointers, **pointers(image, ir)}, {**reader.tails, **left_to(image, ir)}
-        if known == (reader.pointers, reader.tails):
+        known = {**reader.pointers, **pointers(image, ir)}, {**reader.tails, **left_to(image, ir)}, {**reader.constant, **constant_calls(image, ir)}
+        if known == (reader.pointers, reader.tails, reader.constant):
             break
-        reader.pointers, reader.tails = known
+        reader.pointers, reader.tails, reader.constant = known
         ir, presumed = simplify(reader.for_reading(), entry, callees, image)
     return reader, ir, presumed
 
@@ -814,6 +817,18 @@ def pointers(image, ir):
         for site in sites(at):
             out.setdefault(site, set()).add(found)
     return {site: where.pop() for site, where in out.items() if len(where) == 1 and None not in where}
+
+
+def constant_calls(image, ir):
+    """{site: the RVA of the function of the driver's own code} for computed calls that always go to one."""
+    out, starts = {}, None
+    for value, site in re.findall(r"@call_pointer\(i64 (\S+), i64 ([^\s,)]+)", ir):
+        if value.isdecimal() and site.isdecimal() and image.is_first_code(int(value) - image.base):
+            starts = set(image.functions()) | image.helpers() if starts is None else starts
+            out.setdefault(int(site), set()).add(int(value) - image.base)
+        elif site.isdecimal():
+            out.setdefault(int(site), set()).add(None)
+    return {site: next(iter(to)) for site, to in out.items() if len(to) == 1 and to <= (starts or set())}
 
 
 def left_to(image, ir):

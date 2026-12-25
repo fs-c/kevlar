@@ -1639,3 +1639,12 @@ def test_steps_that_take_back_what_is_proved_end(monkeypatch):
     monkeypatch.setattr(read, "run", run)
     assert read.settle("start", "sub_1000", {}, ()) == "proved"
     assert rounds == ["start", "settled", "proved"]
+
+
+def test_the_check_of_the_cookie_by_a_computed_address(program):
+    """From 0x16dd: it was shown as a call whose result the function gives."""
+    body = "sub rsp, 0x28\n lea rax, [rip + check]\n mov r10, r8\n not r10\n add rax, r10\n lea rax, [rax + r8 + 1]\n mov rbx, rax\n mov eax, 7\n call rbx\n add rsp, 0x28\n ret"
+    p = program(function("f", body) + function("check", "ret"))
+    text = p.shown("f", {"check": "__security_check_cookie"})
+    assert "return 7;" in text and "check_cookie" not in text, text
+    assert "sub_" in p.shown("f").split("{", 1)[1], "a function without that name is called"
