@@ -78,6 +78,7 @@ static bool MapHost(uc_engine* Uc, uint64_t UcAddr, uint64_t Size, void* Host, c
 static void UnmapUser(uc_engine* Uc, EngineSpace& Engine, uint64_t Base, uint64_t Size) {
     for (auto It = Engine.Mapped.lower_bound(Base); It != Engine.Mapped.end() && It->first - Base < Size; It = Engine.Mapped.erase(It))
         uc_mem_unmap(Uc, It->first, It->second);
+    UnicornEmu::ForgetCodePages(Uc, Base, Size);
 }
 
 uint64_t UnicornMem::Space() { return CurrentSpace; }

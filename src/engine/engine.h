@@ -92,6 +92,8 @@ extern std::map<uint32_t, std::string> SystemServiceNames;
 
 // Engines can map memory for each other's threads; that is serialized.
 extern std::mutex UcMapLock;
+// For memory that an engine unmaps. Only for the thread that runs the engine, or if none does.
+void ForgetCodePages(uc_engine* Uc, uint64_t Base, uint64_t Size);
 
 // ---- setup ----
 bool Initialize();

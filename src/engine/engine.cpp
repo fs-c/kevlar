@@ -70,13 +70,17 @@ static void InstallHooks(uc_engine* Uc) {
     }
 }
 
+using PageSet = std::unordered_set<uint64_t>;
+static std::mutex CodePagesLock; // of the map; a set belongs to its engine, which runs on one thread
+static auto& CodePagesOf = *new std::unordered_map<uc_engine*, PageSet>;
+
 // Guest addresses are used as they are; the memory regions have their own protection. Unicorn
 // detects writes to translated code only through TLB entries that allow execution: writes through
 // them always take the slow path. Pages that never ran code get entries without execution, which
 // make writes fast after the first one. (Without this hook, Unicorn would also allow only the
 // access at hand, so a page that is read and written alternately would miss the TLB every time.)
 static bool OnTlbFill(uc_engine* Uc, uint64_t Page, uc_mem_type Type, uc_tlb_entry* Entry, void* UserData) {
-    auto& CodePages = *(std::unordered_set<uint64_t>*)UserData; // of this engine, which runs on one thread
+    auto& CodePages = *(PageSet*)UserData;
     Entry->paddr = Page;
     Entry->perms = UC_PROT_ALL;
     if (Type == UC_MEM_FETCH) {
@@ -86,6 +90,13 @@ static bool OnTlbFill(uc_engine* Uc, uint64_t Page, uc_mem_type Type, uc_tlb_ent
         Entry->perms = (uc_prot)(UC_PROT_READ | UC_PROT_WRITE);
     }
     return true;
+}
+
+// Other memory at these addresses is not code only because what was there is.
+void UnicornEmu::ForgetCodePages(uc_engine* Uc, uint64_t Base, uint64_t Size) {
+    std::lock_guard Guard(CodePagesLock);
+    if (auto Pages = CodePagesOf.find(Uc); Pages != CodePagesOf.end())
+        std::erase_if(Pages->second, [&](uint64_t Page) { return Page - Base < Size; });
 }
 
 static uc_engine* OpenEngine() {
@@ -104,7 +115,11 @@ static uc_engine* OpenEngine() {
     if (Err != UC_ERR_OK) Logger::Log("{RED}Cannot set the TLB mode: %s{RESET}\n", uc_strerror(Err));
     uc_hook TlbHook;
     GuestClock::AddEngine(Uc);
-    auto CodePages = new std::unordered_set<uint64_t>; // engines live as long as the process
+    PageSet* CodePages;
+    {
+        std::lock_guard Guard(CodePagesLock);
+        CodePages = &CodePagesOf[Uc];
+    }
     Err = uc_hook_add(Uc, &TlbHook, UC_HOOK_TLB_FILL, (void*)OnTlbFill, CodePages, 1, 0);
     if (Err != UC_ERR_OK) Logger::Log("{RED}Cannot install the TLB hook: %s{RESET}\n", uc_strerror(Err));
 
