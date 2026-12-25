@@ -12,6 +12,7 @@ from .summaries import Summaries
 HERE = Path(__file__).parent
 KEPT_IN = HERE.parent / ".build"
 YES_OR_NO = ("preserves", "own frame")  # (whether it is so, why not)
+NUMBER = "on stack"
 
 
 def sources(module="summaries"):
@@ -28,9 +29,10 @@ def sources(module="summaries"):
 
 
 class Remembered(Summaries):
-    def __init__(self, image, timeout=60, presume=None, directory=KEPT_IN):
-        super().__init__(image, timeout, presume)
-        key = hashlib.sha256(bytes(image.data) + repr((image.base, timeout, presume)).encode())
+    def __init__(self, image, timeout=60, presume=None, given_up=None, directory=KEPT_IN):
+        super().__init__(image, timeout, presume, given_up)
+        # What is given up later changes no answer that is kept: only an answer that came in time is.
+        key = hashlib.sha256(bytes(image.data) + repr((image.base, timeout, presume, sorted(self.given_up))).encode())
         for path in sources():
             key.update(path.read_bytes())
         self.file, self.answers, self.inside = directory / f"summaries-{key.hexdigest()[:16]}.jsonl", {}, 0
@@ -47,7 +49,7 @@ class Remembered(Summaries):
     def ask(self, question, rva, prove):
         """What is known of a callee. Only what is asked from outside is kept: while a callee is looked at,
         what those that it calls get for an answer depends on where that started."""
-        if self.inside:
+        if self.inside or rva in self.given_up:
             return prove(rva)
         if (question, rva) not in self.answers:
             self.inside += 1
@@ -55,7 +57,9 @@ class Remembered(Summaries):
                 found = prove(rva)
             finally:
                 self.inside -= 1
-            answer = found if question in YES_OR_NO else [sorted(found[0]), found[1]] if question == "preserved" else found and [sorted(names) for names in found]
+            if rva in self.given_up:
+                return found
+            answer = found if question in (*YES_OR_NO, NUMBER) else [sorted(found[0]), found[1]] if question == "preserved" else found and [sorted(names) for names in found]
             self.answers[question, rva] = answer
             self.file.parent.mkdir(exist_ok=True)
             with open(self.file, "a", encoding="utf-8") as file:  # one write, so that others do not get in between
@@ -63,6 +67,8 @@ class Remembered(Summaries):
         answer = self.answers[question, rva]
         if question in YES_OR_NO:
             return tuple(answer)
+        if question == NUMBER:
+            return answer
         return (frozenset(answer[0]), answer[1]) if question == "preserved" else answer and tuple(map(frozenset, answer))
 
     def preserves(self, rva):
@@ -76,3 +82,6 @@ class Remembered(Summaries):
 
     def reads(self, rva):
         return self.ask("reads", rva, super().reads)
+
+    def on_stack(self, rva):
+        return self.ask(NUMBER, rva, super().on_stack)

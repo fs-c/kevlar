@@ -1,8 +1,9 @@
 """Finds where the computed jumps and calls of an obfuscated driver go.
 
 Usage: python -m deobf resolve [--all] [--calls] [--exact] [--conditions] [--jobs N] [--json FILE]
-                               [--quiet] [--timeout MS] [--limit N] [--patience S] [--presume] [--presume-multi]
-                               DRIVER [RVA...]
+                               [--quiet] [--timeout MS] [--limit N] [--patience S] [--callee-patience S] [--stop-after S]
+                               [--presume] [--presume-multi] DRIVER [RVA...]
+       python -m deobf resolve --from FILE [--json FILE] [...] DRIVER
 
 Follows the code from each RVA, and with --all from each function in the exception directory
 (.pdata). At a jump or call to a register or to memory, it runs the basic block that computes
@@ -30,43 +31,74 @@ many. --quiet leaves out the line for each jump and call, --limit stops after N 
 entry (with --all, --calls or --jobs) or in all. --json writes what was found for the other
 commands (see analysis.py).
 
+Most functions take seconds, but one with many hashes or loops can take hours, and then what is
+known so far is mostly enough to go on with. --stop-after stops each entry after S seconds, and
+Ctrl-C stops at once: both still write --json, with the jumps that were not looked at as "out of
+time". --from goes on from such a file, with its entries. A solver query that is running ends
+first, which --timeout limits.
+
 --presume takes a computed jump that cannot be proven to go where every one of 2^33 values of
 its one input goes, along the paths into it (points.presume_jump), --presume-multi also where
 it has several inputs; summaries then rest on those presumptions too, for callees. That is an
 assumption, as points makes: the JSON lists them as points -o does, lift checks each where the
 jump is and the registers that such a callee gives back after each call of it, and stops where
-one does not hold. Exits with 0 if all jumps and calls were resolved, 1 if not, or if the code runs
+one does not hold. Exits with 0 if all jumps and calls were resolved, 1 if not, if it was stopped, or if the code runs
 into bytes that are none, and 2 if
 the driver cannot be read.
 """
 
 import argparse
 import collections
+import contextlib
 import os
+import signal
 import sys
+import threading
+import time
 
 import pefile
 
 from . import analysis
 from .conditions import proven
 from .image import Image
-from .resolver import DONE, Resolver, explore_all
+from .resolver import DONE, LATE, Resolver, explore_all
+
+
+@contextlib.contextmanager
+def stopped_by_interrupt(resolver):
+    """Ctrl-C ends the search in time to write what it found; a second one ends the program."""
+    def stop(*_):
+        resolver.clock.stop_at = 0
+        signal.signal(signal.SIGINT, before)
+        print("stopping: again to leave without writing what was found", file=sys.stderr, flush=True)
+
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    before = signal.signal(signal.SIGINT, stop)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, before)
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="deobf resolve", description=__doc__.split("\n")[0])
     parser.add_argument("driver")
-    parser.add_argument("rva", nargs="*", type=lambda v: int(v, 16))
-    parser.add_argument("--all", action="store_true")
-    parser.add_argument("--jobs", type=int, default=1)
-    parser.add_argument("--json", metavar="FILE")
-    parser.add_argument("--calls", action="store_true")
-    parser.add_argument("--exact", action="store_true")
-    parser.add_argument("--conditions", action="store_true")
-    parser.add_argument("--quiet", action="store_true")
-    parser.add_argument("--timeout", type=int, default=500)
-    parser.add_argument("--limit", type=int, default=0)
+    parser.add_argument("rva", nargs="*", type=lambda v: int(v, 16), help="where functions start, in hex, relative to the image base")
+    parser.add_argument("--all", action="store_true", help="also every function in the exception directory (.pdata)")
+    parser.add_argument("--jobs", type=int, default=1, metavar="N", help="look at N entries at once; with one entry, for --exact, --conditions and --presume only")
+    parser.add_argument("--json", metavar="FILE", help="write what was found, for the other commands")
+    parser.add_argument("--calls", action="store_true", help="also follow calls to the functions they go to")
+    parser.add_argument("--exact", action="store_true", help="look again with exact products at what can go more than one way: slow, drops ways that do not exist")
+    parser.add_argument("--conditions", action="store_true", help="find what decides between the two targets of a jump, for lift: slow")
+    parser.add_argument("--quiet", action="store_true", help="only the totals, no line for each jump and call")
+    parser.add_argument("--timeout", type=int, default=500, metavar="MS", help="for each question to the solver (500)")
+    parser.add_argument("--limit", type=int, default=0, metavar="N", help="stop after N blocks")
+    parser.add_argument("--stop-after", type=float, metavar="S", help="stop looking at an entry after S seconds, and keep what was found until then")
+    parser.add_argument("--from", dest="start", metavar="FILE", help="go on from a file of --json that is not complete")
     parser.add_argument("--patience", type=float, metavar="S", help="follow no more targets that only some ways into a jump prove (partial) S seconds after starting from an entry")
+    parser.add_argument("--callee-patience", type=float, metavar="S", help="look at what a callee does for S seconds at most; then take it to follow the calling convention, which lift checks")
     parser.add_argument("--presume", action="store_true", help="presume targets that resolve cannot prove (points.presume_jump)")
     parser.add_argument("--presume-multi", action="store_true", help="also where the target depends on several inputs")
     args = parser.parse_args(argv)
@@ -78,18 +110,26 @@ def main(argv=None):
     # The largest first, so that the last ones to finish are small.
     sizes = image.functions()
     entries = sorted(set(args.rva) | (set(sizes) if args.all else set()), key=lambda e: -sizes.get(e, 0))
-    if not entries:
-        parser.error("give RVAs or --all")
-    options = {"exact": args.exact, "conditions": args.conditions, "patience": args.patience}
+    if bool(entries) == bool(args.start):
+        parser.error("give RVAs or --all, or --from alone")
+    options = {"exact": args.exact, "conditions": args.conditions, "patience": args.patience, "callee_patience": args.callee_patience}
     if args.presume or args.presume_multi:
         options["presume"] = {"bits": 32, "multi_bits": 26, "multi": args.presume_multi, "threads": max(1, (os.cpu_count() or 1) // args.jobs)}
     if args.jobs > 1 and len(entries) > 1 or args.all or args.calls:
-        resolver = explore_all(args.driver, image, entries, args.timeout, args.limit, args.jobs, args.calls, options)
+        resolver = explore_all(args.driver, image, entries, args.timeout, args.limit, args.jobs, args.calls, {**options, "stop_after": args.stop_after})
     else:
-        resolver = Resolver(image, args.timeout, args.limit, presume=options.pop("presume", None))
-        resolver.patience = options.pop("patience")
-        resolver.explore(entries)
-        resolver.finish(**options, jobs=args.jobs)
+        presume = options.pop("presume", None)
+        try:
+            resolver = analysis.load(image, args.start, args.timeout, complete=False) if args.start else Resolver(image, args.timeout, args.limit)
+        except (OSError, ValueError) as error:
+            print(error, file=sys.stderr)
+            return 2
+        resolver.presume = presume or resolver.presume
+        resolver.limit, resolver.patience, resolver.callee_patience = args.limit, options.pop("patience"), options.pop("callee_patience")
+        resolver.clock.stop_at = time.time() + args.stop_after if args.stop_after else None
+        with stopped_by_interrupt(resolver):
+            resolver.go_on({}, args.jobs) if args.start else resolver.explore(entries)
+            resolver.finish(**options, jobs=args.jobs)
     jumps, calls = resolver.sites("jmp"), resolver.sites("call")
     if not args.quiet:
         for site, (targets, status) in [*jumps.items(), *calls.items()]:
@@ -99,6 +139,10 @@ def main(argv=None):
     count = lambda sites: dict(collections.Counter(len(t) if s == "proven" else s for t, s in sites.values()))
     if args.limit and len(resolver.blocks) >= args.limit:
         print("stopped at --limit")
+    if resolver.out_of_time:
+        late = sum(status == LATE for _, status in resolver.results.values())
+        missing = {t for leader in resolver.blocks for t in resolver.successors(leader)} - set(resolver.blocks)
+        print(f"stopped before the end: {late} jumps and calls and {len(missing)} known blocks were not looked at" + (f"; --from {args.json} goes on" if args.json else ""))
     print(f"{len(resolver.blocks)} blocks, they end with: {dict(kinds)}")
     print(f"{len(jumps)} computed jumps by number of targets: {count(jumps)}")
     print(f"{len(calls)} computed calls by number of targets: {count(calls)}")
@@ -111,6 +155,8 @@ def main(argv=None):
         presumed = resolver.presumptions()
         print(f"{len(presumed)} computed jumps whose target is presumed, checked by lift: "
               + ", ".join(f"{resolver.blocks[l].site:#x} to {p['target']:#x} ({'; '.join(p['inputs'])})" for l, p in presumed.items()))
+        if resolver.given_up:
+            print(f"{len(resolver.given_up)} callees took too long to look at, and are taken to follow the calling convention: " + " ".join(map(hex, sorted(resolver.given_up))))
         assumed = sorted(resolver.summaries.assumed) if resolver.summaries else []
         print(f"{len(assumed)} callees whose summary rests on an assumption, checked after calls: " + " ".join(map(hex, assumed)))
     bad = sorted(leader for leader, block in resolver.blocks.items() if block.kind == "bad code")
@@ -121,4 +167,4 @@ def main(argv=None):
     print(f"{len(resolver.calls)} called functions, instructions treated as unknown: {dict(resolver.havocked)}")
     if args.json:
         analysis.save(resolver, args.json)
-    return int(bool(resolver.failed or bad) or any(s not in (*DONE, "returns") for _, s in [*jumps.values(), *calls.values()]))
+    return int(bool(resolver.failed or bad or resolver.out_of_time) or any(s not in (*DONE, "returns") for _, s in [*jumps.values(), *calls.values()]))

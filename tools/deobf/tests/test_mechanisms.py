@@ -5,12 +5,14 @@ import json
 
 import pefile
 import pytest
-from support import function
+from obfuscate import obfuscate
+from support import Program, function
+from test_read import SIMPLE
 from triton import MemoryAccess
 
 from deobf import analysis, lift, resolve
 from deobf.image import Image
-from deobf.resolver import PATIENT_TIMEOUT, Resolver
+from deobf.resolver import PATIENT_TIMEOUT, Clock, OutOfTime, Resolver
 from deobf.semantics import FLAGS, GENERAL, STACK, XMM, Machine
 
 
@@ -582,3 +584,46 @@ site: jmp rdx"""))
     machine, target = r.run_once([p.symbols["f"], p.symbols["site"]], "none")
     assert machine.path and not machine.related(target)
     assert machine.targets(target) == ([], "depends on unknown values")
+
+
+@pytest.mark.parametrize("checks", [0, 1, 7, 20, 40])
+def test_a_search_that_is_stopped_can_go_on(tmp_path, monkeypatch, checks):
+    """resolve wrote nothing when it was stopped, and for some functions it takes hours."""
+    p = Program(tmp_path, obfuscate(1, SIMPLE)[0])
+    whole = Resolver(p.image, 500)
+    whole.explore([p.symbols["choose"]])
+    left = [checks]
+
+    def check(clock):
+        left[0] -= 1
+        if left[0] == -1:
+            raise OutOfTime
+
+    monkeypatch.setattr(Clock, "check", check)
+    first = Resolver(p.image, 500)
+    first.explore([p.symbols["choose"]])
+    assert first.out_of_time
+    analysis.save(first, tmp_path / "part.json")
+    second = analysis.load(p.image, tmp_path / "part.json", complete=False)
+    second.go_on({})
+    assert second.blocks.keys() == whole.blocks.keys()
+    assert second.sites("jmp") == whole.sites("jmp") and second.one_way() == whole.one_way()
+
+
+def test_the_command_stops_and_goes_on(tmp_path, monkeypatch, capsys):
+    p = Program(tmp_path, obfuscate(1, SIMPLE)[0])
+    part, entry = str(tmp_path / "part.json"), hex(p.symbols["choose"])
+    assert resolve.main(["--quiet", "--stop-after", "1e-9", "--json", part, str(p.path), entry]) == 1
+    assert "stopped before the end" in capsys.readouterr().out
+    assert resolve.main(["--quiet", "--from", part, "--json", part, str(p.path)]) == 0
+    assert "stopped" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("jobs", [1, 2])
+def test_what_follows_a_search_stops_too(tmp_path, jobs):
+    p = Program(tmp_path, obfuscate(1, SIMPLE)[0])
+    resolver = Resolver(p.image, 500)
+    resolver.explore([p.symbols["choose"]])
+    resolver.clock = Clock(1e-9)
+    resolver.finish(exact=True, conditions=True, jobs=jobs)  # with several processes it waited for ever
+    assert resolver.out_of_time

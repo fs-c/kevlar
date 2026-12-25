@@ -30,6 +30,8 @@ def save(resolver, path):
         "conditions": {hex(leader): {**c, "after": hex(c["after"])} for leader, c in proven(resolver).items()},
         "analysis": {key: found[key] for key in ("blocks", "points", "results", "sides", "conditions", "facts", "exactly", "havocked", "tailcalls", "presumed")},
     }
+    if resolver.given_up:
+        data["given_up"] = sorted(resolver.given_up)
     if resolver.presume is not None:
         # As points -o writes its presumptions, for lift, which checks them, and points.
         presumed = resolver.presumptions()
@@ -50,14 +52,18 @@ def facts_from(value):
     return Facts(tuple(map(tuple, registers)), rsp, tuple(map(tuple, stack)), tuple(map(tuple, kept)), tuple(map(tuple, pointers)))
 
 
-def load(image, path, timeout=500):
-    """A Resolver as it was when the file was saved. Its blocks are decoded again when used."""
+def load(image, path, timeout=500, complete=None):
+    """A Resolver as it was when the file was saved. Its blocks are decoded again when used. complete:
+    False if resolve is to go on with it."""
     with open(path, encoding="utf-8") as file:
         data = json.load(file)
     if data.get("version") != VERSION:
         raise ValueError(f"{path} is not from this version of resolve: run it again")
+    if complete is False and "presumed" in data and data.get("presume") is None:
+        raise ValueError(f"{path} has what points presumed, which resolve would lose: feedback goes on from such a file")
     found = data["analysis"]
     resolver = Resolver(image, timeout, presume=data.get("presume"))
+    resolver.given_up.update(data.get("given_up", ()))
     resolver.presumed = {leader: p for leader, p in found.get("presumed", ())}
     for leader, kind, site, successors in found["blocks"]:
         resolver.blocks[leader] = Block(None, kind, site, tuple(successors))

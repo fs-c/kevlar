@@ -38,9 +38,7 @@ ARITY = prototypes.ARITY
 PATIENCE = 60  # seconds for a piece of the protector, after which one is shown as a call
 STOLEN = 16  # bytes that the protector does itself of a function that it jumps into
 WRITE_MEMORY = LOOKS | {"vmptrst"}
-# The slot of each general register, by the names of its parts.
-PARTS = {name: r for r in lift.GENERAL + ["rsp", "gs"] for name in (
-    (r, f"{r}d", f"{r}w", f"{r}b") if r[1].isdigit() else (r, f"e{r[1:]}", r[1:], f"{r[1:]}l" if r[-1] in "ip" else f"{r[1]}l") if r != "gs" else (r,))}
+PARTS = {**abi.PARTS, "gs": "gs"}  # the slot of each general register
 
 
 class Reader(lift.Function):
@@ -49,9 +47,9 @@ class Reader(lift.Function):
     def __init__(self, image, resolver, jumps, entry, names, pieces=None):
         """pieces: {rva: the Reader of a piece of the protector}, for calls to show what these do."""
         super().__init__(image, resolver, jumps, entry)
-        self.summaries = Remembered(image, presume=jumps.get("presume"))
+        self.summaries = Remembered(image, presume=jumps.get("presume"), given_up=set(jumps.get("given_up", ())))
         if resolver.summaries is None:
-            resolver.summaries = Remembered(image, resolver.timeout, resolver.presume)
+            resolver.summaries = Remembered(image, resolver.timeout, resolver.presume, resolver.given_up)
         self.pieces, self.inside = pieces or {}, False  # inside: written as a piece, into what calls it
         self.names = names  # {rva: name} of functions and globals
         self.trusted = self.convention = True

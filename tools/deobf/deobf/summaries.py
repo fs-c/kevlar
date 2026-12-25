@@ -24,6 +24,10 @@ Found by liveness over the callee's blocks, run as lift runs them (lift.Segment)
 read where a load, store, call, condition or jump target, or a register that is read later,
 depends on its value.
 
+A callee can take hours, where it calls much protected code. With patience, one that takes longer is
+given up: it is taken to follow the calling convention, as a call to a place that is not known is. The
+callees that this happened to are in what resolve saves, so that lift and read take them the same.
+
 All look only at the paths that can return: the resolver follows every jump of the callee (all
 computed jumps proven), and every call on them goes to a callee that is proved the same (or to
 one that resolve inlines). Paths that cannot return (a bugcheck, int3) are not looked at.
@@ -34,43 +38,71 @@ import collections
 from capstone import x86_const as cx
 from triton import AST_NODE
 
+from . import abi
 from .image import direct_target
-from .resolver import DONE, Resolver
+from .resolver import DONE, Clock, OutOfTime, Resolver
 from .semantics import CALLEE_SAVED, FLAGS, GENERAL, KEPT, LEAVES, STACK, XMM, Machine, entry_of
 
 REGISTER_NAMES = GENERAL + ["rsp", "gs"] + XMM + FLAGS  # as lift.REGISTERS
 
 CHANGES_GS_OR_DF = {"swapgs", "wrmsr", "iretq", "iret", "std", "popf", "popfq", "sysret", "sysexit"}
+TOO_LONG = "looking at it took too long"
 LIMIT = 400  # blocks of a callee that are followed; a bigger one is not proved
 READ_ONLY = {"cmp", "test", "lea", "nop", "bt", "ucomiss", "ucomisd", "comiss", "comisd", "ptest"}
 OWN_FRAME = 0x100000  # how far below rsp at its entry a callee's frame may reach
 
 
 class Summaries:
-    def __init__(self, image, timeout=60, presume=None):
+    def __init__(self, image, timeout=60, presume=None, given_up=None):
+        """given_up: callees that are not looked at, a set that those are added to which take too long."""
         self.image, self.timeout, self.presume = image, timeout, presume
+        self.given_up = set() if given_up is None else given_up
+        self.patience, self.asking = None, False  # seconds for a question from outside, if limited; whether one is asked
         self.known = {}  # (question, rva): (bool, why not)
         self.explored = {}  # rva: (resolver, leaders of the blocks that can reach a ret) or (None, why not)
         self.assumed = set()  # callees whose preserved() rests on CALLEE_SAVED for some call, or on a presumption
+        self.clock = None  # of the Resolver that asks
         self.read = {}  # rva: (R, L) as reads() gives them, or None
 
     def preserves(self, rva):
         """Whether the callee at rva returns with rsp, gs and DF as it found them: (bool, why not)."""
-        return self.answer("preserves", rva, self.prove_preserves)
+        return self.in_time(rva, lambda: self.answer("preserves", rva, self.prove_preserves), (False, TOO_LONG))
 
     def writes_only_own_frame(self, rva):
         """Whether the callee at rva writes only below rsp at its entry, on every way that
         returns: (bool, why not)."""
-        return self.answer("own frame", rva, self.prove_own_frame)
+        return self.in_time(rva, lambda: self.answer("own frame", rva, self.prove_own_frame), (False, TOO_LONG))
 
     def preserved(self, rva):
         """The registers that the callee at rva gives back as it found them, on every way that
         returns: (frozenset of names, why not all)."""
-        key = ("preserved", rva)
-        if key not in self.known:
-            self.known[key] = (frozenset(), "calls itself")  # while it is looked at
-            self.known[key] = self.prove_preserved(rva)
-        return self.known[key]
+        found = self.in_time(rva, lambda: self.answer("preserved", rva, self.prove_preserved, frozenset()), (frozenset(CALLEE_SAVED), TOO_LONG))
+        if rva in self.given_up:
+            self.assumed.add(rva)
+        return found
+
+    def in_time(self, rva, ask, otherwise):
+        """The answer to a question about a callee, or otherwise, where that took too long now or before."""
+        if rva in self.given_up:
+            return otherwise
+        if self.asking or self.patience is None:  # those that a callee calls count as part of it
+            return ask()
+        outer, self.asking = self.clock, True
+        self.clock = Clock(self.patience, outer)
+        try:
+            return ask()
+        except OutOfTime:
+            if outer is not None and outer.ran_out():
+                raise
+            self.given_up.add(rva)
+            return otherwise
+        finally:
+            self.clock, self.asking = outer, False
+
+    def on_stack(self, rva):
+        """How many arguments the callee at rva takes, if it reads some from the stack, else 0, or None (abi.on_stack)."""
+        resolver, _ = self.explore(rva) if rva not in self.given_up else (None, TOO_LONG)
+        return resolver and abi.on_stack(resolver, rva)
 
     def prove_preserved(self, rva):
         resolver, returning = self.explore(rva)
@@ -98,11 +130,15 @@ class Summaries:
                     kept.discard(name)
         return frozenset(kept), None if kept == set(KEPT) else f"not {', '.join(sorted(set(KEPT) - kept))}"
 
-    def answer(self, question, rva, prove):
+    def answer(self, question, rva, prove, unknown=False):
         key = (question, rva)
         if key not in self.known:
-            self.known[key] = (False, "calls itself")  # while it is looked at
-            self.known[key] = prove(rva)
+            self.known[key] = (unknown, "calls itself")  # while it is looked at
+            try:
+                self.known[key] = prove(rva)
+            except OutOfTime:
+                del self.known[key]
+                raise
         return self.known[key]
 
     def explore(self, rva):
@@ -110,8 +146,9 @@ class Summaries:
             return self.explored[rva]
         resolver = Resolver(self.image, self.timeout, LIMIT, summaries=self, presume=self.presume)
         resolver.partly = False  # every jump has to be proven here
+        resolver.clock, resolver.callee_patience = self.clock or resolver.clock, self.patience
         try:
-            resolver.explore([rva])
+            resolver.follow([rva])
         except Exception as error:  # noqa: BLE001 -- any failure means not proved
             self.explored[rva] = None, f"exploring it failed: {error}"
             return self.explored[rva]
@@ -321,6 +358,8 @@ def reads(self, rva):
     """(R, L) for the callee at rva, as frozensets of names (see the module), or None where they
     are not known: a jump on a returning way not proven, a call to a place that is not known or
     whose reads are not known, or an instruction that lift does not run."""
+    if rva in self.given_up:
+        return None
     if rva in self.read:
         return self.read[rva]
     self.read[rva] = None  # while it is looked at

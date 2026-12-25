@@ -13,12 +13,14 @@ A call that the protector's code follows with `jmp REG` is none, whatever its ca
 back an address in a register of its own choice.
 
 This is evidence, not a proof: only lift --trusted goes by it, and lists the calls.
+
+on_stack() tells how many arguments a function takes, if it reads some from the stack, for read.
 """
 
 import re
 import struct
 
-from capstone import x86_const as cx
+from capstone import CS_AC_READ, CS_AC_WRITE, x86_const as cx
 
 from .image import direct_target
 from .semantics import CALLEE_SAVED, GENERAL
@@ -100,6 +102,95 @@ def goes_on_in_register(image, insn):
     """Whether what follows a call is `jmp REG`."""
     after = image.insn(insn.rva + insn.size)
     return after is not None and after.mnemonic == "jmp" and after.raw.operands[0].type == cx.X86_OP_REG
+
+
+# The general register that each is a part of, by name.
+PARTS = {name: r for r in [*GENERAL, "rsp"] for name in (
+    (r, f"{r}d", f"{r}w", f"{r}b") if r[1].isdigit() else (r, f"e{r[1:]}", r[1:], f"{r[1:]}l" if r[-1] in "ip" else f"{r[1]}l"))}
+WHOLE = {**PARTS, **{f"{r[1]}h": r for r in ("rax", "rbx", "rcx", "rdx")}}
+GAP = 3  # arguments that a function may leave unread before one that it reads
+VARIES = -1  # how many arguments a function like printf takes
+
+
+def on_stack(resolver, entry):
+    """How many arguments the function at entry takes, as far as those that it reads from the stack say
+    (0: none there), VARIES if it saves some in registers next to these and goes through them from there,
+    or None where some way leaves open where rsp is. Follows rsp and what is copied from it, by constants,
+    through the blocks of the function."""
+    at, read, todo, saves, taken = {entry: {"rsp": 0}}, set(), [entry], set(), set()
+    home = {"rcx": 8, "rdx": 0x10, "r8": 0x18, "r9": 0x20}
+    while todo:
+        leader = todo.pop()
+        block, known = resolver.blocks.get(leader), dict(at[leader])
+        if block is None:
+            continue
+        for insn in block.insns:
+            raw, ops = insn.raw, insn.raw.operands
+            for op in ops:
+                if op.type == cx.X86_OP_MEM and insn.mnemonic not in ("lea", "nop") and op.mem.base and raw.reg_name(op.mem.base) in known:
+                    offset = known[raw.reg_name(op.mem.base)] + op.mem.disp
+                    if offset >= 0x28 and offset % 8 == 0 and not op.mem.index and op.access & CS_AC_READ:
+                        read.add(offset // 8 - 1)
+                    if insn.mnemonic == "mov" and op is ops[0] and ops[1].type == cx.X86_OP_REG and home.get(WHOLE.get(raw.reg_name(ops[1].reg))) == offset:
+                        saves.add(offset)
+            name = lambda op: raw.reg_name(op.reg) if op.type == cx.X86_OP_REG else None
+            number = ops[1].imm if len(ops) == 2 and ops[1].type == cx.X86_OP_IMM else None
+            first, new = name(ops[0]) if ops else None, None
+            if insn.mnemonic in ("push", "pop"):
+                known["rsp"] += -8 if insn.mnemonic == "push" else 8
+            elif insn.mnemonic == "mov" and first and name(ops[1]) in known:
+                new = known[name(ops[1])]
+            elif insn.mnemonic == "lea" and raw.reg_name(ops[1].mem.base) in known and not ops[1].mem.index:
+                new = known[raw.reg_name(ops[1].mem.base)] + ops[1].mem.disp
+                taken.add(new)
+            elif insn.mnemonic in ("add", "sub") and first in known and number is not None:
+                new = known[first] + (number if insn.mnemonic == "add" else -number)
+            changed = {WHOLE.get(raw.reg_name(r)) for r in raw.regs_access()[1]} - {"rsp"} if insn.mnemonic != "call" else set(GENERAL) - set(CALLEE_SAVED)
+            if new is None and insn.mnemonic not in ("push", "pop", "call", "ret") and "rsp" in {WHOLE.get(raw.reg_name(r)) for r in raw.regs_access()[1]}:
+                return None
+            for register in changed:
+                known.pop(register, None)
+            if new is not None:
+                known[first] = new
+        for target in resolver.successors(leader):
+            if target not in at:
+                at[target] = known
+                todo.append(target)
+            elif at[target]["rsp"] != known["rsp"]:
+                return None
+            elif (both := {r: o for r, o in known.items() if at[target].get(r) == o}) != at[target]:
+                at[target] = both
+                todo.append(target)
+    if 0x20 in saves and taken & (saves | {0x28}):
+        return VARIES
+    out = 0
+    for number in sorted(read):  # one after a wide gap is of the frame of the caller, which pieces of the protector use
+        out = number + 1 if number < max(out, 4) + GAP else out
+    return out
+
+
+def passed(resolver, site):
+    """How many arguments a call at site is given, as far as what the code before it, since the call before
+    that, stores next to each other where those on the stack go."""
+    leader = next((l for l in resolver.blocks if any(i.rva == site for i in resolver.block(l).insns)), None)
+    slots, seen, stop = set(), set(), site
+    while leader is not None and leader not in seen:
+        seen.add(leader)
+        insns = resolver.block(leader).insns
+        before = next((k for k, i in enumerate(insns) if i.rva == stop), len(insns))
+        for insn in reversed(insns[:before]):
+            if insn.mnemonic == "call":
+                leader = None
+                break
+            op = insn.raw.operands[0] if insn.raw.operands else None
+            if op and op.type == cx.X86_OP_MEM and op.access & CS_AC_WRITE and insn.raw.reg_name(op.mem.base) == "rsp" and not op.mem.index:
+                slots.add(op.mem.disp)
+        ways = [l for l in resolver.blocks if leader in resolver.successors(l)] if leader is not None else []
+        leader, stop = ways[0] if len(ways) == 1 else None, None
+    count = 4
+    while 8 * count in slots:
+        count += 1
+    return count
 
 
 def pointer_calls(image, ir):

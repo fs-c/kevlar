@@ -699,7 +699,7 @@ class Function:
         self.frame = None  # a Frame while lift writes the whole function with a frame of its own
         self.frame_size = 0  # of the frame of its own that the last lift gave the function
         self.stops = set()  # leaders of blocks whose presumed branch or jump may go the other way
-        self.summaries = Summaries(image, presume=jumps.get("presume"))  # as resolve made them
+        self.summaries = Summaries(image, presume=jumps.get("presume"), given_up=set(jumps.get("given_up", ())))  # as resolve made them
         self.equalities = True  # conditions whose hashes predicates.solve inverts compare their inputs
         self.unchecked = set()  # trusted: the calls whose callee is taken to keep what it is not proved to
         self.convention = False  # calls with evidence that they follow the calling convention (abi) are taken to

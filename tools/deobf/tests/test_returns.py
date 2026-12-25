@@ -1,10 +1,13 @@
 """Where the chunks of a function return to, the targets that only some ways into a jump prove,
 and what follows for the callers of a function that may go to a place that is not known."""
 
+import json
+
 from support import function
 
-from deobf import abi, analysis
+from deobf import abi, analysis, lift
 from deobf.remembered import Remembered
+from deobf.resolver import Clock, Resolver
 from deobf.summaries import Summaries
 
 # How a chunk starts here: on one way it puts another address over its return address. So where it
@@ -102,3 +105,50 @@ def test_answers_are_kept(program, tmp_path, monkeypatch):
     monkeypatch.setattr(second, "explore", None)  # nothing is looked at again
     assert [getattr(second, question)(rva) for question, rva in asked] == known and second.assumed == plain.assumed
     assert Remembered(p.image, 61, directory=tmp_path).answers == {}
+
+
+def test_a_callee_that_takes_too_long_is_taken_as_unknown(program, monkeypatch):
+    """A callee that calls much protected code kept resolve busy for hours, and nothing said so."""
+    slow = function("g", "push rbx\n sub rsp, 0x20\n call h\n add rsp, 0x20\n pop rbx\n ret") + function("h", "test ecx, ecx\n je 1f\n mov eax, 1\n1: ret")
+    p = program(function("f", "push rbx\n sub rsp, 0x20\n lea rbx, [rip + there]\n call g\n nop\nsite: jmp rbx\nthere:\n add rsp, 0x20\n pop rbx\n ret") + slow)
+    whole = Resolver(p.image, 500)
+    whole.explore([p.symbols["f"]])
+    assert whole.jump_results() and not whole.given_up
+    explore = Summaries.explore
+
+    def forever(self, rva):
+        if rva == p.symbols["h"]:
+            while True:
+                self.clock.check()
+        return explore(self, rva)
+
+    monkeypatch.setattr(Summaries, "explore", forever)
+    resolver = Resolver(p.image, 500)
+    resolver.callee_patience = 0.05
+    resolver.explore([p.symbols["f"]])
+    assert resolver.given_up == {p.symbols["g"]} and not resolver.out_of_time
+    assert resolver.sites("jmp") == {p.symbols["site"]: ([p.symbols["there"]], "proven")}  # rbx is taken to be kept
+    # Lift and read take the callee for the same, and lift checks after the call what that rests on.
+    file = p.directory / "f.json"
+    analysis.save(resolver, file)
+    data, loaded = json.loads(file.read_text()), analysis.load(p.image, file)
+    assert data["given_up"] == [p.symbols["g"]] and loaded.given_up == resolver.given_up
+    written = lift.Function(p.image, loaded, data, p.symbols["f"])
+    assert written.summaries.preserved(p.symbols["g"]) == resolver.summaries.preserved(p.symbols["g"])
+    assert p.symbols["g"] in written.summaries.assumed and written.summaries.reads(p.symbols["g"]) is None
+    assert not written.summaries.preserves(p.symbols["g"])[0] and not written.summaries.writes_only_own_frame(p.symbols["g"])[0]
+
+
+def test_the_whole_search_can_stop_in_a_callee(program, monkeypatch):
+    p = program(function("f", "sub rsp, 0x28\n lea rbx, [rip + there]\n call g\n add rsp, 0x28\n jmp rbx\nthere: ret") + function("g", "test ecx, ecx\n je 1f\n mov eax, 1\n1: ret"))
+
+    def forever(self, rva):
+        while True:
+            self.clock.check()
+
+    monkeypatch.setattr(Summaries, "explore", forever)
+    resolver = Resolver(p.image, 500)
+    resolver.callee_patience, resolver.clock = 1000, Clock(0.05)
+    resolver.explore([p.symbols["f"]])
+    assert resolver.out_of_time and not resolver.given_up
+    assert not any(key[1] == p.symbols["g"] for key in resolver.summaries.known)  # nothing half known stays

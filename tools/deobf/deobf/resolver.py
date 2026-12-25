@@ -1,6 +1,7 @@
 """Finds the blocks of an obfuscated function and where its computed jumps and calls go."""
 
 import collections
+import contextlib
 import multiprocessing
 import sys
 import time
@@ -28,6 +29,28 @@ EXACT_TIMEOUT = 10000  # ms, for each side of a branch with exact products
 
 
 Block = collections.namedtuple("Block", "insns kind site next")
+
+
+class OutOfTime(BaseException):  # not for those that take any Exception for "not proved"
+    """That a Clock has run out."""
+
+
+class Clock:
+    """When to stop, for a Resolver and those that look at callees for it."""
+
+    def __init__(self, seconds=None, outer=None):
+        """outer: another Clock, which stops this one too."""
+        self.stop_at, self.outer = time.time() + seconds if seconds else None, outer
+
+    def ran_out(self):
+        return self.stop_at is not None and time.time() > self.stop_at or self.outer is not None and self.outer.ran_out()
+
+    def check(self):
+        if self.ran_out():
+            raise OutOfTime
+
+
+LATE = "out of time"  # status of a jump or call that explore() did not settle in time
 
 
 class Resolver:
@@ -61,6 +84,10 @@ class Resolver:
         self.tailcalls = {}  # leader of a block whose jump is a call: (callee, where it returns to)
         self.partly = True  # whether explore() goes on along the ways of jumps that settle_partly finds
         self.patience = None  # seconds after which explore() follows no more of those ways, if limited
+        self.clock = Clock()  # explore() stops when it runs out, with what it has until then
+        self.callee_patience = None  # seconds after which summaries gives up a callee, if limited
+        self.given_up = set()  # those callees: taken to follow the calling convention, as unknown ones are
+        self.out_of_time = False  # whether it did
         self.partial = {}  # leader of a block whose jump resolve() cannot settle: the targets known (settle_partly)
         self.settled_with = {}  # point: the Facts that settle used last, None where no entry reached it
         self.ran = {}  # what run() depends on: what it gave
@@ -202,7 +229,8 @@ class Resolver:
             return True, frozenset(CALLEE_SAVED)
         if self.summaries is None:
             from .summaries import Summaries
-            self.summaries = Summaries(self.image, self.timeout, self.presume)
+            self.summaries = Summaries(self.image, self.timeout, self.presume, self.given_up)
+        self.summaries.clock, self.summaries.patience = self.clock, self.callee_patience
         return not self.summaries.writes_only_own_frame(target)[0], self.summaries.preserved(target)[0]
 
     def depends_on(self, path, index=None, free=False):
@@ -296,6 +324,7 @@ class Resolver:
         it enters and leaves (one block that loop_summary describes, once on the path) is run
         until it leaves, unless not loops."""
         for number, leader in enumerate(path):
+            self.clock.check()
             block = self.block(leader)
             last = number == len(path) - 1
             stop = index if last and index is not None else len(block.insns) - 1
@@ -941,11 +970,28 @@ class Resolver:
         return False
 
     def explore(self, entries):
-        """Follows the code from entries. Calls are not followed; their targets are in calls."""
+        """Follows the code from entries. Calls are not followed; their targets are in calls. When
+        the clock runs out, what is not settled stays open: a later go_on() does the rest."""
+        with self.in_time():
+            self.follow(entries)
+        if self.out_of_time:
+            for leader in list(self.blocks):
+                for point in self.points(leader):
+                    self.results.setdefault(point, ([], LATE))
+
+    @contextlib.contextmanager
+    def in_time(self):
+        """Ends what runs in it where the clock runs out, which out_of_time then says."""
+        try:
+            yield
+        except OutOfTime:
+            self.out_of_time = True
+
+    def follow(self, entries):
         self.entries.update(entries)
         for entry in entries:
             self.add(None, entry)
-        pending, rounds = set(), 0
+        pending, rounds = {point for point, (_, status) in self.results.items() if status == LATE}, 0
         self.started = time.time()
         while True:
             while self.queue and not (self.limit and len(self.blocks) >= self.limit):
@@ -1026,7 +1072,10 @@ class Resolver:
         what was found with the Facts of the others still holds. called: {leader: (the
         callee, None for one outside, where it returns to)} of the jumps that feedback found to be calls."""
         facts = dict(self.facts)
-        for point in self.results:
+        for leader in list(self.blocks):  # where a limit stopped it
+            for target in self.successors(leader):
+                self.add(leader, target)
+        for point in [p for p, (_, status) in self.results.items() if status != LATE]:
             self.used[point] = facts.get(point[0])
             self.settled_with[point] = facts.get(point[0])
         for leader in self.sides:
@@ -1045,7 +1094,7 @@ class Resolver:
         changed = {leader for leader in self.blocks if leader not in facts or self.facts.get(leader) != facts[leader]}
         # refine leaves alone what exact products settled: with weaker Facts that is open again.
         again = self.exactly & changed
-        if again:
+        if again and not self.out_of_time:
             self.exactly -= again
             self.explore([])
             self.settle_exactly(jobs, again)
@@ -1381,12 +1430,15 @@ class Resolver:
 
     def finish(self, exact=False, conditions=False, jobs=1):
         """What follows explore(), if asked for: settle_exactly(), then the conditions."""
-        if exact:
-            self.settle_exactly(jobs)
-        if conditions:
-            from . import conditions as found
+        if self.out_of_time:
+            return
+        with self.in_time():
+            if exact:
+                self.settle_exactly(jobs)
+            if conditions:
+                from . import conditions as found
 
-            found.find(self, jobs)
+                found.find(self, jobs)
 
     def merge(self, other):
         """Adds what another resolver found, from other entries of the same image.
@@ -1414,6 +1466,7 @@ class Resolver:
             self.sides[leader] = sorted(set(targets) | set(self.sides.get(leader, ())))
         self.calls.update(other["calls"])
         self.entries.update(other["entries"])
+        self.given_up.update(other["given_up"])
         for leader, condition in other["conditions"]:
             # Entries that reach a block can know different things there: a condition holds if
             # each entry that reached the block found it.
@@ -1440,6 +1493,7 @@ class Resolver:
             "exactly": sorted(self.exactly),
             "tailcalls": sorted((leader, list(call)) for leader, call in self.tailcalls.items()),
             "presumed": sorted(self.presumed.items()),
+            "given_up": sorted(self.given_up),
         }
 
     def presumptions(self):
@@ -1461,7 +1515,10 @@ def combine(ast, op, a, b):
 
 
 def call_shared(item):
-    return SHARED["function"](SHARED["resolver"], item)
+    try:
+        return SHARED["function"](SHARED["resolver"], item)
+    except OutOfTime:  # which would end the process, and leave the pool waiting for it
+        return OutOfTime
 
 
 def parallel_map(function, resolver, items, jobs):
@@ -1470,22 +1527,28 @@ def parallel_map(function, resolver, items, jobs):
         return [function(resolver, item) for item in items]
     SHARED.update(function=function, resolver=resolver)
     with multiprocessing.get_context("fork").Pool(jobs) as pool:
-        return pool.map(call_shared, items, chunksize=1)
+        results = pool.map(call_shared, items, chunksize=1)
+    if any(result is OutOfTime for result in results):
+        raise OutOfTime
+    return results
 
 
 def explore_one(arguments):
     """Explores the code from one entry, in a worker process."""
     path, timeout, limit, options, entry = arguments
+    options = dict(options)
+    stop_after = options.pop("stop_after", None)
     if WORKER.get("path") != path:
         WORKER.update(path=path, image=Image(path))
     resolver = Resolver(WORKER["image"], timeout, limit, presume=options.get("presume"))
-    resolver.patience = options.get("patience")
+    resolver.patience, resolver.callee_patience = options.get("patience"), options.get("callee_patience")
+    resolver.clock = Clock(stop_after)
     try:
         resolver.explore([entry])
-        resolver.finish(**{k: v for k, v in options.items() if k not in ("presume", "patience")})
+        resolver.finish(**{k: v for k, v in options.items() if k not in ("presume", "patience", "callee_patience")})
     except Exception as error:  # a bug for one entry should not end the others
         return entry, None, f"{type(error).__name__}: {error}"
-    return entry, resolver.found(), None
+    return entry, resolver.found(), OutOfTime if resolver.out_of_time else None
 
 
 def explore_all(path, image, entries, timeout, limit, jobs, follow_calls, options):
@@ -1506,7 +1569,10 @@ def explore_all(path, image, entries, timeout, limit, jobs, follow_calls, option
             finished, running = wait(running, return_when=FIRST_COMPLETED)
             for future in finished:
                 entry, found, error = future.result()
-                if error:
+                if error is OutOfTime:
+                    resolver.out_of_time = True
+                    print(f"{entry:#x} stopped after {options['stop_after']:.0f} s", file=sys.stderr, flush=True)
+                elif error:
                     resolver.failed[entry] = error
                     print(f"{entry:#x} failed: {error}", file=sys.stderr, flush=True)
                     continue
