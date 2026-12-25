@@ -203,7 +203,8 @@ class Expressions:
         return self.values_of(operations, given)[root]
 
     def compiled(self, operations, root, inputs):
-        """value() as a function of the values of inputs, in that order: worth it for many of them."""
+        """value() as a function of the values of inputs, in that order: worth it for many of them.
+        With a tuple of roots, it gives their values as one."""
         names, functions, lines = {v: f"x{k}" for k, v in enumerate(inputs)}, {}, []
         for number, v in enumerate(operations):
             f, operands, n, wide = self.parse(v)
@@ -211,7 +212,8 @@ class Expressions:
             of = [names[o] if o.startswith("%") else str({"true": 1, "false": 0}[o] if o in ("true", "false") else int(o) % 2**wide) for o in operands]
             names[v] = f"v{number}"
             lines.append(f"    v{number} = f{number}({', '.join(of)}) & {2**n - 1}")
-        exec("\n".join([f"def function({', '.join(f'x{k}' for k in range(len(inputs)))}):", *lines, f"    return {names[root]}"]), functions)
+        result = names[root] if isinstance(root, str) else f"({''.join(f'{names[v]}, ' for v in root)})"
+        exec("\n".join([f"def function({', '.join(f'x{k}' for k in range(len(inputs)))}):", *lines, f"    return {result}"]), functions)
         return functions["function"]
 
     def values_of(self, operations, given):
@@ -283,9 +285,13 @@ class Expressions:
         if not found or len(found) > MOST_INPUTS or any(not set(o[1]) <= set(found) for o in orders.values()):
             return None
         rng, zero, all_ = random.Random(1), {v: 0 for v in found}, 2 ** self.width_of(root)
+        tests = [v for v in operations if self.definitions.get(v, "").startswith("icmp")]
+        wanted = (root, *orders, *tests)
+        every = self.compiled(list(dict.fromkeys(itertools.chain(operations, *(o[0] for o in orders.values())))), wanted, found)
 
         def at(given):
-            return self.value(operations, root, given), {**given, **{v: self.value(o[0], v, given) for v, o in orders.items()}}
+            result, *others = every(*(given[v] for v in found))
+            return result, {**given, **dict(zip(orders, others))}
 
         start, values = at(zero)
         factors = {v: (at({**zero, v: 1})[0] - start) % all_ for v in found if not any(v in o[1] for o in orders.values())}
@@ -299,15 +305,15 @@ class Expressions:
             else:
                 return None
         constant = (start - sum(factors[v] * values[v] for v in factors)) % all_
-        compared = {v: set() for v in operations if self.definitions.get(v, "").startswith("icmp")}
+        compared = {v: set() for v in tests}
         for number in range(TRIALS):
             given = self.values(found, rng)
-            every = self.values_of(operations, given)
-            result, values = every[root], {**given, **{v: every[v] if v in every else self.value(o[0], v, given) for v, o in orders.items()}}
+            result, *others = every(*(given[v] for v in found))
+            values = {**given, **dict(zip(orders, others))}
             if result != (constant + sum(factors[v] * values[v] for v in factors)) % all_:
                 return None
-            for v, seen in compared.items():
-                seen.add(every[v])
+            for seen, value in zip(compared.values(), others[len(orders):]):
+                seen.add(value)
         same = set()
         for v, seen in compared.items():
             if len(seen) == 1 and not self.settled(v):
@@ -337,12 +343,13 @@ class Expressions:
         widths = [self.width_of(w) for w in inputs]
         if sum(widths) > 12:
             return False
-        seen = set()
+        seen, whole = set(), self.compiled(operations, v, inputs)
         for bits in range(2 ** sum(widths)):
-            given = {}
-            for w, n in zip(inputs, widths):
-                given[w], bits = bits % 2**n, bits >> n
-            seen.add(self.value(operations, v, given))
+            given = []
+            for n in widths:
+                given.append(bits % 2**n)
+                bits >>= n
+            seen.add(whole(*given))
         return len(seen) == 1
 
     def turned(self, operations, inputs, tried, cut=()):
@@ -379,7 +386,9 @@ class Expressions:
             for w in inputs:
                 if not self.choices(w) and rng.random() < 0.8:
                     given[w] = (about if rng.random() < 0.5 else rng.choice(special)) % 2 ** self.width(w)
-            if self.value(operations, v, given) != value:
+            if number == 8:  # most differ before that
+                whole = self.compiled(operations, v, inputs)
+            if (self.value(operations, v, given) if number < 8 else whole(*(given[w] for w in inputs))) != value:
                 return given
         return None
 
