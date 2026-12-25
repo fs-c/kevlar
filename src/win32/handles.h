@@ -21,6 +21,7 @@ struct HandleObject {
     bool Signaled = false;  // thread, event, file
     int64_t Count = 0;      // semaphore, or how often the owner holds the mutex
     DWORD Owner = 0;        // mutex: thread id
+    bool Abandoned = false; // mutex: its owner ended
     int64_t MaxCount = 0;   // semaphore
     int Fd = -1;            // file
     bool Directory = false; // file

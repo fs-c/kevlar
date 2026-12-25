@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <algorithm>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -28,6 +29,7 @@ struct OpenedFile {
     std::string HostPath;
     bool DeleteOnClose = false;
     VirtualFs::Listing Listing;
+    std::shared_ptr<void> Opening = std::make_shared<char>(); // the same for duplicates of a handle
 };
 
 std::mutex Lock;
@@ -212,8 +214,16 @@ bool VirtualFs::Close(HANDLE Handle) {
     }
     CloseHandle(Handle);
     std::error_code Ec;
-    if (File.DeleteOnClose) fs::remove(File.HostPath, Ec); // keeps non-empty directories
+    if (File.DeleteOnClose && File.Opening.use_count() == 1) fs::remove(File.HostPath, Ec); // keeps non-empty directories
     return true;
+}
+
+HANDLE VirtualFs::Duplicate(HANDLE Handle) {
+    std::lock_guard Guard(Lock);
+    auto It = OpenFiles.find(Handle);
+    HANDLE New = It == OpenFiles.end() ? nullptr : DuplicateHandle(Handle);
+    if (New) OpenFiles[New] = OpenedFile(It->second);
+    return New;
 }
 
 std::optional<VirtualFs::FileInfo> VirtualFs::Query(std::wstring_view NtPath) { return Stat(ToHostPath(NtPath)); }

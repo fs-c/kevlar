@@ -10,53 +10,15 @@
 #include "kernel/nt/nt_file.h"
 #include "kernel/ps/ps_process.h"
 #include "user/handlers.h"
+#include "user/pipes.h"
 #include "win32/pe_image.h"
 
 #include <algorithm>
+#include <filesystem>
 #include <atomic>
 #include <cwctype>
 
 using User::Store;
-
-static std::mutex ObjectLock;
-static auto& Objects = *new std::map<uint64_t, std::shared_ptr<User::Object>>;
-static uint64_t NextObject = 0x40000;
-
-HANDLE User::AddObject(Object Value) {
-    std::lock_guard Guard(ObjectLock);
-    NextObject += 4;
-    Objects[NextObject] = std::make_shared<Object>(std::move(Value));
-    return (HANDLE)NextObject;
-}
-std::shared_ptr<User::Object> User::FindObject(HANDLE Handle) {
-    std::lock_guard Guard(ObjectLock);
-    auto It = Objects.find((uint64_t)Handle);
-    return It == Objects.end() ? nullptr : It->second;
-}
-bool User::CloseObject(HANDLE Handle) {
-    std::shared_ptr<Object> Closed;
-    {
-        std::lock_guard Guard(ObjectLock);
-        auto It = Objects.find((uint64_t)Handle);
-        if (It == Objects.end()) return false;
-        Closed = std::move(It->second);
-        Objects.erase(It);
-    }
-    if (Closed->Type == Object::Kind::Device) {
-        IoManager::Send({ .Device = Closed->Device, .File = Closed->File, .Major = IoManager::kCleanup });
-        IoManager::Send({ .Device = Closed->Device, .File = Closed->File, .Major = IoManager::kClose });
-    }
-    return true;
-}
-
-uint64_t User::ProcessOf(HANDLE Handle) {
-    if (Handle == (HANDLE)-1) return Current()->Pid;
-    auto Object = FindObject(Handle);
-    if (!Object || Object->Type != Object::Kind::Process) return Fail(6, 0ULL);
-    if (Find(Object->Pid)) return Object->Pid;
-    Gaps::Report(Gaps::Kind::Missing, "process " + std::to_string(Object->Pid), "it is only known by name, and has no memory");
-    return Fail(299, 0ULL);
-}
 
 void User::SetLastError(uint32_t Error) {
     if (auto Thread = UnicornThread::GetCurrent(); Thread && Thread->User) memcpy(Thread->KpcrHost + 0x68, &Error, 4);
@@ -90,10 +52,15 @@ uint32_t User::ErrorOf(NTSTATUS Status) {
     case 0xC000009F: return 487;
     case 0xC00000A0: return 487;
     case 0xC00000A3: return 21;
+    case 0xC00000B0: return 233;
+    case 0xC00000B1: return 232;
+    case 0xC00000B3: return 536;
     case 0xC00000B5: return 121;
     case 0xC00000BB: return 50;
     case 0xC000010E: return 1056;
+    case 0xC00000D9: return 232;
     case 0xC0000120: return 995;
+    case 0xC000014B: return 109;
     case 0x80000005: return 234;
     case 0x8000000D: return 299;
     default: return 317; // ERROR_MR_MID_NOT_FOUND, as Windows gives for statuses it does not know
@@ -107,19 +74,40 @@ std::wstring User::NtPathOf(std::wstring Path) {
     std::replace(Path.begin(), Path.end(), L'/', L'\\');
     if (Path.starts_with(L"\\\\?\\") || Path.starts_with(L"\\\\.\\")) return L"\\??\\" + Path.substr(4);
     if (Path.size() > 1 && Path[1] == L':') return L"\\??\\" + Path;
-    auto Own = Widen(Current()->Program->GuestPath);
-    if (Path.starts_with(L"\\")) return L"\\??\\" + Own.substr(0, 2) + Path;
-    return L"\\??\\" + Own.substr(0, Own.find_last_of(L'\\') + 1) + Path;
+    auto Directory = CurrentDirectory();
+    if (Path.starts_with(L"\\")) return L"\\??\\" + Directory.substr(0, 2) + Path;
+    return L"\\??\\" + Directory + (Directory.ends_with(L'\\') ? L"" : L"\\") + Path;
+}
+
+std::wstring User::CurrentDirectory() {
+    auto& P = *Current();
+    std::lock_guard Guard(P.DirectoryLock);
+    return P.Directory.size() > 3 ? P.Directory.substr(0, P.Directory.size() - 1) : P.Directory;
+}
+
+std::string User::ProgramFile(const std::wstring& Path) {
+    auto NtPath = NtPathOf(Path);
+    auto File = VirtualFs::ToHostPath(NtPath);
+    std::error_code Ec;
+    if (!File.empty() && std::filesystem::is_regular_file(File, Ec)) return File;
+    auto Known = VirtualFs::DosPath(NtPath);
+    constexpr std::wstring_view kSystem = L"C:\\Windows\\System32\\";
+    if (Known.size() <= kSystem.size() || _wcsnicmp(Known.c_str(), kSystem.data(), kSystem.size()) != 0) return "";
+    return SystemFile(Narrow(std::wstring_view(Known).substr(kSystem.size())));
 }
 
 uint32_t User::WaitFor(uint32_t Count, const HANDLE* Handles, bool All, uint32_t Milliseconds) {
     std::vector<HANDLE> List(Handles, Handles + Count);
-    for (auto& Handle : List)
-        if (auto Object = FindObject(Handle); Object && Object->Thread) Handle = Object->Thread->HostThread;
     int64_t Deadline = Milliseconds == INFINITE ? GuestClock::kForever : GuestClock::InterruptTime() + Milliseconds * 10000LL;
-    // Waiting for another process: until it is gone.
-    if (Count == 1)
-        if (auto Object = FindObject(List[0]); Object && Object->Type == Object::Kind::Process) {
+    for (auto& Handle : List) {
+        auto Object = FindObject(Handle);
+        if (!Object) {
+            if (!IsOwn(Handle)) return Fail(6, WAIT_FAILED);
+        } else if (Object->Thread) {
+            Handle = Object->Thread->HostThread;
+        } else if (Object->Target) {
+            Handle = Object->Target->EndEvent;
+        } else if (Object->Type == Object::Kind::Process && Count == 1) { // known by name only: until it is not listed any more
             bool Gone = GuestClock::WaitUntil(Deadline, [&](DWORD Ms) {
                 if (IsEnding() || !ProcessTable::FindByPid(Object->Pid)) return true;
                 if (Ms) Sleep(Ms);
@@ -127,12 +115,13 @@ uint32_t User::WaitFor(uint32_t Count, const HANDLE* Handles, bool All, uint32_t
             });
             return Gone ? 0 : WAIT_TIMEOUT;
         }
+    }
     DWORD Result = WAIT_TIMEOUT;
     GuestClock::WaitUntil(Deadline, [&](DWORD Ms) {
         Result = WaitForMultipleObjects(Count, List.data(), All, Ms);
         return Result != WAIT_TIMEOUT || IsEnding();
     });
-    if (Result == 0xFFFFFFFF) SetLastError(6);
+    if (Result == WAIT_FAILED) SetLastError(6);
     return Result;
 }
 
@@ -226,7 +215,7 @@ static int FreeVirtual(uint64_t Address, uint64_t Size, uint32_t Type) {
 
 // Copies between the current process and one that a handle names; false with the last error set.
 static bool CopyMemory(HANDLE Process, uint64_t There, void* Here, uint64_t Size, uint64_t* Copied, bool Write) {
-    uint64_t Pid = User::ProcessOf(Process), Self = UnicornMem::Space(), Done = 0;
+    uint64_t Pid = User::ProcessOf(Process, Write ? 0x28 : 0x10), Self = UnicornMem::Space(), Done = 0;
     Store(Copied, 0ULL);
     if (!Pid) return false;
     auto Status =
@@ -251,14 +240,14 @@ static void RegisterMemory() {
     AddHandler("LocalFree", [](uint64_t Address) { return !Address || User::HeapRelease(Address) ? 0ULL : User::Fail(6, Address); });
     AddHandler("VirtualAlloc", [](uint64_t Address, uint64_t Size, uint32_t Type, uint32_t) { return AllocateVirtual(Address, Size, Type); });
     AddHandler("VirtualAllocEx", [](HANDLE Process, uint64_t Address, uint64_t Size, uint32_t Type, uint32_t) {
-        auto Pid = User::ProcessOf(Process);
+        auto Pid = User::ProcessOf(Process, 0x8);
         if (!Pid) return uint64_t(0);
         UnicornMem::InSpace Space(Pid);
         return AllocateVirtual(Address, Size, Type);
     });
     AddHandler("VirtualFree", FreeVirtual);
     AddHandler("VirtualFreeEx", [](HANDLE Process, uint64_t Address, uint64_t Size, uint32_t Type) {
-        auto Pid = User::ProcessOf(Process);
+        auto Pid = User::ProcessOf(Process, 0x8);
         if (!Pid) return 0;
         UnicornMem::InSpace Space(Pid);
         return FreeVirtual(Address, Size, Type);
@@ -275,7 +264,7 @@ static void RegisterMemory() {
         return CopyMemory(Process, Address, Data, Size, Written, true) ? 1 : 0;
     });
     AddHandler("VirtualQueryEx", [](HANDLE Process, uint64_t Address, uint8_t* Out, uint64_t Size) -> uint64_t {
-        auto Pid = User::ProcessOf(Process);
+        auto Pid = User::ProcessOf(Process, 0x400);
         if (!Pid) return 0;
         if (Size < sizeof(MEMORY_BASIC_INFORMATION)) return User::Fail(24, 0);
         if (!UnicornMem::IsUserAddress(Address)) return User::Fail(87, 0);
@@ -328,27 +317,12 @@ static bool TryEnter(CriticalSection* Host) {
     return true;
 }
 
-static uint64_t OpenEvent(void*, int Manual, int Initial, const void* Name) {
-    if (Name) Gaps::Report(Gaps::Kind::Ignored, "names of events", "each call creates a new one");
-    return (uint64_t)CreateEventW(nullptr, Manual, Initial, nullptr);
-}
-
-// Shows the drivers that the program opens a process or thread. The access that they leave.
-static uint32_t Announce(uint64_t Object, bool Thread, uint32_t Access) {
-    Callbacks::HandleOpen Open;
-    Open.TargetObject = Object;
-    Open.Thread = Thread;
-    Open.DesiredAccess = Access;
-    Callbacks::HandleOpened(Open);
-    return Open.GrantedAccess;
-}
-
 // The emulated thread that a handle names; null if it names none.
-static ThreadContext* ThreadOf(HANDLE Handle) {
+ThreadContext* User::ThreadOf(HANDLE Handle) {
     if (Handle == (HANDLE)-2) return UnicornThread::GetCurrent();
-    if (auto Object = User::FindObject(Handle)) return Object->Thread;
+    if (auto Object = FindObject(Handle)) return Object->Thread;
     for (auto Thread : UnicornThread::List())
-        if (Thread->User && Thread->HostThread == Handle) return Thread;
+        if (Thread->User && Thread->HostThread == Handle && IsOwn(Handle)) return Thread;
     return nullptr;
 }
 
@@ -357,41 +331,67 @@ static void ExitThread(uint32_t Code) {
     UnicornEmu::StopCurrentThread();
 }
 
+// Two names for each: with texts of char and wchar_t.
+template <typename Char> static void AddSynchronization(const std::string& Suffix) {
+    auto Add = [&](const char* Name, auto Handler) { AddHandler((Name + Suffix).c_str(), Handler); };
+    // The Ex versions have the flags in one argument: CREATE_*_INITIAL_OWNER or _MANUAL_RESET 1, CREATE_EVENT_INITIAL_SET 2.
+    Add("CreateEvent", [](void* Security, int Manual, int Initial, const Char* Name) {
+        return User::CreateNamed(User::TextOf(Name), Security, CreateEventW(nullptr, Manual, Initial, nullptr));
+    });
+    Add("CreateEventEx", [](void* Security, const Char* Name, uint32_t Flags, uint32_t) {
+        return User::CreateNamed(User::TextOf(Name), Security, CreateEventW(nullptr, Flags & 1, (Flags & 2) != 0, nullptr));
+    });
+    Add("OpenEvent",
+        [](uint32_t, int Inherit, const Char* Name) { return User::OpenNamed(User::TextOf(Name), CreateEventW(nullptr, 0, 0, nullptr), Inherit); });
+    Add("CreateMutex", [](void* Security, int Initial, const Char* Name) {
+        return User::CreateNamed(User::TextOf(Name), Security, CreateMutexW(nullptr, Initial, nullptr));
+    });
+    Add("CreateMutexEx", [](void* Security, const Char* Name, uint32_t Flags, uint32_t) {
+        return User::CreateNamed(User::TextOf(Name), Security, CreateMutexW(nullptr, Flags & 1, nullptr));
+    });
+    Add("OpenMutex",
+        [](uint32_t, int Inherit, const Char* Name) { return User::OpenNamed(User::TextOf(Name), CreateMutexW(nullptr, 0, nullptr), Inherit); });
+    Add("CreateSemaphore", [](void* Security, int Initial, int Max, const Char* Name) {
+        return User::CreateNamed(User::TextOf(Name), Security, CreateSemaphoreW(nullptr, Initial, Max, nullptr));
+    });
+    Add("OpenSemaphore", [](uint32_t, int Inherit, const Char* Name) {
+        return User::OpenNamed(User::TextOf(Name), CreateSemaphoreW(nullptr, 0, 1, nullptr), Inherit);
+    });
+}
+
 static void RegisterThreads() {
-    AddHandler("CreateThread", [](void*, uint64_t, uint64_t Routine, uint64_t Argument, uint32_t Flags, uint32_t* Id) {
+    AddHandler("CreateThread", [](void* Security, uint64_t, uint64_t Routine, uint64_t Argument, uint32_t Flags, uint32_t* Id) {
         constexpr uint32_t kSuspended = 4;
         auto Thread = User::StartThread(Routine, Argument, 0, true);
         if (!Thread) return User::Fail(8, (HANDLE) nullptr);
-        Announce(Thread->EthreadUcAddr, true, 0x1FFFFF);
+        Callbacks::HandleOpen Open;
+        Open.TargetObject = Thread->EthreadUcAddr;
+        Open.Thread = true;
+        Callbacks::HandleOpened(Open);
         Store(Id, (uint32_t)Thread->ThreadId);
+        HANDLE Handle = User::Own(Thread->HostThread, User::Inherits(Security));
         if (!(Flags & kSuspended)) UnicornThread::Resume(Thread);
-        return Thread->HostThread;
+        return Handle;
     });
     AddHandler("ResumeThread", [](HANDLE Handle) {
-        auto Thread = ThreadOf(Handle);
+        auto Thread = User::ThreadOf(Handle);
         return Thread ? (uint32_t)UnicornThread::Resume(Thread) : User::Fail(6, 0xFFFFFFFFu);
     });
     AddHandler("SuspendThread", [](HANDLE Handle) {
-        auto Thread = ThreadOf(Handle);
+        auto Thread = User::ThreadOf(Handle);
         if (!Thread) return User::Fail(6, 0xFFFFFFFFu);
         if (Thread->SuspendCount) return (uint32_t)Thread->SuspendCount++;
         Gaps::Report(Gaps::Kind::Ignored, "SuspendThread", "the thread goes on");
         return 0u;
     });
-    AddHandler("OpenThread", [](uint32_t Access, int, uint32_t Tid) {
-        uint64_t Thread = GetThreadObject(Tid);
-        if (!Thread) return User::Fail(87, (HANDLE) nullptr);
-        return User::AddObject(
-            { .Type = User::Object::Kind::Thread, .Tid = Tid, .Thread = UnicornThread::FindById(Tid), .Access = Announce(Thread, true, Access) });
-    });
     AddHandler("GetThreadId", [](HANDLE Handle) {
         auto Object = User::FindObject(Handle);
         if (Object && Object->Type == User::Object::Kind::Thread) return (uint32_t)Object->Tid;
-        auto Thread = ThreadOf(Handle);
+        auto Thread = User::ThreadOf(Handle);
         return Thread ? (uint32_t)Thread->ThreadId : User::Fail(6, 0u);
     });
     AddHandler("GetExitCodeThread", [](HANDLE Handle, uint32_t* Code) {
-        auto Thread = ThreadOf(Handle);
+        auto Thread = User::ThreadOf(Handle);
         if (!Thread) return User::Fail(6, 0);
         Store(Code, Thread->Running ? 259u : (uint32_t)Thread->Result); // STILL_ACTIVE
         return 1;
@@ -400,14 +400,6 @@ static void RegisterThreads() {
     AddHandler("RtlExitUserThread", ExitThread);
     AddHandler("ExitProcess", [](uint32_t Code) { User::End(*User::Current(), Code); });
     AddHandler("RtlExitUserProcess", [](uint32_t Code) { User::End(*User::Current(), Code); });
-    AddHandler("TerminateProcess", [](HANDLE Process, uint32_t Code) {
-        auto Object = User::FindObject(Process);
-        auto Target = Process == (HANDLE)-1 ? User::Current() : Object ? User::Find(Object->Pid) : nullptr;
-        if (!Object && !Target) return User::Fail(6, 0);
-        if (Target) User::End(*Target, Code);
-        else Gaps::Report(Gaps::Kind::Ignored, "TerminateProcess", "of a process that is only known by name");
-        return 1;
-    });
     AddHandler("GetCurrentThreadId", [] { return (uint32_t)ThreadId(); });
     AddHandler("GetCurrentProcessId", [] { return (uint32_t)User::Current()->Pid; });
     AddHandler("GetCurrentProcess", [] { return (HANDLE)-1; });
@@ -422,15 +414,14 @@ static void RegisterThreads() {
             return User::IsEnding();
         });
     });
-    AddHandler("CreateEventA", OpenEvent);
-    AddHandler("CreateEventW", OpenEvent);
-    AddHandler("SetEvent", [](HANDLE Event) { return SetEvent(Event); });
-    AddHandler("ResetEvent", [](HANDLE Event) { return ResetEvent(Event); });
-    AddHandler("CreateMutexA", [](void*, int Initial, const char*) { return CreateMutexW(nullptr, Initial, nullptr); });
-    AddHandler("CreateMutexW", [](void*, int Initial, const wchar_t*) { return CreateMutexW(nullptr, Initial, nullptr); });
-    AddHandler("ReleaseMutex", [](HANDLE Mutex) { return ReleaseMutex(Mutex); });
-    AddHandler("CreateSemaphoreW", [](void*, int Initial, int Max, const wchar_t*) { return CreateSemaphoreW(nullptr, Initial, Max, nullptr); });
-    AddHandler("ReleaseSemaphore", [](HANDLE Semaphore, int Count, LONG* Previous) { return ReleaseSemaphore(Semaphore, Count, UcPtr(Previous)); });
+    AddSynchronization<char>("A");
+    AddSynchronization<wchar_t>("W");
+    AddHandler("SetEvent", [](HANDLE Event) { return User::IsOwn(Event) && SetEvent(Event) ? 1 : User::Fail(6, 0); });
+    AddHandler("ResetEvent", [](HANDLE Event) { return User::IsOwn(Event) && ResetEvent(Event) ? 1 : User::Fail(6, 0); });
+    AddHandler("ReleaseMutex", [](HANDLE Mutex) { return User::IsOwn(Mutex) && ReleaseMutex(Mutex) ? 1 : User::Fail(288, 0); });
+    AddHandler("ReleaseSemaphore", [](HANDLE Semaphore, int Count, LONG* Previous) {
+        return User::IsOwn(Semaphore) && ReleaseSemaphore(Semaphore, Count, UcPtr(Previous)) ? 1 : User::Fail(298, 0);
+    });
     AddHandler("WaitForSingleObject", [](HANDLE Handle, uint32_t Ms) { return User::WaitFor(1, &Handle, false, Ms); });
     AddHandler("WaitForSingleObjectEx", [](HANDLE Handle, uint32_t Ms, int) { return User::WaitFor(1, &Handle, false, Ms); });
     AddHandler("WaitForMultipleObjects", [](uint32_t Count, const HANDLE* Handles, int All, uint32_t Ms) {
@@ -512,8 +503,12 @@ static void RegisterProcess() {
         return User::Fail(203, 0u);
     });
     AddHandler("GetStartupInfoW", [](uint8_t* Info) {
+        auto& From = User::Current()->From;
         memset(UcBuffer(Info, 0x68), 0, 0x68);
         Store(Info, 0x68u);
+        Store(Info + 0x3C, From.StartFlags);
+        Store(Info + 0x40, From.ShowWindow);
+        for (int I = 0; I < 3; I++) Store(Info + 0x50 + 8 * I, From.Standard[I]);
     });
     AddHandler("GetLastError", [] { return User::GetLastError(); });
     AddHandler("RtlGetLastWin32Error", [] { return User::GetLastError(); });
@@ -569,121 +564,19 @@ static void RegisterProcess() {
     AddHandler("GetTickCount64", [] { return GuestClock::InterruptTime() / 10000; });
 }
 
-// ---- other processes ----
-
-// Next entry of a snapshot, or null at its end.
-static const uint64_t* NextItem(HANDLE Snapshot, bool First) {
-    auto Object = User::FindObject(Snapshot);
-    if (!Object || Object->Type != User::Object::Kind::Snapshot) return User::Fail(6, (const uint64_t*)nullptr);
-    if (First) Object->Next = 0;
-    if (Object->Next >= Object->Items.size()) return User::Fail(18, (const uint64_t*)nullptr);
-    return &Object->Items[Object->Next++];
-}
-
-template <typename Char> static int ProcessEntry(HANDLE Snapshot, uint8_t* Out, bool First) {
-    auto Pid = NextItem(Snapshot, First);
-    if (!Pid) return 0;
-    auto Process = ProcessTable::FindByPid(*Pid);
-    if (!Process) return ProcessEntry<Char>(Snapshot, Out, false); // it ended since
-    Store(Out + 8, (uint32_t)Process->Pid);
-    Store(Out + 0x1C, (uint32_t)(1 + Process->OtherThreads.size()));
-    Store(Out + 0x20, (uint32_t)(Process->ParentPid ? Process->ParentPid : Process->Pid == 4 ? 0 : 4));
-    Store(Out + 0x24, 8u);
-    std::basic_string<Char> Name;
-    if constexpr (sizeof(Char) == 2) Name = Widen(Process->Name);
-    else Name = Process->Name;
-    Name.resize(std::min<size_t>(Name.size(), 259));
-    User::CopyText((Char*)(Out + 0x2C), Name);
-    return 1;
-}
-
-static int ThreadEntry(HANDLE Snapshot, uint8_t* Out, bool First) {
-    auto Tid = NextItem(Snapshot, First);
-    if (!Tid) return 0;
-    auto Process = ProcessTable::FindByTid(*Tid);
-    Store(Out + 8, (uint32_t)*Tid);
-    Store(Out + 12, (uint32_t)(Process ? Process->Pid : 4));
-    Store(Out + 16, 8u);
-    return 1;
-}
-
-static int ModuleEntry(HANDLE Snapshot, uint8_t* Out, bool First) {
-    auto Base = NextItem(Snapshot, First);
-    if (!Base) return 0;
-    auto Module = User::ModuleAt(*Base);
-    std::wstring Path;
-    User::ModuleFileName(*Base, Path);
-    auto Full = Narrow(std::wstring_view(Path)), Name = Full.substr(Full.find_last_of('\\') + 1);
-    Store(Out + 8, (uint32_t)User::Current()->Pid);
-    Store(Out + 0x18, Module->Base);
-    Store(Out + 0x20, (uint32_t)Module->Size);
-    Store(Out + 0x28, Module->Base);
-    User::CopyText((char*)Out + 0x30, Name.substr(0, 255));
-    User::CopyText((char*)Out + 0x130, Full.substr(0, 259));
-    return 1;
-}
-
-static void RegisterProcesses() {
-    AddHandler("CreateToolhelp32Snapshot", [](uint32_t Flags, uint32_t Pid) {
-        User::Object Snapshot{ User::Object::Kind::Snapshot };
-        // One kind per snapshot is what programs ask for; processes win.
-        if (Flags & 2)
-            for (auto& P : ProcessTable::List()) Snapshot.Items.push_back(P.Pid);
-        else if (Flags & 4)
-            for (auto& P : ProcessTable::List()) {
-                Snapshot.Items.push_back(P.Tid);
-                for (auto Tid : P.OtherThreads) Snapshot.Items.push_back(Tid);
-            }
-        else if (Flags & 0x18) {
-            if (Pid && Pid != User::Current()->Pid) return User::Fail(5, INVALID_HANDLE_VALUE);
-            for (auto M : User::Modules()) Snapshot.Items.push_back(M->Base);
-        }
-        return User::AddObject(std::move(Snapshot));
-    });
-    AddHandler("Process32First", [](HANDLE S, uint8_t* Out) { return ProcessEntry<char>(S, Out, true); });
-    AddHandler("Process32Next", [](HANDLE S, uint8_t* Out) { return ProcessEntry<char>(S, Out, false); });
-    AddHandler("Process32FirstW", [](HANDLE S, uint8_t* Out) { return ProcessEntry<wchar_t>(S, Out, true); });
-    AddHandler("Process32NextW", [](HANDLE S, uint8_t* Out) { return ProcessEntry<wchar_t>(S, Out, false); });
-    AddHandler("Thread32First", [](HANDLE S, uint8_t* Out) { return ThreadEntry(S, Out, true); });
-    AddHandler("Thread32Next", [](HANDLE S, uint8_t* Out) { return ThreadEntry(S, Out, false); });
-    AddHandler("Module32First", [](HANDLE S, uint8_t* Out) { return ModuleEntry(S, Out, true); });
-    AddHandler("Module32Next", [](HANDLE S, uint8_t* Out) { return ModuleEntry(S, Out, false); });
-    AddHandler("OpenProcess", [](uint32_t Access, int, uint32_t Pid) {
-        uint64_t Process = GetProcessObject(Pid);
-        if (!Process || !Pid) return User::Fail(87, (HANDLE) nullptr);
-        if (Pid == 4) return User::Fail(5, (HANDLE) nullptr);
-        return User::AddObject({ .Type = User::Object::Kind::Process, .Pid = Pid, .Access = Announce(Process, false, Access) });
-    });
-    AddHandler("QueryFullProcessImageNameW", [](HANDLE Handle, uint32_t, wchar_t* Out, uint32_t* Size) {
-        auto Object = User::FindObject(Handle);
-        auto Process = ProcessTable::FindByPid(Handle == (HANDLE)-1 ? User::Current()->Pid : Object ? Object->Pid : 0);
-        if (!Process) return User::Fail(6, 0);
-        auto Path = Process->ImagePath.empty() ? L"C:\\Windows\\System32\\" + Widen(Process->Name) : VirtualFs::DosPath(Process->ImagePath);
-        if (*UcPtr(Size) <= Path.size()) return User::Fail(122, 0);
-        User::CopyText(Out, Path);
-        *UcPtr(Size) = (uint32_t)Path.size();
-        return 1;
-    });
-    AddHandler("CloseHandle", [](HANDLE Handle) {
-        if (User::CloseObject(Handle)) return 1;
-        for (auto Thread : UnicornThread::List())
-            if (Thread->HostThread == Handle) return 1; // KEVLAR still needs it
-        return h_ZwClose(Handle) >= 0 ? 1 : 0;
-    });
-}
-
 void User::RegisterKernel32() {
     RegisterStrings();
     RegisterMemory();
     RegisterThreads();
     RegisterProcess();
-    RegisterProcesses();
 }
 
 void User::RegisterHandlers() {
     RegisterKernel32();
+    RegisterProcesses();
     RegisterModules();
     RegisterFiles();
+    Pipes::RegisterHandlers();
     RegisterAdvapi();
     RegisterServices();
 }

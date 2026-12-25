@@ -110,14 +110,21 @@ build/kevlar example.sys --program client.exe --dlls /path/to/system32
   handles through their callbacks, and can attach to it, copy its memory and map it.
 - Files and registry are those of the drivers: `vfs/` and `vreg/`. `\\.\Name` opens the device of
   a driver, and requests run in its dispatch routine, on the thread that sent them.
+- Programs can start others with `CreateProcess`: files of `vfs/`, and those of the DLL directory
+  as `C:\Windows\System32`. Processes share inherited handles, pipes, and events, mutexes and
+  semaphores with names, and can read and write each other's memory. `--pipe-message HEX` stands
+  for a client of the program's first pipe instead: it sends these messages and nothing else.
 - A program can install a driver as a service and start it: the driver is loaded from the file
   that the program wrote and gets its own range of addresses, coverage and entry in
   `summary.json`. If a driver on the command line has the same content or file name, the service
   has that one. This is the way to run a changed or unpacked version of it.
+- A service can also be a program, which `StartService` runs in a process of its own. A program
+  of the command line that is a service runs as if the system had started it.
 - A program that handles no exception, or calls a function with a pointer that is not valid,
   ends as on Windows, with the exception's code.
 
-`summary.json` has the programs with their exit codes under `run.programs`. With more than one
+`summary.json` has the programs with their exit codes under `run.programs`, also those that
+others started. With more than one
 driver, `drivers` has the result, dispatch routines and coverage of each; what stands at the top
 level is about the first.
 

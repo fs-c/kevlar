@@ -8,7 +8,9 @@
 #include "kernel/io/flt_manager.h"
 #include "kernel/io/io_device.h"
 #include "kernel/ps/ps_process.h"
+#include "kernel/ob/handle_manager.h"
 #include "user/handlers.h"
+#include "win32/handles.h"
 #include <unordered_map>
 #include <mutex>
 
@@ -52,6 +54,26 @@ NTSTATUS h_ObOpenObjectByPointer(PVOID Object, ULONG HandleAttributes, PVOID Pas
     return STATUS_SUCCESS;
 }
 
+// The KEVENT for a program's handle to an event: what a driver does with it reaches the program,
+// and the other way round. One for each event, however many handles there are to it.
+static uint64_t EventFromHandle(HANDLE Handle) {
+    auto Host = User::Current() && User::IsOwn(Handle) ? FindHandle(Handle) : nullptr;
+    if (!Host || Host->Type != HandleType::Event) return 0;
+    static std::mutex Lock;
+    static std::unordered_map<HandleObject*, uint64_t> Events;
+    std::lock_guard Guard(Lock);
+    auto& Event = Events[Host.get()];
+    if (Event) return Event;
+    Event = UnicornMem::AllocateVariable(CurrentEngine(), sizeof(_KEVENT), "KEVENT");
+    auto Kernel = (_KEVENT*)UnicornMem::UcToHost(Event);
+    if (!Kernel) return 0;
+    Kernel->Header.Type = Host->Manual ? 0 : 1;
+    Kernel->Header.Size = sizeof(_KEVENT) / sizeof(ULONG);
+    Kernel->Header.SignalState = Host->Signaled;
+    HandleManager::AddMap(Event, (uintptr_t)DuplicateHandle(Handle)); // stays when the program closes its own
+    return Event;
+}
+
 uint64_t ObjectFromHandle(HANDLE Handle) {
     {
         std::lock_guard<std::mutex> Lk(DriverHandleLock);
@@ -59,7 +81,7 @@ uint64_t ObjectFromHandle(HANDLE Handle) {
         if (It != DriverHandles.end()) return It->second;
     }
     auto Object = User::Current() ? User::FindObject(Handle) : nullptr;
-    if (!Object) return 0;
+    if (!Object) return EventFromHandle(Handle);
     if (Object->Type == User::Object::Kind::Process) return GetProcessObject(Object->Pid);
     if (Object->Type == User::Object::Kind::Thread) return GetThreadObject(Object->Tid);
     return Object->File;

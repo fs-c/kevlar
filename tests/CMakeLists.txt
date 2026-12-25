@@ -192,6 +192,8 @@ kevlar_add_program(later.dll SOURCE shared DLL DEFINE LATER)
 kevlar_add_program(twins.exe SOURCE twins LIBRARIES "${CMAKE_CURRENT_BINARY_DIR}/shared.lib")
 kevlar_add_program(installer.exe SOURCE installer DEFINE "DRIVERS=\"${CMAKE_CURRENT_BINARY_DIR}\""
   NEEDS "${CMAKE_CURRENT_BINARY_DIR}/started.sys" "${CMAKE_CURRENT_BINARY_DIR}/refusing.sys")
+kevlar_add_program(family.exe SOURCE family)
+kevlar_add_program(hosted.exe SOURCE hosted)
 add_custom_target(kevlar_test_programs ALL DEPENDS ${Programs})
 add_dependencies(kevlar_test_programs kevlar_test_drivers)
 
@@ -243,3 +245,11 @@ kevlar_add_program_test(installer installer "" 42 BEFORE "started: .Driver.Kevla
 # With the driver on the command line, the service has that one until it stops.
 kevlar_add_program_test(given installer started 43 ARGS --program-args given BEFORE "that is the driver started.sys, which runs already"
   FILE summary.json MATCHES "\"name\":\"started.sys#2\"")
+# A program starts itself again: inherited handles, pipes, memory, exit codes and what a process leaves behind.
+kevlar_add_program_test(family family "" 42 NOT_OUTPUT "FAILED|undelivered" FILE summary.json
+  MATCHES "\"exit_code\":42}.*\"exit_code\":7,\"parent\":4096}.*\"exit_code\":9,\"parent\":4096}")
+# The drivers' callbacks see the processes that a program starts.
+kevlar_add_program_test(family_watched family watch 42 BEFORE "start of process 4104.*end of thread 4108 in process 4104.*end of process 4104"
+  OUTPUT "end of process 4096" NOT_OUTPUT "FAILED")
+# A program installs itself as a service, talks to it through a named pipe, and stops it.
+kevlar_add_program_test(hosted hosted "" 42 BEFORE "The service KevlarHosted starts.*The service's state is 1" NOT_OUTPUT "FAILED|undelivered")

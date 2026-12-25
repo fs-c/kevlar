@@ -9,6 +9,7 @@ namespace {
 const ProcessTable::Process kSystem = { "System", 4, 8 };
 std::mutex Lock;
 std::vector<ProcessTable::Process> Processes = { kSystem };
+std::set<uint64_t> Retired; // ids of programs' processes and threads that ended: others can still have handles to them
 
 bool HasThread(const ProcessTable::Process& P, uint64_t Tid) {
     return P.Tid == Tid || std::find(P.OtherThreads.begin(), P.OtherThreads.end(), Tid) != P.OtherThreads.end();
@@ -67,7 +68,7 @@ bool ProcessTable::Add(std::vector<Process> NewProcesses, std::string& Error, st
     for (auto& Process : NewProcesses) {
         for (uint64_t* Id : { &Process.Pid, &Process.Tid }) {
             if (*Id) continue;
-            while (!Used.insert(Next).second) Next += 4;
+            while (Retired.contains(Next) || !Used.insert(Next).second) Next += 4;
             *Id = Next;
         }
     }
@@ -97,7 +98,7 @@ uint64_t ProcessTable::AddThread(uint64_t Pid, uint64_t Tid) {
     if (It == Processes.end() || Tid % 4) return 0;
     if (!Tid) {
         Tid = 0x2000;
-        while (IsUsed(Tid)) Tid += 4;
+        while (Retired.contains(Tid) || IsUsed(Tid)) Tid += 4;
     } else if (IsUsed(Tid)) {
         return 0;
     }
@@ -111,6 +112,7 @@ bool ProcessTable::RemoveThread(uint64_t Tid) {
         auto It = std::find(P.OtherThreads.begin(), P.OtherThreads.end(), Tid);
         if (It == P.OtherThreads.end()) continue;
         P.OtherThreads.erase(It);
+        if (P.IsProgram) Retired.insert(Tid);
         return true;
     }
     return false;
@@ -119,7 +121,12 @@ bool ProcessTable::RemoveThread(uint64_t Tid) {
 bool ProcessTable::Remove(uint64_t Pid) {
     std::lock_guard Guard(Lock);
     if (Pid == kSystem.Pid) return false;
-    return std::erase_if(Processes, [&](auto& P) { return P.Pid == Pid; }) > 0;
+    return std::erase_if(Processes, [&](auto& P) {
+        if (P.Pid != Pid) return false;
+        if (P.IsProgram) Retired.insert({ P.Pid, P.Tid });
+        if (P.IsProgram) Retired.insert(P.OtherThreads.begin(), P.OtherThreads.end());
+        return true;
+    }) > 0;
 }
 
 std::vector<ProcessTable::Process> ProcessTable::List() {
@@ -142,4 +149,5 @@ std::optional<ProcessTable::Process> ProcessTable::FindByTid(uint64_t Tid) {
 void ProcessTable::Reset() {
     std::lock_guard Guard(Lock);
     Processes = { kSystem };
+    Retired.clear();
 }

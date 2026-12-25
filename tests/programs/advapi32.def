@@ -8,3 +8,6 @@ EXPORTS
   QueryServiceStatus
   DeleteService
   CloseServiceHandle
+  StartServiceCtrlDispatcherA
+  RegisterServiceCtrlHandlerA
+  SetServiceStatus

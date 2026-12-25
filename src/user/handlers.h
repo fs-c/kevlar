@@ -2,6 +2,7 @@
 // Shared by the handlers of Win32 functions. They run on the guest thread's host thread, so
 // blocking there blocks only that thread.
 #include "nt/common.h"
+#include "user/pipes.h"
 #include "user/process.h"
 #include "win32/text.h"
 
@@ -16,23 +17,45 @@ namespace User {
 // Objects the host's handle table does not know.
 struct Object {
     enum class Kind { Process, Thread, Device, Pipe, Snapshot, Service, ServiceManager, Token, Search, Socket, Other } Type;
-    uint64_t Pid = 0, Tid = 0;                  // process, thread
-    ThreadContext* Thread = nullptr;            // if it is emulated
-    uint32_t Access = 0;                        // what the drivers' callbacks left of it
-    uint64_t Device = 0, File = 0;              // device: guest addresses
-    std::string Name;                           // service
-    std::vector<std::vector<uint8_t>> Messages; // pipe: what the client still has to send
-    bool Connected = false;
+    uint64_t Pid = 0, Tid = 0;       // process, thread
+    ThreadContext* Thread = nullptr; // if it is emulated
+    Process* Target = nullptr;       // process: if it runs a program
+    uint32_t Access = 0;             // what the drivers' callbacks left of it
+    uint64_t Device = 0, File = 0;   // device: guest addresses
+    bool Overlapped = false;         // device: requests with an OVERLAPPED do not wait
+    std::string Name;                // service
+    std::shared_ptr<Pipes::End> Pipe;
     std::vector<uint64_t> Items; // snapshot
     size_t Next = 0;
+    int Handles = 0; // to it
 };
-HANDLE AddObject(Object Value);
-std::shared_ptr<Object> FindObject(HANDLE Handle);
-bool CloseObject(HANDLE Handle);
+// Handles are for the current process, and for those that inherit them. Handles of the host's
+// table (events, files, ...) serve programs too, once Own says whose they are.
+HANDLE AddObject(Object Value, bool Inherit = false);
+HANDLE AddKernelObject(Object Value); // for drivers, which can use it in any process
+HANDLE Own(HANDLE Host, bool Inherit = false);
+bool IsOwn(HANDLE Handle);                         // false if it is one of other processes
+std::shared_ptr<Object> FindObject(HANDLE Handle); // null if it is not one for the current process
+bool CloseObject(HANDLE Handle);                   // of either sort; false if the process does not have it
+void CloseHandles(uint64_t Pid);                   // of a process that ends
+void InheritHandles(uint64_t From, uint64_t To);
+bool SetInherit(HANDLE Handle, bool Inherit);
+bool GetInherit(HANDLE Handle);
+// A handle to the same object for a process; an access of 0 stays the same. Null if there is none.
+HANDLE Duplicate(HANDLE Handle, uint64_t Pid, uint32_t Access, bool Inherit);
+bool Inherits(const void* SecurityAttributes); // of the guest; can be null
+
+// Events, mutexes and semaphores that processes and drivers find by name. Takes New, unless there
+// is one with the name; the last error says which. Null if it is of another kind.
+HANDLE CreateNamed(const std::wstring& Name, const void* SecurityAttributes, HANDLE New);
+// Opens one of the same kind as Kind, which is closed.
+HANDLE OpenNamed(const std::wstring& Name, HANDLE Kind, bool Inherit);
 
 // The id of the program's process that a process handle names. 0, with the last error set, if it
-// names none, or a process of the process table that runs no program.
-uint64_t ProcessOf(HANDLE Handle);
+// names none, does not give this access, or names a process that runs no program.
+uint64_t ProcessOf(HANDLE Handle, uint32_t Access);
+// The emulated thread that a handle names; null if it names none.
+ThreadContext* ThreadOf(HANDLE Handle);
 
 void SetLastError(uint32_t Error);
 uint32_t GetLastError();
@@ -45,6 +68,10 @@ uint32_t ErrorOf(NTSTATUS Status);
 std::wstring TextOf(const wchar_t* Guest);
 std::wstring TextOf(const char* Guest);
 std::wstring NtPathOf(std::wstring Path); // "\??\C:\..."
+std::wstring CurrentDirectory();          // without a backslash at the end, except of a drive's root
+// The host's file of a program: from the guest's files, or the DLL directory for System32. Empty
+// if there is none.
+std::string ProgramFile(const std::wstring& Path);
 template <typename T> void Store(void* Guest, T Value) {
     if (Guest) memcpy(UcBuffer(Guest, sizeof(Value)), &Value, sizeof(Value));
 }
@@ -63,12 +90,28 @@ void WaitForEnd();
 // The path of a module, of the program for 0. Returns its length; 0, with the last error set, if there is none.
 uint32_t ModuleFileName(uint64_t Base, std::wstring& Path);
 
+// The path of the program that a command line names; empty if there is none.
+std::wstring ProgramOf(const std::wstring& CommandLine);
+void ServiceEnded(const Process& P); // a process ends, which can have been a service
+
 void RegisterKernel32();
+void RegisterProcesses();
 void RegisterModules();
 void RegisterFiles();
 void RegisterAdvapi();
 void RegisterServices();
 
+}
+
+struct Overlapped { // OVERLAPPED
+    uint64_t Status, Transferred, Offset;
+    HANDLE Event;
+};
+
+namespace User {
+// Also on the thread of a driver or another program, for which a bad address of the one that
+// waits must not be an error. Does nothing without a request.
+void CompleteRequest(Overlapped* Guest, uint64_t Status, uint64_t Transferred);
 }
 
 template <typename F> void AddHandler(const char* Name, F Handler) { Provider::AddFuncImpl(Name, +Handler); }

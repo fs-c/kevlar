@@ -1,0 +1,195 @@
+// The handles of programs. All processes share the table, and every handle says whose it is: a
+// handle that a process inherits has the same value there, as on Windows.
+#include "engine/engine.h"
+#include "engine/gaps.h"
+#include "engine/threading.h"
+#include "env/virtual_fs.h"
+#include "kernel/io/io_manager.h"
+#include "kernel/nt/nt_file.h"
+#include "user/handlers.h"
+#include "user/pipes.h"
+
+#include <algorithm>
+
+using User::Object;
+
+namespace {
+
+struct Entry {
+    std::shared_ptr<Object> Object;  // null: the value is a handle of the host's table (win32/handles.h)
+    std::vector<uint64_t> Processes; // that have it
+    bool Everywhere = false;         // a driver opened it
+    bool Inherit = false;            // processes that this one creates get it too
+
+    bool IsFor(uint64_t Pid) const { return Everywhere || std::find(Processes.begin(), Processes.end(), Pid) != Processes.end(); }
+};
+
+std::mutex Lock;
+auto& Table = *new std::map<uint64_t, Entry>;
+uint64_t NextHandle = 0x40000;
+
+HANDLE Add(std::shared_ptr<Object> Object, uint64_t Pid, bool Everywhere, bool Inherit) {
+    std::lock_guard Guard(Lock);
+    Object->Handles++;
+    NextHandle += 4;
+    Table[NextHandle] = { std::move(Object), { Pid }, Everywhere, Inherit };
+    return (HANDLE)NextHandle;
+}
+
+// The last handle to an object was closed.
+void Release(Object& Object) {
+    if (Object.Type == Object::Kind::Device) {
+        IoManager::Send({ .Device = Object.Device, .File = Object.File, .Major = IoManager::kCleanup });
+        IoManager::Send({ .Device = Object.Device, .File = Object.File, .Major = IoManager::kClose });
+    } else if (Object.Type == Object::Kind::Pipe) {
+        Pipes::Close(*Object.Pipe);
+    }
+}
+
+bool IsThread(HANDLE Host) {
+    for (auto Thread : UnicornThread::List())
+        if (Thread->HostThread == Host) return true;
+    return false;
+}
+
+// Takes the handle away from a process.
+bool Close(uint64_t Handle, uint64_t Pid) {
+    std::shared_ptr<Object> Object;
+    {
+        std::lock_guard Guard(Lock);
+        auto It = Table.find(Handle);
+        if (It == Table.end() || !It->second.IsFor(Pid)) return false;
+        auto& Of = It->second.Processes;
+        std::erase(Of, Pid);
+        if (!Of.empty() && !It->second.Everywhere) return true;
+        Object = std::move(It->second.Object);
+        Table.erase(It);
+        if (Object && --Object->Handles) return true;
+    }
+    if (Object) Release(*Object);
+    else if (!IsThread((HANDLE)Handle)) h_ZwClose((HANDLE)Handle); // KEVLAR still needs those of threads
+    return true;
+}
+
+}
+
+HANDLE User::AddObject(Object Value, bool Inherit) { return Add(std::make_shared<Object>(std::move(Value)), UnicornMem::Space(), false, Inherit); }
+HANDLE User::AddKernelObject(Object Value) { return Add(std::make_shared<Object>(std::move(Value)), UnicornMem::kSystemSpace, true, false); }
+
+HANDLE User::Own(HANDLE Host, bool Inherit) {
+    if (!Host || Host == INVALID_HANDLE_VALUE) return Host;
+    std::lock_guard Guard(Lock);
+    auto& Entry = Table[(uint64_t)Host];
+    if (!Entry.IsFor(UnicornMem::Space())) Entry.Processes.push_back(UnicornMem::Space());
+    Entry.Inherit |= Inherit;
+    return Host;
+}
+
+bool User::IsOwn(HANDLE Handle) {
+    std::lock_guard Guard(Lock);
+    auto It = Table.find((uint64_t)Handle);
+    return It == Table.end() || It->second.IsFor(UnicornMem::Space());
+}
+
+std::shared_ptr<Object> User::FindObject(HANDLE Handle) {
+    std::lock_guard Guard(Lock);
+    auto It = Table.find((uint64_t)Handle);
+    return It == Table.end() || !It->second.IsFor(UnicornMem::Space()) ? nullptr : It->second.Object;
+}
+
+bool User::CloseObject(HANDLE Handle) { return Close((uint64_t)Handle, UnicornMem::Space()); }
+
+void User::CloseHandles(uint64_t Pid) {
+    std::vector<uint64_t> Mine;
+    {
+        std::lock_guard Guard(Lock);
+        for (auto& [Handle, Entry] : Table)
+            if (!Entry.Everywhere && Entry.IsFor(Pid)) Mine.push_back(Handle);
+    }
+    for (auto Handle : Mine) Close(Handle, Pid);
+}
+
+void User::InheritHandles(uint64_t From, uint64_t To) {
+    std::lock_guard Guard(Lock);
+    for (auto& [Handle, Entry] : Table)
+        if (Entry.Inherit && !Entry.Everywhere && Entry.IsFor(From)) Entry.Processes.push_back(To);
+}
+
+bool User::SetInherit(HANDLE Handle, bool Inherit) {
+    std::lock_guard Guard(Lock);
+    auto It = Table.find((uint64_t)Handle);
+    if (It == Table.end() || !It->second.IsFor(UnicornMem::Space())) return false;
+    It->second.Inherit = Inherit;
+    return true;
+}
+
+bool User::GetInherit(HANDLE Handle) {
+    std::lock_guard Guard(Lock);
+    auto It = Table.find((uint64_t)Handle);
+    return It != Table.end() && It->second.Inherit;
+}
+
+HANDLE User::Duplicate(HANDLE Handle, uint64_t Pid, uint32_t Access, bool Inherit) {
+    if (Handle == (HANDLE)-1)
+        return Add(std::make_shared<Object>(Object{
+                       .Type = Object::Kind::Process, .Pid = UnicornMem::Space(), .Target = Current(), .Access = Access ? Access : 0x1FFFFF }),
+            Pid, false, Inherit);
+    auto Thread = ThreadOf(Handle);
+    if (Thread && !FindObject(Handle)) // the current one, or one that this process created
+        return Add(std::make_shared<Object>(
+                       Object{ .Type = Object::Kind::Thread, .Tid = Thread->ThreadId, .Thread = Thread, .Access = Access ? Access : 0x1FFFFF }),
+            Pid, false, Inherit);
+    if (auto Object = FindObject(Handle)) {
+        if (!Access || Access == Object->Access) return Add(Object, Pid, false, Inherit);
+        if (Object->Type != Object::Kind::Process && Object->Type != Object::Kind::Thread) return Add(Object, Pid, false, Inherit);
+        auto Copy = *Object;
+        Copy.Handles = 0;
+        Copy.Access = Access;
+        return Add(std::make_shared<User::Object>(std::move(Copy)), Pid, false, Inherit);
+    }
+    if (!IsOwn(Handle)) return nullptr;
+    HANDLE New = IsFileHandle(Handle) ? VirtualFs::Duplicate(Handle) : DuplicateHandle(Handle);
+    if (!New) return nullptr;
+    std::lock_guard Guard(Lock);
+    Table[(uint64_t)New] = { nullptr, { Pid }, false, Inherit };
+    return New;
+}
+
+uint64_t User::ProcessOf(HANDLE Handle, uint32_t Access) {
+    if (Handle == (HANDLE)-1) return Current()->Pid;
+    auto Object = FindObject(Handle);
+    if (!Object || Object->Type != Object::Kind::Process) return Fail(6, 0ULL);
+    if (Access & ~Object->Access) return Fail(5, 0ULL); // not asked for, or a driver took it away
+    if (Object->Target) return Object->Target->Ended ? Fail(5, 0ULL) : Object->Pid;
+    Gaps::Report(Gaps::Kind::Missing, "process " + std::to_string(Object->Pid), "it is only known by name, and has no memory");
+    return Fail(299, 0ULL);
+}
+
+bool User::Inherits(const void* SecurityAttributes) {
+    return SecurityAttributes && UcPtr((const uint32_t*)SecurityAttributes + 4)[0]; // SECURITY_ATTRIBUTES.bInheritHandle
+}
+
+// ---- objects with names ----
+
+// "Global\X" and "Local\X" are the same X: there is one session.
+static std::wstring NameOf(const std::wstring& Path) {
+    for (std::wstring Prefix : { L"Global\\", L"Local\\", L"\\BaseNamedObjects\\", L"\\BaseNamedObjects\\Global\\" })
+        if (Path.size() > Prefix.size() && _wcsnicmp(Path.c_str(), Prefix.c_str(), Prefix.size()) == 0) return NameOf(Path.substr(Prefix.size()));
+    return Path;
+}
+
+HANDLE User::CreateNamed(const std::wstring& Path, const void* SecurityAttributes, HANDLE New) {
+    bool Inherit = Inherits(SecurityAttributes), Existed = false;
+    HANDLE Result = Path.empty() ? New : NameHandle(New, NameOf(Path).c_str(), &Existed);
+    if (!Result) return Fail(6, (HANDLE) nullptr); // another kind of object has the name
+    SetLastError(Existed ? 183 : 0);
+    return Own(Result, Inherit);
+}
+
+HANDLE User::OpenNamed(const std::wstring& Path, HANDLE Kind, bool Inherit) {
+    bool Existed = false;
+    HANDLE Result = FindNamedHandle(Kind, NameOf(Path).c_str(), &Existed);
+    CloseHandle(Kind);
+    if (!Result) return Fail(Existed ? 6 : 2, (HANDLE) nullptr);
+    return Own(Result, Inherit);
+}

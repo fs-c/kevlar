@@ -25,6 +25,15 @@ static NTSTATUS Dispatch(PVOID device, UCHAR* irp) {
         return IofCallDriver(Below, irp);
     }
     if (location[0] != 0x0E) return Complete(irp, STATUS_SUCCESS, 0);
+    if (CONTROL_CODE(location) == IOCTL_SIGNAL) {
+        HANDLE* handles = (HANDLE*)SYSTEM_BUFFER(irp);
+        PVOID first, second;
+        if (ObReferenceObjectByHandle(handles[0], 0x100002, 0, 1, &first, 0) < 0 || ObReferenceObjectByHandle(handles[1], 2, 0, 1, &second, 0) < 0 ||
+            KeWaitForSingleObject(first, 0, 0, 0, 0) != STATUS_SUCCESS)
+            return Complete(irp, STATUS_BUFFER_TOO_SMALL, 0);
+        KeSetEvent(second, 0, 0);
+        return Complete(irp, STATUS_SUCCESS, 0);
+    }
     if (OUTPUT_LENGTH(location) < 5) return Complete(irp, STATUS_BUFFER_TOO_SMALL, 0);
     return Complete(irp, STATUS_SUCCESS, Answer(irp, "upper"));
 }

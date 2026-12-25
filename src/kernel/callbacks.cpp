@@ -186,13 +186,13 @@ int Callbacks::ProcessEnded(uint64_t Pid, uint64_t Eprocess, uint64_t ParentPid)
     return Count;
 }
 
-int Callbacks::ThreadStarted(uint64_t Pid, uint64_t Tid, bool Create) {
+int Callbacks::ThreadStarted(uint64_t Pid, uint64_t Tid, bool Create, uint64_t CreatorPid) {
     int Count = 0;
     char Event[96];
     snprintf(
         Event, sizeof(Event), "the %s of thread %llu in process %llu", Create ? "start" : "end", (unsigned long long)Tid, (unsigned long long)Pid);
     for (auto& R : OfKind(Kind::ThreadNotify)) {
-        Call(R, R.Routine, Pid, { Pid, Tid, Create ? 1u : 0u, 0 }, Event);
+        Call(R, R.Routine, CreatorPid ? CreatorPid : Pid, { Pid, Tid, Create ? 1u : 0u, 0 }, Event);
         Count++;
     }
     return Count;

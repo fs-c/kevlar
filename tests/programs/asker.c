@@ -14,7 +14,19 @@ static int Ask(const char* path, DWORD code, const char* expected) {
     return 1;
 }
 
+// The driver waits for an event that this program sets, and sets another one.
+static int Signal(void) {
+    DWORD returned = 0;
+    HANDLE events[2] = { CreateEventA(0, 0, 1, 0), CreateEventA(0, 1, 0, 0) };
+    HANDLE device = CreateFileA("\\\\.\\KevlarUpper", 0xC0000000, 0, 0, 3, 0, 0);
+    if (WaitForSingleObject(events[1], 0) != 258) return 0;
+    if (!DeviceIoControl(device, 0x222008, events, sizeof(events), 0, 0, &returned, 0)) return 0;
+    CloseHandle(device);
+    return WaitForSingleObject(events[1], 0) == 0 && WaitForSingleObject(events[0], 0) == 258;
+}
+
 void start(void) {
+    if (!Signal()) ExitProcess(4);
     for (int i = 0; i < 20; i++) {
         if (!Ask("\\\\.\\KevlarLower", 0x222000, "Lower")) ExitProcess(1);
         if (!Ask("\\\\.\\KevlarUpper", 0x222000, "upper")) ExitProcess(2);

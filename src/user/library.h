@@ -38,6 +38,8 @@ struct Library {
 
 // The directory with the DLLs of a Windows installation: System32. Before the first Load.
 void SetSystemDirectory(const std::string& HostPath);
+// The host path of a file in it; empty if there is none.
+std::string SystemFile(const std::string& Name);
 
 // The file name that a name stands for: in lower case, with an extension, and of the DLL behind an
 // API set. Empty for unknown API sets.

@@ -25,6 +25,7 @@ struct ThreadContext {
     uint64_t ThreadId = 0;
     uint64_t ProcessId = 4; // the process it belongs to
     uint64_t StartRoutine = 0;
+    std::string StartName; // of a program's thread, whose process can be gone later
     uint64_t StackBase = 0;
     uint64_t StackSize = 0;
     uint64_t KpcrAddr = 0;

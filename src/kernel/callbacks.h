@@ -54,7 +54,9 @@ struct ProcessStart {
 };
 int ProcessStarted(ProcessStart& Start);
 int ProcessEnded(uint64_t Pid, uint64_t Eprocess, uint64_t ParentPid);
-int ThreadStarted(uint64_t Pid, uint64_t Tid, bool Create);
+// A thread's start is announced in the process that creates it, which is the thread's own if
+// CreatorPid is 0.
+int ThreadStarted(uint64_t Pid, uint64_t Tid, bool Create, uint64_t CreatorPid = 0);
 int ImageLoaded(uint64_t Pid, const std::wstring& Path, uint64_t Base, uint64_t Size, bool KernelImage);
 
 // A handle to a process (or thread) is opened; the object callbacks may take away access

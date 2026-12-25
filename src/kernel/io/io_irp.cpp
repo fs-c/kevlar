@@ -166,20 +166,23 @@ NTSTATUS h_IoSetCompletionRoutineEx(
 
 static std::mutex CancelLock; // drivers hold it only between two calls, so it guards the exchange here
 
-BOOLEAN h_IoCancelIrp(_IRP* GuestIrp) {
-    auto Irp = UcPtr(GuestIrp);
-    uint64_t Routine;
-    {
-        std::lock_guard Guard(CancelLock);
-        Irp->Cancel = 1;
-        Routine = (uint64_t)Irp->CancelRoutine;
-        Irp->CancelRoutine = nullptr;
-    }
-    if (!Routine) return FALSE;
+uint64_t DriverIrps::TakeCancelRoutine(uint64_t Address, uint64_t& Device) {
+    auto Irp = Host<_IRP>(Address);
+    if (!Irp) return 0;
+    std::lock_guard Guard(CancelLock);
+    auto Routine = (uint64_t)Irp->CancelRoutine;
+    Irp->Cancel = 1;
+    Irp->CancelRoutine = nullptr;
     Irp->CancelIrql = 0;
     auto Location = CurrentLocation(Irp);
-    UnicornEmu::CallGuest(Routine, { Location ? (uint64_t)Location->DeviceObject : 0, (uint64_t)GuestIrp, 0, 0 });
-    return TRUE;
+    Device = Location ? (uint64_t)Location->DeviceObject : 0;
+    return Routine;
+}
+
+BOOLEAN h_IoCancelIrp(_IRP* Irp) {
+    uint64_t Device = 0, Routine = DriverIrps::TakeCancelRoutine((uint64_t)Irp, Device);
+    if (Routine) UnicornEmu::CallGuest(Routine, { Device, (uint64_t)Irp, 0, 0 });
+    return Routine != 0;
 }
 
 void h_IoAcquireCancelSpinLock(UCHAR* Irql) { *UcPtr(Irql) = 0; }

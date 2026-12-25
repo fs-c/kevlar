@@ -29,6 +29,7 @@ struct Request {
     uint32_t Code = 0; // of a device control request
     int64_t Offset = 0;
     Buffer In, Out;
+    uint64_t Tag = 0;      // for Cancel
     int LimitSeconds = 0;  // how long to wait for the driver; 0: until the calling process ends
     bool ByKernel = false; // a driver sends it, with buffers that may be in kernel memory
 };
@@ -46,6 +47,15 @@ Result Send(const Request& Request, std::function<void(const Result&)> Later = n
 
 // A driver completed the request: the output goes back to who sent it.
 void Complete(uint64_t Irp);
+
+// Cancels requests that drivers have, as when their thread ends: calls the cancel routines, which
+// complete them. 0 means any. False if there are none.
+struct Selection {
+    uint64_t File = 0, Pid = 0, Tid = 0;
+    uint64_t Tag = 0; // what Request::Tag was
+};
+bool Cancel(const Selection& Which);
+void Forget(uint64_t Pid); // the process is gone: requests that drivers still have go nowhere
 
 uint64_t AllocateFileObject(uint64_t Device, const std::wstring& Name = L"");
 

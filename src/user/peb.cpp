@@ -61,15 +61,19 @@ bool User::CreatePeb(Process& P) {
     UnicornMem::TrackExisting(kPebBase, Host, kPebSize, "PEB");
 
     auto Path = Widen(P.Program->GuestPath);
-    auto CommandLine = L"\"" + Path + L"\"" + (P.Options.Arguments.empty() ? L"" : L" " + Widen(P.Options.Arguments));
+    auto CommandLine = P.From.CommandLine;
+    if (CommandLine.empty()) CommandLine = L"\"" + Path + L"\"" + (P.Options.Arguments.empty() ? L"" : L" " + Widen(P.Options.Arguments));
+    P.Directory = P.From.Directory.empty() ? Path.substr(0, Path.find_last_of(L'\\') + 1) : P.From.Directory;
+    if (!P.Directory.ends_with(L'\\')) P.Directory += L'\\';
     P.Heap = HeapAllocate(0x100);
     P.CommandLineA = CopyString(Narrow(std::wstring_view(CommandLine)));
     P.CommandLineW = CopyString(CommandLine);
-    std::wstring Block;
-    for (auto Entry :
-        { L"ALLUSERSPROFILE=C:\\ProgramData", L"CommonProgramFiles=C:\\Program Files\\Common Files", L"PATH=C:\\Windows\\system32;C:\\Windows",
-            L"ProgramFiles=C:\\Program Files", L"SystemDrive=C:", L"SystemRoot=C:\\Windows", L"TEMP=C:\\Windows\\TEMP", L"windir=C:\\Windows" })
-        Block += Entry + std::wstring(1, L'\0');
+    std::wstring Block = P.From.Environment;
+    static constexpr const wchar_t* kUsual[] = { L"ALLUSERSPROFILE=C:\\ProgramData", L"CommonProgramFiles=C:\\Program Files\\Common Files",
+        L"PATH=C:\\Windows\\system32;C:\\Windows", L"ProgramFiles=C:\\Program Files", L"SystemDrive=C:", L"SystemRoot=C:\\Windows",
+        L"TEMP=C:\\Windows\\TEMP", L"windir=C:\\Windows" };
+    if (Block.empty())
+        for (auto Entry : kUsual) Block += Entry + std::wstring(1, L'\0');
     P.Environment = CopyString(Block);
     P.Parameters = kPebBase + kParameters;
 
@@ -85,11 +89,14 @@ bool User::CreatePeb(Process& P) {
     // RTL_USER_PROCESS_PARAMETERS
     Put<uint32_t>(P, kParameters, 0x440);
     Put<uint32_t>(P, kParameters + 4, 0x440);
-    Put<uint32_t>(P, kParameters + 8, 1);                                           // normalized: strings have addresses, not offsets
-    PutString(P, kParameters + 0x38, Path.substr(0, Path.find_last_of(L'\\') + 1)); // CurrentDirectory
+    Put<uint32_t>(P, kParameters + 8, 1);          // normalized: strings have addresses, not offsets
+    PutString(P, kParameters + 0x38, P.Directory); // CurrentDirectory
     PutString(P, kParameters + 0x60, Path);
     PutString(P, kParameters + 0x70, CommandLine);
     Put<uint64_t>(P, kParameters + 0x80, P.Environment);
+    for (int I = 0; I < 3; I++) Put<uint64_t>(P, kParameters + 0x20 + 8 * I, P.From.Standard[I] ? P.From.Standard[I] : 0x10 + 0x10 * I);
+    Put<uint32_t>(P, kParameters + 0xA4, P.From.StartFlags);
+    Put<uint32_t>(P, kParameters + 0xA8, P.From.ShowWindow);
 
     Put<uint32_t>(P, kLdr, 0x58);
     Put<uint32_t>(P, kLdr + 4, 1);
@@ -103,6 +110,13 @@ bool User::CreatePeb(Process& P) {
 }
 
 uint64_t User::PebAddress() { return kPebBase; }
+
+std::wstring User::ReadEnvironmentOf(const Process& P) {
+    auto Block = (const wchar_t*)UnicornMem::UcToHost(P.Environment);
+    auto End = Block;
+    while (End && *End) End += std::char_traits<wchar_t>::length(End) + 1;
+    return std::wstring(Block, End);
+}
 
 void User::FillTeb(ThreadContext& Thread) {
     auto& P = *Current();

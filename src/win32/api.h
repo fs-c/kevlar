@@ -48,6 +48,15 @@ HANDLE CreateThread(SECURITY_ATTRIBUTES* Sa, size_t Stack, LPTHREAD_START_ROUTIN
 HANDLE CreateEventW(SECURITY_ATTRIBUTES* Sa, BOOL Manual, BOOL Initial, const wchar_t* Name);
 HANDLE CreateMutexW(SECURITY_ATTRIBUTES* Sa, BOOL Initial, const wchar_t* Name);
 HANDLE CreateSemaphoreW(SECURITY_ATTRIBUTES* Sa, LONG Initial, LONG Max, const wchar_t* Name);
+// Another handle to the same object; null if there is none.
+HANDLE DuplicateHandle(HANDLE H);
+// Gives a new object a name. If there is an object with it, returns another handle to that one and
+// closes H; null if it is of another kind. A name lasts as long as a handle to its object.
+HANDLE NameHandle(HANDLE H, const wchar_t* Name, bool* Existed);
+// Another handle to the object with the name, which has to be of the kind of Kind; null otherwise.
+HANDLE FindNamedHandle(HANDLE Kind, const wchar_t* Name, bool* Existed);
+// The calling thread ends: mutexes that it still has go to who waits, with WAIT_ABANDONED.
+void AbandonMutexes();
 BOOL SetEvent(HANDLE H);
 BOOL ResetEvent(HANDLE H);
 BOOL ReleaseMutex(HANDLE H);

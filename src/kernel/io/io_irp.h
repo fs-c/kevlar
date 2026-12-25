@@ -12,6 +12,9 @@ bool CallCompletionRoutines(uint64_t Irp);
 // IoBuildSynchronousFsdRequest. False if the IRP is not one of these.
 bool Finish(uint64_t Irp);
 
+// Marks an IRP as cancelled. Its cancel routine, which the caller has to call with Device and the
+// IRP; 0 if there is none.
+uint64_t TakeCancelRoutine(uint64_t Irp, uint64_t& Device);
 // The device on top of the stack that Device is in.
 uint64_t TopOf(uint64_t Device);
 

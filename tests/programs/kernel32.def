@@ -28,3 +28,23 @@ EXPORTS
   LoadLibraryA
   GetProcAddress
   __C_specific_handler
+  CreateProcessA
+  GetExitCodeProcess
+  TerminateProcess
+  ReadProcessMemory
+  WriteProcessMemory
+  GetStdHandle
+  SetHandleInformation
+  DuplicateHandle
+  OpenEventA
+  CreateMutexA
+  ReleaseMutex
+  CreatePipe
+  CreateNamedPipeA
+  ConnectNamedPipe
+  DisconnectNamedPipe
+  WaitNamedPipeA
+  PeekNamedPipe
+  SetNamedPipeHandleState
+  CancelIo
+  GetModuleFileNameA

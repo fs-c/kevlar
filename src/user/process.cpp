@@ -11,6 +11,7 @@
 #include "env/virtual_fs.h"
 #include "kernel/callbacks.h"
 #include "kernel/io/flt_manager.h"
+#include "kernel/io/io_manager.h"
 #include "kernel/ke/ke_apc.h"
 #include "kernel/ps/ps_process.h"
 #include "pe/pe_file.h"
@@ -37,7 +38,7 @@ static auto& All = *new std::vector<Process*>; // threads can outlive the end of
 
 Process* User::Find(uint64_t Pid) {
     std::shared_lock Guard(ProcessLock);
-    for (auto It = All.rbegin(); It != All.rend(); ++It) // ids of processes that ended are used again
+    for (auto It = All.rbegin(); It != All.rend(); ++It) // the last one, if a given id was used before
         if ((*It)->Pid == Pid) return *It;
     return nullptr;
 }
@@ -187,9 +188,12 @@ static void BindProgram(Process& P) {
     }
 }
 
-Process* User::Create(const Settings& Settings) {
+Process* User::Create(const Settings& Settings, const Creation& From) {
     auto P = new Process; // stays, as threads and summaries refer to it
     P->Options = Settings;
+    P->From = From;
+    P->EndEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (From.ParentPid) P->ParentPid = From.ParentPid;
     if (P->Options.GuestPath.empty()) P->Options.GuestPath = "C:\\Program\\" + fs::path(Settings.Program).filename().string();
 
     std::string Error;
@@ -197,6 +201,8 @@ Process* User::Create(const Settings& Settings) {
     Entry.Name = P->Options.GuestPath.substr(P->Options.GuestPath.find_last_of('\\') + 1);
     Entry.ImagePath = DevicePath(P->Options.GuestPath);
     Entry.StartedAfterBoot = GuestClock::InterruptTime();
+    Entry.IsProgram = true;
+    Entry.ParentPid = From.ParentPid;
     std::vector<ProcessTable::Process> Added;
     if (!ProcessTable::Add({ Entry }, Error, &Added)) {
         Logger::Log("{RED}Cannot add the process of %s: %s{RESET}\n", Entry.Name.c_str(), Error.c_str());
@@ -222,6 +228,7 @@ Process* User::Create(const Settings& Settings) {
     }
     if (!Ok) {
         P->Ending = P->Ended = true;
+        SetEvent(P->EndEvent);
         ProcessTable::Remove(P->Pid);
         return nullptr;
     }
@@ -233,7 +240,7 @@ Process* User::Create(const Settings& Settings) {
 
 // ---- the life of the process ----
 
-bool User::Start(Process& P) {
+ThreadContext* User::Start(Process& P, bool Suspended) {
     UnicornThread::AsProcess Context(P.Pid, GetProcessObject(P.Pid));
     uint64_t Entry = P.Options.EntryRva.empty() ? P.Program->Pe->GetEP() : std::stoull(P.Options.EntryRva, nullptr, 16);
     P.LiveThreads++;
@@ -247,20 +254,29 @@ bool User::Start(Process& P) {
     if (!Thread) {
         P.LiveThreads--;
         End(P, 1);
-        return false;
+        return nullptr;
     }
     // As on Windows: the process and its first thread are announced before the thread runs, and
     // the images once it does.
     Callbacks::ProcessStart Start;
     Start.Pid = P.Pid;
     Start.Tid = P.Tid;
+    Start.ParentPid = P.ParentPid;
+    if (P.From.CreatorTid) {
+        Start.CreatingPid = P.ParentPid;
+        Start.CreatingTid = P.From.CreatorTid;
+    }
     Start.ImagePath = L"\\??\\" + Widen(P.Options.GuestPath);
     Start.CommandLine = TextOf((const wchar_t*)P.CommandLineW);
     Callbacks::ProcessStarted(Start);
-    if (Start.CreationStatus < 0) End(P, (uint32_t)Start.CreationStatus);
-    else Callbacks::ThreadStarted(P.Pid, P.Tid, true);
-    UnicornThread::Resume(Thread);
-    return Start.CreationStatus >= 0;
+    if (Start.CreationStatus < 0) {
+        End(P, (uint32_t)Start.CreationStatus);
+        UnicornThread::Resume(Thread);
+        return nullptr;
+    }
+    Callbacks::ThreadStarted(P.Pid, P.Tid, true, P.From.CreatorTid ? P.ParentPid : 0);
+    if (!Suspended) UnicornThread::Resume(Thread);
+    return Thread;
 }
 
 ThreadContext* User::StartThread(uint64_t Routine, uint64_t First, uint64_t Second, bool Suspended) {
@@ -275,7 +291,8 @@ ThreadContext* User::StartThread(uint64_t Routine, uint64_t First, uint64_t Seco
         ProcessTable::RemoveThread(Tid);
         return nullptr;
     }
-    Callbacks::ThreadStarted(P.Pid, Tid, true);
+    auto Creator = UnicornThread::GetCurrent(); // of another process for CreateRemoteThread
+    Callbacks::ThreadStarted(P.Pid, Tid, true, Creator && Creator->User ? Creator->ProcessId : 0);
     if (!Suspended) UnicornThread::Resume(Thread);
     return Thread;
 }
@@ -292,8 +309,11 @@ static void SetExitCode(Process& P, uint32_t Code, const char* Detail) {
 
 void User::ThreadEnded(ThreadContext& Thread) {
     auto& P = *Find(Thread.ProcessId);
+    if (P.Ending && !Thread.ExitCode) Thread.Result = P.ExitCode; // the end of the process stopped it
     Callbacks::ThreadStarted(P.Pid, Thread.ThreadId, false);
     Apcs::ThreadEnding(Thread.EthreadUcAddr);
+    AbandonMutexes();
+    IoManager::Cancel({ .Tid = Thread.ThreadId });
     if (--P.LiveThreads) {
         ProcessTable::RemoveThread(Thread.ThreadId);
         return;
@@ -305,16 +325,21 @@ void User::ThreadEnded(ThreadContext& Thread) {
         Object->ExitTime.QuadPart = GuestClock::SystemTime();
     }
     Callbacks::ProcessEnded(P.Pid, Eprocess, P.ParentPid);
+    Pipes::CancelAll(P.Pid);
+    CloseHandles(P.Pid); // after the callbacks, as on Windows
+    IoManager::Forget(P.Pid);
+    ServiceEnded(P);
     P.Ended = true;
     ProcessTable::Remove(P.Pid);
     Signal(Eprocess);
     UnicornMem::RemoveSpace(P.Pid);
     Unwind::ForgetImages(P.Pid);
+    SetEvent(P.EndEvent);
 }
 
 void User::End(Process& P, uint32_t ExitCode) {
     SetExitCode(P, ExitCode, "");
-    if (!P.LiveThreads) P.Ended = true;
+    if (!P.LiveThreads && !P.Ended.exchange(true)) SetEvent(P.EndEvent);
     auto Self = UnicornThread::GetCurrent();
     for (auto Thread : UnicornThread::List())
         if (Thread->User && Thread->ProcessId == P.Pid && Thread->Running && Thread != Self) UnicornThread::RequestStop(Thread);

@@ -50,6 +50,8 @@ NTSTATUS Open(const OpenRequest& Request, HANDLE* Handle, ULONG* Information);
 // False if the handle was not returned by Open().
 bool Close(HANDLE Handle);
 
+HANDLE Duplicate(HANDLE Handle); // the same file at the same position; null if the handle is not open
+
 std::optional<FileInfo> Query(std::wstring_view NtPath);
 std::optional<FileInfo> Query(HANDLE Handle);
 std::wstring GetPath(HANDLE Handle); // "C:\Windows\x.log", empty if unknown

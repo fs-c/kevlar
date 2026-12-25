@@ -87,6 +87,7 @@ static DWORD WINAPI RunThread(LPVOID Param) {
     if (Ctx->User) Process.emplace(Ctx->ProcessId, (uint64_t)Ctx->EthreadHostPtr->Tcb.Process);
     while (Ctx->SuspendCount && !Ctx->StopRequested) Sleep(1);
     if (Info->Before && !Ctx->StopRequested) Info->Before();
+    if (Ctx->User) Ctx->StartName = UnicornEmu::DescribeAddress(Info->StartRoutine);
 
     Logger::Log("{MAG}Thread %llu starting at 0x%llx{RESET}\n", Ctx->ThreadId, Info->StartRoutine);
     bool Traced = Trace::IsTraced(Info->StartRoutine);

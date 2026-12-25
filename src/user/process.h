@@ -2,6 +2,7 @@
 // Programs (--program): user-mode processes next to the drivers, or without any. Every process
 // has its own user-mode memory (engine/memory.h) and its own state, which is kept here.
 #include "user/library.h"
+#include "win32/win32.h"
 
 #include <atomic>
 #include <cstdint>
@@ -25,8 +26,21 @@ struct Settings {
     std::vector<std::string> PipeMessages; // hex; a client sends them to the program's first pipe
 };
 
+// What a process gets from the one that starts it (CreateProcess). Programs of the command line
+// have none of it.
+struct Creation {
+    uint64_t ParentPid = 0, CreatorTid = 0;
+    std::wstring CommandLine; // the whole one; empty: from the settings
+    std::wstring Environment; // texts that each end with a zero; empty: the usual one
+    std::wstring Directory;   // empty: the program's
+    uint32_t StartFlags = 0;  // of STARTUPINFO
+    uint16_t ShowWindow = 0;
+    uint64_t Standard[3] = {}; // handles for input, output and errors; 0: the console
+};
+
 struct Process {
     Settings Options;
+    Creation From;
     uint64_t Pid = 0, Tid = 0; // of the first thread
     uint64_t ParentPid = 4;
     const Library* Program = nullptr;
@@ -55,22 +69,25 @@ struct Process {
     uint8_t* Peb = nullptr;
     uint64_t PebNext = 0;
     uint64_t Heap = 0, Parameters = 0, CommandLineA = 0, CommandLineW = 0, Environment = 0;
+    std::mutex DirectoryLock;
+    std::wstring Directory; // the current one, with a backslash at the end
 
     std::atomic<uint64_t> TlsUsed = 0, FlsUsed = 0; // slots, a bit each
-    std::atomic<uint32_t> ServiceState = 0;         // SERVICE_*, if it is a service
     std::atomic<bool> HasPipe = false;              // its first named pipe exists: the one for PipeMessages
 
     std::atomic<bool> Ending = false, Ended = false; // it ends: waits return early; all its threads did, and the drivers know
     std::atomic<uint32_t> ExitCode = 0;
+    HANDLE EndEvent = nullptr; // of the host: set once it ended
     std::atomic<int> LiveThreads = 0;
 };
 
 // Maps a program and the DLLs that it imports from. Null on failure. Requires an initialized
 // engine and KUSER_SHARED_DATA.
-Process* Create(const Settings& Settings);
-// Announces the process to the drivers and starts its first thread. False if that is not possible,
-// or if a driver denied it; then the process has ended.
-bool Start(Process& P);
+Process* Create(const Settings& Settings, const Creation& From = {});
+// Announces the process to the drivers and starts its first thread, or leaves that to
+// UnicornThread::Resume. Null if that is not possible, or if a driver denied it: the exit code says
+// why, and the process has ended.
+ThreadContext* Start(Process& P, bool Suspended = false);
 void RegisterHandlers();
 
 // The process that the calling host thread is in (UnicornMem::Space()); null if it is no program.
@@ -98,6 +115,9 @@ bool ReleasePages(uint64_t Base);
 bool IsReserved(uint64_t Base, uint64_t Size);
 uint64_t CopyString(const std::string& Text);
 uint64_t CopyString(const std::wstring& Text);
+
+// The process's environment as texts that each end with a zero.
+std::wstring ReadEnvironmentOf(const Process& P);
 
 bool IsEnding();
 

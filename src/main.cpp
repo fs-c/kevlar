@@ -247,7 +247,8 @@ static void WriteSummary(const Options& Options, const std::string& Path, const 
     for (auto Thread : UnicornThread::List()) {
         Json::Object Object;
         UnicornMem::InSpace Space(Thread->ProcessId);
-        Object.Add("tid", Json::Number(Thread->ThreadId)).Add("start", Json::String(UnicornEmu::DescribeAddress(Thread->StartRoutine)));
+        Object.Add("tid", Json::Number(Thread->ThreadId))
+            .Add("start", Json::String(Thread->StartName.empty() ? UnicornEmu::DescribeAddress(Thread->StartRoutine) : Thread->StartName));
         auto Outcome = Thread->Outcome.load();
         Object.Add("state", Json::String(Outcome ? Outcome : Thread->Running ? "running" : "stopped"));
         Threads.push_back(Object.Str());
@@ -268,8 +269,10 @@ static void WriteSummary(const Options& Options, const std::string& Path, const 
         std::vector<std::string> Programs;
         for (auto P : User::Processes()) {
             Json::Object Program;
+            if (!P->Program) continue; // CreateProcess of what is no program
             Program.Add("path", Json::String(P->Options.GuestPath)).Add("pid", Json::Number(P->Pid)).Add("ended", Json::Bool(P->Ending));
             if (P->Ending) Program.Add("exit_code", Json::Number((uint64_t)P->ExitCode));
+            if (P->From.ParentPid) Program.Add("parent", Json::Number(P->From.ParentPid));
             Programs.push_back(Program.Str());
         }
         Run.Add("programs", Json::Array(Programs));

@@ -54,6 +54,11 @@ static fs::path FindFile(const fs::path& Directory, const std::string& Name) {
     return Found == It->second.end() ? fs::path() : Found->second;
 }
 
+std::string User::SystemFile(const std::string& Name) {
+    std::lock_guard Guard(Lock);
+    return FindFile(SystemDirectory, Lower(Name)).string();
+}
+
 // ---- API sets ----
 
 // "api-ms-win-core-file-l1-1-0.dll" names no file: apisetschema.dll says which DLL has the

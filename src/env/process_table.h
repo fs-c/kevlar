@@ -17,6 +17,7 @@ struct Process {
     uint64_t ParentPid = 0;       // 0: System
     std::wstring ImagePath;       // NT path of the image; empty: unknown
     std::vector<uint64_t> OtherThreads;
+    bool IsProgram = false; // it runs one: its ids are not given to others once it ended
 };
 
 // Parses "NAME[:PID[:TID]]" (decimal or 0x...). Missing ids are 0.

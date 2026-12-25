@@ -52,7 +52,8 @@ struct Sent {
     IoManager::Result Result;
     IoManager::Buffer Out;                               // where the output goes that is in System now
     uint64_t System = 0;                                 // kernel address
-    uint64_t Pid = 0;                                    // of the process with the buffer
+    uint64_t Pid = 0, Tid = 0;                           // of the thread that sent it; the buffer is in its process
+    uint64_t File = 0, Tag = 0;                          // for Cancel
     uint64_t Mdl = 0;                                    // to release
     std::vector<Block> Blocks;                           // the IRP and its buffers
     std::function<void(const IoManager::Result&)> Later; // instead of someone who waits for Done
@@ -211,6 +212,9 @@ IoManager::Result IoManager::Send(const Request& R, std::function<void(const Res
     Location->DeviceObject = (_DEVICE_OBJECT*)Top;
     Location->FileObject = (_FILE_OBJECT*)R.File;
     Entry->Pid = UnicornMem::Space();
+    if (auto Thread = UnicornThread::GetCurrent()) Entry->Tid = Thread->ThreadId;
+    Entry->File = R.File;
+    Entry->Tag = R.Tag;
     if (!AddBuffers(R, Device->Flags, *Irp, *Location, *Entry)) return { STATUS_ACCESS_VIOLATION };
     {
         std::lock_guard Guard(Lock);
@@ -225,8 +229,14 @@ IoManager::Result IoManager::Send(const Request& R, std::function<void(const Res
         return { kNoResources };
     }
     auto Start = GetTickCount64();
+    bool Cancelled = false;
     while (WaitForSingleObject(Entry->Done, 10) != WAIT_OBJECT_0) {
         bool Late = R.LimitSeconds && GetTickCount64() - Start > R.LimitSeconds * 1000ULL, Ending = !R.LimitSeconds && User::IsEnding();
+        if (Ending && !Thread->Running && !std::exchange(Cancelled, true)) {
+            uint64_t Below = 0, Cancel = DriverIrps::TakeCancelRoutine(Address, Below);
+            if (Cancel) UnicornThread::RunAndWait(Cancel, { Below, Address, 0, 0 });
+            continue; // the driver may have completed it now
+        }
         if (Later && !Thread->Running) {
             std::lock_guard Guard(Lock);
             auto It = Requests.find(Address);
@@ -259,6 +269,28 @@ void IoManager::Complete(uint64_t Address) {
     ReturnBlocks(Entry->Blocks);
     if (Entry->Later) Entry->Later(Entry->Result);
     SetEvent(Entry->Done);
+}
+
+bool IoManager::Cancel(const Selection& Which) {
+    std::vector<uint64_t> Irps;
+    {
+        std::lock_guard Guard(Lock);
+        for (auto& [Irp, Entry] : Requests)
+            if (Entry->Later && (!Which.File || Entry->File == Which.File) && (!Which.Pid || Entry->Pid == Which.Pid) &&
+                (!Which.Tid || Entry->Tid == Which.Tid) && (!Which.Tag || Entry->Tag == Which.Tag))
+                Irps.push_back(Irp);
+    }
+    for (auto Irp : Irps) {
+        uint64_t Device = 0, Routine = DriverIrps::TakeCancelRoutine(Irp, Device);
+        Logger::Log("{CYN}IRP 0x%llx is cancelled%s{RESET}\n", Irp, Routine ? "" : ", but the driver has no cancel routine for it");
+        if (Routine) UnicornThread::RunAndWait(Routine, { Device, Irp, 0, 0 });
+    }
+    return !Irps.empty();
+}
+
+void IoManager::Forget(uint64_t Pid) {
+    std::lock_guard Guard(Lock);
+    std::erase_if(Requests, [&](auto& Item) { return Item.second->Pid == Pid; });
 }
 
 std::vector<std::pair<const char*, uint64_t>> IoManager::DispatchRoutines(const Drivers::Driver& Driver) {

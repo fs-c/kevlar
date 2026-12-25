@@ -1,10 +1,12 @@
 #include "win32/handles.h"
 
 #include <chrono>
+#include <map>
 #include <sys/syscall.h>
 #include <thread>
 #include <unistd.h>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 // Guest-visible pseudo handles (thread ids, section and directory handles, ...) are small
@@ -43,6 +45,38 @@ BOOL CloseHandle(HANDLE H) {
     return TRUE;
 }
 
+HANDLE DuplicateHandle(HANDLE H) {
+    auto Object = FindHandle(H);
+    return Object ? AddHandle(Object) : nullptr;
+}
+
+// ---- names ----
+
+static std::mutex NameLock;
+static auto& Names = *new std::map<std::wstring, std::weak_ptr<HandleObject>>;
+
+HANDLE NameHandle(HANDLE H, const wchar_t* Name, bool* Existed) {
+    auto New = FindHandle(H);
+    std::lock_guard Guard(NameLock);
+    auto Known = Names[Name].lock();
+    *Existed = Known != nullptr;
+    if (!Known) {
+        Names[Name] = New;
+        return H;
+    }
+    CloseHandle(H);
+    return New && Known->Type == New->Type ? AddHandle(Known) : nullptr;
+}
+
+HANDLE FindNamedHandle(HANDLE Kind, const wchar_t* Name, bool* Existed) {
+    auto Wanted = FindHandle(Kind);
+    std::lock_guard Guard(NameLock);
+    auto It = Names.find(Name);
+    auto Known = It == Names.end() ? nullptr : It->second.lock();
+    *Existed = Known != nullptr;
+    return Known && Wanted && Known->Type == Wanted->Type ? AddHandle(Known) : nullptr;
+}
+
 // ---- creation ----
 
 HANDLE CreateThread(SECURITY_ATTRIBUTES*, size_t, LPTHREAD_START_ROUTINE Fn, LPVOID Param, DWORD, DWORD* Tid) {
@@ -76,16 +110,19 @@ static bool IsReady(const HandleObject& O) {
     }
 }
 
-// Applies the side effect of a satisfied wait. The caller holds o.Lock.
-static void Consume(HandleObject& O) {
+// Applies the side effect of a satisfied wait. The caller holds o.Lock. True if the last owner of
+// the mutex ended without releasing it.
+static bool Consume(HandleObject& O) {
     if (O.Type == HandleType::Semaphore) {
         O.Count--;
     } else if (O.Type == HandleType::Mutex) {
         O.Owner = GetCurrentThreadId();
         O.Count++;
+        return std::exchange(O.Abandoned, false);
     } else if (O.Type == HandleType::Event && !O.Manual) {
         O.Signaled = false;
     }
+    return false;
 }
 
 HANDLE CreateMutexW(SECURITY_ATTRIBUTES*, BOOL Initial, const wchar_t*) {
@@ -129,6 +166,24 @@ BOOL ReleaseMutex(HANDLE H) {
     return TRUE;
 }
 
+void AbandonMutexes() {
+    std::vector<std::shared_ptr<HandleObject>> Mutexes;
+    {
+        std::lock_guard Guard(TableLock);
+        for (auto& [Id, Object] : Table)
+            if (Object->Type == HandleType::Mutex) Mutexes.push_back(Object);
+    }
+    for (auto& Object : Mutexes) {
+        {
+            std::lock_guard Guard(Object->Lock);
+            if (!Object->Count || Object->Owner != GetCurrentThreadId()) continue;
+            Object->Count = 0;
+            Object->Abandoned = true;
+        }
+        Object->Changed.notify_all();
+    }
+}
+
 BOOL ReleaseSemaphore(HANDLE H, LONG ReleaseCount, LONG* Previous) {
     auto Object = FindHandle(H);
     if (!Object || Object->Type != HandleType::Semaphore || ReleaseCount <= 0) return FALSE;
@@ -151,8 +206,7 @@ DWORD WaitForSingleObject(HANDLE H, DWORD Ms) {
     auto Ready = [&] { return IsReady(*Object); };
     if (Ms == INFINITE) Object->Changed.wait(Guard, Ready);
     else if (!Object->Changed.wait_for(Guard, std::chrono::milliseconds(Ms), Ready)) return WAIT_TIMEOUT;
-    Consume(*Object);
-    return WAIT_OBJECT_0;
+    return Consume(*Object) ? WAIT_ABANDONED : WAIT_OBJECT_0;
 }
 
 DWORD WaitForMultipleObjects(DWORD Count, const HANDLE* Handles, BOOL All, DWORD Ms) {
@@ -178,15 +232,15 @@ DWORD WaitForMultipleObjects(DWORD Count, const HANDLE* Handles, BOOL All, DWORD
                 Guards.push_back(std::move(Guard));
             }
             if (Ready) {
-                for (auto& Object : Objects) Consume(*Object);
-                return WAIT_OBJECT_0;
+                bool Abandoned = false;
+                for (auto& Object : Objects) Abandoned |= Consume(*Object);
+                return Abandoned ? WAIT_ABANDONED : WAIT_OBJECT_0;
             }
         } else {
             for (DWORD I = 0; I < Count; I++) {
                 std::lock_guard Guard(Objects[I]->Lock);
                 if (IsReady(*Objects[I])) {
-                    Consume(*Objects[I]);
-                    return WAIT_OBJECT_0 + I;
+                    return (Consume(*Objects[I]) ? WAIT_ABANDONED : WAIT_OBJECT_0) + I;
                 }
             }
         }
