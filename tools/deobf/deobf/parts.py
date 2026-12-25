@@ -114,6 +114,34 @@ class Parts:
         return last
 
 
+def narrow(ir, name):
+    """(the IR with what is computed bitwise in 128 bits of numbers of 64 done in 64, how many). LLVM
+    leaves that where something else uses the wide numbers too."""
+    before, lines, after = split_function(ir, name)
+    small, made, changed = {}, [], 0  # small: {a value of 128 bits: the one of 64 that it is}
+    of = lambda v: small.get(v, v if re.fullmatch(r"\d+", v) and int(v) < 2**64 else None)
+    signed = lambda v: str(int(v) - 2**64 if int(v) >= 2**63 else int(v)) if v.isdigit() else v
+    for line in lines:
+        if m := re.match(r"\s+(%[\w.$-]+) = zext (?:nneg )?i64 (%[\w.$-]+) to i128$", line):
+            small[m[1]] = m[2]
+        m = re.match(r"\s+(%[\w.$-]+) = (and|or|xor) (?:disjoint )?i128 ([^\s,]+), (\S+)$", line)
+        if m and of(m[3]) and of(m[4]):
+            new = f"%narrow{next(SERIAL)}"
+            small[m[1]] = new
+            made += [f"  {new} = {m[2]} i64 {signed(of(m[3]))}, {signed(of(m[4]))}", f"  {m[1]} = zext i64 {new} to i128"]
+            changed += 1
+        elif (m := re.match(r"\s+(%[\w.$-]+) = lshr (?:exact )?i128 (%[^\s,]+), (\d+)$", line)) and m[2] in small and int(m[3]) < 64:
+            small[m[1]] = new = f"%narrow{next(SERIAL)}"
+            made += [f"  {new} = lshr i64 {small[m[2]]}, {m[3]}", f"  {m[1]} = zext i64 {new} to i128"]
+            changed += 1
+        elif (m := re.match(r"\s+(%[\w.$-]+) = trunc (?:nuw |nsw )*i128 (%\S+) to i(\d+)$", line)) and m[2] in small and int(m[3]) < 64:
+            made.append(f"  {m[1]} = trunc i64 {small[m[2]]} to i{m[3]}")
+            changed += 1
+        else:
+            made.append(line)
+    return before + "\n".join(made) + "\n" + after, changed
+
+
 def doubled(ir, name):
     """(the IR with a part of a phi in place of another phi that always is that, how many)"""
     before, lines, after = split_function(ir, name)

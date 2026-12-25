@@ -566,6 +566,7 @@ def simplify(ir, name):
 
 LEAST_BITWISE = 5  # operations
 LEAST_FEW = 6
+NEAREST = 60  # operations that cuts() goes through
 BITWISE = {  # {what it gives for the bits (0, 0), (0, 1), (1, 0), (1, 1) of its two inputs: operations}
     (0, 0, 0, 1): [("and", 0, 1)], (0, 1, 1, 1): [("or", 0, 1)], (0, 1, 1, 0): [("xor", 0, 1)],
     (1, 1, 1, 0): [("and", 0, 1), ("xor", "{}.0", "-1")], (1, 0, 0, 0): [("or", 0, 1), ("xor", "{}.0", "-1")], (1, 0, 0, 1): [("xor", 0, 1), ("xor", "{}.0", "-1")],
@@ -574,10 +575,10 @@ BITWISE = {  # {what it gives for the bits (0, 0), (0, 1), (1, 0), (1, 1) of its
 }
 
 
-def bitwise(expressions, x, n):
+def bitwise(expressions, x, n, inputs=()):
     """The operations of BITWISE for a value of two others, if every bit of it is the same function of
     those bits of these, for all values tried, else None."""
-    (operations, (a, b)), ones, rng = expressions.order(x), 2**n - 1, random.Random(1)
+    (operations, (a, b)), ones, rng = expressions.order(x, inputs), 2**n - 1, random.Random(1)
     at = lambda p, q: expressions.value(operations, x, {a: p, b: q}) % 2**n
     table = tuple(at(p, q) for p in (0, ones) for q in (0, ones))
     how = BITWISE.get(tuple(t & 1 for t in table))
@@ -633,6 +634,19 @@ def larger(ir, name):
     return before + "\n".join(out) + "\n" + after, changed
 
 
+def cuts(expressions, x, n):
+    """Pairs of values, or single ones, that x is computed from alone: what the `and`, `or` and `xor`
+    are of that it is made with, the nearest first."""
+    seen = set()
+    for v in reversed(expressions.order(x)[0][-NEAREST:]):
+        m = re.match(rf"(?:and|or|xor) (?:disjoint )?i{n} (\S+), (\S+)$", expressions.definitions.get(v, ""))
+        cut = tuple(dict.fromkeys(w for w in m.groups() if w.startswith("%"))) if m and v != x else ()
+        if cut and cut not in seen and all(expressions.parse(w) for w in cut):
+            seen.add(cut)
+            if set(expressions.order(x, cut)[1]) == set(cut):
+                yield cut
+
+
 def masks(ir, name):
     """(the IR with `x & mask` or `(x & mask) ^ bits` in place of what does that part by part, how many):
     of one value, where each bit of the result is for all values tried what the same bit of it says."""
@@ -644,38 +658,48 @@ def masks(ir, name):
         out.append(line)
         if not m or expressions.parse(m[1]) is None:
             continue
-        (operations, inputs), n = expressions.order(m[1]), int(m[3])
-        if len(inputs) == 2 and len(operations) >= LEAST_BITWISE and all(expressions.width_of(v) == n for v in inputs) and (how := bitwise(expressions, m[1], n)):
-            made, v = [], f"%bits{tag}.{changed}"
-            for number, (name, a, b) in enumerate(how):
-                names = [inputs[x] if isinstance(x, int) else x.format(v) if isinstance(x, str) else x for x in (a, b)]
-                made.append(f"  {m[1] if number == len(how) - 1 else f'{v}.{number}'} = {name} i{n} {names[0]}, {names[1]}")
+        new = f"{tag}.{changed}"
+        made = mask(expressions, m[1], int(m[3]), m[1] in ends, m[2] in ("add", "sub"), new)
+        if not made and m[2] in ("or", "add") and len(expressions.order(m[1])[0]) > LEAST_BITWISE:
+            made = next(filter(None, (mask(expressions, m[1], int(m[3]), False, False, new, cut) for cut in cuts(expressions, m[1], int(m[3])))), None)
+        if made:
             out[-1:] = made
             changed += 1
-            continue
-        if 1 < len(inputs) <= 4 and len(operations) >= LEAST_FEW and m[1] in ends:  # all but one may cancel out
-            counts = [v for v in inputs if expressions.depends(m[1], [v])]
-            if len(counts) == 1 and expressions.width_of(counts[0]) == n:
-                rng, x, others = random.Random(1), counts[0], [v for v in inputs if v != counts[0]]
-                at = lambda a: expressions.value(operations, m[1], {x: a, **{v: rng.getrandbits(expressions.width_of(v)) for v in others}}) % 2**n
-                flip = at(0)
-                mask = at(2**n - 1) ^ flip
-                if all(at(a) == (a & mask) ^ flip for a in [*(1 << k for k in range(n)), *(rng.getrandbits(n) for _ in range(TRIALS))]):
-                    out[-1:] = [f"  %mask{tag}.{changed} = and i{n} {x}, {mask}", f"  {m[1]} = xor i{n} %mask{tag}.{changed}, {flip}"]
-                    changed += 1
-            continue
-        if len(inputs) != 1 or m[2] in ("add", "sub") or len(operations) < (2 if any("@llvm.fsh" in expressions.definitions[v] for v in operations) else 5) or expressions.width_of(inputs[0]) < n:
-            continue
-        rng, at = random.Random(1), lambda x: expressions.value(operations, m[1], {inputs[0]: x}) % 2**n
-        flip = at(0)
-        mask = at(2**n - 1) ^ flip
-        tried = [*(1 << k for k in range(n)), *(rng.getrandbits(n) for _ in range(TRIALS))]
-        wide = expressions.width_of(inputs[0])
-        if all(at(x) == (x & mask) ^ flip for x in tried) and (wide == n or all(at(x | rng.getrandbits(wide - n) << n) == (x & mask) ^ flip for x in tried)):
-            of = expressions.as_wide(inputs[0], f"%mask{tag}.{changed}", cast := [], n)
-            out[-1:] = [*cast, f"  %mask{tag}.{changed} = and i{n} {of}, {mask}", f"  {m[1]} = xor i{n} %mask{tag}.{changed}, {flip}"]
-            changed += 1
     return before + "\n".join(out) + "\n" + after, changed
+
+
+def mask(expressions, v, n, ends, term, new, cut=()):
+    """The lines of masks() for a value, if there are any. ends: whether it is more than a term of a sum;
+    term: whether it is a sum itself; cut: what to take as its inputs."""
+    operations, inputs = expressions.order(v, cut)
+    if len(inputs) == 2 and len(operations) >= LEAST_BITWISE and all(expressions.width_of(w) == n for w in inputs) and (how := bitwise(expressions, v, n, cut)):
+        made, prefix = [], f"%bits{new}"
+        for number, (name, a, b) in enumerate(how):
+            names = [inputs[x] if isinstance(x, int) else x.format(prefix) if isinstance(x, str) else x for x in (a, b)]
+            made.append(f"  {v if number == len(how) - 1 else f'{prefix}.{number}'} = {name} i{n} {names[0]}, {names[1]}")
+        return made
+    rng = random.Random(1)
+    if 1 < len(inputs) <= 4 and len(operations) >= LEAST_FEW and ends:  # all but one may cancel out
+        counts = [w for w in inputs if expressions.depends(v, [w])]
+        if len(counts) == 1 and expressions.width_of(counts[0]) == n:
+            x, others = counts[0], [w for w in inputs if w != counts[0]]
+            at = lambda a: expressions.value(operations, v, {x: a, **{w: rng.getrandbits(expressions.width_of(w)) for w in others}}) % 2**n
+            flip = at(0)
+            bits = at(2**n - 1) ^ flip
+            if all(at(a) == (a & bits) ^ flip for a in [*(1 << k for k in range(n)), *(rng.getrandbits(n) for _ in range(TRIALS))]):
+                return [f"  %mask{new} = and i{n} {x}, {bits}", f"  {v} = xor i{n} %mask{new}, {flip}"]
+        return None
+    if len(inputs) != 1 or term or len(operations) < (2 if any("@llvm.fsh" in expressions.definitions[w] for w in operations) else 5) or expressions.width_of(inputs[0]) < n:
+        return None
+    at = lambda x: expressions.value(operations, v, {inputs[0]: x}) % 2**n
+    flip = at(0)
+    bits = at(2**n - 1) ^ flip
+    tried = [*(1 << k for k in range(n)), *(rng.getrandbits(n) for _ in range(TRIALS))]
+    wide = expressions.width_of(inputs[0])
+    if all(at(x) == (x & bits) ^ flip for x in tried) and (wide == n or all(at(x | rng.getrandbits(wide - n) << n) == (x & bits) ^ flip for x in tried)):
+        of = expressions.as_wide(inputs[0], f"%mask{new}", cast := [], n)
+        return [*cast, f"  %mask{new} = and i{n} {of}, {bits}", f"  {v} = xor i{n} %mask{new}, {flip}"]
+    return None
 
 
 NEAR = 160  # sets of values that a comparison is tried with

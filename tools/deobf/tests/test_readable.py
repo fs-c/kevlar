@@ -6,7 +6,7 @@ import pytest
 from support import function
 from test_read import same
 
-from deobf import constants, guesses, hashed, junk, lifetimes, linear, merged, named, parts, plugin, read, show, structs
+from deobf import adders, constants, guesses, hashed, junk, lifetimes, linear, merged, named, parts, plugin, read, show, structs
 
 
 def test_a_table_of_constants_is_in_place_of_its_loads(program):
@@ -786,6 +786,81 @@ def test_sums_that_one_is_chosen_of():
     ir = "\n".join(["define i64 @f(i64 %a, i64 %b) {", "entry:", *lines, "  ret i64 %root", "}", ""])
     out, changed = linear.simplify(ir, "f")
     assert changed and "select i1 %is, i64 5000, i64 6000" in plugin.optimize(out, outline=False)
+
+
+UNUSED = """define i64 @f(i64 %a, i64 %b, ptr %p) {
+entry:
+  br label %loop
+loop:
+  %x = phi i64 [ %a, %entry ], [ %x2, %more ]
+  %y = phi i64 [ %b, %entry ], [ %y2, %more ]
+  %both = and i64 %x, %y
+  %done = icmp eq i64 %both, 0
+  br i1 %done, label %end, label %more
+more:
+  %x2 = xor i64 %x, %y
+  %y2 = shl i64 %both, 1
+  br label %loop
+end:
+  %r = phi i64 [ %b, %loop ]
+  ret i64 %r
+}
+"""
+
+
+def test_a_loop_whose_numbers_nothing_uses_is_left_out():
+    out, changed = adders.unused(UNUSED, "f")
+    text = plugin.optimize(out, outline=False)
+    assert changed == 1 and "ret i64 %b" in text and "br " not in text, text
+    assert adders.unused(UNUSED.replace("[ %b, %loop ]", "[ %x, %loop ]"), "f")[1] == 0  # used
+    assert adders.unused(UNUSED.replace("%both = and i64 %x, %y", "%both = load i64, ptr %p"), "f")[1] == 0  # may wait
+    assert adders.unused(UNUSED.replace("br i1 %done, label %end, label %more", "br label %more"), "f")[1] == 0  # never ends
+
+
+def test_what_is_wide_without_need_is_computed_in_64_bits():
+    ir = """define i16 @f(i64 %a) {
+entry:
+  %w = zext i64 %a to i128
+  %o = or i128 %w, 17716876994014946434
+  %n = and i128 %w, 17716876994014946434
+  %o1 = lshr i128 %o, 48
+  %o2 = trunc i128 %o1 to i16
+  %n1 = lshr i128 %n, 48
+  %n2 = trunc i128 %n1 to i16
+  %r = sub i16 %o2, %n2
+  ret i16 %r
+}
+"""
+    out, changed = parts.narrow(ir, "f")
+    assert changed == 6 and "i128" not in plugin.optimize(out, outline=False), out
+    assert parts.narrow(ir.replace("zext i64 %a to i128", "mul i128 3, 5"), "f")[1] == 0
+
+
+PIECES = """define i64 @f(i64 %a, i64 %c) {
+entry:
+  %v = mul i64 %a, 12345677
+  %w = mul i64 %c, 7654323
+  %o = or i64 %v, OTHER
+  %n = and i64 %v, OTHER
+  %o1 = trunc i64 %o to i32
+  %n1 = trunc i64 %n to i32
+  %low = sub i32 %o1, %n1
+  %o2 = lshr i64 %o, 32
+  %n2 = lshr i64 %n, 32
+  %high = sub i64 %o2, %n2
+  %high1 = shl i64 %high, 32
+  %low1 = zext i32 %low to i64
+  %r = or disjoint i64 %high1, %low1
+  ret i64 %r
+}
+"""
+
+
+def test_an_xor_in_parts_of_what_is_computed_is_one():
+    for other, wanted in (("-729867079694605182", " = xor i64 %v, -729867079694605182"), ("%w", " = xor i64 %w, %v")):
+        text = plugin.optimize(linear.masks(PIECES.replace("OTHER", other), "f")[0], outline=False)
+        assert (wanted in text or " = xor i64 %v, %w" in text) and " or " not in text, text
+    assert linear.masks(PIECES.replace("OTHER", "%w").replace("%high = sub", "%high = add"), "f")[1] == 0
 
 
 def test_a_way_into_a_block_that_brings_a_place_of_the_program():

@@ -323,6 +323,52 @@ def ran(ir, name):
     return before + "\n".join(lines) + "\n" + after, changed
 
 
+def unused(ir, name):
+    """(the IR without the loops that only compute what nothing after them uses, how many). That such a
+    loop ends is taken for granted; one that reads memory may wait for something, and stays."""
+    before, lines, after = split_function(ir, name)
+    blocks = {b: numbers for b, numbers in blocks_of(lines).items() if numbers}
+    ends = {b: next((lines[n] for n in reversed(numbers) if lines[n].strip() and not lines[n].lstrip().startswith(";")), "") for b, numbers in blocks.items()}
+    goes = {b: set(re.findall(r"label %([\w.$-]+)", "\n".join(lines[n] for n in numbers if re.match(r"\s+(br|switch) |\s+i\d+ -?\d+, label ", lines[n])))) for b, numbers in blocks.items()}
+    sources = collections.defaultdict(set)
+    for b, others in goes.items():
+        for other in others:
+            sources[other].add(b)
+    for head in blocks:
+        for latch in sorted(sources[head]):
+            loop, stack = {head}, [latch]
+            while stack:
+                b = stack.pop()
+                if b not in loop:
+                    loop.add(b)
+                    stack += sources[b]
+            exits = {to for b in loop for to in goes[b]} - loop
+            if "entry" in loop or len(exits) != 1 or any(not re.match(r"\s+br ", ends[b]) for b in loop):
+                continue
+            inside = [lines[n] for b in loop for n in blocks[b]]
+            if any(re.search(r"\b(store|load|call|invoke|fence|atomicrmw|cmpxchg)\b", line) for line in inside):
+                continue
+            made = {m[1] for line in inside if (m := re.match(rf"\s+({NAME}) = ", line))}
+            if any(v in made for b, numbers in blocks.items() if b not in loop for n in numbers for v in re.findall(NAME, lines[n])):
+                continue
+            to, moved = exits.pop(), {}
+            for n in blocks[to]:
+                if m := re.match(rf"(\s+{NAME} = phi .*?)(\[ .*)$", lines[n]):
+                    ways = re.findall(r"\[ (.+?), %([\w.$-]+) \]", m[2])
+                    own = {w for w, b in ways if b in loop}
+                    if len(own) != 1:
+                        break
+                    moved[n] = m[1] + ", ".join(f"[ {w}, %{b} ]" for w, b in [*((w, b) for w, b in ways if b not in loop), (own.pop(), head)])
+            else:
+                for n, line in moved.items():
+                    lines[n] = line
+                gone = {n for b in loop for n in blocks[b]}
+                at = min(blocks[head])
+                lines[at] = f"{head}:\n  br label %{to}"
+                return before + "\n".join(line for n, line in enumerate(lines) if n == at or n not in gone) + "\n" + after, 1
+    return ir, 0
+
+
 def goes_through_all(expressions, edge, block, bit, start):
     """Whether a loop ends just after its round for the highest bit, from the one for start."""
     order, inputs = expressions.order(edge[1], (bit,))
