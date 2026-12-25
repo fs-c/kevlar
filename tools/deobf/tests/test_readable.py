@@ -1659,3 +1659,51 @@ def test_a_sum_with_what_a_loop_goes_on_with():
         assert expressions.circular("%z")
     with expressions.assume({"%x": "%a"}):
         assert not expressions.circular("%z")
+
+
+# A record of a byte and what comes after it, which a call before gets the address of alone; both go to the last call, with their size.
+RECORD = """push rbx
+ sub rsp, 0x60
+ mov rbx, rcx
+ mov [rsp + 0x31], rcx
+ lea rcx, [rsp + 0x31]
+ mov edx, 8
+ call other
+ add rbx, rax
+ mov byte ptr [rsp + 0x30], 0x16
+ lea rcx, [rsp + 0x30]
+ mov edx, 9
+ call third
+ add rax, rbx
+ add rsp, 0x60
+ pop rbx
+ ret"""
+TAKES = "".join(function(name, f".rept 30\n add rdx, [rcx]\n .endr\n jmp {name}_2\n{name}_2:\n mov rax, rdx\n ret") for name in ("other", "third"))
+
+
+def test_a_record_of_which_a_call_gets_a_part(program):
+    """From 0x11c80 and 0x13e5: the first byte was a local of its own, or one that overlaps the rest, and what is written to it was lost."""
+    p = program(function("f", RECORD) + TAKES)
+    text = p.shown("f")
+    assert len(re.findall(r"^ +u8 local_\w+\[", text, re.M)) == 1 and "[0] = 0x16;" in text and "[1], 8)" in text, text
+    assert "at_entry" not in text, text  # the buffer ends where rbx is saved
+    same(p, "f")
+
+
+def test_one_buffer_of_two_that_overlap():
+    ir = f"""@uninitialized = external constant [0 x i8]
+declare i64 @sub_10(...)
+define void @f() {{
+entry:
+  %frame = alloca [{locals.FRAME + locals.ABOVE} x i8], align 16
+  %local_a7 = alloca [32 x i8], align 16
+  call void @llvm.memcpy.p0.p0.i64(ptr align 16 %local_a7, ptr align 1 @uninitialized, i64 32, i1 false)
+  %all = getelementptr i8, ptr %frame, i64 {locals.FRAME - 0xa8}
+  %n = ptrtoint ptr %local_a7 to i64
+  store i64 %n, ptr @uninitialized
+  %r = call i64 (...) @sub_10(ptr %all, i64 33)
+  ret void
+}}
+"""
+    out, _ = locals.split(ir, "f", read.RSP)
+    assert "%local_a7 = getelementptr i8, ptr %local_a8, i64 1" in out and "%local_a7 = alloca" not in out and "%local_a8 = alloca [33 x i8]" in out, out

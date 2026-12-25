@@ -522,7 +522,7 @@ def consistent(start, name, callees=None, image=None):
     facts, buffers, corrected, pointed = {}, [], set(), set()
     # Names that stay the same: LLVM counts those without one anew.
     start = re.sub(r"^(\d+):", r"n.\1:", re.sub(r"%(\d+)\b", r"%n.\1", start), flags=re.M)
-    watch = locals.watched(start, name, RSP)
+    watch, saved = locals.watched(start, name, RSP), locals.saved_at(start, name, RSP)
     for number in range(ATTEMPTS):
         presumed, doubts = {}, locals.Doubts(facts)
         ir = settle(locals.known(start, name, facts, buffers, watch, pointed), name, presumed, (), doubts, callees, image)
@@ -531,7 +531,7 @@ def consistent(start, name, callees=None, image=None):
         pointed |= locals.pointed_to(locals.split_function(ir, name)[1], RSP)
         if apart:
             ir = settle(plugin.optimize(ir, outline=False), name, presumed, (), doubts, callees, image)
-        found, buffers = buffers, locals.joined([*buffers, *locals.buffers_of(ir, name)])
+        found, buffers = buffers, [(first, next((at for at in saved if first < at < last), last)) for first, last in locals.joined([*buffers, *locals.buffers_of(ir, name)])]
         ir, wrong = locals.verdicts(ir, name, facts, watch, doubts)
         # One that comes to another place, now that more is known, is there; one that does so again is taken to vary.
         fixed = {key: wrong[key] if key in wrong and key not in corrected else None if key in wrong else offset for key, offset in facts.items()}

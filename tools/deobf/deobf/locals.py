@@ -32,6 +32,7 @@ from .semantics import CALLEE_SAVED, GENERAL, XMM
 SERIAL = itertools.count()  # for names that no step before gave
 DEFINITION = re.compile(r"^\s+(%[\w.$-]+) = (.*)$")
 FRAME = 0x10000  # bytes below rsp at the entry: what is further down is not taken to be of the stack
+MOST_BEHIND = 0x1000  # bytes that a number after the address of a local is taken to be the size of
 ABOVE = 0x28  # and above it: the return address, and where a function may save its arguments
 STACK = ("%frame", "%scratch")  # both with offsets from rsp at the entry - FRAME
 MARK = "  call void @touches_locals(ptr %frame)"
@@ -726,6 +727,24 @@ def reloads(ir, name, rsp):
 KEPT = {number for number, register in enumerate((*GENERAL, "rsp", "gs", *XMM)) if register in CALLEE_SAVED} | {RETURN}  # what a function saves
 
 
+def is_saved(e):
+    """Whether what gives a value is that of a register of the caller, or the cookie."""
+    return e.startswith("xor ") or bool((r := re.search(r"@at_entry\.\w+\(i64 (\d+)\)", e)) and int(r[1]) in KEPT)
+
+
+def saved_at(ir, name, rsp):
+    """The offsets in %frame where the function saves registers of the caller and the cookie at its start. No buffer goes
+    past one, and these stores are soon gone, as nothing reads them."""
+    lines = split_function(ir, name)[1]
+    addresses, out = Addresses(lines, rsp), set()
+    for line in itertools.takewhile(lambda line: not re.match(r"[\w.$-]+:", line), lines[first_block(lines):]):
+        if (m := re.match(r"\s+store i64 (%[\w.$-]+), ptr (%[\w.$-]+)", line)) and is_saved(addresses.definitions.get(m[1], "")):
+            _, terms, constant = addresses.pointer(m[2])
+            if (at := addresses.of_rsp(terms, constant)) and not at[0] and at[1] < 0:
+                out.add(FRAME + at[1])
+    return sorted(out)
+
+
 def split(ir, name, rsp, last=True):
     """(the IR with buffers that calls get in allocas of their own, how many of them are new); not
     last, addresses of them that are saved stay what to_frame() and reloads() know them as."""
@@ -733,14 +752,14 @@ def split(ir, name, rsp, last=True):
     addresses = Addresses(lines, "\0")
     lines = [part for number, line in enumerate(lines) for part in smaller(line, addresses, number)]
     addresses = Addresses(lines, "\0")
-    given, filled, whole, saved, block = {}, set(), set(), [], "entry"
+    given, least, filled, whole, saved, block = {}, {}, set(), set(), [], "entry"
     for line in lines:
         block = m[1] if (m := re.match(r"([\w.$-]+):", line)) else block
         m = re.match(r"\s+store i\d+ (%[\w.$-]+), ptr (%[\w.$-]+)", line)
         if m and block == "entry":  # the registers of the caller and the cookie: no part of a buffer
             base, terms, offset = addresses.pointer(m[2])
             e = addresses.definitions.get(m[1], "")
-            if base == "%frame" and not terms and (e.startswith("xor ") or (r := re.search(r"@at_entry\.\w+\(i64 (\d+)\)", e)) and int(r[1]) in KEPT):
+            if base == "%frame" and not terms and is_saved(e):
                 saved.append(offset)
         m = re.search(r" call i64 \(\.\.\.\) @\"?([\w.!?$]+)\"?\((.*)\)", line)
         if not m:
@@ -753,6 +772,9 @@ def split(ir, name, rsp, last=True):
                 if m[1] in ("memset", "memcpy", "memmove") and parts[2].split()[-1].isdigit():
                     size = int(parts[2].split()[-1])
                 given[offset] = max(given.get(offset, 0), size)
+                if re.match(r"sub_[0-9a-f]+$", m[1]) and number + 1 < len(parts) and re.match(r"i(32|64) ", parts[number + 1]):  # most likely its size
+                    behind = addresses.integer(parts[number + 1].split()[-1])[1]
+                    least[offset] = max(least.get(offset, 0), behind if behind <= MOST_BEHIND else 0)
                 (filled if m[1] in ("memset", "memcpy", "memmove") else whole).add(offset)
     whole_addresses = Addresses(lines, rsp)
     pointed = {at for at in pointed_to(lines, rsp, [(start, start + size) for start, size in given.items()]) if not any(start <= at < start + max(size, 1) for start, size in given.items())
@@ -762,20 +784,29 @@ def split(ir, name, rsp, last=True):
     parts = {start for start in filled - whole}
     found = [addresses.pointer(m[1]) for line in lines if (m := DEFINITION.match(line)) and m[2].startswith("getelementptr")]
     indexed = {offset for base, terms, offset in found if base == "%frame" and terms}
-    buffers, starts = [], sorted({*(set(given) - parts), *saved, FRAME})
+    buffers, starts = [], sorted({*(set(given) - parts), *(start for _, start, _ in addresses.buffers), *saved, FRAME})
     for number, (start, size) in enumerate(sorted(given.items())):
         # One of a size that is not known goes on to the next, to a saved register or to where rsp was
         # at the entry. What only memset and memcpy get may be a part of one, as where an index goes past it.
         end = next((s for s in starts if s > start), start + 8)
         size = end - start if not size or start in parts and any(start + size <= at < end for at in indexed) else size
+        if not given[start]:  # the saved registers that ended one of a round before are gone by now
+            size = next((last - start for _, first, last in addresses.buffers if first <= start < last), size)
+        size = max(size, min(least.get(start, 0), next(s for s in sorted({*saved, FRAME, FRAME + ABOVE}) if s > start) - start))
         if buffers and start < buffers[-1][1]:
             buffers[-1][1] = max(buffers[-1][1], start + size)
         else:
             buffers.append([start, start + size])
+    # One of a round before that is a part of one now, or that has one in it, is one with it.
+    there = [(start, end) for _, start, end in addresses.buffers]
+    buffers = [b for b in joined([*map(tuple, buffers), *there]) if b not in there or any(b[0] <= start < b[1] for start, _ in buffers)]
+    inside = {v: (b[0], start - b[0]) for v, start, _ in addresses.buffers for b in buffers if b[0] < start < b[1]}
     tag, out_of_frame, ways, first = next(SERIAL), copied_out(lines, addresses), given_by_ways(lines, whole_addresses) if last else {}, []
     out = []
     for line in lines:
         if "@escapes(" in line and last:
+            continue
+        if any(line.startswith(f"  {v} = alloca") or "@uninitialized" in line and f" {v}," in line for v in inside):
             continue
         if "@touches_locals(" in line:
             if out and "@touches_locals(" in out[-1]:
@@ -807,6 +838,7 @@ def split(ir, name, rsp, last=True):
                 line = f"  {m[1]} = getelementptr i8, ptr {p}, i64 {offset - home[0]}"
         out.append(line)
     at = first_block(out)
+    first = [f"  {v} = getelementptr i8, ptr %local_{FRAME - home:x}, i64 {offset}" for v, (home, offset) in inside.items()] + first
     out[at:at] = first  # what the ways of phis are is computed before all blocks that these come from
     old = {(start, end) for _, start, end in addresses.buffers}
     return before + "\n".join(with_buffers(out, buffers, () if last else pointed)) + "\n" + after, sum((start, end) not in old for start, end in buffers)

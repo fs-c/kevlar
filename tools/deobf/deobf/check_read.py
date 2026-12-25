@@ -27,6 +27,7 @@ import argparse
 import bisect
 import collections
 import concurrent.futures
+import itertools
 import json
 import random
 import re
@@ -159,6 +160,16 @@ def fills(run, name, given):
     run.written.update(byte_range(to, size))
 
 
+def passed(run, given, own, written=None):
+    """{number of an argument: the bytes behind it} of what a call gets with its size after it: of the caller's own stack,
+    which is somewhere else in each run. None for a byte that was not written before."""
+    out = {}
+    for n, (at, size) in enumerate(itertools.pairwise(given[:4])):
+        if at in own and at + (size := size & 0xFFFFFFFF) <= own.stop and 0 < size <= PAGE:
+            out[n] = [run.memory.read(run.uc, a) if written is None or a in written else None for a in range(at, at + size)]
+    return out
+
+
 class Callees:
     """What read takes the callees of a function to be."""
 
@@ -186,6 +197,7 @@ class Original(trace.Run):
         super().__init__(known, state, memory, 0)
         self.callees, self.keeps = callees, ()
         self.world, self.calls, self.written, self.resume = world, [], set(), None
+        self.own, self.passed = range(state["rsp"] - FILLED, state["rsp"]), {}  # its frame, and {number of a call: what is behind its arguments}
         self.left_by = None  # (the large.Piece that it is to come back from, the register with its result)
         self.pieces = []  # those of the protector that it is in: (the Reader, where it returns to, rsp after that)
         self.uc.hook_add(UC_HOOK_MEM_WRITE, lambda uc, access, address, size, value, data: self.written.update(byte_range(address, size)))
@@ -254,6 +266,7 @@ class Original(trace.Run):
         self.keeps = lift.REGISTERS if name in reading.HIDDEN else frozenset()
         if name not in reading.HIDDEN:
             self.calls.append((insn.rva, target, self.given(rsp)))
+            self.passed[len(self.calls)] = passed(self, self.calls[-1][2], self.own, self.written)
             fills(self, name, self.calls[-1][2])
         self.resume = struct.unpack("<Q", self.uc.mem_read(rsp, 8))[0], rsp + 8
         self.uc.emu_stop()
@@ -297,6 +310,7 @@ class Original(trace.Run):
                 self.keeps = lift.REGISTERS
             else:
                 self.calls.append((insn.rva, target, self.given(rsp - 8)))
+                self.passed[len(self.calls)] = passed(self, self.calls[-1][2], self.own, self.written)
                 name = self.callees.reader.names.get(to if to in self.image.imports else rva, "").split("!")[-1]
                 fills(self, name, self.calls[-1][2])
             self.resume = self.image.base + back, rsp
@@ -410,6 +424,7 @@ class Written:
         self.starts, self.ran, self.seen = sorted(blocks or ()), set(), set()  # where its blocks start, which of these ran, and code that did
         self.called, self.state, self.world, self.memory = called, state, world, memory
         self.calls, self.results, self.written, self.end, self.steps = [], {}, set(), None, 8 * trace.STEPS  # not optimized, it has more blocks
+        self.passed = {}  # {number of a call: what is behind its arguments}
         self.uc = uc = Uc(UC_ARCH_X86, UC_MODE_64)
         memory.attach(uc)
         for address, data in program["segments"]:
@@ -482,6 +497,7 @@ class Written:
             value = SPECIAL[name[9:]][0]
         elif name not in QUIET:
             self.calls.append((name, given))
+            self.passed[len(self.calls)] = passed(self, given, range(STACK, STACK + 0x100000)) if name.startswith("sub_") else {}
             fills(self, name, given)
             value = self.world.result(len(self.calls))
         value &= (1 << bits) - 1
@@ -522,6 +538,12 @@ def differences(image, names, want, got, results, state, bits=64):
             real = call[2][n]
             if value != real and not (local(value) and real in frame) and not narrower(value, real):
                 out.append(f"argument {n + 1} of call {number + 1}, {name}, is {value:#x}, not {real:#x}")
+        for n, data in got.passed.get(number + 1, {}).items():
+            real = want.passed.get(number + 1, {}).get(n, ())
+            word = lambda of, at: int.from_bytes(bytes(b or 0 for b in of[at : at + 8]), "little")
+            bad = [at for at, (a, b) in enumerate(zip(data, real)) if b is not None and a != b and not any(word(real, k) in frame and local(word(data, k)) for k in range(max(at - 7, 0), at + 1))]
+            if bad:
+                out.append(f"{len(bad)} bytes behind argument {n + 1} of call {number + 1}, {name}, first at {bad[0]:#x}: {data[bad[0]]:#x}, not {real[bad[0]]:#x}")
     if len(want.calls) != len(got.calls):
         out.append(f"{len(got.calls)} calls, not {len(want.calls)}")
     if want.end == got.end == "returned":
@@ -562,7 +584,7 @@ def check(image, path, jumps, entry, runs, seed, directory, printed=False, names
         try:
             printer = show.Printer(ir, f"sub_{entry:x}", image, reader.names)
             printer.strict = True
-            whole, bits = compiled.to_ir(printer.show(), entry, image.base, directory, printer.small_callees(), reader.names)
+            whole, bits = compiled.to_ir(printer.show(), entry, image.base, directory, printer.small_callees(), reader.names, {rva for rva in reader.names if image.is_code(rva)})
         except compiled.Uncompiled as error:
             raise Unchecked(f"what is printed does not compile: {error}") from error
     program, called = build(whole, entry, directory)

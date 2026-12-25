@@ -299,3 +299,25 @@ def test_a_ret_that_is_taken_to_return(program, tmp_path):
     assert reader.returns == [p.symbols["end"]]
     ends, bad = check_read.check(p.image, p.jumps, json.loads(p.jumps.read_text()), p.symbols["f"], 30, 1, tmp_path)
     assert ends["same"] > 10 and not bad, (ends, bad)
+
+
+def test_what_is_in_a_local_that_a_call_gets_with_its_size(program, monkeypatch):
+    p = program(function("f", "sub rsp, 0x48\n mov byte ptr [rsp + 0x30], 5\n mov byte ptr [rsp + 0x31], cl\n lea rcx, [rsp + 0x30]\n mov edx, 2\n call other\n add rsp, 0x48\n ret") + function("other", ".rept 30\n add rdx, [rcx]\n .endr\n jmp more\nmore:\n mov rax, rdx\n ret"))
+    assert not checked(p, "f")[1]
+    was = read.read
+
+    def wrong(*args, **more):
+        reader, ir, presumed = was(*args, **more)
+        assert (changed := re.sub(r"store i8 5,", "store i8 6,", ir)) != ir, ir
+        return reader, changed, presumed
+
+    monkeypatch.setattr(read, "read", wrong)
+    assert "1 bytes behind argument 1 of call 1" in checked(p, "f")[1][0]
+
+
+def test_the_address_of_a_function_with_a_name(program):
+    """From 0x13e5: it was taken to be what is stored there."""
+    from deobf import compiled
+    text = "u64 sub_10(u64 rcx)\n{\n    return rcx == DispatchRead ? 1 : g_Pointer;\n}\n"
+    code, _ = compiled.source(text, 0x10, 0x140000000, names={0x1ECA: "DispatchRead", 0x2A000: "g_Pointer"}, code={0x1ECA})
+    assert "== 0x140001ecaul" in code and "*(u64 *)0x14002a000ul" in code, code

@@ -65,8 +65,9 @@ def left(m):
     return f"at_entry_{kind}({number})" if m[2] == "at_entry" else f"left_by_call_{kind}(0, {number})"
 
 
-def source(text, entry, base, small=(), names=None):
-    """(C that compiles, how many bits the result has). small: callees whose result has 32 bits; names: {rva: name}."""
+def source(text, entry, base, small=(), names=None, code=()):
+    """(C that compiles, how many bits the result has). small: callees whose result has 32 bits; names: {rva: name}, of
+    pointers and, if in `code`, of functions."""
     head, _, body = text.partition("\n{\n")
     signature = head.splitlines()[-1]
     gives = signature.split(" ")[0]
@@ -89,6 +90,8 @@ def source(text, entry, base, small=(), names=None):
         kind, array, rva = declared.get(m[3], (None, False, None))
         if rva is None or m[1]:
             return m[0]
+        if rva in code and m[3] in slots:
+            return f"{base + rva:#x}ul"
         kind = kind if kind in ("u8", "u16", "u32", "u64", "u128", "bool", "NTSTATUS") else "u64"
         if array and body[m.end() : m.end() + 1] == "[":
             return f"{m[2]}(({kind} *){base + rva:#x}ul)"
@@ -104,9 +107,9 @@ def source(text, entry, base, small=(), names=None):
     return "\n".join(out) + "\n", BITS.get(gives, 64)
 
 
-def to_ir(text, entry, base, directory, small=(), names=None):
+def to_ir(text, entry, base, directory, small=(), names=None, code=()):
     """(the IR of what show.py wrote, how many bits the result has)"""
-    code, bits = source(text, entry, base, small, names)
+    code, bits = source(text, entry, base, small, names, code)
     path = directory / f"{entry:x}.c"
     path.write_text(code, encoding="utf-8")
     done = subprocess.run(["clang", "-std=c23", "-O0", "-w", "-Wno-error=int-conversion", "-Wno-error=incompatible-pointer-types", "-fwrapv", "-fno-strict-aliasing", "-ffreestanding", "-fno-builtin", "-fno-stack-protector",
