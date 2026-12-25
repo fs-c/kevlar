@@ -472,6 +472,11 @@ def test_the_time_that_the_kernel_shares(program):
     assert "return SharedUserData->SystemTime;" in p.shown("f", structs=fields)
 
 
+def test_what_nothing_uses_is_not_written():
+    lines = ["    u64 v1 = *(u64 *)r8;", "    u64 v2 = v1 * 3;", "    u8 v3 = rotl9(v2, 1) & 0xff;", "    u64 v4 = f(v1);", "    u64 result = v1;"]
+    assert show.without_unused(lines) == [lines[0], *lines[3:]]
+
+
 def test_a_larger_one_that_has_the_bits_of_both():
     lines = """  %or = or i64 %a, %b
   %a.h = lshr i64 %a, 40

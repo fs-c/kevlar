@@ -1422,13 +1422,27 @@ class Printer:
                 body.append(line)
             elif line[1] in self.labels:
                 body.append(f"{line[2][:-4]}{label(line[1])}:")
-        above, body = hoisted(body)
+        above, body = hoisted(without_unused(body))
         if above and out[-1]:
             out.append("")
         return "\n".join([*out[:-1], *above, "", *body, "}"] if above else [*out, *body, "}"]) + "\n"
 
 
 lift_arguments = ("rcx", "rdx", "r8", "r9")
+
+
+def without_unused(lines):
+    """The lines without variables that nothing uses: what a branch tested whose two ways do the same,
+    of which only one is written. Those that a call gives stay."""
+    uses = collections.Counter(w for line in lines for w in re.findall(r"\w+", line))
+    out = []
+    for line in reversed(lines):
+        m = re.match(r" +(?:bool|[us]\d+) (v\d+) = (.*);$", line)
+        if m and uses[m[1]] == 1 and all(re.match(r"(?:rot[lr]\d+|min|max)$", w) for w in re.findall(r"(\w+)\(", m[2])):
+            uses.subtract(re.findall(r"\w+", line))
+        else:
+            out.append(line)
+    return out[::-1]
 
 
 def hoisted(lines):
