@@ -68,6 +68,9 @@ EXPORTS
     ZwTerminateProcess
     ExEnumHandleTable
     ExfUnblockPushLock
+    PsSuspendProcess
+    PsResumeProcess
+    PsGetContextThread
     PsGetCurrentProcessId
     PsGetCurrentProcess
     PsLookupProcessByProcessId

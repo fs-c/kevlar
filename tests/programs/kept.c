@@ -8,6 +8,7 @@
 #define FAILS(call, error) EXPECT(!(call) && GetLastError() == (error))
 
 enum { PROTECT = 0x222000, REFERENCE = 0x222004, NAME = 0x222008, OPEN = 0x22200C, TAKE = 0x222010, END = 0x222014 };
+enum { INTERRUPT = 0x222018, CALL = 0x22201C, WHERE = 0x222020, PAUSE = 0x222024, RESUME = 0x222028 };
 enum { ANY, A_PROCESS, A_THREAD, A_FILE };
 enum { KERNEL, USER };
 #define READ_MEMORY 0x10
@@ -25,6 +26,8 @@ typedef struct {
 static REQUEST request;
 static HANDLE device;
 static int Secret = 1;
+static volatile int Rounds;
+static volatile SIZE_T called;
 
 static REQUEST* Ask(DWORD code, HANDLE handle, DWORD process, DWORD access) {
     DWORD count = 0;
@@ -53,6 +56,14 @@ static int CanRead(HANDLE process) {
     return 0;
 }
 
+static int RoundsOf(HANDLE process) {
+    int value = 0;
+    EXPECT(ReadProcessMemory(process, (const void*)&Rounds, &value, 4, 0));
+    return value;
+}
+static void Called(SIZE_T context, SIZE_T first, SIZE_T second) { called = context * 100 + first * 10 + second; }
+static DWORD Waits(void* unused) { return SleepEx(INFINITE, 1); }
+
 static PROCESS Start(char* arguments, int inherit) {
     STARTUP startup = { sizeof(STARTUP) };
     PROCESS process;
@@ -64,7 +75,8 @@ void start(void) {
     char waiting[] = "kept.exe waiting", heir[] = "kept.exe heir";
     const char* arguments = GetCommandLineA();
     while (*arguments != ' ' && *arguments) arguments++;
-    if (arguments[0] && arguments[1] == 'w') Sleep(INFINITE);
+    if (arguments[0] && arguments[1] == 'w')
+        for (;;) Rounds++;
     HANDLE inherited = 0;
     DWORD count, code;
     if (arguments[0] && arguments[1] == 'h') {
@@ -116,6 +128,28 @@ void start(void) {
     EXPECT(!request.Status && request.Walked == 1 && CanRead(given));
     FAILS(TerminateProcess(given, 1), 5);
     EXPECT(CloseHandle(given));
+
+    // It interrupts threads: one that runs in the other process, one that waits here, and the one that asks.
+    DWORD id, ownThread = GetCurrentThreadId();
+    HANDLE waiting2 = CreateThread(0, 0, Waits, 0, 0, &id);
+    EXPECT(Ask(INTERRUPT, 0, child.Tid, 0)->Status == 0 && request.Id == child.Tid);
+    EXPECT(Ask(INTERRUPT, 0, id, 0)->Status == 0 && request.Id == id);
+    EXPECT(Ask(INTERRUPT, 0, ownThread, 0)->Status == 0 && request.Id == ownThread);
+    int before = RoundsOf(inherited);
+    while (RoundsOf(inherited) == before) Sleep(0); // it goes on
+    // A routine of the program runs on a thread that waits for such things, and ends its wait.
+    EXPECT(Ask(CALL, (HANDLE)Called, id, 0)->Status == 0 && WaitForSingleObject(waiting2, INFINITE) == 0 && called == 124);
+    EXPECT(GetExitCodeThread(waiting2, &code) && code == 0xC0);
+    // It sees where a thread is, and stops all of a process.
+    SIZE_T image = (SIZE_T)GetModuleHandleA(0);
+    EXPECT(Ask(WHERE, 0, child.Tid, 0)->Status == 0 && (SIZE_T)request.Handle > image && (SIZE_T)request.Handle < image + 0x10000);
+    EXPECT(Ask(PAUSE, 0, child.Pid, 0)->Status == 0);
+    before = RoundsOf(inherited);
+    Sleep(20);
+    EXPECT(RoundsOf(inherited) == before && Ask(INTERRUPT, 0, child.Tid, 0)->Status == 0 && RoundsOf(inherited) == before);
+    EXPECT(Ask(RESUME, 0, child.Pid, 0)->Status == 0);
+    while (RoundsOf(inherited) == before) Sleep(0);
+
     // It closes one of this process, and ends the other.
     EXPECT(Ask(TAKE, inherited, 0, 0)->Status == 0);
     FAILS(CloseHandle(inherited), 6);

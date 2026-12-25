@@ -117,7 +117,8 @@ build/kevlar example.sys --program client.exe --dlls /path/to/system32
 - A handle allows its process what the callbacks of drivers left of the access that was asked for,
   also when it is a duplicate. Drivers can find the object of a program's handle, duplicate it, give
   a program a new one, and walk or change the handle table of a process.
-- Drivers can end a program.
+- Drivers can end or suspend a program, and queue APCs to its threads. A thread stands still while a
+  kernel APC runs as that thread; a user-mode APC runs once the thread waits alertably.
 - Files and registry are those of the drivers: `vfs/` and `vreg/`. `\\.\Name` opens the device of
   a driver, and requests run in its dispatch routine, on the thread that sent them.
 - Programs can start others with `CreateProcess`: files of `vfs/`, and those of the DLL directory
@@ -387,9 +388,8 @@ are (`.clang-format-ignore`). Compiler warnings (`-Wall -Wextra`) are errors unl
 ## Limitations
 
 - Kernel structures and version numbers are those of Windows 11 24H2 (build 26100).
-- There are no interrupts and no IRQLs. Kernel APCs are delivered only to threads of processes
-  in the process table, which run no emulated code of their own; APCs that drivers queue to
-  emulated threads or to user mode stay queued.
+- There are no interrupts and no IRQLs. APCs to threads that a driver created stay queued, and so do
+  user-mode APCs to threads that run no program.
 - Only programs and scenarios send requests to the driver and trigger its process, thread, image
   and object callbacks; minifilter callbacks also see the drivers' own file I/O. Registry and other
   callbacks are recorded but never called.

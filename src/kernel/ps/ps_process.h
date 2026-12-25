@@ -52,6 +52,6 @@ PVOID h_PsReferenceSiloContext(PVOID Object);
 NTSTATUS h_PsGetContextThread(PVOID Thread, PCONTEXT Context, uint8_t PreviousMode);
 NTSTATUS h_ZwQueryInformationThread(HANDLE ThreadHandle, ULONG InfoClass, PVOID Info, ULONG Length, PULONG ReturnLength);
 NTSTATUS h_ZwOpenThread(PHANDLE ThreadHandle, ACCESS_MASK DesiredAccess, PVOID ObjectAttributes, PVOID ClientId);
-NTSTATUS h_ZwSuspendThread(HANDLE ThreadHandle, PULONG PreviousSuspendCount);
-NTSTATUS h_ZwResumeThread(HANDLE ThreadHandle, PULONG PreviousSuspendCount);
+NTSTATUS h_ZwSuspendThread(HANDLE Thread, PULONG PreviousCount);
+NTSTATUS h_ZwResumeThread(HANDLE Thread, PULONG PreviousCount);
 NTSTATUS h_ZwTerminateProcess(HANDLE ProcessHandle, NTSTATUS ExitStatus);

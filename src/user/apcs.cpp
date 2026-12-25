@@ -9,6 +9,7 @@
 struct Apc {
     uint64_t Routine;
     std::array<uint64_t, 4> Arguments;
+    User::BeforeApc Before;
 };
 struct ApcQueue {
     std::deque<Apc> Waiting;
@@ -24,11 +25,11 @@ static HANDLE ArrivalOf(uint64_t Tid) {
     return Queue.Arrived;
 }
 
-bool User::QueueApc(ThreadContext& Thread, uint64_t Routine, const std::array<uint64_t, 4>& Arguments) {
+bool User::QueueApc(ThreadContext& Thread, uint64_t Routine, const std::array<uint64_t, 4>& Arguments, BeforeApc Before) {
     if (!Thread.Running) return false;
     HANDLE Arrived = ArrivalOf(Thread.ThreadId);
     std::lock_guard Guard(QueueLock);
-    Queues[Thread.ThreadId].Waiting.push_back({ Routine, Arguments });
+    Queues[Thread.ThreadId].Waiting.push_back({ Routine, Arguments, std::move(Before) });
     SetEvent(Arrived);
     return true;
 }
@@ -44,9 +45,10 @@ bool User::RunApcs() {
                 if (Queue != Queues.end() && Queue->second.Arrived) ResetEvent(Queue->second.Arrived);
                 return Any;
             }
-            Next = Queue->second.Waiting.front();
+            Next = std::move(Queue->second.Waiting.front());
             Queue->second.Waiting.pop_front();
         }
+        if (Next.Before) Next.Before(Next.Routine, Next.Arguments);
         UnicornEmu::CallGuest(Next.Routine, Next.Arguments);
         if (UnicornEmu::IsLeaving()) return true;
     }

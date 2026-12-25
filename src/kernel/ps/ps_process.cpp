@@ -295,15 +295,16 @@ NTSTATUS h_PsSetCreateProcessNotifyRoutineEx2(uint32_t NotifyType, PVOID NotifyI
     return SetNotifyRoutine(Callbacks::Kind::ProcessNotifyEx, NotifyInformation, Remove);
 }
 
-NTSTATUS h_PsSuspendProcess(void* Process) {
-    Logger::Log("{MAG}\tPsSuspendProcess: process=%p{RESET}\n", Process);
-    return 0;
+// Suspends or resumes the threads of a program. Other processes have no code that runs.
+static NTSTATUS ChangeProcess(const char* Api, uint64_t Eprocess, int (*Change)(ThreadContext*)) {
+    int Threads = 0;
+    for (auto Ctx : UnicornThread::List())
+        if (Ctx->User && Ctx->Running && GetProcessObject(Ctx->ProcessId) == Eprocess && ++Threads) Change(Ctx);
+    Logger::Log("{MAG}\t%s: process=0x%llx, %d threads{RESET}\n", Api, Eprocess, Threads);
+    return STATUS_SUCCESS;
 }
-
-NTSTATUS h_PsResumeProcess(void* Process) {
-    Logger::Log("{MAG}\tPsResumeProcess: process=%p{RESET}\n", Process);
-    return 0;
-}
+NTSTATUS h_PsSuspendProcess(void* Process) { return ChangeProcess("PsSuspendProcess", (uint64_t)Process, UnicornThread::Suspend); }
+NTSTATUS h_PsResumeProcess(void* Process) { return ChangeProcess("PsResumeProcess", (uint64_t)Process, UnicornThread::Resume); }
 
 void* h_PsGetProcessSectionBaseAddress(void* Process) {
     auto Host = UcPtr((_EPROCESS*)Process);
@@ -328,6 +329,17 @@ PVOID h_PsReferenceSiloContext(PVOID Object) { return nullptr; }
 NTSTATUS h_PsGetContextThread(PVOID Thread, PCONTEXT Context, uint8_t PreviousMode) {
     if (auto HostContext = UcPtr(Context)) {
         auto Flags = HostContext->ContextFlags;
+        auto Ctx = UnicornThread::FindByObject((uint64_t)Thread);
+        CONTEXT Found;
+        bool IsProgram = Ctx && Ctx->User && Ctx->Running;
+        if (IsProgram) UnicornThread::Suspend(Ctx);
+        bool Known = IsProgram && UnicornThread::GetContext(Ctx, Found);
+        if (IsProgram) UnicornThread::Resume(Ctx);
+        if (Known) {
+            memcpy(&*HostContext, &Found, sizeof(Found));
+            Logger::Log("{CYN}\tPsGetContextThread: thread=%p, at %s{RESET}\n", Thread, UnicornEmu::DescribeAddress(Found.Rip).c_str());
+            return STATUS_SUCCESS;
+        }
         memset(HostContext, 0, sizeof(*HostContext));
         HostContext->ContextFlags = Flags ? Flags : CONTEXT_FULL;
     }
@@ -422,16 +434,19 @@ NTSTATUS h_ZwOpenThread(PHANDLE ThreadHandle, ACCESS_MASK DesiredAccess, PVOID O
     return h_ObOpenObjectByPointer((PVOID)Object, 0, nullptr, DesiredAccess, 0, 0, ThreadHandle);
 }
 
-static NTSTATUS ReportSuspendCount(const char* Api, HANDLE ThreadHandle, PULONG PreviousSuspendCount) {
-    if (auto HostCount = UcPtr(PreviousSuspendCount)) *HostCount = 0;
-    Gaps::Report(Gaps::Kind::Ignored, Api, Gaps::Text("thread=%p", ThreadHandle));
+static NTSTATUS ChangeThread(const char* Api, HANDLE Handle, PULONG PreviousCount, int (*Change)(ThreadContext*)) {
+    auto Ctx = UnicornThread::FindByObject(ThreadFromHandle(Handle));
+    int Before = 0;
+    if (Ctx && Ctx->User) Before = Change(Ctx);
+    else Gaps::Report(Gaps::Kind::Ignored, Api, Gaps::Text("thread=%p, which is not one of a program", Handle));
+    if (auto HostCount = UcPtr(PreviousCount)) *HostCount = Before;
     return STATUS_SUCCESS;
 }
-NTSTATUS h_ZwSuspendThread(HANDLE ThreadHandle, PULONG PreviousSuspendCount) {
-    return ReportSuspendCount("ZwSuspendThread", ThreadHandle, PreviousSuspendCount);
+NTSTATUS h_ZwSuspendThread(HANDLE Thread, PULONG PreviousCount) {
+    return ChangeThread("ZwSuspendThread", Thread, PreviousCount, UnicornThread::Suspend);
 }
-NTSTATUS h_ZwResumeThread(HANDLE ThreadHandle, PULONG PreviousSuspendCount) {
-    return ReportSuspendCount("ZwResumeThread", ThreadHandle, PreviousSuspendCount);
+NTSTATUS h_ZwResumeThread(HANDLE Thread, PULONG PreviousCount) {
+    return ChangeThread("ZwResumeThread", Thread, PreviousCount, UnicornThread::Resume);
 }
 
 NTSTATUS h_ZwTerminateProcess(HANDLE ProcessHandle, NTSTATUS ExitStatus) {

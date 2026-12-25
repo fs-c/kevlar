@@ -45,12 +45,11 @@ struct ThreadContext {
     std::atomic<bool> Started = false;      // its start routine runs, or did
     std::unique_ptr<CONTEXT> StartContext;  // from SetContext before that
     uint64_t StartArgument = 0;
-    bool User = false;                      // a thread of a program (--program): KpcrAddr is its TEB
-    bool Borrowed = false;                  // runs code for another thread, with its ETHREAD (see RunAsThread)
-    bool ForProgram = false;                // it is one of a program, or runs kernel code that such a thread waits for
-    int Origin = 0;                         // what led to the thread, see Coverage
-    int CallDepth = 0;                      // see UnicornThread::CallDepth
-    std::array<uint64_t, 4> LentStack = {}; // borrowed: what the ETHREAD says about the stack of its own thread
+    bool User = false;       // a thread of a program (--program): KpcrAddr is its TEB
+    bool Borrowed = false;   // runs code for another thread, with its ETHREAD (see RunAsThread)
+    bool ForProgram = false; // it is one of a program, or runs kernel code that such a thread waits for
+    int Origin = 0;          // what led to the thread, see Coverage
+    int CallDepth = 0;       // see UnicornThread::CallDepth
 };
 
 namespace UnicornThread {
@@ -111,11 +110,12 @@ int& CallDepth();
 std::optional<uint64_t> RunAndWait(uint64_t Routine, const std::array<uint64_t, 4>& Args, DWORD TimeoutMs = 30000);
 
 // Runs a guest routine as the thread whose ETHREAD is given, which has no emulated code of its
-// own (a thread of a process in the process table): the routine finds that thread and its
-// process current, as code does that Windows runs in another thread's context, such as APCs.
+// own (a thread of a process in the process table) or is suspended: the routine finds that thread and
+// its process current, as code does that Windows runs in another thread's context, such as APCs.
 // The thread gets a fresh kernel stack, which its KTHREAD then names. Args may be more than
-// four; the rest go on the stack. Waits like RunAndWait.
-std::optional<uint64_t> RunAsThread(uint64_t Ethread, uint64_t Routine, const std::vector<uint64_t>& Args, DWORD TimeoutMs = 30000);
+// four; the rest go on the stack. Waits like RunAndWait; calls Started before that.
+std::optional<uint64_t> RunAsThread(
+    uint64_t Ethread, uint64_t Routine, const std::vector<uint64_t>& Args, DWORD TimeoutMs = 30000, const std::function<void()>& Started = {});
 
 // Asks a thread to stop. Again, if it is about to run code at this moment and misses it.
 void RequestStop(ThreadContext* Ctx);
@@ -124,6 +124,7 @@ bool Terminate(ThreadContext* Ctx, DWORD TimeoutMs = 5000);
 void TerminateAll();
 
 ThreadContext* FindById(uint64_t ThreadId); // also threads that finished
+ThreadContext* FindByObject(uint64_t Ethread);
 std::vector<ThreadContext*> List();
 struct Counts {
     int Total = 0, Running = 0;

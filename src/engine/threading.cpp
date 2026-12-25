@@ -64,11 +64,31 @@ static std::mutex StartLock; // for StartContext and Started
 static uint64_t ThreadStartAddress(const ThreadContext* Ctx);
 
 // InitialStack, StackBase, StackLimit and KernelStack of a KTHREAD.
-static void UseStack(_ETHREAD& Thread, const std::array<uint64_t, 4>& Stack) {
+using Stack = std::array<uint64_t, 4>;
+static void UseStack(_ETHREAD& Thread, const Stack& Stack) {
     Thread.Tcb.InitialStack = (void*)Stack[0];
     Thread.Tcb.StackBase = (void*)Stack[1];
     Thread.Tcb.StackLimit = (void*)Stack[2];
     Thread.Tcb.KernelStack = (void*)Stack[3];
+}
+
+// Several can run code as one thread, an APC during a request for example. The ETHREAD has the stack of
+// the last one of them that still runs, and in the end that of the thread itself.
+struct Loan {
+    Stack Own;
+    std::vector<std::pair<const ThreadContext*, Stack>> Borrowers;
+};
+static std::mutex LoanLock;
+static auto& Loans = *new std::map<uint64_t, Loan>; // by ETHREAD
+
+static void ReturnEthread(const ThreadContext* Ctx) {
+    std::lock_guard Guard(LoanLock);
+    auto It = Loans.find(Ctx->EthreadUcAddr);
+    if (It == Loans.end()) return;
+    auto& Borrowers = It->second.Borrowers;
+    std::erase_if(Borrowers, [&](auto& B) { return B.first == Ctx; });
+    UseStack(*Ctx->EthreadHostPtr, Borrowers.empty() ? It->second.Own : Borrowers.back().second);
+    if (Borrowers.empty()) Loans.erase(It);
 }
 
 // Another thread changed the registers of this one before it started.
@@ -137,7 +157,7 @@ static DWORD WINAPI RunThread(LPVOID Param) {
     if (Ctx->User) User::ThreadEnded(*Ctx);
     Ctx->Outcome = Ok ? "returned" : "stopped";
     Events::Emit("thread_end", Json::Object().Add("outcome", Json::String(Ctx->Outcome.load())));
-    if (Ctx->Borrowed) UseStack(*Ctx->EthreadHostPtr, Ctx->LentStack);
+    if (Ctx->Borrowed) ReturnEthread(Ctx);
     else Ctx->EthreadHostPtr->Tcb.Header.SignalState = 1; // a thread object is signaled once the thread ends
     Ctx->Running = false;
     // A stopped thread may have left anything behind in its engine, a traced one its hook.
@@ -293,10 +313,15 @@ static bool BorrowEthread(ThreadContext* Ctx, uint64_t Ethread) {
     Ctx->Borrowed = true;
     Ctx->ForProgram = TlsContext && TlsContext->ForProgram && TlsContext->EthreadUcAddr == Ethread;
     Ctx->ThreadId = (uint64_t)Thread.Cid.UniqueThread;
-    Ctx->LentStack = { (uint64_t)Thread.Tcb.InitialStack, (uint64_t)Thread.Tcb.StackBase, (uint64_t)Thread.Tcb.StackLimit,
-        (uint64_t)Thread.Tcb.KernelStack };
     uint64_t Top = Ctx->StackBase + Ctx->StackSize;
-    UseStack(Thread, { Top, Top, Ctx->StackBase, Top - 0x108 });
+    Stack New = { Top, Top, Ctx->StackBase, Top - 0x108 };
+    std::lock_guard Guard(LoanLock);
+    auto& Loan = Loans[Ethread];
+    if (Loan.Borrowers.empty())
+        Loan.Own = { (uint64_t)Thread.Tcb.InitialStack, (uint64_t)Thread.Tcb.StackBase, (uint64_t)Thread.Tcb.StackLimit,
+            (uint64_t)Thread.Tcb.KernelStack };
+    Loan.Borrowers.emplace_back(Ctx, New);
+    UseStack(Thread, New);
     return true;
 }
 
@@ -464,8 +489,11 @@ static std::optional<uint64_t> Await(ThreadContext* Ctx, DWORD TimeoutMs) {
     return Ctx->Result.load();
 }
 
-std::optional<uint64_t> UnicornThread::RunAsThread(uint64_t Ethread, uint64_t Routine, const std::vector<uint64_t>& Args, DWORD TimeoutMs) {
-    return Await(Start(Routine, Args, nullptr, Ethread), TimeoutMs);
+std::optional<uint64_t> UnicornThread::RunAsThread(
+    uint64_t Ethread, uint64_t Routine, const std::vector<uint64_t>& Args, DWORD TimeoutMs, const std::function<void()>& Started) {
+    auto Ctx = Start(Routine, Args, nullptr, Ethread);
+    if (Started) Started();
+    return Await(Ctx, TimeoutMs);
 }
 
 void UnicornThread::RequestStop(ThreadContext* Ctx) {
@@ -496,6 +524,12 @@ std::optional<uint64_t> UnicornThread::RunAndWait(uint64_t Routine, const std::a
 std::vector<ThreadContext*> UnicornThread::List() {
     std::lock_guard Guard(ThreadLock);
     return Threads;
+}
+
+ThreadContext* UnicornThread::FindByObject(uint64_t Ethread) {
+    for (auto Ctx : List())
+        if (Ctx->EthreadUcAddr == Ethread) return Ctx;
+    return nullptr;
 }
 
 ThreadContext* UnicornThread::FindById(uint64_t ThreadId) {

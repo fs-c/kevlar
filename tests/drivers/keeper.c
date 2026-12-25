@@ -1,6 +1,6 @@
 // Keeps other programs away from a process, as protection drivers do: it takes rights from new handles, from duplicates,
 // and from those that a new process inherits. It also says what it finds behind a program's handle, hands one out, takes one
-// away, and ends the process. The programs are in tests/programs/kept.c.
+// away, and ends the process. It interrupts threads with APCs, and stops them. The programs are in tests/programs/kept.c.
 #include "ddk.h"
 
 __declspec(dllimport) extern PVOID PsProcessType, PsThreadType, IoFileObjectType; // POBJECT_TYPE
@@ -10,15 +10,19 @@ __declspec(dllimport) NTSTATUS ZwDuplicateObject(HANDLE, HANDLE, HANDLE, HANDLE*
 __declspec(dllimport) NTSTATUS ZwTerminateProcess(HANDLE, NTSTATUS);
 __declspec(dllimport) BOOLEAN ExEnumHandleTable(PVOID, BOOLEAN (*)(PVOID, ULONG64*, HANDLE, PVOID), PVOID, HANDLE*);
 __declspec(dllimport) void ExfUnblockPushLock(PVOID, PVOID);
+__declspec(dllimport) NTSTATUS PsSuspendProcess(PVOID);
+__declspec(dllimport) NTSTATUS PsResumeProcess(PVOID);
+__declspec(dllimport) NTSTATUS PsGetContextThread(PVOID, PVOID, char);
 
 #define PROCESS_VM_READ 0x10
 #define KERNEL_HANDLE 0x200
 
 // FILE_DEVICE_UNKNOWN, METHOD_BUFFERED. In and out: a Request.
 enum { PROTECT = 0x222000, REFERENCE = 0x222004, NAME = 0x222008, OPEN = 0x22200C, TAKE = 0x222010, END = 0x222014 };
+enum { INTERRUPT = 0x222018, CALL = 0x22201C, WHERE = 0x222020, PAUSE = 0x222024, RESUME = 0x222028 };
 typedef struct {
     HANDLE Handle;
-    ULONG Process, Access, Type, Mode; // Type: 1 for a process, 2 for a thread, 3 for a file
+    ULONG Process, Access, Type, Mode; // Type: 1 for a process, 2 for a thread, 3 for a file. INTERRUPT, CALL, WHERE: Process is a thread
     NTSTATUS Status;
     ULONG Id, Granted, Duplicates, Walked;
     WCHAR Name[64];
@@ -66,6 +70,52 @@ static void OnProcess(PVOID process, HANDLE id, UCHAR* info) {
     if (info && Kept) ExEnumHandleTable(table, OnEntry, (PVOID)5, 0);
 }
 
+static ULONG64 Apc[2][12];
+static KEVENT Interrupted;
+static ULONG InterruptedThread;
+static int OnItsStack;
+
+// As the thread, on its kernel stack: KTHREAD.StackLimit at 0x30, StackBase at 0x38.
+static void OnInterrupt(PVOID apc, PVOID* routine, PVOID* context, PVOID* first, PVOID* second) {
+    UCHAR* thread = PsGetCurrentThread();
+    OnItsStack = (UCHAR*)&thread > *(UCHAR**)(thread + 0x30) && (UCHAR*)&thread < *(UCHAR**)(thread + 0x38);
+    InterruptedThread = apc == Apc[0] && !*routine && *second == (PVOID)8 ? (ULONG)(ULONG64)PsGetCurrentThreadId() : 0;
+    KeSetEvent(&Interrupted, 0, 0);
+}
+
+// Comes before the program's routine, and changes an argument.
+static void BeforeCall(PVOID apc, PVOID* routine, PVOID* context, PVOID* first, PVOID* second) {
+    EXPECT(apc == Apc[1] && *routine && *context == (PVOID)1 && *first == (PVOID)2 && *second == (PVOID)3);
+    *second = (PVOID)4;
+}
+
+static void HandleThread(ULONG code, Request* request) {
+    static ULONG64 context[0x4D0 / 8 + 1];
+    ULONG64* aligned = (ULONG64*)(((ULONG64)context + 15) & ~15ULL);
+    LONG64 timeout = -1000000; // 100 ms
+    PVOID thread = 0;
+    EXPECT(PsLookupThreadByThreadId((HANDLE)(ULONG64)request->Process, &thread) == STATUS_SUCCESS);
+    switch (code) {
+    case INTERRUPT:
+        KeInitializeEvent(&Interrupted, 0, 0);
+        KeInitializeApc(Apc[0], thread, 0, OnInterrupt, 0, 0, 0, 0);
+        EXPECT(KeInsertQueueApc(Apc[0], (PVOID)7, (PVOID)8, 0));
+        request->Status = KeWaitForSingleObject(&Interrupted, 0, 0, 0, &timeout);
+        request->Id = InterruptedThread;
+        EXPECT(OnItsStack);
+        break;
+    case CALL:
+        KeInitializeApc(Apc[1], thread, 0, BeforeCall, 0, request->Handle, 1, (PVOID)1);
+        request->Status = KeInsertQueueApc(Apc[1], (PVOID)2, (PVOID)3, 0) ? STATUS_SUCCESS : STATUS_UNSUCCESSFUL;
+        break;
+    case WHERE:
+        *(ULONG*)((UCHAR*)aligned + 0x30) = 0x100001; // ContextFlags: CONTEXT_CONTROL
+        request->Status = PsGetContextThread(thread, aligned, 1);
+        request->Handle = (HANDLE)aligned[0xF8 / 8]; // Rip
+        break;
+    }
+}
+
 static void Handle(ULONG code, Request* request) {
     PVOID types[] = { 0, PsProcessType, PsThreadType, IoFileObjectType }, object = 0;
     HANDLE handle = 0;
@@ -74,6 +124,7 @@ static void Handle(ULONG code, Request* request) {
         UNICODE_STRING Name;
         WCHAR Text[80];
     } name = { 0 };
+    if (code == INTERRUPT || code == CALL || code == WHERE) return HandleThread(code, request);
     if (code != REFERENCE && code != NAME && code != TAKE)
         EXPECT(PsLookupProcessByProcessId((HANDLE)(ULONG64)request->Process, &object) == STATUS_SUCCESS);
     switch (code) {
@@ -94,6 +145,8 @@ static void Handle(ULONG code, Request* request) {
         break;
     case OPEN: request->Status = ObOpenObjectByPointer(object, 0, 0, request->Access, PsProcessType, 0, &request->Handle); break;
     case TAKE: request->Status = ZwDuplicateObject((HANDLE)-1, request->Handle, 0, 0, 0, 0, 1); break; // DUPLICATE_CLOSE_SOURCE
+    case PAUSE: request->Status = PsSuspendProcess(object); break;
+    case RESUME: request->Status = PsResumeProcess(object); break;
     case END:
         EXPECT(ObOpenObjectByPointer(object, KERNEL_HANDLE, 0, 1, PsProcessType, 0, &handle) == STATUS_SUCCESS);
         request->Status = ZwTerminateProcess(handle, 0x77);

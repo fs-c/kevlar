@@ -3,12 +3,14 @@
 #include "base/events.h"
 #include "base/json.h"
 #include "base/logger.h"
+#include "engine/clock.h"
 #include "engine/coverage.h"
 #include "engine/engine.h"
 #include "engine/gaps.h"
 #include "engine/memory.h"
 #include "engine/threading.h"
-#include "nt/ntoskrnl_struct.h"
+#include "nt/common.h"
+#include "user/handlers.h"
 
 #include <atomic>
 #include <cstddef>
@@ -74,29 +76,40 @@ bool Dequeue(uint64_t Apc, _KAPC* ApcHost) {
     return true;
 }
 
-bool IsEmulated(uint64_t Ethread) {
-    for (auto Ctx : UnicornThread::List())
-        if (Ctx->EthreadUcAddr == Ethread) return true;
-    return false;
+// What an APC that leaves its thread's list says. Its memory can be gone once the kernel routine ran.
+struct Content {
+    uint64_t Thread = 0, Kernel = 0;
+    std::array<uint64_t, 4> Normal = {}; // the normal routine and its arguments, which the kernel routine can change
+};
+
+std::optional<Content> Take(uint64_t Apc) {
+    std::lock_guard Guard(Lock);
+    auto ApcHost = Host<_KAPC>(Apc);
+    if (!ApcHost || !Dequeue(Apc, ApcHost)) return std::nullopt; // removed in the meantime
+    Content Result{ (uint64_t)ApcHost->Thread, (uint64_t)ApcHost->Reserved[0] };
+    Result.Normal = { (uint64_t)ApcHost->Reserved[2], (uint64_t)ApcHost->NormalContext, (uint64_t)ApcHost->SystemArgument1,
+        (uint64_t)ApcHost->SystemArgument2 };
+    ByRoutine[Result.Kernel].Delivered++;
+    return Result;
 }
 
-void Deliver(uint64_t Apc) {
-    uint64_t Thread, Kernel, Normal, Context, Argument1, Argument2;
-    {
-        std::lock_guard Guard(Lock);
-        auto ApcHost = Host<_KAPC>(Apc);
-        if (!ApcHost || !Dequeue(Apc, ApcHost)) { // removed in the meantime
-            Pending--;
-            return;
-        }
-        Thread = (uint64_t)ApcHost->Thread;
-        Kernel = (uint64_t)ApcHost->Reserved[0];
-        Normal = (uint64_t)ApcHost->Reserved[2];
-        Context = (uint64_t)ApcHost->NormalContext;
-        Argument1 = (uint64_t)ApcHost->SystemArgument1;
-        Argument2 = (uint64_t)ApcHost->SystemArgument2;
-        ByRoutine[Kernel].Delivered++;
+// Calls KernelRoutine(Apc, &NormalRoutine, &NormalContext, &SystemArgument1, &SystemArgument2) with Run.
+bool RunKernelRoutine(uint64_t Apc, Content& C, const std::function<std::optional<uint64_t>(const std::vector<uint64_t>&)>& Run) {
+    uint64_t Block = UnicornMem::AllocatePool(UnicornEmu::PrimaryEngine, sizeof(C.Normal));
+    if (auto BlockHost = Host<uint64_t>(Block)) memcpy(BlockHost, C.Normal.data(), sizeof(C.Normal));
+    auto Result = Run({ Apc, Block, Block + 8, Block + 16, Block + 24 });
+    if (auto BlockHost = Host<uint64_t>(Block)) memcpy(C.Normal.data(), BlockHost, sizeof(C.Normal));
+    UnicornMem::FreePool(UnicornEmu::PrimaryEngine, Block);
+    return Result.has_value();
+}
+
+void Deliver(uint64_t Apc, std::unique_ptr<GuestClock::Working> Preparing) {
+    auto Taken = Take(Apc);
+    if (!Taken) {
+        Pending--;
+        return;
     }
+    uint64_t Thread = Taken->Thread, Kernel = Taken->Kernel, Normal = Taken->Normal[0];
     auto ThreadHost = Host<_ETHREAD>(Thread);
     uint64_t Tid = ThreadHost ? (uint64_t)ThreadHost->Cid.UniqueThread : 0;
     Logger::MarkThreadStart("APC delivery");
@@ -104,15 +117,15 @@ void Deliver(uint64_t Apc) {
     Logger::Log("{MAG}Delivering APC 0x%llx to thread %llu: kernel routine %s, normal routine %s{RESET}\n", Apc, Tid,
         UnicornEmu::DescribeAddress(Kernel).c_str(), Normal ? UnicornEmu::DescribeAddress(Normal).c_str() : "none");
 
-    // KernelRoutine(Apc, &NormalRoutine, &NormalContext, &SystemArgument1, &SystemArgument2)
-    uint64_t Block = UnicornMem::AllocatePool(UnicornEmu::PrimaryEngine, 0x20);
-    uint64_t Values[4] = { Normal, Context, Argument1, Argument2 };
-    if (auto BlockHost = Host<uint64_t>(Block)) memcpy(BlockHost, Values, sizeof(Values));
-    auto KernelResult = UnicornThread::RunAsThread(Thread, Kernel, { Apc, Block, Block + 8, Block + 16, Block + 24 });
-    if (auto BlockHost = Host<uint64_t>(Block)) memcpy(Values, BlockHost, sizeof(Values));
+    // A thread of a program stands still in the meantime, wherever it is. It can also be waiting in a driver.
+    auto Program = UnicornThread::FindByObject(Thread);
+    if (Program) UnicornThread::Suspend(Program);
+    auto& Values = Taken->Normal;
+    bool KernelResult = RunKernelRoutine(
+        Apc, *Taken, [&](auto& Args) { return UnicornThread::RunAsThread(Thread, Kernel, Args, 30000, [&] { Preparing.reset(); }); });
     std::optional<uint64_t> NormalResult;
     if (KernelResult && Values[0]) NormalResult = UnicornThread::RunAsThread(Thread, Values[0], { Values[1], Values[2], Values[3] });
-    UnicornMem::FreePool(UnicornEmu::PrimaryEngine, Block);
+    if (Program) UnicornThread::Resume(Program);
 
     const char* Outcome = !KernelResult                ? "kernel routine did not return"
                           : Values[0] && !NormalResult ? "normal routine did not return"
@@ -164,9 +177,24 @@ BOOLEAN h_KeInsertQueueApc(_KAPC* Apc, void* SystemArgument1, void* SystemArgume
         ByRoutine[Kernel].Queued++;
     }
     uint64_t Tid = (uint64_t)ThreadHost->Cid.UniqueThread;
-    const char* Problem = Mode                 ? "user-mode APCs are not delivered: there is no user mode"
-                          : IsEmulated(Thread) ? "APCs to emulated threads are not delivered yet"
-                                               : nullptr;
+    auto Emulated = UnicornThread::FindByObject(Thread);
+    bool OfProgram = Emulated && Emulated->User;
+    if (Mode && OfProgram) {
+        Logger::Log("{CYN}\tKeInsertQueueApc: user-mode APC %p to thread %llu, for %s{RESET}\n", Apc, Tid,
+            UnicornEmu::DescribeAddress((uint64_t)ApcHost->Reserved[2]).c_str());
+        // Runs on the thread once it waits alertably. The kernel routine comes first, and can cancel it.
+        return User::QueueApc(*Emulated, 0, {}, [Address](uint64_t& Routine, std::array<uint64_t, 4>& Arguments) {
+            auto Taken = Take(Address);
+            if (!Taken) return;
+            bool Ran = !Taken->Kernel ||
+                       RunKernelRoutine(Address, *Taken, [&](auto& Args) { return UnicornThread::RunAsThread(Taken->Thread, Taken->Kernel, Args); });
+            if (Ran) Routine = Taken->Normal[0];
+            Arguments = { Taken->Normal[1], Taken->Normal[2], Taken->Normal[3], 0 };
+        });
+    }
+    const char* Problem = Mode                     ? "the thread runs no program"
+                          : Emulated && !OfProgram ? "APCs to threads that a driver created are not delivered yet"
+                                                   : nullptr;
     if (Problem) {
         {
             std::lock_guard Guard(Lock);
@@ -178,9 +206,9 @@ BOOLEAN h_KeInsertQueueApc(_KAPC* Apc, void* SystemArgument1, void* SystemArgume
     }
     Logger::Log("{CYN}\tKeInsertQueueApc: APC %p to thread %llu, kernel routine %s{RESET}\n", Apc, Tid, UnicornEmu::DescribeAddress(Kernel).c_str());
     Pending++;
-    std::thread([Address, Origin = Coverage::CurrentOrigin()] {
+    std::thread([Address, Origin = Coverage::CurrentOrigin(), Preparing = std::make_unique<GuestClock::Working>()]() mutable {
         Coverage::SetCurrentOrigin(Origin);
-        Deliver(Address);
+        Deliver(Address, std::move(Preparing));
     }).detach();
     return TRUE;
 }

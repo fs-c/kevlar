@@ -106,7 +106,9 @@ uint32_t WaitFor(uint32_t Count, const HANDLE* Handles, bool All, uint32_t Milli
 // The same for waits that end when an APC arrives: it runs, and the result is kUserApc. Count can be 0.
 constexpr uint32_t kUserApc = 0xC0;
 uint32_t WaitAlertably(uint32_t Count, const HANDLE* Handles, bool All, uint32_t Milliseconds);
-bool QueueApc(ThreadContext& Thread, uint64_t Routine, const std::array<uint64_t, 4>& Arguments);
+// Before runs on the thread first and can change what is called: nothing if the routine is 0 then.
+using BeforeApc = std::function<void(uint64_t& Routine, std::array<uint64_t, 4>& Arguments)>;
+bool QueueApc(ThreadContext& Thread, uint64_t Routine, const std::array<uint64_t, 4>& Arguments, BeforeApc Before = {});
 bool RunApcs(); // of the current thread; false if there were none
 void ForgetApcs(uint64_t Tid);
 void WaitForEnd();
