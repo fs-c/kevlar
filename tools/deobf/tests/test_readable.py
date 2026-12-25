@@ -483,6 +483,24 @@ def test_a_condition_that_is_one_bit():  # of %status, with a sign that is taken
     assert linear.one_bit(linear.Expressions(lines, lambda v: True), "%root") == ("set", 64, "%status", "31")
 
 
+def test_an_xor_in_halves():
+    lines = """  %or = or i64 %a, %b
+  %and = and i64 %a, %b
+  %or.h = lshr i64 %or, 32
+  %and.h = lshr i64 %and, 32
+  %h = sub i64 %or.h, %and.h
+  %high = shl i64 %h, 32
+  %or.l = trunc i64 %or to i32
+  %and.l = trunc i64 %and to i32
+  %l = sub i32 %or.l, %and.l
+  %low = zext i32 %l to i64
+  %root = or i64 %high, %low""".splitlines()
+    ir = "\n".join(["define i64 @f(i64 %a, i64 %b) {", "entry:", *lines, "  ret i64 %root", "}", ""])
+    out, changed = linear.masks(ir, "f")
+    assert changed and re.search(r"%root = xor i64 (%a, %b|%b, %a)\n", out)
+    assert not linear.masks(ir.replace("%high = shl i64 %h, 32", "%high = shl i64 %h, 33"), "f")[1]
+
+
 def test_a_limit_that_is_one_of_two():  # not i <= 22, which differs only for i of 22 and a version up to 3
     lines = """  %version = load i32, ptr %p
   %i = load i32, ptr %q

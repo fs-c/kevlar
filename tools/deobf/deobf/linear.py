@@ -25,6 +25,7 @@ TRIALS = 200
 SOLVED = 8  # values for each comparison that is made to hold
 LEAST = 4  # operations that an expression has to have for this to look at it
 LEAST_NARROW = 6  # and one of less than 64 bits
+MOST_OUTCOMES = 4  # of a value that decides where a jump goes
 MOST_MERGED = 2  # phis of one that are looked at by way
 LEAST_LIMITED = 3
 LEAST_ALIKE = 4  # and one that may be another value of it again
@@ -551,6 +552,29 @@ def simplify(ir, name):
     return before + "\n".join(out) + "\n" + after, len(found) + len(limits)
 
 
+LEAST_BITWISE = 5  # operations
+BITWISE = {  # {what it gives for the bits (0, 0), (0, 1), (1, 0), (1, 1) of its two inputs: operations}
+    (0, 0, 0, 1): [("and", 0, 1)], (0, 1, 1, 1): [("or", 0, 1)], (0, 1, 1, 0): [("xor", 0, 1)],
+    (1, 1, 1, 0): [("and", 0, 1), ("xor", "{}.0", "-1")], (1, 0, 0, 0): [("or", 0, 1), ("xor", "{}.0", "-1")], (1, 0, 0, 1): [("xor", 0, 1), ("xor", "{}.0", "-1")],
+    (0, 0, 1, 0): [("xor", 1, "-1"), ("and", 0, "{}.0")], (0, 1, 0, 0): [("xor", 0, "-1"), ("and", "{}.0", 1)],
+    (1, 0, 1, 1): [("xor", 1, "-1"), ("or", 0, "{}.0")], (1, 1, 0, 1): [("xor", 0, "-1"), ("or", "{}.0", 1)],
+}
+
+
+def bitwise(expressions, x, n):
+    """The operations of BITWISE for a value of two others, if every bit of it is the same function of
+    those bits of these, for all values tried, else None."""
+    (operations, (a, b)), ones, rng = expressions.order(x), 2**n - 1, random.Random(1)
+    at = lambda p, q: expressions.value(operations, x, {a: p, b: q}) % 2**n
+    table = tuple(at(p, q) for p in (0, ones) for q in (0, ones))
+    how = BITWISE.get(tuple(t & 1 for t in table))
+    if how is None or any(t not in (0, ones) for t in table):
+        return None
+    pick = lambda p, q: (table[0] & ~p & ~q | table[1] & ~p & q | table[2] & p & ~q | table[3] & p & q) & ones
+    tried = [(1 << k, by) for k in range(n) for by in (0, 1 << k, ones)] + [(0, 1 << k) for k in range(n)] + [(rng.getrandbits(n), rng.getrandbits(n)) for _ in range(TRIALS)]
+    return how if all(at(p, q) == pick(p, q) for p, q in tried) else None
+
+
 def masks(ir, name):
     """(the IR with `x & mask` or `(x & mask) ^ bits` in place of what does that part by part, how many):
     of one value, where each bit of the result is for all values tried what the same bit of it says."""
@@ -562,6 +586,14 @@ def masks(ir, name):
         if not m or expressions.parse(m[1]) is None:
             continue
         (operations, inputs), n = expressions.order(m[1]), int(m[2])
+        if len(inputs) == 2 and len(operations) >= LEAST_BITWISE and all(expressions.width_of(v) == n for v in inputs) and (how := bitwise(expressions, m[1], n)):
+            made, v = [], f"%bits{tag}.{changed}"
+            for number, (name, a, b) in enumerate(how):
+                names = [inputs[x] if isinstance(x, int) else x.format(v) if isinstance(x, str) else x for x in (a, b)]
+                made.append(f"  {m[1] if number == len(how) - 1 else f'{v}.{number}'} = {name} i{n} {names[0]}, {names[1]}")
+            out[-1:] = made
+            changed += 1
+            continue
         if len(inputs) != 1 or len(operations) < (2 if any("@llvm.fsh" in expressions.definitions[v] for v in operations) else 5) or expressions.width_of(inputs[0]) < n:
             continue
         rng, at = random.Random(1), lambda x: expressions.value(operations, m[1], {inputs[0]: x}) % 2**n
@@ -599,12 +631,13 @@ def condition(expressions, x):
     return found and (*found[:2], *(names[v] if isinstance(v, int) else v for v in found[2:]))
 
 
-def one_bit(expressions, x):
-    """("set" or "clear", bits, input, the number of its bit) if that is all that a condition depends on, else None."""
+def telling(expressions, x):
+    """Values for the inputs of a value: random ones, all numbers that it is computed with and their
+    neighbors, and some for each comparison in it that was the same for all of those."""
     operations, inputs = expressions.order(x)
-    rng, same, other = random.Random(1), dict.fromkeys(inputs, -1), dict.fromkeys(inputs, -1)
+    rng = random.Random(1)
     rows, seen = [expressions.values(inputs, rng) for _ in range(TRIALS)], {v: set() for v in operations if v != x and expressions.width_of(v) == 1}
-    numbers = {int(c) for v in operations for c in re.findall(r"(?<![\w%.])-?\d+(?![\w.])", expressions.definitions[v])}
+    numbers = {int(c) for v in operations for c in re.findall(r"(?<![\w%.])-?\d+(?![\w.])", expressions.definitions.get(v, ""))} | {0}
     rows += [{**given, v: (k + by) % 2 ** expressions.width_of(v)} for v in inputs if not expressions.choices(v) for k in numbers for by in (-1, 0, 1) for given in rng.sample(rows, 2)]
     for given in rows[:]:
         found = expressions.values_of(operations, given)
@@ -613,7 +646,44 @@ def one_bit(expressions, x):
     for v, values in seen.items():
         if len(values) == 1 and (given := expressions.flipped(v, *values, rng)):
             rows += [{**row, **given} for row in rows[:8]]
-    for given in rows:
+    return rows
+
+
+def outcomes(expressions, x, fine, homes):
+    """All that a value comes to for the values tried of what it is computed from, or None where that
+    is not only what is `fine`. homes: {phi: its block}: they come from the same block, one after the other."""
+    found = set()
+    for given in telling(expressions, x):
+        found.add(expressions.value(expressions.order(x)[0], x, given))
+        if len(found) > MOST_OUTCOMES or not all(map(fine, found)):
+            break
+    else:
+        return found
+    inputs = expressions.order(x)[1]
+    blocks = collections.Counter(homes[v] for v in inputs if v in homes)
+    for block, _ in blocks.most_common():
+        ways = {v: {source: w for w, source in re.findall(r"\[ ([^\s,]+), %([\w.$-]+) \]", expressions.definitions[v])} for v in inputs if homes.get(v) == block}
+        every, was = set(), expressions.taken
+        for source in next(iter(ways.values())):
+            expressions.taken = {**was, **{v: way[source] for v, way in ways.items()}}
+            expressions.parsed = {v: p for v, p in expressions.parsed.items() if v not in ways}
+            some = outcomes(expressions, x, fine, {v: b for v, b in homes.items() if b != block}) if not any(v in expressions.order(way[source])[1] for v, way in ways.items()) else None
+            every = None if some is None else every | some
+            if every is None or len(every) > MOST_OUTCOMES:
+                every = None
+                break
+        expressions.taken = was
+        expressions.parsed = {v: p for v, p in expressions.parsed.items() if v not in ways}
+        if every:
+            return every
+    return None
+
+
+def one_bit(expressions, x):
+    """("set" or "clear", bits, input, the number of its bit) if that is all that a condition depends on, else None."""
+    operations, inputs = expressions.order(x)
+    same, other = dict.fromkeys(inputs, -1), dict.fromkeys(inputs, -1)
+    for given in telling(expressions, x):
         holds = -expressions.value(operations, x, given)  # as many ones as are looked at, or zeros
         for v in inputs:
             same[v] &= ~(given[v] ^ holds)

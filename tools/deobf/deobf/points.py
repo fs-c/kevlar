@@ -469,6 +469,8 @@ def examine_target(resolver, leader, path, options):
 def carry(old, data):
     """The presumptions of a file that points -o wrote, in data, a newer file of the same code
     from resolve: of the blocks that it has, as main writes them."""
+    if old.get("tried"):  # sites whose targets feedback --read found by trying values
+        data["tried"] = old["tried"]
     if not old.get("presumed_blocks"):
         return data
     leaders = {hex(leader) for leader in data["leaders"]}

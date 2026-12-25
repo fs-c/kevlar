@@ -10,7 +10,8 @@ jump (status "partial"), and lets resolve go on from there; and again, until a r
 nothing new.
 
 With --read, the IR is what read makes of the function, with what it takes for granted: that finds
-more, and is good for reading only. It also shows which jumps are calls: the target is a kernel
+more, and is good for reading only. There the targets are also taken to be what the address comes to
+for many values of what it is computed from, where that is a few places in the code ("tried" in FILE). It also shows which jumps are calls: the target is a kernel
 function, from a pointer in a global or the import table, and the address on top of the stack is one
 in the function, where that returns to.
 
@@ -36,7 +37,7 @@ from pathlib import Path
 
 import pefile
 
-from . import abi, analysis, conditions, lift, plugin, points
+from . import abi, analysis, conditions, lift, linear, locals, plugin, points
 from . import read as reading
 from .image import Image
 from .semantics import IMPORTS
@@ -107,8 +108,15 @@ def look_reading(image, path, rva, names):
     """As look, but of the IR that read makes; and {site: (the RVA of the callee, None for one outside,
     where it returns to)} of the jumps that are calls."""
     jumps = json.loads(path.read_text(encoding="utf-8"))
+    tried = set()
     reader, ir, _ = reading.read(image, path, jumps, rva, names, looking=True)
     definitions = dict(abi.DEFINITION.findall(ir))
+    lines = locals.split_function(ir, f"sub_{rva:x}")[1]
+    expressions, homes, at = linear.Expressions(lines, lambda v: True), {}, "entry"
+    for line in lines:
+        at = m[1] if (m := re.match(r"([\w.$-]+):", line)) else at
+        if m := re.match(r"\s+(%[\w.$-]+) = phi ", line):
+            homes[m[1]] = at
     top, left, called, starts = collections.defaultdict(set), {}, {}, set(image.functions()) | image.helpers()
     for value, site in re.findall(r"@top_of_stack\(i64 (\S+), i64 (\d+)\)", ir):
         top[int(site)].add(value)
@@ -120,9 +128,12 @@ def look_reading(image, path, rva, names):
             called[site] = callees.pop(), back.pop()
             left.setdefault(site, set())
             continue
+        if found is None and value in expressions.definitions and expressions.parse(value):
+            found = linear.outcomes(expressions, value, lambda v: image.is_code(v - image.base), homes)
+            tried |= {site} if found else set()
         known = left.get(site, set())
         left[site] = None if found is None or known is None else known | found
-    return left, len(reader.blocks()), reader.failed, called
+    return left, len(reader.blocks()), reader.failed, called, tried
 
 
 def not_followed(resolver, data):
@@ -178,8 +189,12 @@ def main(argv=None):
         names = {**{at: name for at, name in image.imports.items() if name}, **reading.load_names(args.names)[0]}
         args.output.write_text(args.jumps.read_text(encoding="utf-8"), encoding="utf-8")
         for number in range(1, args.rounds + 1):
-            left, blocks, failed, called = look_reading(image, args.output, args.rva, names) if args.read else (*look(image, args.output, args.rva), {})
-            known = json.loads(args.output.read_text(encoding="utf-8"))["jumps"]
+            left, blocks, failed, called, tried = look_reading(image, args.output, args.rva, names) if args.read else (*look(image, args.output, args.rva), {}, set())
+            data = json.loads(args.output.read_text(encoding="utf-8"))
+            known = data["jumps"]
+            if tried - set(data.get("tried", ())):
+                data["tried"] = sorted(tried | set(data.get("tried", ())))
+                args.output.write_text(json.dumps(data, indent=1), encoding="utf-8")
             found = {}
             for site, (callee, back) in sorted(called.items()):
                 left.pop(site)

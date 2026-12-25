@@ -355,7 +355,7 @@ def settle(ir, name, presumed, spare, doubts=None, callees=None, image=None):
     steps = (lambda ir: locals.to_frame(ir, name, RSP, doubts), lambda ir: locals.reloads(ir, name, RSP), lambda ir: parts.joined(ir, name), lambda ir: parts.doubled(ir, name),
              lambda ir: sets.conditions(ir, name), lambda ir: junk.tests(ir, name, presumed, spare), lambda ir: tables.choices(ir, name),
              lambda ir: calls.apart(ir, name, callees or {}), lambda ir: adders.sums(ir, name),
-             lambda ir: adders.copies(ir, name), lambda ir: adders.shuffled(ir, name), lambda ir: linear.simplify(ir, name),
+             lambda ir: adders.copies(ir, name), lambda ir: adders.shuffled(ir, name), lambda ir: linear.simplify(ir, name), lambda ir: linear.masks(ir, name),
              lambda ir: adders.counted(ir, name), *((lambda ir: constants.loads(ir, name, image),) if image else ()))
     for _ in range(ROUNDS):
         ir = run(ir, steps * ROUNDS, len(steps))
@@ -478,6 +478,8 @@ def assumptions(entry, reader, ir, presumed):
         out.append((f"{len(several)} branches always go one way: the same with several inputs, for which far fewer values were tried", several))
     if blocks := [b.replace("b_", "0x") for b in presumed if b != junk.RESULT]:
         out.append((f"tests in {len(blocks)} blocks fail: they are of a hash of what a register or the stack is left with (a rule of thumb)", blocks))
+    if sites := [hex(site) for site in reader.jumps.get("tried", ()) if site in {reader.resolver.blocks[leader].site for leader in reader.jumps_here()}]:
+        out.append((f"{len(sites)} jumps go only where they went for the values tried of what the address is computed from", sites))
     if junk.RESULT in presumed:
         out.append(("the result is one byte, and what is above it is what a register is left with", []))
     if re.search(r"call i64 \(\.\.\.\) @", ir):

@@ -483,6 +483,11 @@ round 1: 3 blocks, 0 not lifted, 0 jumps open, 0 with new targets
 round 1: resolve went on: 22 new blocks
 ```
 
+The other thing is an address that is computed with hashes, of which nothing depends on what they
+are of: `x < 2 ? 0x1dc1bc3 + x * (x - 1) * y : 0x1dc3e83`. With `--read`, `feedback` computes it for
+many values of what it is made from. If all that comes out is up to four places in the code, the jump
+goes to those. Their sites are in the file as `"tried"`, and `read` says so above the function.
+
 0xaced looked like 3 blocks, and has more than 145. The targets rest on what `read` takes for
 granted, so the result is for `read`, and not for `lift`. Start from a file of that function alone: in
 one with many entries, what callers of its blocks do not agree on (rsp, mostly) is unknown, and stays so.
