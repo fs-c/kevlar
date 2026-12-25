@@ -243,9 +243,10 @@ class Expressions:
         """The value of a condition, if all values tried of what it is computed from give the same."""
         return next(iter(out)) if len(out := self.outcomes(root)) == 1 else None
 
-    def outcomes(self, root, solved=()):
+    def outcomes(self, root, solved=(), itself=False):
         """What a condition is for some values of what it is computed from. solved: inputs that are also
-        given the values for which comparisons on the way hold, as random ones never are the end of a table."""
+        given the values for which comparisons on the way hold, as random ones never are the end of a table;
+        itself: also those for which root holds, if it is one."""
         operations, found = self.order(root)
         rng, out, whole = random.Random(1), set(), self.compiled(operations, root, found)
         for number in range(TRIALS):
@@ -253,7 +254,7 @@ class Expressions:
             out.add(whole(*(given[v] for v in found)))
             if len(out) > 1:
                 return out
-        equal = [v for v in operations if v != root and re.match(r"icmp (samesign )?(eq|ne) ", self.definitions.get(v, ""))] if solved else []
+        equal = [v for v in operations if (itself or v != root) and re.match(r"icmp (samesign )?(eq|ne) ", self.definitions.get(v, ""))] if solved else []
         number = lambda o, values: values[o] if o.startswith("%") else int(o) if re.fullmatch(r"-?\d+", o) else 0
         tests = []  # (its operands, bits, inputs, those to change, a function of its inputs, what that gives where both are equal)
         for v in equal:
@@ -339,9 +340,32 @@ class Expressions:
             seen.add(self.value(operations, v, given))
         return len(seen) == 1
 
-    def flipped(self, v, value, rng):
+    def turned(self, operations, inputs, tried, cut=()):
+        """More values of the inputs, next to those tried: some for each comparison on the way that all of these
+        leave the same, which make it differ, as `n == 5` hardly ever holds for random ones. None where a
+        comparison may differ, but no such values are found: then what was tried says too little."""
+        compared = [v for v in operations if self.definitions.get(v, "").startswith("icmp")]
+        if not compared:
+            return []
+        rng, seen, out = random.Random(1), {v: set() for v in compared}, []
+        for given in tried:
+            every = self.values_of(operations, given)
+            for v in compared:
+                seen[v].add(every[v])
+            if all(len(values) == 2 for values in seen.values()):
+                return []
+        for v, values in seen.items():
+            if len(values) == 1 and not self.random(v) and not self.constant(v):
+                other = self.flipped(v, *values, rng, cut)
+                if other is None:
+                    return None
+                rows = [{w: rng.getrandbits(self.width_of(w)) for w in inputs} for _ in range(8)]
+                out += [{**row, **other} for row in rows]
+        return out
+
+    def flipped(self, v, value, rng, cut=()):
         """Values of the inputs of a comparison that make it differ from a value, or None."""
-        operations, inputs = self.order(v)
+        operations, inputs = self.order(v, cut)
         numbers = {int(c) for w in operations for c in re.findall(r"(?<![\w%.])-?\d+(?![\w.])", self.definitions[w])}
         special = sorted({m + by for k in (0, 2**63, *numbers) for m in (k, -k) for by in (-2, -1, 0, 1, 2)})
         for number in range(TRIALS * 2):
@@ -358,8 +382,8 @@ class Expressions:
         """Whether a value changes with some of its inputs, the others being the same."""
         operations, inputs = self.order(v)
         rng = random.Random(1)
-        for number in range(TRIALS):
-            given = self.values(inputs, rng)
+        tried = [self.values(inputs, rng) for _ in range(TRIALS)]
+        for given in [*tried, *(self.turned(operations, inputs, tried) or ())]:
             other = self.values(inputs, rng)
             if self.value(operations, v, given) != self.value(operations, v, {**given, **{w: other[w] for w in on}}):
                 return True
@@ -611,7 +635,8 @@ def bitwise(expressions, x, n, inputs=()):
     for table, how in BITWISE.items():
         pick = lambda p, q: sum(bit * w for bit, w in zip(table, (~p & ~q & ones, ~p & q & ones, p & ~q & ones, p & q)))
         if all(at(p & can[0], q & can[1]) == pick(p & can[0], q & can[1]) for p, q in tried):
-            return how
+            turned = expressions.turned(operations, (a, b), [{a: p & can[0], b: q & can[1]} for p, q in tried], inputs)
+            return how if turned is not None and all(at(row[a] & can[0], row[b] & can[1]) == pick(row[a] & can[0], row[b] & can[1]) for row in turned) else None
     return None
 
 
@@ -706,6 +731,12 @@ def mask(expressions, v, n, ends, term, new, cut=()):
             made.append(f"  {v if number == len(how) - 1 else f'{prefix}.{number}'} = {name} i{n} {names[0]}, {names[1]}")
         return made
     rng = random.Random(1)
+
+    def also(x):
+        """Whether it is so, too, where comparisons on the way are what they seldom are."""
+        turned = expressions.turned(operations, inputs, [{w: rng.getrandbits(expressions.width_of(w)) for w in inputs} for _ in range(TRIALS)], cut)
+        return turned is not None and all(expressions.value(operations, v, row) % 2**n == (row[x] & bits) ^ flip for row in turned)
+
     if 1 < len(inputs) <= 4 and len(operations) >= LEAST_FEW and ends:  # all but one may cancel out
         counts = [w for w in inputs if expressions.depends(v, [w])]
         if len(counts) == 1 and expressions.width_of(counts[0]) == n:
@@ -713,7 +744,7 @@ def mask(expressions, v, n, ends, term, new, cut=()):
             at = lambda a: expressions.value(operations, v, {x: a, **{w: rng.getrandbits(expressions.width_of(w)) for w in others}}) % 2**n
             flip = at(0)
             bits = at(2**n - 1) ^ flip
-            if all(at(a) == (a & bits) ^ flip for a in [*(1 << k for k in range(n)), *(rng.getrandbits(n) for _ in range(TRIALS))]):
+            if all(at(a) == (a & bits) ^ flip for a in [*(1 << k for k in range(n)), *(rng.getrandbits(n) for _ in range(TRIALS))]) and also(x):
                 return [f"  %mask{new} = and i{n} {x}, {bits}", f"  {v} = xor i{n} %mask{new}, {flip}"]
         return None
     if len(inputs) != 1 or term or len(operations) < (2 if any("@llvm.fsh" in expressions.definitions[w] for w in operations) else 5) or expressions.width_of(inputs[0]) < n:
@@ -723,7 +754,7 @@ def mask(expressions, v, n, ends, term, new, cut=()):
     bits = at(2**n - 1) ^ flip
     tried = [*(1 << k for k in range(n)), *(rng.getrandbits(n) for _ in range(TRIALS))]
     wide = expressions.width_of(inputs[0])
-    if all(at(x) == (x & bits) ^ flip for x in tried) and (wide == n or all(at(x | rng.getrandbits(wide - n) << n) == (x & bits) ^ flip for x in tried)):
+    if all(at(x) == (x & bits) ^ flip for x in tried) and (wide == n or all(at(x | rng.getrandbits(wide - n) << n) == (x & bits) ^ flip for x in tried)) and also(inputs[0]):
         of = expressions.as_wide(inputs[0], f"%mask{new}", cast := [], n)
         return [*cast, f"  %mask{new} = and i{n} {of}, {bits}", f"  {v} = xor i{n} %mask{new}, {flip}"]
     return None

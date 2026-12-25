@@ -114,6 +114,23 @@ def test_hash_that_cannot_be_solved_is_searched(program, point):  # x * rol(x, 3
 FUNCTION = "define i64 @sub_1000(i64 %rcx, i64 %rdx, i64 %r8, i64 %r9) {{\nentry:\n{}\n  ret i64 %out\n}}\n"
 
 
+RARE = {"mask": "  %a = and i64 %rcx, 4294967295\n  %is = icmp eq i64 %a, 5\n  %b = select i1 %is, i64 -161, i64 0\n  %c = xor i64 %rcx, 77\n  %d = and i64 %c, 0\n  %e = add i64 %d, 6442457374\n  %out = add i64 %e, %b",
+        "with junk": "  %a = and i64 %rcx, 4294967295\n  %is = icmp eq i64 %a, 5\n  %b = select i1 %is, i64 -161, i64 0\n  %c = add i64 %r9, %rcx\n  %d = sub i64 %c, %r9\n  %e = xor i64 %d, %rcx\n  %f = or i64 %e, 9\n  %out = add i64 %f, %b",
+        "of two": "  %is = icmp eq i64 %rcx, 5\n  %b = select i1 %is, i64 -1, i64 0\n  %c = xor i64 %rcx, -1\n  %d = and i64 %rdx, %c\n  %e = xor i64 %d, -1\n  %f = and i64 %e, -1\n  %g = xor i64 %f, -1\n  %out = xor i64 %g, %b"}
+
+
+@pytest.mark.parametrize("what", RARE)
+def test_a_mask_does_not_hide_a_comparison(tmp_path, what):
+    """`x == 5 ? -161 : 0` is always 0 for random values of x: a function lost `if (n == 5)` by that."""
+    ir = "@ram = external global [0 x i8]\n" + FUNCTION.format(RARE[what])
+    out, _ = linear.masks(ir, "sub_1000")
+    before, after = (linear.Expressions(split.split("entry:\n")[1].split("  ret")[0].splitlines()) for split in (ir, out))
+    for x in (5, 6, 0, 2**32 + 5, 2**64 - 1):
+        given = {"%rcx": x, "%rdx": 0x123456789ABCDEF0, "%r9": 77}
+        wanted, got = (e.value(e.order("%out")[0], "%out", {v: given[v] for v in e.order("%out")[1]}) for e in (before, after))
+        assert got == wanted, hex(x)
+
+
 def test_sum_hidden_in_masks():  # x + y = (x ^ y) + 2 * (x & y), with noise
     body = "  %a = xor i64 %rcx, %rdx\n  %b = and i64 %rcx, %rdx\n  %c = shl i64 %b, 1\n  %d = add i64 %a, %c\n  %e = and i64 %d, %r9\n  %f = or i64 %d, %r9\n  %g = add i64 %e, %f\n  %h = sub i64 %g, %r9\n  %out = add i64 %h, 58"
     ir, changed = linear.simplify(FUNCTION.format(body), "sub_1000")
@@ -574,6 +591,35 @@ no:
     out, _ = junk.tests(ir, "sub_1000", {})
     text = plugin.optimize(out, outline=False)
     assert "ret i64 2" not in text and "load i64" in text, text
+
+
+@pytest.mark.parametrize("flags", [True, False])  # of the comparison, as lahf gives them, or that itself
+def test_comparison_of_a_field_with_what_a_hash_selects(flags):
+    """The junk is only in the number: `field == (test of junk ? junk : N)` asks whether the field is N."""
+    body = """  %l = call i64 @left_by_call.i64(i64 1, i64 7)
+  %a = mul i64 %l, 3935559000370003845
+  %b = lshr i64 %a, 29
+  %c = xor i64 %b, %a
+  %h = mul i64 %c, -7046029254386353131
+  %fails = icmp eq i64 %h, 77
+  %l.t = trunc i64 %l to i32
+  %number = select i1 %fails, i32 %l.t, i32 19088743
+  %field = load i32, ptr @ram, align 1
+  %same = icmp eq i32 %field, %number
+""" + ("""  %flags = select i1 %same, i32 66, i32 2
+  %other = and i32 %l.t, 8
+  %both = or i32 %flags, %other
+  %zf = and i32 %both, 64
+  %is = icmp eq i32 %zf, 0
+  br i1 %is, label %no, label %yes
+""" if flags else "  br i1 %same, label %yes, label %no\n") + """yes:
+  br label %no
+no:
+  %out = phi i64 [ 1, %yes ], [ 2, %entry ]"""
+    ir = "@ram = external global [0 x i8]\ndeclare i64 @left_by_call.i64(i64, i64)\n" + FUNCTION.format(body)
+    out, _ = junk.tests(ir, "sub_1000", {})
+    text = plugin.optimize(out, outline=False)
+    assert "ret i64 2" not in text and "load i32" in text, text
 
 
 def test_sum_under_a_mask():

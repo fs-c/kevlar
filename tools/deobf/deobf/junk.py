@@ -94,8 +94,9 @@ def tests(ir, name, presumed, spare=()):
             presumed.setdefault(block, set()).update(found[1])
             changed += 1
         m = re.match(r"(\s+br i1 )(%\S+)(, .*)$", line)
-        if m and hashes.hashed(m[2], deep=True) and (junk := hashes.meaningless(m[2], deep=True)) and questions.isdisjoint(everywhere.order(m[2])[0]) and (value := expressions.always(m[2])) is not None:
-            line = f"{m[1]}{'true' if value else 'false'}{m[3]}"
+        if m and hashes.hashed(m[2], deep=True) and (junk := hashes.meaningless(m[2], deep=True)) and questions.isdisjoint(everywhere.order(m[2])[0]) and len(values := expressions.outcomes(m[2], set(expressions.order(m[2])[1]) - junk, itself=True)) == 1:
+            # What else is compared on the way counts with the values for which that holds: `field == (test of junk ? junk : 0)`.
+            line = f"{m[1]}{'true' if values.pop() else 'false'}{m[3]}"
             presumed.setdefault(block, set()).update(junk)
             changed += 1
         out.append(line)
