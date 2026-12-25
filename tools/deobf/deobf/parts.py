@@ -360,7 +360,9 @@ def cut(ir, name):
     for line in lines:
         m = re.match(rf"\s+({NAME}) = (add|sub|mul|and|or|xor) (?:nuw |nsw |disjoint )*i(16|32|64) (\S+), (\S+)$", line)
         n = m and next((n for n in (8, 16, 32) if needed[m[1]] <= n), 64)
-        if m and 0 < needed[m[1]] and n < int(m[3]) and (len(users[m[1]]) > 1 or any(CONSTANT.match(o) and not -(2 ** (n - 1)) <= int(o) < 2**n for o in m.groups()[3:])):
+        far = m and any(CONSTANT.match(o) and not -(2 ** (n - 1)) <= int(o) < 2**n for o in m.groups()[3:])
+        # LLVM takes back what is done to bitwise operations without such a constant, each time.
+        if m and 0 < needed[m[1]] and n < int(m[3]) and (far or len(users[m[1]]) > 1 and m[2] in ("add", "sub", "mul")):
             p, of = f"%cut{tag}.{changed}", []
             for side, o in enumerate(m.groups()[3:]):
                 if CONSTANT.match(o):

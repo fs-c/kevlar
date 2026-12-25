@@ -172,7 +172,7 @@ def examine(resolver, leader):
         return None
     formula, true_target, node, machine = found
     targets = resolver.sides.get(leader) or resolver.jump_results()[leader][0]
-    if len(targets) != 2 or true_target not in targets:
+    if len(targets) != 2 or len(set(targets)) != 2 or true_target not in targets:  # both ways may go to one place
         return None
     expr = predicates.Expr()
     root = predicates.from_triton(expr, formula, leaf_maker(expr))

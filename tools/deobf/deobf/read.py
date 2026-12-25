@@ -15,6 +15,7 @@ import io
 import json
 import os
 import re
+import tempfile
 import sys
 from pathlib import Path
 
@@ -35,6 +36,7 @@ ARGUMENTS = ("rcx", "rdx", "r8", "r9")
 LOOKS = {"str", "sldt", "sgdt", "sidt"}  # instructions that only read: without use for what they read, they are nothing
 SPECIAL = {"swapgs", "iretq", "syscall", "sysenter", "vmlaunch", "vmresume", "vmrun", "int", "int1", "int3", "into", "ud2"}  # that change more than capstone says
 ARITY = prototypes.ARITY
+LARGEST_OPEN = 200  # blocks of a piece of the protector whose open jumps are looked into
 PATIENCE = 60  # seconds for a piece of the protector, after which one is shown as a call
 CALLEE_PATIENCE = 120  # seconds for what a callee keeps, after which it is taken to follow the calling convention
 STOLEN = 16  # bytes that the protector does itself of a function that it jumps into
@@ -480,8 +482,9 @@ def settle(ir, name, presumed, spare, doubts=None, callees=None, image=None):
              lambda ir: calls.apart(ir, name, callees or {}), lambda ir: merged.phis(ir, name), lambda ir: adders.sums(ir, name),
              lambda ir: adders.copies(ir, name), lambda ir: adders.shuffled(ir, name), lambda ir: linear.simplify(ir, name), lambda ir: linear.masks(ir, name), lambda ir: linear.larger(ir, name), lambda ir: linear.under(ir, name), lambda ir: mixed.chosen(ir, name), lambda ir: mixed.sums(ir, name),
              lambda ir: loops.formulas(ir, name), lambda ir: adders.ran(ir, name), lambda ir: adders.unused(ir, name), lambda ir: adders.counted(ir, name), *((lambda ir: constants.loads(ir, name, image),) if image else ()))
+    seen, idle = set(), set()
     for _ in range(ROUNDS):
-        ir = run(ir, steps * ROUNDS, len(steps))
+        ir = run(ir, steps * ROUNDS, len(steps), seen, idle)
         after = run(ir, (lambda ir: proved.simplify(ir, name),), 2)  # takes long, so only of what the others leave
         if shape(after) == shape(ir):
             break
@@ -507,14 +510,22 @@ def short(ir):
     return re.sub(r"(?<=%)[\w.$-]{100,}|^[\w.$-]{100,}(?=:)", lambda m: names.setdefault(m[0], f"n{next(locals.SERIAL)}.{m[0][-20:].lstrip('.')}"), ir, flags=re.M)
 
 
-def run(ir, steps, most):
-    quiet = 0
+def run(ir, steps, most, seen=None, idle=None):
+    """The IR after steps, up to where the last ones of them, most, give nothing that was not there before:
+    LLVM takes some of what they do back, and does not always write the same sum in the same order."""
+    quiet, now = 0, shape(ir)
+    seen, idle = set() if seen is None else seen, set() if idle is None else idle  # shapes, and (a step, the shape that it had nothing to do in)
+    seen.add(now)
     for step in steps:
-        after, changed = step(ir)
+        after, changed = step(ir) if (step, now) not in idle else (ir, 0)
         if changed:
             after = short(plugin.optimize(after, outline=False))
             after = re.sub(r"(?:tail )?call i1 @llvm\.bitreverse\.i1\(i1 (\S+)\)", r"xor i1 \1, false", after)  # LLVM leaves this
-            changed = shape(after) != shape(ir)  # LLVM may have taken back all that the step did
+            now = shape(after)
+            changed = now not in seen
+            seen.add(now)
+        else:
+            idle.add((step, now))
         ir = after
         quiet = 0 if changed else quiet + 1
         if quiet == most:
@@ -523,9 +534,10 @@ def run(ir, steps, most):
 
 
 def shape(ir):
-    """The IR but for the names of its values."""
+    """The IR but for the names of its values, and for which operand comes first where that makes no difference."""
     names = {}
-    return re.sub(r"%[\w.$-]+", lambda m: names.setdefault(m[0], f"%{len(names)}"), ir)
+    ir = re.sub(r"%[\w.$-]+", lambda m: names.setdefault(m[0], f"%{len(names)}"), ir)
+    return re.sub(r"( = (?:add|mul|and|or|xor) .*?i\d+) (%\d+), (%\d+)$", lambda m: " ".join((m[1], *sorted(m.groups()[1:]))), ir, flags=re.M)
 
 
 def read(image, path, jumps, entry, names, pieces=(), looking=False):
@@ -565,8 +577,12 @@ def fetch(image, driver, resolver, directory, given=()):
                 with contextlib.redirect_stdout(io.StringIO()):
                     resolve.main([str(driver), f"{rva:x}", "--quiet", "--patience", str(PATIENCE), "--json", str(file)])
             jumps = json.loads(file.read_text(encoding="utf-8"))
-            if any(j["status"] not in ("proven", "returns", "import", "pointer") for j in jumps["jumps"].values()) or jumps["failed"]:
+            if jumps["failed"]:
                 continue
+            if any(j["status"] not in ("proven", "returns", "import", "pointer") for j in jumps["jumps"].values()):
+                # Often its opaque predicates keep the way to such a jump from being taken.
+                if len(jumps["leaders"]) > LARGEST_OPEN or not (file := closed(driver, file, rva)):
+                    continue
             found = analysis.load(image, file)
             if not {insn.ops for leader in found.blocks for insn in found.block(leader).insns if insn.mnemonic == "pop"} & set(GENERAL) - set(CALLEE_SAVED):
                 continue  # a function: no compiler restores what callees may change
@@ -578,6 +594,20 @@ def fetch(image, driver, resolver, directory, given=()):
             out.append(file)
             stack.append(found)
     return out
+
+
+def closed(driver, file, rva):
+    """The file of jumps of a piece without open ones, by feedback, or None. What came out is kept beside it."""
+    from . import feedback  # which reads
+
+    out = file.with_suffix(".closed.json")
+    if not out.exists():
+        with contextlib.redirect_stdout(io.StringIO()) as said, tempfile.TemporaryDirectory() as directory:
+            made = Path(directory) / "jumps.json"
+            feedback.main(["--read", "--callee-patience", str(PATIENCE), "--rounds", "3", "-o", str(made), str(driver), str(file), f"{rva:x}"])
+            done = "left open: none" in said.getvalue()  # but for those that read has no way to
+            out.write_text(made.read_text(encoding="utf-8") if done else "null", encoding="utf-8")
+    return out if out.read_text(encoding="utf-8") != "null" else None
 
 
 def load_names(paths):

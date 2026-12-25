@@ -492,6 +492,12 @@ class Expressions:
         self.turning = {}
         return found
 
+    def written(self, root, constant, factors):
+        """Whether a value is computed as this sum already, in as few operations as that takes."""
+        operations, n = self.order(root)[0], self.width_of(root)
+        least = sum((self.width_of(v) != n) + (factor != 1) for v, factor in factors.items()) + max(len(factors) - 1, 0) + (constant != 0)
+        return len(operations) <= least and all(re.match(r"zext |add |sub |or disjoint |(?:mul|shl) .*, -?\d+$", self.definitions[v]) for v in operations)
+
     def size(self, root):
         """How many operations a value takes, with those of the ways of phis that it is of."""
         operations, inputs = self.order(root)
@@ -677,6 +683,7 @@ def simplify(ir, name):
         if v not in found and not v.startswith(("%chain.", "%equal.")) and (how := expressions.limited(v)):
             limits[v] = how
             del SUMS[shape]
+    found = {v: how for v, how in found.items() if v.startswith(("%chain.", "%equal.")) or not expressions.written(v, *how)}
     out = []
     for line in lines:
         m = DEFINITION.match(line)
@@ -783,6 +790,9 @@ def bitwise(expressions, x, n, inputs=()):
     return None
 
 
+UNDER = {}  # {(the shape of an expression, which value in it, what number it is): the number that it is then, or None}
+
+
 def under(ir, name):
     """(the IR with numbers for what is a number where it is chosen, how many): `x == 0 ? f(x) : y`"""
     before, lines, after = split_function(ir, name)
@@ -793,14 +803,17 @@ def under(ir, name):
         arm = m[3 if test[1] == "eq" else 6] if test else ""
         v = test[3] if test else None
         if arm.startswith("%") and arm != v and (order := expressions.order(arm))[0] and v in {*order[0], *order[1]} and expressions.sum(arm) is None:
-            expressions.parsed.pop(v, None)
-            expressions.taken, expressions.taken_width = {v: test[4]}, int(test[2])
-            order = expressions.order(arm)
-            found = {expressions.value(order[0], arm, given) for given in telling(expressions, arm)}
-            expressions.taken, expressions.taken_width = {}, None
-            expressions.parsed.pop(v, None)
-            if len(found) == 1:
-                number = str(to_signed(found.pop(), int(m[5])))
+            shape, names = expressions.shape(arm)
+            if (key := (shape, names.index(v), test[4])) not in UNDER:
+                expressions.parsed.pop(v, None)
+                expressions.taken, expressions.taken_width = {v: test[4]}, int(test[2])
+                order = expressions.order(arm)
+                found = {expressions.value(order[0], arm, given) for given in telling(expressions, arm)}
+                expressions.taken, expressions.taken_width = {}, None
+                expressions.parsed.pop(v, None)
+                UNDER[key] = found.pop() if len(found) == 1 else None
+            if UNDER[key] is not None:
+                number = str(to_signed(UNDER[key], int(m[5])))
                 line = m[1] + (number + m[4] + m[6] if test[1] == "eq" else m[3] + m[4] + number)
                 changed += 1
         out.append(line)

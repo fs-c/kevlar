@@ -1531,3 +1531,53 @@ def test_sums_of_low_bits_are_done_in_those():
     out = plugin.optimize(out, outline=False)
     assert changed and "253403070405" not in out and re.search(r"add i8 %a, -84", out), out
     assert parts.cut(ir.replace("ret i8 %r", "store i64 %sum, ptr @ram\n  ret i8 %r"), "f")[0].count("253403070405") == 1
+
+
+def test_bitwise_operations_of_low_bits_are_left_alone():
+    """LLVM writes them with all bits again, so that no step would ever be the last."""
+    ir = """define i32 @f(i64 %a, i64 %b, i64 %c) {
+  %v = and i64 %a, %b
+  %x = xor i64 %v, %c
+  %y = or i64 %v, %c
+  %x4 = trunc i64 %x to i32
+  %y4 = trunc i64 %y to i32
+  %r = mul i32 %x4, %y4
+  ret i32 %r
+}
+"""
+    assert parts.cut(ir, "f")[1] == 0
+
+
+def test_a_sum_that_is_written_as_one_is_left_alone():
+    """Else simplify writes it anew each time, and LLVM takes it back."""
+    ir = """define i64 @f(i64 %p, i64 %q) {
+entry:
+  %a = trunc i64 %p to i16
+  %b = trunc i64 %q to i48
+  br label %next
+next:
+  %a1 = phi i16 [ %a, %entry ]
+  %b1 = phi i48 [ %b, %entry ]
+  %x = zext i16 %a1 to i64
+  %y1 = zext i48 %b1 to i64
+  %y = shl i64 %y1, 16
+  %r = or disjoint i64 %x, %y
+  ret i64 %r
+}
+"""
+    assert linear.simplify(ir, "f")[1] == 0
+    longer = ir.replace("%r = or disjoint i64 %x, %y", "%r1 = xor i64 %x, %y\n  %r2 = and i64 %x, %y\n  %r3 = shl i64 %r2, 1\n  %r = add i64 %r1, %r3")
+    assert linear.simplify(longer, "f")[1] == 1
+
+
+def test_steps_that_llvm_takes_back_do_not_go_on():
+    """A step whose change is undone, or done in another order, ends."""
+    calls = []
+
+    def swap(ir):
+        calls.append(1)
+        return ir.replace("mul i8 %a, 2", "add i8 %a, %a"), 1
+
+    ir = plugin.optimize("define i8 @f(i8 %a) {\n  %r = shl i8 %a, 1\n  ret i8 %r\n}\n", outline=False)
+    read.run(ir, (swap,) * 50, 1)
+    assert len(calls) <= 2
