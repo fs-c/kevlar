@@ -53,8 +53,8 @@ static void InstallHooks(uc_engine* Uc) {
     AddHook(Uc, "unmapped fetch", UC_HOOK_MEM_FETCH_UNMAPPED, (void*)Hooks::OnMemFetchUnmapped, kEverywhere, 0);
     AddHook(Uc, "unmapped read", UC_HOOK_MEM_READ_UNMAPPED, (void*)Hooks::OnMemReadUnmapped, kEverywhere, 0);
     AddHook(Uc, "unmapped write", UC_HOOK_MEM_WRITE_UNMAPPED, (void*)Hooks::OnMemWriteUnmapped, kEverywhere, 0);
-    // Only where it is needed: all writes to pages with such a hook are slow, also permitted ones.
-    AddHook(Uc, "protected write", UC_HOOK_MEM_WRITE_PROT, (void*)Hooks::OnMemWriteProtected, USER_KUSD_BASE_UC, USER_KUSD_BASE_UC + 0xFFF);
+    AddHook(Uc, "protected write", UC_HOOK_MEM_WRITE_PROT, (void*)Hooks::OnMemWriteProtected, kEverywhere, 0);
+    AddHook(Uc, "protected fetch", UC_HOOK_MEM_FETCH_PROT, (void*)Hooks::OnMemFetchProtected, kEverywhere, 0);
     AddHook(Uc, "interrupt", UC_HOOK_INTR, (void*)Hooks::OnInterrupt, kEverywhere, 0);
     AddHook(Uc, "SYSCALL", UC_HOOK_INSN, (void*)Hooks::OnSyscall, kEverywhere, 0, UC_X86_INS_SYSCALL);
     AddHook(Uc, "IN", UC_HOOK_INSN, (void*)Hooks::OnIn, kEverywhere, 0, UC_X86_INS_IN);
@@ -125,6 +125,7 @@ static uc_engine* OpenEngine() {
     if (Err != UC_ERR_OK) Logger::Log("{RED}Cannot install the TLB hook: %s{RESET}\n", uc_strerror(Err));
 
     uc_mem_map(Uc, SENTINEL_RET_ADDR, 0x1000, UC_PROT_ALL);
+    UnicornMem::SetEngineSpace(Uc, UnicornMem::kSystemSpace);
     return Uc;
 }
 
@@ -197,7 +198,7 @@ uint64_t UnicornEmu::MapRegionPtr(uc_engine* Uc, uint64_t UcAddr, uint64_t Size,
         std::unique_lock Guard(RegionsLock);
         MappedRegions.push_back({ UcAddr, AlignedSize, HostPtr, Name, Perms });
     }
-    UnicornMem::TrackExisting(UcAddr, HostPtr, AlignedSize, Name);
+    UnicornMem::TrackExisting(UcAddr, HostPtr, AlignedSize, Name, Perms & UC_PROT_WRITE ? PAGE_EXECUTE_READWRITE : PAGE_READONLY);
     Logger::Log("{BLU}Mapped '%s' at 0x%llx (size 0x%llx){RESET}\n", Name, UcAddr, AlignedSize);
     return UcAddr;
 }

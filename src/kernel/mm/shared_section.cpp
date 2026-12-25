@@ -4,6 +4,7 @@
 #include "engine/memory.h"
 #include "engine/threading.h"
 #include "env/virtual_fs.h"
+#include "kernel/mm/process_memory.h"
 #include "pe/pe_file.h"
 #include "user/process.h"
 
@@ -76,13 +77,14 @@ std::shared_ptr<Section> FindNamed(const std::wstring& Name) {
 }
 
 // Image views and copy-on-write views are copies, as nobody else sees their changes.
-NTSTATUS MapCopy(const Section& Section, uint64_t& Address, uint64_t Offset, uint64_t Size) {
-    uint64_t Base = User::Current() ? User::AllocatePages(Address, Size)
+NTSTATUS MapCopy(const Section& Section, uint64_t& Address, uint64_t Offset, uint64_t Size, uint32_t Protection) {
+    uint64_t Base = User::Current() ? User::AllocatePages(Address, Size, Section.Image ? PAGE_EXECUTE_WRITECOPY : Protection)
                                     : (Address ? 0 : UnicornMem::AllocatePoolWithTag(UnicornThread::GetCurrentEngine(), Size, 'weiV'));
     auto Host = (uint8_t*)UnicornMem::UcToHost(Base);
     if (!Base || !Host) return Address ? kConflictingAddresses : STATUS_NO_MEMORY;
     memcpy(Host, Section.Host + Offset, Size);
     if (Section.Image) UnicornEmu::RelocateImage(Host, Size, Base);
+    if (Section.Image && User::Current() && !Offset) ProcessMemory::ProtectImage(Base);
     Address = Base;
     return STATUS_SUCCESS;
 }
@@ -157,15 +159,16 @@ std::shared_ptr<Section> SharedSections::Find(const std::wstring& Name) {
 }
 
 NTSTATUS SharedSections::Map(const std::shared_ptr<Section>& Section, uint64_t& Address, uint64_t Offset, uint64_t& Size, uint32_t Protection) {
+    if (!ProcessMemory::IsProtection(Protection)) return STATUS_INVALID_PAGE_PROTECTION;
     if (Offset % kUnit || Address % kUnit) return kMappedAlignment;
     if (Offset >= Section->Size || Size > Section->Size - Offset) return kInvalidViewSize;
     uint64_t Total = Size && !Section->Image ? PAGE_ALIGN_UP(Size) : Section->Size - Offset;
     bool Copies = Section->Image || (Protection & (PAGE_WRITECOPY | PAGE_EXECUTE_WRITECOPY));
     if (Copies) {
-        NTSTATUS Status = MapCopy(*Section, Address, Offset, Total);
+        NTSTATUS Status = MapCopy(*Section, Address, Offset, Total, Protection);
         if (Status != STATUS_SUCCESS) return Status;
     } else if (User::Current()) {
-        uint64_t Base = User::MapPages(Address, Total, Section->Host + Offset);
+        uint64_t Base = User::MapPages(Address, Total, Section->Host + Offset, Protection);
         if (!Base) return Address ? kConflictingAddresses : STATUS_NO_MEMORY;
         Address = Base;
     } else {

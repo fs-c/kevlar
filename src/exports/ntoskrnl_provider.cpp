@@ -418,6 +418,7 @@ void NtoskrnlProvider::Initialize() {
     Provider::AddFuncImpl("ExDeleteResourceLite", h_ExDeleteResourceLite);
     Provider::AddFuncImpl("IoFreeMdl", h_IoFreeMdl);
     Provider::AddFuncImpl("MmProbeAndLockPages", h_MmProbeAndLockPages);
+    Provider::AddFuncImpl("MmProtectMdlSystemAddress", h_MmProtectMdlSystemAddress);
     Provider::AddFuncImpl("MmUnlockPages", h_MmUnlockPages);
     Provider::AddFuncImpl("MmBuildMdlForNonPagedPool", h_MmBuildMdlForNonPagedPool);
     Provider::AddFuncImpl("RtlImageNtHeader", h_RtlImageNtHeader);

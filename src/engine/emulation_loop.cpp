@@ -20,6 +20,7 @@
 // What a hook asked for before it stopped the engine.
 struct HookRequest {
     bool Stop = false;
+    bool Restart = false; // the instruction that the hook was for
     std::optional<GuestException> Exception;
     std::function<bool()> IfUnhandled;
     uint64_t Rsp = 0;
@@ -42,6 +43,12 @@ static thread_local uint64_t TraceCount = 0;
 void UnicornEmu::RaiseAfterHook(uc_engine* Uc, const GuestException& Exception, std::function<bool()> IfUnhandled) {
     Request.Exception = Exception;
     Request.IfUnhandled = std::move(IfUnhandled);
+    Request.Rsp = ReadReg(Uc, UC_X86_REG_RSP);
+    uc_emu_stop(Uc);
+}
+
+void UnicornEmu::RestartAfterHook(uc_engine* Uc) {
+    Request.Restart = true;
     Request.Rsp = ReadReg(Uc, UC_X86_REG_RSP);
     uc_emu_stop(Uc);
 }
@@ -86,10 +93,19 @@ bool UnicornEmu::RunUntilReturn(uc_engine* Uc, uint64_t Rip) {
     for (;;) {
         Request = {};
         if (auto Thread = UnicornThread::GetCurrent(); Thread && Thread->StopRequested) return false;
-        uc_err Err = uc_emu_start(Uc, Rip, SENTINEL_RET_ADDR, 0, 0);
+        uc_err Err;
+        {
+            UnicornMem::GuestCode Running(Uc, true);
+            Err = uc_emu_start(Uc, Rip, SENTINEL_RET_ADDR, 0, 0);
+        }
         if (Request.Stop) return false;
         if (Leaving) {
             if (!ContinuesHere(Uc, Rip)) return false;
+            continue;
+        }
+        if (Request.Restart) {
+            WriteReg(Uc, UC_X86_REG_RSP, Request.Rsp);
+            Rip = ReadReg(Uc, UC_X86_REG_RIP);
             continue;
         }
         if (Err == UC_ERR_INSN_INVALID && !Request.Exception) {
@@ -131,6 +147,7 @@ bool UnicornEmu::RunUntilReturn(uc_engine* Uc, uint64_t Rip) {
         Rip = ReadReg(Uc, UC_X86_REG_RIP);
         if (Err == UC_ERR_OK) {
             if (Rip == SENTINEL_RET_ADDR) return true;
+            if (UnicornMem::WasInterrupted(Uc)) continue;
             if (auto Thread = UnicornThread::GetCurrent(); Thread && Thread->User && Thread->WasSuspended) {
                 UnicornThread::ParkIfSuspended();
                 Rip = ReadReg(Uc, UC_X86_REG_RIP);

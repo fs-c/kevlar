@@ -10,6 +10,7 @@ void ReleaseMdl(uint64_t Mdl);
 PMDL NTAPI h_IoAllocateMdl(IN PVOID VirtualAddress, IN ULONG Length, IN BOOLEAN SecondaryBuffer, IN BOOLEAN ChargeQuota, IN _IRP* Irp);
 void h_IoFreeMdl(PMDL Mdl);
 void h_MmProbeAndLockPages(PMDL Mdl, uint32_t AccessMode, uint32_t Operation);
+NTSTATUS h_MmProtectMdlSystemAddress(PMDL Mdl, ULONG NewProtect);
 void h_MmUnlockPages(PMDL Mdl);
 void h_MmBuildMdlForNonPagedPool(PMDL Mdl);
 PVOID h_MmMapLockedPagesSpecifyCache(

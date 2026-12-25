@@ -61,6 +61,8 @@ struct Process {
     };
     std::mutex MemoryLock;
     uint64_t HeapNext = 0, HeapEnd = 0, PagesNext = 0;
+    uint32_t HeapProtection = PAGE_READWRITE;
+    std::vector<uint64_t> HeapSegments;
     std::unordered_map<uint64_t, Block> Blocks;
     std::multimap<uint64_t, uint64_t> FreeBlocks; // addresses by size
     std::map<uint64_t, Region> Regions, FreeRegions;
@@ -115,11 +117,12 @@ uint64_t PebAddress();
 uint64_t HeapAllocate(uint64_t Size); // zeroed; 0 if there is no room
 bool HeapRelease(uint64_t Address);   // false if it is not a block
 uint64_t HeapSizeOf(uint64_t Address);
-// Zeroed, in units of 64 KB. At Address if it is not 0. 0 on failure.
-uint64_t AllocatePages(uint64_t Address, uint64_t Size);
+void MakeHeapExecutable();
+// Zeroed, at a multiple of 64 KB. At Address if it is not 0. 0 on failure.
+uint64_t AllocatePages(uint64_t Address, uint64_t Size, uint32_t Protection = PAGE_READWRITE);
 bool ReleasePages(uint64_t Base);
 // The same for memory that others see too: Host belongs to the caller, and UnicornMem::Untrack ends it.
-uint64_t MapPages(uint64_t Address, uint64_t Size, uint8_t* Host);
+uint64_t MapPages(uint64_t Address, uint64_t Size, uint8_t* Host, uint32_t Protection);
 // Whether KEVLAR puts things into this range later (heap segments, TEBs and stacks, DLLs), or it is no range for programs.
 bool IsReserved(uint64_t Base, uint64_t Size);
 uint64_t CopyString(const std::string& Text);

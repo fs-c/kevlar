@@ -43,5 +43,13 @@ void start(void) {
     EXPECT(Service("NtAlertThreadByThreadIdEx", self, 0, 0, 0, 0) == 0);
     EXPECT(Service("NtWaitForAlertByThreadId", 0, (SIZE_T)&now, 0, 0, 0) == 0x101);
     EXPECT(Service("NtWaitForAlertByThreadId", 0, (SIZE_T)&now, 0, 0, 0) == 0x102);
+
+    // The page that the system call comes from.
+    void* page = (void*)Call;
+    SIZE_T size = 1;
+    DWORD old = 0;
+    EXPECT(Service("NtProtectVirtualMemory", (void*)-1, (SIZE_T)&page, (SIZE_T)&size, 0x40, (SIZE_T)&old) == 0 && old == 0x20 && size == 0x1000);
+    *(volatile unsigned char*)Call = *(volatile unsigned char*)Call;
+    EXPECT(Service("NtProtectVirtualMemory", (void*)-1, (SIZE_T)&page, (SIZE_T)&size, 0x20, (SIZE_T)&old) == 0 && old == 0x40);
     ExitProcess(42);
 }

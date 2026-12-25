@@ -93,9 +93,9 @@ static DWORD WINAPI RunThread(LPVOID Param) {
     for (int I = 0; I < 4; I++) uc_reg_write(Ctx->Engine, kArgRegisters[I], &Info->Args[I]);
     uint64_t Rsp = Ctx->StackBase + Ctx->StackSize - 0x108;
     uint64_t RetAddr = SENTINEL_RET_ADDR;
-    uc_mem_write(Ctx->Engine, Rsp, &RetAddr, sizeof(RetAddr));
+    UnicornMem::Write(Ctx->Engine, Rsp, &RetAddr, sizeof(RetAddr));
     for (size_t I = 4; I < Info->Args.size() && I < 0x18; I++) // after the return address and the home space
-        uc_mem_write(Ctx->Engine, Rsp + 8 * (I + 1), &Info->Args[I], 8);
+        UnicornMem::Write(Ctx->Engine, Rsp + 8 * (I + 1), &Info->Args[I], 8);
     uc_reg_write(Ctx->Engine, UC_X86_REG_RSP, &Rsp);
     Info->Setup.reset();
 
@@ -181,7 +181,8 @@ static bool CreateStack(ThreadContext* Ctx) {
     auto Host = _aligned_malloc(Ctx->StackSize, 0x1000);
     if (!Host) return false;
     memset(Host, 0, Ctx->StackSize);
-    UnicornMem::TrackExisting(Ctx->StackBase, Host, Ctx->StackSize, "ThreadStack");
+    UnicornMem::TrackExisting(Ctx->StackBase, Host, Ctx->StackSize, "ThreadStack", Ctx->User ? PAGE_READWRITE : PAGE_EXECUTE_READWRITE);
+    if (Ctx->User) return true; // mapped like other memory of programs, whose protection can change
     std::lock_guard Guard(UnicornEmu::UcMapLock);
     uc_err Err = uc_mem_map_ptr(Ctx->Engine, Ctx->StackBase, Ctx->StackSize, UC_PROT_ALL, Host);
     if (Err == UC_ERR_OK) return true;
@@ -193,14 +194,14 @@ static bool CreateStack(ThreadContext* Ctx) {
 static bool CreateKpcr(ThreadContext* Ctx) {
     auto Host = (uint8_t*)_aligned_malloc(kKpcrSize, 0x1000);
     if (!Host) return false;
-    uc_err Err = uc_mem_map_ptr(Ctx->Engine, Ctx->KpcrAddr, kKpcrSize, UC_PROT_ALL, Host);
+    if (Ctx->User) UnicornMem::TrackExisting(Ctx->KpcrAddr, Host, kKpcrSize, "TEB", PAGE_READWRITE);
+    uc_err Err = Ctx->User ? UC_ERR_OK : uc_mem_map_ptr(Ctx->Engine, Ctx->KpcrAddr, kKpcrSize, UC_PROT_ALL, Host);
     if (Err != UC_ERR_OK) {
         Logger::Log("{RED}Thread %llu: cannot map KPCR at 0x%llx: %s{RESET}\n", Ctx->ThreadId, Ctx->KpcrAddr, uc_strerror(Err));
         _aligned_free(Host);
         return false;
     }
     Ctx->KpcrHost = Host;
-    if (Ctx->User) UnicornMem::TrackExisting(Ctx->KpcrAddr, Host, kKpcrSize, "TEB");
     return true;
 }
 

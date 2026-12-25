@@ -30,16 +30,17 @@ inline constexpr size_t kMaxGuestArgs = 16;
 inline uc_engine* CurrentEngine() { return UnicornThread::GetCurrentEngine(); }
 
 // Handlers are called with guest pointers, which can be anything. A pointer to memory that the
-// guest does not have, null included, ends the handler where it is used: the caller gets the
+// guest does not have or cannot read, null included, ends the handler where it is used: the caller gets the
 // access violation that the real function would have caused (hooks_call.cpp, RunHandler).
 struct GuestFault : std::exception {
-    explicit GuestFault(uint64_t Address) : Address(Address) {}
+    explicit GuestFault(uint64_t Address, bool Write = false) : Address(Address), Write(Write) {}
     const char* what() const noexcept override { return "a pointer to memory that the guest does not have"; }
     uint64_t Address;
+    bool Write;
 };
 
 // The host address of the object that a guest pointer names. Null converts to null, but cannot
-// be accessed; neither can elements outside the allocation.
+// be accessed; neither can elements outside the allocation, or on pages that cannot be read.
 template <typename T> class HostPtr {
     static constexpr uint64_t kSize = [] {
         if constexpr (std::is_void_v<T>) return 1;
@@ -49,11 +50,10 @@ template <typename T> class HostPtr {
 public:
     explicit HostPtr(T* Guest) : Guest_((uint64_t)Guest) {
         if (!Guest) return;
-        uint64_t Base, Size;
         void* Host;
-        if (!UnicornMem::FindAllocation(Guest_, Base, Host, Size)) throw GuestFault(Guest_);
-        Left_ = Base + Size - Guest_;
-        Host_ = (T*)((uint8_t*)Host + (Guest_ - Base));
+        Left_ = UnicornMem::Reach(Guest_, UnicornMem::Access::Read, &Host);
+        if (!Left_) throw GuestFault(Guest_);
+        Host_ = (T*)Host;
         At(0);
     }
     HostPtr(const HostPtr& Other) : Guest_(Other.Guest_), Left_(Other.Left_), Host_(Other.Host_) {} // not for variadic functions
@@ -78,33 +78,34 @@ private:
         if (Index >= Left_ / kSize) throw GuestFault(Guest_ + Index * kSize);
         return (T*)((uint8_t*)Host_ + Index * kSize);
     }
-    uint64_t Guest_, Left_ = 0; // bytes to the end of the allocation
+    uint64_t Guest_, Left_ = 0; // bytes to the end of what can be read
     T* Host_ = nullptr;
 };
 template <typename T> HostPtr<T> UcPtr(T* Guest) { return HostPtr<T>(Guest); }
 
-// The host address of Bytes bytes, all of which are there. Null only for no bytes.
-template <typename T> T* UcBuffer(T* Guest, uint64_t Bytes) {
-    uint64_t Address = (uint64_t)Guest, Base, Size;
-    void* Host;
-    bool Found = UnicornMem::FindAllocation(Address, Base, Host, Size);
-    if (!Bytes) return Found ? (T*)((uint8_t*)Host + (Address - Base)) : nullptr;
-    if (!Found) throw GuestFault(Address);
-    if (Bytes > Base + Size - Address) throw GuestFault(Base + Size);
-    return (T*)((uint8_t*)Host + (Address - Base));
+// The host address of Bytes bytes, all of which are there and allow the access. Null only for no bytes.
+template <typename T> T* UcBuffer(T* Guest, uint64_t Bytes, UnicornMem::Access Type = UnicornMem::Access::Read) {
+    uint64_t Address = (uint64_t)Guest;
+    void* Host = nullptr;
+    uint64_t Left = UnicornMem::Reach(Address, Type, &Host);
+    if (Bytes > Left) throw GuestFault(Address + Left, Type == UnicornMem::Access::Write);
+    return (T*)Host;
 }
+// For handlers that write there: read-only memory is not enough.
+template <typename T> T* UcOutput(T* Guest, uint64_t Bytes) { return UcBuffer(Guest, Bytes, UnicornMem::Access::Write); }
 
 // A guest string up to its terminator, or up to Limit characters. The view shows guest memory,
 // where the terminator follows it.
 template <typename Char> std::basic_string_view<std::remove_const_t<Char>> UcString(Char* Guest, uint64_t Limit = ~0ULL) {
     if (!Limit) return {};
-    uint64_t Address = (uint64_t)Guest, Base, Size;
+    uint64_t Address = (uint64_t)Guest;
     void* Start;
-    if (!UnicornMem::FindAllocation(Address, Base, Start, Size)) throw GuestFault(Address);
-    auto Host = (const std::remove_const_t<Char>*)((uint8_t*)Start + (Address - Base));
-    uint64_t Room = (Base + Size - Address) / sizeof(Char), Length = 0;
+    uint64_t Left = UnicornMem::Reach(Address, UnicornMem::Access::Read, &Start);
+    if (!Left) throw GuestFault(Address);
+    auto Host = (const std::remove_const_t<Char>*)Start;
+    uint64_t Room = Left / sizeof(Char), Length = 0;
     while (Length < Limit && Length < Room && Host[Length]) Length++;
-    if (Length == Room && Length < Limit) throw GuestFault(Base + Size);
+    if (Length == Room && Length < Limit) throw GuestFault(Address + Left);
     return { Host, Length };
 }
 

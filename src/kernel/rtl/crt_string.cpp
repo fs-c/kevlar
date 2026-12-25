@@ -68,6 +68,8 @@ void h_ProbeForRead(void* Address, size_t Len, ULONG Align) {
 }
 void h_ProbeForWrite(void* Address, size_t Len, ULONG Align) {
     Logger::Log("{CYN}\tProbeForWrite -> {%llx}(len: %d) align: %d{RESET}\n", Address, Len, Align);
+    uint64_t Allowed = UnicornMem::Allowed((uint64_t)Address, Len, UnicornMem::Access::Write);
+    if (Allowed < Len) throw GuestFault((uint64_t)Address + Allowed, true);
 }
 
 int h__wcsnicmp(const wchar_t* Str1, const wchar_t* Str2, uint64_t Count) {

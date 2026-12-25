@@ -1,4 +1,5 @@
 #include "nt/common.h"
+#include "engine/gaps.h"
 #include "kernel/mm/mm_mdl.h"
 #include "kernel/mm/physical_memory.h"
 #include "kernel/ps/ps_process.h"
@@ -20,6 +21,8 @@ typedef ULONG_PTR PfnNumber, *PpfnNumber; // PFN_NUMBER
 #define BYTE_OFFSET(Va) ((ULONG)((ULONG_PTR)(Va) & (PAGE_SIZE - 1)))
 
 #define PAGE_ALIGN(Va) ((PVOID)((ULONG_PTR)(Va) & ~(PAGE_SIZE - 1)))
+
+static constexpr uint32_t kMdlPagesTag = 'MdPg'; // of the pages from MmAllocatePagesForMdl
 
 static std::unordered_map<uint64_t, uint64_t> UsermodeMappings;
 static std::mutex UsermodeMappingLock;
@@ -101,7 +104,12 @@ static bool LockPages(MDL* HostMdl) {
 }
 
 void h_MmProbeAndLockPages(PMDL Mdl, uint32_t AccessMode, uint32_t Operation) {
-    if (!LockPages(UcPtr(Mdl))) UnicornEmu::RaiseFromHandler((uint32_t)STATUS_ACCESS_VIOLATION);
+    auto HostMdl = UcPtr(Mdl);
+    bool Writes = Operation != 0; // IoReadAccess
+    uint64_t Start = (uint64_t)HostMdl->StartVa + HostMdl->ByteOffset;
+    uint64_t Allowed = UnicornMem::Allowed(Start, HostMdl->ByteCount, Writes ? UnicornMem::Access::Write : UnicornMem::Access::Read);
+    if (Allowed < HostMdl->ByteCount) throw GuestFault(Start + Allowed, Writes);
+    if (!LockPages(HostMdl)) UnicornEmu::RaiseFromHandler((uint32_t)STATUS_ACCESS_VIOLATION);
 }
 
 void h_MmUnlockPages(PMDL Mdl) {
@@ -150,7 +158,7 @@ PVOID h_MmMapLockedPagesSpecifyCache(
             return nullptr;
         }
 
-        uint64_t UsermodeAddr = UnicornMem::AllocateUsermode(CurrentEngine(), HostMdl->ByteOffset + HostMdl->ByteCount, HostBuf);
+        uint64_t UsermodeAddr = UnicornMem::AllocateUsermode(HostMdl->ByteOffset + HostMdl->ByteCount, HostBuf);
         if (!UsermodeAddr) {
             Logger::Log("{RED}MmMapLockedPagesSpecifyCache: usermode alloc failed{RESET}\n");
             return nullptr;
@@ -181,6 +189,38 @@ PVOID h_MmMapLockedPagesSpecifyCache(
     return (PVOID)KernelVa;
 }
 
+// Whether the mapping of an MDL is at addresses that nothing else uses.
+static bool HasOwnMapping(const MDL& Mdl) {
+    uint64_t Mapped = (uint64_t)Mdl.MappedSystemVa;
+    char Name[5] = {};
+    memcpy(Name, &kMdlPagesTag, 4);
+    return Mapped != (uint64_t)Mdl.StartVa + Mdl.ByteOffset || UnicornMem::GetName(Mapped) == Name;
+}
+
+static void ProtectRange(uint64_t Start, uint64_t Size, uint32_t Protection) {
+    UnicornMem::Pages Pages;
+    for (uint64_t At = Start & ~(PAGE_SIZE - 1); At < Start + Size; At = Pages.Base + Pages.Size) {
+        if (!UnicornMem::FindPages(At, Pages)) Pages = { At, PAGE_SIZE, 0, 0, 0 }; // of a device
+        else UnicornMem::Protect(At, std::min<uint64_t>(Pages.Size, PAGE_ALIGN_UP(Start + Size) - At), Protection);
+    }
+}
+
+NTSTATUS h_MmProtectMdlSystemAddress(PMDL Mdl, ULONG NewProtect) {
+    constexpr uint32_t kNotWritable = PAGE_NOACCESS | PAGE_READONLY | PAGE_EXECUTE | PAGE_EXECUTE_READ;
+    constexpr uint32_t kValid = kNotWritable | PAGE_READWRITE | PAGE_EXECUTE_READWRITE;
+    auto HostMdl = UcPtr(Mdl);
+    NTSTATUS Status = STATUS_SUCCESS;
+    if (!(HostMdl->MdlFlags & MDL_MAPPED_TO_SYSTEM_VA)) Status = STATUS_NOT_MAPPED_VIEW;
+    else if (!std::has_single_bit(NewProtect) || !(NewProtect & kValid)) Status = STATUS_INVALID_PAGE_PROTECTION;
+    else if (HasOwnMapping(*HostMdl)) ProtectRange((uint64_t)HostMdl->MappedSystemVa, HostMdl->ByteCount, NewProtect);
+    else if (NewProtect & kNotWritable)
+        Gaps::Report(Gaps::Kind::Invented, "MmProtectMdlSystemAddress for mapped kernel memory",
+            Gaps::Text("0x%llx stays writable, as the memory itself has this address too", (uint64_t)HostMdl->MappedSystemVa));
+    Logger::Log("{BLU}\tMmProtectMdlSystemAddress: 0x%llx, size=0x%x protect=%08x -> %08x{RESET}\n", (uint64_t)HostMdl->MappedSystemVa,
+        HostMdl->ByteCount, NewProtect, Status);
+    return Status;
+}
+
 void h_MmUnmapLockedPages(PVOID BaseAddress, PMDL Mdl) {
     uint64_t Addr = (uint64_t)BaseAddress;
 
@@ -194,6 +234,7 @@ void h_MmUnmapLockedPages(PVOID BaseAddress, PMDL Mdl) {
 
         Logger::Log("{GRN}MmUnmapLockedPages: unmapped usermode 0x%llx{RESET}\n", Addr);
     } else if (auto HostMdl = UcPtr(Mdl)) {
+        if (HasOwnMapping(*HostMdl)) ProtectRange(Addr, HostMdl->ByteCount, PAGE_EXECUTE_READWRITE); // the next mapping starts anew
         if (PhysicalMemory::UnmapView(CurrentEngine(), Addr)) HostMdl->MappedSystemVa = nullptr;
         HostMdl->MdlFlags &= ~MDL_MAPPED_TO_SYSTEM_VA;
     }
@@ -215,7 +256,7 @@ PMDL h_MmAllocatePagesForMdlEx(uint64_t LowAddress, uint64_t HighAddress, uint64
 
     if (TotalBytes == 0) return nullptr;
 
-    uint64_t PagePoolAddr = UnicornMem::AllocatePoolWithTag(CurrentEngine(), TotalBytes, 'MdPg');
+    uint64_t PagePoolAddr = UnicornMem::AllocatePoolWithTag(CurrentEngine(), TotalBytes, kMdlPagesTag);
     if (!PagePoolAddr) {
         Logger::Log("{RED}MmAllocatePagesForMdlEx: page allocation failed{RESET}\n");
         return nullptr;

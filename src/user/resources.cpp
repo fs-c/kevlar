@@ -50,7 +50,7 @@ static LanguageFile LanguageFileOf(const User::Library& Module) {
     if (!New) return It->second;
     auto Path = User::LanguageFile(Module);
     auto Image = Path.empty() ? std::vector<char>() : ReadImage(Path);
-    if (uint64_t Base = Image.empty() ? 0 : User::AllocatePages(0, Image.size())) {
+    if (uint64_t Base = Image.empty() ? 0 : User::AllocatePages(0, Image.size(), PAGE_READONLY)) {
         memcpy(UnicornMem::UcToHost(Base), Image.data(), Image.size());
         It->second = { Base, Image.size() };
     }

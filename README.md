@@ -388,9 +388,11 @@ are (`.clang-format-ignore`). Compiler warnings (`-Wall -Wextra`) are errors unl
   space, PEB or modules; the images a scenario loads exist only in the callbacks' arguments.
 - Programs are x64 only. There are no windows, no console input and no network, and nobody
   checks access rights: programs run as SYSTEM.
-- All memory of programs can be read, written and executed, whatever its protection says; guard
-  pages raise nothing. What a program writes to a mapped file reaches the file when the view is
-  flushed or unmapped.
+- What a program writes to a mapped file reaches the file when the view is flushed or unmapped.
+- Protections, guard pages included, apply to user memory and to mappings of MDLs that have
+  addresses of their own (user memory, and pages of `MmAllocatePagesForMdl`). All other kernel
+  memory can be read, written and executed. Copy-on-write pages belong to one process anyway and
+  count as writable ones.
 - Minifilters are attached to one volume, `C:` (`\Device\HarddiskVolume3`, NTFS). They see
   create, read, write, query and set information, directory listings, cleanup, close and section
   synchronization, from scenarios and from the driver's own `Zw*` and `Flt*` file functions, one
@@ -412,7 +414,8 @@ are (`.clang-format-ignore`). Compiler warnings (`-Wall -Wextra`) are errors unl
   up when first opened (a gap); their dispatch routines fail every request.
 - A read of unmapped memory raises an access violation inside an exception handler. Outside one,
   where Windows would crash, it reads zeroes and a write is dropped; the page is unmapped again
-  after the instruction, so the next access behaves the same (a gap).
+  after the instruction, so the next access behaves the same (a gap). In the same way, a write to
+  a protected page is dropped, and a guard page only loses its guard.
 - Emulated code can detect the emulation in many ways. Timing is not one of them, see below.
 - Code that one thread changes through another mapping of its pages (a view of physical
   memory, for instance) can keep running in its old form on other threads.

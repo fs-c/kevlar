@@ -58,9 +58,9 @@ names, RVAs, process IDs or scenario data in `src/` or core tests.
 
 ### Programs
 
-- Page protections are only kept, not enforced: no guard pages, no write-protected pages.
-- Released addresses keep their memory, as engines of other threads can still have it mapped. The
-  same address with other contents (a view that is mapped again) can show them the old ones.
+- Released addresses are only used again by allocations that fit them exactly, never by views.
+- A changed protection costs about 12 us, as Unicorn rebuilds its memory map twice. Enough for
+  guard pages; programs that change protections all the time would notice.
 - No loopback sockets, no listing of `C:\Windows\System32`, no TLS callbacks, and DLLs do not
   hear of new threads. Services in a shared host process do not start.
 - System calls on files work for files; devices and pipes need the Win32 functions.

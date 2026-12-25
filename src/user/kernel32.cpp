@@ -51,6 +51,9 @@ uint32_t User::ErrorOf(NTSTATUS Status) {
     case 0xC000009A: return 1450;
     case 0xC000009F: return 487;
     case 0xC00000A0: return 487;
+    case 0xC000002D: return 487;
+    case 0xC0000045: return 87;
+    case 0xC000004E: return 87;
     case 0xC00000A3: return 21;
     case 0xC00000B0: return 233;
     case 0xC00000B1: return 232;
@@ -220,8 +223,8 @@ static uint64_t Reallocate(void*, uint32_t, uint64_t Old, uint64_t Size) {
     return New;
 }
 
-static uint64_t AllocateVirtual(uint64_t Address, uint64_t Size, uint32_t Type) {
-    auto Status = ProcessMemory::Allocate(Address, Size, Type);
+static uint64_t AllocateVirtual(uint64_t Address, uint64_t Size, uint32_t Type, uint32_t Protection) {
+    auto Status = ProcessMemory::Allocate(Address, Size, Type, Protection);
     return Status >= 0 ? Address : User::Fail(User::ErrorOf(Status), 0ULL);
 }
 
@@ -231,13 +234,66 @@ static int FreeVirtual(uint64_t Address, uint64_t Size, uint32_t Type) {
     return Status >= 0 ? 1 : User::Fail(User::ErrorOf(Status), 0);
 }
 
+static int ProtectVirtual(uint64_t Pid, uint64_t Address, uint64_t Size, uint32_t Protection, uint32_t* Old) {
+    if (!UnicornMem::Reach((uint64_t)Old, UnicornMem::Access::Write)) return User::Fail(998, 0);
+    uint32_t Before = 0;
+    NTSTATUS Status;
+    {
+        UnicornMem::InSpace Space(Pid);
+        Status = ProcessMemory::Protect(Address, Size, Protection, Before);
+    }
+    if (Status < 0) return User::Fail(User::ErrorOf(Status), 0);
+    Store(Old, Before);
+    return 1;
+}
+
+static uint64_t QueryVirtual(uint64_t Pid, uint64_t Address, uint8_t* Out, uint64_t Size) {
+    if (Size < sizeof(MEMORY_BASIC_INFORMATION)) return User::Fail(24, 0);
+    if (!UnicornMem::IsUserAddress(Address)) return User::Fail(87, 0);
+    MEMORY_BASIC_INFORMATION Info;
+    {
+        UnicornMem::InSpace Space(Pid);
+        Info = ProcessMemory::Query(Address);
+    }
+    Store(Out, Info);
+    return sizeof(Info);
+}
+
+// While an instance exists, code in the current process can be written, as WriteProcessMemory does for debuggers.
+class WritableCode {
+public:
+    WritableCode(uint64_t Address, uint64_t Size) : Address_(Address), Size_(Size) {
+        UnicornMem::Pages Pages;
+        bool IsCode = UnicornMem::FindPages(Address, Pages) && (Pages.Protection == PAGE_EXECUTE || Pages.Protection == PAGE_EXECUTE_READ);
+        Changed_ = IsCode && ProcessMemory::Protect(Address_, Size_, PAGE_EXECUTE_READWRITE, Old_) >= 0;
+    }
+    ~WritableCode() {
+        if (Changed_) ProcessMemory::Protect(Address_, Size_, Old_, Old_);
+    }
+    WritableCode(const WritableCode&) = delete;
+    WritableCode& operator=(const WritableCode&) = delete;
+
+private:
+    uint64_t Address_, Size_;
+    uint32_t Old_ = 0;
+    bool Changed_ = false;
+};
+
 // Copies between the current process and one that a handle names; false with the last error set.
 static bool CopyMemory(HANDLE Process, uint64_t There, void* Here, uint64_t Size, uint64_t* Copied, bool Write) {
     uint64_t Pid = User::ProcessOf(Process, Write ? 0x28 : 0x10), Self = UnicornMem::Space(), Done = 0;
     Store(Copied, 0ULL);
     if (!Pid) return false;
+    std::optional<UnicornMem::InSpace> Space;
+    std::optional<WritableCode> Code;
+    if (Write) {
+        Space.emplace(Pid);
+        Code.emplace(There, Size);
+    }
     auto Status =
         Write ? ProcessMemory::Copy(Self, (uint64_t)Here, Pid, There, Size, Done) : ProcessMemory::Copy(Pid, There, Self, (uint64_t)Here, Size, Done);
+    Code.reset();
+    Space.reset();
     Store(Copied, Done);
     return Status >= 0 || User::Fail(User::ErrorOf(Status), false);
 }
@@ -251,10 +307,16 @@ static void RegisterMemory() {
     for (auto Name : { "HeapReAlloc", "RtlReAllocateHeap" }) AddHandler(Name, Reallocate);
     for (auto Name : { "HeapSize", "RtlSizeHeap" }) AddHandler(Name, SizeOf);
     AddHandler("GetProcessHeap", [] { return User::Current()->Heap; });
-    AddHandler("HeapCreate", [](uint32_t, uint64_t, uint64_t) { return User::HeapAllocate(0x100); });
+    AddHandler("HeapCreate", [](uint32_t Options, uint64_t, uint64_t) {
+        if (Options & 0x40000) User::MakeHeapExecutable(); // HEAP_CREATE_ENABLE_EXECUTE; all heaps are one
+        return User::HeapAllocate(0x100);
+    });
     AddHandler("HeapDestroy", [](void*) { return 1; });
     AddHandler("HeapSetInformation", [](void*, uint32_t, void*, uint64_t) { return 1; });
-    AddHandler("RtlCreateHeap", [](uint32_t, void*, uint64_t, uint64_t, void*, void*) { return User::HeapAllocate(0x100); });
+    AddHandler("RtlCreateHeap", [](uint32_t Options, void*, uint64_t, uint64_t, void*, void*) {
+        if (Options & 0x40000) User::MakeHeapExecutable();
+        return User::HeapAllocate(0x100);
+    });
     AddHandler("RtlDestroyHeap", [](void*) { return 0ULL; });
     for (auto Name : { "HeapLock", "HeapUnlock", "RtlLockHeap", "RtlUnlockHeap" }) AddHandler(Name, [](void*) { return 1; });
     AddHandler("RtlSetHeapInformation", [](void*, uint32_t, void*, uint64_t) { return 0; });
@@ -263,12 +325,12 @@ static void RegisterMemory() {
     // Movable blocks do not move: their handles are their addresses.
     for (auto Name : { "LocalAlloc", "GlobalAlloc" }) AddHandler(Name, [](uint32_t, uint64_t Size) { return User::HeapAllocate(Size); });
     AddHandler("LocalFree", [](uint64_t Address) { return !Address || User::HeapRelease(Address) ? 0ULL : User::Fail(6, Address); });
-    AddHandler("VirtualAlloc", [](uint64_t Address, uint64_t Size, uint32_t Type, uint32_t) { return AllocateVirtual(Address, Size, Type); });
-    AddHandler("VirtualAllocEx", [](HANDLE Process, uint64_t Address, uint64_t Size, uint32_t Type, uint32_t) {
+    AddHandler("VirtualAlloc", AllocateVirtual);
+    AddHandler("VirtualAllocEx", [](HANDLE Process, uint64_t Address, uint64_t Size, uint32_t Type, uint32_t Protection) {
         auto Pid = User::ProcessOf(Process, 0x8);
         if (!Pid) return uint64_t(0);
         UnicornMem::InSpace Space(Pid);
-        return AllocateVirtual(Address, Size, Type);
+        return AllocateVirtual(Address, Size, Type, Protection);
     });
     AddHandler("VirtualFree", FreeVirtual);
     AddHandler("VirtualFreeEx", [](HANDLE Process, uint64_t Address, uint64_t Size, uint32_t Type) {
@@ -277,10 +339,12 @@ static void RegisterMemory() {
         UnicornMem::InSpace Space(Pid);
         return FreeVirtual(Address, Size, Type);
     });
-    AddHandler("VirtualProtect", [](uint64_t Address, uint64_t, uint32_t, uint32_t* Old) { // everything is accessible
-        if (!UnicornMem::IsTracked(Address)) return User::Fail(487, 0);
-        Store(Old, (uint32_t)PAGE_EXECUTE_READWRITE);
-        return 1;
+    AddHandler("VirtualProtect", [](uint64_t Address, uint64_t Size, uint32_t Protection, uint32_t* Old) {
+        return ProtectVirtual(UnicornMem::Space(), Address, Size, Protection, Old);
+    });
+    AddHandler("VirtualProtectEx", [](HANDLE Process, uint64_t Address, uint64_t Size, uint32_t Protection, uint32_t* Old) {
+        auto Pid = User::ProcessOf(Process, 0x8);
+        return Pid ? ProtectVirtual(Pid, Address, Size, Protection, Old) : 0;
     });
     AddHandler("ReadProcessMemory", [](HANDLE Process, uint64_t Address, void* Out, uint64_t Size, uint64_t* Read) {
         return CopyMemory(Process, Address, Out, Size, Read, false) ? 1 : 0;
@@ -290,17 +354,9 @@ static void RegisterMemory() {
     });
     AddHandler("VirtualQueryEx", [](HANDLE Process, uint64_t Address, uint8_t* Out, uint64_t Size) -> uint64_t {
         auto Pid = User::ProcessOf(Process, 0x400);
-        if (!Pid) return 0;
-        if (Size < sizeof(MEMORY_BASIC_INFORMATION)) return User::Fail(24, 0);
-        if (!UnicornMem::IsUserAddress(Address)) return User::Fail(87, 0);
-        MEMORY_BASIC_INFORMATION Info;
-        {
-            UnicornMem::InSpace Space(Pid);
-            Info = ProcessMemory::Query(Address);
-        }
-        Store(Out, Info);
-        return sizeof(Info);
+        return Pid ? QueryVirtual(Pid, Address, Out, Size) : 0;
     });
+    AddHandler("VirtualQuery", [](uint64_t Address, uint8_t* Out, uint64_t Size) { return QueryVirtual(UnicornMem::Space(), Address, Out, Size); });
 }
 
 // ---- threads and synchronization ----

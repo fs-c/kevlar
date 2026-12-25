@@ -129,6 +129,12 @@ __declspec(dllimport) NTSTATUS ZwFreeVirtualMemory(HANDLE, PVOID*, SIZE_T*, ULON
 __declspec(dllimport) NTSTATUS ZwQueryVirtualMemory(HANDLE, PVOID, int Class, PVOID, SIZE_T, SIZE_T*);
 __declspec(dllimport) void MmProbeAndLockPages(PVOID, char Mode, int Operation);
 __declspec(dllimport) void MmUnlockPages(PVOID);
+__declspec(dllimport) NTSTATUS ZwProtectVirtualMemory(HANDLE, PVOID*, SIZE_T*, ULONG Protect, ULONG* Old);
+__declspec(dllimport) NTSTATUS MmProtectMdlSystemAddress(PVOID, ULONG Protect);
+__declspec(dllimport) PVOID MmAllocatePagesForMdlEx(ULONG64 Low, ULONG64 High, ULONG64 Skip, SIZE_T, int CacheType, ULONG Flags);
+__declspec(dllimport) void MmFreePagesFromMdl(PVOID);
+__declspec(dllimport) void MmUnmapLockedPages(PVOID, PVOID);
+__declspec(dllimport) void ProbeForWrite(PVOID, SIZE_T, ULONG Alignment);
 __declspec(dllimport) HANDLE PsGetCurrentProcessId(void);
 __declspec(dllimport) HANDLE PsGetProcessId(PVOID);
 __declspec(dllimport) HANDLE PsGetThreadId(PVOID);

@@ -13,6 +13,7 @@
 #include "kernel/io/flt_manager.h"
 #include "kernel/io/io_manager.h"
 #include "kernel/ke/ke_apc.h"
+#include "kernel/mm/process_memory.h"
 #include "kernel/ps/ps_process.h"
 #include "pe/pe_file.h"
 #include "user/handlers.h"
@@ -87,7 +88,8 @@ static bool Map(Process& P, const Library* L) {
         if (std::find(P.Modules.begin(), P.Modules.end(), L) != P.Modules.end()) return true;
         auto Host = mmap(nullptr, L->Size, PROT_READ | PROT_WRITE, MAP_PRIVATE, L->Image, 0);
         if (Host == MAP_FAILED) return false;
-        UnicornMem::TrackExisting(L->Base, Host, L->Size, L->Name.c_str());
+        UnicornMem::TrackExisting(L->Base, Host, L->Size, L->Name.c_str(), PAGE_EXECUTE_WRITECOPY);
+        ProcessMemory::ProtectImage(L->Base);
         P.Modules.push_back(L);
     }
     for (auto Other : L->Imports) Map(P, Other);
@@ -143,7 +145,8 @@ static bool MapProgram(Process& P) {
     memcpy(Host, L->Pe->Image(), L->Pe->GetVirtualSize());
     UnicornEmu::RelocateImage(Host, L->Size, L->Base);
     Unwind::RegisterImage(Host, L->Size, L->Base, P.Pid);
-    UnicornMem::TrackExisting(L->Base, Host, L->Size, L->Name.c_str());
+    UnicornMem::TrackExisting(L->Base, Host, L->Size, L->Name.c_str(), PAGE_EXECUTE_WRITECOPY);
+    ProcessMemory::ProtectImage(L->Base);
     P.Program = L;
     P.Modules.push_back(L);
     return true;
@@ -213,7 +216,7 @@ Process* User::Create(const Settings& Settings, const Creation& From) {
     }
 
     UnicornMem::InSpace Space(P->Pid);
-    if (KusdBlock) UnicornMem::TrackExisting(USER_KUSD_BASE_UC, KusdBlock, 0x1000, "KUSER_SHARED_DATA (user)", UC_PROT_READ);
+    if (KusdBlock) UnicornMem::TrackExisting(USER_KUSD_BASE_UC, KusdBlock, 0x1000, "KUSER_SHARED_DATA (user)", PAGE_READONLY);
     bool Ok = MapProgram(*P);
     if (Ok) {
         BindProgram(*P);

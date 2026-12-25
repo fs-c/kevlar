@@ -4,3 +4,4 @@ EXPORTS
   NtGetContextThread
   NtSetContextThread
   NtClose
+  NtProtectVirtualMemory

@@ -25,7 +25,8 @@ static bool AddSegment(User::Process& P, uint64_t AtLeast) {
     if (Size < AtLeast || Size > kHeapLimit - P.HeapEnd) return false;
     auto Host = AllocateHost(Size);
     if (!Host) return false;
-    UnicornMem::TrackExisting(P.HeapEnd, Host, Size, "user heap");
+    UnicornMem::TrackExisting(P.HeapEnd, Host, Size, "user heap", P.HeapProtection);
+    P.HeapSegments.push_back(P.HeapEnd);
     P.HeapNext = P.HeapEnd;
     P.HeapEnd += Size;
     return true;
@@ -68,6 +69,14 @@ uint64_t User::HeapSizeOf(uint64_t Address) {
     return It == P.Blocks.end() ? ~0ULL : It->second.Size;
 }
 
+void User::MakeHeapExecutable() {
+    auto& P = *Current();
+    std::lock_guard Guard(P.MemoryLock);
+    P.HeapProtection = PAGE_EXECUTE_READWRITE;
+    for (UnicornMem::Pages Pages; uint64_t Segment : P.HeapSegments)
+        if (UnicornMem::FindPages(Segment, Pages)) UnicornMem::Protect(Segment, Pages.Size, P.HeapProtection);
+}
+
 template <typename Char> static uint64_t Copy(const std::basic_string<Char>& Text) {
     size_t Bytes = (Text.size() + 1) * sizeof(Char);
     uint64_t At = User::HeapAllocate(Bytes);
@@ -98,9 +107,9 @@ static uint64_t FreshAddress(User::Process& P, uint64_t Size) {
     return Base;
 }
 
-// Every call gets an allocation of its own, so accesses past its end are found. Engines of other
-// threads can still have released pages mapped: these addresses keep their host memory.
-uint64_t User::AllocatePages(uint64_t Address, uint64_t Size) {
+// Every call gets an allocation of its own, so accesses past its end are found. Handlers of other
+// threads can still use released pages: these addresses keep their host memory.
+uint64_t User::AllocatePages(uint64_t Address, uint64_t Size, uint32_t Protection) {
     auto& P = *Current();
     uint64_t Base = Address & ~(kUnit - 1), Total = (Address - Base + Size + kUnit - 1) & ~(kUnit - 1);
     if (!Size || Total < Size || Total > kPagesLimit - kPagesBase) return 0;
@@ -127,13 +136,13 @@ uint64_t User::AllocatePages(uint64_t Address, uint64_t Size) {
         Host = AllocateHost(Total);
         if (!Host) return 0;
     }
-    UnicornMem::TrackExisting(Base, Host, Total, "user pages");
+    UnicornMem::TrackExisting(Base, Host, (Address ? Address - Base : 0) + Size, "user pages", Protection);
     P.Regions[Base] = { Total, Host };
     return Base;
 }
 
 // Addresses that were released stay with their host memory, so they are not for this one.
-uint64_t User::MapPages(uint64_t Address, uint64_t Size, uint8_t* Host) {
+uint64_t User::MapPages(uint64_t Address, uint64_t Size, uint8_t* Host, uint32_t Protection) {
     auto& P = *Current();
     uint64_t Total = (Size + kUnit - 1) & ~(kUnit - 1);
     if (!Size || Total < Size || Total > kPagesLimit - kPagesBase || Address % kUnit) return 0;
@@ -144,7 +153,7 @@ uint64_t User::MapPages(uint64_t Address, uint64_t Size, uint8_t* Host) {
             if (Start < Address + Total && Address < Start + Region.Size) return 0;
     }
     uint64_t Base = Address ? Address : FreshAddress(P, Total);
-    if (Base) UnicornMem::TrackExisting(Base, Host, Size, "section view");
+    if (Base) UnicornMem::TrackExisting(Base, Host, Size, "section view", Protection);
     return Base;
 }
 

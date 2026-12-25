@@ -79,6 +79,12 @@ EXPORTS
     ZwQueryVirtualMemory
     MmProbeAndLockPages
     MmUnlockPages
+    ZwProtectVirtualMemory
+    MmProtectMdlSystemAddress
+    MmAllocatePagesForMdlEx
+    MmFreePagesFromMdl
+    MmUnmapLockedPages
+    ProbeForWrite
     PsGetProcessId
     IoCreateDevice
     IoCreateSymbolicLink

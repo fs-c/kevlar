@@ -27,9 +27,9 @@ static void store(void) { GetExitCodeThread(GetCurrentThread(), (DWORD*)(end - 2
 static void load(void) { *(volatile char*)BAD; }
 
 void start(void) {
-    char* page = VirtualAlloc(0, 0x1000, 0x3000, 4);
-    if (!page) ExitProcess(1);
-    end = page + 0x10000; // allocations are that large
+    char* pages = VirtualAlloc(0, 0x3000, 0x3000, 4);
+    if (!pages) ExitProcess(1);
+    end = pages + 0x3000;
     for (int i = 1; i <= 4; i++) end[-i] = 'x';
     if (!faults(readText, BAD) || !faults(load, BAD)) ExitProcess(2);
     if (!faults(openText, end)) ExitProcess(3);

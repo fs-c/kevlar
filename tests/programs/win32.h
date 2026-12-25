@@ -34,6 +34,14 @@ IMPORT DWORD GetFileAttributesA(const char* path);
 IMPORT void* VirtualAlloc(void* address, SIZE_T size, DWORD type, DWORD protection);
 IMPORT HANDLE CreateFileA(const char* path, DWORD access, DWORD share, void* security, DWORD disposition, DWORD flags, HANDLE source);
 IMPORT int VirtualFree(void* address, SIZE_T size, DWORD type);
+IMPORT int VirtualProtect(void* address, SIZE_T size, DWORD protection, DWORD* old);
+typedef struct {
+    void *BaseAddress, *AllocationBase;
+    DWORD AllocationProtect;
+    SIZE_T RegionSize;
+    DWORD State, Protect, Type;
+} MEMORY; // MEMORY_BASIC_INFORMATION
+IMPORT SIZE_T VirtualQuery(const void* address, MEMORY* information, SIZE_T size);
 IMPORT const char* GetCommandLineA(void);
 IMPORT void* LoadLibraryA(const char* name);
 IMPORT void* GetProcAddress(void* module, const char* name);
@@ -127,6 +135,7 @@ IMPORT void RtlRaiseException(EXCEPTION_RECORD* record);
 IMPORT int NtGetContextThread(HANDLE thread, CONTEXT* context);
 IMPORT int NtSetContextThread(HANDLE thread, const CONTEXT* context);
 IMPORT int NtClose(HANDLE handle);
+IMPORT int NtProtectVirtualMemory(HANDLE process, void** address, SIZE_T* size, DWORD protection, DWORD* old);
 
 // advapi32.dll
 IMPORT int RegCreateKeyExA(

@@ -51,8 +51,9 @@ static uint64_t MapMapping(HANDLE Handle, uint32_t Access, uint64_t Offset, uint
     uint32_t Status;
     auto Section = SectionOf(Handle, Status);
     if (!Section) return User::Fail(6, 0ULL);
-    constexpr uint32_t kCopy = 1, kWrite = 2;
+    constexpr uint32_t kCopy = 1, kWrite = 2, kExecute = 0x20;
     uint32_t Protection = Access & kWrite ? PAGE_READWRITE : Access & kCopy ? PAGE_WRITECOPY : PAGE_READONLY;
+    if (Access & kExecute) Protection <<= 4; // the same with PAGE_EXECUTE_
     Status = (uint32_t)SharedSections::Map(Section, Address, Offset, Size, Protection);
     return Status ? User::Fail(User::ErrorOf((NTSTATUS)Status), 0ULL) : Address;
 }

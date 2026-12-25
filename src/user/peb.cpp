@@ -80,7 +80,7 @@ bool User::CreatePeb(Process& P) {
     if (Host == MAP_FAILED) return false;
     P.Peb = (uint8_t*)Host;
     P.PebNext = kFirstEntry;
-    UnicornMem::TrackExisting(kPebBase, Host, kPebSize, "PEB");
+    UnicornMem::TrackExisting(kPebBase, Host, kPebSize, "PEB", PAGE_READWRITE);
 
     auto Path = Widen(P.Program->GuestPath);
     auto CommandLine = P.From.CommandLine;

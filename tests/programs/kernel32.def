@@ -24,6 +24,8 @@ EXPORTS
   GetFileAttributesA
   VirtualAlloc
   VirtualFree
+  VirtualProtect
+  VirtualQuery
   GetCommandLineA
   LoadLibraryA
   GetProcAddress

@@ -35,6 +35,7 @@ const char* NtStatusName(uint32_t Status) {
     case 0xC0000365: return "STATUS_FAILED_DRIVER_ENTRY";
     case 0xC0000420: return "STATUS_ASSERTION_FAILURE";
     case 0xC0000428: return "STATUS_INVALID_IMAGE_HASH";
+    case 0x80000001: return "STATUS_GUARD_PAGE_VIOLATION";
     case 0x80000003: return "STATUS_BREAKPOINT";
     case 0x80000004: return "STATUS_SINGLE_STEP";
     case 0x80000002: return "STATUS_DATATYPE_MISALIGNMENT";

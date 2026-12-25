@@ -69,7 +69,7 @@ function(kevlar_add_driver_test test driver)
   set_tests_properties(driver.${test} PROPERTIES TIMEOUT 60)
 endfunction()
 
-foreach(Driver basic threads exceptions status imports system pci memory objects minifilter devices probes locks watch processes)
+foreach(Driver basic threads exceptions status imports system pci memory objects minifilter devices probes locks watch processes guards)
   kevlar_add_driver(${Driver})
 endforeach()
 kevlar_add_driver(minifilter_quiet SOURCE minifilter DEFINES MINIFILTER_NO_OWN_IO)
@@ -186,7 +186,7 @@ function(kevlar_add_program file)
     COMMAND_EXPAND_LISTS VERBATIM)
   set(Programs ${Programs} "${Output}" PARENT_SCOPE)
 endfunction()
-foreach(Program threads device watched pointers known asker faults files paused direct locks)
+foreach(Program threads device watched pointers known asker faults files paused direct locks guarded sentry)
   kevlar_add_program(${Program}.exe SOURCE ${Program})
 endforeach()
 kevlar_add_program(shared.dll SOURCE shared DLL)
@@ -257,6 +257,11 @@ kevlar_add_program_test(family_watched family watch 42 BEFORE "start of process 
   OUTPUT "end of process 4096" NOT_OUTPUT "FAILED")
 # Exceptions of frames, of the whole process, and of nobody.
 kevlar_add_program_test(faults faults "" 42 NOT_OUTPUT "Nothing handles")
+# Protections of pages, and a guard page that nothing handles.
+kevlar_add_program_test(guarded guarded "" 2147483649 BEFORE "Nothing handles exception 0x80000001" NOT_OUTPUT "undelivered|keeps its mapping")
+# The same from a driver: for itself, for its mappings, and for a program.
+kevlar_add_program_test(sentry sentry guards 42 BEFORE "guards: all checks passed" NOT_OUTPUT "FAILED|unimplemented|keeps its mapping"
+  FILE summary.json MATCHES "guard page 0x[0-9a-f]*" "protected memory 0x[0-9a-f]*")
 # Files, mappings of them, the registry and the console.
 kevlar_add_program_test(files files "" 42 BEFORE "files.exe. files: 1\n.*files.exe. files: 2 and 3" FILE console.txt MATCHES "^files: 1\nfiles: 2 and 3\n$")
 # APCs, contexts, and threads that are suspended.

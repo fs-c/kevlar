@@ -81,7 +81,7 @@ void SetCurrentDirectory(const std::wstring& Path);
 // if there is none.
 std::string ProgramFile(const std::wstring& Path);
 template <typename T> void Store(void* Guest, T Value) {
-    if (Guest) memcpy(UcBuffer(Guest, sizeof(Value)), &Value, sizeof(Value));
+    if (Guest) memcpy(UcOutput(Guest, sizeof(Value)), &Value, sizeof(Value));
 }
 
 // Copies a text with its terminator.

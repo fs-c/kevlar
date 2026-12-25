@@ -206,9 +206,26 @@ NTSTATUS h_ZwUnmapViewOfSection(HANDLE ProcessHandle, PVOID BaseAddress) {
 }
 
 NTSTATUS h_ZwProtectVirtualMemory(HANDLE ProcessHandle, PVOID* BaseAddress, uint64_t* RegionSize, ULONG NewProtect, PULONG OldProtect) {
-    Logger::Log("{BLU}\tZwProtectVirtualMemory: handle=%p protect=%08x{RESET}\n", ProcessHandle, NewProtect);
-    if (auto Host = UcPtr(OldProtect)) *Host = PAGE_READWRITE;
-    return STATUS_SUCCESS;
+    auto HostBase = UcPtr((uint64_t*)BaseAddress);
+    auto HostSize = UcPtr(RegionSize);
+    uint64_t Pid = ProcessIdFromHandle(ProcessHandle), Base = HostBase ? *HostBase : 0, Size = HostSize ? *HostSize : 0;
+    if (!HostBase || !HostSize || !OldProtect) return STATUS_ACCESS_VIOLATION;
+    auto HostOld = UcOutput(OldProtect, sizeof(*OldProtect));
+    if (!Pid) return STATUS_INVALID_HANDLE;
+    NTSTATUS Status;
+    uint32_t Old = 0;
+    {
+        UnicornMem::InSpace Space(Pid);
+        Status = ProcessMemory::Protect(Base, Size, NewProtect, Old);
+    }
+    if (Status == STATUS_SUCCESS) {
+        *HostBase = Base;
+        *HostSize = Size;
+        *HostOld = Old;
+    }
+    Logger::Log("{BLU}\tZwProtectVirtualMemory: process %llu, base=0x%llx size=0x%llx protect=%08x, before %08x -> %08x{RESET}\n", Pid, Base, Size,
+        NewProtect, Old, Status);
+    return Status;
 }
 
 NTSTATUS h_ZwLockVirtualMemory(HANDLE ProcessHandle, PVOID* BaseAddress, uint64_t* RegionSize, ULONG MapType) {
@@ -236,7 +253,7 @@ NTSTATUS h_ZwAllocateVirtualMemory(
     NTSTATUS Status;
     {
         UnicornMem::InSpace Space(Pid);
-        Status = ProcessMemory::Allocate(Base, Size, AllocationType);
+        Status = ProcessMemory::Allocate(Base, Size, AllocationType, Protect);
     }
     if (Status == STATUS_SUCCESS) {
         *HostBase = Base;

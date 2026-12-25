@@ -28,6 +28,8 @@ void InstallSseAlignCheck(uc_engine* Uc); // Unicorn does not raise #GP for misa
 // Raises an exception in the guest once the calling hook returned. If no handler accepts it,
 // IfUnhandled can repair the state; the thread continues at RIP if that returns true.
 void RaiseAfterHook(uc_engine* Uc, const GuestException& Exception, std::function<bool()> IfUnhandled = {});
+// Runs the instruction that the calling hook is for once more.
+void RestartAfterHook(uc_engine* Uc);
 // The same from a handler, in its caller: Rip and InCaller are filled in. The handler's result
 // stays in RAX if IfUnhandled continues.
 void RaiseFromHandler(GuestException Exception, std::function<bool()> IfUnhandled);
@@ -50,6 +52,7 @@ bool OnMemFetchUnmapped(uc_engine* Uc, uc_mem_type Type, uint64_t Addr, int Size
 bool OnMemReadUnmapped(uc_engine* Uc, uc_mem_type Type, uint64_t Addr, int Size, int64_t Value, void* UserData);
 bool OnMemWriteUnmapped(uc_engine* Uc, uc_mem_type Type, uint64_t Addr, int Size, int64_t Value, void* UserData);
 bool OnMemWriteProtected(uc_engine* Uc, uc_mem_type Type, uint64_t Addr, int Size, int64_t Value, void* UserData);
+bool OnMemFetchProtected(uc_engine* Uc, uc_mem_type Type, uint64_t Addr, int Size, int64_t Value, void* UserData);
 // hooks_exception.cpp
 void OnInterrupt(uc_engine* Uc, uint32_t IntNo, void* UserData);
 void OnSyscall(uc_engine* Uc, void* UserData);

@@ -10,5 +10,6 @@ SERVICE(NtNoSuchService, 11)
 SERVICE(NtAlertThreadByThreadId, 13)
 SERVICE(NtAlertThreadByThreadIdEx, 15)
 SERVICE(NtWaitForAlertByThreadId, 17)
+SERVICE(NtProtectVirtualMemory, 19)
 __declspec(dllexport) int RtlAnswer(void) { return 12; }
 int start(void) { return 1; }

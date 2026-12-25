@@ -407,7 +407,7 @@ static uint64_t MapSystemFile(const std::string& Name, uint32_t* Size) {
     if (!Address) {
         std::ifstream File(User::SystemFile(Name), std::ios::binary);
         std::vector<char> Bytes((std::istreambuf_iterator<char>(File)), {});
-        Address = Bytes.empty() ? 0 : User::AllocatePages(0, Bytes.size());
+        Address = Bytes.empty() ? 0 : User::AllocatePages(0, Bytes.size(), PAGE_READONLY);
         Length = (uint32_t)Bytes.size();
         if (Address) memcpy(UnicornMem::UcToHost(Address), Bytes.data(), Bytes.size());
     }

@@ -16,12 +16,18 @@
 BOOLEAN h_MmIsAddressValid(PVOID VirtualAddress) {
     uint8_t Byte;
     auto Address = (uint64_t)VirtualAddress;
-    return Address >= 0x10000 && (UnicornMem::IsTracked(Address) || UnicornMem::Read(CurrentEngine(), Address, &Byte, 1));
+    if (Address < 0x10000) return false;
+    return UnicornMem::IsTracked(Address) ? UnicornMem::Reach(Address, UnicornMem::Access::Read) != 0
+                                          : UnicornMem::Read(CurrentEngine(), Address, &Byte, 1);
 }
 
-static bool MmReadGuest(uc_engine* Uc, uint64_t Addr, void* Dst, size_t Len) { return !Len || UnicornMem::Read(Uc, Addr, Dst, Len); }
+static bool MmReadGuest(uc_engine* Uc, uint64_t Addr, void* Dst, size_t Len) {
+    return UnicornMem::Allowed(Addr, Len, UnicornMem::Access::Read) == Len && (!Len || UnicornMem::Read(Uc, Addr, Dst, Len));
+}
 
-static bool MmWriteGuest(uc_engine* Uc, uint64_t Addr, const void* Src, size_t Len) { return !Len || UnicornMem::Write(Uc, Addr, Src, Len); }
+static bool MmWriteGuest(uc_engine* Uc, uint64_t Addr, const void* Src, size_t Len) {
+    return UnicornMem::Allowed(Addr, Len, UnicornMem::Access::Write) == Len && (!Len || UnicornMem::Write(Uc, Addr, Src, Len));
+}
 
 NTSTATUS h_MmCopyMemory(PVOID TargetAddress, MmCopyAddress SourceAddress, SIZE_T NumberOfBytes, ULONG Flags, PSIZE_T NumberOfBytesTransferred) {
     auto Uc = CurrentEngine();
