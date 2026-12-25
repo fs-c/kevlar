@@ -21,11 +21,13 @@
 struct HookRequest {
     bool Stop = false;
     bool Restart = false; // the instruction that the hook was for
+    std::function<void()> BeforeRestart;
     std::optional<GuestException> Exception;
     std::function<bool()> IfUnhandled;
     uint64_t Rsp = 0;
 };
 static thread_local HookRequest Request;
+static thread_local uint64_t Restarts = 0, RestartedAt = 0;
 
 // Handlers call guest code, which calls handlers: every such call has a level of its own on the host's stack. When guest
 // code continues in a frame of an outer level, as it does after an exception, the inner ones return first.
@@ -47,10 +49,17 @@ void UnicornEmu::RaiseAfterHook(uc_engine* Uc, const GuestException& Exception, 
     uc_emu_stop(Uc);
 }
 
-void UnicornEmu::RestartAfterHook(uc_engine* Uc) {
+void UnicornEmu::RestartAfterHook(uc_engine* Uc, std::function<void()> Before) {
     Request.Restart = true;
+    Request.BeforeRestart = std::move(Before);
     Request.Rsp = ReadReg(Uc, UC_X86_REG_RSP);
     uc_emu_stop(Uc);
+}
+
+bool UnicornEmu::IsRepeated(uint64_t Address, HookRun& Last) {
+    bool Repeated = Address == RestartedAt && Address == Last.Address && Last.Restarts + 1 == Restarts;
+    Last = { Address, Restarts };
+    return Repeated;
 }
 
 void UnicornEmu::RaiseFromHandler(GuestException Exception, std::function<bool()> IfUnhandled) {
@@ -105,7 +114,9 @@ bool UnicornEmu::RunUntilReturn(uc_engine* Uc, uint64_t Rip) {
         }
         if (Request.Restart) {
             WriteReg(Uc, UC_X86_REG_RSP, Request.Rsp);
-            Rip = ReadReg(Uc, UC_X86_REG_RIP);
+            if (Request.BeforeRestart) Request.BeforeRestart();
+            RestartedAt = Rip = ReadReg(Uc, UC_X86_REG_RIP);
+            Restarts++;
             continue;
         }
         if (Err == UC_ERR_INSN_INVALID && !Request.Exception) {

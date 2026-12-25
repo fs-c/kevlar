@@ -186,7 +186,7 @@ function(kevlar_add_program file)
     COMMAND_EXPAND_LISTS VERBATIM)
   set(Programs ${Programs} "${Output}" PARENT_SCOPE)
 endfunction()
-foreach(Program threads device watched pointers known asker faults files paused direct locks guarded sentry kept ring)
+foreach(Program threads device watched pointers known asker faults files paused direct locks guarded sentry kept ring rounds)
   kevlar_add_program(${Program}.exe SOURCE ${Program})
 endforeach()
 kevlar_add_program(shared.dll SOURCE shared DLL)
@@ -224,6 +224,11 @@ kevlar_add_program_test(threads threads "" 1067)
 kevlar_add_program_test(device device system 42)
 # Bad pointers raise access violations in the caller; one that nothing handles ends the program.
 kevlar_add_program_test(pointers pointers "" 3221225477 BEFORE "GetFileAttributesA was called with a bad pointer")
+# Recordings from the middle of a thread: three rounds of a loop, the first instructions of it, and a place where nothing goes.
+kevlar_add_program_test(rounds rounds "" 42
+  ARGS --record "rounds.exe!Round rounds.exe!Round 3" --record "rounds.exe!Round rounds.exe!Never limit=20 jumps" --record "rounds.exe!Never 0x10"
+  BEFORE "from rounds.exe.0x[0-9a-f]+ until rounds.exe.0x[0-9a-f]+ runs 3 times.*rounds.exe of process 4096 is at 0x140000000.*record. 20 instructions of thread 4100 to [^ ]*record-4100-2.bin .its limit.*record. 27 instructions of thread 4100 to [^ ]*record-4100.bin"
+  OUTPUT "no thread got to rounds.exe!Never")
 # Two processes have the same addresses, but not the same memory; DLLs are loaded at the start and later.
 kevlar_add_program_test(twins twins "" 11 ARGS --program-args 1 --program "${CMAKE_CURRENT_BINARY_DIR}/twins.exe" --program-args 2
   FILE summary.json MATCHES "\"exit_code\":11}" "\"exit_code\":12}")

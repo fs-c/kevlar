@@ -291,11 +291,16 @@ repeats is written twice and then counted: `(the last 10 lines repeated 94 more 
   code hooks, so the driver's code stays unchanged and checks of its own bytes do not see them.
   `summary.json` counts how often each ran (`"probes"`), and `log` also writes `probe` events
   with all registers to `events.jsonl`.
-- `--record "ROUTINE PLACE [COUNT]"` (repeatable) records a guest thread that starts at
-  `ROUTINE`, from its start until `PLACE` is about to run for the `COUNT`th time (1 by
-  default): each instruction of the driver it runs and each memory access go to
-  `record-<thread>.bin` (format in `src/engine/record.h`), with all registers where it calls
-  out of the driver and comes back. It is slow and large: the thread that DriverEntry of the
+- `--record "ROUTINE PLACE [COUNT] [limit=N] [jumps]"` (repeatable) records each guest thread
+  that gets to `ROUTINE`, from there until `PLACE` is about to run for the `COUNT`th time after
+  that (1 by default), or until it ran `N` instructions: each instruction of the driver it runs
+  and each memory access go to `record-<thread>.bin` (format in `src/engine/record.h`), with all
+  registers where it calls out of the driver and comes back. The thread of DriverEntry itself is
+  not recorded. In a program, the places have its file name in front, as in
+  `"service.exe+0x1234 service.exe+0x1234 2"` for two rounds of a loop; the DLLs of Windows count
+  as outside, and the log says where the image is. With `jumps`, only jumps, calls and returns are
+  written, each with where it went, and no memory accesses: a file of an eighth of the size, which
+  is enough for `tools/deobf`. The rest is slow and large: the thread that DriverEntry of the
   reference driver starts runs 1.25 billion instructions before it first gets to `drv+0x13e5`,
   5 minutes and 12.7 GB. `kevlar-provenance RECORD [--slice FILE] [REGISTER...]` (built next
   to `kevlar`) follows the registers at its end back to where their values enter: registers at

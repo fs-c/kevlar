@@ -145,15 +145,22 @@ TEST(Options, InvalidProbesSayWhy) {
 }
 
 TEST(Options, RecordingsTakeRoutinePlaceAndCount) {
-    auto Options = Parse({ "--record", "0x6cc4 drv+0x13e5", "--record=0x10 0x20 3", "x.sys" });
+    auto Options =
+        Parse({ "--record", "0x6cc4 drv+0x13e5", "--record=0x10 0x20 3", "--record", "a.exe+0x10 a.exe!Loop+4 2 jumps limit=0x100", "x.sys" });
     ASSERT_TRUE(Options);
     auto& Asked = Options->Recordings;
-    ASSERT_EQ(Asked.size(), 2u);
+    ASSERT_EQ(Asked.size(), 3u);
     EXPECT_EQ(Asked[0].Routine.Offset, 0x6cc4u);
     EXPECT_EQ(Asked[0].Place.Offset, 0x13e5u);
     EXPECT_EQ(Asked[0].Count, 1u);
     EXPECT_EQ(Asked[1].Count, 3u);
-    for (auto Text : { "0x10", "0x10 0x20 0", "0x10 +3", "0x10 0x20 3 4" }) {
+    EXPECT_FALSE(Asked[1].OnlyJumps || Asked[1].Limit);
+    EXPECT_EQ(Asked[2].Routine.Driver, "a.exe");
+    EXPECT_EQ(Asked[2].Place.Export, "Loop");
+    EXPECT_EQ(Asked[2].Count, 2u);
+    EXPECT_EQ(Asked[2].Limit, 0x100u);
+    EXPECT_TRUE(Asked[2].OnlyJumps);
+    for (auto Text : { "0x10", "0x10 0x20 0", "0x10 +3", "0x10 0x20 3 4", "0x10 0x20 limit=0", "0x10 0x20 limit=2 3", "0x10 0x20 jump" }) {
         std::string Error;
         EXPECT_FALSE(Parse({ "x.sys", "--record", Text }, &Error)) << Text;
         EXPECT_NE(Error.find("ROUTINE PLACE"), std::string::npos) << Text << ": " << Error;

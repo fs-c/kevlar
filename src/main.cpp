@@ -370,6 +370,7 @@ static int Run(const Options& Options) {
             Logger::Log("{CYN}The driver's image as it is now: %s/image/%s{RESET}\n", OutputDirectory.c_str(), Name.c_str());
         else Logger::Log("{RED}Cannot write the driver's image to %s/image{RESET}\n", OutputDirectory.c_str());
     }
+    Record::ReportUnfinished();
     Callbacks::ReportUncalled();
     DeviceTracker::ReportUnused();
     // The drivers of the command line have to start. Whoever starts another one hears of it.

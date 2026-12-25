@@ -139,7 +139,7 @@ static DWORD WINAPI RunThread(LPVOID Param) {
     Logger::Log("{MAG}Thread %llu starting at 0x%llx{RESET}\n", Ctx->ThreadId, Info->StartRoutine);
     bool Traced = Trace::IsTraced(Info->StartRoutine);
     if (Traced) Trace::Attach(Ctx);
-    Traced |= Record::Attach(Ctx);
+    Record::Attach(Ctx);
     {
         std::lock_guard Guard(StartLock);
         Ctx->Started = true;
@@ -147,7 +147,7 @@ static DWORD WINAPI RunThread(LPVOID Param) {
     }
     // The program can have ended before its first instruction, when a driver refused an image that it needs.
     bool Ok = !(Ctx->User && User::IsEnding()) && UnicornEmu::RunUntilReturn(Ctx->Engine, Info->StartRoutine);
-    Record::Finish(Ctx);
+    Traced |= Record::Finish(Ctx);
 
     uint64_t Rax = 0;
     uc_reg_read(Ctx->Engine, UC_X86_REG_RAX, &Rax);

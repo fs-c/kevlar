@@ -174,6 +174,8 @@ void LogInstruction(uc_engine* Uc, const Group& At, const Probes::Probe& Probe, 
 
 void OnProbe(uc_engine* Uc, uint64_t Address, uint32_t Size, void* UserData) {
     auto& At = *(Group*)UserData;
+    static thread_local std::unordered_map<const Group*, UnicornEmu::HookRun> LastRuns;
+    if (UnicornEmu::IsRepeated(Address, LastRuns[&At])) return;
     uint64_t Hit = ++At.Hits;
     for (auto& Probe : At.List) {
         switch (Probe.Kind) {

@@ -155,9 +155,9 @@ static const std::vector<OptionSpec>& Specs() {
                 if (Probe) O.AtProbes.push_back(*Probe);
                 return Probe.has_value();
             } },
-        { "--record", "\"ROUTINE PLACE [COUNT]\"",
-            "write the instructions and memory accesses of a thread that starts at ROUTINE, until PLACE runs COUNT times, to "
-            "record-<thread>.bin; repeatable",
+        { "--record", "\"ROUTINE PLACE [COUNT] [limit=N] [jumps]\"",
+            "write the instructions and memory accesses of a thread, from when it gets to ROUTINE until PLACE runs COUNT times or it "
+            "ran N instructions, to record-<thread>.bin; jumps: only where jumps go; repeatable",
             [](Options& O, const std::string& V) {
                 auto Request = Record::Parse(V, Problem);
                 if (Request) O.Recordings.push_back(*Request);

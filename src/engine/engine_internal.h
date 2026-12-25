@@ -29,7 +29,14 @@ void InstallSseAlignCheck(uc_engine* Uc); // Unicorn does not raise #GP for misa
 // IfUnhandled can repair the state; the thread continues at RIP if that returns true.
 void RaiseAfterHook(uc_engine* Uc, const GuestException& Exception, std::function<bool()> IfUnhandled = {});
 // Runs the instruction that the calling hook is for once more.
-void RestartAfterHook(uc_engine* Uc);
+void RestartAfterHook(uc_engine* Uc, std::function<void()> Before = {}); // Before runs while the engine stands still
+
+// For hooks of instructions: whether the hook, which ran last as Last says, runs again for the same instruction because one
+// after it asked for a restart. Last is of one hook and thread.
+struct HookRun {
+    uint64_t Address = 0, Restarts = ~1ULL;
+};
+bool IsRepeated(uint64_t Address, HookRun& Last);
 // The same from a handler, in its caller: Rip and InCaller are filled in. The handler's result
 // stays in RAX if IfUnhandled continues.
 void RaiseFromHandler(GuestException Exception, std::function<bool()> IfUnhandled);
