@@ -679,6 +679,8 @@ class Expressions:
         key = [n]
         for taken in ways:
             with self.assume(taken):
+                if any(map(self.circular, (root, *phis))):
+                    return None
                 for v in (root, *phis):
                     text, names = self.shape(v)
                     key.append((text, *((names.index(w) if w in names else -1) for w in phis), *(self.width_of(w) for w in self.order(v)[1])))
