@@ -233,6 +233,8 @@ class Original(trace.Run):
             target, name = self.image.base + callee, reader.names[callee].split("!")[-1]
         elif self.pieces and insn.mnemonic == "jmp" and insn.rva in reader.tails:
             name = reader.names.get(reader.pointers.get(insn.rva), "").split("!")[-1]
+        elif self.pieces and insn.mnemonic == "jmp" and not 0 <= rva < len(self.image.data) and self.returns_for_piece(rsp):
+            name = ""
         else:
             return False
         self.keeps = lift.REGISTERS if name in reading.HIDDEN else frozenset()
@@ -242,6 +244,10 @@ class Original(trace.Run):
         self.resume = struct.unpack("<Q", self.uc.mem_read(rsp, 8))[0], rsp + 8
         self.uc.emu_stop()
         return True
+
+    def returns_for_piece(self, rsp):
+        """Whether what is jumped to now returns to where the piece was called."""
+        return (struct.unpack("<Q", self.uc.mem_read(rsp, 8))[0] - self.image.base, rsp + 8) == self.pieces[-1][1:]
 
     def went(self, insn, rva):
         if not self.inside and insn is not None and self.in_piece(insn, rva):

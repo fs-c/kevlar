@@ -6,7 +6,7 @@ import re
 import pytest
 from support import function
 
-from deobf import check_read, read, show, structs
+from deobf import analysis, check_read, read, show, structs
 
 
 def checked(p, name, runs=30, printed=False):
@@ -63,6 +63,27 @@ def test_a_callee_that_keeps_rax_gives_no_result(program):
     ends, bad = checked(p, "f")
     assert not bad and ends["same"]
     assert "return rcx;" in p.shown("f")
+
+
+@pytest.mark.parametrize("last", ["jmp rax", "jmp [rip + slot]"], ids=["register", "memory"])
+def test_a_piece_that_ends_in_a_function_outside(program, tmp_path, last):
+    """From 0xc9bc of the service: what a piece of the protector jumps to returns to where the piece was called."""
+    piece = f"""
+.section .prot,"xr"
+piece: push r9
+ push r10
+ pop r10
+ pop r9
+ mov rcx, rdx
+ mov rax, [rip + slot]
+ {last}
+"""
+    p = program(function("f", "push rbx\n sub rsp, 0x20\n mov rbx, rcx\n call piece\n mov [rbx], rax\n mov rcx, rax\n call g\n add rax, 3\n add rsp, 0x20\n pop rbx\n ret") + G + piece)
+    jumps = p.resolve("f")
+    files = read.fetch(p.image, p.path, analysis.load(p.image, p.jumps), tmp_path / "pieces")
+    assert files
+    ends, bad = check_read.check(p.image, p.jumps, jumps, p.symbols["f"], 10, 1, tmp_path, pieces=files)
+    assert not bad and ends["same"], (ends, bad)
 
 
 def test_what_is_above_the_frame_is_the_callers(program):

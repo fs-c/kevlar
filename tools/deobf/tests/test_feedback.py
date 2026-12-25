@@ -3,6 +3,7 @@
 import json
 import struct
 
+import pytest
 from support import function
 
 from deobf import analysis, check_jumps, feedback, linear, trace
@@ -32,6 +33,68 @@ def test_a_jump_that_is_a_call(program):
     assert p.symbols["back"] in resolver.blocks
     text = p.shown("f", {"there": "Report"})
     assert "Report(rcx, rdx, r8, r9);" in text and "return result + 3;" in text
+
+
+GIVEN = HIDDEN.replace("lea rax, [rip + back]\n push rax\n mov rax, [rip + there]", """call find
+ {}
+ lea rcx, [rip + back]
+ push rcx""")
+FIND = function("find", ".rept 30\n add rdx, rcx\n .endr\n mov rax, [rdx]\n ret")
+
+
+@pytest.mark.parametrize("decode", ["", "mov rcx, 0x2955d78e38dd028a\n sub rax, rcx\n rol rax, 54\n xor rax, rcx"], ids=["as it is", "decoded"])
+def test_a_jump_to_what_a_call_gave_is_a_call(program, decode):
+    """From 0x58000 of the service, which gets pointers to functions of Windows from a function that finds them by name."""
+    p = program(function("f", GIVEN.format(decode)) + FIND)
+    p.resolve("f")
+    left, _, failed, called, _ = looked(p, "f", {})
+    assert not failed and called == {p.symbols["site"]: (None, p.symbols["back"])} and left == {p.symbols["site"]: set()}
+    feedback.go_on(p.image, p.directory / "f.json", {}, p.directory / "f.json", 1, called)
+    assert "+ 3;" in p.shown("f")
+
+
+def test_a_jump_to_what_a_call_gave_that_returns_elsewhere_is_none(program):
+    p = program(function("f", "sub rsp, 0x28\n call find\n add rsp, 0x28\nsite: jmp rax") + FIND)
+    p.resolve("f")
+    assert looked(p, "f", {})[3] == {}
+
+
+def test_a_jump_through_a_table_is_no_call(program):
+    """It leads into the image, also where it is not known to which places, and an address was pushed before."""
+    p = program(function("f", """sub rsp, 0x28
+ mov eax, ecx
+ lea rcx, [rip + back]
+ push rcx
+ lea rcx, [rip + table]
+ movsxd rax, dword ptr [rcx + rax * 4]
+ add rax, rcx
+site: jmp rax
+back: add rsp, 0x28
+ ret""") + ".data\ntable: .long 0, 0\n")
+    p.resolve("f")
+    assert looked(p, "f", {})[3] == {}
+
+
+def test_a_jump_into_the_function_is_no_call(program):
+    """The protector's `call piece; jmp rax` leaves an address of the function on the stack, too."""
+    p = program(function("f", """sub rsp, 0x28
+ mov r10, rcx
+ mov rax, r10
+ dec rax
+ imul rax, r10
+ and eax, 1
+ lea rcx, [rip + back]
+ push rcx
+ lea rcx, [rip + there]
+ add rax, rcx
+site: jmp rax
+ .balign 16
+there: pop rcx
+ mov eax, 2
+back: add rsp, 0x28
+ ret"""))
+    p.resolve("f")
+    assert looked(p, "f", {})[3] == {}
 
 
 def test_a_jump_that_leaves_is_no_call_that_returns_here(program):
@@ -189,6 +252,63 @@ def test_a_call_that_a_run_showed_in_a_piece_of_the_function(program):
     feedback.main(["--ran", str(p.directory / "run"), "--rounds", "0", "-o", str(out), str(p.path), str(path), hex(p.symbols["f"])])
     data = json.loads(out.read_text())
     assert p.symbols["back"] in data["leaders"] and not feedback.still_open(p.image, out, p.symbols["f"])
+
+
+PIECE = function("f", "push rbx\n sub rsp, 0x20\n call piece\nafter: jmp r8\n int3\nlast: add rsp, 0x20\n pop rbx\n ret") + function("piece", "lea r8, [rip + last]\n mov rsp, [rip + kept]\n test ecx, ecx\n je leave\n mov eax, 1\nleave: ret") + """
+g: sub rsp, 0x28
+ call f
+back: add rsp, 0x28
+ ret
+.data
+kept: .quad 0
+"""
+
+
+def test_a_return_of_a_piece_is_to_after_its_call(program, capsys):
+    """From 0x2e95ea3 of the service: resolve does not know the stack pointer there, and what follows was missing."""
+    p = program(PIECE)
+    p.resolve("f")
+    path, out = p.directory / "f.json", p.directory / "out.json"
+    assert p.symbols["after"] not in json.loads(path.read_text())["leaders"]
+    common = ["-o", str(out), str(p.path), str(path), hex(p.symbols["f"])]
+    feedback.main(common)  # without --read, it only says so
+    assert f"not known where these return to: {p.symbols['leave']:#x}" in capsys.readouterr().out
+    feedback.main(["--read", *common])
+    data = json.loads(out.read_text())
+    assert p.symbols["after"] in data["leaders"]
+    assert data["jumps"][hex(p.symbols["leave"])] == {"targets": [p.symbols["after"]], "status": "partial"}
+    assert f"{p.symbols['leave']:#x} returns to {p.symbols['after']:#x}" in capsys.readouterr().out
+
+
+def test_a_return_of_a_piece_that_a_run_showed(program):
+    p = program(PIECE)
+    p.resolve("f")
+    path, out = p.directory / "f.json", p.directory / "out.json"
+    recording(p, p.directory / "run", ["f", "piece", "leave", "after", "last", "back"], enters=["after"])
+    feedback.main(["--ran", str(p.directory / "run"), "--rounds", "0", "-o", str(out), str(p.path), str(path), hex(p.symbols["f"])])
+    data = json.loads(out.read_text())
+    assert p.symbols["after"] in data["leaders"] and p.symbols["back"] not in data["leaders"]
+    assert data["jumps"][hex(p.symbols["leave"])] == {"targets": [p.symbols["after"]], "status": "partial"}
+
+
+def test_what_points_settled_is_followed_where_runs_add_nothing(program):
+    p = program(function("f", READ.removeprefix("f:\n ")))
+    p.resolve("f")
+    path, out = p.directory / "f.json", p.directory / "out.json"
+    data = json.loads(path.read_text())
+    (site, jump), = data["jumps"].items()
+    jump.update(targets=[p.symbols["two"]], status="proven", presumes=True)
+    path.write_text(json.dumps(data))
+    recording(p, p.directory / "run", ["one"])
+    feedback.main(["--ran", str(p.directory / "run"), "--rounds", "0", "-o", str(out), str(p.path), str(path), hex(p.symbols["f"])])
+    assert p.symbols["two"] in json.loads(out.read_text())["leaders"]
+
+
+def test_a_return_to_the_caller_is_no_target(program):
+    """Also where resolve does not know that a ret is one, as where the stack pointer is not known."""
+    data = {"jumps": {"0x1010": {"targets": [], "status": "depends on unknown values"}}, "analysis": {"blocks": [[0x1000, "chunk", 0x1005, [0x3000]], [0x100A, "ret", 0x1010, []]]}}
+    assert feedback.to_add(data, [({0x1010: {0x2005}}, {})]) == ({}, {}, {})
+    assert feedback.to_add(data, [({0x1010: {0x100A, 0x2005}}, {})])[0] == {0x1010: [0x100A]}
 
 
 def test_a_run_of_trace_shows_targets(program):

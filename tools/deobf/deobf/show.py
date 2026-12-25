@@ -152,8 +152,8 @@ class Printer:
             m = re.match(r"(%[\w.$-]+) = (.*)$", text)
             key = m[1] if m else f"!{block}.{len(self.blocks[block])}"
             op = parse(m[2] if m else text)
-            if op.kind == "raw" and (a := re.match(r"alloca \[(\d+) x i8\]", op.extra)):
-                op = Op("local", "ptr", (), int(a[1]))
+            if op.kind == "raw" and (size := allocated(op.extra)):
+                op = Op("local", "ptr", (), size)
             self.ops[key] = op
             if re.match(r"\w+ (?:nsw )?nuw ", m[2] if m else ""):
                 self.in_range.add(key)
@@ -1610,6 +1610,14 @@ def looped(lines):
     if lines[1:3] == ["    break;", "}"] and isinstance(lines[0], str) and lines[0].startswith("if ("):
         return [f"while ({opposite(lines[0][4:-3])}) {{", *indent(lines[3:]), "}"]
     return ["for (;;) {", *indent(lines), "}"]
+
+
+def allocated(text):
+    """The number of bytes of an alloca, or None for one of a type that is not known here. What LLVM splits off
+    from one of bytes has the type that it is accessed with."""
+    if m := re.match(r"alloca (?:\[(\d+) x i8\]|(i\d+|ptr)|<(\d+) x (i\d+|ptr)>)", text):
+        return int(m[1]) if m[1] else width(m[2]) if m[2] else int(m[3]) * width(m[4])
+    return None
 
 
 def width(t):

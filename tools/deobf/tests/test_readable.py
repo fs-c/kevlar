@@ -939,6 +939,30 @@ def test_a_piece_that_goes_on_in_a_known_function_calls_it(program, tmp_path):
     assert ends == {"same": 10}, (ends, bad)
 
 
+@pytest.mark.parametrize("kind", ["i64", "[8 x i8]", "ptr"])
+def test_a_slot_that_llvm_left_alone_is_a_local(kind):
+    """From 0xb6f5 of the service: it has a type, not a number of bytes, and its address is one of two."""
+    ir = f"""@ram = external global [0 x i8]
+define i64 @f(i64 %rcx, i64 %rdx, i64 %r8, i64 %r9) {{
+entry:
+  %slot = alloca {kind}, align 8
+  store i64 %rcx, ptr %slot, align 8
+  %which = icmp eq i64 %rdx, 0
+  br i1 %which, label %a, label %b
+a:
+  %other = getelementptr i8, ptr @ram, i64 %r8
+  store i64 5, ptr %other, align 8
+  br label %b
+b:
+  %p = phi ptr [ %slot, %entry ], [ %other, %a ]
+  %v = load i64, ptr %p, align 8
+  ret i64 %v
+}}
+"""
+    text = show.Printer(ir, "f", None, {}, {}, None).show()
+    assert "slot = rcx;" in text and "&slot" in text and "not understood" not in text, text
+
+
 def test_what_is_never_written_is_not_shown_as_a_value_of_a_local():
     ir = """@uninitialized = external constant [0 x i8]
 declare void @other(ptr)

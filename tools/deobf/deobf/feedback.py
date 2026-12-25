@@ -12,9 +12,10 @@ nothing new.
 
 With --read, the IR is what read makes of the function, with what it takes for granted: that finds
 more, and is good for reading only. There the targets are also taken to be what the address comes to
-for many values of what it is computed from, where that is a few places in the code ("tried" in FILE). It also shows which jumps are calls: the target is a kernel
-function, from a pointer in a global or the import table, and the address on top of the stack is one
-in the function, where that returns to.
+for many values of what it is computed from, where that is a few places in the code ("tried" in FILE). It also shows which jumps are calls: the target is a function
+outside, from a pointer in a global or the import table, or one that a call gave, as of a function that finds
+others by name, and the address on top of the stack is one in the function, where that returns to. A ret at
+the end of a piece of the protector, of which resolve does not know where to, is taken to return to after the call of the piece.
 
 --ran adds what a run showed, before anything is lifted: the targets of open jumps in a file of `deobf trace`
 or in what a KEVLAR run recorded (--record), as for check-jumps. A jump into the kernel after which that
@@ -53,6 +54,7 @@ from .resolver import Clock
 from .semantics import IMPORTS
 
 MOST = 16  # targets of one jump
+CALL = 5  # bytes of a direct call, as that of a piece is
 NUMBER = re.compile(r"-?\d+$")
 OPERATIONS = {
     "add": lambda a, b: a + b, "sub": lambda a, b: a - b, "xor": lambda a, b: a ^ b,
@@ -114,6 +116,24 @@ def look(image, path, rva):
     return open_jumps(plugin.optimize(ir, outline=False)), len(function.blocks()), function.failed
 
 
+def from_outside(image, definitions, value):
+    """Whether a value is a pointer that was loaded, or that a call or the caller gave, also one that is
+    decoded after that. Where an address in the image is a part of it, it is one of a table, and leads there."""
+    seen, stack, given = set(), [value], False
+    while stack:
+        if (v := stack.pop()) in seen:
+            continue
+        seen.add(v)
+        e = definitions.get(v)
+        if e is None or abi.LOAD.match(e) or re.search(r"\bcall\b", e) and "@llvm." not in e:
+            given |= v.startswith("%")
+            continue
+        if any(0 <= int(c) - image.base < len(image.data) for c in re.findall(r"(?<![\w%.@-])\d+\b", e)):
+            return False
+        stack += [a for a in re.findall(r"(?<!label )%[\w.$-]+", re.sub(r", %[\w.$-]+ \]", " ]", e))]
+    return given
+
+
 def look_reading(image, path, rva, names):
     """As look, but of the IR that read makes; and {site: (the RVA of the callee, None for one outside,
     where it returns to)} of the jumps that are calls."""
@@ -136,7 +156,7 @@ def look_reading(image, path, rva, names):
     for value, site in re.findall(r"@jump_unresolved\(i64 (\S+), i64 (\d+), i64 \S+\)", ir):
         site, back = int(site), {int(v) - image.base for v in top[int(site)] if v.isdecimal()}
         found = constants(definitions, value)
-        callees = {None if v - IMPORTS in image.imports else v - image.base for v in found} if found is not None else {None} if abi.LOAD.match(definitions.get(value, "")) else {0}
+        callees = {None if v - IMPORTS in image.imports else v - image.base for v in found} if found is not None else {None} if from_outside(image, definitions, value) else {0}
         if len(callees) == len(back) == len(top[site]) == 1 and image.is_code(next(iter(back))) and (None in callees or image.is_first_code(next(iter(callees))) and callees <= starts):
             called[site] = callees.pop(), back.pop()
             left.setdefault(site, set())
@@ -156,6 +176,23 @@ def not_followed(resolver, data):
     return {leader: targets for leader, block in resolver.blocks.items() if block.kind == "jump" and (targets := known.get(block.site)) and set(targets) - resolver.blocks.keys()}
 
 
+def goes_on(resolver, leader):
+    """Whether a block ends with a ret that may go on within the function, as that of a piece does."""
+    return resolver.blocks[leader].kind == "ret" and resolver.has_result(leader)
+
+
+def open_returns(image, path, rva):
+    """{site: where the pieces that it can be the end of were called, if any} of these where it is not known where to,
+    as where the stack pointer is not. What follows there is missing."""
+    data, resolver = json.loads(path.read_text(encoding="utf-8")), analysis.load(image, path)
+    out = {}
+    for leader in lift.Function(image, resolver, data, rva).blocks():
+        jump = data["jumps"].get(hex(site := resolver.blocks[leader].site), {})
+        if goes_on(resolver, leader) and not jump.get("targets") and jump.get("status") not in ("proven", "returns"):
+            out[site] = sorted({*out.get(site, ()), *(resolver.returns_of(leader) or ())})
+    return out
+
+
 def go_on(image, path, found, output, jobs, called=None, seconds=None, callee_patience=None, runs=()):
     """Adds {site: targets} to a file's analysis, lets resolve go on, and writes the result. runs: what seen_in()
     gives; what they show of jumps that are open is added until that is all."""
@@ -165,12 +202,12 @@ def go_on(image, path, found, output, jobs, called=None, seconds=None, callee_pa
     before = set(resolver.blocks)
     more, called, changed, first = not_followed(resolver, old), called or {}, set(), True
     while (found or called or first) and not resolver.out_of_time:
-        leaders = {block.site: leader for leader, block in resolver.blocks.items() if block.kind == "jump"}
+        leaders = {block.site: leader for leader, block in resolver.blocks.items() if block.kind == "jump" or goes_on(resolver, leader)}
         changed |= resolver.go_on(more | {leaders[site]: targets for site, targets in found.items() if site in leaders}, jobs,
                                   {leaders[site]: where for site, where in called.items() if site in leaders})
         more, first = {}, False
         settled = {site: jump for site, jump in old["jumps"].items() if jump["status"] == "proven"}  # by presumptions, too
-        now = {hex(site): {"targets": targets, "status": status} for site, (targets, status) in resolver.sites("jmp").items()}
+        now = {hex(site): {"targets": targets, "status": status} for kind in ("jmp", "ret") for site, (targets, status) in resolver.sites(kind).items()}
         blocks = [(leader, block.kind, block.site, ()) for leader, block in resolver.blocks.items()]
         found, called, _ = to_add({"jumps": now | settled, "analysis": {"blocks": blocks}}, runs)
         if runs and (found or called):
@@ -224,10 +261,14 @@ def seen_in(run):
 def to_add(data, runs):
     """(targets of open jumps, jumps that are calls, what contradicts a proof) that runs show, for go_on()."""
     found, called, wrong = {}, {}, {}
-    chunks = {site for _, kind, site, _ in data.get("analysis", {}).get("blocks", ()) if kind == "chunk"}  # calls of pieces of the function itself
+    blocks = data.get("analysis", {}).get("blocks", ())
+    chunks, rets = ({site for _, kind, site, _ in blocks if kind == wanted} for wanted in ("chunk", "ret"))  # chunks: calls of pieces of the function itself
+    after = {site + CALL for site in chunks}
     for site, jump in data["jumps"].items():
         site, known, status = int(site, 16), set(jump["targets"]), jump["status"]
         seen = {t for targets, _ in runs for t in targets.get(site, ()) if isinstance(t, int)}
+        if site in rets and status not in ("proven", "returns"):
+            seen &= after  # the others are to the caller of the function
         outside = any(isinstance(t, str) and t != "back" for targets, _ in runs for t in targets.get(site, ()))
         places = {place for _, returned in runs for place in returned.get(site, ())}
         back = set() if any(call is not None and call not in chunks for _, call in places) else {place for place, _ in places}
@@ -262,8 +303,9 @@ def main(argv=None):
         names = {**{at: name for at, name in image.imports.items() if name}, **reading.load_names(args.names)[0]}
         args.output.write_text(args.jumps.read_text(encoding="utf-8"), encoding="utf-8")
         if runs := [seen_in(run) for run in args.ran]:
-            found, called, _ = to_add(json.loads(args.output.read_text(encoding="utf-8")), runs)
-            if found or called:
+            data = json.loads(args.output.read_text(encoding="utf-8"))
+            found, called, _ = to_add(data, runs)
+            if found or called or not_followed(analysis.load(image, args.output), data):
                 print(f"the runs show targets of {len(found)} jumps, and {len(called)} that are calls", flush=True)
                 added = go_on(image, args.output, found, args.output, args.jobs, called, args.stop_after, args.callee_patience, runs)
                 print(f"{added} new blocks from the runs", flush=True)
@@ -288,6 +330,11 @@ def main(argv=None):
                 elif targets and not new:
                     continue  # the switch of lift that no value gets past
                 print(f"round {number}: {site:#x} " + (f"goes to {' '.join(map(hex, sorted(targets)))}" if targets else "is open"))
+            unknown = open_returns(image, args.output, args.rva)
+            for site, targets in unknown.items() if args.read else ():
+                if targets:
+                    found[site] = targets
+                    print(f"round {number}: {site:#x} returns to {' '.join(map(hex, targets))}, after the call of the piece that it ends")
             print(f"round {number}: {blocks} blocks, {len(failed)} not lifted, {len(left)} jumps open, {len(found)} with new targets", flush=True)
             if not found and not called and not not_followed(analysis.load(image, args.output), json.loads(args.output.read_text(encoding="utf-8"))):
                 open_sites, closed = close(args.output, left, image.base)
@@ -295,6 +342,8 @@ def main(argv=None):
                     print(f"round {number}: {closed} jumps closed", flush=True)
                     continue  # which can show code that was behind them
                 print(f"left open: {' '.join(map(hex, open_sites)) or 'none'}")
+                if unknown:
+                    print(f"not known where these return to: {' '.join(map(hex, sorted(unknown)))} (taken to be to the caller of the function)")
                 if hidden := sorted(set(still_open(image, args.output, args.rva)) - set(open_sites)):
                     print(f"also open, but {'what read makes' if args.read else 'the lift'} of the function has no way to them: {' '.join(map(hex, hidden))}")
                 return int(bool(open_sites or hidden))

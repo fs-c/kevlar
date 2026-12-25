@@ -519,7 +519,13 @@ jumps to a kernel function through its pointer. `resolve` knows neither the call
 returns, and the function seems to end after a few blocks. With `--read`, `feedback` looks at what
 `read` makes of the function instead, which also shows what is on top of the stack at an open jump:
 a jump to a kernel function, or to a function of the driver's own code, with an address in the
-function there is a call that returns to it.
+function there is a call that returns to it. So is one to a pointer that a call gave, also where the
+code decodes it first, as programs do that find functions of Windows by their name. Where an address in
+the image is a part of what is jumped to, as with a table, it is none.
+
+The other end of a function that stops early is the `ret` of a piece of the protector, where the stack
+pointer is not known: it was taken to be that of the function. With `--read`, `feedback` goes on after the
+call of the piece. `--ran` does where a run showed it. Those that are left are printed.
 
 ```sh
 mise exec -- python -m deobf resolve --json jumps.json ../../build/driver.sys 0xaced
