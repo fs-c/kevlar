@@ -254,8 +254,13 @@ void UnicornEmu::Hooks::OnSentinelExec(uc_engine* Uc, uint64_t Addr, uint32_t, v
         if (It == Sentinels.end()) return;
         Entry = It->second;
     }
-    if (!IsStackProbe(Entry.Name)) RunHandler(Uc, Entry.Name.c_str(), Entry.HostFunc, Entry.Info);
-    // The sentinel itself is a ret instruction.
+    if (IsStackProbe(Entry.Name)) return; // the sentinel itself is a ret instruction
+    RunHandler(Uc, Entry.Name.c_str(), Entry.HostFunc, Entry.Info);
+    // Without the ret: an engine that was asked to stop in the meantime would start again before it, with the handler.
+    uint64_t Rsp = ReadReg(Uc, UC_X86_REG_RSP), Caller = 0;
+    if (!ReadGuest64(Uc, Rsp, Caller)) return;
+    WriteReg(Uc, UC_X86_REG_RSP, Rsp + 8);
+    WriteReg(Uc, UC_X86_REG_RIP, Caller);
 }
 
 void UnicornEmu::Hooks::OnSysModExec(uc_engine* Uc, uint64_t Addr, uint32_t, void*) {
