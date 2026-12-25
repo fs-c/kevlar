@@ -4,6 +4,7 @@ and what follows for the callers of a function that may go to a place that is no
 from support import function
 
 from deobf import abi
+from deobf.remembered import Remembered
 from deobf.summaries import Summaries
 
 # How a chunk starts here: on one way it puts another address over its return address. So where it
@@ -79,3 +80,15 @@ def test_evidence_for_the_calling_convention(program):
         + SAVES.format("moves_rsp", "push rbx\n .seh_pushreg rbx\n lea rsp, [rsp - 0x20]\n .seh_stackalloc 0x20", "add rsp, 0x20\n pop rbx")
         + SAVES.format("saves_nothing", "sub rsp, 0x20\n .seh_stackalloc 0x20", "add rsp, 0x20"))
     assert [name for name in ("compiled", "volatile", "moves_rsp", "saves_nothing") if abi.function(p.image, p.symbols[name])] == ["compiled"]
+
+
+def test_answers_are_kept(program, tmp_path, monkeypatch):
+    p = program(function("f", "push rbx\n mov rbx, rcx\n call g\n mov rax, rbx\n pop rbx\n ret") + "ret\ng: lea rax, [rcx + rdx]\n ret\nh: xor ebx, ebx\n ret\n")
+    asked = [(question, p.symbols[name]) for question in ("preserves", "preserved", "reads", "writes_only_own_frame") for name in "fgh"]
+    plain, first = Summaries(p.image), Remembered(p.image, directory=tmp_path)
+    known = [getattr(plain, question)(rva) for question, rva in asked]
+    assert [getattr(first, question)(rva) for question, rva in asked] == known and first.assumed == plain.assumed
+    second = Remembered(p.image, directory=tmp_path)
+    monkeypatch.setattr(second, "explore", None)  # nothing is looked at again
+    assert [getattr(second, question)(rva) for question, rva in asked] == known and second.assumed == plain.assumed
+    assert Remembered(p.image, 61, directory=tmp_path).answers == {}

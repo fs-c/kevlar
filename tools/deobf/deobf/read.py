@@ -20,10 +20,11 @@ from capstone import x86_const as cx
 
 from . import abi, adders, analysis, calls, constants, guesses, junk, lifetimes, lift, linear, locals, parts, plugin, prototypes, proved, sets, show, structs, tables
 from .image import Image, direct_target
+from .remembered import Remembered
 from .semantics import CALLEE_SAVED, FLAGS, GENERAL, IMPORTS
 
 HIDDEN = {"__security_check_cookie", "__chkstk"}  # calls that say nothing of what the function is for, and keep all registers
-PE = Path(__file__).parent.parent / "include" / "pe.h"
+STRUCTS = sorted((Path(__file__).parent.parent / "include").glob("*.h"))  # that are always known
 ROUNDS = 8  # of moving the stack to locals
 ATTEMPTS = 8  # at finding what is on the stack
 ARGUMENTS = ("rcx", "rdx", "r8", "r9")
@@ -42,6 +43,9 @@ class Reader(lift.Function):
     def __init__(self, image, resolver, jumps, entry, names, pieces=None):
         """pieces: {rva: the Reader of a piece of the protector}, for calls to show what these do."""
         super().__init__(image, resolver, jumps, entry)
+        self.summaries = Remembered(image, presume=jumps.get("presume"))
+        if resolver.summaries is None:
+            resolver.summaries = Remembered(image, resolver.timeout, resolver.presume)
         self.pieces, self.inside = pieces or {}, False  # inside: written as a piece, into what calls it
         self.names = names  # {rva: name} of functions and globals
         self.trusted = self.convention = True
@@ -383,6 +387,7 @@ def run(ir, steps, most):
         after, changed = step(ir)
         if changed:
             after = short(plugin.optimize(after, outline=False))
+            after = re.sub(r"(?:tail )?call i1 @llvm\.bitreverse\.i1\(i1 (\S+)\)", r"xor i1 \1, false", after)  # LLVM leaves this
             changed = shape(after) != shape(ir)  # LLVM may have taken back all that the step did
         ir = after
         quiet = 0 if changed else quiet + 1
@@ -527,7 +532,7 @@ def main(argv=None):
         names, types = load_names(args.names)
         names = {**image.imports, **names}
         guessed = [guess for path in args.guesses for guess in guesses.load(path.read_text(encoding="utf-8"))]
-        fields = {k: v for path in (PE, *args.structs) for k, v in structs.load(path.read_text(encoding="utf-8")).items()}
+        fields = {k: v for path in (*STRUCTS, *args.structs) for k, v in structs.load(path.read_text(encoding="utf-8")).items()}
     except (OSError, ValueError, pefile.PEFormatError) as error:
         print(error, file=sys.stderr)
         return 2

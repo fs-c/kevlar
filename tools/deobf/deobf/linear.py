@@ -56,13 +56,17 @@ class Expressions:
         self.definitions = dict(m.groups() for line in lines if (m := DEFINITION.match(line)))
         self.evaluated = evaluated or (lambda v: v not in self.free)
         self.free = set()  # comparisons that count as inputs, which are 0 or 1
+        self.turning = {}  # {phi of a loop: (where it starts, what each turn adds)}, computed from that and how many turns
         self.parsed = {}
 
     def parse(self, v):
         """(what gives the value from those of its operands, operands, width), or None for an input."""
         if v not in self.parsed:
             e, out = re.sub(r"range\([^)]*\) ", "", self.definitions.get(v, "")), None
-            if m := OPERATION.match(e):
+            if v in self.turning:
+                start, by = self.turning[v]
+                out = (lambda a, k: a + by * (k & 0xFFFF)), (start, f"%turns.{v[1:]}"), 64, 64
+            elif m := OPERATION.match(e):
                 f, n = BINARY[m[1]], int(m[2])
                 out = (lambda a, b: f(a, b, n)), m.groups()[2:], n, n
             elif m := CAST.match(e):
@@ -306,6 +310,29 @@ class Expressions:
                 return True
         return False
 
+    def turns(self, root):
+        """What `turning` may be for the inputs of a value: those that go on by a constant from where
+        something else that it is computed from also comes from."""
+        inputs, out = self.order(root)[1], {}
+        for v in inputs:
+            m = re.match(r"phi i64 \[ (\S+), %\S+ \], \[ (\S+), %\S+ \]$", self.definitions.get(v, ""))
+            for start, on in (m.groups(), m.groups()[::-1]) if m else ():
+                step = re.match(rf"add (?:nuw |nsw )*i64 {re.escape(v)}, (-?\d+)$", self.definitions.get(on, ""))
+                if step and start.startswith("%"):
+                    out[v] = start, int(step[1])
+        return out if any(start in inputs for start, _ in out.values()) else {}
+
+    def sum_by_turns(self, root):
+        """sum(), of the variables of a loop and with what they start at."""
+        if not (turning := self.turns(root)) or len(turning) > 3:
+            return None
+        self.parsed = {v: p for v, p in self.parsed.items() if v not in turning}
+        self.turning = turning
+        found = self.sum(root, tuple(turning))
+        self.parsed = {v: p for v, p in self.parsed.items() if v not in turning}
+        self.turning = {}
+        return found
+
     def set_free(self, comparisons):
         for v in self.free | comparisons:
             self.parsed.pop(v, None)
@@ -379,6 +406,9 @@ def simplify(ir, name):
                 found[v] = result
                 SUMS[shape] = result[0], {names.index(w): factor for w, factor in result[1].items()}
                 break
+        if v not in found and (result := expressions.sum_by_turns(v)) and len(result[1]) + 1 < len(expressions.order(v)[0]):
+            found[v] = result
+            del SUMS[shape]  # which does not say where the variables start
     out = []
     for line in lines:
         m = DEFINITION.match(line)

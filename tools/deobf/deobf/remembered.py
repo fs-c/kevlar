@@ -1,0 +1,78 @@
+"""What summaries.py proves of callees, kept in .build/ from one run to the next, for read.py: that
+takes most of the time, and depends on nothing but the program and the code that proves it.
+"""
+
+import hashlib
+import json
+import re
+from pathlib import Path
+
+from .summaries import Summaries
+
+HERE = Path(__file__).parent
+KEPT_IN = HERE.parent / ".build"
+YES_OR_NO = ("preserves", "own frame")  # (whether it is so, why not)
+
+
+def sources(module="summaries"):
+    """The files of a module and of those that it imports."""
+    found, todo = set(), [module]
+    while todo:
+        path = HERE / f"{todo.pop()}.py"
+        if path.exists() and path not in found:
+            found.add(path)
+            text = path.read_text(encoding="utf-8")
+            todo += re.findall(r"^\s*from \.(\w+) import", text, re.M)
+            todo += [name.split(" as ")[0].strip() for names in re.findall(r"^\s*from \. import (.*)", text, re.M) for name in names.split(",")]
+    return sorted(found)
+
+
+class Remembered(Summaries):
+    def __init__(self, image, timeout=60, presume=None, directory=KEPT_IN):
+        super().__init__(image, timeout, presume)
+        key = hashlib.sha256(bytes(image.data) + repr((image.base, timeout, presume)).encode())
+        for path in sources():
+            key.update(path.read_bytes())
+        self.file, self.answers, self.inside = directory / f"summaries-{key.hexdigest()[:16]}.jsonl", {}, 0
+        if self.file.exists():
+            for line in self.file.read_text(encoding="utf-8").splitlines():
+                try:
+                    question, rva, answer, assumed = json.loads(line)
+                except ValueError:  # another process is just writing it
+                    continue
+                self.answers[question, rva] = answer
+                if assumed:
+                    self.assumed.add(rva)
+
+    def ask(self, question, rva, prove):
+        """What is known of a callee. Only what is asked from outside is kept: while a callee is looked at,
+        what those that it calls get for an answer depends on where that started."""
+        if self.inside:
+            return prove(rva)
+        if (question, rva) not in self.answers:
+            self.inside += 1
+            try:
+                found = prove(rva)
+            finally:
+                self.inside -= 1
+            answer = found if question in YES_OR_NO else [sorted(found[0]), found[1]] if question == "preserved" else found and [sorted(names) for names in found]
+            self.answers[question, rva] = answer
+            self.file.parent.mkdir(exist_ok=True)
+            with open(self.file, "a", encoding="utf-8") as file:  # one write, so that others do not get in between
+                file.write(json.dumps([question, rva, answer, rva in self.assumed]) + "\n")
+        answer = self.answers[question, rva]
+        if question in YES_OR_NO:
+            return tuple(answer)
+        return (frozenset(answer[0]), answer[1]) if question == "preserved" else answer and tuple(map(frozenset, answer))
+
+    def preserves(self, rva):
+        return self.ask("preserves", rva, super().preserves)
+
+    def writes_only_own_frame(self, rva):
+        return self.ask("own frame", rva, super().writes_only_own_frame)
+
+    def preserved(self, rva):
+        return self.ask("preserved", rva, super().preserved)
+
+    def reads(self, rva):
+        return self.ask("reads", rva, super().reads)

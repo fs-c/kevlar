@@ -1383,6 +1383,8 @@ class Printer:
             result = "NTSTATUS"
         elif result == "u64" and self.gives_small():
             result = "u32"
+        if result in ("NTSTATUS", "u32"):  # which cuts it off as well
+            lines = [re.sub(r"^( *return \w+) & 0xffffffff;$", r"\1;", line) if isinstance(line, str) else line for line in lines]
         void = all(not re.match(r"ret \S+ (?!poison|undef)", e) for b, e in self.ends.items() if b in self.order)
         rva = int(self.name[4:], 16) if self.name.startswith("sub_") else None
         self.taken_globals = self.declarations()

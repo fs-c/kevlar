@@ -377,6 +377,22 @@ def test_a_sum_of_less_than_64_bits(program):  # n + 1, by way of the bits that 
     same(p, "f")
 
 
+def test_an_address_by_way_of_where_a_loop_started():
+    lines = """  %start = load i64, ptr %p
+  %v = phi i64 [ %start, %entry ], [ %on, %loop ]
+  %on = add i64 %v, 128
+  %a = and i64 %start, 1
+  %b = and i64 %v, 1
+  %c = sub i64 %a, %b
+  %d = mul i64 %c, 1193046
+  %e = xor i64 %v, -1
+  %f = sub i64 95, %e
+  %root = add i64 %d, %f""".splitlines()
+    expressions = linear.Expressions(lines)
+    assert expressions.sum("%root") is None
+    assert expressions.sum_by_turns("%root") == (96, {"%v": 1}) and not expressions.turning
+
+
 def test_what_nothing_was_written_to():
     ir = """@uninitialized = external constant [0 x i8]
 define i64 @f() {
@@ -419,7 +435,7 @@ def test_a_variable_that_is_used_after_the_loop_that_sets_it():
 def test_structures():
     fields = structs.load("typedef struct _OBJECT_ATTRIBUTES {\n    ULONG Length;\n    HANDLE RootDirectory;\n    PUNICODE_STRING ObjectName;\n    ULONG Attributes;\n    PVOID SecurityDescriptor;\n} OBJECT_ATTRIBUTES;\n")
     assert [structs.find(fields, "OBJECT_ATTRIBUTES", at)[0] for at in (0x10, 0x18, 0x20)] == ["ObjectName", "Attributes", "SecurityDescriptor"]
-    headers = structs.load(read.PE.read_text())
+    headers = structs.load("".join(path.read_text() for path in read.STRUCTS))
     assert structs.find(headers, "IMAGE_NT_HEADERS", 0x50, 4)[0] == "OptionalHeader.SizeOfImage"
     assert structs.find(headers, "IMAGE_NT_HEADERS", 0x88, 4)[0] == "OptionalHeader.DataDirectory[0].VirtualAddress"
 

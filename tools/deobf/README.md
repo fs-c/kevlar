@@ -747,8 +747,8 @@ LLVM IR instead.
 - `--piece FILE` has the jumps of a piece of the protector (below) that the function calls, from
   `resolve` or `points`: it is then written where it is called, in place of the call.
 - `--as FIELD=STRUCT` says what a pointer without a type leads to: `SystemBuffer=MEMORY_REQUEST`,
-  with the structure in a file of its own as another `--structs`. The headers of images are always
-  known, from `include/pe.h`.
+  with the structure in a file of its own as another `--structs`. What is in `include/` is always
+  known: the headers of images, and what callbacks get.
 
 The output starts with what it takes for granted in this function, and with the globals that it uses,
 their types, whether it writes them, and what the file has there. `--assumed FILE` writes each case,
