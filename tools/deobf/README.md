@@ -36,6 +36,8 @@ usage. The other modules are what the commands share:
 | `locals`       | the stack as local variables, for `read`                                      |
 | `linear`       | sums and comparisons in place of arithmetic that hides them, for `read`       |
 | `adders`       | sums and copies in place of loops that go bit by bit, for `read`              |
+| `loops`        | formulas in place of loops that only compute, by running them, for `read`     |
+| `mixed`        | short sums in place of long ones of bitwise expressions, for `read`           |
 | `proved`       | constants and shorter sums that the algebra of `predicates` proves, for `read` |
 | `hashed`       | what a comparison of a hash asks for, for `read`                              |
 | `junk`         | hash tests, arguments and results that mean nothing, for `read`               |
