@@ -44,6 +44,12 @@ RETURN = 0xFF  # for @at_entry: the return address, which no register has
 WIDTH = {"i1": 1, "i8": 1, "i16": 2, "i32": 4, "i64": 8, "i128": 16, "ptr": 8}
 
 
+def first_name(key):
+    """The name that a value, or call#argument, had before LLVM copied it out of a loop: the next attempt
+    has it in place of the copy. A callee that writes to a buffer was taken not to know it otherwise."""
+    return re.sub(r"(?:\.(?:peel|le|us)\d*)+(?=#|$)", "", key)
+
+
 class Doubts:
     """What is not certain of the addresses of a function, over the steps of read.settle()."""
 
@@ -54,8 +60,11 @@ class Doubts:
         self.open = set()  # computed from rsp, and not understood: at the last step
 
     def of_frame(self, key, offset):
-        if key in self.unknown and key not in self.facts:
-            self.late[key] = offset
+        if first_name(key) in self.unknown and first_name(key) not in self.facts:
+            self.late[first_name(key)] = offset
+
+    def elsewhere(self, key):
+        self.unknown.add(first_name(key))
 
 
 def signed(n):
@@ -636,7 +645,7 @@ def to_frame(ir, name, rsp, doubts=None):
             base, terms, constant = addresses.pointer(access[1])
             if base not in STACK and access[1] not in chosen and base not in moved and not addresses.of_rsp(terms, constant) and addresses.from_rsp(access[1]):
                 doubts.open.add(access[1])
-                if access[1] in doubts.facts or addresses.either(access[1]):
+                if first_name(access[1]) in doubts.facts or addresses.either(access[1]):
                     out.append(MARK)
         if m and m[2].startswith("getelementptr"):
             base, terms, constant = addresses.pointer(m[1])
@@ -644,7 +653,7 @@ def to_frame(ir, name, rsp, doubts=None):
             if base in STACK:  # each from its whole address: a step on the way to it may be below low
                 found = terms, constant - FRAME
             if not found and base == "@ram" and not re.match(r"%(was|\d+$)", m[1]):
-                doubts.unknown.add(m[1])
+                doubts.elsewhere(m[1])
             if found:
                 doubts.of_frame(m[1], None if found[0] else found[1])
                 home, at = addresses.home(found[1], low)
@@ -677,10 +686,10 @@ def to_frame(ir, name, rsp, doubts=None):
                     parts[number] = f"ptr captures(none) {pointer}"
                     changed += 1
                 elif t == "i64" and not re.fullmatch(r"-?\d+", v):
-                    doubts.unknown.add(key)
+                    doubts.elsewhere(key)
                     if addresses.from_rsp(v):
                         doubts.open.add(key)
-                        if key in doubts.facts or addresses.either(v):
+                        if first_name(key) in doubts.facts or addresses.either(v):
                             out.append(MARK)
             # A tail call promises not to use the locals of the caller, which the stack was none of.
             line = head.replace(" tail call ", " call ") + ", ".join(parts) + tail
