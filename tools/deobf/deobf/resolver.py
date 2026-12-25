@@ -181,7 +181,12 @@ class Resolver:
         calls = tuple(self.results.get((leader, i), ((), None)) for i, insn in enumerate(self.block(leader).insns[:-1]) if insn.mnemonic == "call")
         known = self.elsewhere.get(leader)
         if known is None or known[0] != facts or known[1] != calls:
-            machine, _ = self.run_once([leader], "all")  # with the ret: it pops the return address
+            try:
+                machine, _ = self.run_once([leader], "all")  # with the ret: it pops the return address
+            except OutOfTime:
+                if not self.out_of_time:
+                    raise
+                return self.chunked and not proven  # not known: what was found until then is being written
             offset = machine.stack_offset(machine.ctx.getRegisterAst(machine.ctx.registers.rsp))
             pops = self.block(leader).insns[-1].raw.operands
             known = self.elsewhere[leader] = facts, calls, offset is None or not machine.framed or offset != 8 + (pops[0].imm if pops else 0)

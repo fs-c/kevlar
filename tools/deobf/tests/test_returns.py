@@ -252,3 +252,30 @@ def test_a_push_and_a_jump_are_a_call(program):
     arguments = lambda rng: {"rcx": rng.choice([0, 9]), "rdx": rng.choice([0, 5, 2**64 - 5])}
     assert p.runs_as_lifted("f", arguments=arguments) == ([], 6)
     assert p.runs_as_read("f", arguments=arguments, trials=12) == ([], 12)
+
+
+def test_what_was_found_is_written_whenever_the_time_runs_out(program):
+    """What a ret does was still looked at while the results were gone through, and that ended resolve with a
+    traceback and no file, after all the time that it was given."""
+    p = program(function("f", "push r14\n sub rsp, 0x20\n call one\nfirst: jmp r14\n int3\nback: add rsp, 0x20\n pop r14\nend: ret")
+                + function("one", OPEN_RETURN.format("rcx", "rdx") + "lea r14, [rip + back]\nend_one: ret"))
+
+    class Counts(Clock):
+        def __init__(self, left):
+            super().__init__()
+            self.left = left
+
+        def ran_out(self):
+            self.left -= 1
+            return self.left < 0
+
+    file, late = p.directory / "late.json", set()
+    for checks in range(0, 130, 3):
+        resolver = Resolver(p.image, 500)
+        resolver.clock = Counts(checks)
+        resolver.explore([p.symbols["f"]])
+        late.add(resolver.out_of_time)
+        resolver.found(), resolver.sites("jmp"), resolver.sites("ret"), resolver.one_way()
+        analysis.save(resolver, file)
+        analysis.load(p.image, file)
+    assert late == {True, False}
