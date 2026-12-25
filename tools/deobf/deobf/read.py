@@ -485,9 +485,12 @@ def settle(ir, name, presumed, spare, doubts=None, callees=None, image=None):
              lambda ir: calls.apart(ir, name, callees or {}), lambda ir: merged.phis(ir, name), lambda ir: adders.sums(ir, name),
              lambda ir: adders.copies(ir, name), lambda ir: adders.shuffled(ir, name), lambda ir: linear.simplify(ir, name), lambda ir: linear.masks(ir, name), lambda ir: linear.larger(ir, name), lambda ir: linear.under(ir, name), lambda ir: mixed.chosen(ir, name), lambda ir: mixed.sums(ir, name),
              lambda ir: loops.formulas(ir, name), lambda ir: adders.ran(ir, name), lambda ir: adders.unused(ir, name), lambda ir: adders.counted(ir, name), *((lambda ir: constants.loads(ir, name, image),) if image else ()))
-    seen, idle = set(), set()
+    seen, idle, settled = set(), set(), set()
     for _ in range(ROUNDS):
-        ir = run(ir, steps * ROUNDS, len(steps), seen, idle)
+        before, ir = ir, run(ir, steps * ROUNDS, len(steps), seen, idle)
+        if (now := shape(ir)) in settled:  # the steps take back what is proved, and would do so again
+            return before
+        settled.add(now)
         after = run(ir, (lambda ir: proved.simplify(ir, name),), 2)  # takes long, so only of what the others leave
         if shape(after) == shape(ir):
             break

@@ -1627,3 +1627,15 @@ entry:
     out, changed = linear.simplify(ir, "f")
     assert "%frame" not in out, out
     plugin.optimize(out, outline=False)
+
+
+def test_steps_that_take_back_what_is_proved_end(monkeypatch):
+    rounds = []
+
+    def run(ir, steps, *_):
+        rounds.append(ir)
+        return "proved" if len(steps) == 1 else "settled"
+
+    monkeypatch.setattr(read, "run", run)
+    assert read.settle("start", "sub_1000", {}, ()) == "proved"
+    assert rounds == ["start", "settled", "proved"]
