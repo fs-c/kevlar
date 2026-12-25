@@ -120,5 +120,5 @@ static void OnSseAlignCheck(uc_engine* Uc, uint64_t Addr, uint32_t Size, void*) 
 
 void UnicornEmu::InstallSseAlignCheck(uc_engine* Uc) {
     uc_hook Hook;
-    uc_hook_add(Uc, &Hook, UC_HOOK_CODE, (void*)OnSseAlignCheck, nullptr, DRIVER_BASE_UC, DRIVER_BASE_UC + DRIVER_RANGE_SIZE - 1);
+    uc_hook_add(Uc, &Hook, UC_HOOK_CODE, (void*)OnSseAlignCheck, nullptr, DRIVER_BASE_UC, DRIVER_BASE_UC + DRIVERS_RANGE_SIZE - 1);
 }

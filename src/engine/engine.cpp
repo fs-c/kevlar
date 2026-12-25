@@ -8,6 +8,7 @@
 #include "engine/clock.h"
 #include "engine/coverage.h"
 #include "engine/probes.h"
+#include "env/drivers.h"
 #include "user/library.h"
 #include "user/process.h"
 
@@ -63,7 +64,7 @@ static void InstallHooks(uc_engine* Uc) {
     AddHook(Uc, "RDTSCP", UC_HOOK_INSN, (void*)Hooks::OnRdtscp, kEverywhere, 0, UC_X86_INS_RDTSCP);
     Coverage::Attach(Uc);
     Probes::Attach(Uc);
-    if (MsrFallbackEnabled) AddHook(Uc, "MSR", UC_HOOK_CODE, (void*)Hooks::OnMsrFallback, DRIVER_BASE_UC, DRIVER_BASE_UC + DRIVER_RANGE_SIZE - 1);
+    if (MsrFallbackEnabled) AddHook(Uc, "MSR", UC_HOOK_CODE, (void*)Hooks::OnMsrFallback, DRIVER_BASE_UC, DRIVER_BASE_UC + DRIVERS_RANGE_SIZE - 1);
     if (DiagnosticHooksEnabled) {
         InstallSseAlignCheck(Uc);
         InstallCodeTrace(Uc);
@@ -212,45 +213,13 @@ std::string UnicornEmu::DisassembleAt(uc_engine* Uc, uint64_t Addr) {
     return Text;
 }
 
-const UnicornEmu::DriverSection* UnicornEmu::FindDriverSection(uint64_t Addr) {
-    static const std::vector<DriverSection> kSections = [] {
-        std::vector<DriverSection> Result;
-        auto Image = (const uint8_t*)UnicornMem::UcToHost(DRIVER_BASE_UC);
-        if (!Image || memcmp(Image, "MZ", 2) != 0) return Result;
-        uint32_t Pe;
-        memcpy(&Pe, Image + 0x3C, 4);
-        if (Pe > 0x800) return Result;
-        uint16_t Count, OptionalSize;
-        memcpy(&Count, Image + Pe + 6, 2);
-        memcpy(&OptionalSize, Image + Pe + 20, 2);
-        auto Header = Image + Pe + 24 + OptionalSize;
-        for (uint16_t I = 0; I < Count && Header + 40 * (I + 1) <= Image + 0x1000; I++) {
-            auto Entry = Header + 40 * I;
-            uint32_t VirtualSize, Rva, Flags;
-            memcpy(&VirtualSize, Entry + 8, 4);
-            memcpy(&Rva, Entry + 12, 4);
-            memcpy(&Flags, Entry + 36, 4);
-            char Name[9] = {};
-            memcpy(Name, Entry, 8);
-            Result.push_back(
-                { Name, DRIVER_BASE_UC + Rva, (VirtualSize + 0xFFFull) & ~0xFFFull, (Flags & 0x20000000) != 0 }); // IMAGE_SCN_MEM_EXECUTE
-        }
-        return Result;
-    }();
-    for (auto& Section : kSections)
-        if (Addr - Section.Start < Section.Size) return &Section;
-    return nullptr;
-}
-
 std::string UnicornEmu::DescribeData(uint64_t Addr) {
     char Text[160];
     if (IsDriverAddress(Addr)) {
-        if (auto Section = FindDriverSection(Addr)) {
-            snprintf(Text, sizeof(Text), "drv+0x%llx (%s+0x%llx)", (unsigned long long)(Addr - DRIVER_BASE_UC), Section->Name.c_str(),
-                (unsigned long long)(Addr - Section->Start));
-            return Text;
-        }
-        return DescribeAddress(Addr);
+        auto Section = Drivers::SectionAt(Addr);
+        if (!Section) return DescribeAddress(Addr);
+        snprintf(Text, sizeof(Text), " (%s+0x%llx)", Section->Name.c_str(), (unsigned long long)(Addr - Section->Start));
+        return DescribeAddress(Addr) + Text;
     }
     for (auto& Module : MappedSysMods) {
         if (Addr - Module.UcBase >= Module.Size) continue;
@@ -265,7 +234,7 @@ std::string UnicornEmu::DescribeData(uint64_t Addr) {
         { KUSD_BASE_UC, 0x1000, "KUSER_SHARED_DATA" },
         { ETHREAD_BASE_UC, 0x10000, "System ETHREAD" },
         { EPROCESS_BASE_UC, 0x10000, "System EPROCESS" },
-        { DRIVER_OBJ_BASE_UC, 0x10000, "DRIVER_OBJECT" },
+        { DRIVER_OBJ_BASE_UC, 0x10000, "DRIVER_OBJECT" }, // of the first driver
         { KPCR_BASE_UC, 0x20000, "KPCR" },
         { 0xFFFFF80600000000ULL, 0x100000000ULL, "KPCR" },
     };
@@ -297,7 +266,9 @@ std::string UnicornEmu::DescribeData(uint64_t Addr) {
 std::string UnicornEmu::DescribeAddress(uint64_t Addr) {
     char Text[128];
     if (IsDriverAddress(Addr)) {
-        snprintf(Text, sizeof(Text), "drv+0x%llx", (unsigned long long)(Addr - DRIVER_BASE_UC));
+        auto Driver = Drivers::At(Addr);
+        snprintf(Text, sizeof(Text), "%s+0x%llx", Driver ? Driver->Label.c_str() : "drv",
+            (unsigned long long)(Addr - (Driver ? Driver->Base : DRIVER_BASE_UC)));
         return Text;
     }
     for (auto& Module : MappedSysMods) {

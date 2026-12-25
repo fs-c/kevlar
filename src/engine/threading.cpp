@@ -4,6 +4,7 @@
 #include "base/events.h"
 #include "engine/memory.h"
 #include "engine/record.h"
+#include "engine/probes.h"
 #include "engine/trace.h"
 #include "engine/clock.h"
 #include "env/process_table.h"
@@ -217,6 +218,7 @@ static bool TakeEngine(ThreadContext* Ctx) {
         uc_context_restore(Ctx->Engine, Ctx->InitialState);
         uc_ctl_flush_tb(Ctx->Engine);
         uc_ctl_flush_tlb(Ctx->Engine);
+        Probes::Attach(Ctx->Engine);
         memset(UnicornMem::UcToHost(Ctx->StackBase), 0, Ctx->StackSize);
         return true;
     }

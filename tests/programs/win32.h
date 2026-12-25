@@ -43,5 +43,17 @@ typedef struct {
 } OVERLAPPED;
 IMPORT int GetOverlappedResult(HANDLE file, OVERLAPPED* request, DWORD* transferred, int wait);
 IMPORT int ReadFile(HANDLE file, void* buffer, DWORD size, DWORD* read, OVERLAPPED* overlapped);
+IMPORT int WriteFile(HANDLE file, const void* buffer, DWORD size, DWORD* written, OVERLAPPED* overlapped);
 IMPORT int DeviceIoControl(HANDLE device, DWORD code, void* in, DWORD inSize, void* out, DWORD outSize, DWORD* returned, void* overlapped);
 IMPORT __declspec(noreturn) void ExitProcess(DWORD code);
+
+// advapi32.dll
+IMPORT HANDLE OpenSCManagerA(const char* machine, const char* database, DWORD access);
+IMPORT HANDLE CreateServiceA(HANDLE manager, const char* name, const char* displayName, DWORD access, DWORD type, DWORD start, DWORD errorControl,
+    const char* path, const char* group, DWORD* tag, const char* dependencies, const char* account, const char* password);
+IMPORT HANDLE OpenServiceA(HANDLE manager, const char* name, DWORD access);
+IMPORT int StartServiceA(HANDLE service, DWORD count, const char** arguments);
+IMPORT int ControlService(HANDLE service, DWORD control, DWORD* status);
+IMPORT int QueryServiceStatus(HANDLE service, DWORD* status);
+IMPORT int DeleteService(HANDLE service);
+IMPORT int CloseServiceHandle(HANDLE service);

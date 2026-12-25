@@ -30,15 +30,10 @@ static void Complete(Overlapped* Guest, uint64_t Status, uint64_t Transferred) {
 
 static HANDLE Open(std::wstring Path, uint32_t Access, uint32_t Disposition, uint32_t Flags) {
     if (Path.starts_with(L"\\\\.\\") && !(Path.size() > 5 && Path[5] == L':')) {
-        auto Name = Path.substr(4), Rest = std::wstring();
-        if (auto End = Name.find(L'\\'); End != std::wstring::npos) { // the driver gets what follows the device's name
-            Rest = Name.substr(End);
-            Name.resize(End);
-        }
-        uint64_t Device = DeviceTracker::FindByName(L"\\DosDevices\\" + Name);
-        if (!Device) Device = DeviceTracker::FindByName(L"\\??\\" + Name);
+        auto Name = Path.substr(4), Rest = std::wstring(); // the driver gets what follows the device's name
+        uint64_t Device = DeviceTracker::FindByPath(Path, Rest);
         if (!Device) {
-            Gaps::Report(Gaps::Kind::Missing, "device " + Narrow(std::wstring_view(Name)), "the driver does not offer it");
+            Gaps::Report(Gaps::Kind::Missing, "device " + Narrow(std::wstring_view(Name)), "no driver offers it");
             return User::Fail(2, INVALID_HANDLE_VALUE);
         }
         uint64_t File = IoManager::AllocateFileObject(Device, Rest);

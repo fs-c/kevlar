@@ -1,25 +1,13 @@
 #include "app/options.h"
 #include "app/scenario.h"
+#include "base/numbers.h"
 
-#include <charconv>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <string_view>
 
 namespace fs = std::filesystem;
-
-static std::optional<uint32_t> ParseNumber(std::string_view Text) {
-    int Base = 10;
-    if (Text.starts_with("0x") || Text.starts_with("0X")) {
-        Base = 16;
-        Text.remove_prefix(2);
-    }
-    uint32_t Value = 0;
-    auto Result = std::from_chars(Text.data(), Text.data() + Text.size(), Value, Base);
-    if (Text.empty() || Result.ec != std::errc() || Result.ptr != Text.data() + Text.size()) return std::nullopt;
-    return Value;
-}
 
 // Why the last option value was invalid, if its parser says more than that.
 static std::string Problem;
@@ -52,13 +40,18 @@ static const std::vector<OptionSpec>& Specs() {
                 O.ModuleDirectory = V;
                 return !V.empty();
             } },
-        { "--out", "DIR", "logs, guest file system and registry (default: kevlar-out/<driver>)",
+        { "--driver", "FILE", "load this driver, the same as naming it without an option; repeatable. Drivers start one after the other",
+            [](Options& O, const std::string& V) {
+                O.Drivers.push_back(V);
+                return !V.empty();
+            } },
+        { "--out", "DIR", "logs, guest file system and registry (default: kevlar-out/<first driver or program>)",
             [](Options& O, const std::string& V) {
                 O.OutputDirectory = V;
                 return !V.empty();
             } },
         { "--program", "FILE",
-            "run this program in a process of its own once DriverEntry returned; repeatable, and drivers are optional then. The options "
+            "run this program in a process of its own once the drivers have started; repeatable, and drivers are optional then. The options "
             "--program-... and --pipe-message are for the --program before them",
             [](Options& O, const std::string& V) {
                 O.Programs.push_back({ .Program = V });
@@ -99,18 +92,18 @@ static const std::vector<OptionSpec>& Specs() {
                 O.DllDirectory = V;
                 return !V.empty();
             } },
-        { "--scenario", "FILE", "run the steps in FILE once DriverEntry returned: processes, handles, requests",
+        { "--scenario", "FILE", "run the steps in FILE once the drivers have started: processes, handles, requests",
             [](Options& O, const std::string& V) {
                 O.ScenarioPath = V;
                 return !V.empty();
             } },
         { "--client", "COMMAND",
-            "run COMMAND with sh once DriverEntry returned: it writes scenario steps, one per line, and reads their outcomes as JSON",
+            "run COMMAND with sh once the drivers have started: it writes scenario steps, one per line, and reads their outcomes as JSON",
             [](Options& O, const std::string& V) {
                 O.ClientCommand = V;
                 return !V.empty();
             } },
-        { "--process", "NAME[:PID[:TID]]", "process the driver can find; repeatable",
+        { "--process", "NAME[:PID[:TID]]", "process that drivers and programs can find; repeatable",
             [](Options& O, const std::string& V) {
                 auto Process = ProcessTable::Parse(V);
                 if (Process) O.Processes.push_back(*Process);
@@ -119,12 +112,12 @@ static const std::vector<OptionSpec>& Specs() {
         { "--override-status", "CODE", "treat this DriverEntry result as success; repeatable",
             [](Options& O, const std::string& V) {
                 auto Status = ParseNumber(V);
-                if (Status) O.OverriddenStatuses.push_back(*Status);
-                return Status.has_value();
+                if (Status) O.OverriddenStatuses.push_back((uint32_t)*Status);
+                return Status && *Status <= UINT32_MAX;
             } },
         { "--timeout", "SECONDS", "stop after this time (default: 0, no limit)",
             [](Options& O, const std::string& V) { return ParseCount(V, O.TimeoutSeconds); } },
-        { "--linger", "SECONDS", "wait this long for new threads once the driver is idle (default: 1)",
+        { "--linger", "SECONDS", "wait this long for new threads once the drivers are idle (default: 1)",
             [](Options& O, const std::string& V) { return ParseCount(V, O.LingerSeconds); } },
         { "--json", nullptr, "also write events.jsonl: every call and log message as JSON, for tools",
             [](Options& O, const std::string&) { return O.Json = true; } },
@@ -141,37 +134,36 @@ static const std::vector<OptionSpec>& Specs() {
                 return true;
             } },
         { "--intel", nullptr, "identify the processor as an Intel Core i9-13900K", [](Options& O, const std::string&) { return O.IntelCpu = true; } },
-        { "--no-seh", nullptr, "do not dispatch exceptions to the driver's handlers",
+        { "--no-seh", nullptr, "do not dispatch exceptions to the handlers of drivers",
             [](Options& O, const std::string&) {
                 O.Seh = false;
                 return true;
             } },
         { "--msr-fallback", nullptr, "intercept and log RDMSR and WRMSR (slow)",
             [](Options& O, const std::string&) { return O.MsrFallback = true; } },
-        { "--modreads", nullptr, "write the driver's reads of system modules to modreads.tsv (slow)",
+        { "--modreads", nullptr, "write the drivers' reads of system modules to modreads.tsv (slow)",
             [](Options& O, const std::string&) { return O.ModuleReads = true; } },
-        { "--trace-routine", "RVA", "log the memory accesses of guest threads that start at drv+RVA; repeatable",
+        { "--trace-routine", "PLACE", "log the memory accesses of guest threads that start there; repeatable",
             [](Options& O, const std::string& V) {
-                auto Rva = ParseNumber(V.starts_with("drv+") ? V.substr(4) : V);
-                if (Rva) O.TracedRoutines.push_back(*Rva);
-                return Rva.has_value();
+                auto Place = Drivers::ParsePlace(V);
+                if (Place) O.TracedRoutines.push_back(*Place);
+                return Place.has_value();
             } },
-        { "--at", "\"PLACE ACTION\"",
-            "at drv+PLACE (an RVA or EXPORT+OFFSET), each time it runs: log, set REG=VALUE..., jump PLACE, return [VALUE]; repeatable",
+        { "--at", "\"PLACE ACTION\"", "each time the instruction at PLACE runs: log, set REG=VALUE..., jump PLACE, return [VALUE]; repeatable",
             [](Options& O, const std::string& V) {
                 auto Probe = Probes::Parse(V, Problem);
                 if (Probe) O.AtProbes.push_back(*Probe);
                 return Probe.has_value();
             } },
         { "--record", "\"ROUTINE PLACE [COUNT]\"",
-            "write the instructions and memory accesses of a thread that starts at drv+ROUTINE, until drv+PLACE runs COUNT times, to "
+            "write the instructions and memory accesses of a thread that starts at ROUTINE, until PLACE runs COUNT times, to "
             "record-<thread>.bin; repeatable",
             [](Options& O, const std::string& V) {
                 auto Request = Record::Parse(V, Problem);
                 if (Request) O.Recordings.push_back(*Request);
                 return Request.has_value();
             } },
-        { "--dump-image", nullptr, "write the driver's image as it is at the end to image/, as a PE file for disassemblers",
+        { "--dump-image", nullptr, "write the drivers' images as they are at the end to image/, as PE files for disassemblers",
             [](Options& O, const std::string&) { return O.DumpImage = true; } },
         { "--diag", nullptr, "trace handlers, instructions and memory reads (very slow)",
             [](Options& O, const std::string&) { return O.Diagnostics = true; } },
@@ -181,13 +173,15 @@ static const std::vector<OptionSpec>& Specs() {
 }
 
 std::string UsageText(const std::string& Program) {
-    std::string Text = "Usage: " + Program + " [options] [driver.sys]\n\nOptions:\n";
+    std::string Text = "Usage: " + Program + " [options] [driver.sys ...]\n\nOptions:\n";
     auto Add = [&Text](std::string Left, const std::string& Help) {
         Left.resize(std::max<size_t>(Left.size() + 1, 34), ' ');
         Text += "  " + Left + Help + "\n";
     };
     for (auto& Spec : Specs()) Add(Spec.Name + (Spec.Argument ? std::string(" ") + Spec.Argument : ""), Spec.Help);
     Add("--config FILE", "read options from a file, one per line");
+    Text += "\nA PLACE in a driver is an RVA (0x1234 or drv+0x1234) or EXPORT[+OFFSET] in the first driver, and other.sys+0x1234 or "
+            "other.sys!EXPORT[+OFFSET] in the others.\n";
     Text += "\nScenario steps (--scenario), one per line: SECONDS|+SECONDS ACTION ARGUMENTS\n" + Scenario::Help();
     return Text;
 }
@@ -226,11 +220,11 @@ static bool Parse(const std::vector<std::string>& Args, Options& Options, std::s
     for (size_t I = 0; I < Args.size(); I++) {
         auto Name = Args[I];
         if (!Name.starts_with("--")) {
-            if (FromFile || !Options.DriverPath.empty()) {
+            if (FromFile || Name.empty()) {
                 Error = "unexpected argument: " + Name;
                 return false;
             }
-            Options.DriverPath = Name;
+            Options.Drivers.push_back(Name);
             continue;
         }
         std::optional<std::string> Value;
@@ -271,7 +265,7 @@ static bool Parse(const std::vector<std::string>& Args, Options& Options, std::s
 std::optional<Options> ParseOptions(const std::vector<std::string>& Args, std::string& Error) {
     Options Options;
     if (!Parse(Args, Options, Error, false)) return std::nullopt;
-    if (Options.DriverPath.empty() && Options.Programs.empty() && !Options.Help) {
+    if (Options.Drivers.empty() && Options.Programs.empty() && !Options.Help) {
         Error = "no driver or program given";
         return std::nullopt;
     }
@@ -280,5 +274,5 @@ std::optional<Options> ParseOptions(const std::vector<std::string>& Args, std::s
 
 std::string Options::GetOutputDirectory() const {
     if (!OutputDirectory.empty()) return OutputDirectory;
-    return (fs::path("kevlar-out") / fs::path(DriverPath.empty() ? Programs.front().Program : DriverPath).stem()).string();
+    return (fs::path("kevlar-out") / fs::path(Drivers.empty() ? Programs.front().Program : Drivers.front()).stem()).string();
 }

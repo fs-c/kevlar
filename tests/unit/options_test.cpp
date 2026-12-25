@@ -12,7 +12,7 @@ static std::optional<Options> Parse(const std::vector<std::string>& Args, std::s
 TEST(Options, Defaults) {
     auto Options = Parse({ "dir/example.sys" });
     ASSERT_TRUE(Options);
-    EXPECT_EQ(Options->DriverPath, "dir/example.sys");
+    EXPECT_EQ(Options->Drivers, std::vector<std::string>{ "dir/example.sys" });
     EXPECT_EQ(Options->ModuleDirectory, "modules");
     EXPECT_EQ(Options->GetOutputDirectory(), "kevlar-out/example");
     EXPECT_TRUE(Options->Seh);
@@ -41,12 +41,45 @@ TEST(Options, RepeatableOptionsAddUp) {
 }
 
 TEST(Options, RejectsInvalidArguments) {
-    for (auto& Args : std::vector<std::vector<std::string>>{ {}, { "--nope", "x.sys" }, { "x.sys", "y.sys" }, { "x.sys", "--timeout" },
+    for (auto& Args : std::vector<std::vector<std::string>>{ {}, { "--nope", "x.sys" }, { "x.sys", "--driver=" }, { "x.sys", "--timeout" },
              { "x.sys", "--timeout", "soon" }, { "x.sys", "--timeout", "-1" }, { "x.sys", "--process", ":4" }, { "x.sys", "--diag=1" },
              { "x.sys", "--override-status", "0x1FFFFFFFF" }, { "x.sys", "--config", "/does/not/exist" } }) {
         std::string Error;
         EXPECT_FALSE(Parse(Args, &Error)) << testing::PrintToString(Args);
     }
+}
+
+// The command line and a configuration file can say the same.
+TEST(Options, TakesSeveralDriversAndPrograms) {
+    TempDir Dir;
+    WriteTextFile(Dir / "run.conf", "driver a.sys\ndriver b.sys\nprogram p.exe\nprogram-args 1\nprogram q.exe\nprogram-args 2\n");
+    for (auto& Args : std::vector<std::vector<std::string>>{
+             { "a.sys", "--program", "p.exe", "--program-args", "1", "--driver", "b.sys", "--program", "q.exe", "--program-args", "2" },
+             { "--config", Dir / "run.conf" } }) {
+        auto Options = Parse(Args);
+        ASSERT_TRUE(Options);
+        EXPECT_EQ(Options->Drivers, (std::vector<std::string>{ "a.sys", "b.sys" }));
+        ASSERT_EQ(Options->Programs.size(), 2u);
+        EXPECT_EQ(Options->Programs[0].Arguments, "1");
+        EXPECT_EQ(Options->Programs[1].Program, "q.exe");
+        EXPECT_EQ(Options->Programs[1].Arguments, "2");
+        EXPECT_EQ(Options->GetOutputDirectory(), "kevlar-out/a");
+    }
+}
+
+TEST(Options, PlacesNameADriver) {
+    auto Options = Parse({ "x.sys", "--trace-routine", "drv+0x10", "--trace-routine", "other.sys+0x20", "--at", "other.sys!Export+4 log", "--at",
+        "Export+0x30 jump 0x40" });
+    ASSERT_TRUE(Options);
+    EXPECT_EQ(Options->TracedRoutines[0].Driver, "");
+    EXPECT_EQ(Options->TracedRoutines[0].Offset, 0x10u);
+    EXPECT_EQ(Options->TracedRoutines[1].Driver, "other.sys");
+    EXPECT_EQ(Options->TracedRoutines[1].Offset, 0x20u);
+    EXPECT_EQ(Options->AtProbes[0].At.Driver, "other.sys");
+    EXPECT_EQ(Options->AtProbes[0].At.Export, "Export");
+    EXPECT_EQ(Options->AtProbes[0].At.Offset, 4u);
+    EXPECT_EQ(Options->AtProbes[1].At.Driver, "");
+    EXPECT_EQ(Options->AtProbes[1].At.Export, "Export");
 }
 
 TEST(Options, HelpNeedsNoDriver) {
@@ -116,11 +149,11 @@ TEST(Options, RecordingsTakeRoutinePlaceAndCount) {
     ASSERT_TRUE(Options);
     auto& Asked = Options->Recordings;
     ASSERT_EQ(Asked.size(), 2u);
-    EXPECT_EQ(Asked[0].Routine, 0x6cc4u);
-    EXPECT_EQ(Asked[0].Place, 0x13e5u);
+    EXPECT_EQ(Asked[0].Routine.Offset, 0x6cc4u);
+    EXPECT_EQ(Asked[0].Place.Offset, 0x13e5u);
     EXPECT_EQ(Asked[0].Count, 1u);
     EXPECT_EQ(Asked[1].Count, 3u);
-    for (auto Text : { "0x10", "0x10 0x20 0", "0x10 x", "0x10 0x20 3 4" }) {
+    for (auto Text : { "0x10", "0x10 0x20 0", "0x10 +3", "0x10 0x20 3 4" }) {
         std::string Error;
         EXPECT_FALSE(Parse({ "x.sys", "--record", Text }, &Error)) << Text;
         EXPECT_NE(Error.find("ROUTINE PLACE"), std::string::npos) << Text << ": " << Error;

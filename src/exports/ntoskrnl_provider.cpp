@@ -15,7 +15,9 @@
 #include "kernel/mm/mm_pool.h"
 #include "kernel/mm/mm_mdl.h"
 #include "kernel/mm/mm_virtual.h"
+#include "kernel/io/driver_loader.h"
 #include "kernel/io/io_device.h"
+#include "kernel/io/io_irp.h"
 #include "kernel/nt/nt_query.h"
 #include "kernel/nt/nt_file.h"
 #include "kernel/nt/nt_registry.h"
@@ -241,6 +243,30 @@ void NtoskrnlProvider::Initialize() {
     Provider::AddFuncImpl("PsTerminateSystemThread", h_PsTerminateSystemThread);
     Provider::AddFuncImpl("IofCompleteRequest", h_IofCompleteRequest);
     Provider::AddFuncImpl("IoCreateSymbolicLink", h_IoCreateSymbolicLink);
+    Provider::AddFuncImpl("IofCallDriver", h_IofCallDriver);
+    Provider::AddFuncImpl("IoAllocateIrp", h_IoAllocateIrp);
+    Provider::AddFuncImpl("IoAllocateIrpEx", h_IoAllocateIrpEx);
+    Provider::AddFuncImpl("IoFreeIrp", h_IoFreeIrp);
+    Provider::AddFuncImpl("IoInitializeIrp", h_IoInitializeIrp);
+    Provider::AddFuncImpl("IoReuseIrp", h_IoReuseIrp);
+    Provider::AddFuncImpl("IoCancelIrp", h_IoCancelIrp);
+    Provider::AddFuncImpl("IoAcquireCancelSpinLock", h_IoAcquireCancelSpinLock);
+    Provider::AddFuncImpl("IoReleaseCancelSpinLock", h_IoReleaseCancelSpinLock);
+    Provider::AddFuncImpl("IoBuildDeviceIoControlRequest", h_IoBuildDeviceIoControlRequest);
+    Provider::AddFuncImpl("IoBuildSynchronousFsdRequest", h_IoBuildSynchronousFsdRequest);
+    Provider::AddFuncImpl("IoBuildAsynchronousFsdRequest", h_IoBuildAsynchronousFsdRequest);
+    Provider::AddFuncImpl("IoSetCompletionRoutineEx", h_IoSetCompletionRoutineEx);
+    Provider::AddFuncImpl("IoGetDeviceObjectPointer", h_IoGetDeviceObjectPointer);
+    Provider::AddFuncImpl("IoGetRelatedDeviceObject", h_IoGetRelatedDeviceObject);
+    Provider::AddFuncImpl("IoGetAttachedDevice", h_IoGetAttachedDevice);
+    Provider::AddFuncImpl("IoGetLowerDeviceObject", h_IoGetLowerDeviceObject);
+    Provider::AddFuncImpl("IoAttachDeviceToDeviceStack", h_IoAttachDeviceToDeviceStack);
+    Provider::AddFuncImpl("IoAttachDeviceToDeviceStackSafe", h_IoAttachDeviceToDeviceStackSafe);
+    Provider::AddFuncImpl("IoAttachDevice", h_IoAttachDevice);
+    Provider::AddFuncImpl("IoDetachDevice", h_IoDetachDevice);
+    Provider::AddFuncImpl("ZwLoadDriver", h_ZwLoadDriver);
+    Provider::AddFuncImpl("ZwUnloadDriver", h_ZwUnloadDriver);
+    Provider::AddFuncImpl("PoCallDriver", h_IofCallDriver);
     Provider::AddFuncImpl("IoDeleteDevice", h_IoDeleteDevice);
     Provider::AddFuncImpl("IoGetTopLevelIrp", h_IoGetTopLevelIrp);
     Provider::AddFuncImpl("ObReferenceObjectByHandle", h_ObReferenceObjectByHandle);

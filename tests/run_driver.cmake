@@ -1,7 +1,7 @@
 # Runs kevlar on a driver, see kevlar_add_driver_test().
 file(REMOVE_RECURSE "${OUT}")
 string(REPLACE "|" ";" ARGS "${ARGS}")
-execute_process(COMMAND "${KEVLAR}" --modules "${MODULES}" --out "${OUT}" --timeout 30 --linger 0 ${ARGS} "${DRIVER}"
+execute_process(COMMAND "${KEVLAR}" --modules "${MODULES}" --out "${OUT}" --timeout 30 --linger 0 ${ARGS} ${DRIVER}
   OUTPUT_VARIABLE Log ERROR_VARIABLE Log RESULT_VARIABLE Result)
 message("${Log}")
 if(NOT Result STREQUAL EXIT_CODE)

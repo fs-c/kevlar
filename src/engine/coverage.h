@@ -6,25 +6,27 @@
 // and APCs it starts, so the code of a system thread that DriverEntry created counts as reached
 // through DriverEntry.
 //
-// The driver's code is written as coverage.drcov (for IDA's Lighthouse and other drcov readers)
-// and coverage.json (per function, from the image's unwind data); code that runs outside any
-// mapped image is listed as well. coverage.json also lists the frontier: the conditional jumps
-// that end blocks of the driver and of which only one side ever ran, with the instruction that
-// set the flags they test.
+// The first driver's code is written as coverage.drcov (for IDA's Lighthouse and other drcov
+// readers) and coverage.json (per function, from the image's unwind data); code that runs outside
+// the drivers is listed as well. coverage.json also lists the frontier: the conditional jumps that
+// end blocks of the driver and of which only one side ever ran, with the instruction that set the
+// flags they test. Other drivers get files of their own, coverage-other.sys.json and .drcov.
 #include <cstdint>
 #include <map>
 #include <string>
 #include <unicorn/unicorn.h>
 
-class PEFile;
+namespace Drivers {
+struct Driver;
+}
 
 namespace Coverage {
 
 void SetEnabled(bool Enabled);
 bool IsEnabled();
 
-// Remembers the driver's functions, from its exception directory, before it can wipe them.
-void SetDriver(const PEFile* Driver, const std::string& Path, uint64_t Base);
+// Before a driver runs.
+void AddDriver(const Drivers::Driver& Driver);
 
 // Records the blocks that run in this engine.
 void Attach(uc_engine* Uc);
@@ -46,9 +48,9 @@ private:
     int Outer_;
 };
 
-// Writes coverage.drcov and coverage.json to Directory and returns the totals for summary.json.
-// Roles name known entry points by RVA ("DriverEntry", "process callback", ...). Times are
-// given relative to TimeBase (interrupt time).
-std::string Write(const std::string& Directory, const std::map<uint64_t, std::string>& Roles, int64_t TimeBase);
+// Writes the files of a driver to Directory and returns the totals for summary.json. Without any
+// driver (null), coverage.json lists the code that ran. Roles name known entry points by RVA
+// ("DriverEntry", "process callback", ...). Times are given relative to TimeBase (interrupt time).
+std::string Write(const std::string& Directory, const Drivers::Driver* Driver, const std::map<uint64_t, std::string>& Roles, int64_t TimeBase);
 
 }

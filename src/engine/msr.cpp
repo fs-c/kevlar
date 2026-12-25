@@ -114,5 +114,6 @@ void UnicornEmu::Hooks::OnMsrFallback(uc_engine* Uc, uint64_t Addr, uint32_t Siz
     static std::atomic<uint64_t> Count = 0;
     uint64_t Seen = ++Count;
     if (Seen <= 200 || Seen % 2000 == 0)
-        Logger::Log("{GRY}[%s] 0x%x (%s) = 0x%llx at drv+0x%llx{RESET}\n", IsRead ? "RDMSR" : "WRMSR", Id, MsrName(Id), Value, Addr - DRIVER_BASE_UC);
+        Logger::Log("{GRY}[%s] 0x%x (%s) = 0x%llx at %s{RESET}\n", IsRead ? "RDMSR" : "WRMSR", Id, MsrName(Id), Value,
+            UnicornEmu::DescribeAddress(Addr).c_str());
 }

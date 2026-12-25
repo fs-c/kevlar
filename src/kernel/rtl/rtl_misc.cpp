@@ -4,6 +4,7 @@
 #include "engine/unwind.h"
 #include "env/kuser_shared_data.h"
 #include "user/process.h"
+#include "env/drivers.h"
 
 uint64_t h_RtlRandomEx(PULONG Seed) {
     auto HostSeed = UcPtr(Seed);
@@ -156,7 +157,8 @@ ULONG h_RtlWalkFrameChain(PVOID* Callers, ULONG Count, ULONG Flags) { return 0; 
 
 PVOID h_RtlPcToFileHeader(PVOID PcValue, PVOID* BaseOfImage) {
     auto Address = (uint64_t)PcValue;
-    uint64_t Base = UnicornEmu::IsDriverAddress(Address) ? DRIVER_BASE_UC : 0;
+    auto Driver = Drivers::At(Address);
+    uint64_t Base = Driver ? Driver->Base : 0;
     for (auto& Module : UnicornEmu::MappedSysMods)
         if (Address >= Module.UcBase && Address < Module.UcBase + Module.Size) Base = Module.UcBase;
     if (auto Module = UnicornMem::IsUserAddress(Address) ? User::ModuleAt(Address) : nullptr) Base = Module->Base;

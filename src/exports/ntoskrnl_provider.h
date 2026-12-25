@@ -11,8 +11,6 @@ KERNELDATA _ETHREAD FakeKernelThread{};
 KERNELDATA _EPROCESS FakeSystemProcess{};
 KERNELDATA _KPCR FakeKPCR{};
 KERNELDATA _KPRCB FakeCPU{};
-KERNELDATA _DRIVER_OBJECT DrvObj{};
-KERNELDATA UNICODE_STRING RegistryPath{};
 
 namespace NtoskrnlProvider {
 void Initialize();

@@ -29,22 +29,27 @@ endforeach()
 set(Modules "${CMAKE_CURRENT_BINARY_DIR}/modules")
 file(MAKE_DIRECTORY "${Modules}")
 
-# kevlar_add_driver(<name> [SOURCE <source>] [DEFINES ...]) builds drivers/<source>.c (default: <name>)
+# kevlar_add_driver(<name> [SOURCE <source>] [DEFINES ...] [LIBRARIES file...]) builds drivers/<source>.c (default:
+# <name>); a driver that exports functions also gets a .lib
 function(kevlar_add_driver name)
-  cmake_parse_arguments(PARSE_ARGV 1 Arg "" "SOURCE" "DEFINES")
+  cmake_parse_arguments(PARSE_ARGV 1 Arg "EXPORTS" "SOURCE" "DEFINES;LIBRARIES")
   if(NOT Arg_SOURCE)
     set(Arg_SOURCE ${name})
   endif()
   list(TRANSFORM Arg_DEFINES PREPEND "-D")
   set(Object "${CMAKE_CURRENT_BINARY_DIR}/${name}.obj")
   set(Driver "${CMAKE_CURRENT_BINARY_DIR}/${name}.sys")
-  add_custom_command(OUTPUT "${Driver}"
+  set(ImportLibrary)
+  if(Arg_EXPORTS)
+    set(ImportLibrary "${CMAKE_CURRENT_BINARY_DIR}/${name}.lib")
+  endif()
+  add_custom_command(OUTPUT "${Driver}" ${ImportLibrary}
     COMMAND "${CMAKE_CXX_COMPILER}" --target=x86_64-pc-windows-msvc -x c -std=c11 -O1 -Wall -Werror
       -ffreestanding -funwind-tables -fno-stack-protector -mno-red-zone -fms-extensions ${Arg_DEFINES}
       -c "${CMAKE_CURRENT_SOURCE_DIR}/drivers/${Arg_SOURCE}.c" -o "${Object}"
     COMMAND "${KEVLAR_LLD_LINK}" /nologo /driver /subsystem:native /entry:DriverEntry /nodefaultlib
-      "/out:${Driver}" "${Object}" ${Imports}
-    DEPENDS "drivers/${Arg_SOURCE}.c" drivers/ddk.h ${Imports} VERBATIM)
+      "/out:${Driver}" "${Object}" ${Imports} ${Arg_LIBRARIES}
+    DEPENDS "drivers/${Arg_SOURCE}.c" drivers/ddk.h drivers/pair.h ${Imports} ${Arg_LIBRARIES} VERBATIM)
   set_property(GLOBAL APPEND PROPERTY KEVLAR_DRIVERS "${Driver}")
 endfunction()
 
@@ -68,6 +73,8 @@ foreach(Driver basic threads exceptions status imports system pci memory objects
   kevlar_add_driver(${Driver})
 endforeach()
 kevlar_add_driver(minifilter_quiet SOURCE minifilter DEFINES MINIFILTER_NO_OWN_IO)
+kevlar_add_driver(lower EXPORTS)
+kevlar_add_driver(upper LIBRARIES "${CMAKE_CURRENT_BINARY_DIR}/lower.lib")
 get_property(Drivers GLOBAL PROPERTY KEVLAR_DRIVERS)
 add_custom_target(kevlar_test_drivers ALL DEPENDS ${Drivers})
 
@@ -145,13 +152,18 @@ kevlar_add_driver_test(client basic ARGS --client "sh ${CMAKE_CURRENT_SOURCE_DIR
 kevlar_add_driver_test(dump_image basic ARGS --dump-image FILE image/basic.sys.pointers.tsv MATCHES "0x[0-9a-f]+\tDbgPrint\n")
 
 # Programs (--program), built the same way. They run without any DLLs: their imports are bound to the handlers directly.
-set(Kernel32 "${CMAKE_CURRENT_BINARY_DIR}/kernel32.lib")
-add_custom_command(OUTPUT "${Kernel32}"
-  COMMAND "${KEVLAR_LLD_LINK}" /lib /machine:x64 "/def:${CMAKE_CURRENT_SOURCE_DIR}/programs/kernel32.def" "/out:${Kernel32}"
-  DEPENDS programs/kernel32.def VERBATIM)
-# kevlar_add_program(<file> SOURCE <name> [DLL] [DEFINE name] [LIBRARIES file...]); a DLL also gets a .lib
+set(ProgramImports)
+foreach(Module kernel32)
+  set(Library "${CMAKE_CURRENT_BINARY_DIR}/${Module}.lib")
+  add_custom_command(OUTPUT "${Library}"
+    COMMAND "${KEVLAR_LLD_LINK}" /lib /machine:x64 "/def:${CMAKE_CURRENT_SOURCE_DIR}/programs/${Module}.def" "/out:${Library}"
+    DEPENDS programs/${Module}.def VERBATIM)
+  list(APPEND ProgramImports "${Library}")
+endforeach()
+# kevlar_add_program(<file> SOURCE <name> [DLL] [DEFINE name[=value]] [LIBRARIES file...] [NEEDS file...]); a DLL also
+# gets a .lib, and NEEDS are files that the source includes
 function(kevlar_add_program file)
-  cmake_parse_arguments(PARSE_ARGV 1 Arg "DLL" "SOURCE;DEFINE" "LIBRARIES")
+  cmake_parse_arguments(PARSE_ARGV 1 Arg "DLL" "SOURCE;DEFINE" "LIBRARIES;NEEDS")
   set(Output "${CMAKE_CURRENT_BINARY_DIR}/${file}")
   set(Define $<$<BOOL:${Arg_DEFINE}>:-D${Arg_DEFINE}>)
   set(ImportLibrary)
@@ -164,13 +176,13 @@ function(kevlar_add_program file)
   add_custom_command(OUTPUT "${Output}" ${ImportLibrary}
     COMMAND "${CMAKE_CXX_COMPILER}" --target=x86_64-pc-windows-msvc -x c -std=c11 -O1 -Wall -Werror -Wno-unused-parameter -ffreestanding -fno-stack-protector
       -fms-extensions ${Define} -c "${CMAKE_CURRENT_SOURCE_DIR}/programs/${Arg_SOURCE}.c" -o "${CMAKE_CURRENT_BINARY_DIR}/program_${file}.obj"
-    COMMAND "${KEVLAR_LLD_LINK}" /nologo ${Kind} /entry:start /nodefaultlib "/out:${Output}" "${CMAKE_CURRENT_BINARY_DIR}/program_${file}.obj" "${Kernel32}"
+    COMMAND "${KEVLAR_LLD_LINK}" /nologo ${Kind} /entry:start /nodefaultlib "/out:${Output}" "${CMAKE_CURRENT_BINARY_DIR}/program_${file}.obj" ${ProgramImports}
       ${Arg_LIBRARIES}
-    DEPENDS programs/${Arg_SOURCE}.c programs/win32.h "${Kernel32}" ${Arg_LIBRARIES}
+    DEPENDS programs/${Arg_SOURCE}.c programs/win32.h ${ProgramImports} ${Arg_LIBRARIES} ${Arg_NEEDS}
     COMMAND_EXPAND_LISTS VERBATIM)
   set(Programs ${Programs} "${Output}" PARENT_SCOPE)
 endfunction()
-foreach(Program threads device watched pointers known)
+foreach(Program threads device watched pointers known asker)
   kevlar_add_program(${Program}.exe SOURCE ${Program})
 endforeach()
 kevlar_add_program(shared.dll SOURCE shared DLL)
@@ -211,3 +223,12 @@ kevlar_add_driver_test(processes processes
 # The driver sees the process, its threads, images and handles, and runs requests on the thread that sent them.
 kevlar_add_program_test(watched watched watch 42 OUTPUT "watch: the program ended after 3 of its 3 threads: ok"
   NOT_OUTPUT "FAILED|undelivered +(process|thread|object|image)")
+# Two drivers have ranges, objects and devices of their own, and use each other.
+kevlar_add_driver_test(pair upper ARGS "${CMAKE_CURRENT_BINARY_DIR}/lower.sys"
+  OUTPUT "lower: .Driver.lower at 0xfffff80100000000.*upper: all checks passed, .Driver.upper at 0xfffff80110000000.*coverage-upper.sys.json"
+  NOT_OUTPUT "FAILED|unimplemented" FILE summary.json
+  MATCHES "\"drivers\":.*\"name\":\"drv\".*\"name\":\"upper.sys\"")
+kevlar_add_program_test(asker asker upper 42 ARGS "${CMAKE_CURRENT_BINARY_DIR}/lower.sys")
+kevlar_add_program_test(askers asker upper 42
+  ARGS --program "${CMAKE_CURRENT_BINARY_DIR}/asker.exe" "${CMAKE_CURRENT_BINARY_DIR}/lower.sys"
+  FILE summary.json MATCHES "\"exit_code\":42}.*\"exit_code\":42}")

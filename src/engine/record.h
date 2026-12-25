@@ -1,6 +1,6 @@
 #pragma once
 // Recording a guest thread (--record "ROUTINE PLACE [COUNT]"): from the start of a thread that
-// starts at drv+ROUTINE until it is about to run drv+PLACE for the COUNTth time, each
+// starts at ROUTINE until it is about to run PLACE for the COUNTth time (see Drivers::Place), each
 // instruction it runs and each memory access it makes go to record-<thread>.bin in the output
 // folder, for tools that follow where values come from (tools/provenance) or where jumps went (tools/deobf).
 //
@@ -11,11 +11,13 @@
 //   'R' / 'W' address:u64 size:u8 value:u64   a read or write; value has the low 8 bytes
 //   'S' kind:u8 rip:u64 rax..r15:16*u64 rflags:u64 xmm0..xmm15:16*16 bytes name_size:u16 name
 //                                   the registers: kind 0 at the start, 1 when the thread
-//                                   leaves the driver (name: where to), 2 when it comes back,
-//                                   3 at the end. Code outside the driver (the kernel's, as
+//                                   leaves the drivers (name: where to), 2 when it comes back,
+//                                   3 at the end. Code outside the drivers (the kernel's, as
 //                                   KEVLAR runs it) is not recorded instruction by instruction,
 //                                   only its accesses, between the snapshots 1 and 2; what
 //                                   KEVLAR's own handlers write is not recorded.
+#include "env/drivers.h"
+
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -26,8 +28,8 @@ struct ThreadContext;
 namespace Record {
 
 struct Request {
-    uint64_t Routine = 0; // driver RVAs
-    uint64_t Place = 0;
+    std::string PlaceText; // as given
+    Drivers::Place Routine, Place;
     uint64_t Count = 1;
 };
 

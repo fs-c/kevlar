@@ -2,26 +2,78 @@
 #include "engine/gaps.h"
 #include "kernel/callbacks.h"
 #include "kernel/io/io_device.h"
+#include "kernel/io/io_irp.h"
 #include "env/virtual_fs.h"
 #include "engine/threading.h"
 #include "kernel/nt/nt_file.h"
 #include "kernel/rtl/rtl_misc.h"
 #include "kernel/io/io_manager.h"
 
-namespace DeviceTracker {
-std::vector<DeviceInfo> Devices;
-std::mutex DeviceLock;
+#include <map>
 
-static bool SameName(const std::wstring& A, const std::wstring& B) {
-    return A.size() == B.size() && std::equal(A.begin(), A.end(), B.begin(), [](wchar_t X, wchar_t Y) { return towlower(X) == towlower(Y); });
+namespace DeviceTracker {
+static std::mutex DeviceLock;
+static std::vector<DeviceInfo> Devices;
+static auto& Links = *new std::map<std::wstring, std::wstring>; // targets by name, in lower case without the directory
+
+static std::wstring Lower(std::wstring Text) {
+    for (auto& C : Text) C = (wchar_t)towlower(C);
+    return Text;
+}
+
+// The name of a link without the directory it is in; empty if the path does not start there.
+static std::wstring LinkName(const std::wstring& Path) {
+    auto Name = Lower(Path);
+    for (std::wstring Prefix : { L"\\\\.\\", L"\\??\\", L"\\dosdevices\\", L"\\global??\\" }) {
+        if (!Name.starts_with(Prefix)) continue;
+        Name = Name.substr(Prefix.size());
+        return Name.starts_with(L"global\\") ? Name.substr(7) : Name;
+    }
+    return L"";
+}
+
+uint64_t FindByPath(const std::wstring& Path, std::wstring& Rest) {
+    std::lock_guard Guard(DeviceLock);
+    auto Name = Path;
+    for (int Depth = 0; Depth < 8; Depth++) { // a link can lead to another one
+        auto Link = LinkName(Name);
+        if (Link.empty()) break;
+        auto End = std::min(Link.find(L'\\'), Link.size());
+        auto Target = Links.find(Link.substr(0, End));
+        if (Target == Links.end()) return 0;
+        Name = Target->second + Name.substr(Name.size() - (Link.size() - End));
+    }
+    const DeviceInfo* Found = nullptr;
+    auto Wanted = Lower(Name);
+    for (auto& Dev : Devices) {
+        auto Known = Lower(Dev.DeviceName);
+        if (Dev.Deleted || Known.empty() || !Wanted.starts_with(Known) || (Wanted.size() > Known.size() && Wanted[Known.size()] != L'\\')) continue;
+        if (!Found || Known.size() > Found->DeviceName.size()) Found = &Dev;
+    }
+    if (!Found) return 0;
+    Rest = Name.substr(Found->DeviceName.size());
+    return Found->UcAddr;
 }
 
 uint64_t FindByName(const std::wstring& Name) {
-    std::lock_guard<std::mutex> Guard(DeviceLock);
-    for (auto& Dev : Devices) {
-        if (SameName(Dev.DeviceName, Name) || (!Dev.SymLinkName.empty() && SameName(Dev.SymLinkName, Name))) return Dev.UcAddr;
-    }
-    return 0;
+    std::wstring Rest;
+    uint64_t Device = FindByPath(Name, Rest);
+    return Rest.empty() ? Device : 0;
+}
+
+std::vector<uint64_t> All() {
+    std::lock_guard Guard(DeviceLock);
+    std::vector<uint64_t> Result;
+    for (auto& Dev : Devices)
+        if (!Dev.Deleted) Result.push_back(Dev.UcAddr);
+    return Result;
+}
+
+void RemoveDriver(uint64_t DriverObject) {
+    std::lock_guard Guard(DeviceLock);
+    for (auto& Dev : Devices)
+        if (auto Device = (_DEVICE_OBJECT*)UnicornMem::UcToHost(Dev.UcAddr); Device && (uint64_t)Device->DriverObject == DriverObject)
+            Dev.Deleted = true;
 }
 
 void CountRequest(uint64_t Device) {
@@ -40,26 +92,15 @@ void ReportUnused() {
                 Gaps::kNoCode);
 }
 
-uint64_t GetFirst() {
-    std::lock_guard<std::mutex> Guard(DeviceLock);
-    if (!Devices.empty()) return Devices[0].UcAddr;
-    return 0;
-}
-
-const DeviceInfo* GetByIndex(size_t Index) {
-    std::lock_guard<std::mutex> Guard(DeviceLock);
-    if (Index < Devices.size()) return &Devices[Index];
-    return nullptr;
-}
-
-size_t GetCount() {
-    std::lock_guard<std::mutex> Guard(DeviceLock);
-    return Devices.size();
-}
 }
 
 NTSTATUS h_IoCreateDevice(_DRIVER_OBJECT* DriverObject, ULONG DeviceExtensionSize, PUNICODE_STRING DeviceName, DWORD DeviceType,
     ULONG DeviceCharacteristics, BOOLEAN Exclusive, _DEVICE_OBJECT** DeviceObject) {
+    auto DevNameStr = ReadUnicodeString(DeviceName);
+    if (!DevNameStr.empty() && DeviceTracker::FindByName(DevNameStr)) {
+        Logger::Log("{YEL}\tIoCreateDevice: %ls exists already{RESET}\n", DevNameStr.c_str());
+        return STATUS_OBJECT_NAME_COLLISION;
+    }
     uint64_t DevUcAddr = UnicornMem::AllocateVariable(CurrentEngine(), sizeof(_DEVICE_OBJECT) + DeviceExtensionSize, "CreatedDeviceObject");
     auto RealDevice = (_DEVICE_OBJECT*)UnicornMem::UcToHost(DevUcAddr);
 
@@ -90,7 +131,6 @@ NTSTATUS h_IoCreateDevice(_DRIVER_OBJECT* DriverObject, ULONG DeviceExtensionSiz
         UnicornMem::Write(CurrentEngine(), (uint64_t)DeviceObject, &DevUcAddr, sizeof(DevUcAddr));
     }
 
-    auto DevNameStr = ReadUnicodeString(DeviceName);
     Logger::Log("  {GRN}Created device: {WHT}%ls {GRN}-> {WHT}0x%llx{RESET}\n", DevNameStr.empty() ? L"(null)" : DevNameStr.c_str(), DevUcAddr);
 
     {
@@ -112,27 +152,31 @@ void h_IoDeleteController(PVOID ControllerObject) {
 }
 
 NTSTATUS h_IoDeleteSymbolicLink(PUNICODE_STRING SymbolicLinkName) {
-    Logger::Log("{CYN}\tIoDeleteSymbolicLink: %ls{RESET}\n", ReadUnicodeString(SymbolicLinkName).c_str());
-    return STATUS_SUCCESS;
+    auto Name = ReadUnicodeString(SymbolicLinkName);
+    std::lock_guard Guard(DeviceTracker::DeviceLock);
+    bool Found = DeviceTracker::Links.erase(DeviceTracker::LinkName(Name));
+    Logger::Log("{CYN}\tIoDeleteSymbolicLink: %ls%s{RESET}\n", Name.c_str(), Found ? "" : ", which does not exist");
+    return Found ? STATUS_SUCCESS : STATUS_OBJECT_NAME_NOT_FOUND;
 }
 
-// Links are kept only as a second name of a device that IoCreateDevice made.
 NTSTATUS h_IoCreateSymbolicLink(PUNICODE_STRING SymbolicLinkName, PUNICODE_STRING DeviceName) {
     auto SymStr = ReadUnicodeString(SymbolicLinkName), DevStr = ReadUnicodeString(DeviceName);
     Logger::Log("{CYN}\tSymbolic Link Name : %ls{RESET}\n", SymStr.c_str());
     Logger::Log("{CYN}\tDeviceName : %ls{RESET}\n", DevStr.c_str());
 
-    {
-        std::lock_guard<std::mutex> Guard(DeviceTracker::DeviceLock);
-        for (auto& Dev : DeviceTracker::Devices) {
-            if (Dev.DeviceName == DevStr) {
-                Dev.SymLinkName = SymStr;
-                Logger::Log("{CYN}\tLinked symlink {WHT}%ls{CYN} -> device {WHT}%ls{RESET}\n", SymStr.c_str(), DevStr.c_str());
-                break;
-            }
-        }
+    std::lock_guard Guard(DeviceTracker::DeviceLock);
+    auto Name = DeviceTracker::LinkName(SymStr);
+    if (Name.empty()) return STATUS_OBJECT_PATH_NOT_FOUND; // links in other directories are not kept
+    if (!DeviceTracker::Links.emplace(Name, DevStr).second) {
+        Logger::Log("{YEL}\tThe link exists already{RESET}\n");
+        return STATUS_OBJECT_NAME_COLLISION;
     }
-
+    for (auto& Dev : DeviceTracker::Devices) {
+        if (Dev.Deleted || _wcsicmp(Dev.DeviceName.c_str(), DevStr.c_str()) != 0) continue;
+        Dev.SymLinkName = SymStr;
+        Logger::Log("{CYN}\tLinked symlink {WHT}%ls{CYN} -> device {WHT}%ls{RESET}\n", SymStr.c_str(), DevStr.c_str());
+        break;
+    }
     return STATUS_SUCCESS;
 }
 
@@ -156,6 +200,9 @@ void h_IoDeleteDevice(_DEVICE_OBJECT* Obj) {
         if (!Next) break;
         Link = &Next->NextDevice;
     }
+    std::lock_guard Guard(DeviceTracker::DeviceLock);
+    for (auto& Dev : DeviceTracker::Devices)
+        if (Dev.UcAddr == (uint64_t)Obj) Dev.Deleted = true;
 }
 
 // The thread's top level IRP, which file systems set while they handle one; null otherwise.
@@ -194,9 +241,10 @@ NTSTATUS h_IoWMIOpenBlock(LPCGUID Guid, ULONG DesiredAccess, PVOID* DataBlockObj
 
 NTSTATUS h_IoWMIQueryAllData(PVOID DataBlockObject, PULONG InOutBufferSize, PVOID OutBuffer) { return STATUS_SUCCESS; }
 
-// Drivers cannot build IRPs here (IoAllocateIrp is not provided), so IRPs come from IoManager,
-// which sets no completion routines, and none are called.
-void h_IofCompleteRequest(void* Irp, CHAR Boost) { IoManager::Complete((uint64_t)Irp); }
+void h_IofCompleteRequest(void* Irp, CHAR Boost) {
+    if (!DriverIrps::CallCompletionRoutines((uint64_t)Irp)) return;
+    if (!DriverIrps::Finish((uint64_t)Irp)) IoManager::Complete((uint64_t)Irp);
+}
 
 NTSTATUS h_IoGetDeviceInterfaces(const GUID* InterfaceClassGuid, _DEVICE_OBJECT* PhysicalDeviceObject, ULONG Flags, wchar_t** SymbolicLinkList) {
     GUID LocalGuid = {};
@@ -221,7 +269,7 @@ NTSTATUS h_IoCreateNotificationEvent(PUNICODE_STRING EventName, PHANDLE EventHan
     return STATUS_SUCCESS;
 }
 
-PVOID h_IoGetAttachedDeviceReference(_DEVICE_OBJECT* DeviceObject) { return DeviceObject; }
+PVOID h_IoGetAttachedDeviceReference(_DEVICE_OBJECT* DeviceObject) { return (PVOID)DriverIrps::TopOf((uint64_t)DeviceObject); }
 
 NTSTATUS h_IoRegisterPlugPlayNotification(uint32_t EventCategory, ULONG EventCategoryFlags, PVOID EventCategoryData, PVOID DriverObject,
     PVOID CallbackRoutine, PVOID Context, PVOID* NotificationEntry) {

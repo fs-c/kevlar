@@ -2,6 +2,7 @@
 // Sends requests to the dispatch routines of drivers, as the I/O manager does for user mode, and
 // owns the IRPs and file objects they get.
 
+#include "env/drivers.h"
 #include "win32/win32.h"
 
 #include <cstdint>
@@ -28,7 +29,8 @@ struct Request {
     uint32_t Code = 0; // of a device control request
     int64_t Offset = 0;
     Buffer In, Out;
-    int LimitSeconds = 0; // how long to wait for the driver; 0: until the calling process ends
+    int LimitSeconds = 0;  // how long to wait for the driver; 0: until the calling process ends
+    bool ByKernel = false; // a driver sends it, with buffers that may be in kernel memory
 };
 
 struct Result {
@@ -47,9 +49,9 @@ void Complete(uint64_t Irp);
 
 uint64_t AllocateFileObject(uint64_t Device, const std::wstring& Name = L"");
 
-// The driver's dispatch routines by major function ("create", "device_control", ...).
-std::vector<std::pair<const char*, uint64_t>> DispatchRoutines();
+// A driver's dispatch routines by major function ("create", "device_control", ...).
+std::vector<std::pair<const char*, uint64_t>> DispatchRoutines(const Drivers::Driver& Driver);
 // The same as JSON, and logs them.
-std::string DispatchRoutinesJson();
+std::string DispatchRoutinesJson(const Drivers::Driver& Driver);
 
 }

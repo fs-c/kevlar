@@ -1,0 +1,24 @@
+// Asks the devices of two drivers (tests/drivers/lower.c and upper.c), each of which answers with its name. The upper
+// driver changes the lower one's answers.
+#include "win32.h"
+
+static int Ask(const char* path, DWORD code, const char* expected) {
+    char name[8] = "";
+    DWORD returned = 0;
+    HANDLE device = CreateFileA(path, 0xC0000000, 0, 0, 3, 0, 0);
+    if (device == (HANDLE)-1) return 0;
+    if (!DeviceIoControl(device, code, 0, 0, name, sizeof(name), &returned, 0) || returned != 5) return 0;
+    CloseHandle(device);
+    for (int i = 0; i < 5; i++)
+        if (name[i] != expected[i]) return 0;
+    return 1;
+}
+
+void start(void) {
+    for (int i = 0; i < 20; i++) {
+        if (!Ask("\\\\.\\KevlarLower", 0x222000, "Lower")) ExitProcess(1);
+        if (!Ask("\\\\.\\KevlarUpper", 0x222000, "upper")) ExitProcess(2);
+        if (!Ask("\\\\.\\Global\\KevlarLower", 0x222004, "Lower")) ExitProcess(3);
+    }
+    ExitProcess(42);
+}

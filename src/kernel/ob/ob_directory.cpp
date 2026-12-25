@@ -1,6 +1,6 @@
 #include "kernel/ob/ob_directory.h"
 #include "engine/gaps.h"
-#include "env/kernel_structs.h"
+#include "env/drivers.h"
 #include "env/virtual_registry.h"
 #include "kernel/io/io_device.h"
 
@@ -82,20 +82,20 @@ struct Driver {
 };
 
 std::mutex Lock;
-std::vector<Driver> Drivers; // in the order of the directory listing
+std::vector<Driver> Known; // in the order of the directory listing
 bool Built = false;
 
 bool SameName(const std::wstring& A, const std::wstring& B) { return _wcsicmp(A.c_str(), B.c_str()) == 0; }
 
 Driver* Find(const std::wstring& Directory, const std::wstring& Name) {
-    for (auto& D : Drivers)
+    for (auto& D : Known)
         if (SameName(D.Directory, Directory) && SameName(D.Name, Name)) return &D;
     return nullptr;
 }
 
 const KnownDriver* FindStandard(const std::wstring& Name) {
-    for (auto& Known : kStandardDrivers)
-        if (SameName(Known.Name, Name)) return &Known;
+    for (auto& Spec : kStandardDrivers)
+        if (SameName(Spec.Name, Name)) return &Spec;
     return nullptr;
 }
 
@@ -110,7 +110,7 @@ void AddConfiguredDrivers() {
         uint32_t TypeValue = *(uint32_t*)Type->Data.data(), StartValue = *(uint32_t*)Start->Data.data();
         if ((TypeValue != 1 && TypeValue != 2) || StartValue > 1) continue;
         std::wstring Directory = TypeValue == 2 ? L"\\FileSystem" : L"\\Driver";
-        if (Find(Directory, Service) || SameName(Service, GetDriverIdentity().ServiceName)) continue;
+        if (Find(Directory, Service) || Drivers::FindService(Service)) continue;
         // ImagePath is "System32\drivers\x.sys" or "\SystemRoot\...": the module is its last component.
         std::wstring Image = Service + L".sys";
         if (auto Path = VirtualReg::ReadValue(Key, L"ImagePath"); Path && Path->Data.size() >= sizeof(wchar_t)) {
@@ -120,31 +120,47 @@ void AddConfiguredDrivers() {
         }
         Driver D{ Directory, Service, nullptr, {}, true };
         D.Image = Image;
-        Drivers.push_back(std::move(D));
+        Known.push_back(std::move(D));
+    }
+}
+
+// Requires the lock. The drivers that the run has loaded so far, instead of others with their names.
+void AddLoadedDrivers() {
+    for (auto D : Drivers::All()) {
+        auto Listed = std::find_if(Known.begin(), Known.end(), [&](auto& Other) { return Other.Object == D->Object; });
+        if (D->Unloaded || !D->Object) {
+            if (D->Object && Listed != Known.end()) Known.erase(Listed);
+            continue;
+        }
+        if (Listed != Known.end()) continue;
+        auto& Path = D->Identity.ObjectName;
+        auto Slash = Path.find_last_of(L'\\');
+        Driver Entry{ Path.substr(0, Slash), Path.substr(Slash + 1), nullptr, {}, false, D->Object };
+        if (auto Same = Find(Entry.Directory, Entry.Name)) *Same = std::move(Entry);
+        else Known.push_back(std::move(Entry));
     }
 }
 
 // Requires the lock.
 void Build() {
+    AddLoadedDrivers();
     if (Built) return;
     Built = true;
-    auto& Own = GetDriverIdentity();
-    Drivers.push_back({ L"\\Driver", Own.ServiceName, nullptr, {}, false, DRIVER_OBJ_BASE_UC });
     for (auto& Module : Environment::SystemModules()) {
         auto Dot = Module.Name.find_last_of('.');
         if (Dot == std::string::npos || _stricmp(Module.Name.c_str() + Dot, ".sys") != 0) continue;
         auto Name = Widen(Module.Name.substr(0, Dot));
         auto Standard = FindStandard(Name);
         if (Standard) Name = Standard->Name; // the usual spelling: FltMgr for fltMgr.sys
-        if (SameName(Name, Own.ServiceName)) continue;
-        Drivers.push_back({ Standard ? Standard->Directory : L"\\Driver", Name, &Module, Standard ? Standard->Devices : std::vector<DeviceSpec>() });
+        if (Drivers::FindService(Name)) continue;
+        Known.push_back({ Standard ? Standard->Directory : L"\\Driver", Name, &Module, Standard ? Standard->Devices : std::vector<DeviceSpec>() });
     }
-    for (auto& Known : kKernelDrivers) Drivers.push_back({ Known.Directory, Known.Name, nullptr, Known.Devices });
-    for (auto& Known : kStandardDrivers) {
-        if (Find(Known.Directory, Known.Name)) continue;
-        Driver D{ Known.Directory, Known.Name, nullptr, Known.Devices, true };
-        D.Image = Known.Image;
-        Drivers.push_back(std::move(D));
+    for (auto& Spec : kKernelDrivers) Known.push_back({ Spec.Directory, Spec.Name, nullptr, Spec.Devices });
+    for (auto& Spec : kStandardDrivers) {
+        if (Find(Spec.Directory, Spec.Name)) continue;
+        Driver D{ Spec.Directory, Spec.Name, nullptr, Spec.Devices, true };
+        D.Image = Spec.Image;
+        Known.push_back(std::move(D));
     }
     AddConfiguredDrivers();
 }
@@ -157,7 +173,7 @@ std::vector<DirectoryEntry> ListEntries(uint64_t Handle) {
     }
     std::lock_guard Guard(Lock);
     Build();
-    for (auto& D : Drivers)
+    for (auto& D : Known)
         if (SameName(D.Directory, Handle == 0x2003 ? L"\\Driver" : L"\\FileSystem")) Entries.push_back({ D.Name, L"Driver" });
     return Entries;
 }
@@ -289,7 +305,7 @@ uint64_t ObjectDirectory::FindDriverObject(const std::wstring& Name) {
 uint64_t ObjectDirectory::FindDeviceObject(const std::wstring& Name) {
     std::lock_guard Guard(Lock);
     Build();
-    for (auto& D : Drivers)
+    for (auto& D : Known)
         for (auto& Spec : D.Devices)
             if (SameName(Spec.Name, Name)) {
                 ObjectOf(D);
@@ -302,7 +318,7 @@ uint64_t ObjectDirectory::FindDeviceObject(const std::wstring& Name) {
 std::vector<ObjectDirectory::MissingModule> ObjectDirectory::MissingModules() {
     std::lock_guard Guard(Lock);
     std::vector<MissingModule> Missing;
-    for (auto& D : Drivers)
+    for (auto& D : Known)
         if (D.MadeUp && D.Object) Missing.push_back({ D.Path(), D.Image });
     std::sort(Missing.begin(), Missing.end(), [](auto& A, auto& B) { return _wcsicmp(A.Module.c_str(), B.Module.c_str()) < 0; });
     return Missing;

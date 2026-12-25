@@ -2,8 +2,9 @@
 
 KEVLAR runs Windows kernel drivers on Linux without a Windows kernel. It maps an x64 `.sys` file
 into a [Unicorn](https://www.unicorn-engine.org/) engine, sets up the kernel structures a driver
-expects, implements almost 400 kernel functions on the host, and runs `DriverEntry` and the
-threads, timers and callbacks that it starts. Everything the driver does is logged.
+expects, implements more than 400 kernel functions on the host, and runs `DriverEntry` and the
+threads, timers and callbacks that it starts. Everything the driver does is logged. Several
+drivers can run together, and so can [programs](#programs) that use them.
 
 It is meant for looking at what a driver does, including packed and obfuscated ones. The driver
 only gets to see emulated memory and a file system and registry in a directory of their own.
@@ -41,6 +42,7 @@ is installed and fetched otherwise.
 
 ```sh
 build/kevlar example.sys
+build/kevlar lower.sys upper.sys     # in this order, as at boot
 ```
 
 Drivers that inspect the kernel image or other system modules need the real files: pass
@@ -61,8 +63,9 @@ KEVLAR runs until `DriverEntry` returned, all threads ended and no timer is pend
 
 `vfs/` and `vreg/` are kept between runs, so files and registry values can be put there up front.
 
-The exit code is 0 if `DriverEntry` succeeded, 1 if the run could not start, 2 if `DriverEntry`
-failed or did not return, and 3 if KEVLAR itself crashed.
+The exit code is 0 if `DriverEntry` succeeded, of every driver on the command line, 1 if the run
+could not start, 2 if a `DriverEntry` failed or did not return, and 3 if KEVLAR itself crashed.
+Exit codes of programs are in `summary.json`.
 
 ### Options
 
@@ -76,8 +79,43 @@ failed or did not return, and 3 if KEVLAR itself crashed.
 `--config FILE` reads options from a file, one per line:
 
 ```sh
-build/kevlar --config driver.conf --timeout 60 example.sys
+build/kevlar --config run.conf --timeout 60
 ```
+
+```
+driver   lower.sys
+driver   upper.sys
+program  client.exe
+program-args  --verbose
+process  game.exe:0x1000    # one that only drivers and programs see
+```
+
+Everything that can be on the command line can be in the file, and the other way around.
+
+### Programs
+
+`--program FILE` runs an x64 program in a process of its own once the drivers have started. It
+can be repeated, and works without a driver too. `--program-args`, `--program-path` (the file's
+path in the guest) and the other `--program-...` options belong to the `--program` before them.
+
+```sh
+build/kevlar example.sys --program client.exe --dlls /path/to/system32
+```
+
+- The DLLs of `--dlls DIR` are mapped, and their code runs as far as KEVLAR does not implement
+  the function itself: `src/user` has the Win32 functions that need the system, such as threads,
+  files, the registry and services. Without a DLL, imports are bound to those functions
+  directly. A function that neither has is a [gap](#gaps).
+- Every process has its own address space. Drivers see the process, its threads, images and
+  handles through their callbacks, and can attach to it, copy its memory and map it.
+- Files and registry are those of the drivers: `vfs/` and `vreg/`. `\\.\Name` opens the device of
+  a driver, and requests run in its dispatch routine, on the thread that sent them.
+- A program that handles no exception, or calls a function with a pointer that is not valid,
+  ends as on Windows, with the exception's code.
+
+`summary.json` has the programs with their exit codes under `run.programs`. With more than one
+driver, `drivers` has the result, dispatch routines and coverage of each; what stands at the top
+level is about the first.
 
 ### Scenarios: what happens on the system
 
@@ -190,6 +228,8 @@ readers, to mark the code that ran in the disassembly. `coverage.json` lists:
   next; `--at` shows the values compared there. `origins` counts them per origin.
 - `outside_images`: code that ran outside any mapped image, such as code in pool memory.
 
+With more than one driver, the others have files of their own: `coverage-upper.sys.json`.
+
 `summary.json` has the totals. Blocks count their own executions in the translated code, so
 recording costs a few percent of the emulation speed; the guest's clock counts instructions, so
 the driver sees no difference either way. `--no-coverage` turns it off.
@@ -202,14 +242,16 @@ repeats is written twice and then counted: `(the last 10 lines repeated 94 more 
 
 - Calls without a handler are gaps (`[gap] unimplemented ntoskrnl.exe!...`), and they return 0. A
   driver that takes a wrong turn often does so right after a gap.
-- `--trace-routine RVA` (repeatable) shows what a routine looks at. Guest threads that start at
-  `drv+RVA`, which includes callbacks, dispatch routines and APCs, log each memory access outside
+- A `PLACE` in the options below is an RVA (`0x1234`, `drv+0x1234`) or an export with an offset
+  (`Export+0x10`) in the first driver. Others need their file name in front: `upper.sys+0x1234`,
+  `upper.sys!Export+0x10`. Logs name addresses in the same way.
+- `--trace-routine PLACE` (repeatable) shows what a routine looks at. Guest threads that start
+  there, which includes callbacks, dispatch routines and APCs, log each memory access outside
   their own frames and the driver's code: `[trace] read 8 at ETHREAD 0x...+0x90 = 0x0 (rip
   drv+0x1234)`. Targets are named by kernel structure, allocation, export or driver section, and
   the accesses are also written to `events.jsonl` (`"access"`). It costs little, unlike `--diag`.
-- `--at "PLACE ACTION"` (repeatable) acts each time the instruction at `drv+PLACE` is about to
-  run. `PLACE` is an RVA (`0x1234`) or an export with an offset (`Export+0x10`). `log` logs the
-  instruction with the values of its operands, and for a conditional jump whether it jumps:
+- `--at "PLACE ACTION"` (repeatable) acts each time the instruction at `PLACE` is about to run.
+  `log` logs the instruction with the values of its operands, and for a conditional jump whether it jumps:
   `[at 0x1234] cmp dword ptr [rcx+0x90], 0x2000: [ETHREAD+0x90] = 0x0`. `set zf=1 rcx=5`
   sets registers (`rax` ... `r15`) and flags (`cf pf af zf sf df of`), `jump PLACE` continues
   elsewhere, and `return VALUE` returns from a function that has just been called. Probes are
@@ -217,7 +259,7 @@ repeats is written twice and then counted: `(the last 10 lines repeated 94 more 
   `summary.json` counts how often each ran (`"probes"`), and `log` also writes `probe` events
   with all registers to `events.jsonl`.
 - `--record "ROUTINE PLACE [COUNT]"` (repeatable) records a guest thread that starts at
-  `drv+ROUTINE`, from its start until `drv+PLACE` is about to run for the `COUNT`th time (1 by
+  `ROUTINE`, from its start until `PLACE` is about to run for the `COUNT`th time (1 by
   default): each instruction of the driver it runs and each memory access go to
   `record-<thread>.bin` (format in `src/engine/record.h`), with all registers where it calls
   out of the driver and comes back. It is slow and large: the thread that DriverEntry of the
@@ -230,7 +272,7 @@ repeats is written twice and then counted: `(the last 10 lines repeated 94 more 
   dynamic slice: it holds for that run, and arithmetic that mixes values in and out again (as
   the protector's does) shows up as a dependence. `--slice` writes the instructions it went
   through.
-- `--dump-image` writes the driver's image as it is at the end of the run to `image/`, as a PE
+- `--dump-image` writes each driver's image as it is at the end of the run to `image/`, as a PE
   file that disassemblers load: what the driver unpacked or decrypted, and the data it wrote,
   with the sections where they lie in memory, the image base where it was mapped, and the
   imports of the file. Load `coverage.drcov` onto it, as the module names match.
@@ -252,10 +294,12 @@ repeats is written twice and then counted: `(the last 10 lines repeated 94 more 
 | `src/kernel`       | the handlers, by kernel component (`ke`, `mm`, `io`, ...); callbacks |
 | `src/nt`           | Windows kernel types and status codes                                |
 | `src/pe`           | PE images                                                            |
+| `src/user`         | programs: processes, DLLs, the Win32 functions that need the system  |
 | `src/win32`        | the Win32 functions that handlers use, implemented on POSIX          |
 | `src/diagnostics`  | event recording for `--diag`                                         |
 | `tests/unit`       | unit tests                                                           |
 | `tests/drivers`    | small drivers that are compiled and run by the tests                 |
+| `tests/programs`   | the same for programs                                                |
 | `tools`            | development scripts (the comment checker)                            |
 
 ### Adding a kernel function
@@ -315,11 +359,13 @@ are (`.clang-format-ignore`). Compiler warnings (`-Wall -Wextra`) are errors unl
 - There are no interrupts and no IRQLs. Kernel APCs are delivered only to threads of processes
   in the process table, which run no emulated code of their own; APCs to emulated threads and
   user-mode APCs stay queued.
-- Only scenarios send requests to the driver and trigger its process, thread, image and object
-  callbacks; minifilter callbacks also see the driver's own file I/O. Registry and other
+- Only programs and scenarios send requests to the driver and trigger its process, thread, image
+  and object callbacks; minifilter callbacks also see the driver's own file I/O. Registry and other
   callbacks are recorded but never called.
-- Processes are entries in a list. They have no address space, PEB or modules; the images a
-  scenario loads exist only in the callbacks' arguments.
+- The processes of `--process` and of scenarios are entries in a list. They have no address
+  space, PEB or modules; the images a scenario loads exist only in the callbacks' arguments.
+- Programs are x64 only. There are no windows, no console input and no network, and system calls
+  have to go through `ntdll.dll`.
 - Minifilters are attached to one volume, `C:` (`\Device\HarddiskVolume3`, NTFS). They see
   create, read, write, query and set information, directory listings, cleanup, close and section
   synchronization, from scenarios and from the driver's own `Zw*` and `Flt*` file functions, one

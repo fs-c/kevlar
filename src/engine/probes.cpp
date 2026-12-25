@@ -3,6 +3,7 @@
 #include "base/events.h"
 #include "base/json.h"
 #include "base/logger.h"
+#include "base/numbers.h"
 #include "engine/engine.h"
 #include "engine/engine_internal.h"
 #include "engine/insn_emulator_internal.h"
@@ -10,22 +11,29 @@
 
 #include <algorithm>
 #include <atomic>
-#include <charconv>
 #include <map>
+#include <mutex>
 #include <sstream>
+#include <unordered_map>
 
 namespace {
 
 // The probes at one instruction.
+struct Placed : Probes::Probe {
+    uint64_t TargetAddress;
+};
 struct Group {
     uint64_t Address = 0;
-    std::vector<Probes::Probe> List;
+    const Drivers::Driver* Driver = nullptr;
+    std::vector<Placed> List;
     std::atomic<uint64_t> Hits = 0;
     std::atomic<int> Logged = 0;
 };
 
-std::vector<Group*> Groups; // set before guest code runs; they live as long as the process
-uint64_t DriverBase = 0;
+std::mutex Lock;
+std::vector<Probes::Probe> Waiting;              // for their drivers
+std::vector<Group*> Groups;                      // they live as long as the process
+std::unordered_map<uc_engine*, size_t> Attached; // how many of the groups an engine has
 
 constexpr std::pair<const char*, int> kRegisters[] = { { "rax", UC_X86_REG_RAX }, { "rbx", UC_X86_REG_RBX }, { "rcx", UC_X86_REG_RCX },
     { "rdx", UC_X86_REG_RDX }, { "rsi", UC_X86_REG_RSI }, { "rdi", UC_X86_REG_RDI }, { "rbp", UC_X86_REG_RBP }, { "rsp", UC_X86_REG_RSP },
@@ -45,46 +53,11 @@ int FlagBit(const std::string& Name) {
     return -1;
 }
 
-// A number: decimal, 0x hex, or negative (two's complement).
+// Also negative (two's complement).
 std::optional<uint64_t> Number(std::string_view Text) {
     bool Negative = Text.starts_with('-');
-    if (Negative) Text.remove_prefix(1);
-    int Base = 10;
-    if (Text.starts_with("0x") || Text.starts_with("0X")) {
-        Text.remove_prefix(2);
-        Base = 16;
-    }
-    uint64_t Value = 0;
-    auto [End, Error] = std::from_chars(Text.data(), Text.data() + Text.size(), Value, Base);
-    if (Text.empty() || Error != std::errc() || End != Text.data() + Text.size()) return std::nullopt;
-    return Negative ? 0 - Value : Value;
-}
-
-// RVA (0x1234, drv+0x1234) or NAME[+OFFSET], an export of the driver.
-std::optional<Probes::Place> ParsePlace(std::string Text) {
-    if (Text.starts_with("drv+")) Text = Text.substr(4);
-    if (Text.starts_with('-')) return std::nullopt;
-    Probes::Place Place;
-    if (auto Rva = Number(Text)) {
-        Place.Offset = *Rva;
-        return Place;
-    }
-    auto Plus = Text.find('+');
-    Place.Export = Text.substr(0, Plus);
-    if (Place.Export.empty() || (!isalpha((unsigned char)Place.Export[0]) && Place.Export[0] != '_')) return std::nullopt;
-    if (Plus != std::string::npos) {
-        auto Offset = Number(Text.substr(Plus + 1));
-        if (!Offset) return std::nullopt;
-        Place.Offset = *Offset;
-    }
-    return Place;
-}
-
-std::optional<uint64_t> Resolve(const Probes::Place& Place, const PEFile* Driver) {
-    if (Place.Export.empty()) return Place.Offset;
-    uint64_t Rva = Driver->GetExport(Place.Export);
-    if (!Rva) return std::nullopt;
-    return Rva + Place.Offset;
+    auto Value = ParseNumber(Negative ? Text.substr(1) : Text);
+    return Value && Negative ? 0 - *Value : Value;
 }
 
 std::string Hex(uint64_t Value) {
@@ -190,7 +163,7 @@ void LogInstruction(uc_engine* Uc, const Group& At, const Probes::Probe& Probe, 
     std::vector<std::string> Items;
     for (auto& Value : Values) Items.push_back(Json::String(Value));
     Json::Object Event;
-    Event.Add("at", Json::String(Where)).Add("rva", Json::Hex(At.Address - DriverBase)).Add("instruction", Json::String(Text));
+    Event.Add("at", Json::String(Where)).Add("rva", Json::Hex(At.Address - At.Driver->Base)).Add("instruction", Json::String(Text));
     Event.Add("operands", Json::Array(Items));
     if (Taken) Event.Add("jumps", Json::Bool(*Taken));
     Event.Add("run", Json::Number(Hit)).Add("registers", Registers.Str());
@@ -217,7 +190,7 @@ void OnProbe(uc_engine* Uc, uint64_t Address, uint32_t Size, void* UserData) {
                 WriteReg(Uc, UC_X86_REG_EFLAGS, Value ? Flags | Bit : Flags & ~Bit);
             }
             break;
-        case Probes::Action::Jump: WriteReg(Uc, UC_X86_REG_RIP, DriverBase + Probe.Target.Offset); return;
+        case Probes::Action::Jump: WriteReg(Uc, UC_X86_REG_RIP, Probe.TargetAddress); return;
         case Probes::Action::Return: {
             uint64_t Rsp = ReadReg(Uc, UC_X86_REG_RSP), Caller = 0;
             UnicornMem::Read(Uc, Rsp, &Caller, sizeof(Caller));
@@ -242,9 +215,9 @@ std::optional<Probes::Probe> Probes::Parse(const std::string& Text, std::string&
     }
     Probe Result;
     Result.Text = Text;
-    auto At = ParsePlace(Words[0]);
+    auto At = Drivers::ParsePlace(Words[0]);
     if (!At) {
-        Error = "invalid place " + Words[0] + ": an RVA or EXPORT[+OFFSET]";
+        Error = "invalid place " + Words[0] + ": an RVA or EXPORT[+OFFSET], after other.sys+ or other.sys! in other drivers than the first";
         return std::nullopt;
     }
     Result.At = *At;
@@ -266,9 +239,9 @@ std::optional<Probes::Probe> Probes::Parse(const std::string& Text, std::string&
         }
     } else if (Action == "jump" && Arguments == 1) {
         Result.Kind = Action::Jump;
-        auto Target = ParsePlace(Words[2]);
+        auto Target = Drivers::ParsePlace(Words[2]);
         if (!Target) {
-            Error = "invalid place " + Words[2] + ": an RVA or EXPORT[+OFFSET]";
+            Error = "invalid place " + Words[2] + ": an RVA or EXPORT[+OFFSET], after other.sys+ or other.sys! in other drivers than the first";
             return std::nullopt;
         }
         Result.Target = *Target;
@@ -287,35 +260,47 @@ std::optional<Probes::Probe> Probes::Parse(const std::string& Text, std::string&
     return Result;
 }
 
-bool Probes::Set(const std::vector<Probe>& Probes, const PEFile* Driver, uint64_t Base, std::string& Error) {
-    DriverBase = Base;
+void Probes::Set(std::vector<Probe> Probes) {
+    std::lock_guard Guard(Lock);
+    Waiting = std::move(Probes);
+}
+
+bool Probes::Add(const Drivers::Driver& Driver, std::string& Error) {
+    std::lock_guard Guard(Lock);
     std::map<uint64_t, Group*> ByAddress;
-    for (auto Probe : Probes) {
-        auto Rva = Resolve(Probe.At, Driver);
-        auto Target = Probe.Kind == Action::Jump ? Resolve(Probe.Target, Driver) : std::optional<uint64_t>(0);
-        if (!Rva || !Target) {
-            Error = "the driver does not export " + (!Rva ? Probe.At.Export : Probe.Target.Export) + " (--at " + Probe.Text + ")";
+    for (auto It = Waiting.begin(); It != Waiting.end();) {
+        auto& Probe = *It;
+        if (!Drivers::IsIn(Probe.At, Driver)) {
+            ++It;
+            continue;
+        }
+        auto At = Drivers::AddressOf(Probe.At, Driver);
+        auto Target = Probe.Kind == Action::Jump ? Drivers::AddressOf(Probe.Target, Driver) : Driver.Base;
+        if (!At || !Target) {
+            Error = "the driver does not export " + (!At ? Probe.At.Export : Probe.Target.Export) + " (--at " + Probe.Text + ")";
             return false;
         }
-        if (*Rva >= Driver->GetVirtualSize() || *Target >= Driver->GetVirtualSize()) {
+        if (*At - Driver.Base >= Driver.Size || *Target - Driver.Base >= Driver.Size) {
             Error = "outside the driver's image: --at " + Probe.Text;
             return false;
         }
-        Probe.At = { {}, *Rva };
-        Probe.Target = { {}, *Target };
-        auto& At = ByAddress[Base + *Rva];
-        if (!At) {
-            At = new Group;
-            At->Address = Base + *Rva;
-            Groups.push_back(At);
+        auto& Found = ByAddress[*At];
+        if (!Found) {
+            Found = new Group;
+            Found->Address = *At;
+            Found->Driver = &Driver;
+            Groups.push_back(Found);
         }
-        At->List.push_back(Probe);
+        Found->List.push_back({ Probe, *Target });
+        It = Waiting.erase(It);
     }
     return true;
 }
 
 void Probes::Attach(uc_engine* Uc) {
-    for (auto At : Groups) {
+    std::lock_guard Guard(Lock);
+    for (auto& Next = Attached[Uc]; Next < Groups.size(); Next++) {
+        auto At = Groups[Next];
         uc_hook Hook;
         uc_err Err = uc_hook_add(Uc, &Hook, UC_HOOK_CODE, (void*)OnProbe, At, At->Address, At->Address);
         if (Err != UC_ERR_OK) Logger::Log("{RED}Cannot install the probe at %s: %s{RESET}\n", Hex(At->Address).c_str(), uc_strerror(Err));
@@ -323,6 +308,7 @@ void Probes::Attach(uc_engine* Uc) {
 }
 
 std::string Probes::Summarize() {
+    std::lock_guard Guard(Lock);
     std::vector<std::string> Items;
     for (auto At : Groups)
         for (auto& Probe : At->List) {
@@ -330,9 +316,13 @@ std::string Probes::Summarize() {
             Logger::Log("{MAG}[at %s] ran %llu time%s{RESET}\n", Probe.Text.c_str(), (unsigned long long)Runs, Runs == 1 ? "" : "s");
             Items.push_back(Json::Object()
                     .Add("probe", Json::String(Probe.Text))
-                    .Add("rva", Json::Hex(At->Address - DriverBase))
+                    .Add("rva", Json::Hex(At->Address - At->Driver->Base))
                     .Add("runs", Json::Number(At->Hits.load()))
                     .Str());
         }
+    for (auto& Probe : Waiting) {
+        Logger::Log("{YEL}[at %s] no such driver was loaded{RESET}\n", Probe.Text.c_str());
+        Items.push_back(Json::Object().Add("probe", Json::String(Probe.Text)).Add("rva", "null").Add("runs", Json::Number(0)).Str());
+    }
     return Json::Array(Items);
 }

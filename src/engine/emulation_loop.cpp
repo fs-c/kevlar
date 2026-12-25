@@ -5,6 +5,7 @@
 #include "engine/instruction_emulator.h"
 #include "engine/memory.h"
 #include "engine/threading.h"
+#include "env/drivers.h"
 #include "nt/nt_define.h"
 #include "nt/nt_status.h"
 #include "user/process.h"
@@ -125,14 +126,14 @@ uint64_t UnicornEmu::CallGuest(uint64_t Function, const std::array<uint64_t, 4>&
     return Result;
 }
 
-bool UnicornEmu::RunDriverEntry(uint64_t EntryPoint, NTSTATUS& OutStatus) {
+bool UnicornEmu::RunDriverEntry(const Drivers::Driver& Driver, NTSTATUS& OutStatus) {
     auto Uc = PrimaryEngine;
     uint64_t Rsp = STACK_BASE_UC + STACK_SIZE_UC - 0x108;
     uint64_t Return = SENTINEL_RET_ADDR;
     UnicornMem::Write(Uc, Rsp, &Return, sizeof(Return));
     WriteReg(Uc, UC_X86_REG_RSP, Rsp);
-    WriteReg(Uc, UC_X86_REG_RCX, DRIVER_OBJ_BASE_UC);
-    WriteReg(Uc, UC_X86_REG_RDX, REGISTRY_PATH_BASE_UC);
+    WriteReg(Uc, UC_X86_REG_RCX, Driver.Object);
+    WriteReg(Uc, UC_X86_REG_RDX, Driver.RegistryPath);
     WriteReg(Uc, UC_X86_REG_RFLAGS, 0x10286);
 
     std::mutex Lock;
@@ -143,7 +144,7 @@ bool UnicornEmu::RunDriverEntry(uint64_t EntryPoint, NTSTATUS& OutStatus) {
         for (int Seconds = 5; !Finished.wait_for(Guard, std::chrono::seconds(5), [&] { return Done; }); Seconds += 5)
             Logger::Log("{GRY}[DriverEntry %ds] at %s{RESET}\n", Seconds, DescribeAddress(ReadReg(Uc, UC_X86_REG_RIP)).c_str());
     });
-    bool Returned = RunUntilReturn(Uc, EntryPoint);
+    bool Returned = RunUntilReturn(Uc, Driver.Entry);
     {
         std::lock_guard Guard(Lock);
         Done = true;
@@ -165,7 +166,7 @@ static void OnTracedInstruction(uc_engine* Uc, uint64_t Addr, uint32_t, void*) {
 
 void UnicornEmu::InstallCodeTrace(uc_engine* Uc) {
     uc_hook Hook;
-    uc_hook_add(Uc, &Hook, UC_HOOK_CODE, (void*)OnTracedInstruction, nullptr, DRIVER_BASE_UC, DRIVER_BASE_UC + DRIVER_RANGE_SIZE - 1);
+    uc_hook_add(Uc, &Hook, UC_HOOK_CODE, (void*)OnTracedInstruction, nullptr, DRIVER_BASE_UC, DRIVER_BASE_UC + DRIVERS_RANGE_SIZE - 1);
 }
 
 void UnicornEmu::LogCpuState(uc_engine* Uc) {

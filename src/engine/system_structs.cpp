@@ -26,22 +26,13 @@ template <typename T> static uint8_t* MapStruct(uint64_t Address, const T& Conte
     return Host;
 }
 
-// Copies the text of a string behind the structure that contains it.
-template <typename String> static void PlaceString(uint8_t* Block, uint64_t BlockUc, size_t Offset, String* InBlock, const String& Source) {
-    if (!Source.Buffer || Offset + Source.MaximumLength > kStructRegionSize) return;
-    memcpy(Block + Offset, Source.Buffer, Source.MaximumLength);
-    InBlock->Buffer = (WCHAR*)(BlockUc + Offset);
-}
-
 bool UnicornEmu::MapKernelStructs() {
     // The KPRCB is embedded in the KPCR.
     constexpr size_t kPrcbOffset = 0x180;
     auto Kpcr = MapStruct(KPCR_BASE_UC, FakeKPCR, "KPCR");
     auto Thread = MapStruct(ETHREAD_BASE_UC, FakeKernelThread, "ETHREAD");
     auto Process = MapStruct(EPROCESS_BASE_UC, FakeSystemProcess, "EPROCESS");
-    auto DriverObject = MapStruct(DRIVER_OBJ_BASE_UC, DrvObj, "DriverObject");
-    auto Path = MapStruct(REGISTRY_PATH_BASE_UC, RegistryPath, "RegistryPath");
-    if (!Kpcr || !Thread || !Process || !DriverObject || !Path) return false;
+    if (!Kpcr || !Thread || !Process) return false;
 
     memcpy(Kpcr + kPrcbOffset, &FakeCPU, std::min<size_t>(sizeof(_KPRCB), kStructRegionSize - kPrcbOffset));
     static const struct {
@@ -54,10 +45,6 @@ bool UnicornEmu::MapKernelStructs() {
         { 0x188, ETHREAD_BASE_UC },           // Prcb.CurrentThread
     };
     for (auto& Field : kKpcrFields) memcpy(Kpcr + Field.Offset, &Field.Value, sizeof(Field.Value));
-
-    PlaceString(
-        DriverObject, DRIVER_OBJ_BASE_UC, PAGE_ALIGN_UP(sizeof(_DRIVER_OBJECT)), &((_DRIVER_OBJECT*)DriverObject)->DriverName, DrvObj.DriverName);
-    PlaceString(Path, REGISTRY_PATH_BASE_UC, 0x100, (UNICODE_STRING*)Path, RegistryPath);
     return true;
 }
 

@@ -1,6 +1,7 @@
 #include "kernel/io/io_manager.h"
 #include "engine/gaps.h"
 #include "kernel/io/io_device.h"
+#include "kernel/io/io_irp.h"
 #include "kernel/mm/mm_mdl.h"
 #include "user/process.h"
 
@@ -183,12 +184,8 @@ uint64_t IoManager::AllocateFileObject(uint64_t Device, const std::wstring& Name
 
 IoManager::Result IoManager::Send(const Request& R, std::function<void(const Result&)> Later) {
     DeviceTracker::CountRequest(R.Device);
-    uint64_t Top = R.Device; // requests go to what is attached to the device, if anything is
+    uint64_t Top = DriverIrps::TopOf(R.Device); // requests go to what is attached to the device, if anything is
     auto Device = (_DEVICE_OBJECT*)UnicornMem::UcToHost(Top);
-    while (auto Above = Device ? (_DEVICE_OBJECT*)UnicornMem::UcToHost((uint64_t)Device->AttachedDevice) : nullptr) {
-        Top = (uint64_t)Device->AttachedDevice;
-        Device = Above;
-    }
     auto Driver = Device ? (_DRIVER_OBJECT*)UnicornMem::UcToHost((uint64_t)Device->DriverObject) : nullptr;
     uint64_t Routine = Driver ? (uint64_t)Driver->MajorFunction[R.Major] : 0;
     char What[64];
@@ -205,7 +202,7 @@ IoManager::Result IoManager::Send(const Request& R, std::function<void(const Res
     if (!Irp) return { kNoResources };
     uint64_t LocationAddress = Address + sizeof(_IRP) + (Locations - 1) * sizeof(_IO_STACK_LOCATION);
     auto Location = (_IO_STACK_LOCATION*)UnicornMem::UcToHost(LocationAddress);
-    Irp->RequestorMode = 1;
+    Irp->RequestorMode = !R.ByKernel;
     Irp->CurrentLocation = (CHAR)Locations;
     Irp->Tail.Overlay.CurrentStackLocation = (_IO_STACK_LOCATION*)LocationAddress;
     Irp->Tail.Overlay.Thread = (_ETHREAD*)UnicornThread::GetCurrentEthreadAddress();
@@ -264,22 +261,22 @@ void IoManager::Complete(uint64_t Address) {
     SetEvent(Entry->Done);
 }
 
-std::vector<std::pair<const char*, uint64_t>> IoManager::DispatchRoutines() {
-    auto Driver = (_DRIVER_OBJECT*)UnicornMem::UcToHost(DRIVER_OBJ_BASE_UC);
+std::vector<std::pair<const char*, uint64_t>> IoManager::DispatchRoutines(const Drivers::Driver& Driver) {
+    auto Object = (_DRIVER_OBJECT*)UnicornMem::UcToHost(Driver.Object);
     std::vector<std::pair<const char*, uint64_t>> Result;
-    for (int Major = 0; Driver && Major < 28; Major++)
-        if (auto Routine = (uint64_t)Driver->MajorFunction[Major]) Result.push_back({ NameOf((uint8_t)Major), Routine });
+    for (int Major = 0; Object && Major < 28; Major++)
+        if (auto Routine = (uint64_t)Object->MajorFunction[Major]) Result.push_back({ NameOf((uint8_t)Major), Routine });
     return Result;
 }
 
-std::string IoManager::DispatchRoutinesJson() {
+std::string IoManager::DispatchRoutinesJson(const Drivers::Driver& Driver) {
     Json::Object Routines;
     std::string Text;
-    for (auto [Name, Routine] : DispatchRoutines()) {
+    for (auto [Name, Routine] : DispatchRoutines(Driver)) {
         auto Where = UnicornEmu::DescribeAddress(Routine);
         Routines.Add(Name, Json::String(Where));
         Text += std::string(Text.empty() ? "" : ", ") + Name + " " + Where;
     }
-    if (!Text.empty()) Logger::Log("{CYN}Dispatch routines: %s{RESET}\n", Text.c_str());
+    if (!Text.empty()) Logger::Log("{CYN}Dispatch routines%s: %s{RESET}\n", Driver.Index ? (" of " + Driver.Label).c_str() : "", Text.c_str());
     return Routines.Str();
 }

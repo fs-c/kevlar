@@ -119,15 +119,15 @@ void h_MmFreeContiguousMemory(PVOID BaseAddress) {
 PVOID h_MmMapIoSpace(uint64_t PhysicalAddress, SIZE_T NumberOfBytes, ULONG Protect) {
     if (!NumberOfBytes) return nullptr;
     uint64_t View = PhysicalMemory::MapView(CurrentEngine(), PhysicalAddress, NumberOfBytes, "MmMapIoSpace");
-    Logger::Log("{BLU}\tMmMapIoSpace: pa=0x%llx size=0x%zx protect=0x%x -> 0x%llx caller=drv+0x%llx{RESET}\n", PhysicalAddress, NumberOfBytes,
-        Protect, View, CallerRva());
+    Logger::Log("{BLU}\tMmMapIoSpace: pa=0x%llx size=0x%zx protect=0x%x -> 0x%llx caller=%s{RESET}\n", PhysicalAddress, NumberOfBytes, Protect, View,
+        DescribeCaller().c_str());
     return (PVOID)View;
 }
 
 void h_MmUnmapIoSpace(PVOID BaseAddress, SIZE_T NumberOfBytes) {
     bool Unmapped = PhysicalMemory::UnmapView(CurrentEngine(), (uint64_t)BaseAddress);
-    Logger::Log("{BLU}\tMmUnmapIoSpace: va=0x%llx size=0x%zx%s caller=drv+0x%llx{RESET}\n", (uint64_t)BaseAddress, NumberOfBytes,
-        Unmapped ? "" : " (not mapped)", CallerRva());
+    Logger::Log("{BLU}\tMmUnmapIoSpace: va=0x%llx size=0x%zx%s caller=%s{RESET}\n", (uint64_t)BaseAddress, NumberOfBytes,
+        Unmapped ? "" : " (not mapped)", DescribeCaller().c_str());
 }
 
 PVOID h_MmMapVideoDisplay(uint64_t PhysicalAddress, SIZE_T NumberOfBytes, uint32_t CacheType) {

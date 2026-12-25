@@ -130,6 +130,20 @@ __declspec(dllimport) HANDLE PsGetThreadId(PVOID);
 __declspec(dllimport) NTSTATUS IoCreateDevice(PVOID, ULONG, UNICODE_STRING*, ULONG, ULONG, BOOLEAN, PVOID*);
 __declspec(dllimport) NTSTATUS IoCreateSymbolicLink(UNICODE_STRING*, UNICODE_STRING*);
 __declspec(dllimport) void IofCompleteRequest(PVOID, char);
+__declspec(dllimport) extern PVOID IoDriverObjectType; // POBJECT_TYPE
+__declspec(dllimport) NTSTATUS IoDeleteSymbolicLink(UNICODE_STRING*);
+__declspec(dllimport) void IoDeleteDevice(PVOID);
+__declspec(dllimport) NTSTATUS IofCallDriver(PVOID Device, PVOID Irp);
+__declspec(dllimport) PVOID IoAllocateIrp(char StackSize, BOOLEAN);
+__declspec(dllimport) void IoFreeIrp(PVOID);
+__declspec(dllimport) PVOID IoBuildDeviceIoControlRequest(
+    ULONG Code, PVOID Device, PVOID In, ULONG InLength, PVOID Out, ULONG OutLength, BOOLEAN Internal, KEVENT*, IO_STATUS_BLOCK*);
+__declspec(dllimport) NTSTATUS IoGetDeviceObjectPointer(UNICODE_STRING*, ULONG, PVOID* File, PVOID* Device);
+__declspec(dllimport) PVOID IoGetRelatedDeviceObject(PVOID File);
+__declspec(dllimport) PVOID IoGetAttachedDeviceReference(PVOID Device);
+__declspec(dllimport) PVOID IoAttachDeviceToDeviceStack(PVOID Source, PVOID Target);
+__declspec(dllimport) NTSTATUS ZwDeviceIoControlFile(
+    HANDLE, HANDLE, PVOID, PVOID, IO_STATUS_BLOCK*, ULONG Code, PVOID In, ULONG InLength, PVOID Out, ULONG OutLength);
 __declspec(dllimport) NTSTATUS PsLookupThreadByThreadId(HANDLE, PVOID*);
 __declspec(dllimport) HANDLE PsGetCurrentThreadId(void);
 __declspec(dllimport) void KeInitializeApc(PVOID, PVOID, int, PVOID, PVOID, PVOID, char, PVOID);

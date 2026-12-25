@@ -1,11 +1,11 @@
 #include "engine/record.h"
 
 #include "base/logger.h"
+#include "base/numbers.h"
 #include "engine/engine.h"
 #include "engine/threading.h"
 
 #include <array>
-#include <charconv>
 #include <cstdio>
 #include <cstring>
 #include <sstream>
@@ -23,11 +23,12 @@ constexpr int kRegisters[] = { UC_X86_REG_RAX, UC_X86_REG_RBX, UC_X86_REG_RCX, U
 struct State {
     ThreadContext* Thread;
     Record::Request Asked;
+    uint64_t Place = 0; // the address where it ends
     FILE* File = nullptr;
     std::string Path;
     uc_hook Code = 0, Memory = 0;
     uint64_t Hits = 0, Instructions = 0;
-    bool Outside = false; // the thread runs code outside the driver
+    bool Outside = false; // the thread runs code outside the drivers
     std::unordered_map<uint64_t, std::array<uint8_t, 16>> Seen;
 };
 
@@ -67,7 +68,7 @@ void OnCode(uc_engine* Uc, uint64_t Address, uint32_t Size, void* User) {
     auto S = (State*)User;
     if (!S->File) return;
     bool Inside = UnicornEmu::IsDriverAddress(Address);
-    if (Inside && Address - DRIVER_BASE_UC == S->Asked.Place && ++S->Hits >= S->Asked.Count) {
+    if (Address == S->Place && ++S->Hits >= S->Asked.Count) {
         Stop(Uc, S, Address);
         return;
     }
@@ -106,37 +107,28 @@ void OnAccess(uc_engine* Uc, uc_mem_type Type, uint64_t Address, int Size, int64
     Put(S, Data);
 }
 
-std::optional<uint64_t> Number(const std::string& Text) {
-    std::string_view View = Text;
-    if (View.starts_with("drv+")) View.remove_prefix(4);
-    int Base = 10;
-    if (View.starts_with("0x")) View.remove_prefix(2), Base = 16;
-    uint64_t Value = 0;
-    auto [End, Problem] = std::from_chars(View.data(), View.data() + View.size(), Value, Base);
-    if (Problem != std::errc() || End != View.data() + View.size() || View.empty()) return std::nullopt;
-    return Value;
-}
-
 }
 
 std::optional<Record::Request> Record::Parse(const std::string& Text, std::string& Error) {
     std::istringstream Stream(Text);
     std::vector<std::string> Words;
     for (std::string Word; Stream >> Word;) Words.push_back(Word);
-    std::vector<std::optional<uint64_t>> Values;
-    for (auto& Word : Words) Values.push_back(Number(Word));
-    if (Words.size() < 2 || Words.size() > 3 || !Values[0] || !Values[1] || (Words.size() == 3 && (!Values[2] || !*Values[2]))) {
-        Error = "a recording is ROUTINE PLACE [COUNT]: two RVAs of the driver, and how often PLACE runs before it ends";
+    auto Routine = Words.size() < 2 ? std::nullopt : Drivers::ParsePlace(Words[0]);
+    auto Place = Words.size() < 2 ? std::nullopt : Drivers::ParsePlace(Words[1]);
+    auto Count = Words.size() < 3 ? 1 : ParseNumber(Words[2]).value_or(0);
+    if (!Routine || !Place || Words.size() > 3 || !Count) {
+        Error = "a recording is ROUTINE PLACE [COUNT]: two places in a driver, and how often PLACE runs before it ends";
         return std::nullopt;
     }
-    return Request{ *Values[0], *Values[1], Words.size() == 3 ? *Values[2] : 1 };
+    return Request{ Words[1], *Routine, *Place, Count };
 }
 
 bool Record::Attach(ThreadContext* Thread) {
-    if (!UnicornEmu::IsDriverAddress(Thread->StartRoutine)) return false;
     for (auto& Asked : Requests) {
-        if (Asked.Routine != Thread->StartRoutine - DRIVER_BASE_UC) continue;
+        if (!Drivers::IsAt(Asked.Routine, Thread->StartRoutine)) continue;
         auto S = new State{ Thread, Asked }; // lives as long as the engine
+        for (auto D : Drivers::All())
+            if (Drivers::IsIn(Asked.Place, *D)) S->Place = Drivers::AddressOf(Asked.Place, *D).value_or(0);
         S->Path = Directory + "/record-" + std::to_string(Thread->ThreadId) + ".bin";
         S->File = fopen(S->Path.c_str(), "wb");
         if (!S->File) {
@@ -148,8 +140,9 @@ bool Record::Attach(ThreadContext* Thread) {
         uc_hook_add(Thread->Engine, &S->Code, UC_HOOK_CODE, (void*)OnCode, S, 1, 0);
         uc_hook_add(Thread->Engine, &S->Memory, UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, (void*)OnAccess, S, 1, 0);
         Recording[Thread] = S;
-        Logger::Log("{GRY}[record] thread %llu, from %s until drv+0x%llx runs %llu times{RESET}\n", (unsigned long long)Thread->ThreadId,
-            UnicornEmu::DescribeAddress(Thread->StartRoutine).c_str(), (unsigned long long)Asked.Place, (unsigned long long)Asked.Count);
+        Logger::Log("{GRY}[record] thread %llu, from %s until %s runs %llu times{RESET}\n", (unsigned long long)Thread->ThreadId,
+            UnicornEmu::DescribeAddress(Thread->StartRoutine).c_str(),
+            S->Place ? UnicornEmu::DescribeAddress(S->Place).c_str() : Asked.PlaceText.c_str(), (unsigned long long)Asked.Count);
         return true;
     }
     return false;

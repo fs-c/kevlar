@@ -10,19 +10,21 @@ namespace DeviceTracker {
 struct DeviceInfo {
     uint64_t UcAddr;
     std::wstring DeviceName;
-    std::wstring SymLinkName;
+    std::wstring SymLinkName; // the last one that a driver made
     ULONG DeviceType;
-    int Requests = 0; // IRPs sent to it
+    int Requests = 0;     // IRPs sent to it
+    bool Deleted = false; // or its driver was unloaded
 };
 
-extern std::vector<DeviceInfo> Devices;
-extern std::mutex DeviceLock;
-
+// The device that a path names: \Device\X, or a symbolic link such as \??\X, \DosDevices\X or
+// \\.\X. Rest gets what follows the device's name ("\file"). 0 if there is none.
+uint64_t FindByPath(const std::wstring& Path, std::wstring& Rest);
+// The same for a path that names only a device.
 uint64_t FindByName(const std::wstring& Name);
-uint64_t GetFirst();
-const DeviceInfo* GetByIndex(size_t Index);
-size_t GetCount();
+std::vector<uint64_t> All(); // that were not deleted
 void CountRequest(uint64_t Device);
+// The devices of a driver that was unloaded.
+void RemoveDriver(uint64_t DriverObject);
 // Reports devices that never received a request: nothing on the system talked to them.
 void ReportUnused();
 

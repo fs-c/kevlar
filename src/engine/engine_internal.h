@@ -36,10 +36,8 @@ void RaiseFromHandler(GuestException Exception, std::function<bool()> IfUnhandle
 // memory (hooks_memory.cpp). True if the trap was only for that and the guest does not see it.
 bool EndTransientStep(uc_engine* Uc);
 
-struct ImportSlot {
-    std::string Name; // "ntoskrnl.exe!ZwClose"
-};
-extern std::unordered_map<uint64_t, ImportSlot> ImportSlots; // by address of the IAT entry
+// What a driver's IAT entry at this address is for ("ntoskrnl.exe!ZwClose"); "" if there is none.
+std::string ImportAt(uint64_t Slot);
 
 namespace Hooks {
 

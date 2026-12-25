@@ -1,6 +1,7 @@
 // Logs what the driver reads from kernel structures, the system modules and its own image.
 #include "base/logger.h"
 #include "diagnostics/diag_center.h"
+#include "env/drivers.h"
 #include "engine/engine_internal.h"
 #include "engine/memory.h"
 #include "env/kuser_shared_data.h"
@@ -69,7 +70,7 @@ static void OnDriverObjectRead(uc_engine* Uc, uc_mem_type, uint64_t Addr, int Si
     static std::atomic<int> Count = 0;
     if (++Count > kMaxLoggedObjectReads) return;
     ReadAccess Read(Uc, Addr, Size);
-    uint64_t Offset = Addr - DRIVER_OBJ_BASE_UC;
+    uint64_t Offset = Addr & 0xFFFF; // the objects are 0x20000 apart
     Logger::Log("{GRY}[read] DRIVER_OBJECT+0x%llx (%s) = 0x%llx by %s{RESET}\n", Offset, FieldName(kDriverObjectFields, Offset), Read.Value,
         Read.Reader.c_str());
 }
@@ -124,7 +125,7 @@ static void OnHypervisorPageRead(uc_engine* Uc, uc_mem_type, uint64_t Addr, int 
 
 // ---- system modules ----
 
-// Tab separated: module, RVA, size and RVA of the instruction in the driver.
+// Tab separated: module, RVA, size and RVA of the instruction in the driver (in other drivers than the first: other.sys+RVA).
 static void WriteModuleReadLog(const UnicornEmu::SysModInfo& Module, uint64_t Rva, int Size, uint64_t Rip) {
     static std::mutex Lock;
     static std::unordered_map<const void*, uint64_t> Counts;
@@ -140,8 +141,10 @@ static void WriteModuleReadLog(const UnicornEmu::SysModInfo& Module, uint64_t Rv
         setvbuf(File, nullptr, _IOLBF, 0);
         fprintf(File, "module\trva\tsize\tcaller_rva\n");
     }
+    auto Caller = UnicornEmu::DescribeAddress(Rip);
+    if (Caller.starts_with("drv+")) Caller = Caller.substr(4);
     if (Counts[&Module]++ < kMaxReadsPerModule)
-        fprintf(File, "%s\t0x%" PRIx64 "\t%d\t0x%" PRIx64 "\n", Module.Name.c_str(), (uint64_t)Rva, Size, (uint64_t)(Rip - DRIVER_BASE_UC));
+        fprintf(File, "%s\t0x%" PRIx64 "\t%d\t%s\n", Module.Name.c_str(), (uint64_t)Rva, Size, Caller.c_str());
 }
 
 // The function whose address is read from the export table, which is how drivers look up
@@ -187,19 +190,23 @@ static void OnModuleRead(uc_engine* Uc, uc_mem_type, uint64_t Addr, int Size, in
     DIAG_NTOS_READ(Event);
 }
 
-// ---- the driver's own image ----
+// ---- the images of the drivers ----
 
 static void OnDriverSelfRead(uc_engine* Uc, uc_mem_type, uint64_t Addr, int Size, int64_t, void*) {
     static std::atomic<int> HeaderReads = 0;
-    uint64_t Rva = Addr - DRIVER_BASE_UC;
-    auto Slot = UnicornEmu::ImportSlots.find(Addr);
-    bool IsImport = Slot != UnicornEmu::ImportSlots.end();
+    auto Driver = Drivers::At(Addr);
+    if (!Driver) return;
+    uint64_t Rva = Addr - Driver->Base;
+    auto Import = UnicornEmu::ImportAt(Addr);
+    bool IsImport = !Import.empty();
     bool IsHeader = Rva < 0x1000;
     if (!IsImport && (!IsHeader || ++HeaderReads > kMaxLoggedHeaderReads)) return;
 
     ReadAccess Read(Uc, Addr, Size);
-    if (IsImport) Logger::Log("{GRY}[read] import %s by %s{RESET}\n", Slot->second.Name.c_str(), Read.Reader.c_str());
-    else Logger::Log("{GRY}[read] own header+0x%llx (size %d) = 0x%llx by %s{RESET}\n", Rva, Size, Read.Value, Read.Reader.c_str());
+    if (IsImport) Logger::Log("{GRY}[read] import %s by %s{RESET}\n", Import.c_str(), Read.Reader.c_str());
+    else
+        Logger::Log("{GRY}[read] %s header+0x%llx (size %d) = 0x%llx by %s{RESET}\n", Driver == Drivers::At(Read.Rip) ? "own" : Driver->Name.c_str(),
+            Rva, Size, Read.Value, Read.Reader.c_str());
 
     DrvSelfReadEvent Event = {};
     FillBase(Event.Base, Read.Rip);
@@ -223,8 +230,10 @@ void UnicornEmu::InstallWatchpoints(uc_engine* Uc) {
             HookReads(Uc, MappedSysMods[I].Name.c_str(), (void*)OnModuleRead, MappedSysMods[I].UcBase, MappedSysMods[I].Size, (void*)I);
     if (!DiagnosticHooksEnabled) return;
     HookReads(Uc, "the driver object", (void*)OnDriverObjectRead, DRIVER_OBJ_BASE_UC, 0x10000);
+    for (size_t I = 1; I < Drivers::kMax; I++)
+        HookReads(Uc, "a driver object", (void*)OnDriverObjectRead, OTHER_DRIVER_OBJ_BASE_UC + I * 0x20000, 0x10000);
     HookReads(Uc, "the pool", (void*)OnPoolRead, POOL_BASE_UC, std::max<uint64_t>(UnicornMem::EndOfPool() - POOL_BASE_UC, 0x1000));
     HookReads(Uc, "KUSER_SHARED_DATA", (void*)OnSharedDataRead, KUSD_BASE_UC, 0x1000);
     HookReads(Uc, "the hypervisor shared page", (void*)OnHypervisorPageRead, HYPERVISOR_SHARED_PAGE_BASE_UC, 0x1000);
-    HookReads(Uc, "the driver", (void*)OnDriverSelfRead, DRIVER_BASE_UC, DRIVER_RANGE_SIZE);
+    HookReads(Uc, "the drivers", (void*)OnDriverSelfRead, DRIVER_BASE_UC, DRIVERS_RANGE_SIZE);
 }

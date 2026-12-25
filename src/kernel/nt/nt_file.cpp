@@ -6,9 +6,12 @@
 #include "env/virtual_fs.h"
 #include "env/virtual_registry.h"
 #include "kernel/io/flt_manager.h"
+#include "kernel/io/io_device.h"
+#include "kernel/io/io_manager.h"
 #include "kernel/nt/nt_memory.h"
 #include "kernel/ob/handle_manager.h"
 #include "kernel/ob/ob_object.h"
+#include "user/handlers.h"
 
 namespace {
 
@@ -113,7 +116,14 @@ NTSTATUS OpenGuestFile(const char* Api, PHANDLE FileHandle, ACCESS_MASK DesiredA
     NTSTATUS Status;
     uint64_t Object = 0;
     auto Full = FullPath(ObjectAttributes);
-    if ((FileObject || FilterManager::Active()) && OnFilteredVolume(Full)) {
+    std::wstring Rest;
+    if (uint64_t Device = DeviceTracker::FindByPath(Full, Rest)) { // of an emulated driver
+        Object = IoManager::AllocateFileObject(Device, Rest);
+        Status = IoManager::Send({ .Device = Device, .File = Object, .ByKernel = true }).Status;
+        if (Status >= 0) Handle = User::AddObject({ .Type = User::Object::Kind::Device, .Device = Device, .File = Object });
+        Information = 1; // FILE_OPENED
+        Object = 0;      // no filter sees it
+    } else if ((FileObject || FilterManager::Active()) && OnFilteredVolume(Full)) {
         auto Result = FilterManager::Create(Full, FilterManager::Requestor::Caller(), DesiredAccess, Disposition, Options, Object, Below);
         Status = Result.Status;
         Information = (ULONG)Result.Information;
@@ -149,12 +159,32 @@ static const int64_t* ResolveOffset(HANDLE FileHandle, PLARGE_INTEGER ByteOffset
     return &Offset;
 }
 
+// An open device of an emulated driver.
+static std::shared_ptr<User::Object> DeviceOf(HANDLE Handle) {
+    auto Object = User::FindObject(Handle);
+    return Object && Object->Type == User::Object::Kind::Device ? Object : nullptr;
+}
+
+static NTSTATUS SendToDevice(const User::Object& Device, IoManager::Request Request, PVOID IoStatusBlock) {
+    Request.Device = Device.Device;
+    Request.File = Device.File;
+    Request.ByKernel = true;
+    auto Result = IoManager::Send(Request);
+    WriteIoStatus(IoStatusBlock, Result.Status, Result.Information);
+    return Result.Status;
+}
+
 NTSTATUS h_NtReadFile(HANDLE FileHandle, HANDLE Event, PVOID ApcRoutine, PVOID ApcContext, PVOID IoStatusBlock, PVOID Buffer, ULONG Length,
     PLARGE_INTEGER ByteOffset, PULONG Key) {
     DWORD Read = 0;
     int64_t Offset = 0;
-    auto OffsetPtr = ResolveOffset(FileHandle, ByteOffset, Offset);
     NTSTATUS Status;
+    if (auto Device = DeviceOf(FileHandle)) {
+        if (auto Host = UcPtr(ByteOffset)) Offset = Host->QuadPart;
+        return SendToDevice(
+            *Device, { .Major = IoManager::kRead, .Offset = Offset, .Out = { .Guest = (uint64_t)Buffer, .Size = Length } }, IoStatusBlock);
+    }
+    auto OffsetPtr = ResolveOffset(FileHandle, ByteOffset, Offset);
     if (uint64_t Object = FilteredObject(FileHandle)) {
         auto Result = FilterManager::Read(
             Object, FilterManager::Requestor::Caller(), Length, { .Offset = OffsetPtr ? Offset : -1, .Buffer = (uint64_t)Buffer });
@@ -176,8 +206,13 @@ NTSTATUS h_NtWriteFile(HANDLE FileHandle, HANDLE Event, PVOID ApcRoutine, PVOID 
     PLARGE_INTEGER ByteOffset, PULONG Key) {
     DWORD Written = 0;
     int64_t Offset = 0;
-    auto OffsetPtr = ResolveOffset(FileHandle, ByteOffset, Offset);
     NTSTATUS Status;
+    if (auto Device = DeviceOf(FileHandle)) {
+        if (auto Host = UcPtr(ByteOffset)) Offset = Host->QuadPart;
+        return SendToDevice(
+            *Device, { .Major = IoManager::kWrite, .Offset = Offset, .In = { .Guest = (uint64_t)Buffer, .Size = Length } }, IoStatusBlock);
+    }
+    auto OffsetPtr = ResolveOffset(FileHandle, ByteOffset, Offset);
     if (uint64_t Object = FilteredObject(FileHandle)) {
         auto Result = FilterManager::Write(
             Object, FilterManager::Requestor::Caller(), Length, nullptr, { .Offset = OffsetPtr ? Offset : -1, .Buffer = (uint64_t)Buffer });
@@ -267,6 +302,12 @@ NTSTATUS h_ZwSetInformationFile(
 
 NTSTATUS h_ZwDeviceIoControlFile(HANDLE FileHandle, HANDLE Event, PVOID ApcRoutine, PVOID ApcContext, PVOID IoStatusBlock, ULONG IoControlCode,
     PVOID InputBuffer, ULONG InputBufferLength, PVOID OutputBuffer, ULONG OutputBufferLength) {
+    if (auto Device = DeviceOf(FileHandle)) {
+        IoManager::Request Request{ .Major = IoManager::kDeviceControl, .Code = IoControlCode };
+        Request.In = { .Guest = (uint64_t)InputBuffer, .Size = InputBufferLength };
+        Request.Out = { .Guest = (uint64_t)OutputBuffer, .Size = OutputBufferLength };
+        return SendToDevice(*Device, Request, IoStatusBlock);
+    }
     WriteIoStatus(IoStatusBlock, STATUS_SUCCESS, 0);
     Gaps::Report(Gaps::Kind::Unimplemented, "ZwDeviceIoControlFile",
         Gaps::Text("handle=%p ioctl=0x%x in=%u out=%u, reporting success", FileHandle, IoControlCode, InputBufferLength, OutputBufferLength));
@@ -275,7 +316,7 @@ NTSTATUS h_ZwDeviceIoControlFile(HANDLE FileHandle, HANDLE Event, PVOID ApcRouti
 
 NTSTATUS h_ZwClose(HANDLE Handle) {
     Logger::Log("{CYN}\tZwClose: handle=%p{RESET}\n", Handle);
-    if (CloseObjectHandle(Handle)) return STATUS_SUCCESS;
+    if (CloseObjectHandle(Handle) || (DeviceOf(Handle) && User::CloseObject(Handle))) return STATUS_SUCCESS;
     if (uint64_t Object = FilterManager::FileObjectOf(Handle)) {
         FilterManager::Close(Object, FilterManager::Requestor::Caller()); // closes the handle too
         return STATUS_SUCCESS;

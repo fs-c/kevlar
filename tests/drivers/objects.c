@@ -2,8 +2,6 @@
 // listed agree, and every open finds the same object.
 #include "ddk.h"
 
-__declspec(dllimport) extern PVOID IoDriverObjectType; // POBJECT_TYPE
-
 // DRIVER_OBJECT: Type at 0, DeviceObject at 8, DriverStart at 0x18, DriverSection at 0x28,
 // DriverExtension at 0x30, DriverName at 0x38, MajorFunction at 0x70. DEVICE_OBJECT: Type at 0,
 // DriverObject at 8, NextDevice at 0x10. DRIVER_EXTENSION: DriverObject at 0.

@@ -142,11 +142,11 @@ inline void WriteIoStatus(PVOID GuestIoStatusBlock, NTSTATUS Status, uint64_t In
     Host->Information = Information;
 }
 
-// Return address of the current handler call; relative to the driver if it is inside it.
-inline uint64_t CallerRva() {
+// Where the current handler was called from ("drv+0x1234").
+inline std::string DescribeCaller() {
     uint64_t Rsp = 0, Ret = 0;
     auto Uc = CurrentEngine();
-    if (!Uc || uc_reg_read(Uc, UC_X86_REG_RSP, &Rsp) != UC_ERR_OK || !Rsp) return 0;
-    if (!UnicornMem::Read(Uc, Rsp, &Ret, sizeof(Ret))) return 0;
-    return UnicornEmu::IsDriverAddress(Ret) ? Ret - DRIVER_BASE_UC : Ret;
+    if (!Uc || uc_reg_read(Uc, UC_X86_REG_RSP, &Rsp) != UC_ERR_OK || !Rsp) return "?";
+    if (!UnicornMem::Read(Uc, Rsp, &Ret, sizeof(Ret))) return "?";
+    return UnicornEmu::DescribeAddress(Ret);
 }

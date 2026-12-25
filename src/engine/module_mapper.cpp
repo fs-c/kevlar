@@ -3,14 +3,21 @@
 #include "engine/engine_internal.h"
 #include "engine/kernel_image.h"
 #include "engine/memory.h"
+#include "engine/threading.h"
 #include "engine/unwind.h"
+#include "env/drivers.h"
 #include "env/environment.h"
 #include "exports/provider.h"
 #include "pe/pe_file.h"
 #include "pe/stub_image.h"
 
-namespace UnicornEmu {
-std::unordered_map<uint64_t, ImportSlot> ImportSlots;
+static std::mutex ImportSlotsLock;
+static auto& ImportSlots = *new std::unordered_map<uint64_t, std::string>; // by address of the IAT entry
+
+std::string UnicornEmu::ImportAt(uint64_t Slot) {
+    std::lock_guard Guard(ImportSlotsLock);
+    auto It = ImportSlots.find(Slot);
+    return It == ImportSlots.end() ? "" : It->second;
 }
 
 static uint64_t NextSysModAddr = SYSMOD_BASE_UC;
@@ -64,15 +71,15 @@ static uint8_t* MapImage(PEFile* Module, uint64_t Base, const char* Name) {
     memcpy(Host, Module->Image(), Module->GetVirtualSize());
     UnicornEmu::RelocateImage(Host, Size, Base);
     Unwind::RegisterImage(Host, Size, Base);
-    return UnicornEmu::MapRegionPtr(UnicornEmu::PrimaryEngine, Base, Size, UC_PROT_ALL, Host, Name) ? Host : nullptr;
+    return UnicornEmu::MapRegionPtr(UnicornThread::GetCurrentEngine(), Base, Size, UC_PROT_ALL, Host, Name) ? Host : nullptr;
 }
 
-uint64_t UnicornEmu::MapDriverImage(PEFile* Driver, uint64_t DesiredBase) {
+bool UnicornEmu::MapDriverImage(PEFile* Driver, uint64_t Base, const std::string& Name) {
     if (Driver->GetVirtualSize() > DRIVER_RANGE_SIZE) {
         Logger::Log("{RED}The driver image is too large (0x%llx){RESET}\n", Driver->GetVirtualSize());
-        return 0;
+        return false;
     }
-    return MapImage(Driver, DesiredBase, "DriverImage") ? DesiredBase : 0;
+    return MapImage(Driver, Base, Name.c_str()) != nullptr;
 }
 
 uint64_t UnicornEmu::MapSystemModule(PEFile* Module, const char* Name) {
@@ -104,22 +111,23 @@ uint64_t UnicornEmu::MapStubModule(const char* Name, uint32_t ClaimedImageSize) 
     return MapRegionPtr(PrimaryEngine, Base, Image.size(), UC_PROT_ALL, Host, StubName.c_str());
 }
 
-void UnicornEmu::BuildSentinelIat(PEFile* Module) {
-    auto Image = (uint8_t*)UnicornMem::UcToHost(DRIVER_BASE_UC);
-    uint64_t Size = PAGE_ALIGN_UP(Module->GetVirtualSize());
+void UnicornEmu::BuildSentinelIat(const Drivers::Driver& Driver) {
+    auto Image = (uint8_t*)UnicornMem::UcToHost(Driver.Base);
+    uint64_t Size = Driver.Size;
     auto& Directory = NtHeaders(Image)->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
     if (!Directory.VirtualAddress || !Directory.Size) return;
 
     auto InImage = [Size](uint64_t Rva, uint64_t Length) { return Rva < Size && Length <= Size - Rva; };
     auto ReadName = [&](uint64_t Rva) { return InImage(Rva, 1) ? std::string((char*)Image + Rva, strnlen((char*)Image + Rva, Size - Rva)) : "?"; };
 
-    int Functions = 0, DataExports = 0;
+    int Imports = 0, Functions = 0, DataExports = 0;
     std::string Missing;
     for (uint64_t At = Directory.VirtualAddress; InImage(At, sizeof(IMAGE_IMPORT_DESCRIPTOR)); At += sizeof(IMAGE_IMPORT_DESCRIPTOR)) {
         auto Descriptor = (PIMAGE_IMPORT_DESCRIPTOR)(Image + At);
         if (!Descriptor->Name) break;
         auto Dll = ReadName(Descriptor->Name);
         auto Imported = PEFile::FindModule(Dll);
+        auto Exporter = Drivers::FindFile(Dll); // a driver that was loaded before
         uint64_t Slot = Descriptor->FirstThunk;
         uint64_t Lookup = Descriptor->OriginalFirstThunk ? Descriptor->OriginalFirstThunk : Slot;
         for (; InImage(Lookup, 8) && InImage(Slot, 8); Lookup += 8, Slot += 8) {
@@ -135,8 +143,12 @@ void UnicornEmu::BuildSentinelIat(PEFile* Module) {
                 Name = ReadName((Thunk & 0x7FFFFFFF) + offsetof(IMAGE_IMPORT_BY_NAME, Name));
             }
 
-            uint64_t Target = Provider::FindData(Name);
-            if (Target) {
+            uint64_t Target = Provider::FindData(Name), Exported = Exporter ? Exporter->Pe->GetExport(Name) : 0;
+            Imports++;
+            if (Exported) {
+                Target = Exporter->Base + Exported;
+                Functions++;
+            } else if (Target) {
                 DataExports++;
             } else if (auto HostFunc = Provider::FindFunction(Name)) {
                 Target = AllocateSentinel(Name.c_str(), HostFunc);
@@ -146,10 +158,11 @@ void UnicornEmu::BuildSentinelIat(PEFile* Module) {
                 if (Name != "__chkstk") Missing += "\n  " + Dll + "!" + Name;
             }
             memcpy(Image + Slot, &Target, sizeof(Target));
-            ImportSlots[DRIVER_BASE_UC + Slot] = { Dll + "!" + Name };
+            std::lock_guard Guard(ImportSlotsLock);
+            ImportSlots[Driver.Base + Slot] = Dll + "!" + Name;
         }
     }
-    Logger::Log("{CYN}Imports: %zu, of which %d functions with a handler and %d variables{RESET}\n", ImportSlots.size(), Functions, DataExports);
+    Logger::Log("{CYN}Imports: %d, of which %d functions with a handler and %d variables{RESET}\n", Imports, Functions, DataExports);
     if (!Missing.empty()) Logger::Log("{YEL}Imports without a handler (calls return 0):%s{RESET}\n", Missing.c_str());
 }
 

@@ -37,7 +37,7 @@ PVOID h_MmAllocateContiguousMemory(SIZE_T NumberOfBytes, uintptr_t HighestAccept
 
 unsigned long long h_MmGetPhysicalAddress(uint64_t BaseAddress) {
     uint64_t Physical = PhysicalMemory::FromVirtual(BaseAddress);
-    Logger::Log("{BLU}\tMmGetPhysicalAddress: 0x%llx -> 0x%llx caller=drv+0x%llx{RESET}\n", BaseAddress, Physical, CallerRva());
+    Logger::Log("{BLU}\tMmGetPhysicalAddress: 0x%llx -> 0x%llx caller=%s{RESET}\n", BaseAddress, Physical, DescribeCaller().c_str());
     return Physical;
 }
 

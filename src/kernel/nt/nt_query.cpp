@@ -90,8 +90,8 @@ NTSTATUS h_NtQuerySystemInformation(
         !UnicornMem::Write(Uc, SystemInformation, Result.Data.data(), Result.Data.size()))
         Result.Status = STATUS_ACCESS_VIOLATION;
 
-    Logger::Log("{CYN}\tNtQuerySystemInformation: class=0x%x (%s) len=0x%x required=0x%x -> %08x caller=drv+0x%llx{RESET}\n", SystemInformationClass,
-        SystemInfo::ClassName(SystemInformationClass), SystemInformationLength, Required, Result.Status, CallerRva());
+    Logger::Log("{CYN}\tNtQuerySystemInformation: class=0x%x (%s) len=0x%x required=0x%x -> %08x caller=%s{RESET}\n", SystemInformationClass,
+        SystemInfo::ClassName(SystemInformationClass), SystemInformationLength, Required, Result.Status, DescribeCaller().c_str());
     if (DIAG_IS_ENABLED() && Result.Status == STATUS_SUCCESS) RecordQuery(SystemInformationClass, SystemInformation, SystemInformationLength, Result);
     return Result.Status;
 }

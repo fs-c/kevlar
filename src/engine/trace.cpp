@@ -6,7 +6,7 @@
 #include "engine/engine.h"
 #include "engine/threading.h"
 
-std::set<uint64_t> Trace::Routines;
+std::vector<Drivers::Place> Trace::Routines;
 
 namespace {
 
@@ -22,7 +22,7 @@ void OnAccess(uc_engine* Uc, uc_mem_type Type, uint64_t Address, int Size, int64
     uint64_t Start = S->Thread->StackBase + S->Thread->StackSize - 0x108;
     if (Address - S->Thread->StackBase < Start - S->Thread->StackBase) return;
     if (UnicornEmu::IsDriverAddress(Address)) { // its code, and the bytecode of protectors, are not of interest; its data is
-        auto Section = UnicornEmu::FindDriverSection(Address);
+        auto Section = Drivers::SectionAt(Address);
         if (!Section || Section->Executable) return;
     }
     if (S->Lines >= Trace::kMaxLines) return;
@@ -52,7 +52,11 @@ void OnAccess(uc_engine* Uc, uc_mem_type Type, uint64_t Address, int Size, int64
 
 }
 
-bool Trace::IsTraced(uint64_t Routine) { return UnicornEmu::IsDriverAddress(Routine) && Routines.contains(Routine - DRIVER_BASE_UC); }
+bool Trace::IsTraced(uint64_t Routine) {
+    for (auto& Place : Routines)
+        if (Drivers::IsAt(Place, Routine)) return true;
+    return false;
+}
 
 void Trace::Attach(ThreadContext* Thread) {
     uc_hook Hook;

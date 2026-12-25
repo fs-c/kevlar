@@ -1,4 +1,4 @@
-// Runs the DriverEntry of a Windows kernel driver, and the threads it starts, in an emulator.
+// Runs Windows kernel drivers and programs, and the threads they start, in an emulator.
 #include "app/options.h"
 #include "app/scenario.h"
 #include "base/events.h"
@@ -13,6 +13,7 @@
 #include "engine/probes.h"
 #include "engine/stats.h"
 #include "engine/threading.h"
+#include "env/drivers.h"
 #include "env/environment.h"
 #include "env/kernel_structs.h"
 #include "env/process_table.h"
@@ -23,12 +24,12 @@
 #include "engine/trace.h"
 #include "kernel/callbacks.h"
 #include "kernel/ke/ke_apc.h"
+#include "kernel/io/driver_loader.h"
 #include "kernel/io/io_device.h"
 #include "kernel/io/io_manager.h"
 #include "kernel/ke/ke_timer.h"
 #include "kernel/ob/ob_directory.h"
 #include "nt/nt_status.h"
-#include "pe/pe_file.h"
 #include "user/process.h"
 
 #include <algorithm>
@@ -79,7 +80,9 @@ static void ApplyEngineOptions(const Options& Options, const std::string& Output
     Logger::SetFolding(Options.Fold);
     Coverage::SetEnabled(Options.Coverage);
     UnicornEmu::DiagnosticHooksEnabled = Options.Diagnostics;
-    Trace::Routines.insert(Options.TracedRoutines.begin(), Options.TracedRoutines.end());
+    Trace::Routines = Options.TracedRoutines;
+    Probes::Set(Options.AtProbes);
+    DriverLoader::SuccessStatuses = Options.OverriddenStatuses;
     Record::Requests = Options.Recordings;
     Record::Directory = OutputDirectory;
     UnicornEmu::MaxCallEvents = Options.MaxCallEvents;
@@ -90,10 +93,8 @@ static void ApplyEngineOptions(const Options& Options, const std::string& Output
     UnicornEmu::ModuleReadLogPath = OutputDirectory + "/modreads.tsv";
 }
 
-// Maps the system modules, the driver and the kernel structures.
-static bool PrepareGuest(const Options& Options, const std::string& OutputDirectory, PEFile*& Driver) {
-    Driver = nullptr;
-    bool HasDriver = !Options.DriverPath.empty();
+// Maps the system modules, the drivers and the kernel structures.
+static bool PrepareGuest(const Options& Options, const std::string& OutputDirectory) {
     if (!VirtualFs::Initialize(OutputDirectory + "/vfs") || !VirtualReg::Initialize(OutputDirectory + "/vreg")) {
         Logger::Log("{RED}Cannot create the guest's file system or registry in %s{RESET}\n", OutputDirectory.c_str());
         return false;
@@ -115,82 +116,62 @@ static bool PrepareGuest(const Options& Options, const std::string& OutputDirect
         User::SetSystemDirectory(Options.DllDirectory);
         User::RegisterHandlers();
     }
-    if (!HasDriver) {
-        SetDriverIdentity(MakeDriverIdentity("none.sys"));
-        return PopulateKernelStructs(nullptr) && UnicornEmu::MapKernelStructs() && UnicornEmu::MapKuserSharedData();
+    for (auto& File : Options.Drivers) {
+        auto FileName = fs::path(File).filename().string();
+        auto Identity = MakeDriverIdentity(FileName);
+        if (Drivers::FindService(Identity.ServiceName)) {
+            Logger::Log("{RED}There are two drivers with the name %s{RESET}\n", FileName.c_str());
+            return false;
+        }
+        VirtualFs::AddOverlay(Identity.ImagePath, File);
+        if (!CreateServiceKey(Identity)) Logger::Log("{YEL}Cannot create the driver's service key{RESET}\n");
+        NTSTATUS Status = 0;
+        auto D = DriverLoader::Load(File, Identity, Status);
+        if (!D) return false;
+        D->Given = true;
     }
-    auto FileName = fs::path(Options.DriverPath).filename().string();
-    Driver = PEFile::Open(Options.DriverPath, FileName);
-    if (!Driver) return false;
-    auto Identity = MakeDriverIdentity(FileName);
-    SetDriverIdentity(Identity);
-    VirtualFs::AddOverlay(Identity.ImagePath, Options.DriverPath);
-    if (!CreateServiceKey(Identity)) Logger::Log("{YEL}Cannot create the driver's service key{RESET}\n");
-
-    if (!UnicornEmu::MapDriverImage(Driver, DRIVER_BASE_UC)) return false;
-    Coverage::SetDriver(Driver, Options.DriverPath, DRIVER_BASE_UC);
-    if (!Probes::Set(Options.AtProbes, Driver, DRIVER_BASE_UC, Error)) {
-        Logger::Log("{RED}%s{RESET}\n", Error.c_str());
-        return false;
+    PopulateKernelStructs();
+    if (!UnicornEmu::MapKernelStructs() || !UnicornEmu::MapKuserSharedData()) return false;
+    if (!Options.Drivers.empty()) {
+        UnicornEmu::InstallWatchpoints(UnicornEmu::PrimaryEngine);
+        Environment::LogLoadedModuleList();
     }
-    Probes::Attach(UnicornEmu::PrimaryEngine); // engines opened later get them when they are opened
-    UnicornEmu::BuildSentinelIat(Driver);
-    if (!PopulateKernelStructs(Driver) || !UnicornEmu::MapKernelStructs() || !UnicornEmu::MapKuserSharedData()) return false;
-    UnicornEmu::InstallWatchpoints(UnicornEmu::PrimaryEngine);
-    Environment::LogLoadedModuleList();
-    return true;
-}
-
-static bool IsSuccess(const Options& Options, NTSTATUS Status) {
-    auto& Overridden = Options.OverriddenStatuses;
-    if (Status >= 0) return true;
-    if (std::find(Overridden.begin(), Overridden.end(), (uint32_t)Status) == Overridden.end()) return false;
-    Logger::Log("{YEL}Treating this as success (--override-status){RESET}\n");
     return true;
 }
 
 // The outcome of a run, for summary.json.
 struct RunResult {
-    // Shared with the DriverEntry thread, which is left behind if it is stuck.
-    std::atomic<bool> Done = false, Returned = false, Succeeded = false;
-    std::atomic<NTSTATUS> Status = 0;
-    std::string End; // "idle" or "timeout"
+    std::atomic<bool> Done = false; // every DriverEntry returned; shared with their thread, which is left behind if one is stuck
+    std::string End;                // "idle", "exit" (of all programs) or "timeout"
     double Seconds = 0;
 };
 
 static std::atomic<int> StartingPrograms = 0; // that the drivers hear about
 
-// Guest time since the driver was loaded, in microseconds.
+// Guest time since the drivers were loaded, in microseconds.
 static int64_t LoadTime = 0;
 static int64_t GuestMicroseconds() { return (GuestClock::InterruptTime() - LoadTime) / 10; }
 
-// Runs DriverEntry on its own thread, then waits until no guest thread runs and no timer is
-// due to start one, or for the timeout.
-static void RunDriver(const Options& Options, PEFile* Driver, const std::shared_ptr<RunResult>& State, std::vector<Scenario::Step> Scenario) {
+static Json::Object EntryJson(const Drivers::Driver* D) {
+    Json::Object Result;
+    Result.Add("returned", Json::Bool(D && D->Returned));
+    if (D && D->Returned) Result.Add("status", Json::Hex((uint32_t)D->Status.load())).Add("name", Json::String(NtStatusName(D->Status)));
+    return Result;
+}
+
+// Runs the DriverEntry of each driver on one thread, as at boot, then waits until no guest thread
+// runs and no timer is due to start one, or for the timeout.
+static void RunGuest(const Options& Options, const std::shared_ptr<RunResult>& State, std::vector<Scenario::Step> Scenario) {
     auto Start = Clock::now(), LastActive = Start;
     auto SecondsSince = [](Clock::time_point Since) { return std::chrono::duration<double>(Clock::now() - Since).count(); };
 
-    std::thread Entry([State, Options, Driver] {
-        if (!Driver) {
-            State->Succeeded = State->Done = true;
-            return;
+    std::thread Entry([State, Loaded = Drivers::All()] {
+        if (!Loaded.empty()) {
+            Logger::MarkThreadStart("DriverEntry");
+            Events::SetThread(ProcessTable::List().front().Tid); // the System thread
+            for (auto D : Loaded) DriverLoader::RunEntry(*D);
+            Logger::MarkThreadEnd("DriverEntry");
         }
-        Logger::MarkThreadStart("DriverEntry");
-        Coverage::OriginScope Origin(Coverage::AddOrigin("DriverEntry"));
-        Events::SetThread(ProcessTable::List().front().Tid); // the System thread
-        Logger::Log("{CYN}Starting DriverEntry at RVA 0x%llx{RESET}\n", Driver->GetEP());
-        NTSTATUS Status = 0;
-        if (UnicornEmu::RunDriverEntry(DRIVER_BASE_UC + Driver->GetEP(), Status)) {
-            Logger::Log("{CYN}DriverEntry returned: 0x%x (%s){RESET}\n", Status, NtStatusName(Status));
-            State->Status = Status;
-            State->Returned = true;
-            State->Succeeded = IsSuccess(Options, Status);
-            Events::Emit("driver_entry", Json::Object().Add("status", Json::Hex((uint32_t)Status)).Add("name", Json::String(NtStatusName(Status))));
-        } else {
-            Logger::Log("{RED}DriverEntry did not return{RESET}\n");
-            Events::Emit("driver_entry", Json::Object().Add("status", "null"));
-        }
-        Logger::MarkThreadEnd("DriverEntry");
         State->Done = true;
     });
 
@@ -198,11 +179,7 @@ static void RunDriver(const Options& Options, PEFile* Driver, const std::shared_
     for (int LastReport = 0;;) {
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
         if (State->Done && !Started) {
-            Json::Object Returned;
-            Returned.Add("returned", Json::Bool(State->Returned));
-            if (State->Returned)
-                Returned.Add("status", Json::Hex((uint32_t)State->Status.load())).Add("name", Json::String(NtStatusName(State->Status)));
-            Scenario::Start(std::exchange(Scenario, {}), Options.ClientCommand, Returned.Str());
+            Scenario::Start(std::exchange(Scenario, {}), Options.ClientCommand, EntryJson(Drivers::First()).Str());
             // On a thread of its own, as it waits for the driver's callbacks.
             if (!Options.Programs.empty()) {
                 StartingPrograms++;
@@ -222,7 +199,8 @@ static void RunDriver(const Options& Options, PEFile* Driver, const std::shared_
             !State->Done || StartingPrograms || Threads.Running || TimerManager::PendingDpcs() || !Scenario::Finished() || Apcs::Delivering();
         if (Active) LastActive = Clock::now();
         if (!Active && SecondsSince(LastActive) >= Options.LingerSeconds) {
-            Logger::Log("{CYN}The driver is idle, %d threads finished{RESET}\n", Threads.Total);
+            const char* Who = Options.Drivers.size() > 1 ? "The drivers are" : "The driver is";
+            Logger::Log("{CYN}%s idle, %d threads finished{RESET}\n", Who, Threads.Total);
             State->End = "idle";
             break;
         }
@@ -242,28 +220,29 @@ static void RunDriver(const Options& Options, PEFile* Driver, const std::shared_
     State->Seconds = SecondsSince(Start);
 }
 
-// The driver's entry points that the run found, by RVA, to name them in coverage.json.
-static std::map<uint64_t, std::string> EntryPointRoles(const PEFile* Driver) {
+// A driver's entry points that the run found, by RVA, to name them in coverage.json.
+static std::map<uint64_t, std::string> EntryPointRoles(const Drivers::Driver& D) {
     std::map<uint64_t, std::string> Roles;
     auto Add = [&](uint64_t Address, const std::string& Role) {
-        if (!UnicornEmu::IsDriverAddress(Address)) return;
-        auto& Entry = Roles[Address - DRIVER_BASE_UC];
+        if (Address - D.Base >= D.Size) return;
+        auto& Entry = Roles[Address - D.Base];
         if (Entry.find(Role) == std::string::npos) Entry += (Entry.empty() ? "" : ", ") + Role;
     };
-    if (Driver) Add(DRIVER_BASE_UC + Driver->GetEP(), "DriverEntry");
-    for (auto [Name, Routine] : IoManager::DispatchRoutines()) Add(Routine, std::string(Name) + " dispatch routine");
+    Add(D.Entry, "DriverEntry");
+    for (auto [Name, Routine] : IoManager::DispatchRoutines(D)) Add(Routine, std::string(Name) + " dispatch routine");
     for (auto& Registration : Callbacks::List()) {
         std::string Kind = Callbacks::KindName(Registration.Type);
         Add(Registration.Routine, Kind + " callback");
         Add(Registration.PostRoutine, Kind + " post-operation callback");
     }
     for (auto Thread : UnicornThread::List())
-        if (!Roles.contains(Thread->StartRoutine - DRIVER_BASE_UC)) Add(Thread->StartRoutine, "thread start routine");
+        if (!Roles.contains(Thread->StartRoutine - D.Base)) Add(Thread->StartRoutine, "thread start routine");
     return Roles;
 }
 
-// Writes summary.json: what happened, counted, for tools and agents.
-static void WriteSummary(const Options& Options, const PEFile* Driver, const std::string& Path, const RunResult& Result, int ExitCode) {
+// Writes summary.json: what happened, counted, for tools and agents. What it says about a driver
+// at the top level is about the first one; with several, "drivers" has the same for each.
+static void WriteSummary(const Options& Options, const std::string& Path, const RunResult& Result, int ExitCode) {
     std::vector<std::string> Threads;
     for (auto Thread : UnicornThread::List()) {
         Json::Object Object;
@@ -273,11 +252,10 @@ static void WriteSummary(const Options& Options, const PEFile* Driver, const std
         Object.Add("state", Json::String(Outcome ? Outcome : Thread->Running ? "running" : "stopped"));
         Threads.push_back(Object.Str());
     }
-    Json::Object DriverEntry;
-    DriverEntry.Add("returned", Json::Bool(Result.Returned));
-    if (Result.Returned) DriverEntry.Add("status", Json::Hex((uint32_t)Result.Status.load())).Add("name", Json::String(NtStatusName(Result.Status)));
+    auto Loaded = Drivers::All();
+    auto First = Drivers::First();
     Json::Object Run;
-    Run.Add("driver", Json::String(Options.DriverPath))
+    Run.Add("driver", Json::String(First ? First->File : ""))
         .Add("end", Json::String(Result.End))
         .Add("exit_code", Json::Number(ExitCode))
         .Add("wall_seconds", Json::Number(Result.Seconds))
@@ -296,18 +274,40 @@ static void WriteSummary(const Options& Options, const PEFile* Driver, const std
         }
         Run.Add("programs", Json::Array(Programs));
     }
+    auto Directory = fs::path(Path).parent_path().string();
+    std::vector<std::string> DriverItems, Covered, Dispatch;
+    for (auto D : Loaded) {
+        Covered.push_back(Coverage::Write(Directory, D, EntryPointRoles(*D), LoadTime));
+        Dispatch.push_back(IoManager::DispatchRoutinesJson(*D));
+    }
+    if (Loaded.empty()) {
+        Covered.push_back(Coverage::Write(Directory, nullptr, {}, LoadTime));
+        Dispatch.push_back("{}");
+    }
+    for (auto D : Loaded)
+        DriverItems.push_back(Json::Object()
+                .Add("name", Json::String(D->Label))
+                .Add("path", Json::String(D->File))
+                .Add("image_path", Json::String(Narrow(D->Identity.ImagePath)))
+                .Add("base", Json::Hex(D->Base))
+                .Add("driver_entry", EntryJson(D).Str())
+                .Add("unloaded", Json::Bool(D->Unloaded))
+                .Add("dispatch", Dispatch[D->Index])
+                .Add("coverage", Covered[D->Index])
+                .Str());
     Json::Object Summary;
-    Summary.Add("run", Run.Str())
-        .Add("driver_entry", DriverEntry.Str())
+    Summary.Add("run", Run.Str());
+    if (Loaded.size() > 1) Summary.Add("drivers", Json::Array(DriverItems));
+    Summary.Add("driver_entry", EntryJson(First).Str())
         .Add("threads", Json::Array(Threads))
         .Add("gaps", Gaps::Json())
         .Add("missing_modules", Json::Array(Missing))
-        .Add("dispatch", IoManager::DispatchRoutinesJson())
+        .Add("dispatch", Dispatch[0])
         .Add("callbacks", Callbacks::Json())
         .Add("apcs", Apcs::Json())
         .Add("scenario", Scenario::Json())
         .Add("probes", Probes::Summarize())
-        .Add("coverage", Coverage::Write(fs::path(Path).parent_path().string(), EntryPointRoles(Driver), LoadTime))
+        .Add("coverage", Covered[0])
         .Add("calls", Stats::CallsJson())
         .Add("counts", Stats::CountsJson());
     if (FILE* File = fopen(Path.c_str(), "w")) {
@@ -351,25 +351,27 @@ static int Run(const Options& Options) {
         }
         Scenario = std::move(*Steps);
     }
-    PEFile* Driver = nullptr;
-    if (!PrepareGuest(Options, OutputDirectory, Driver)) return kExitSetupFailed;
+    if (!PrepareGuest(Options, OutputDirectory)) return kExitSetupFailed;
     for (auto& Program : Options.Programs)
         if (!User::Create(Program)) return kExitSetupFailed;
 
     LoadTime = GuestClock::InterruptTime();
     Events::SetClock(GuestMicroseconds);
     auto Result = std::make_shared<RunResult>();
-    RunDriver(Options, Driver, Result, std::move(Scenario));
-    if (Options.DumpImage && Driver) {
-        auto Name = fs::path(Options.DriverPath).filename().string();
-        if (ImageDump::Write(Driver, Name, DRIVER_BASE_UC, OutputDirectory + "/image"))
+    RunGuest(Options, Result, std::move(Scenario));
+    for (auto D : Options.DumpImage ? Drivers::All() : std::vector<Drivers::Driver*>()) {
+        auto& Name = D->Index ? D->Label : D->Name;
+        if (ImageDump::Write(D->Pe.get(), Name, D->Base, OutputDirectory + "/image"))
             Logger::Log("{CYN}The driver's image as it is now: %s/image/%s{RESET}\n", OutputDirectory.c_str(), Name.c_str());
         else Logger::Log("{RED}Cannot write the driver's image to %s/image{RESET}\n", OutputDirectory.c_str());
     }
     Callbacks::ReportUncalled();
     DeviceTracker::ReportUnused();
-    int ExitCode = Result->Succeeded ? kExitSuccess : kExitDriverFailed;
-    WriteSummary(Options, Driver, OutputDirectory + "/summary.json", *Result, ExitCode); // while threads still exist
+    // The drivers of the command line have to start. Whoever starts another one hears of it.
+    int ExitCode = kExitSuccess;
+    for (auto D : Drivers::All())
+        if (D->Given && !D->Succeeded) ExitCode = kExitDriverFailed;
+    WriteSummary(Options, OutputDirectory + "/summary.json", *Result, ExitCode); // while threads still exist
     Gaps::LogTable();
     LogMissingModules();
     UnicornThread::TerminateAll();
