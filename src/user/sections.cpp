@@ -23,6 +23,11 @@ static HANDLE HandleTo(std::shared_ptr<SharedSections::Section> Section, bool In
 
 static uint32_t Create(const SharedSections::Request& Request, bool Inherit, HANDLE& Out) {
     std::shared_ptr<SharedSections::Section> Section;
+    if (Request.File && Request.File != INVALID_HANDLE_VALUE) {
+        constexpr uint32_t kSecImage = 0x1000000;
+        NTSTATUS Refused = GuestFile::CreateSection(Request.File, Request.Protection, Request.Attributes & kSecImage);
+        if (Refused < 0) return (uint32_t)Refused;
+    }
     auto Status = (uint32_t)SharedSections::Create(Request, Section);
     if (Section) Out = HandleTo(std::move(Section), Inherit);
     return Status;

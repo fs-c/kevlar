@@ -152,7 +152,7 @@ std::wstring User::ProgramOf(const std::wstring& CommandLine) {
         if (File.find(L'.') == std::wstring::npos) Name += L".exe";
         if (Name.find_first_of(L"\\/:") != std::wstring::npos) return User::ProgramFile(Name).empty() ? L"" : Name;
         auto Own = Widen(User::Current()->Program->GuestPath);
-        for (auto Directory : { Own.substr(0, Own.find_last_of(L'\\')), User::CurrentDirectory(), std::wstring(L"C:\\Windows\\System32"),
+        for (const auto& Directory : { Own.substr(0, Own.find_last_of(L'\\')), User::CurrentDirectory(), std::wstring(L"C:\\Windows\\System32"),
                  std::wstring(L"C:\\Windows") })
             if (auto Path = Directory + (Directory.ends_with(L'\\') ? L"" : L"\\") + Name; !User::ProgramFile(Path).empty()) return Path;
         return L"";
@@ -214,10 +214,13 @@ static int CreateProcess(const Char* Application, const Char* CommandLine, const
     if (File.empty()) return User::Fail(2, 0);
 
     User::Process* New;
+    User::ImageFiles Image;
+    auto Full = Narrow(std::wstring_view(VirtualFs::DosPath(User::NtPathOf(Path))));
+    VirtualFs::AddOverlay(L"\\??\\" + Widen(Full), File);
+    if (NTSTATUS Status = Image.Open(Full, true); Status < 0) return User::Fail(User::ErrorOf(Status), 0);
     {
         GuestClock::Working Loading; // can take longer than other threads wait
-        auto Full = VirtualFs::DosPath(User::NtPathOf(Path));
-        New = User::Create({ .Program = File, .GuestPath = Narrow(std::wstring_view(Full)) }, From);
+        New = User::Create({ .Program = File, .GuestPath = Full }, From);
     }
     if (!New) return User::Fail(193, 0);
     if (Inherit) User::InheritHandles(Self.Pid, New->Pid);

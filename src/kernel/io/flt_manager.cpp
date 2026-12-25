@@ -20,7 +20,6 @@
 #include "win32/win32.h"
 
 #include <algorithm>
-#include <atomic>
 #include <condition_variable>
 #include <cstring>
 #include <functional>
@@ -113,7 +112,8 @@ enum : uint32_t {
 constexpr uint32_t kPostMoreProcessing = 1;
 // FLTFL_OPERATION_REGISTRATION_*
 constexpr uint32_t kSkipCachedIo = 2, kSkipPagingIo = 4, kSkipNonDasdIo = 8;
-constexpr int kMaxNesting = 16; // operations that filters start from their callbacks, nested
+constexpr int kMaxNesting = 16;      // operations that filters start from their callbacks, nested
+constexpr DWORD kPendingMs = 30'000; // of real time, see UnicornThread::WaitUntil
 
 struct OperationRegistration {
     uint8_t Major = 0;
@@ -147,6 +147,7 @@ struct ContextRecord {
 
 struct FileState {
     FilterManager::File File;
+    std::vector<HANDLE> Handles; // all of them; File has one
     uint64_t Ccb = 0;
     uint64_t Below = 0; // the instance that opened it with FltCreateFile: its I/O goes below it
 };
@@ -176,12 +177,12 @@ std::vector<Filter> Filters; // from the highest altitude down
 int Registrations = 0;
 uint64_t VolumeObject = 0, VolumeDeviceObject = 0, FsDeviceObject = 0;
 std::map<uint64_t, FileState> Files;
+std::map<HANDLE, uint64_t> Objects;     // the file objects of Files by handle
 std::map<std::wstring, Stream> Streams; // by the lower-case path on the volume
 std::map<uint64_t, ContextRecord> Contexts;
 std::map<std::tuple<uint64_t, uint16_t, uint64_t>, uint64_t> SetContexts; // (filter, type, key) -> context
 std::map<uint64_t, OperationState> Operations;                            // by FLT_CALLBACK_DATA
 std::map<uint64_t, AllocatedData> Allocated;                              // by FLT_CALLBACK_DATA
-std::atomic<int> Nesting = 0;
 
 uint64_t Allocate(uint64_t Size, const char* Name) {
     uint64_t Address = UnicornMem::AllocateVariable(CurrentEngine(), Size, Name);
@@ -323,7 +324,7 @@ uint64_t NewFileObject(const std::wstring& Path, ULONG Options, uint64_t Below) 
     Host->Vpb = (PVOID)Get<uint64_t>(VolumeDeviceObject + offsetof(_DEVICE_OBJECT, Vpb));
     if (Options & 0x30) Host->Flags = 0x2; // FILE_SYNCHRONOUS_IO_*: FO_SYNCHRONOUS_IO
     PutString(Object + offsetof(_FILE_OBJECT, FileName), Object + sizeof(_FILE_OBJECT), Path);
-    Files[Object] = { { Path }, 0, Below };
+    Files[Object] = { { Path }, {}, 0, Below };
     return Object;
 }
 
@@ -331,6 +332,8 @@ uint64_t NewFileObject(const std::wstring& Path, ULONG Options, uint64_t Below) 
 void Opened(uint64_t Object, HANDLE Handle, ACCESS_MASK Access) {
     auto& State = Files[Object];
     State.File.Handle = Handle;
+    State.Handles = { Handle };
+    Objects[Handle] = Object;
     auto& S = Streams[Lower(State.File.Path)];
     if (!S.Fcb) {
         // FSRTL_ADVANCED_FCB_HEADER: NodeTypeCode, NodeByteSize, Flags2 (supports filter contexts).
@@ -377,8 +380,12 @@ std::vector<uint64_t> Closed(uint64_t Object) {
     auto It = Files.find(Object);
     if (It == Files.end()) return {};
     auto File = It->second.File;
+    auto Handles = std::move(It->second.Handles);
     Files.erase(It);
-    if (File.Handle) VirtualFs::Close(File.Handle);
+    for (HANDLE Handle : Handles) {
+        Objects.erase(Handle);
+        VirtualFs::Close(Handle);
+    }
     auto Released = Detach([&](auto& Key, uint64_t) { return std::get<1>(Key) == kStreamHandleContext && std::get<2>(Key) == Object; });
     auto S = Streams.find(Lower(File.Path));
     if (File.Stream && S != Streams.end() && --S->second.Open <= 0) {
@@ -483,7 +490,8 @@ public:
             uint64_t CompletionContext = 0;
         };
         std::vector<Target> Targets;
-        bool Nested = ++Nesting > kMaxNesting;
+        int& Depth = UnicornThread::CallDepth();
+        bool Nested = ++Depth > kMaxNesting;
         if (Nested)
             Gaps::Report(Gaps::Kind::Undelivered, "deeply nested file system operations",
                 Gaps::Text(
@@ -546,7 +554,7 @@ public:
             Result.Callbacks++;
             if (Status && (uint32_t)*Status == kPostMoreProcessing) WaitPended("post");
         }
-        Nesting--;
+        Depth--;
         Result.Status = Status();
         Result.Information = Get<uint64_t>(Data + kDataInformation);
         return Result;
@@ -588,8 +596,8 @@ private:
     // Waits for FltCompletePended*Operation: the callback status and completion context.
     std::pair<uint32_t, uint64_t> WaitPended(const char* When) {
         std::unique_lock Guard(Lock);
-        bool Done = PendedDone.wait_for(Guard, std::chrono::seconds(30), [&] { return Operations[Data].Completed; });
-        if (!Done) {
+        auto IsDone = [&](DWORD Ms) { return PendedDone.wait_for(Guard, std::chrono::milliseconds(Ms), [&] { return Operations[Data].Completed; }); };
+        if (!UnicornThread::WaitUntil(IsDone, kPendingMs)) {
             Logger::Log("{YEL}A filter pended the %s-%s operation and did not complete it{RESET}\n", When, MajorName(Major_).c_str());
             return { kPreNoCallback, 0 };
         }
@@ -806,6 +814,7 @@ FilterManager::Requestor FilterManager::Requestor::Caller() {
     auto Thread = UnicornThread::GetCurrent();
     R.Pid = Thread ? Thread->ProcessId : 4;
     R.Ethread = Thread && Thread->EthreadUcAddr ? Thread->EthreadUcAddr : ETHREAD_BASE_UC;
+    R.UserMode = Thread && Thread->User;
     return R;
 }
 
@@ -972,9 +981,41 @@ std::optional<FilterManager::File> FilterManager::FindFile(uint64_t FileObject) 
 
 uint64_t FilterManager::FileObjectOf(HANDLE Handle) {
     std::lock_guard Guard(Lock);
-    for (auto& [Object, State] : Files)
-        if (Handle && State.File.Handle == Handle) return Object;
-    return 0;
+    auto It = Objects.find(Handle);
+    return It == Objects.end() ? 0 : It->second;
+}
+
+uint64_t FilterManager::FilteredObject(HANDLE Handle) {
+    if (!Active()) return 0;
+    if (uint64_t Object = FileObjectOf(Handle)) return Object;
+    auto Path = VirtualFs::GetPath(Handle);
+    if (Path.size() < 3 || towupper(Path[0]) != L'C') return 0;
+    int64_t Position = 0;
+    GetFilePosition(Handle, &Position);
+    constexpr ULONG kSynchronousFile = 0x20;
+    constexpr ACCESS_MASK kUnknownAccess = 0x12019F; // nothing keeps what it was opened for: reading and writing
+    std::lock_guard Guard(Lock);
+    if (auto It = Objects.find(Handle); It != Objects.end()) return It->second; // another thread was faster
+    uint64_t Object = NewFileObject(Path.substr(2), kSynchronousFile, 0);
+    if (!Object) return 0;
+    Opened(Object, Handle, kUnknownAccess);
+    Put<int64_t>(Object + offsetof(_FILE_OBJECT, CurrentByteOffset), Position);
+    return Object;
+}
+
+void FilterManager::Duplicated(HANDLE Handle, HANDLE New) {
+    std::lock_guard Guard(Lock);
+    auto It = Objects.find(Handle);
+    if (It == Objects.end()) return;
+    uint64_t Object = It->second;
+    Files[Object].Handles.push_back(New);
+    Objects[New] = Object;
+}
+
+bool FilterManager::IsSynchronous(uint64_t FileObject) { return Get<uint32_t>(FileObject + offsetof(_FILE_OBJECT, Flags)) & 2; }
+
+void FilterManager::SetPosition(uint64_t FileObject, int64_t Position) {
+    Put<int64_t>(FileObject + offsetof(_FILE_OBJECT, CurrentByteOffset), Position);
 }
 
 std::optional<FilterManager::Operation> FilterManager::FindOperation(uint64_t CallbackData) {
@@ -1122,19 +1163,19 @@ void FilterManager::DeleteContext(uint64_t Context) {
 
 // ---- operations ----
 
-FilterManager::Result FilterManager::Create(
-    const std::wstring& NtPath, const Requestor& By, ACCESS_MASK Access, ULONG Disposition, ULONG Options, uint64_t& FileObject, uint64_t Below) {
+FilterManager::Result FilterManager::Create(const Opening& Opening, const Requestor& By, uint64_t& FileObject) {
     FileObject = 0;
-    auto Dos = VirtualFs::DosPath(NtPath);
+    auto Dos = VirtualFs::DosPath(Opening.Path);
     if (Dos.size() < 3 || towupper(Dos[0]) != L'C') return { STATUS_OBJECT_PATH_NOT_FOUND };
     auto Path = Dos.substr(2);
-    Access = MapGeneric(Access);
+    ULONG Options = Opening.Options;
+    ACCESS_MASK Access = MapGeneric(Opening.Access);
     {
         std::lock_guard Guard(Lock);
-        FileObject = NewFileObject(Path, Options, Below);
+        FileObject = NewFileObject(Path, Options, Opening.Below);
     }
     // IO_SECURITY_CONTEXT, then ACCESS_STATE.
-    Request R(kCreate, FileObject, By, 0x18 + 0xA0, Below);
+    Request R(kCreate, FileObject, By, 0x18 + 0xA0, Opening.Below);
     uint64_t AccessState = R.Extra + 0x18;
     Put<uint64_t>(R.Extra + 8, AccessState);
     Put<uint32_t>(R.Extra + 0x10, Access);
@@ -1143,9 +1184,9 @@ FilterManager::Result FilterManager::Create(
     Put<uint32_t>(AccessState + 0x18, Access); // OriginalDesiredAccess
     // Parameters.Create: SecurityContext, Options, FileAttributes, ShareAccess, EaLength, EaBuffer, AllocationSize.
     Put<uint64_t>(R.Parameters, R.Extra);
-    Put<uint32_t>(R.Parameters + 8, (Disposition << 24) | (Options & 0xFFFFFF));
-    Put<uint16_t>(R.Parameters + 0x10, 0x80); // FILE_ATTRIBUTE_NORMAL
-    Put<uint16_t>(R.Parameters + 0x12, 3);    // FILE_SHARE_READ | FILE_SHARE_WRITE
+    Put<uint32_t>(R.Parameters + 8, (Opening.Disposition << 24) | (Options & 0xFFFFFF));
+    Put<uint16_t>(R.Parameters + 0x10, (uint16_t)Opening.Attributes);
+    Put<uint16_t>(R.Parameters + 0x12, (uint16_t)Opening.Share);
     HANDLE Handle = nullptr;
     auto Result = R.Run([&] {
         uint32_t Value = Get<uint32_t>(R.Parameters + 8);
@@ -1274,6 +1315,26 @@ FilterManager::Result FilterManager::Close(uint64_t FileObject, const Requestor&
     ReleaseAll(Released);
     Result.Callbacks += Total.Callbacks;
     return Result;
+}
+
+bool FilterManager::CloseHandle(HANDLE Handle, const Requestor& By) {
+    uint64_t Object = 0;
+    {
+        std::lock_guard Guard(Lock);
+        auto It = Objects.find(Handle);
+        if (It == Objects.end()) return false;
+        Object = It->second;
+        auto& State = Files[Object];
+        if (State.Handles.size() > 1) {
+            Objects.erase(It);
+            std::erase(State.Handles, Handle);
+            State.File.Handle = State.Handles.front();
+            VirtualFs::Close(Handle);
+            return true;
+        }
+    }
+    Close(Object, By);
+    return true;
 }
 
 // ---- callback data of filters ----

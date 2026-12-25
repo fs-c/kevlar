@@ -14,6 +14,7 @@
 #include "kernel/io/io_manager.h"
 #include "kernel/ke/ke_apc.h"
 #include "kernel/mm/process_memory.h"
+#include "kernel/nt/nt_file.h"
 #include "kernel/ps/ps_process.h"
 #include "pe/pe_file.h"
 #include "user/handlers.h"
@@ -112,7 +113,38 @@ static void InitializeLibraries(Process& P) {
     }
 }
 
-const Library* User::LoadModule(const std::string& Name) {
+User::ImageFiles::~ImageFiles() {
+    for (HANDLE Handle : Handles_) GuestFile::Close(Handle);
+}
+
+NTSTATUS User::ImageFiles::Open(const std::string& GuestPath, bool IsProgram) {
+    if (!FilterManager::Active()) return STATUS_SUCCESS;
+    constexpr ACCESS_MASK kReadExecute = 0x100021, kReadAttributes = 0x80; // with SYNCHRONIZE
+    constexpr ULONG kSynchronousFile = 0x60, kShareReadDelete = 5;
+    HANDLE Handle = nullptr;
+    ULONG Information = 0;
+    NTSTATUS Status = GuestFile::Open({ .Path = L"\\??\\" + Widen(GuestPath),
+                                          .Access = kReadExecute | (IsProgram ? kReadAttributes : 0),
+                                          .Options = kSynchronousFile,
+                                          .Attributes = 0,
+                                          .Share = kShareReadDelete },
+        Handle, Information);
+    if (Handle) Handles_.push_back(Handle);
+    if (Status >= 0) Status = GuestFile::CreateSection(Handle, PAGE_EXECUTE, true);
+    if (Status < 0) Logger::Log("{MAG}The image %s cannot be loaded: 0x%08x{RESET}\n", GuestPath.c_str(), (uint32_t)Status);
+    return Status;
+}
+
+// The DLL and what it imports, without what is in the process already and what is known to need no file.
+static void CollectNew(const Library* L, const std::vector<const Library*>& Loaded, std::vector<const Library*>& Out) {
+    if (std::find(Loaded.begin(), Loaded.end(), L) != Loaded.end() || std::find(Out.begin(), Out.end(), L) != Out.end()) return;
+    Out.push_back(L);
+    for (auto Other : L->Imports) CollectNew(Other, Loaded, Out);
+}
+
+const Library* User::LoadModule(const std::string& Name, NTSTATUS* Why) {
+    constexpr NTSTATUS kDllNotFound = (NTSTATUS)0xC0000135;
+    if (Why) *Why = kDllNotFound;
     auto& P = *Current();
     std::lock_guard Guard(P.LoaderLock); // first: another thread can still be initializing the DLL
     if (auto Loaded = FindModule(Name)) return Loaded;
@@ -124,8 +156,21 @@ const Library* User::LoadModule(const std::string& Name) {
         if (VirtualFs::Query(NtPath) && !Lower(Path).starts_with("c:\\windows\\system32\\")) L = LoadLibraryAt(VirtualFs::ToHostPath(NtPath), Path);
     }
     if (!L) L = LoadLibraryFile(Name, P.Program);
+    if (!L) return nullptr;
+    // Windows maps every DLL before it opens the next. Here all of them are asked for first, as none is unmapped again.
+    ImageFiles Files;
+    std::vector<const Library*> New;
+    CollectNew(L, Modules(), New);
+    Loading.reset(); // drivers can wait for other threads here
+    for (auto Other : New) {
+        NTSTATUS Status = IsKnownDll(*Other) ? STATUS_SUCCESS : Files.Open(Other->GuestPath);
+        if (Status >= 0) continue;
+        if (Why) *Why = Status;
+        return nullptr;
+    }
+    Loading.emplace();
     size_t Known = Modules().size();
-    if (!L || !Map(P, L)) return nullptr;
+    if (!Map(P, L)) return nullptr;
     auto All = Modules();
     for (size_t I = Known; I < All.size(); I++) AddLoaderEntry(P, *All[I]);
     Loading.reset();
@@ -247,7 +292,12 @@ ThreadContext* User::Start(Process& P, bool Suspended) {
     P.LiveThreads++;
     // Runs on the first thread before the program does.
     auto Prepare = [&P] {
-        for (auto L : Modules()) AnnounceImage(P, *L);
+        for (auto L : Modules()) {
+            ImageFiles File; // the program's was opened by who started it
+            NTSTATUS Status = L == P.Program || IsKnownDll(*L) ? STATUS_SUCCESS : File.Open(L->GuestPath);
+            if (Status < 0) return End(P, (uint32_t)Status);
+            AnnounceImage(P, *L);
+        }
         InitializeLibraries(P);
         RunApcs();
     };

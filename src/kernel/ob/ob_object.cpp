@@ -218,7 +218,7 @@ NTSTATUS h_ObOpenObjectByName(OBJECT_ATTRIBUTES* ObjectAttributes, void* ObjectT
         return STATUS_SUCCESS;
     }
     if (_wcsicmp(Name.c_str(), L"\\Device\\PhysicalMemory") == 0) return h_ZwOpenSection(Handle, DesiredAccess, ObjectAttributes);
-    return OpenGuestFile("ObOpenObjectByName", Handle, DesiredAccess, ObjectAttributes, nullptr, 1 /* FILE_OPEN */, 0x20);
+    return OpenGuestFile("ObOpenObjectByName", Handle, ObjectAttributes, nullptr, { .Access = DesiredAccess, .Options = 0x20 });
 }
 
 // Driver objects, and the device objects of drivers, by name.

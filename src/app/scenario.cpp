@@ -259,8 +259,11 @@ void RunFileStep(const Scenario::Step& Step, uint64_t By, Json::Object& Result, 
         }
         uint64_t FileObject = 0;
         // FILE_GENERIC_READ, FILE_OPEN, FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE
-        Io = FilterManager::Create(Path, Requestor, (ACCESS_MASK)Get(Step, "access", 0x120089), (ULONG)Get(Step, "disposition", 1),
-            (ULONG)Get(Step, "options", 0x60), FileObject);
+        Io = FilterManager::Create({ .Path = Path,
+                                       .Access = (ACCESS_MASK)Get(Step, "access", 0x120089),
+                                       .Disposition = (ULONG)Get(Step, "disposition", 1),
+                                       .Options = (ULONG)Get(Step, "options", 0x60) },
+            Requestor, FileObject);
         if (FileObject) FileObjects[{ Key, By }] = FileObject;
     } else if (Action == "file-read") {
         Io = FilterManager::Read(Opened->second, Requestor, (ULONG)Value(Step, 1), Options);

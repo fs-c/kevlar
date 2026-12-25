@@ -4,6 +4,7 @@
 #include "engine/gaps.h"
 #include "engine/threading.h"
 #include "env/virtual_fs.h"
+#include "kernel/io/flt_manager.h"
 #include "kernel/io/io_manager.h"
 #include "kernel/nt/nt_file.h"
 #include "user/handlers.h"
@@ -157,6 +158,7 @@ HANDLE User::Duplicate(HANDLE Handle, uint64_t Pid, uint32_t Access, bool Inheri
     if (!IsOwn(Handle)) return nullptr;
     HANDLE New = IsFileHandle(Handle) ? VirtualFs::Duplicate(Handle) : DuplicateHandle(Handle);
     if (!New) return nullptr;
+    FilterManager::Duplicated(Handle, New);
     std::lock_guard Guard(Lock);
     Table[(uint64_t)New] = { nullptr, { Pid }, false, Inherit };
     return New;

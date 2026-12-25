@@ -428,8 +428,14 @@ NTSTATUS h_FltCreateFile(PVOID Filter, PVOID Instance, PHANDLE FileHandle, ACCES
     PLARGE_INTEGER AllocSize, ULONG FileAttrs, ULONG ShareAccess, ULONG CreateDisp, ULONG CreateOpts, PVOID EaBuffer, ULONG EaLength, ULONG Flags) {
     if (!ObjAttr) return STATUS_INVALID_PARAMETER;
     uint64_t Object = 0;
-    return OpenGuestFile(
-        "FltCreateFile", FileHandle, DesiredAccess, (OBJECT_ATTRIBUTES*)ObjAttr, IoStatusBlock, CreateDisp, CreateOpts, (uint64_t)Instance, &Object);
+    return OpenGuestFile("FltCreateFile", FileHandle, (OBJECT_ATTRIBUTES*)ObjAttr, IoStatusBlock,
+        { .Access = DesiredAccess,
+            .Disposition = CreateDisp,
+            .Options = CreateOpts,
+            .Attributes = FileAttrs,
+            .Share = ShareAccess,
+            .Below = (uint64_t)Instance },
+        &Object);
 }
 
 NTSTATUS h_FltCreateFileEx(PVOID Filter, PVOID Instance, PHANDLE FileHandle, PVOID* FileObject, ACCESS_MASK DesiredAccess, PVOID ObjAttr,
@@ -438,8 +444,14 @@ NTSTATUS h_FltCreateFileEx(PVOID Filter, PVOID Instance, PHANDLE FileHandle, PVO
     if (!ObjAttr || !UcPtr(FileHandle)) return STATUS_INVALID_PARAMETER;
     Store(FileObject, (PVOID) nullptr);
     uint64_t Object = 0;
-    NTSTATUS Status = OpenGuestFile("FltCreateFileEx", FileHandle, DesiredAccess, (OBJECT_ATTRIBUTES*)ObjAttr, IoStatusBlock, CreateDisp, CreateOpts,
-        (uint64_t)Instance, &Object);
+    NTSTATUS Status = OpenGuestFile("FltCreateFileEx", FileHandle, (OBJECT_ATTRIBUTES*)ObjAttr, IoStatusBlock,
+        { .Access = DesiredAccess,
+            .Disposition = CreateDisp,
+            .Options = CreateOpts,
+            .Attributes = FileAttrs,
+            .Share = ShareAccess,
+            .Below = (uint64_t)Instance },
+        &Object);
     if (Status < 0) return Status;
     if (!Object && UcPtr(FileObject)) {
         h_ZwClose(*UcPtr(FileHandle));

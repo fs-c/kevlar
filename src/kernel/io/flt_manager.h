@@ -2,14 +2,15 @@
 // The filter manager's state: registered minifilters, their instances on the one volume (C:,
 // \Device\HarddiskVolume3, NTFS), the file objects they see and their contexts. File system
 // operations go through the filters' pre- and post-operation callbacks around the virtual file
-// system, as FltMgr does around a file system: those of scenario processes, the driver's own
-// file I/O on C: (ZwCreateFile, ZwReadFile, ...) once a filter is attached, and the I/O of
-// filters (FltCreateFile, FltReadFile, FltPerformSynchronousIo), which only the filters below
-// the issuing instance see.
+// system, as FltMgr does around a file system: those of scenario processes, the file I/O of
+// programs and drivers on C: (CreateFile, ZwReadFile, ...) and the images that programs load once
+// a filter is attached, and the I/O of filters (FltCreateFile, FltReadFile,
+// FltPerformSynchronousIo), which only the filters below the issuing instance see.
 //
 // Filters are ordered by the altitude of their default instance in the registry; filters
 // without one come after the others, in the order they registered. The operations are
-// synchronous: a filter that pends one has to complete it within the timeout of a callback.
+// synchronous: a filter that pends one has to complete it within the timeout of a callback,
+// unless a program asked for it, which waits.
 // Operations that the emulation never sends (lock control, file system control, MDL and most
 // fast I/O, ...) are reported as undelivered when a filter registers for them.
 #include "win32/win32.h" // NTSTATUS, HANDLE, ACCESS_MASK
@@ -48,6 +49,12 @@ struct File {
 std::optional<File> FindFile(uint64_t FileObject);
 // The file object of a handle that an operation below opened, 0 if there is none.
 uint64_t FileObjectOf(HANDLE Handle);
+// The same for operations that filters see: 0 if there are no filters, and a new one for a file on
+// C: that was opened before.
+uint64_t FilteredObject(HANDLE Handle);
+void Duplicated(HANDLE Handle, HANDLE New); // another handle to the same file object, if it has one
+bool IsSynchronous(uint64_t FileObject);    // the I/O manager keeps the position, without the file system
+void SetPosition(uint64_t FileObject, int64_t Position);
 
 // Who asks for an operation.
 struct Requestor {
@@ -57,7 +64,7 @@ struct Requestor {
     bool RunAsThread = false; // callbacks run as Ethread, a process thread without code of its own
 
     static Requestor Process(uint64_t Pid); // a process of the process table, from user mode
-    static Requestor Caller();              // kernel-mode code on the calling guest thread
+    static Requestor Caller();              // the calling guest thread: of a program from user mode, or kernel-mode code
 };
 
 // How a read or a write reaches the file system: an IRP for cached I/O, the fast I/O path, which
@@ -106,8 +113,15 @@ struct Result {
     int Callbacks = 0;
 };
 // Creates a file object for an NT path on C: and opens it; FileObject is 0 if that fails.
-Result Create(
-    const std::wstring& NtPath, const Requestor& By, ACCESS_MASK Access, ULONG Disposition, ULONG Options, uint64_t& FileObject, uint64_t Below = 0);
+struct Opening {
+    std::wstring Path;
+    ACCESS_MASK Access = 0;
+    ULONG Disposition = 1, Options = 0; // FILE_OPEN
+    ULONG Attributes = 0x80;            // FILE_ATTRIBUTE_NORMAL
+    ULONG Share = 3;                    // FILE_SHARE_READ | FILE_SHARE_WRITE
+    uint64_t Below = 0;                 // see Io
+};
+Result Create(const Opening& Opening, const Requestor& By, uint64_t& FileObject);
 // Data (Length bytes) is copied into the callback data unless Options.Buffer is given.
 Result Read(uint64_t FileObject, const Requestor& By, ULONG Length, const Io& Options = {});
 Result Write(uint64_t FileObject, const Requestor& By, ULONG Length, const uint8_t* Data, const Io& Options = {});
@@ -122,6 +136,8 @@ Result QueryDirectory(uint64_t FileObject, const Requestor& By, ULONG FileInform
 // release for section synchronization that filters see. The status is the acquire's.
 Result CreateSection(uint64_t FileObject, const Requestor& By, ULONG PageProtection, bool Image);
 Result Close(uint64_t FileObject, const Requestor& By); // cleanup, then close
+// Closes a handle, and the file object with the last one to it. False if it has none.
+bool CloseHandle(HANDLE Handle, const Requestor& By);
 
 // Callback data that a filter fills in itself (FltAllocateCallbackData), and performing it
 // below its target instance (FltPerformSynchronousIo): reads, writes, information and

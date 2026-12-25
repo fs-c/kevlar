@@ -12,8 +12,9 @@ static uint64_t ModuleHandle(const std::wstring& Name) {
 static uint64_t OwnBase() { return User::Current()->Program->Base; }
 
 static uint64_t LoadByName(const std::wstring& Name) {
-    auto Module = User::LoadModule(Narrow(std::wstring_view(Name)));
-    return Module ? Module->Base : User::Fail<uint64_t>(126, 0);
+    NTSTATUS Status = STATUS_SUCCESS;
+    auto Module = User::LoadModule(Narrow(std::wstring_view(Name)), &Status);
+    return Module ? Module->Base : User::Fail<uint64_t>(User::ErrorOf(Status), 0);
 }
 
 // Of an exported function; 0 if there is none.
@@ -36,9 +37,10 @@ uint32_t User::ModuleFileName(uint64_t Base, std::wstring& Path) {
 static constexpr NTSTATUS kDllNotFound = 0xC0000135, kEntryPointNotFound = 0xC0000139, kOrdinalNotFound = 0xC0000138;
 
 static NTSTATUS LoadDll(const wchar_t*, uint32_t*, UNICODE_STRING* Name, uint64_t* Base) {
-    auto Module = User::LoadModule(Narrow(ReadUnicodeString(Name)));
+    NTSTATUS Status = STATUS_SUCCESS;
+    auto Module = User::LoadModule(Narrow(ReadUnicodeString(Name)), &Status);
     Store(Base, Module ? Module->Base : 0);
-    return Module ? STATUS_SUCCESS : kDllNotFound;
+    return Module ? STATUS_SUCCESS : Status;
 }
 
 static NTSTATUS DllHandle(UNICODE_STRING* Name, uint64_t* Base) {

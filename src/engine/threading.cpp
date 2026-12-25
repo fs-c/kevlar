@@ -33,6 +33,7 @@ static constexpr uint64_t kUserStackSize = 0x100000;
 
 static thread_local ThreadContext* TlsContext = nullptr;
 static thread_local uint64_t CreatePid = 0, CreateEprocess = 0; // see AsProcess
+static thread_local int TlsCallDepth = 0;
 
 static constexpr uint64_t kKpcrSize = 0x10000;
 
@@ -61,6 +62,14 @@ static void ReleaseEngine(ThreadContext* Ctx);
 
 static std::mutex StartLock; // for StartContext and Started
 static uint64_t ThreadStartAddress(const ThreadContext* Ctx);
+
+// InitialStack, StackBase, StackLimit and KernelStack of a KTHREAD.
+static void UseStack(_ETHREAD& Thread, const std::array<uint64_t, 4>& Stack) {
+    Thread.Tcb.InitialStack = (void*)Stack[0];
+    Thread.Tcb.StackBase = (void*)Stack[1];
+    Thread.Tcb.StackLimit = (void*)Stack[2];
+    Thread.Tcb.KernelStack = (void*)Stack[3];
+}
 
 // Another thread changed the registers of this one before it started.
 static void TakeStartContext(ThreadContext* Ctx, uint64_t& StartRoutine) {
@@ -99,9 +108,10 @@ static DWORD WINAPI RunThread(LPVOID Param) {
     uc_reg_write(Ctx->Engine, UC_X86_REG_RSP, &Rsp);
     Info->Setup.reset();
 
-    // What a program's thread starts belongs to its process.
+    // What a program's thread calls belongs to its process.
     std::optional<UnicornThread::AsProcess> Process;
-    if (Ctx->User) Process.emplace(Ctx->ProcessId, (uint64_t)Ctx->EthreadHostPtr->Tcb.Process);
+    if (Ctx->ForProgram) Process.emplace(Ctx->ProcessId, (uint64_t)Ctx->EthreadHostPtr->Tcb.Process);
+    TlsCallDepth = Ctx->CallDepth;
     UnicornThread::ParkIfSuspended();
     if (Info->Before && !Ctx->StopRequested) Info->Before();
     if (Ctx->User) Ctx->StartName = UnicornEmu::DescribeAddress(Info->StartRoutine);
@@ -115,7 +125,8 @@ static DWORD WINAPI RunThread(LPVOID Param) {
         Ctx->Started = true;
         if (Ctx->StartContext) TakeStartContext(Ctx, Info->StartRoutine);
     }
-    bool Ok = UnicornEmu::RunUntilReturn(Ctx->Engine, Info->StartRoutine);
+    // The program can have ended before its first instruction, when a driver refused an image that it needs.
+    bool Ok = !(Ctx->User && User::IsEnding()) && UnicornEmu::RunUntilReturn(Ctx->Engine, Info->StartRoutine);
     Record::Finish(Ctx);
 
     uint64_t Rax = 0;
@@ -126,7 +137,8 @@ static DWORD WINAPI RunThread(LPVOID Param) {
     if (Ctx->User) User::ThreadEnded(*Ctx);
     Ctx->Outcome = Ok ? "returned" : "stopped";
     Events::Emit("thread_end", Json::Object().Add("outcome", Json::String(Ctx->Outcome.load())));
-    if (!Ctx->Borrowed) Ctx->EthreadHostPtr->Tcb.Header.SignalState = 1; // a thread object is signaled once the thread ends
+    if (Ctx->Borrowed) UseStack(*Ctx->EthreadHostPtr, Ctx->LentStack);
+    else Ctx->EthreadHostPtr->Tcb.Header.SignalState = 1; // a thread object is signaled once the thread ends
     Ctx->Running = false;
     // A stopped thread may have left anything behind in its engine, a traced one its hook.
     if (Ok && !Traced) ReleaseEngine(Ctx);
@@ -273,16 +285,18 @@ static void ReleaseEngine(ThreadContext* Ctx) {
 }
 
 // A borrowing thread takes the ETHREAD, id and process of an existing thread and points the
-// ETHREAD's stack fields at its own stack.
+// ETHREAD's stack fields at its own stack until it ends.
 static bool BorrowEthread(ThreadContext* Ctx, uint64_t Ethread) {
     Ctx->EthreadUcAddr = Ethread;
     if (!Ctx->EthreadHostPtr) return false;
     auto& Thread = *Ctx->EthreadHostPtr;
     Ctx->Borrowed = true;
+    Ctx->ForProgram = TlsContext && TlsContext->ForProgram && TlsContext->EthreadUcAddr == Ethread;
     Ctx->ThreadId = (uint64_t)Thread.Cid.UniqueThread;
-    Thread.Tcb.InitialStack = Thread.Tcb.StackBase = (void*)(Ctx->StackBase + Ctx->StackSize);
-    Thread.Tcb.StackLimit = (void*)Ctx->StackBase;
-    Thread.Tcb.KernelStack = (void*)(Ctx->StackBase + Ctx->StackSize - 0x108);
+    Ctx->LentStack = { (uint64_t)Thread.Tcb.InitialStack, (uint64_t)Thread.Tcb.StackBase, (uint64_t)Thread.Tcb.StackLimit,
+        (uint64_t)Thread.Tcb.KernelStack };
+    uint64_t Top = Ctx->StackBase + Ctx->StackSize;
+    UseStack(Thread, { Top, Top, Ctx->StackBase, Top - 0x108 });
     return true;
 }
 
@@ -301,10 +315,11 @@ static ThreadContext* Start(
             NextThreadId += 4;
         } while (ProcessTable::IsIdUsed(Ctx->ThreadId));
     }
-    Ctx->User = User != nullptr;
+    Ctx->User = Ctx->ForProgram = User != nullptr;
     Ctx->SuspendCount = User && User->Suspended;
     Ctx->StartRoutine = StartRoutine;
     Ctx->Origin = Coverage::CurrentOrigin();
+    Ctx->CallDepth = TlsCallDepth;
     if (BorrowedEthread) Ctx->EthreadHostPtr = (_ETHREAD*)UnicornMem::UcToHost(BorrowedEthread);
     if (Ctx->EthreadHostPtr) Ctx->ProcessId = (uint64_t)Ctx->EthreadHostPtr->Cid.UniqueProcess;
     else if (CreatePid && CreateEprocess) Ctx->ProcessId = CreatePid;
@@ -340,6 +355,7 @@ static ThreadContext* Start(
 }
 
 ThreadContext* UnicornThread::Create(uint64_t StartRoutine, const std::array<uint64_t, 4>& Args, PHANDLE OutHandle) {
+    AsProcess System(0, 0);
     return Start(StartRoutine, { Args.begin(), Args.end() }, OutHandle, 0);
 }
 
@@ -425,13 +441,25 @@ int UnicornThread::Resume(ThreadContext* Ctx) {
 }
 
 ThreadContext* UnicornThread::CreateForCaller(uint64_t Routine, const std::array<uint64_t, 4>& Args) {
-    bool AsCaller = TlsContext && TlsContext->User && CreatePid == TlsContext->ProcessId;
+    bool AsCaller = TlsContext && TlsContext->ForProgram && CreatePid == TlsContext->ProcessId;
     return Start(Routine, { Args.begin(), Args.end() }, nullptr, AsCaller ? TlsContext->EthreadUcAddr : 0);
 }
 
+bool UnicornThread::WaitUntil(const std::function<bool(DWORD Ms)>& Poll, DWORD TimeoutMs) {
+    constexpr DWORD kSlice = 100;
+    for (DWORD Waited = 0; Waited < TimeoutMs;) {
+        if (Poll(std::min(kSlice, TimeoutMs - Waited))) return true;
+        if (!TlsContext || !TlsContext->ForProgram || TlsContext->StopRequested) Waited += kSlice;
+    }
+    return false;
+}
+
+int& UnicornThread::CallDepth() { return TlsCallDepth; }
+
 static std::optional<uint64_t> Await(ThreadContext* Ctx, DWORD TimeoutMs) {
     if (!Ctx) return std::nullopt;
-    if (WaitForSingleObject(Ctx->HostThread, TimeoutMs) != WAIT_OBJECT_0 || std::string(Ctx->Outcome.load() ? Ctx->Outcome.load() : "") != "returned")
+    auto HasEnded = [&](DWORD Ms) { return WaitForSingleObject(Ctx->HostThread, Ms) == WAIT_OBJECT_0; };
+    if (!UnicornThread::WaitUntil(HasEnded, TimeoutMs) || std::string(Ctx->Outcome.load() ? Ctx->Outcome.load() : "") != "returned")
         return std::nullopt;
     return Ctx->Result.load();
 }

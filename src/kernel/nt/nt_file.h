@@ -1,15 +1,32 @@
 #pragma once
+#include "kernel/io/flt_manager.h"
 #include "nt/common.h"
 
 #include <optional>
 #include <vector>
 
-// Opens or creates a file in the virtual file system for any of the file creating APIs. Files on
-// C: go through the file system filters once one is attached, or if the caller wants the file
-// object; Below is an instance for FltCreateFile, whose opens only the filters below it see.
-// *FileObject (if given) receives the file object that the filters saw, or 0.
-NTSTATUS OpenGuestFile(const char* Api, PHANDLE FileHandle, ACCESS_MASK DesiredAccess, OBJECT_ATTRIBUTES* ObjectAttributes, PVOID IoStatusBlock,
-    ULONG Disposition, ULONG Options, uint64_t Below = 0, uint64_t* FileObject = nullptr);
+// What the calling guest thread does with files, whether it is a program's or a driver's: through
+// the file system filters if there are any and the file is on C:. Buffers are guest addresses,
+// and an offset of null is the current position.
+namespace GuestFile {
+
+// *FileObject (if given) receives the file object, also without filters; 0 for files that are not on C:.
+NTSTATUS Open(const FilterManager::Opening& Opening, HANDLE& Handle, ULONG& Information, uint64_t* FileObject = nullptr);
+NTSTATUS Read(HANDLE Handle, void* Buffer, ULONG Length, const int64_t* Offset, DWORD& Count);
+NTSTATUS Write(HANDLE Handle, const void* Buffer, ULONG Length, const int64_t* Offset, DWORD& Count);
+// FILE_*_INFORMATION; Out has no more than Length bytes.
+NTSTATUS Query(HANDLE Handle, int FileInformationClass, ULONG Length, std::vector<uint8_t>& Out);
+NTSTATUS Set(HANDLE Handle, int FileInformationClass, const std::vector<uint8_t>& Information);
+// What happens to the file before a section is made of it: a filter can refuse that.
+NTSTATUS CreateSection(HANDLE Handle, uint32_t Protection, bool Image);
+bool Close(HANDLE Handle); // false if it is not a file
+
+}
+
+// Opens or creates a file for any of the file creating APIs, or a device. Opening has what is not
+// in ObjectAttributes; for Below, see FltCreateFile.
+NTSTATUS OpenGuestFile(const char* Api, PHANDLE FileHandle, OBJECT_ATTRIBUTES* ObjectAttributes, PVOID IoStatusBlock, FilterManager::Opening Opening,
+    uint64_t* FileObject = nullptr);
 
 // The FILE_*_INFORMATION entries of an opened directory, as NtQueryDirectoryFile returns them;
 // the handle keeps the position in the listing. Pattern counts in the first query and when the

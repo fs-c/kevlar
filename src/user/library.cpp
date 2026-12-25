@@ -368,6 +368,16 @@ const Library* User::LoadLibraryFile(const std::string& Wanted, const Library* F
     return nullptr;
 }
 
+// ntdll.dll, the names in the key KnownDLLs of the session manager, and what those import.
+bool User::IsKnownDll(const Library& Library) {
+    static const std::set<std::string_view> kNames = { "advapi32.dll", "bcryptprimitives.dll", "clbcatq.dll", "combase.dll", "comdlg32.dll",
+        "coml2.dll", "difxapi.dll", "gdi32.dll", "gdi32full.dll", "gdiplus.dll", "imagehlp.dll", "imm32.dll", "kernel32.dll", "kernelbase.dll",
+        "msctf.dll", "msvcp_win.dll", "msvcrt.dll", "normaliz.dll", "nsi.dll", "ntdll.dll", "ole32.dll", "oleaut32.dll", "psapi.dll", "rpcrt4.dll",
+        "sechost.dll", "setupapi.dll", "shcore.dll", "shell32.dll", "shlwapi.dll", "ucrtbase.dll", "user32.dll", "win32u.dll", "wldap32.dll",
+        "ws2_32.dll" };
+    return !Library.IsPrivate && kNames.contains(Library.Name);
+}
+
 Library* User::OpenProgram(const std::string& HostPath, const std::string& GuestPath) {
     auto Pe = PEFile::Open(HostPath, "program:" + HostPath);
     if (!Pe) return nullptr;

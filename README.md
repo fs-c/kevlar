@@ -125,6 +125,11 @@ build/kevlar example.sys --program client.exe --dlls /path/to/system32
   that the program wrote and gets its own range of addresses, coverage and entry in
   `summary.json`. If a driver on the command line has the same content or file name, the service
   has that one. This is the way to run a changed or unpacked version of it.
+- Once a driver attached a minifilter, the file functions of programs go through its callbacks, on
+  the thread and in the process that called them. So do the images they load: a DLL that is not
+  one of Windows' `KnownDLLs`, and the file of a new process, are opened and get a section, which a
+  filter can refuse. A callback can hold the thread until another program answers the driver, for
+  as long as that takes.
 - A service can also be a program, which `StartService` runs in a process of its own. A program
   of the command line that is a service runs as if the system had started it.
 - What programs write to the console is in the log, line by line, and in `console.txt`. Reading
@@ -382,7 +387,7 @@ are (`.clang-format-ignore`). Compiler warnings (`-Wall -Wextra`) are errors unl
   in the process table, which run no emulated code of their own; APCs that drivers queue to
   emulated threads or to user mode stay queued.
 - Only programs and scenarios send requests to the driver and trigger its process, thread, image
-  and object callbacks; minifilter callbacks also see the driver's own file I/O. Registry and other
+  and object callbacks; minifilter callbacks also see the drivers' own file I/O. Registry and other
   callbacks are recorded but never called.
 - The processes of `--process` and of scenarios are entries in a list. They have no address
   space, PEB or modules; the images a scenario loads exist only in the callbacks' arguments.
@@ -395,9 +400,10 @@ are (`.clang-format-ignore`). Compiler warnings (`-Wall -Wextra`) are errors unl
   count as writable ones.
 - Minifilters are attached to one volume, `C:` (`\Device\HarddiskVolume3`, NTFS). They see
   create, read, write, query and set information, directory listings, cleanup, close and section
-  synchronization, from scenarios and from the driver's own `Zw*` and `Flt*` file functions, one
-  operation at a time: a filter that pends an operation is waited for. Other operations (file
-  system controls, locks, EAs, ...) are never sent; registering for them is reported.
+  synchronization, from scenarios, programs and the drivers' own `Zw*` and `Flt*` file functions. A
+  filter that pends an operation is waited for. They do not see sections that drivers make, queries
+  by path (`GetFileAttributes`), or the pages of mapped files as they are read and written. Other
+  operations (file system controls, locks, EAs, ...) are never sent; registering for them is reported.
 - The PCI bus holds the devices of a typical Intel desktop chipset. Configuration space works,
   through the ports, the HAL and the memory window that PCIEXBAR announces, and so do the SMBus
   with two DDR4 modules (SPD EEPROMs, temperature sensors), the SATA controller's task file and

@@ -144,7 +144,8 @@ NTSTATUS h_IoCreateDevice(_DRIVER_OBJECT* DriverObject, ULONG DeviceExtensionSiz
 NTSTATUS h_IoCreateFileEx(PHANDLE FileHandle, ACCESS_MASK DesiredAccess, OBJECT_ATTRIBUTES* ObjectAttributes, void* IoStatusBlock,
     PLARGE_INTEGER AllocationSize, ULONG FileAttributes, ULONG ShareAccess, ULONG Disposition, ULONG CreateOptions, PVOID EaBuffer, ULONG EaLength,
     void* CreateFileType, PVOID InternalParameters, ULONG Options, void* DriverContext) {
-    return OpenGuestFile("IoCreateFileEx", FileHandle, DesiredAccess, ObjectAttributes, IoStatusBlock, Disposition, CreateOptions);
+    return OpenGuestFile("IoCreateFileEx", FileHandle, ObjectAttributes, IoStatusBlock,
+        { .Access = DesiredAccess, .Disposition = Disposition, .Options = CreateOptions, .Attributes = FileAttributes, .Share = ShareAccess });
 }
 
 void h_IoDeleteController(PVOID ControllerObject) {

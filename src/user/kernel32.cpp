@@ -55,6 +55,7 @@ uint32_t User::ErrorOf(NTSTATUS Status) {
     case 0xC0000045: return 87;
     case 0xC000004E: return 87;
     case 0xC00000A3: return 21;
+    case 0xC0000135: return 126;
     case 0xC00000B0: return 233;
     case 0xC00000B1: return 232;
     case 0xC00000B3: return 536;

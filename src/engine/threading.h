@@ -45,14 +45,17 @@ struct ThreadContext {
     std::atomic<bool> Started = false;      // its start routine runs, or did
     std::unique_ptr<CONTEXT> StartContext;  // from SetContext before that
     uint64_t StartArgument = 0;
-    bool User = false;     // a thread of a program (--program): KpcrAddr is its TEB
-    bool Borrowed = false; // runs code for another thread, with its ETHREAD (see RunAsThread)
-    int Origin = 0;        // what led to the thread, see Coverage
+    bool User = false;                      // a thread of a program (--program): KpcrAddr is its TEB
+    bool Borrowed = false;                  // runs code for another thread, with its ETHREAD (see RunAsThread)
+    bool ForProgram = false;                // it is one of a program, or runs kernel code that such a thread waits for
+    int Origin = 0;                         // what led to the thread, see Coverage
+    int CallDepth = 0;                      // see UnicornThread::CallDepth
+    std::array<uint64_t, 4> LentStack = {}; // borrowed: what the ETHREAD says about the stack of its own thread
 };
 
 namespace UnicornThread {
 
-// Starts a guest thread. The contexts live as long as the process. If OutHandle (a guest
+// Starts a system thread. The contexts live as long as the process. If OutHandle (a guest
 // address) is given, the thread id is stored there as the handle.
 ThreadContext* Create(uint64_t StartRoutine, const std::array<uint64_t, 4>& Args, PHANDLE OutHandle = nullptr);
 
@@ -74,8 +77,8 @@ bool SetContext(ThreadContext* Ctx, const CONTEXT& Context);
 void ParkIfSuspended();
 
 // Starts kernel code that the calling thread asked for, such as a dispatch routine or a
-// callback: it runs as that thread if it is one of a program, and otherwise on a new thread in
-// the process of the caller's AsProcess scope.
+// callback: it runs as that thread if it is one of a program, also from other such code, and
+// otherwise on a new thread in the process of the caller's AsProcess scope.
 ThreadContext* CreateForCaller(uint64_t Routine, const std::array<uint64_t, 4>& Args);
 
 // While an instance exists, the threads that the calling host thread creates belong to the
@@ -93,9 +96,18 @@ private:
     UnicornMem::InSpace Space_;
 };
 
+// Calls Poll, which blocks for at most the given number of milliseconds, until it returns true.
+// Gives up after TimeoutMs of real time and returns false then. A thread of a program, and kernel
+// code that runs as one, waits for as long as it takes, though: a driver can hold it until another
+// program answers. Its time only starts once it is asked to stop.
+bool WaitUntil(const std::function<bool(DWORD Ms)>& Poll, DWORD TimeoutMs);
+
+// How many callbacks the calling code is in that wait for each other: a thread that is created
+// starts with the number of the one that creates it.
+int& CallDepth();
+
 // Runs a guest routine as CreateForCaller does, as the system does with callbacks, and waits
-// until it returns. Its result, or nothing if it did not start or return within TimeoutMs of
-// real time.
+// until it returns, as WaitUntil does. Its result, or nothing if it did not start or return.
 std::optional<uint64_t> RunAndWait(uint64_t Routine, const std::array<uint64_t, 4>& Args, DWORD TimeoutMs = 30000);
 
 // Runs a guest routine as the thread whose ETHREAD is given, which has no emulated code of its

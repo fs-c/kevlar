@@ -5,6 +5,7 @@
 #include "kernel/io/flt_manager.h"
 #include "kernel/io/io_device.h"
 #include "kernel/io/io_manager.h"
+#include "kernel/nt/nt_file.h"
 #include "kernel/ps/ps_process.h"
 #include "user/handlers.h"
 
@@ -26,7 +27,25 @@ void User::CompleteRequest(Overlapped* Guest, uint64_t Status, uint64_t Transfer
     else SetEvent((HANDLE)((uint64_t)Request.Event & ~1ULL));
 }
 
-static HANDLE Open(std::wstring Path, uint32_t Access, uint32_t Disposition, uint32_t Flags, const void* Security = nullptr) {
+// The options of NtCreateFile for the flags of CreateFile.
+static uint32_t OptionsFor(uint32_t Flags) {
+    static constexpr std::pair<uint32_t, uint32_t> kOptions[] = {
+        { 0x80000000, 0x2 },      // FILE_FLAG_WRITE_THROUGH
+        { 0x20000000, 0x8 },      // _NO_BUFFERING
+        { 0x10000000, 0x800 },    // _RANDOM_ACCESS
+        { 0x08000000, 0x4 },      // _SEQUENTIAL_SCAN
+        { 0x04000000, 0x1000 },   // _DELETE_ON_CLOSE
+        { 0x02000000, 0x4000 },   // _BACKUP_SEMANTICS: for backups; also opens directories
+        { 0x00200000, 0x200000 }, // _OPEN_REPARSE_POINT
+    };
+    constexpr uint32_t kOverlapped = 0x40000000, kBackup = 0x02000000, kSynchronousFile = 0x20, kNoDirectory = 0x40;
+    uint32_t Options = (Flags & kOverlapped ? 0 : kSynchronousFile) | (Flags & kBackup ? 0 : kNoDirectory);
+    for (auto [Flag, Option] : kOptions)
+        if (Flags & Flag) Options |= Option;
+    return Options;
+}
+
+static HANDLE Open(std::wstring Path, uint32_t Access, uint32_t Share, uint32_t Disposition, uint32_t Flags, const void* Security = nullptr) {
     bool Inherit = User::Inherits(Security);
     if (Pipes::IsPath(Path)) return (HANDLE)Pipes::Open(Path, Access, Flags, Inherit);
     if (Path.starts_with(L"\\\\.\\") && (Path.size() <= 5 || Path[5] != L':')) {
@@ -47,9 +66,14 @@ static HANDLE Open(std::wstring Path, uint32_t Access, uint32_t Disposition, uin
     if (Disposition < 1 || Disposition > 5) return User::Fail(87, INVALID_HANDLE_VALUE);
     HANDLE Handle = nullptr;
     ULONG Information = 0;
-    ULONG Options = 0x20 | (Flags & 0x02000000 ? 0 : 0x40) | (Flags & 0x04000000 ? 0x1000 : 0); // synchronous; not a directory; delete on close
-    NTSTATUS Status =
-        VirtualFs::Open({ .Path = NtPath, .Access = Access, .Disposition = kDispositions[Disposition], .Options = Options }, &Handle, &Information);
+    constexpr uint32_t kAlways = 0x100080, kDelete = 0x10000, kDeleteOnClose = 0x04000000; // SYNCHRONIZE | FILE_READ_ATTRIBUTES
+    NTSTATUS Status = GuestFile::Open({ .Path = NtPath,
+                                          .Access = Access | kAlways | (Flags & kDeleteOnClose ? kDelete : 0),
+                                          .Disposition = kDispositions[Disposition],
+                                          .Options = OptionsFor(Flags),
+                                          .Attributes = Flags & 0xFFFF,
+                                          .Share = Share },
+        Handle, Information);
     Logger::Log("{CYN}\tCreateFile %ls -> 0x%x{RESET}\n", Path.c_str(), (uint32_t)Status);
     if (Status < 0) return User::Fail(Disposition == 1 && Status == (NTSTATUS)0xC0000035 ? 80 : User::ErrorOf(Status), INVALID_HANDLE_VALUE);
     User::SetLastError((Disposition == 2 || Disposition == 4) && Information != 2 ? 183 : 0);
@@ -84,11 +108,11 @@ static int Read(HANDLE Handle, void* Buffer, uint32_t Size, uint32_t* Read, Over
     if (!IsFile(Handle)) return User::Fail(6, 0);
     DWORD Count = 0;
     int64_t Offset = Request ? (int64_t)UcPtr(Request)->Offset : 0;
-    bool Ok = ReadFile(Handle, UcBuffer(Buffer, Size), Size, &Count, Request ? &Offset : nullptr);
+    NTSTATUS Status = GuestFile::Read(Handle, Buffer, Size, Request ? &Offset : nullptr, Count);
     Store(Read, Count);
-    User::CompleteRequest(Request, Ok && (Count || !Size) ? 0 : 0xC0000011, Count);
-    if (Request && !Count && Size) return User::Fail(38, 0);
-    return Ok ? 1 : User::Fail(5, 0);
+    User::CompleteRequest(Request, (uint32_t)Status, Count);
+    if (Status == STATUS_END_OF_FILE && !Request) return 1; // at the end without an OVERLAPPED: nothing read
+    return Status >= 0 ? 1 : User::Fail(User::ErrorOf(Status), 0);
 }
 
 static int Write(HANDLE Handle, const void* Buffer, uint32_t Size, uint32_t* Written, Overlapped* Request) {
@@ -104,7 +128,11 @@ static int Write(HANDLE Handle, const void* Buffer, uint32_t Size, uint32_t* Wri
         return User::Fail(6, 0);
     } else {
         int64_t Offset = Request ? (int64_t)UcPtr(Request)->Offset : 0;
-        if (!WriteFile(Handle, UcBuffer(Buffer, Size), Size, &Count, Request ? &Offset : nullptr)) return User::Fail(5, 0);
+        NTSTATUS Status = GuestFile::Write(Handle, Buffer, Size, Request ? &Offset : nullptr, Count);
+        if (Status < 0) {
+            User::CompleteRequest(Request, (uint32_t)Status, 0);
+            return User::Fail(User::ErrorOf(Status), 0);
+        }
     }
     Store(Written, Count);
     User::CompleteRequest(Request, 0, Count);
@@ -132,9 +160,49 @@ static uint32_t Attributes(const std::wstring& Path) {
 }
 
 static int Delete(const std::wstring& Path) {
-    HANDLE Handle = Open(Path, 0x10000, 3, 0x04000000);
+    constexpr uint32_t kDelete = 0x10000, kReparsePoint = 0x00200000;
+    constexpr int kFileDispositionInformation = 13;
+    HANDLE Handle = Open(Path, kDelete, 7, 3, kReparsePoint);
     if (Handle == INVALID_HANDLE_VALUE) return 0;
-    VirtualFs::Close(Handle);
+    NTSTATUS Status = GuestFile::Set(Handle, kFileDispositionInformation, { 1 });
+    User::CloseObject(Handle);
+    return Status >= 0 ? 1 : User::Fail(User::ErrorOf(Status), 0);
+}
+
+// The end of a file, which the file system knows.
+static NTSTATUS SizeOf(HANDLE Handle, int64_t& Size) {
+    constexpr int kFileStandardInformation = 5;
+    std::vector<uint8_t> Out; // AllocationSize, EndOfFile, ...
+    if (!IsFile(Handle)) return STATUS_INVALID_HANDLE;
+    NTSTATUS Status = GuestFile::Query(Handle, kFileStandardInformation, 0x18, Out);
+    if (Status >= 0 && Out.size() >= 16) memcpy(&Size, Out.data() + 8, 8);
+    return Status;
+}
+
+static int Seek(HANDLE Handle, int64_t Distance, int64_t* New, uint32_t Method) {
+    enum { kFromCurrent = 1, kFromEnd = 2 };
+    int64_t Base = 0;
+    if (!IsFile(Handle)) return User::Fail(6, 0);
+    if (Method == kFromCurrent) GetFilePosition(Handle, &Base);
+    NTSTATUS Status = Method == kFromEnd ? SizeOf(Handle, Base) : STATUS_SUCCESS;
+    if (Status < 0) return User::Fail(User::ErrorOf(Status), 0);
+    int64_t Position = Base + Distance;
+    if (Position < 0) return User::Fail(131, 0);
+    constexpr int kFilePositionInformation = 14;
+    Status = GuestFile::Set(Handle, kFilePositionInformation, { (uint8_t*)&Position, (uint8_t*)(&Position + 1) });
+    if (Status < 0) return User::Fail(User::ErrorOf(Status), 0);
+    Store(New, Position);
+    return 1;
+}
+
+// The file ends at its position.
+static int CutFile(HANDLE Handle) {
+    int64_t Position = 0;
+    if (!IsFile(Handle) || !GetFilePosition(Handle, &Position)) return User::Fail(6, 0);
+    constexpr int kFileEndOfFileInformation = 20, kFileAllocationInformation = 19;
+    for (int Class : { kFileEndOfFileInformation, kFileAllocationInformation })
+        if (NTSTATUS Status = GuestFile::Set(Handle, Class, { (uint8_t*)&Position, (uint8_t*)(&Position + 1) }); Status < 0)
+            return User::Fail(User::ErrorOf(Status), 0);
     return 1;
 }
 
@@ -164,11 +232,11 @@ static int SetDirectory(const std::wstring& Path) {
 }
 
 void User::RegisterFiles() {
-    AddHandler("CreateFileW", [](const wchar_t* Path, uint32_t Access, uint32_t, void* Security, uint32_t Disposition, uint32_t Flags, HANDLE) {
-        return Open(TextOf(Path), Access, Disposition, Flags, Security);
+    AddHandler("CreateFileW", [](const wchar_t* Path, uint32_t Access, uint32_t Share, void* Security, uint32_t Disposition, uint32_t Flags, HANDLE) {
+        return Open(TextOf(Path), Access, Share, Disposition, Flags, Security);
     });
-    AddHandler("CreateFileA", [](const char* Path, uint32_t Access, uint32_t, void* Security, uint32_t Disposition, uint32_t Flags, HANDLE) {
-        return Open(TextOf(Path), Access, Disposition, Flags, Security);
+    AddHandler("CreateFileA", [](const char* Path, uint32_t Access, uint32_t Share, void* Security, uint32_t Disposition, uint32_t Flags, HANDLE) {
+        return Open(TextOf(Path), Access, Share, Disposition, Flags, Security);
     });
     AddHandler("ReadFile", Read);
     AddHandler("WriteFile", Write);
@@ -185,23 +253,12 @@ void User::RegisterFiles() {
         });
     AddHandler("GetFileSizeEx", [](HANDLE Handle, int64_t* Size) {
         int64_t Value = 0;
-        if (!IsFile(Handle) || !GetFileSizeEx(Handle, &Value)) return Fail(6, 0);
+        if (NTSTATUS Status = SizeOf(Handle, Value); Status < 0) return Fail(ErrorOf(Status), 0);
         Store(Size, Value);
         return 1;
     });
-    AddHandler("SetFilePointerEx", [](HANDLE Handle, int64_t Distance, int64_t* New, uint32_t Method) {
-        int64_t Base = 0;
-        if (!IsFile(Handle)) return Fail(6, 0);
-        if (Method == 1) GetFilePosition(Handle, &Base);
-        if (Method == 2) GetFileSizeEx(Handle, &Base);
-        if (!SetFilePosition(Handle, Base + Distance)) return Fail(131, 0);
-        Store(New, Base + Distance);
-        return 1;
-    });
-    AddHandler("SetEndOfFile", [](HANDLE Handle) {
-        int64_t Position = 0;
-        return IsFile(Handle) && GetFilePosition(Handle, &Position) && SetFileLength(Handle, Position) ? 1 : Fail(6, 0);
-    });
+    AddHandler("SetFilePointerEx", Seek);
+    AddHandler("SetEndOfFile", CutFile);
     AddHandler("FlushFileBuffers", [](HANDLE Handle) {
         auto Object = FindObject(Handle);
         if (Object && Object->Type == Object::Kind::Pipe) Pipes::Flush(*Object->Pipe);

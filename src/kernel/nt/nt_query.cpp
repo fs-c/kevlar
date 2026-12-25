@@ -1,4 +1,5 @@
 #include "engine/memory.h"
+#include "kernel/nt/nt_file.h"
 #include "kernel/nt/nt_query.h"
 #include "engine/gaps.h"
 #include "diagnostics/diag_center.h"
@@ -178,20 +179,10 @@ NTSTATUS QueryFileInformation(HANDLE FileHandle, int FileInformationClass, ULONG
 
 NTSTATUS h_NtQueryInformationFile(
     HANDLE FileHandle, PVOID IoStatusBlock, PVOID FileInformation, ULONG Length, FILE_INFORMATION_CLASS FileInformationClass) {
-    NTSTATUS Status;
-    size_t Copied = 0;
-    if (uint64_t Object = FilterManager::Active() ? FilterManager::FileObjectOf(FileHandle) : 0) {
-        auto Result = FilterManager::Query(
-            Object, FilterManager::Requestor::Caller(), (ULONG)FileInformationClass, Length, { .Buffer = (uint64_t)FileInformation });
-        Status = Result.Status;
-        Copied = Result.Information;
-    } else {
-        std::vector<uint8_t> Out;
-        Status = QueryFileInformation(FileHandle, (int)FileInformationClass, Length, Out);
-        Copied = Status == STATUS_SUCCESS || Status == STATUS_BUFFER_OVERFLOW ? std::min<size_t>(Out.size(), Length) : 0;
-        if (Copied) memcpy(UcBuffer(FileInformation, Copied), Out.data(), Copied);
-    }
-    WriteIoStatus(IoStatusBlock, Status, Copied);
+    std::vector<uint8_t> Out;
+    NTSTATUS Status = GuestFile::Query(FileHandle, (int)FileInformationClass, Length, Out);
+    if (!Out.empty()) memcpy(UcBuffer(FileInformation, Out.size()), Out.data(), Out.size());
+    WriteIoStatus(IoStatusBlock, Status, Out.size());
     Logger::Log("{CYN}\tNtQueryInformationFile: handle=%p class=%d -> %08x{RESET}\n", FileHandle, (int)FileInformationClass, Status);
     return Status;
 }

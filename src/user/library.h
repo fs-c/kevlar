@@ -66,6 +66,9 @@ const Library* LoadLibraryFile(const std::string& Wanted, const Library* From);
 // The same for a certain file.
 const Library* LoadLibraryAt(const std::string& HostPath, const std::string& GuestPath);
 
+// Whether Windows has a section of the DLL since it started (\KnownDlls): processes map that, without looking at the file.
+bool IsKnownDll(const Library& Library);
+
 // A new image of a program, without its imports.
 Library* OpenProgram(const std::string& HostPath, const std::string& GuestPath);
 

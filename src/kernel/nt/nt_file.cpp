@@ -1,11 +1,12 @@
 // File handles: creating, reading, writing, setting information, listing directories and
-// closing. Files on C: whose opens went through the file system filters keep going through
-// them (kernel/io/flt_manager.h); other files reach the virtual file system directly.
+// closing. Files on C: go through the file system filters once there are any
+// (kernel/io/flt_manager.h); other files reach the virtual file system directly.
 #include "kernel/nt/nt_file.h"
+#include "kernel/nt/nt_query.h"
 #include "engine/gaps.h"
+#include "engine/threading.h"
 #include "env/virtual_fs.h"
 #include "env/virtual_registry.h"
-#include "kernel/io/flt_manager.h"
 #include "kernel/io/io_device.h"
 #include "kernel/io/io_manager.h"
 #include "kernel/nt/nt_memory.h"
@@ -23,16 +24,13 @@ std::wstring FullPath(OBJECT_ATTRIBUTES* ObjectAttributes) {
     auto Directory = VirtualFs::GetPath(Root);
     if (Directory.empty()) return Path;
     if (!Directory.ends_with(L'\\')) Directory += L'\\';
-    return L"\\??\\" + Directory + Path;
+    return (Directory.starts_with(L'\\') ? L"" : L"\\??\\") + Directory + Path; // the directory of drives is \??
 }
 
 bool OnFilteredVolume(const std::wstring& NtPath) {
     auto Dos = VirtualFs::DosPath(NtPath);
     return Dos.size() >= 2 && towupper(Dos[0]) == L'C';
 }
-
-// The file object of a handle whose I/O goes through filters, and who asks.
-uint64_t FilteredObject(HANDLE Handle) { return FilterManager::Active() ? FilterManager::FileObjectOf(Handle) : 0; }
 
 // Name matching of directory queries: * and ?, and the DOS wildcards < > " that
 // FsRtlIsNameInExpression knows; case does not matter.
@@ -108,46 +106,130 @@ NTSTATUS Rename(HANDLE Handle, const std::vector<uint8_t>& Information, bool Ex)
 
 } // namespace
 
-NTSTATUS OpenGuestFile(const char* Api, PHANDLE FileHandle, ACCESS_MASK DesiredAccess, OBJECT_ATTRIBUTES* ObjectAttributes, PVOID IoStatusBlock,
-    ULONG Disposition, ULONG Options, uint64_t Below, uint64_t* FileObject) {
-    auto Path = ReadObjectName(ObjectAttributes);
+// ---- what guest threads do with files ----
+
+NTSTATUS GuestFile::Open(const FilterManager::Opening& Opening, HANDLE& Handle, ULONG& Information, uint64_t* FileObject) {
+    Handle = nullptr;
+    Information = 0;
+    if (FileObject) *FileObject = 0;
+    if ((!FileObject && !FilterManager::Active()) || !OnFilteredVolume(Opening.Path))
+        return VirtualFs::Open({ .Path = Opening.Path, .Access = Opening.Access, .Disposition = Opening.Disposition, .Options = Opening.Options },
+            &Handle, &Information);
+    uint64_t Object = 0;
+    auto Result = FilterManager::Create(Opening, FilterManager::Requestor::Caller(), Object);
+    Information = (ULONG)Result.Information;
+    if (auto File = Object ? FilterManager::FindFile(Object) : std::nullopt) Handle = File->Handle;
+    if (FileObject) *FileObject = Object;
+    return Result.Status;
+}
+
+NTSTATUS GuestFile::Read(HANDLE Handle, void* Buffer, ULONG Length, const int64_t* Offset, DWORD& Count) {
+    Count = 0;
+    if (!IsFileHandle(Handle)) return STATUS_INVALID_HANDLE;
+    auto Host = UcBuffer(Buffer, Length);
+    if (uint64_t Object = FilterManager::FilteredObject(Handle)) {
+        auto Result =
+            FilterManager::Read(Object, FilterManager::Requestor::Caller(), Length, { .Offset = Offset ? *Offset : -1, .Buffer = (uint64_t)Buffer });
+        Count = (DWORD)Result.Information;
+        return Result.Status;
+    }
+    if (!ReadFile(Handle, Host, Length, &Count, Offset)) return STATUS_INVALID_PARAMETER;
+    return Count || !Length ? STATUS_SUCCESS : STATUS_END_OF_FILE;
+}
+
+NTSTATUS GuestFile::Write(HANDLE Handle, const void* Buffer, ULONG Length, const int64_t* Offset, DWORD& Count) {
+    Count = 0;
+    if (!IsFileHandle(Handle)) return STATUS_INVALID_HANDLE;
+    auto Host = UcBuffer(Buffer, Length);
+    if (uint64_t Object = FilterManager::FilteredObject(Handle)) {
+        auto Result = FilterManager::Write(
+            Object, FilterManager::Requestor::Caller(), Length, nullptr, { .Offset = Offset ? *Offset : -1, .Buffer = (uint64_t)Buffer });
+        Count = (DWORD)Result.Information;
+        return Result.Status;
+    }
+    return WriteFile(Handle, Host, Length, &Count, Offset) ? STATUS_SUCCESS : STATUS_ACCESS_DENIED;
+}
+
+// The I/O manager knows the position of files that are opened for synchronous I/O.
+static bool IsPositionOf(uint64_t Object, int FileInformationClass) {
+    constexpr int kFilePositionInformation = 14;
+    return FileInformationClass == kFilePositionInformation && FilterManager::IsSynchronous(Object);
+}
+
+NTSTATUS GuestFile::Query(HANDLE Handle, int FileInformationClass, ULONG Length, std::vector<uint8_t>& Out) {
+    uint64_t Object = FilterManager::FilteredObject(Handle);
+    if (Object && !IsPositionOf(Object, FileInformationClass)) {
+        auto Result = FilterManager::Query(Object, FilterManager::Requestor::Caller(), (ULONG)FileInformationClass, Length);
+        Out = std::move(Result.Data);
+        return Result.Status;
+    }
+    NTSTATUS Status = QueryFileInformation(Handle, FileInformationClass, Length, Out);
+    Out.resize(Status == STATUS_SUCCESS || Status == STATUS_BUFFER_OVERFLOW ? std::min<size_t>(Out.size(), Length) : 0);
+    return Status;
+}
+
+NTSTATUS GuestFile::Set(HANDLE Handle, int FileInformationClass, const std::vector<uint8_t>& Information) {
+    uint64_t Object = FilterManager::FilteredObject(Handle);
+    if (Object && !IsPositionOf(Object, FileInformationClass))
+        return FilterManager::SetInformation(Object, FilterManager::Requestor::Caller(), (ULONG)FileInformationClass, Information).Status;
+    NTSTATUS Status = SetFileInformation(Handle, FileInformationClass, Information);
+    int64_t Position = 0;
+    if (Object && Status == STATUS_SUCCESS && GetFilePosition(Handle, &Position)) FilterManager::SetPosition(Object, Position);
+    return Status;
+}
+
+NTSTATUS GuestFile::CreateSection(HANDLE Handle, uint32_t Protection, bool Image) {
+    uint64_t Object = FilterManager::FilteredObject(Handle);
+    return Object ? FilterManager::CreateSection(Object, FilterManager::Requestor::Caller(), Protection, Image).Status : STATUS_SUCCESS;
+}
+
+bool GuestFile::Close(HANDLE Handle) { return FilterManager::CloseHandle(Handle, FilterManager::Requestor::Caller()) || VirtualFs::Close(Handle); }
+
+// ---- system services ----
+
+static bool CalledByProgram() {
+    auto Thread = UnicornThread::GetCurrent();
+    return Thread && Thread->User;
+}
+
+NTSTATUS OpenGuestFile(const char* Api, PHANDLE FileHandle, OBJECT_ATTRIBUTES* ObjectAttributes, PVOID IoStatusBlock, FilterManager::Opening Opening,
+    uint64_t* FileObject) {
+    Opening.Path = FullPath(ObjectAttributes);
     HANDLE Handle = nullptr;
     ULONG Information = 0;
     NTSTATUS Status;
-    uint64_t Object = 0;
-    auto Full = FullPath(ObjectAttributes);
+    if (FileObject) *FileObject = 0;
     std::wstring Rest;
-    if (uint64_t Device = DeviceTracker::FindByPath(Full, Rest)) { // of an emulated driver
-        Object = IoManager::AllocateFileObject(Device, Rest);
-        Status = IoManager::Send({ .Device = Device, .File = Object, .ByKernel = true }).Status;
+    if (uint64_t Device = DeviceTracker::FindByPath(Opening.Path, Rest)) { // of an emulated driver
+        uint64_t Object = IoManager::AllocateFileObject(Device, Rest);
+        Status = IoManager::Send({ .Device = Device, .File = Object, .ByKernel = !CalledByProgram() }).Status;
         if (Status >= 0) Handle = User::AddObject({ .Type = User::Object::Kind::Device, .Device = Device, .File = Object });
         Information = 1; // FILE_OPENED
-        Object = 0;      // no filter sees it
-    } else if ((FileObject || FilterManager::Active()) && OnFilteredVolume(Full)) {
-        auto Result = FilterManager::Create(Full, FilterManager::Requestor::Caller(), DesiredAccess, Disposition, Options, Object, Below);
-        Status = Result.Status;
-        Information = (ULONG)Result.Information;
-        if (auto File = Object ? FilterManager::FindFile(Object) : std::nullopt) Handle = File->Handle;
+    } else if (HANDLE Root = ReadObjectRoot(ObjectAttributes); Root && VirtualFs::GetPath(Root).empty()) {
+        Status = STATUS_INVALID_HANDLE;
     } else {
-        Status = VirtualFs::Open({ Path, ReadObjectRoot(ObjectAttributes), DesiredAccess, Disposition, Options }, &Handle, &Information);
+        Status = GuestFile::Open(Opening, Handle, Information, FileObject);
+        constexpr uint32_t kInherit = 2; // OBJ_INHERIT
+        if (Handle && CalledByProgram()) User::Own(Handle, UcPtr(ObjectAttributes)->Attributes & kInherit);
     }
-    if (FileObject) *FileObject = Object;
     if (auto HostHandle = UcPtr(FileHandle)) *HostHandle = Handle;
     WriteIoStatus(IoStatusBlock, Status, Information);
-    Logger::Log("{CYN}\t%s: %ls access=%x disposition=%u options=%x -> %08x handle=%p%s{RESET}\n", Api, Path.c_str(), DesiredAccess, Disposition,
-        Options, Status, Handle, Object ? " (through the filters)" : "");
+    Logger::Log("{CYN}\t%s: %ls access=%x disposition=%u options=%x -> %08x handle=%p%s{RESET}\n", Api, ReadObjectName(ObjectAttributes).c_str(),
+        Opening.Access, Opening.Disposition, Opening.Options, Status, Handle, FilterManager::FileObjectOf(Handle) ? " (through the filters)" : "");
     return Status;
 }
 
 NTSTATUS h_NtCreateFile(PHANDLE FileHandle, ACCESS_MASK DesiredAccess, OBJECT_ATTRIBUTES* ObjectAttributes, PVOID IoStatusBlock,
     PLARGE_INTEGER AllocationSize, ULONG FileAttributes, ULONG ShareAccess, ULONG CreateDisposition, ULONG CreateOptions, PVOID EaBuffer,
     ULONG EaLength) {
-    return OpenGuestFile("NtCreateFile", FileHandle, DesiredAccess, ObjectAttributes, IoStatusBlock, CreateDisposition, CreateOptions);
+    return OpenGuestFile("NtCreateFile", FileHandle, ObjectAttributes, IoStatusBlock,
+        { .Access = DesiredAccess, .Disposition = CreateDisposition, .Options = CreateOptions, .Attributes = FileAttributes, .Share = ShareAccess });
 }
 
 NTSTATUS h_ZwOpenFile(
     PHANDLE FileHandle, ACCESS_MASK DesiredAccess, OBJECT_ATTRIBUTES* ObjectAttributes, PVOID IoStatusBlock, ULONG ShareAccess, ULONG OpenOptions) {
-    return OpenGuestFile("ZwOpenFile", FileHandle, DesiredAccess, ObjectAttributes, IoStatusBlock, 1 /* FILE_OPEN */, OpenOptions);
+    return OpenGuestFile("ZwOpenFile", FileHandle, ObjectAttributes, IoStatusBlock,
+        { .Access = DesiredAccess, .Options = OpenOptions, .Attributes = 0, .Share = ShareAccess });
 }
 
 // Turns the ByteOffset of a read or write into a file offset; null means the current position.
@@ -168,7 +250,7 @@ static std::shared_ptr<User::Object> DeviceOf(HANDLE Handle) {
 static NTSTATUS SendToDevice(const User::Object& Device, IoManager::Request Request, PVOID IoStatusBlock) {
     Request.Device = Device.Device;
     Request.File = Device.File;
-    Request.ByKernel = true;
+    Request.ByKernel = !CalledByProgram();
     auto Result = IoManager::Send(Request);
     WriteIoStatus(IoStatusBlock, Result.Status, Result.Information);
     return Result.Status;
@@ -185,17 +267,7 @@ NTSTATUS h_NtReadFile(HANDLE FileHandle, HANDLE Event, PVOID ApcRoutine, PVOID A
             *Device, { .Major = IoManager::kRead, .Offset = Offset, .Out = { .Guest = (uint64_t)Buffer, .Size = Length } }, IoStatusBlock);
     }
     auto OffsetPtr = ResolveOffset(FileHandle, ByteOffset, Offset);
-    if (uint64_t Object = FilteredObject(FileHandle)) {
-        auto Result = FilterManager::Read(
-            Object, FilterManager::Requestor::Caller(), Length, { .Offset = OffsetPtr ? Offset : -1, .Buffer = (uint64_t)Buffer });
-        Status = Result.Status;
-        Read = (DWORD)Result.Information;
-    } else {
-        Status = !IsFileHandle(FileHandle)                                                   ? STATUS_INVALID_HANDLE
-                 : !ReadFile(FileHandle, UcBuffer(Buffer, Length), Length, &Read, OffsetPtr) ? STATUS_INVALID_PARAMETER
-                 : Read == 0 && Length != 0                                                  ? STATUS_END_OF_FILE
-                                                                                             : STATUS_SUCCESS;
-    }
+    Status = GuestFile::Read(FileHandle, Buffer, Length, OffsetPtr, Read);
     WriteIoStatus(IoStatusBlock, Status, Read);
     Logger::Log("{CYN}\tNtReadFile: handle=%p offset=%s len=%u -> %08x read=%u{RESET}\n", FileHandle,
         OffsetPtr ? std::to_string(Offset).c_str() : "current", Length, Status, Read);
@@ -213,16 +285,7 @@ NTSTATUS h_NtWriteFile(HANDLE FileHandle, HANDLE Event, PVOID ApcRoutine, PVOID 
             *Device, { .Major = IoManager::kWrite, .Offset = Offset, .In = { .Guest = (uint64_t)Buffer, .Size = Length } }, IoStatusBlock);
     }
     auto OffsetPtr = ResolveOffset(FileHandle, ByteOffset, Offset);
-    if (uint64_t Object = FilteredObject(FileHandle)) {
-        auto Result = FilterManager::Write(
-            Object, FilterManager::Requestor::Caller(), Length, nullptr, { .Offset = OffsetPtr ? Offset : -1, .Buffer = (uint64_t)Buffer });
-        Status = Result.Status;
-        Written = (DWORD)Result.Information;
-    } else {
-        Status = !IsFileHandle(FileHandle)                                                       ? STATUS_INVALID_HANDLE
-                 : !WriteFile(FileHandle, UcBuffer(Buffer, Length), Length, &Written, OffsetPtr) ? STATUS_ACCESS_DENIED
-                                                                                                 : STATUS_SUCCESS;
-    }
+    Status = GuestFile::Write(FileHandle, Buffer, Length, OffsetPtr, Written);
     WriteIoStatus(IoStatusBlock, Status, Written);
     Logger::Log("{CYN}\tNtWriteFile: handle=%p offset=%s len=%u -> %08x{RESET}\n", FileHandle, OffsetPtr ? std::to_string(Offset).c_str() : "current",
         Length, Status);
@@ -291,10 +354,7 @@ NTSTATUS h_ZwSetInformationFile(
     HANDLE FileHandle, PVOID IoStatusBlock, PVOID FileInformation, ULONG Length, FILE_INFORMATION_CLASS FileInformationClass) {
     auto HostInformation = (uint8_t*)UcBuffer(FileInformation, Length);
     std::vector<uint8_t> Information(HostInformation, HostInformation + Length);
-    NTSTATUS Status;
-    if (uint64_t Object = FilteredObject(FileHandle))
-        Status = FilterManager::SetInformation(Object, FilterManager::Requestor::Caller(), (ULONG)FileInformationClass, Information).Status;
-    else Status = SetFileInformation(FileHandle, (int)FileInformationClass, Information);
+    NTSTATUS Status = GuestFile::Set(FileHandle, (int)FileInformationClass, Information);
     WriteIoStatus(IoStatusBlock, Status, 0);
     Logger::Log("{CYN}\tZwSetInformationFile: handle=%p class=%d -> %08x{RESET}\n", FileHandle, (int)FileInformationClass, Status);
     return Status;
@@ -323,11 +383,7 @@ static bool IsForPrograms(HANDLE Handle) {
 NTSTATUS h_ZwClose(HANDLE Handle) {
     Logger::Log("{CYN}\tZwClose: handle=%p{RESET}\n", Handle);
     if (CloseObjectHandle(Handle) || (IsForPrograms(Handle) && User::CloseObject(Handle))) return STATUS_SUCCESS;
-    if (uint64_t Object = FilterManager::FileObjectOf(Handle)) {
-        FilterManager::Close(Object, FilterManager::Requestor::Caller()); // closes the handle too
-        return STATUS_SUCCESS;
-    }
-    if (!Handle || VirtualFs::Close(Handle)) return STATUS_SUCCESS;
+    if (!Handle || GuestFile::Close(Handle)) return STATUS_SUCCESS;
     if (VirtualReg::IsHandle(Handle)) {
         VirtualReg::CloseKeyHandle(Handle);
     } else if (SectionHandleManager::IsSectionHandle(Handle)) {
@@ -397,7 +453,7 @@ static NTSTATUS QueryDirectoryHandle(const char* Api, HANDLE FileHandle, PVOID I
     if (FileName) Pattern = ReadUnicodeString(FileName);
     NTSTATUS Status;
     uint64_t Copied = 0;
-    if (uint64_t Object = FilteredObject(FileHandle)) {
+    if (uint64_t Object = FilterManager::FilteredObject(FileHandle)) {
         auto Result = FilterManager::QueryDirectory(Object, FilterManager::Requestor::Caller(), FileInformationClass, Length, Pattern, Restart,
             Single, { .Buffer = (uint64_t)FileInformation });
         Status = Result.Status;

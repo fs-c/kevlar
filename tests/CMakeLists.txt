@@ -69,7 +69,7 @@ function(kevlar_add_driver_test test driver)
   set_tests_properties(driver.${test} PROPERTIES TIMEOUT 60)
 endfunction()
 
-foreach(Driver basic threads exceptions status imports system pci memory objects minifilter devices probes locks watch processes guards)
+foreach(Driver basic threads exceptions status imports system pci memory objects minifilter devices probes locks watch processes guards gate)
   kevlar_add_driver(${Driver})
 endforeach()
 kevlar_add_driver(minifilter_quiet SOURCE minifilter DEFINES MINIFILTER_NO_OWN_IO)
@@ -192,6 +192,7 @@ endforeach()
 kevlar_add_program(shared.dll SOURCE shared DLL)
 kevlar_add_program(later.dll SOURCE shared DLL DEFINE LATER)
 kevlar_add_program(twins.exe SOURCE twins LIBRARIES "${CMAKE_CURRENT_BINARY_DIR}/shared.lib")
+kevlar_add_program(gated.exe SOURCE gated LIBRARIES "${CMAKE_CURRENT_BINARY_DIR}/shared.lib")
 kevlar_add_program(installer.exe SOURCE installer DEFINE "DRIVERS=\"${CMAKE_CURRENT_BINARY_DIR}\""
   NEEDS "${CMAKE_CURRENT_BINARY_DIR}/started.sys" "${CMAKE_CURRENT_BINARY_DIR}/refusing.sys")
 kevlar_add_program(family.exe SOURCE family)
@@ -271,5 +272,7 @@ kevlar_add_program_test(locks locks "" 42)
 # System calls of the program, with the numbers from an ntdll.dll.
 kevlar_add_program_test(direct direct "" 42 ARGS --dlls "${CMAKE_CURRENT_BINARY_DIR}/dlls"
   BEFORE "unimplemented SYSCALL NtNoSuchService")
+# File operations and images of programs go through a filter, which holds threads until a program answers.
+kevlar_add_program_test(gated gated gate 42 NOT_OUTPUT "FAILED|unimplemented|did not (return|complete)")
 # A program installs itself as a service, talks to it through a named pipe, and stops it.
 kevlar_add_program_test(hosted hosted "" 42 BEFORE "The service KevlarHosted starts.*The service's state is 1" NOT_OUTPUT "FAILED|undelivered")

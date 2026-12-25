@@ -110,8 +110,9 @@ std::vector<Process*> Processes();
 std::vector<const Library*> Modules(); // the program comes first
 const Library* FindModule(std::string Name);
 const Library* ModuleAt(uint64_t Address);
-// Loads a DLL as LoadLibrary does, unless it is there; Name can be a path. Null if there is none.
-const Library* LoadModule(const std::string& Name);
+// Loads a DLL as LoadLibrary does, unless it is there; Name can be a path. Null if there is none, or
+// if a driver refuses it: *Why (if given) is the status then.
+const Library* LoadModule(const std::string& Name, NTSTATUS* Why = nullptr);
 void FillTeb(ThreadContext& Thread);
 uint64_t PebAddress();
 
@@ -153,6 +154,21 @@ bool AllEnded();
 void ThreadEnded(ThreadContext& Thread);
 
 // ---- for the files of this directory ----
+
+// The files of images that the calling thread is about to map. The loader opens each and makes a section of it, which
+// file system filters see and can refuse. Without filters nothing happens. They are closed with this.
+class ImageFiles {
+public:
+    ImageFiles() = default;
+    ~ImageFiles();
+    ImageFiles(const ImageFiles&) = delete;
+    ImageFiles& operator=(const ImageFiles&) = delete;
+
+    NTSTATUS Open(const std::string& GuestPath, bool IsProgram = false);
+
+private:
+    std::vector<HANDLE> Handles_;
+};
 
 bool CreatePeb(Process& P); // requires the modules
 void AddLoaderEntry(Process& P, const Library& L);
