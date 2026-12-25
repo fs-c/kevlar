@@ -40,6 +40,8 @@ EXPORTS
   DuplicateHandle
   OpenEventA
   CreateMutexA
+  OpenMutexA
+  ResetEvent
   ReleaseMutex
   CreatePipe
   CreateNamedPipeA

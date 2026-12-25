@@ -272,12 +272,6 @@ NTSTATUS h_IoGetDeviceInterfaces(const GUID* InterfaceClassGuid, _DEVICE_OBJECT*
     return STATUS_NOT_FOUND;
 }
 
-NTSTATUS h_IoCreateNotificationEvent(PUNICODE_STRING EventName, PHANDLE EventHandle) {
-    auto HostHandle = UcPtr(EventHandle);
-    *HostHandle = (HANDLE)0xFACE;
-    return STATUS_SUCCESS;
-}
-
 PVOID h_IoGetAttachedDeviceReference(_DEVICE_OBJECT* DeviceObject) { return (PVOID)DriverIrps::TopOf((uint64_t)DeviceObject); }
 
 NTSTATUS h_IoRegisterPlugPlayNotification(uint32_t EventCategory, ULONG EventCategoryFlags, PVOID EventCategoryData, PVOID DriverObject,

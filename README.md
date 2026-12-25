@@ -116,7 +116,8 @@ build/kevlar example.sys --program client.exe --dlls /path/to/system32
   handles through their callbacks, and can attach to it, copy its memory and map it.
 - A handle allows its process what the callbacks of drivers left of the access that was asked for,
   also when it is a duplicate. Drivers can find the object of a program's handle, duplicate it, give
-  a program a new one, and walk or change the handle table of a process.
+  a program a new one, and walk or change the handle table of a process. Drivers and programs share
+  events, by handle or by name.
 - Drivers can end or suspend a program, and queue APCs to its threads. A thread stands still while a
   kernel APC runs as that thread; a user-mode APC runs once the thread waits alertably.
 - Files and registry are those of the drivers: `vfs/` and `vreg/`. `\\.\Name` opens the device of

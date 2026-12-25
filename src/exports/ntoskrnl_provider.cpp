@@ -10,6 +10,7 @@
 #include "kernel/ke/ke_misc.h"
 #include "kernel/ex/ex_pool.h"
 #include "kernel/ex/ex_sync.h"
+#include "kernel/ex/ex_event.h"
 #include "kernel/ex/ex_pushlock.h"
 #include "kernel/ex/ex_misc.h"
 #include "kernel/mm/mm_pool.h"
@@ -421,6 +422,19 @@ void NtoskrnlProvider::Initialize() {
     Provider::AddFuncImpl("MmBuildMdlForNonPagedPool", h_MmBuildMdlForNonPagedPool);
     Provider::AddFuncImpl("RtlImageNtHeader", h_RtlImageNtHeader);
     Provider::AddFuncImpl("IoCreateNotificationEvent", h_IoCreateNotificationEvent);
+    Provider::AddFuncImpl("IoCreateSynchronizationEvent", h_IoCreateSynchronizationEvent);
+    Provider::AddFuncImpl("ZwCreateEvent", h_ZwCreateEvent);
+    Provider::AddFuncImpl("NtCreateEvent", h_ZwCreateEvent);
+    Provider::AddFuncImpl("ZwOpenEvent", h_ZwOpenEvent);
+    Provider::AddFuncImpl("NtOpenEvent", h_ZwOpenEvent);
+    Provider::AddFuncImpl("ZwSetEvent", h_ZwSetEvent);
+    Provider::AddFuncImpl("NtSetEvent", h_ZwSetEvent);
+    Provider::AddFuncImpl("ZwResetEvent", h_ZwResetEvent);
+    Provider::AddFuncImpl("NtResetEvent", h_ZwResetEvent);
+    Provider::AddFuncImpl("ZwClearEvent", h_ZwClearEvent);
+    Provider::AddFuncImpl("NtClearEvent", h_ZwClearEvent);
+    Provider::AddFuncImpl("ZwWaitForSingleObject", h_ZwWaitForSingleObject);
+    Provider::AddFuncImpl("NtWaitForSingleObject", h_ZwWaitForSingleObject);
     Provider::AddFuncImpl("KeInitializeDpc", h_KeInitializeDpc);
     Provider::AddFuncImpl("KeFlushQueuedDpcs", h_KeFlushQueuedDpcs);
     Provider::AddFuncImpl("ObDereferenceObjectDeferDelete", h_ObDereferenceObjectDeferDelete);
@@ -581,6 +595,7 @@ void NtoskrnlProvider::Initialize() {
     Provider::AddFuncImpl("RtlPcToFileHeader", h_RtlPcToFileHeader);
     Provider::AddFuncImpl("KeRemoveQueueApc", h_KeRemoveQueueApc);
     Provider::AddFuncImpl("KeResetEvent", h_KeResetEvent);
+    Provider::AddFuncImpl("KeReadStateEvent", h_KeReadStateEvent);
     Provider::AddFuncImpl("_wcslwr", h__wcslwr);
     Provider::AddFuncImpl("wcsncat", h_wcsncat);
     Provider::AddFuncImpl("RtlInitString", h_RtlInitAnsiString);

@@ -23,6 +23,7 @@ void InitializeObjectType() {
     IoFileObjectType = CreateObjectType("IoFileObjectType");
     IoDriverObjectType = CreateObjectType("IoDriverObjectType");
     IoDeviceObjectType = CreateObjectType("IoDeviceObjectType");
+    ExEventObjectType = CreateObjectType("ExEventObjectType");
 }
 
 void InitializeRuntimeValues() {
@@ -72,6 +73,7 @@ void InitializeExport() {
     Provider::AddDataImpl("IoDriverObjectType", &IoDriverObjectType, sizeof(IoDriverObjectType));
     Provider::AddDataImpl("IoDeviceObjectType", &IoDeviceObjectType, sizeof(IoDeviceObjectType));
     Provider::AddDataImpl("IoFileObjectType", &IoFileObjectType, sizeof(IoFileObjectType));
+    Provider::AddDataImpl("ExEventObjectType", &ExEventObjectType, sizeof(ExEventObjectType));
     Provider::AddDataImpl("PsLoadedModuleResource", PsLoadedModuleResource, sizeof(PsLoadedModuleResource));
     Provider::AddDataImpl("PsJobType", &PsJobType, sizeof(PsJobType));
     Provider::AddDataImpl("SeTokenObjectType", &SeTokenObjectType, sizeof(SeTokenObjectType));

@@ -1,6 +1,7 @@
 #include "kernel/ke/ke_event.h"
 #include "engine/gaps.h"
 #include "engine/clock.h"
+#include "win32/handles.h"
 
 #include <chrono>
 #include <string>
@@ -23,26 +24,22 @@ void h_KeInitializeEvent(_KEVENT* Event, _EVENT_TYPE Type, BOOLEAN State) {
     Logger::Log("{GRY}\tKeInitializeEvent: 0x%llx %s state=%u{RESET}\n", Event, ManualReset ? "notification" : "synchronization", State);
 }
 
-LONG h_KeSetEvent(_KEVENT* Event, LONG Increment, BOOLEAN Wait) {
-    LONG PreviousState = 0;
-    if (auto HostEvent = UcPtr(Event)) {
-        PreviousState = HostEvent->Header.SignalState;
-        HostEvent->Header.SignalState = 1;
-    }
-    if (auto Handle = HandleManager::GetHandle((uintptr_t)Event)) SetEvent((HANDLE)Handle);
+// Programs that share an event change only the host's.
+LONG h_KeReadStateEvent(_KEVENT* Event) {
+    if (auto Host = FindHandle((HANDLE)HandleManager::GetHandle((uintptr_t)Event))) return Host->Signaled;
+    auto Header = UcPtr(Event);
+    return Header ? Header->Header.SignalState : 0;
+}
+
+static LONG ChangeEvent(_KEVENT* Event, bool Set) {
+    LONG PreviousState = h_KeReadStateEvent(Event);
+    if (auto HostEvent = UcPtr(Event)) HostEvent->Header.SignalState = Set;
+    if (auto Handle = (HANDLE)HandleManager::GetHandle((uintptr_t)Event)) Set ? SetEvent(Handle) : ResetEvent(Handle);
     return PreviousState;
 }
 
-LONG h_KeResetEvent(_KEVENT* Event) {
-    LONG PreviousState = 0;
-    if (auto HostEvent = UcPtr(Event)) {
-        PreviousState = HostEvent->Header.SignalState;
-        HostEvent->Header.SignalState = 0;
-    }
-    if (auto Handle = HandleManager::GetHandle((uintptr_t)Event)) ResetEvent((HANDLE)Handle);
-    return PreviousState;
-}
-
+LONG h_KeSetEvent(_KEVENT* Event, LONG Increment, BOOLEAN Wait) { return ChangeEvent(Event, true); }
+LONG h_KeResetEvent(_KEVENT* Event) { return ChangeEvent(Event, false); }
 void h_KeClearEvent(_KEVENT* Event) { h_KeResetEvent(Event); }
 
 // Waits for host objects on behalf of the guest, with a timeout in guest time. Long waits show

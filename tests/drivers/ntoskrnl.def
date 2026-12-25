@@ -71,6 +71,16 @@ EXPORTS
     PsSuspendProcess
     PsResumeProcess
     PsGetContextThread
+    ExEventObjectType DATA
+    IoCreateNotificationEvent
+    IoCreateSynchronizationEvent
+    KeReadStateEvent
+    KeResetEvent
+    ZwCreateEvent
+    ZwOpenEvent
+    ZwSetEvent
+    ZwClearEvent
+    ZwWaitForSingleObject
     PsGetCurrentProcessId
     PsGetCurrentProcess
     PsLookupProcessByProcessId

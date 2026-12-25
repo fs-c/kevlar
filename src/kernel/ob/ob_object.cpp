@@ -4,6 +4,7 @@
 #include "kernel/ob/ob_object.h"
 #include "kernel/nt/nt_memory.h"
 #include "kernel/nt/nt_file.h"
+#include "kernel/ex/ex_event.h"
 #include "kernel/ob/ob_directory.h"
 #include "kernel/io/flt_manager.h"
 #include "kernel/io/io_device.h"
@@ -52,6 +53,7 @@ uint64_t ObjectTypeOf(uint64_t Object) {
     if (Type == 3 && Size >= sizeof(_DEVICE_OBJECT)) return IoDeviceObjectType;
     if (Type == 4 && Size == sizeof(_DRIVER_OBJECT)) return IoDriverObjectType;
     if (Type == 5 && Size == sizeof(_FILE_OBJECT)) return IoFileObjectType;
+    if (Type <= 1 && Size == sizeof(_KEVENT) / sizeof(ULONG)) return ExEventObjectType;
     if (Header[0] == 3) return (uint64_t)PsProcessType;
     if (Header[0] == 6) return (uint64_t)PsThreadType;
     return 0;
@@ -59,7 +61,7 @@ uint64_t ObjectTypeOf(uint64_t Object) {
 
 uint64_t h_ObGetObjectType(uint64_t Object) { return ObjectTypeOf(Object); }
 
-// A handle to a process or thread for the current program, which can use it itself. Null for other objects.
+// A handle to a process, thread or event for the current program, which can use it itself. Null for other objects.
 static HANDLE AddProgramHandle(uint64_t Object, uint32_t Access, bool Inherit) {
     constexpr ACCESS_MASK kMaximumAllowed = 0x02000000, kGenericAll = 0x10000000;
     if (Access & (kMaximumAllowed | kGenericAll)) Access = User::kAllAccess;
@@ -72,7 +74,8 @@ static HANDLE AddProgramHandle(uint64_t Object, uint32_t Access, bool Inherit) {
         auto Tid = (uint64_t)((_ETHREAD*)UnicornMem::UcToHost(Object))->Cid.UniqueThread;
         return User::AddObject({ .Type = User::Object::Kind::Thread, .Tid = Tid, .Thread = UnicornThread::FindById(Tid) }, Inherit, Access);
     }
-    return nullptr;
+    auto Event = Type == ExEventObjectType ? (HANDLE)HandleManager::GetHandle(Object) : nullptr;
+    return Event ? User::Own(DuplicateHandle(Event), Inherit) : nullptr;
 }
 
 NTSTATUS h_ObOpenObjectByPointer(PVOID Object, ULONG HandleAttributes, PVOID PassedAccessState, ACCESS_MASK DesiredAccess, uint64_t ObjectType,
@@ -92,26 +95,6 @@ NTSTATUS h_ObOpenObjectByPointer(PVOID Object, ULONG HandleAttributes, PVOID Pas
     return STATUS_SUCCESS;
 }
 
-// The KEVENT for a program's handle to an event: what a driver does with it reaches the program,
-// and the other way round. One for each event, however many handles there are to it.
-static uint64_t EventFromHandle(HANDLE Handle) {
-    auto Host = User::Current() && User::IsOwn(Handle) ? FindHandle(Handle) : nullptr;
-    if (!Host || Host->Type != HandleType::Event) return 0;
-    static std::mutex Lock;
-    static std::unordered_map<HandleObject*, uint64_t> Events;
-    std::lock_guard Guard(Lock);
-    auto& Event = Events[Host.get()];
-    if (Event) return Event;
-    Event = UnicornMem::AllocateVariable(CurrentEngine(), sizeof(_KEVENT), "KEVENT");
-    auto Kernel = (_KEVENT*)UnicornMem::UcToHost(Event);
-    if (!Kernel) return 0;
-    Kernel->Header.Type = Host->Manual ? 0 : 1;
-    Kernel->Header.Size = sizeof(_KEVENT) / sizeof(ULONG);
-    Kernel->Header.SignalState = Host->Signaled;
-    HandleManager::AddMap(Event, (uintptr_t)DuplicateHandle(Handle)); // stays when the program closes its own
-    return Event;
-}
-
 uint64_t ObjectFromHandle(HANDLE Handle) {
     {
         std::lock_guard<std::mutex> Lk(DriverHandleLock);
@@ -126,7 +109,7 @@ uint64_t ObjectFromHandle(HANDLE Handle) {
     }
     if (auto Thread = User::ThreadOf(Handle)) return Thread->EthreadUcAddr;
     if (IsFileHandle(Handle)) return FilterManager::EnsureFileObject(Handle);
-    return EventFromHandle(Handle);
+    return User::IsOwn(Handle) ? EventObjectOf(Handle) : 0;
 }
 
 // A handle of the program that the calling thread belongs to. Nothing if it is not one, or if only
