@@ -428,6 +428,41 @@ def test_a_sum_that_is_the_same_by_either_way():  # a + b, with a & b computed i
     assert linear.Expressions(lines).sum_by_ways("%root") is None
 
 
+def test_a_sum_that_comes_in_two_parts_by_either_way():  # a + 48, or (a & ~b) + (a & b) + 48
+    lines = """one:
+  br label %b
+two:
+  %nb = xor i64 %b, -1
+  %some = and i64 %a, %nb
+  %rest = and i64 %a, %b
+  %more = add i64 %rest, 48
+  br label %b
+b:
+  %x = phi i64 [ 0, %one ], [ %some, %two ]
+  %y = phi i64 [ 48, %one ], [ %more, %two ]
+  %z = phi i64 [ %a, %one ], [ 0, %two ]
+  %xy = add i64 %x, %y
+  %root = add i64 %xy, %z""".splitlines()
+    expressions = linear.Expressions(lines)
+    assert expressions.sum_by_ways("%root") is None  # the ways of phis of different blocks go together as they like
+    expressions.homes = dict.fromkeys(("%x", "%y", "%z"), "b")
+    assert expressions.sum_by_ways("%root") == (48, {"%a": 1}) and expressions.size("%root") == 6
+
+
+def test_a_larger_one_that_has_the_bits_of_both():
+    lines = """  %or = or i64 %a, %b
+  %a.h = lshr i64 %a, 40
+  %or.h = lshr i64 %or, 40
+  %p = trunc i64 %a.h to i8
+  %q = trunc i64 %or.h to i8
+  %m = tail call i8 @llvm.umax.i8(i8 %p, i8 %q)
+  %root = zext i8 %m to i64""".splitlines()
+    ir = "\n".join(["declare i8 @llvm.umax.i8(i8, i8)", "define i64 @f(i64 %a, i64 %b) {", "entry:", *lines, "  ret i64 %root", "}", ""])
+    out, changed = linear.larger(ir, "f")
+    assert changed == 1 and "%m = add i8 %q, 0" in out
+    assert linear.larger(ir.replace("%or.h = lshr i64 %or, 40", "%or.h = lshr i64 %or, 32"), "f")[1] == 0
+
+
 def test_a_sum_that_is_one_as_far_as_a_test_lets_it_come():
     lines = """entry:
   %n = load i32, ptr %p

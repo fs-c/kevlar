@@ -26,7 +26,7 @@ SOLVED = 8  # values for each comparison that is made to hold
 LEAST = 4  # operations that an expression has to have for this to look at it
 LEAST_NARROW = 6  # and one of less than 64 bits
 MOST_OUTCOMES = 4  # of a value that decides where a jump goes
-MOST_MERGED = 2  # phis of one that are looked at by way
+MOST_MERGED = 2  # blocks with phis of one that are looked at by way
 LEAST_LIMITED = 3
 LEAST_ALIKE = 4  # and one that may be another value of it again
 LEAST_ADDRESS = 3  # and an address: one that is not understood keeps all that is on the stack
@@ -95,6 +95,7 @@ class Expressions:
         self.free = set()  # comparisons that count as inputs, which are 0 or 1
         self.turning = {}  # {phi of a loop: (where it starts, what each turn adds)}, computed from that and how many turns
         self.bounds, self.at = {}, None  # as bounded() gives them, and the block that values are looked at in
+        self.homes = {}  # {phi, or another value: its block}
         self.taken = {}  # {phi: the way that it is taken to come from}
         self.parsed = {}
 
@@ -381,20 +382,27 @@ class Expressions:
         self.turning = {}
         return found
 
+    def size(self, root):
+        """How many operations a value takes, with those of the ways of phis that it is of."""
+        operations, inputs = self.order(root)
+        ways = {w for v in inputs for w in re.findall(r"\[ (%[^\s,]+), %", self.definitions.get(v, ""))}
+        return len(set(operations).union(*(self.order(w)[0] for w in ways)))
+
     def sum_by_ways(self, root):
         """sum(), of what is the same sum whichever way some phis of it come from."""
-        (operations, inputs), merged = self.order(root), []
+        (operations, inputs), merged = self.order(root), {}  # {(block, where it is come from): {phi: its ways}}
         for v in inputs:
             e = self.definitions.get(v, "")
-            ways = re.findall(r"\[ ([^\s,]+), %", e) if re.match(r"phi i\d+ ", e) else []
-            if len(ways) == 2 and any(self.parse(w) for w in ways) and not any(v in self.order(w)[1] for w in ways):
-                merged.append((v, ways))
+            ways = {source: w for w, source in re.findall(r"\[ ([^\s,]+), %([\w.$-]+) \]", e)} if re.match(r"phi i\d+ ", e) else {}
+            if len(ways) == 2 and not any(v in self.order(w)[1] for w in ways.values()):
+                merged.setdefault((self.homes.get(v, v), frozenset(ways)), {})[v] = ways
+        merged = {key: phis for key, phis in merged.items() if any(self.parse(w) for ways in phis.values() for w in ways.values())}
         if not merged or len(merged) > MOST_MERGED:
             return None
         found, here = None, {*operations, *inputs}
         try:
-            for ways in itertools.product(*(ways for _, ways in merged)):
-                self.taken = {v: way for (v, _), way in zip(merged, ways)}
+            for sources in itertools.product(*(sorted(sources) for _, sources in merged)):
+                self.taken = {v: ways[source] for those, source in zip(merged.values(), sources) for v, ways in those.items()}
                 self.parsed = {v: p for v, p in self.parsed.items() if v not in self.taken}
                 small = [s for s in self.small(root) if s in here]
                 every = itertools.chain([()], ((s,) for s in small), itertools.combinations(small, 2))
@@ -405,7 +413,7 @@ class Expressions:
         finally:
             self.parsed = {v: p for v, p in self.parsed.items() if v not in self.taken}
             self.taken = {}
-        return found[0] if set(found[0][1]) <= here - {v for v, _ in merged} else None
+        return found[0]  # of values that every way into a block has, and so the block
 
     def set_free(self, comparisons):
         for v in self.free | comparisons:
@@ -468,7 +476,7 @@ def simplify(ir, name):
     """(the IR with sums in place of what hides them, how many)"""
     before, lines, after = split_function(ir, name)
     expressions, wanted = Expressions(lines), []
-    expressions.bounds, where, block = bounded(lines), {}, "entry"
+    expressions.bounds, where, block = bounded(lines), expressions.homes, "entry"
     for line in lines:
         block = m[1] if (m := re.match(r"([\w.$-]+):", line)) else block
         if m := DEFINITION.match(line):
@@ -500,7 +508,7 @@ def simplify(ir, name):
         under = re.match(r"(?:and|or|xor|shl|lshr|ashr) (?:nuw |nsw |disjoint |exact )*i(?:8|16|32|64) (%[\w.$-]+), -?\d+$", expressions.definitions.get(v, ""))
         if under and under[1] not in wanted:
             wanted.append(under[1])
-        if expressions.parse(v) is None or len(expressions.order(v)[0]) < (LEAST_ADDRESS if v.startswith("%chain.") else LEAST if expressions.width_of(v) == 64 else LEAST_NARROW):
+        if expressions.parse(v) is None or expressions.size(v) < (LEAST_ADDRESS if v.startswith("%chain.") else LEAST if expressions.width_of(v) == 64 else LEAST_NARROW):
             continue
         expressions.at = where.get(v)
         shape, names = expressions.shape(v)
@@ -516,7 +524,7 @@ def simplify(ir, name):
                 found[v] = result
                 SUMS[shape] = result[0], {names.index(w): factor for w, factor in result[1].items()}
                 break
-        if v not in found and (result := expressions.sum_by_turns(v) or expressions.sum_by_ways(v)) and len(result[1]) + 1 < len(expressions.order(v)[0]):
+        if v not in found and (result := expressions.sum_by_turns(v) or expressions.sum_by_ways(v)) and len(result[1]) + 1 < expressions.size(v):
             found[v] = result
             del SUMS[shape]  # which does not say where the variables start
         if v not in found and not v.startswith(("%chain.", "%equal.")) and (how := expressions.limited(v)):
@@ -576,6 +584,27 @@ def bitwise(expressions, x, n):
     pick = lambda p, q: (table[0] & ~p & ~q | table[1] & ~p & q | table[2] & p & ~q | table[3] & p & q) & ones
     tried = [(1 << k, by) for k in range(n) for by in (0, 1 << k, ones)] + [(0, 1 << k) for k in range(n)] + [(rng.getrandbits(n), rng.getrandbits(n)) for _ in range(TRIALS)]
     return how if all(at(p, q) == pick(p, q) for p, q in tried) else None
+
+
+def larger(ir, name):
+    """(the IR without umax(a, a | b), which is a | b, also of a part of each, how many)"""
+    before, lines, after = split_function(ir, name)
+    expressions, out, changed, rng = Expressions(lines), [], 0, random.Random(1)
+    for line in lines:
+        m = re.match(r"\s+(%\S+) = (?:tail )?call i(\d+) @llvm\.umax\.i\d+\(i\d+ (%[\w.$-]+), i\d+ (%[\w.$-]+)\)", line)
+        for v in dict.fromkeys(expressions.order(m[3])[0] + expressions.order(m[4])[0]) if m else ():
+            both = re.match(r"or i(\d+) (%[\w.$-]+), (%[\w.$-]+)$", expressions.definitions[v])
+            orders = [expressions.order(w, both.groups()[1:]) for w in m.groups()[2:]] if both else []
+            if not both or any(not set(inputs) <= set(both.groups()[1:]) or not operations for operations, inputs in orders):
+                continue
+            given = [dict(zip(both.groups()[1:], (rng.getrandbits(int(both[1])) & rng.getrandbits(int(both[1])) for _ in range(2)))) for _ in range(TRIALS)]
+            pairs = [[expressions.value(operations, w, some) for w, (operations, _) in zip(m.groups()[2:], orders)] for some in given]
+            if top := next((w for w, k in ((m[3], 0), (m[4], 1)) if all(p | q == (p, q)[k] for p, q in pairs)), None):
+                line = f"  {m[1]} = add i{m[2]} {top}, 0"
+                changed += 1
+                break
+        out.append(line)
+    return before + "\n".join(out) + "\n" + after, changed
 
 
 def masks(ir, name):
