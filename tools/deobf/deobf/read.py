@@ -36,6 +36,7 @@ LOOKS = {"str", "sldt", "sgdt", "sidt"}  # instructions that only read: without 
 SPECIAL = {"swapgs", "iretq", "syscall", "sysenter", "vmlaunch", "vmresume", "vmrun", "int", "int1", "int3", "into", "ud2"}  # that change more than capstone says
 ARITY = prototypes.ARITY
 PATIENCE = 60  # seconds for a piece of the protector, after which one is shown as a call
+CALLEE_PATIENCE = 120  # seconds for what a callee keeps, after which it is taken to follow the calling convention
 STOLEN = 16  # bytes that the protector does itself of a function that it jumps into
 WRITE_MEMORY = LOOKS | {"vmptrst"}
 PARTS = {**abi.PARTS, "gs": "gs"}  # the slot of each general register
@@ -47,9 +48,10 @@ class Reader(lift.Function):
     def __init__(self, image, resolver, jumps, entry, names, pieces=None):
         """pieces: {rva: the Reader of a piece of the protector}, for calls to show what these do."""
         super().__init__(image, resolver, jumps, entry)
-        self.summaries = Remembered(image, presume=jumps.get("presume"), given_up=set(jumps.get("given_up", ())))
+        self.summaries = Remembered(image, presume=jumps.get("presume"), given_up=set(jumps.get("given_up", ())), patience=CALLEE_PATIENCE)
         if resolver.summaries is None:
-            resolver.summaries = Remembered(image, resolver.timeout, resolver.presume, resolver.given_up)
+            resolver.summaries = Remembered(image, resolver.timeout, resolver.presume, resolver.given_up, patience=CALLEE_PATIENCE)
+        resolver.callee_patience = CALLEE_PATIENCE
         self.pieces, self.inside = pieces or {}, False  # inside: written as a piece, into what calls it
         self.names = names  # {rva: name} of functions and globals
         self.trusted = self.convention = True
@@ -600,6 +602,8 @@ def assumptions(entry, reader, ir, presumed):
         out.append(("the result is one byte, and what is above it is what a register is left with", []))
     if re.search(r"call i64 \(\.\.\.\) @", ir):
         out.append(("callees follow the calling convention, and touch no locals but those that they are given", []))
+    if late := sorted((reader.summaries.given_up | reader.resolver.given_up) & set(called(reader, reader.jumps_here()))):
+        out.append((f"so do {len(late)} that took too long to look at", [hex(rva) for rva in late]))
     if reader.returns:
         sites = sorted({hex(site) for site in reader.returns})
         out.append((f"{', '.join(sites)} {'returns' if len(sites) == 1 else 'return'}, though the stack pointer is not known there", []))

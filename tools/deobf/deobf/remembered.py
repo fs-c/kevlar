@@ -13,6 +13,7 @@ HERE = Path(__file__).parent
 KEPT_IN = HERE.parent / ".build"
 YES_OR_NO = ("preserves", "own frame")  # (whether it is so, why not)
 NUMBER = "on stack"
+GIVEN_UP = "given up"  # after so many seconds
 
 
 def sources(module="summaries"):
@@ -29,7 +30,7 @@ def sources(module="summaries"):
 
 
 class Remembered(Summaries):
-    def __init__(self, image, timeout=60, presume=None, given_up=None, directory=KEPT_IN):
+    def __init__(self, image, timeout=60, presume=None, given_up=None, directory=KEPT_IN, patience=None):
         super().__init__(image, timeout, presume, given_up)
         # What is given up later changes no answer that is kept: only an answer that came in time is.
         key = hashlib.sha256(bytes(image.data) + repr((image.base, timeout, presume, sorted(self.given_up))).encode())
@@ -43,8 +44,11 @@ class Remembered(Summaries):
                 except ValueError:  # another process is just writing it
                     continue
                 self.answers[question, rva] = answer
+                if question == GIVEN_UP and patience and answer >= patience:
+                    self.given_up.add(rva)
                 if assumed:
                     self.assumed.add(rva)
+        self.patience = patience
 
     def ask(self, question, rva, prove):
         """What is known of a callee. Only what is asked from outside is kept: while a callee is looked at,
@@ -58,18 +62,22 @@ class Remembered(Summaries):
             finally:
                 self.inside -= 1
             if rva in self.given_up:
+                self.keep(GIVEN_UP, rva, self.patience)
                 return found
             answer = found if question in (*YES_OR_NO, NUMBER) else [sorted(found[0]), found[1]] if question == "preserved" else found and [sorted(names) for names in found]
-            self.answers[question, rva] = answer
-            self.file.parent.mkdir(exist_ok=True)
-            with open(self.file, "a", encoding="utf-8") as file:  # one write, so that others do not get in between
-                file.write(json.dumps([question, rva, answer, rva in self.assumed]) + "\n")
+            self.keep(question, rva, answer)
         answer = self.answers[question, rva]
         if question in YES_OR_NO:
             return tuple(answer)
         if question == NUMBER:
             return answer
         return (frozenset(answer[0]), answer[1]) if question == "preserved" else answer and tuple(map(frozenset, answer))
+
+    def keep(self, question, rva, answer):
+        self.answers[question, rva] = answer
+        self.file.parent.mkdir(exist_ok=True)
+        with open(self.file, "a", encoding="utf-8") as file:  # one write, so that others do not get in between
+            file.write(json.dumps([question, rva, answer, rva in self.assumed]) + "\n")
 
     def preserves(self, rva):
         return self.ask("preserves", rva, super().preserves)

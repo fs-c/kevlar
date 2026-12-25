@@ -8,6 +8,7 @@ from support import function
 from deobf import abi, analysis, lift
 from deobf.remembered import Remembered
 from deobf.resolver import Clock, Resolver
+from deobf.semantics import CALLEE_SAVED
 from deobf.summaries import Summaries
 
 # How a chunk starts here: on one way it puts another address over its return address. So where it
@@ -137,6 +138,22 @@ def test_a_callee_that_takes_too_long_is_taken_as_unknown(program, monkeypatch):
     assert written.summaries.preserved(p.symbols["g"]) == resolver.summaries.preserved(p.symbols["g"])
     assert p.symbols["g"] in written.summaries.assumed and written.summaries.reads(p.symbols["g"]) is None
     assert not written.summaries.preserves(p.symbols["g"])[0] and not written.summaries.writes_only_own_frame(p.symbols["g"])[0]
+
+
+def test_that_a_callee_takes_too_long_is_kept(program, tmp_path, monkeypatch):
+    p = program(function("f", "push rbx\n sub rsp, 0x20\n call g\n add rsp, 0x20\n pop rbx\n ret") + function("g", "ret"))
+
+    def forever(self, rva):
+        while True:
+            self.clock.check()
+
+    monkeypatch.setattr(Summaries, "explore", forever)
+    g = p.symbols["g"]
+    first = Remembered(p.image, directory=tmp_path, patience=0.05)
+    assert first.preserved(g)[0] == frozenset(CALLEE_SAVED) and first.given_up == {g}
+    assert Remembered(p.image, directory=tmp_path, patience=0.05).given_up == {g}
+    assert not Remembered(p.image, directory=tmp_path, patience=1).given_up  # it has more time then
+    assert not Remembered(p.image, directory=tmp_path).given_up
 
 
 def test_the_whole_search_can_stop_in_a_callee(program, monkeypatch):

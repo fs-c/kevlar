@@ -534,6 +534,10 @@ mise exec -- python -m deobf feedback --read --rounds 1 --names names.tsv -o mor
 mise exec -- python -m deobf points --multi --bits 24 --multi-bits 24 -o points.json ../../build/driver.sys more.json
 ```
 
+It goes on until a round ends without a new jump or `points` closes all that are left. For a function
+of up to some 300 blocks, `--rounds 6` saves runs of `points`; it also goes on by itself where closing
+jumps, which it found to go nowhere, brings new ones to light.
+
 ## origins
 
 Where the condition of each presumed branch comes from: lifts the function, runs `-O2`, and
@@ -850,6 +854,9 @@ needed at a time (`shared.py`), so `status = ...; goto out;` does not copy anyth
 
 A comparison with a hash that can be solved is written as what it asks for: `hash(n) == 0x5bd1...`
 as `n == 5`. Any other stays, and shows as arithmetic.
+
+A callee that takes longer than two minutes to look at is taken to follow the calling convention, as with
+`resolve --callee-patience`; the heading says so, and it is remembered like the other answers.
 
 ### check-read
 
