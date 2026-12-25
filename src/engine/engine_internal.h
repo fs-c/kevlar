@@ -43,6 +43,7 @@ namespace Hooks {
 // hooks_call.cpp
 void OnSentinelExec(uc_engine* Uc, uint64_t Addr, uint32_t Size, void* UserData);
 void OnSysModExec(uc_engine* Uc, uint64_t Addr, uint32_t Size, void* UserData);
+void OnUserDllExec(uc_engine* Uc, uint64_t Addr, uint32_t Size, void* UserData);
 // hooks_memory.cpp
 bool OnMemFetchUnmapped(uc_engine* Uc, uc_mem_type Type, uint64_t Addr, int Size, int64_t Value, void* UserData);
 bool OnMemReadUnmapped(uc_engine* Uc, uc_mem_type Type, uint64_t Addr, int Size, int64_t Value, void* UserData);

@@ -30,6 +30,7 @@ struct ThreadContext {
     std::atomic<bool> Running = false;          // true from creation until the start routine returned
     std::atomic<const char*> Outcome = nullptr; // once it ended: "returned" or "stopped"
     std::atomic<uint64_t> Result = 0;           // RAX once it ended
+    bool User = false;                          // a thread of the program (--program): KpcrAddr is its TEB
     bool Borrowed = false;                      // runs code for another thread, with its ETHREAD (see RunAsThread)
     int Origin = 0;                             // what led to the thread, see Coverage
 };
@@ -39,6 +40,9 @@ namespace UnicornThread {
 // Starts a guest thread. The contexts live as long as the process. If OutHandle (a guest
 // address) is given, the thread id is stored there as the handle.
 ThreadContext* Create(uint64_t StartRoutine, const std::array<uint64_t, 4>& Args, PHANDLE OutHandle = nullptr);
+
+// Starts a thread of the program (--program), with a TEB and a user-mode stack.
+ThreadContext* CreateUser(uint64_t StartRoutine, uint64_t First, uint64_t Second = 0);
 
 // While an instance exists, the threads that the calling host thread creates belong to the
 // given process instead of System, as the threads that run callbacks and requests from user

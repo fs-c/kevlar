@@ -51,6 +51,36 @@ static const std::vector<OptionSpec>& Specs() {
                 O.OutputDirectory = V;
                 return !V.empty();
             } },
+        { "--program", "FILE", "run this program in a user-mode process, once DriverEntry returned; the driver is optional then",
+            [](Options& O, const std::string& V) {
+                O.Program.Program = V;
+                return !V.empty();
+            } },
+        { "--program-path", "PATH", "the program's path in the guest (default: C:\\Program\\<file name>)",
+            [](Options& O, const std::string& V) {
+                O.Program.GuestPath = V;
+                return V.size() > 3 && V[1] == ':';
+            } },
+        { "--program-entry", "RVA", "start the program there instead of at its entry point",
+            [](Options& O, const std::string& V) {
+                O.Program.EntryRva = V;
+                return V.find_first_not_of("0123456789abcdefABCDEFx") == std::string::npos && !V.empty();
+            } },
+        { "--program-pointers", "FILE", "fill these slots of the program with functions; lines of RVA, tab, DLL!Function",
+            [](Options& O, const std::string& V) {
+                O.Program.PointerFile = V;
+                return !V.empty();
+            } },
+        { "--dlls", "DIR", "the program's DLLs, from System32 (default: dlls)",
+            [](Options& O, const std::string& V) {
+                O.Program.DllDirectory = V;
+                return !V.empty();
+            } },
+        { "--pipe-message", "HEX", "a client connects to the program's first named pipe and sends this; repeatable",
+            [](Options& O, const std::string& V) {
+                O.Program.PipeMessages.push_back(V);
+                return !V.empty() && V.size() % 2 == 0;
+            } },
         { "--scenario", "FILE", "run the steps in FILE once DriverEntry returned: processes, handles, requests",
             [](Options& O, const std::string& V) {
                 O.ScenarioPath = V;
@@ -223,7 +253,7 @@ static bool Parse(const std::vector<std::string>& Args, Options& Options, std::s
 std::optional<Options> ParseOptions(const std::vector<std::string>& Args, std::string& Error) {
     Options Options;
     if (!Parse(Args, Options, Error, false)) return std::nullopt;
-    if (Options.DriverPath.empty() && !Options.Help) {
+    if (Options.DriverPath.empty() && Options.Program.Program.empty() && !Options.Help) {
         Error = "no driver given";
         return std::nullopt;
     }
@@ -231,5 +261,6 @@ std::optional<Options> ParseOptions(const std::vector<std::string>& Args, std::s
 }
 
 std::string Options::GetOutputDirectory() const {
-    return OutputDirectory.empty() ? (fs::path("kevlar-out") / fs::path(DriverPath).stem()).string() : OutputDirectory;
+    return OutputDirectory.empty() ? (fs::path("kevlar-out") / fs::path(DriverPath.empty() ? Program.Program : DriverPath).stem()).string()
+                                   : OutputDirectory;
 }

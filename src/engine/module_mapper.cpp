@@ -75,6 +75,12 @@ uint64_t UnicornEmu::MapDriverImage(PEFile* Driver, uint64_t DesiredBase) {
     return MapImage(Driver, DesiredBase, "DriverImage") ? DesiredBase : 0;
 }
 
+uint64_t UnicornEmu::MapUserImage(PEFile* Module, uint64_t Base, const char* Name) {
+    if (!MapImage(Module, Base, Name)) return 0;
+    MappedSysMods.push_back({ Base, PAGE_ALIGN_UP(Module->GetVirtualSize()), Name, Module });
+    return Base;
+}
+
 uint64_t UnicornEmu::MapSystemModule(PEFile* Module, const char* Name) {
     uint64_t Size = PAGE_ALIGN_UP(Module->GetVirtualSize());
     uint64_t Base = ReserveModuleRange(Size);

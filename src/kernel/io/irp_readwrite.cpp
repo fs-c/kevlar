@@ -211,7 +211,8 @@ static IoManager::DispatchResult DispatchReadSeh(
             return Result;
         }
         OutputBufHost = UnicornMem::UcToHost(OutputBufUcAddr);
-        if (OutputBufHost) memset(OutputBufHost, 0, ReadLength);
+        // Drivers can look at what the caller left in the buffer.
+        if (OutputBufHost && ReadBuffer) memcpy(OutputBufHost, ReadBuffer, ReadLength);
     }
 
     IrpHost->AssociatedIrp.SystemBuffer = (void*)OutputBufUcAddr;

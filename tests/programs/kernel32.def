@@ -1,0 +1,14 @@
+LIBRARY KERNEL32.dll
+EXPORTS
+  CreateEventA
+  SetEvent
+  WaitForSingleObject
+  CreateThread
+  Sleep
+  GetCurrentProcessId
+  GetLastError
+  GetTickCount
+  CloseHandle
+  CreateFileA
+  DeviceIoControl
+  ExitProcess

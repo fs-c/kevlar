@@ -169,8 +169,8 @@ bool PopulateKernelStructs(PEFile* Driver) {
 
     GuestStruct<_DRIVER_EXTENSION> Extension("DriverExtension", Bytes(Identity.ServiceName));
     GuestStruct<UNICODE_STRING> Hardware("HardwareDatabase", Bytes(kHardwareDatabase));
-    uint64_t LoaderEntry = CreateLoaderEntry(Driver);
-    if (!Extension.Host || !Hardware.Host || !LoaderEntry) return false;
+    uint64_t LoaderEntry = Driver ? CreateLoaderEntry(Driver) : 0;
+    if (!Extension.Host || !Hardware.Host || (Driver && !LoaderEntry)) return false;
     Extension.Host->DriverObject = (_DRIVER_OBJECT*)DRIVER_OBJ_BASE_UC;
     Extension.SetString((UNICODE_STRING&)Extension.Host->ServiceKeyName, Identity.ServiceName);
     Hardware.SetString(*Hardware.Host, kHardwareDatabase);
@@ -182,8 +182,8 @@ bool PopulateKernelStructs(PEFile* Driver) {
     auto Name = MakeString(Identity.ObjectName);
     memcpy((void*)&DrvObj.DriverName, &Name, sizeof(Name));
     DrvObj.DriverStart = (PVOID)DRIVER_BASE_UC;
-    DrvObj.DriverSize = (ULONG)Driver->GetVirtualSize();
-    DrvObj.DriverInit = (decltype(DrvObj.DriverInit))(DRIVER_BASE_UC + Driver->GetEP());
+    DrvObj.DriverSize = Driver ? (ULONG)Driver->GetVirtualSize() : 0;
+    DrvObj.DriverInit = (decltype(DrvObj.DriverInit))(DRIVER_BASE_UC + (Driver ? Driver->GetEP() : 0));
     DrvObj.DriverSection = (PVOID)LoaderEntry;
     DrvObj.DriverExtension = (_DRIVER_EXTENSION*)Extension.Uc;
     DrvObj.HardwareDatabase = (decltype(DrvObj.HardwareDatabase))Hardware.Uc;

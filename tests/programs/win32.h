@@ -1,0 +1,19 @@
+// The few Win32 declarations that the test programs need.
+#pragma once
+typedef void* HANDLE;
+typedef unsigned int DWORD;
+typedef unsigned long long SIZE_T;
+#define IMPORT __declspec(dllimport)
+#define INFINITE 0xFFFFFFFF
+IMPORT HANDLE CreateEventA(void* security, int manual, int initial, const char* name);
+IMPORT int SetEvent(HANDLE event);
+IMPORT DWORD WaitForSingleObject(HANDLE handle, DWORD ms);
+IMPORT HANDLE CreateThread(void* security, SIZE_T stack, DWORD (*start)(void*), void* argument, DWORD flags, DWORD* id);
+IMPORT void Sleep(DWORD ms);
+IMPORT DWORD GetCurrentProcessId(void);
+IMPORT DWORD GetLastError(void);
+IMPORT DWORD GetTickCount(void);
+IMPORT int CloseHandle(HANDLE handle);
+IMPORT HANDLE CreateFileA(const char* path, DWORD access, DWORD share, void* security, DWORD disposition, DWORD flags, HANDLE source);
+IMPORT int DeviceIoControl(HANDLE device, DWORD code, void* in, DWORD inSize, void* out, DWORD outSize, DWORD* returned, void* overlapped);
+IMPORT __declspec(noreturn) void ExitProcess(DWORD code);

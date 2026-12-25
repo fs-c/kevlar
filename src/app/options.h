@@ -3,6 +3,7 @@
 #include "engine/probes.h"
 #include "engine/record.h"
 #include "env/process_table.h"
+#include "user/process.h"
 
 #include <cstdint>
 #include <optional>
@@ -15,6 +16,7 @@ struct Options {
     std::string OutputDirectory; // empty: kevlar-out/<driver>
     std::string ScenarioPath;    // empty: none
     std::string ClientCommand;   // empty: none
+    User::Settings Program;      // --program ...
     std::vector<ProcessTable::Process> Processes;
     std::vector<uint32_t> OverriddenStatuses; // DriverEntry results that count as success
     std::vector<uint64_t> TracedRoutines;     // driver RVAs

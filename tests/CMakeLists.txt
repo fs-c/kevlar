@@ -142,3 +142,33 @@ kevlar_add_driver_test(probes_unknown probes ARGS --at "KevlarNoSuchExport log" 
 kevlar_add_driver_test(client basic ARGS --client "sh ${CMAKE_CURRENT_SOURCE_DIR}/drivers/client.sh"
   OUTPUT "\\[client 0s\\] process-start: pid 12288.*\\[client 0.5s\\] process-exit: 0 callbacks.*\\[client\\] line 3: unknown action nonsense.*process-exit: no such process.*\\[client\\] done")
 kevlar_add_driver_test(dump_image basic ARGS --dump-image FILE image/basic.sys.pointers.tsv MATCHES "0x[0-9a-f]+\tDbgPrint\n")
+
+# Programs (--program), built the same way. They run without any DLLs: their imports are bound to the handlers directly.
+set(Kernel32 "${CMAKE_CURRENT_BINARY_DIR}/kernel32.lib")
+add_custom_command(OUTPUT "${Kernel32}"
+  COMMAND "${KEVLAR_LLD_LINK}" /lib /machine:x64 "/def:${CMAKE_CURRENT_SOURCE_DIR}/programs/kernel32.def" "/out:${Kernel32}"
+  DEPENDS programs/kernel32.def VERBATIM)
+foreach(Program threads device)
+  set(Object "${CMAKE_CURRENT_BINARY_DIR}/program_${Program}.obj")
+  add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/${Program}.exe"
+    COMMAND "${CMAKE_CXX_COMPILER}" --target=x86_64-pc-windows-msvc -x c -std=c11 -O1 -Wall -Werror -ffreestanding -fno-stack-protector
+      -c "${CMAKE_CURRENT_SOURCE_DIR}/programs/${Program}.c" -o "${Object}"
+    COMMAND "${KEVLAR_LLD_LINK}" /nologo /subsystem:console /entry:start /nodefaultlib "/out:${CMAKE_CURRENT_BINARY_DIR}/${Program}.exe" "${Object}" "${Kernel32}"
+    DEPENDS programs/${Program}.c programs/win32.h "${Kernel32}" VERBATIM)
+  list(APPEND Programs "${CMAKE_CURRENT_BINARY_DIR}/${Program}.exe")
+endforeach()
+add_custom_target(kevlar_test_programs ALL DEPENDS ${Programs})
+
+# kevlar_add_program_test(<test> <program> <driver or ""> <exit code of the program>)
+function(kevlar_add_program_test test program driver code)
+  if(driver)
+    set(driver "${CMAKE_CURRENT_BINARY_DIR}/${driver}.sys")
+  endif()
+  add_test(NAME program.${test}
+    COMMAND "${CMAKE_COMMAND}" "-DKEVLAR=$<TARGET_FILE:kevlar>" "-DDRIVER=${driver}" "-DMODULES=${Modules}"
+      "-DOUT=${CMAKE_CURRENT_BINARY_DIR}/out/program_${test}" "-DARGS=--program|${CMAKE_CURRENT_BINARY_DIR}/${program}.exe"
+      -DEXIT_CODE=0 "-DOUTPUT=The program ends with exit code ${code} " -P "${CMAKE_CURRENT_SOURCE_DIR}/run_driver.cmake")
+  set_tests_properties(program.${test} PROPERTIES TIMEOUT 60)
+endfunction()
+kevlar_add_program_test(threads threads "" 1067)
+kevlar_add_program_test(device device system 42)

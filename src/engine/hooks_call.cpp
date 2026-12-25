@@ -14,6 +14,7 @@
 #include "nt/common.h"
 #include "nt/nt_status.h"
 #include "pe/pe_file.h"
+#include "user/process.h"
 
 #include <algorithm>
 #include <map>
@@ -238,6 +239,25 @@ void UnicornEmu::Hooks::OnSysModExec(uc_engine* Uc, uint64_t Addr, uint32_t, voi
     } else {
         return; // the module calls itself: let it run
     }
+    WriteReg(Uc, UC_X86_REG_RSP, Rsp + 8);
+    WriteReg(Uc, UC_X86_REG_RIP, Caller);
+}
+
+// Calls into a DLL of the program: at the start of an exported function. Functions without a
+// handler run the DLL's own code if that needs no set-up, otherwise they are a gap.
+void UnicornEmu::Hooks::OnUserDllExec(uc_engine* Uc, uint64_t Addr, uint32_t, void*) {
+    auto Function = User::FindFunction(Addr);
+    if (!Function || (!Function->Handler && Function->RunsOwnCode)) return;
+    uint64_t Rsp = ReadReg(Uc, UC_X86_REG_RSP), Caller = 0;
+    if (Function->Handler) {
+        RunHandler(Uc, Function->Name.c_str(), Function->Handler, Function->Info);
+    } else {
+        ReadGuest64(Uc, Rsp, Caller);
+        Gaps::Report(Gaps::Kind::Unimplemented, Function->Module + "!" + Function->Name, "no handler, returns 0", Caller);
+        Stats::RecordCall(Function->Name, Caller, 0, Provider::Signature::Result::Unknown, false);
+        WriteReg(Uc, UC_X86_REG_RAX, 0);
+    }
+    ReadGuest64(Uc, Rsp, Caller);
     WriteReg(Uc, UC_X86_REG_RSP, Rsp + 8);
     WriteReg(Uc, UC_X86_REG_RIP, Caller);
 }

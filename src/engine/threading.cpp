@@ -10,9 +10,11 @@
 #include "exports/ntoskrnl_provider.h"
 #include "kernel/ob/handle_manager.h"
 #include "nt/ntoskrnl_struct.h"
+#include "user/process.h"
 #include "base/logger.h"
 #include "win32/win32.h"
 
+#include <algorithm>
 #include <memory>
 #include <mutex>
 #include <vector>
@@ -22,6 +24,9 @@ static auto& Threads = *new std::vector<ThreadContext*>; // outlives detached ho
 static uint64_t NextThreadId = 0x100;
 static uint64_t NextKpcrAddr = 0xFFFFF80600000000ULL;
 static uint64_t NextStackAddr = 0xFFFFF71000000000ULL;
+static uint64_t NextTebAddr = 0x0000000A00000000ULL;
+static uint64_t NextUserStackAddr = 0x0000000B00000000ULL;
+static constexpr uint64_t kUserStackSize = 0x100000;
 
 static thread_local ThreadContext* TlsContext = nullptr;
 
@@ -42,6 +47,7 @@ struct SpareEngine {
     uint64_t StackBase;
     uint64_t KpcrAddr;
     uint8_t* KpcrHost;
+    bool User;
 };
 static auto& SpareEngines = *new std::vector<SpareEngine>; // guarded by ThreadLock
 static void ReleaseEngine(ThreadContext* Ctx);
@@ -137,10 +143,10 @@ static bool CreateEthread(uc_engine* Uc, ThreadContext* Ctx) {
 // touch it, as they do allocations: mapping every stack into every new engine made creating
 // threads slower with each thread created before.
 static bool CreateStack(ThreadContext* Ctx) {
-    auto Host = _aligned_malloc(THREAD_STACK_SIZE_UC, 0x1000);
+    auto Host = _aligned_malloc(Ctx->StackSize, 0x1000);
     if (!Host) return false;
-    memset(Host, 0, THREAD_STACK_SIZE_UC);
-    UnicornMem::TrackExisting(Ctx->StackBase, Host, THREAD_STACK_SIZE_UC, "ThreadStack");
+    memset(Host, 0, Ctx->StackSize);
+    UnicornMem::TrackExisting(Ctx->StackBase, Host, Ctx->StackSize, "ThreadStack");
     std::lock_guard Guard(UnicornEmu::UcMapLock);
     uc_err Err = uc_mem_map_ptr(Ctx->Engine, Ctx->StackBase, Ctx->StackSize, UC_PROT_ALL, Host);
     if (Err == UC_ERR_OK) return true;
@@ -159,6 +165,7 @@ static bool CreateKpcr(ThreadContext* Ctx) {
         return false;
     }
     Ctx->KpcrHost = Host;
+    if (Ctx->User) UnicornMem::TrackExisting(Ctx->KpcrAddr, Host, kKpcrSize, "TEB");
     return true;
 }
 
@@ -166,6 +173,11 @@ static bool CreateKpcr(ThreadContext* Ctx) {
 static void FillKpcr(ThreadContext* Ctx) {
     auto Host = Ctx->KpcrHost;
     memset(Host, 0, kKpcrSize);
+    if (Ctx->User) {
+        User::FillTeb(*Ctx);
+        uc_reg_write(Ctx->Engine, UC_X86_REG_GS_BASE, &Ctx->KpcrAddr);
+        return;
+    }
     memcpy(Host, &FakeKPCR, sizeof(_KPCR));
     auto Write = [Host](uint32_t Offset, uint64_t Value) { memcpy(Host + Offset, &Value, sizeof(Value)); };
     Write(0x18, Ctx->KpcrAddr);         // Self
@@ -176,10 +188,11 @@ static void FillKpcr(ThreadContext* Ctx) {
 
 // An engine with a stack and a KPCR for the thread: a spare one, or a new one. Requires ThreadLock.
 static bool TakeEngine(ThreadContext* Ctx) {
-    Ctx->StackSize = THREAD_STACK_SIZE_UC;
-    if (!SpareEngines.empty()) {
-        auto Spare = SpareEngines.back();
-        SpareEngines.pop_back();
+    Ctx->StackSize = Ctx->User ? kUserStackSize : THREAD_STACK_SIZE_UC;
+    auto Found = std::find_if(SpareEngines.begin(), SpareEngines.end(), [&](auto& S) { return S.User == Ctx->User; });
+    if (Found != SpareEngines.end()) {
+        auto Spare = *Found;
+        SpareEngines.erase(Found);
         Ctx->Engine = Spare.Engine;
         Ctx->InitialState = Spare.InitialState;
         Ctx->StackBase = Spare.StackBase;
@@ -193,10 +206,12 @@ static bool TakeEngine(ThreadContext* Ctx) {
         memset(UnicornMem::UcToHost(Ctx->StackBase), 0, Ctx->StackSize);
         return true;
     }
-    Ctx->StackBase = NextStackAddr;
-    NextStackAddr += THREAD_STACK_SIZE_UC + 0x1000;
-    Ctx->KpcrAddr = NextKpcrAddr;
-    NextKpcrAddr += kKpcrSize;
+    auto& NextStack = Ctx->User ? NextUserStackAddr : NextStackAddr;
+    auto& NextBlock = Ctx->User ? NextTebAddr : NextKpcrAddr;
+    Ctx->StackBase = NextStack;
+    NextStack += Ctx->StackSize + 0x10000;
+    Ctx->KpcrAddr = NextBlock;
+    NextBlock += kKpcrSize;
     Ctx->Engine = UnicornEmu::CreateEngine();
     if (!Ctx->Engine) return false;
     if (uc_context_alloc(Ctx->Engine, &Ctx->InitialState) != UC_ERR_OK || uc_context_save(Ctx->Engine, Ctx->InitialState) != UC_ERR_OK) {
@@ -206,7 +221,9 @@ static bool TakeEngine(ThreadContext* Ctx) {
     return CreateStack(Ctx) && CreateKpcr(Ctx);
 }
 
-static SpareEngine SpareOf(const ThreadContext* Ctx) { return { Ctx->Engine, Ctx->InitialState, Ctx->StackBase, Ctx->KpcrAddr, Ctx->KpcrHost }; }
+static SpareEngine SpareOf(const ThreadContext* Ctx) {
+    return { Ctx->Engine, Ctx->InitialState, Ctx->StackBase, Ctx->KpcrAddr, Ctx->KpcrHost, Ctx->User };
+}
 
 static void ReleaseEngine(ThreadContext* Ctx) {
     if (!Ctx->InitialState) return;
@@ -230,7 +247,7 @@ static bool BorrowEthread(ThreadContext* Ctx, uint64_t Ethread) {
     return true;
 }
 
-static ThreadContext* Start(uint64_t StartRoutine, std::vector<uint64_t> Args, PHANDLE OutHandle, uint64_t BorrowedEthread) {
+static ThreadContext* Start(uint64_t StartRoutine, std::vector<uint64_t> Args, PHANDLE OutHandle, uint64_t BorrowedEthread, bool User = false) {
     auto CallerEngine = UnicornThread::GetCurrentEngine();
     std::lock_guard Guard(ThreadLock);
 
@@ -241,6 +258,7 @@ static ThreadContext* Start(uint64_t StartRoutine, std::vector<uint64_t> Args, P
             NextThreadId += 4;
         } while (ProcessTable::IsIdUsed(Ctx->ThreadId));
     }
+    Ctx->User = User;
     Ctx->StartRoutine = StartRoutine;
     Ctx->Origin = Coverage::CurrentOrigin();
 
@@ -273,6 +291,10 @@ static ThreadContext* Start(uint64_t StartRoutine, std::vector<uint64_t> Args, P
 
 ThreadContext* UnicornThread::Create(uint64_t StartRoutine, const std::array<uint64_t, 4>& Args, PHANDLE OutHandle) {
     return Start(StartRoutine, { Args.begin(), Args.end() }, OutHandle, 0);
+}
+
+ThreadContext* UnicornThread::CreateUser(uint64_t StartRoutine, uint64_t First, uint64_t Second) {
+    return Start(StartRoutine, { First, Second }, nullptr, 0, true);
 }
 
 static std::optional<uint64_t> Await(ThreadContext* Ctx, DWORD TimeoutMs) {

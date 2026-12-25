@@ -28,6 +28,7 @@
 #include "kernel/ob/ob_directory.h"
 #include "nt/nt_status.h"
 #include "pe/pe_file.h"
+#include "user/process.h"
 
 #include <algorithm>
 #include <atomic>
@@ -89,17 +90,19 @@ static void ApplyEngineOptions(const Options& Options, const std::string& Output
 }
 
 // Maps the system modules, the driver and the kernel structures.
-static PEFile* PrepareGuest(const Options& Options, const std::string& OutputDirectory) {
+static bool PrepareGuest(const Options& Options, const std::string& OutputDirectory, PEFile*& Driver) {
+    Driver = nullptr;
+    bool HasDriver = !Options.DriverPath.empty();
     if (!VirtualFs::Initialize(OutputDirectory + "/vfs") || !VirtualReg::Initialize(OutputDirectory + "/vreg")) {
         Logger::Log("{RED}Cannot create the guest's file system or registry in %s{RESET}\n", OutputDirectory.c_str());
-        return nullptr;
+        return false;
     }
     std::string Error;
     if (!ProcessTable::Add(Options.Processes, Error)) {
         Logger::Log("{RED}Invalid process %s{RESET}\n", Error.c_str());
-        return nullptr;
+        return false;
     }
-    if (!UnicornEmu::Initialize()) return nullptr;
+    if (!UnicornEmu::Initialize()) return false;
 
     Environment::InitializeSystemModules(Options.ModuleDirectory);
     NtoskrnlProvider::Initialize();
@@ -107,26 +110,31 @@ static PEFile* PrepareGuest(const Options& Options, const std::string& OutputDir
     UnicornEmu::PatchSystemModuleExports();
     UnicornEmu::BuildSysModFuncCache();
 
+    if (!Options.Program.Program.empty()) User::RegisterHandlers();
+    if (!HasDriver) {
+        SetDriverIdentity(MakeDriverIdentity("none.sys"));
+        return PopulateKernelStructs(nullptr) && UnicornEmu::MapKernelStructs() && UnicornEmu::MapKuserSharedData();
+    }
     auto FileName = fs::path(Options.DriverPath).filename().string();
-    auto Driver = PEFile::Open(Options.DriverPath, FileName);
-    if (!Driver) return nullptr;
+    Driver = PEFile::Open(Options.DriverPath, FileName);
+    if (!Driver) return false;
     auto Identity = MakeDriverIdentity(FileName);
     SetDriverIdentity(Identity);
     VirtualFs::AddOverlay(Identity.ImagePath, Options.DriverPath);
     if (!CreateServiceKey(Identity)) Logger::Log("{YEL}Cannot create the driver's service key{RESET}\n");
 
-    if (!UnicornEmu::MapDriverImage(Driver, DRIVER_BASE_UC)) return nullptr;
+    if (!UnicornEmu::MapDriverImage(Driver, DRIVER_BASE_UC)) return false;
     Coverage::SetDriver(Driver, Options.DriverPath, DRIVER_BASE_UC);
     if (!Probes::Set(Options.AtProbes, Driver, DRIVER_BASE_UC, Error)) {
         Logger::Log("{RED}%s{RESET}\n", Error.c_str());
-        return nullptr;
+        return false;
     }
     Probes::Attach(UnicornEmu::PrimaryEngine); // engines opened later get them when they are opened
     UnicornEmu::BuildSentinelIat(Driver);
-    if (!PopulateKernelStructs(Driver) || !UnicornEmu::MapKernelStructs() || !UnicornEmu::MapKuserSharedData()) return nullptr;
+    if (!PopulateKernelStructs(Driver) || !UnicornEmu::MapKernelStructs() || !UnicornEmu::MapKuserSharedData()) return false;
     UnicornEmu::InstallWatchpoints(UnicornEmu::PrimaryEngine);
     Environment::LogLoadedModuleList();
-    return Driver;
+    return true;
 }
 
 static bool IsSuccess(const Options& Options, NTSTATUS Status) {
@@ -157,6 +165,10 @@ static void RunDriver(const Options& Options, PEFile* Driver, const std::shared_
     auto SecondsSince = [](Clock::time_point Since) { return std::chrono::duration<double>(Clock::now() - Since).count(); };
 
     std::thread Entry([State, Options, Driver] {
+        if (!Driver) {
+            State->Succeeded = State->Done = true;
+            return;
+        }
         Logger::MarkThreadStart("DriverEntry");
         Coverage::OriginScope Origin(Coverage::AddOrigin("DriverEntry"));
         Events::SetThread(ProcessTable::List().front().Tid); // the System thread
@@ -176,7 +188,7 @@ static void RunDriver(const Options& Options, PEFile* Driver, const std::shared_
         State->Done = true;
     });
 
-    bool Started = false;
+    bool Started = false, HasProgram = !Options.Program.Program.empty();
     for (int LastReport = 0;;) {
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
         if (State->Done && !Started) {
@@ -185,7 +197,12 @@ static void RunDriver(const Options& Options, PEFile* Driver, const std::shared_
             if (State->Returned)
                 Returned.Add("status", Json::Hex((uint32_t)State->Status.load())).Add("name", Json::String(NtStatusName(State->Status)));
             Scenario::Start(std::exchange(Scenario, {}), Options.ClientCommand, Returned.Str());
+            if (HasProgram && !User::Start()) User::End(1);
             Started = true;
+        }
+        if (HasProgram && User::HasEnded()) {
+            State->End = "exit";
+            break;
         }
         auto Threads = UnicornThread::Count();
         bool Active = !State->Done || Threads.Running || TimerManager::PendingDpcs() || !Scenario::Finished() || Apcs::Delivering();
@@ -219,7 +236,7 @@ static std::map<uint64_t, std::string> EntryPointRoles(const PEFile* Driver) {
         auto& Entry = Roles[Address - DRIVER_BASE_UC];
         if (Entry.find(Role) == std::string::npos) Entry += (Entry.empty() ? "" : ", ") + Role;
     };
-    Add(DRIVER_BASE_UC + Driver->GetEP(), "DriverEntry");
+    if (Driver) Add(DRIVER_BASE_UC + Driver->GetEP(), "DriverEntry");
     for (auto [Name, Routine] : IoManager::DispatchRoutines()) Add(Routine, std::string(Name) + " dispatch routine");
     for (auto& Registration : Callbacks::List()) {
         std::string Kind = Callbacks::KindName(Registration.Type);
@@ -254,6 +271,12 @@ static void WriteSummary(const Options& Options, const PEFile* Driver, const std
     std::vector<std::string> Missing;
     for (auto& M : ObjectDirectory::MissingModules())
         Missing.push_back(Json::Object().Add("driver", Json::String(Narrow(M.Driver))).Add("module", Json::String(Narrow(M.Module))).Str());
+    if (!Options.Program.Program.empty()) {
+        Json::Object Program;
+        Program.Add("path", Json::String(User::GuestPath())).Add("ended", Json::Bool(User::HasEnded()));
+        if (User::HasEnded()) Program.Add("exit_code", Json::Number((uint64_t)User::ExitCode()));
+        Run.Add("program", Program.Str());
+    }
     Json::Object Summary;
     Summary.Add("run", Run.Str())
         .Add("driver_entry", DriverEntry.Str())
@@ -309,14 +332,15 @@ static int Run(const Options& Options) {
         }
         Scenario = std::move(*Steps);
     }
-    auto Driver = PrepareGuest(Options, OutputDirectory);
-    if (!Driver) return kExitSetupFailed;
+    PEFile* Driver = nullptr;
+    bool HasProgram = !Options.Program.Program.empty();
+    if (!PrepareGuest(Options, OutputDirectory, Driver) || (HasProgram && !User::Load(Options.Program))) return kExitSetupFailed;
 
     LoadTime = GuestClock::InterruptTime();
     Events::SetClock(GuestMicroseconds);
     auto Result = std::make_shared<RunResult>();
     RunDriver(Options, Driver, Result, std::move(Scenario));
-    if (Options.DumpImage) {
+    if (Options.DumpImage && Driver) {
         auto Name = fs::path(Options.DriverPath).filename().string();
         if (ImageDump::Write(Driver, Name, DRIVER_BASE_UC, OutputDirectory + "/image"))
             Logger::Log("{CYN}The driver's image as it is now: %s/image/%s{RESET}\n", OutputDirectory.c_str(), Name.c_str());
