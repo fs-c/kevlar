@@ -10,7 +10,7 @@ ALL = [(10, "checksum"), (11, "scan"), (12, "rewrite"), (13, "rewrite"), (13, "d
 # Seeds in which resolve once took a ret to an address that was pushed for the function's end.
 WITHOUT_LOOPS = [(1, "choose"), (3, "divide"), (6, "choose"), (7, "choose")]
 # The same with the later transforms, too.
-LATER = [(200, "divide"), (200, "weigh"), (201, "weigh"), (202, "scan"), (202, "weigh"), (202, "checksum"), (203, "checksum")]
+LATER = [(200, "divide"), (210, "caller"), (211, "caller"), (215, "choose"), (216, "caller"), (200, "weigh"), (201, "weigh"), (202, "scan"), (202, "weigh"), (202, "checksum"), (203, "checksum")]
 CASES = [(seed, name, SIMPLE) for seed in range(6) for name in FUNCTIONS]
 CASES += [(seed, name, FIRST) for seed, name in ALL]
 CASES += [(seed, name, [t for t in FIRST if t != "loops"]) for seed, name in WITHOUT_LOOPS]

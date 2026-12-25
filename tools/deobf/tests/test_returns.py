@@ -196,3 +196,49 @@ def test_a_ret_that_two_blocks_end_with(program):
     arguments = lambda rng: {"rcx": rng.choice([0, 9])}
     assert p.runs_as_lifted("f", arguments=arguments) == ([], 6)
     assert p.runs_as_read("f", arguments=arguments, trials=12) == ([], 12)
+
+
+# f calls g twice with a push and a jump: the first address has a sum added that is always 0, and the code that g
+# returns to computes r10 anew before it jumps there.
+PUSHED = function("g", "push rbx\n mov rbx, rcx\n test ecx, ecx\n je zero\n lea rax, [rbx + 7]\n pop rbx\n ret\nzero:\n xor eax, eax\n pop rbx\n ret") + function("f", """
+ push rsi
+ sub rsp, 0x20
+ mov rsi, rdx
+ lea r10, [rip + first]
+ lea r11, [rdx - 1]
+ imul r11, rdx
+ and r11, 1
+ add r10, r11
+ push r10
+ lea r10, [rip + g]
+ xor r10, rsi
+ xor r10, rsi
+ jmp r10
+first:
+ add rsi, rax
+ mov rcx, rsi
+ lea r10, [rip + second]
+ push r10
+ lea r10, [rip + g]
+ jmp r10
+second:
+ lea r10, [rip + last]
+ jmp r10
+last:
+ add rax, rsi
+ add rsp, 0x20
+ pop rsi
+ ret""")
+
+
+def test_a_push_and_a_jump_are_a_call(program):
+    p = program(PUSHED)
+    found = p.resolve("f")
+    at = p.symbols
+    assert {to for _, (to, _) in found["analysis"]["tailcalls"]} == {at["g"]}
+    assert sorted(back for _, (_, back) in found["analysis"]["tailcalls"]) == [at["first"], at["second"]]
+    assert all(jump["status"] == "proven" for jump in found["jumps"].values()), found["jumps"]
+    assert not any(at["g"] <= leader < at["f"] for leader, *_ in found["analysis"]["blocks"])  # it was followed at first
+    arguments = lambda rng: {"rcx": rng.choice([0, 9]), "rdx": rng.choice([0, 5, 2**64 - 5])}
+    assert p.runs_as_lifted("f", arguments=arguments) == ([], 6)
+    assert p.runs_as_read("f", arguments=arguments, trials=12) == ([], 12)

@@ -217,11 +217,15 @@ the registers they saved and jump to the start of an ordinary function, which re
 stub (in the thread routine 0x1a0f967, `call 0x2118996; jmp r12` jumps to 0x15f7c). Of the 400
 such X in that routine, 283 end with a `ret` and most of the rest are thunks.
 
-A proven jump to the start of a function of the unwind data, with the address that such a call
-pushed on top of the stack, is a tail call: `resolve` runs it as a call of that function (what
-summaries prove it gives back) that returns there, and `lift` makes it a call and a branch. Only
-where the callee is proved to give back the register that the stub then jumps through: else the
-jump is followed into the function as one within it, which sees more of it.
+A proven jump to the start of a function of the unwind data, with an address of code on top of
+the stack that the function itself put there, by such a call or a push (`push BACK; jmp REG`), is
+a tail call: `resolve` runs it as a call of that function (what summaries prove it gives back)
+that returns there, and `lift` makes it a call and a branch. Only where the callee is proved to
+give back the register that the code at that address jumps through without setting it: else the
+jump is followed into the function as one within it, which sees more of it. The pushed address may
+have a sum added that is always 0 (`x * (x - 1) & 1`), which the solver shows. It is lost where it
+then goes through a loop that adds it up from parts: the callee is followed as part of the function
+then, and its `ret` stays open.
 
 ### Loops
 

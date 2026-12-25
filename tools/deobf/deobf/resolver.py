@@ -564,13 +564,13 @@ class Resolver:
         return machine.ctx.getAstContext().bv(self.image.base + back, 64)
 
     def tail_call_of(self, leader, targets):
-        """Where the jump that ends a block goes to the start of another function with the address
-        that a call of a chunk of this one pushed on top of the stack: it is a call of that
-        function, which returns there (a thunk: it computes where the stub goes on, and jumps to
-        what the stub calls). That address, or None; and None where the stub goes on through a
+        """Where the jump that ends a block goes to the start of another function with an address
+        of code on top of the stack, that a call of a chunk of this one or a push left there: it is a
+        call of that function, which returns there (a thunk: it computes where the stub goes on, and
+        jumps to what the stub calls). That address, or None; and None where the stub goes on through a
         register (jmp REG) that the callee is not proved to give back: the jump is followed as
         one within the function then, which sees more of it."""
-        if self.blocks[leader].kind != "jump" or len(targets) != 1 or not self.returns:
+        if self.blocks[leader].kind != "jump" or len(targets) != 1:
             return None
         if self.starts is None:
             self.starts = set(self.image.functions()) | self.image.helpers()
@@ -584,17 +584,28 @@ class Resolver:
         rsp = machine.ctx.getRegisterAst(machine.ctx.registers.rsp)
         machine.prepare_read(rsp.evaluate(), 8, False)
         top = machine.ctx.getMemoryAst(MemoryAccess(rsp.evaluate(), 8))
-        if top.isSymbolized() or top.evaluate() - self.image.base not in self.returns:
+        back = (self.always_on_top(leader) if top.isSymbolized() else top.evaluate()) or 0
+        back -= self.image.base
+        if back not in self.returns and not self.image.is_code(back):
             return None
-        back = top.evaluate() - self.image.base
-        last = self.image.insn(back)
+        last, written = self.image.insn(back), set()
         while last is not None and last.mnemonic not in ("jmp", "ret") and not is_branch(last) and last.mnemonic != "call":
+            written.update(last.raw.reg_name(r) for r in last.raw.regs_access()[1])
             last = self.image.insn(last.rva + last.size)
         if last is not None and last.mnemonic == "jmp" and last.raw.operands[0].type == cx.X86_OP_REG:
             register = last.raw.reg_name(last.raw.operands[0].reg)
-            if register not in self.callee_effects(callee)[1]:
+            if register not in written and register not in self.callee_effects(callee)[1]:
                 return None
         return back
+
+    def always_on_top(self, leader):
+        """The address of code that is on top of the stack at the end of a block, computed there, or None."""
+        machine, _ = self.run_once([leader], "none")
+        rsp = machine.ctx.getRegisterAst(machine.ctx.registers.rsp)
+        offset = machine.stack_offset(rsp)
+        if offset not in machine.code_on_stack():
+            return None
+        return machine.always(machine.ctx.getMemoryAst(MemoryAccess(STACK + offset, 8)))
 
     def target_ast(self, machine, insn):
         """The address that a jump or call to a register or to memory goes to."""
@@ -1197,8 +1208,23 @@ class Resolver:
         key = (leader, self.facts[leader], effects, tail, self.chunked)
         if key not in self.afters:
             machine, _ = self.run_once([leader], "all", self.last_point(leader))
-            self.afters[key] = machine.facts()
+            facts = machine.facts()
+            if addresses := machine.code_on_stack():
+                facts = self.with_addresses(leader, facts, addresses)
+            self.afters[key] = facts
         return self.afters[key]
+
+    def with_addresses(self, leader, facts, offsets):
+        """Facts with the addresses of code that a block leaves at some offsets of the stack, where they are
+        always the same, though computed from what is not known (x * (x - 1) & 1 added): the address that
+        a call written as a push and a jump returns to."""
+        machine, _ = self.run_once([leader], "none", self.last_point(leader))
+        stack = dict(facts.stack)
+        for offset in offsets:
+            value = machine.always(machine.ctx.getMemoryAst(MemoryAccess(STACK + offset, 8)))
+            if value is not None and self.image.is_code(value - self.image.base):
+                stack.update((offset + n, byte) for n, byte in enumerate(value.to_bytes(8, "little")))
+        return facts._replace(stack=tuple(sorted(stack.items())))
 
     def facts_left(self, leader, entry, exit_to):
         """The Facts where a loop that loop_summary describes leaves, entered with the Facts
@@ -1231,7 +1257,7 @@ class Resolver:
     def refine(self, pending):
         """Finds the Facts and looks again at what they could change. True if something did."""
         self.find_facts()
-        changed = self.drop_returns(pending)
+        changed = self.drop_callees(pending) | self.drop_returns(pending)
         points = [p for leader in self.blocks for p in self.points(leader)]
         # Facts get weaker as more ways lead to a block: what was proven with them is looked at
         # again, also one target or one side. What it gives is added to what was found: the ways
@@ -1266,6 +1292,26 @@ class Resolver:
                 for target in self.successors(leader):
                     self.add(leader, target)
         return changed or bool(self.queue)
+
+    def drop_callees(self, pending):
+        """Drops the code of functions that a jump was followed into before the Facts showed that it calls
+        them, where nothing else leads there. True if there was some."""
+        stale, stack = set(), [callee for callee, _ in self.tailcalls.values()]
+        while stack:
+            leader = stack.pop()
+            if leader in self.blocks and leader not in self.reached and leader not in stale:
+                stale.add(leader)
+                stack += self.successors(leader)
+        for point in [p for p in self.results if p[0] in stale]:
+            for known in (self.results, self.used, self.settled_with):
+                known.pop(point, None)
+            pending.discard(point)
+        for leader in stale:
+            for known in (self.blocks, self.facts, self.used, self.sides, self.partial, self.conditions, self.presumed, self.tailcalls):
+                known.pop(leader, None)
+            for known in (self.sided_reached, self.exactly):
+                known.discard(leader)
+        return bool(stale)
 
     def drop_returns(self, pending):
         """Drops what was found for a ret before the Facts showed that it returns to the

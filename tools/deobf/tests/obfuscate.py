@@ -27,7 +27,8 @@ each function with what the protector of the samples does, as far as that is und
   sums     xor written as a + b - 2 * (a & b) or as (a | b) - (a & b)
   zeros    an address has a sum added that is always 0: the last bit of x * (x - 1) * y
   bits     an address is changed bit by bit, in a loop with a mask that doubles
-  calls    `push BACK; jmp REG` for a call
+  calls    `push BACK; jmp REG` for a call. With both zeros and loops, resolve loses some BACK, and the
+           jumps after it stay open: counted, and no mistake
   pieces   hashes are computed by a function of the protector, in a section of its own, which saves all
            registers but the one that it gives its result in
   nested   the chunk is entered through another chunk

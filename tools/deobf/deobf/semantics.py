@@ -321,6 +321,22 @@ class Machine:
                 pointers.append((address - STACK, offset))
         return Facts(tuple(registers), rsp, tuple(stack), tuple(sorted(kept, key=repr)), tuple(sorted(pointers, key=repr)))
 
+    def code_on_stack(self):
+        """The offsets in the frame of what may be addresses of code, but is computed from unknown values."""
+        out = []
+        for address in sorted(self.known):
+            if (address - STACK) % 8 == 0 and address - STACK in FRAME and all(a in self.known for a in range(address, address + 8)):
+                node = self.ctx.getMemoryAst(MemoryAccess(address, 8))
+                if node.isSymbolized() and self.image.is_code(node.evaluate() - self.image.base):
+                    out.append(address - STACK)
+        return out
+
+    def always(self, node):
+        """The value of an expression, if the solver shows that it has only that one, else None."""
+        value = node.evaluate()
+        found = self.values(node, 1, lambda v: v == value)
+        return value if found else None
+
     def forget(self, name):
         """Makes a register unknown."""
         reg = getattr(self.ctx.registers, name)
