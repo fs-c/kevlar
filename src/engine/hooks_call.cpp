@@ -202,6 +202,19 @@ static uint64_t HandleBadPointer(const char* Name, const GuestFault& Fault) {
 
 // Calls a handler with the arguments of the guest function that was just entered, and stores
 // the result in RAX. The return to the caller is up to the hook.
+static uint64_t Extend(uint64_t Value, Provider::Signature::Narrow Type) {
+    using Narrow = Provider::Signature::Narrow;
+    switch (Type) {
+    case Narrow::Bool: return (uint8_t)Value != 0;
+    case Narrow::Unsigned8: return (uint8_t)Value;
+    case Narrow::Signed8: return (uint64_t)(int8_t)Value;
+    case Narrow::Unsigned16: return (uint16_t)Value;
+    case Narrow::Signed16: return (uint64_t)(int16_t)Value;
+    case Narrow::No: break;
+    }
+    return Value;
+}
+
 // Address: of the function; 0 for a system service.
 static void RunHandler(uc_engine* Uc, uint64_t Address, const char* Name, PVOID HostFunc, const Provider::Signature& Info) {
     UnicornMem::GuestCode Paused(Uc, false);
@@ -213,6 +226,8 @@ static void RunHandler(uc_engine* Uc, uint64_t Address, const char* Name, PVOID 
     uint64_t Args[kMaxGuestArgs] = { ReadReg(Uc, UC_X86_REG_RCX), ReadReg(Uc, UC_X86_REG_RDX), ReadReg(Uc, UC_X86_REG_R8),
         ReadReg(Uc, UC_X86_REG_R9) };
     for (size_t I = 4; I < kMaxGuestArgs; I++) Args[I] = Frame[I + 1];
+    static_assert(kMaxGuestArgs <= Provider::Signature::kMaxNarrow);
+    for (size_t I = 0; I < kMaxGuestArgs; I++) Args[I] = Extend(Args[I], Info.Parameters[I]);
     uint64_t Rcx = Args[0], Rdx = Args[1], R8 = Args[2], R9 = Args[3];
     const uint64_t* Stack = Args + 4;
     std::optional<Events::Capture> Capture;
@@ -238,6 +253,7 @@ static void RunHandler(uc_engine* Uc, uint64_t Address, const char* Name, PVOID 
     } catch (const std::exception& Error) {
         Logger::Log("{RED}The handler of %s(%llx, %llx, %llx, %llx) failed: %s{RESET}\n", Name, Rcx, Rdx, R8, R9, Error.what());
     }
+    if (Info.ResultBytes < sizeof(Result)) Result &= (1ULL << 8 * Info.ResultBytes) - 1;
     HandlerName = OuterHandler;
     HandlerCaller = OuterCaller;
     State.Address = OuterAddress;
