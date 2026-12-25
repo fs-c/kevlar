@@ -75,6 +75,8 @@ endforeach()
 kevlar_add_driver(minifilter_quiet SOURCE minifilter DEFINES MINIFILTER_NO_OWN_IO)
 kevlar_add_driver(lower EXPORTS)
 kevlar_add_driver(upper LIBRARIES "${CMAKE_CURRENT_BINARY_DIR}/lower.lib")
+kevlar_add_driver(started)
+kevlar_add_driver(refusing SOURCE started DEFINES REFUSE)
 get_property(Drivers GLOBAL PROPERTY KEVLAR_DRIVERS)
 add_custom_target(kevlar_test_drivers ALL DEPENDS ${Drivers})
 
@@ -153,7 +155,7 @@ kevlar_add_driver_test(dump_image basic ARGS --dump-image FILE image/basic.sys.p
 
 # Programs (--program), built the same way. They run without any DLLs: their imports are bound to the handlers directly.
 set(ProgramImports)
-foreach(Module kernel32)
+foreach(Module kernel32 advapi32)
   set(Library "${CMAKE_CURRENT_BINARY_DIR}/${Module}.lib")
   add_custom_command(OUTPUT "${Library}"
     COMMAND "${KEVLAR_LLD_LINK}" /lib /machine:x64 "/def:${CMAKE_CURRENT_SOURCE_DIR}/programs/${Module}.def" "/out:${Library}"
@@ -188,7 +190,10 @@ endforeach()
 kevlar_add_program(shared.dll SOURCE shared DLL)
 kevlar_add_program(later.dll SOURCE shared DLL DEFINE LATER)
 kevlar_add_program(twins.exe SOURCE twins LIBRARIES "${CMAKE_CURRENT_BINARY_DIR}/shared.lib")
+kevlar_add_program(installer.exe SOURCE installer DEFINE "DRIVERS=\"${CMAKE_CURRENT_BINARY_DIR}\""
+  NEEDS "${CMAKE_CURRENT_BINARY_DIR}/started.sys" "${CMAKE_CURRENT_BINARY_DIR}/refusing.sys")
 add_custom_target(kevlar_test_programs ALL DEPENDS ${Programs})
+add_dependencies(kevlar_test_programs kevlar_test_drivers)
 
 # kevlar_add_program_test(<test> <program> <driver or ""> <exit code of the program> [ARGS kevlar-args...]
 #   [NOT_OUTPUT regex] [BEFORE regex] [OUTPUT regex] [FILE file MATCHES regex...]): BEFORE and OUTPUT are for the
@@ -232,3 +237,9 @@ kevlar_add_program_test(asker asker upper 42 ARGS "${CMAKE_CURRENT_BINARY_DIR}/l
 kevlar_add_program_test(askers asker upper 42
   ARGS --program "${CMAKE_CURRENT_BINARY_DIR}/asker.exe" "${CMAKE_CURRENT_BINARY_DIR}/lower.sys"
   FILE summary.json MATCHES "\"exit_code\":42}.*\"exit_code\":42}")
+# A program writes a driver to a file and starts it as a service, without the driver on the command line.
+kevlar_add_program_test(installer installer "" 42 BEFORE "started: .Driver.KevlarStarted.*started: unloaded, 00000000.*started: .Driver.KevlarStarted"
+  NOT_OUTPUT "FAILED|undelivered")
+# With the driver on the command line, the service has that one until it stops.
+kevlar_add_program_test(given installer started 43 ARGS --program-args given BEFORE "that is the driver started.sys, which runs already"
+  FILE summary.json MATCHES "\"name\":\"started.sys#2\"")

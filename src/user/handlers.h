@@ -66,6 +66,7 @@ uint32_t ModuleFileName(uint64_t Base, std::wstring& Path);
 void RegisterKernel32();
 void RegisterModules();
 void RegisterFiles();
+void RegisterAdvapi();
 void RegisterServices();
 
 }

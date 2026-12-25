@@ -110,6 +110,10 @@ build/kevlar example.sys --program client.exe --dlls /path/to/system32
   handles through their callbacks, and can attach to it, copy its memory and map it.
 - Files and registry are those of the drivers: `vfs/` and `vreg/`. `\\.\Name` opens the device of
   a driver, and requests run in its dispatch routine, on the thread that sent them.
+- A program can install a driver as a service and start it: the driver is loaded from the file
+  that the program wrote and gets its own range of addresses, coverage and entry in
+  `summary.json`. If a driver on the command line has the same content or file name, the service
+  has that one. This is the way to run a changed or unpacked version of it.
 - A program that handles no exception, or calls a function with a pointer that is not valid,
   ends as on Windows, with the exception's code.
 

@@ -79,17 +79,20 @@ uint32_t User::ErrorOf(NTSTATUS Status) {
     case 0xC000003A: return 3;
     case 0xC0000022: return 5;
     case 0xC0000008: return 6;
+    case 0xC000000E: return 433;
     case 0xC0000011: return 38;
     case 0xC000000D: return 87;
     case 0xC0000010: return 1;
     case 0xC0000023: return 122;
     case 0xC0000035: return 183;
+    case 0xC000007B: return 193;
     case 0xC000009A: return 1450;
     case 0xC000009F: return 487;
     case 0xC00000A0: return 487;
     case 0xC00000A3: return 21;
     case 0xC00000B5: return 121;
     case 0xC00000BB: return 50;
+    case 0xC000010E: return 1056;
     case 0xC0000120: return 995;
     case 0x80000005: return 234;
     case 0x8000000D: return 299;
@@ -681,5 +684,6 @@ void User::RegisterHandlers() {
     RegisterKernel32();
     RegisterModules();
     RegisterFiles();
+    RegisterAdvapi();
     RegisterServices();
 }
