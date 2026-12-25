@@ -701,3 +701,18 @@ def test_a_jump_to_what_a_call_returned(program):
     p.resolve("f")
     text = p.shown("f", {"find": "Find"})
     assert "result = Find(rcx" in text and "result_2 = (*result)(" in text and "return result_2;" in text, text
+
+
+def test_sums_that_one_is_chosen_of():
+    lines = """  %or = or i64 %a, %b
+  %and = and i64 %a, %b
+  %xor = xor i64 %a, %b
+  %twice = add i64 %and, %and
+  %less = sub i64 %xor, %or
+  %more = add i64 %less, %and
+  %zero = add i64 %more, 5000
+  %is = icmp eq i64 %b, 77
+  %root = select i1 %is, i64 %zero, i64 6000""".splitlines()
+    ir = "\n".join(["define i64 @f(i64 %a, i64 %b) {", "entry:", *lines, "  ret i64 %root", "}", ""])
+    out, changed = linear.simplify(ir, "f")
+    assert changed and "select i1 %is, i64 5000, i64 6000" in plugin.optimize(out, outline=False)

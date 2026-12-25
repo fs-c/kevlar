@@ -6,10 +6,12 @@ or more out of it, and does not see that it is a sum. Two facts say so: where no
 a ^ b is a + b, and no round of the loop changes a + b.
 
 It copies x as `for (bit = 1; bit; bit <<= 1) y |= x & bit`: after all rounds, y is x and what y was.
+And it clears or flips the bits of x in y in the same way.
 """
 
 import collections
 import functools
+import random
 import re
 
 from .linear import Expressions
@@ -103,22 +105,17 @@ def copies(ir, name):
             added = []
             last, outside = next(n for n in numbers if EDGE.match(lines[n])), [n for other, those in blocks.items() if other != block for n in those]
             for y, others in phis.items():
-                put = re.match(rf"or (?:disjoint )?i64 ({NAME}), ({NAME})$", definitions.get(others.get(block), ""))
-                if not put or y not in put.groups():
+                if y == bit or not (found := each_bit(expressions, others.get(block, ""), y, bit, inside)):
                     continue
-                taken = re.match(r"and i64 (\S+), (\S+)$", definitions.get(put[2] if put[1] == y else put[1], ""))
-                if not taken or bit not in taken.groups():
-                    continue
-                x = taken[2] if taken[1] == bit else taken[1]
-                if x in inside:
-                    continue
+                how, x = found
                 # What y was at the start is a phi of its own, for several ways into the loop.
                 was, number = f"%copy{tag}.{next(SERIAL)}", next(n for n in numbers if re.match(rf"\s+{re.escape(y)} = ", lines[n]))
                 lines[number] += f"\n  {was} = phi i64 " + ", ".join(f"[ {others[p] if p != block else was}, %{p} ]" for p in re.findall(r"%([\w.$-]+) \]", definitions[y]))
-                added.append(f"  {was}.x = and i64 {x}, {-start}\n  {was}.y = or i64 {was}, {was}.x\n")
+                done = lambda result, bits: f"  {was}.{bits} = {how} i64 {was}, {was}.{result}\n" if how != "clear" else f"  {was}.{result}.not = xor i64 {was}.{result}, -1\n  {was}.{bits} = and i64 {was}, {was}.{result}.not\n"
+                added.append(f"  {was}.x = and i64 {x}, {-start}\n" + done("x", "y"))
                 replace(lines, outside, others[block], f"{was}.y")
                 if any(re.search(rf"{re.escape(y)}(?![\w.$-])", lines[n]) for n in outside):  # before the last round
-                    added.append(f"  {was}.but = and i64 {x}, {2**63 - start}\n  {was}.z = or i64 {was}, {was}.but\n")
+                    added.append(f"  {was}.but = and i64 {x}, {2**63 - start}\n" + done("but", "z"))
                     replace(lines, outside, y, f"{was}.z")
             if not added:
                 continue
@@ -131,6 +128,29 @@ def copies(ir, name):
             lines[last] = "".join(added) + lines[last]
             break
     return before + "\n".join(lines) + "\n" + after, changed
+
+
+def each_bit(expressions, value, y, bit, inside):
+    """("or", x), ("clear", x) or ("xor", x) if a round makes y `y | x & bit`, `y & ~(x & bit)` or
+    `y ^ x & bit`, for all values tried of a bit; x comes from before the loop."""
+    if value not in inside:
+        return None
+    outside = (set(expressions.definitions) - inside) | {y, bit}
+    operations, inputs = expressions.order(value, outside)
+    from_before = [v for v in inputs if v not in (y, bit)]
+    if not operations or len(from_before) > 1 or any(v in inside or expressions.width_of(v) != 64 for v in from_before):
+        return None
+    rng, at = random.Random(1), lambda a, b: expressions.value(operations, value, {y: a, bit: b})
+    # Without one, it is a number: the bits that a round changes, in 0 or in all ones.
+    x = from_before[0] if from_before else next((n for a in (0, ALL) if (n := sum(b for b in (1 << k for k in range(64)) if (at(a, b) ^ a) & b))), 0)
+    if not x:
+        return None
+    rows = [{y: rng.getrandbits(64), bit: 1 << rng.randrange(64), x: rng.getrandbits(64) if from_before else x} for _ in range(100)]
+    results = [expressions.value(operations, value, row) for row in rows]
+    for how, f in (("or", lambda a, b: a | b), ("clear", lambda a, b: a & ~b), ("xor", lambda a, b: a ^ b)):
+        if all(result == f(row[y], row[x] & row[bit]) for row, result in zip(rows, results)):
+            return how, x if from_before else str(x if x < 2**63 else x - 2**64)
+    return None
 
 
 def shuffled(ir, name):

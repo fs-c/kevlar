@@ -237,9 +237,13 @@ out:
     ({"start": 3}, None),  # not one bit
     ({"ends": "%bit, 1048576"}, None),  # it stops before the highest one
     ({"ends": "%next, %r8"}, None),
-    ({"put": "xor i64 %y, %one"}, None),
+    ({"put": "xor i64 %y, %one"}, lambda x, y: x ^ y),
+    ({"of": "%rcx, %bit\n  %not = xor i64 %one, -1\n  %rest = and i64 %y", "put": "and i64 %y, %not"}, lambda x, y: y & ~x),
+    ({"of": "%rcx, %bit\n  %not = xor i64 %y, -1\n  %new = and i64 %one, %not\n  %rest = and i64 %y", "put": "xor i64 %y, %new"}, lambda x, y: x | y),
+    ({"of": "81"}, lambda x, y: y | 81),
+    ({"put": "add i64 %y, %one"}, None),
     ({"of": "%y"}, None),  # not the same x in each round
-], ids=["whole", "from", "before", "bits", "early", "when", "xor", "itself"])
+], ids=["whole", "from", "before", "bits", "early", "when", "xor", "clear", "or by xor", "number", "add", "itself"])
 def test_copy_bit_by_bit(change, wanted):
     parts = {"start": 1, "of": "%rcx", "put": "or i64 %y, %one", "ends": "%next, 0", "result": "put"} | change
     ir, changed = adders.copies(COPY.format(**parts), "sub_1000")

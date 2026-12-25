@@ -483,7 +483,7 @@ def simplify(ir, name):
         if m := DEFINITION.match(line):
             where[m[1]] = where["%chain." + m[1][1:]] = block
         m = DEFINITION.match(line)
-        if m is None or m[2].startswith(("getelementptr", "icmp", "phi")) or " call i64 (...) " in line or m[2].startswith("trunc"):
+        if m is None or m[2].startswith(("getelementptr", "icmp", "phi", "select")) or " call i64 (...) " in line or m[2].startswith("trunc"):
             wanted += re.findall(r"\bi(?:8|16|32|64) (%[\w.$-]+)", line) + re.findall(r"\[ (%[\w.$-]+), %", line if re.search(r" phi i(8|16|32|64) ", line) else "")
             wanted += re.findall(r" icmp .*, (%[\w.$-]+)$", line)
     # An address: a base and a sum that is spread over a chain of getelementptr.
