@@ -1216,6 +1216,10 @@ class Function:
         """The IR of one block, up to and including its terminator."""
         block = self.resolver.block(leader)
         machine = Segment(self.image)
+        if not block.insns:  # no code, of a jump that resolve found a target too many of
+            self.call("unexpected_end")
+            self.emit("unreachable")
+            return
         last = block.insns[-1]
         if self.frame is not None:
             self.frame.start(leader)

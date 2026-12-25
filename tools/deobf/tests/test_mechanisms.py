@@ -10,7 +10,7 @@ from support import Program, function
 from test_read import SIMPLE
 from triton import MemoryAccess
 
-from deobf import analysis, lift, resolve
+from deobf import analysis, lift, read, resolve
 from deobf.image import Image
 from deobf.resolver import PATIENT_TIMEOUT, Clock, OutOfTime, Resolver
 from deobf.semantics import FLAGS, GENERAL, STACK, XMM, Machine
@@ -627,3 +627,26 @@ def test_what_follows_a_search_stops_too(tmp_path, jobs):
     resolver.clock = Clock(1e-9)
     resolver.finish(exact=True, conditions=True, jobs=jobs)  # with several processes it waited for ever
     assert resolver.out_of_time
+
+
+def test_a_target_that_is_no_code(program):
+    """The solver can leave a jump a target too many, which need not be code."""
+    p = program(function("f", """
+ push rbx
+ sub rsp, 0x20
+ and ecx, 1
+ lea rax, [rip + there]
+ lea rdx, [rip + data]
+ test ecx, ecx
+ cmovne rax, rdx
+ jmp rax
+there: mov eax, 5
+ add rsp, 0x20
+ pop rbx
+ ret
+data: .byte 0x06, 0x06, 0x06, 0x06"""))
+    found = p.resolve("f")
+    assert found["jumps"], found
+    assert "@unexpected_end(" in p.lifted("f")
+    read.read(p.image, p.jumps, found, p.symbols["f"], {})
+    assert p.runs_as_lifted("f", arguments=lambda rng: {"rcx": 2}) == ([], 6)

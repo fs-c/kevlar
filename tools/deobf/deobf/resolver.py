@@ -1200,6 +1200,8 @@ class Resolver:
         """The Facts at the end of a block, from those at its start. Looked up where nothing that
         they depend on has changed: each round looks at all blocks, and few of them change."""
         insns = self.block(leader).insns
+        if not insns:  # no code: a jump has a target too many
+            return self.facts[leader]
         effects = tuple(
             self.call_effects(leader, position, insn)
             for position, insn in enumerate(insns)
