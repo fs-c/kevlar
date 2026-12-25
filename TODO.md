@@ -3,24 +3,6 @@
 Requirements collected from long-running driver workloads. Keep the emulator generic: no driver
 names, RVAs, process IDs or scenario data in `src/` or core tests.
 
-## Acute
-
-- Where the wall time of long runs goes, from `perf` over a 180 s run of one workload that scans
-  thread IDs with `PsLookupThreadByThreadId` (25-70M calls a run): 55% is the translated guest
-  code. Kernel function calls cost ~110 ns each through an import and ~170 ns through ntoskrnl's
-  export table (`OnSysModExec`), ~3% of the run. The coverage block hook took 17% (23% of the
-  throughput) before blocks counted their own executions. The profile is older than the patches
-  that made guest code about twice as fast (no call after every memory access, SSE integer
-  instructions of the host), so the shares are different now.
-- Startup is not the TCG buffer: with the workload above, one run at a time, 128 MiB and 1 GiB
-  both reach the end of `DriverEntry` after 21.3-21.4 s and run the same number of lookups
-  (31.6-31.8M in 90 s); 128 MiB never fills. Earlier runs that took 40-70 s shared the machine
-  with other runs and builds. Startup is the driver's own work.
-- What is left is mostly the guest's code. Overheads of the emulation that could still go: the
-  lookup of the next block after indirect jumps, computing flags, the helpers for SSE floating
-  point, variable shifts and `psadbw`, and the per-call `StubEntry` copy and `Stats::RecordCall`
-  string and maps (~1-2%).
-
 ## Notes / "Nice to Have"
 
 ### Devices
