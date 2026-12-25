@@ -57,6 +57,7 @@ class Reader(lift.Function):
         self.trusted = self.convention = True
         self.looking = False  # for feedback, which needs to know what is on top of the stack at an open jump
         self.pointers, self.tails, self.site_of_jump = {}, {}, None  # what pointers() and left_to() found in the IR before
+        self.partly = {}  # {site of a jump that is taken to go only where it is known to: how many places}
         self.returns = []  # the sites of `ret` with an address that resolve does not know
         self.results = self.own_results()  # the registers it gives results in, if it has a convention of its own
 
@@ -358,6 +359,19 @@ class Reader(lift.Function):
                 return None
         return sorted(out) if not (own and out) else None
 
+    def compare_targets(self, target, targets, site):
+        """Goes to the known targets of a jump that is partial, as to all: that it could go elsewhere is
+        said in the heading. The comparison would be taken for one of a hash of what is left over, that
+        never holds, and all code behind it be dropped."""
+        if self.looking or self.jumps["jumps"].get(hex(site), {}).get("status") != "partial":
+            super().compare_targets(target, targets, site)
+            return
+        self.partly[site] = len(targets)
+        if len(targets) == 1:
+            self.emit(f"br label %b_{targets[0]:x}")
+        else:
+            self.emit(f"switch i64 {target}, label %unknown [ {' '.join(f'i64 {self.image.base + t}, label %b_{t:x}' for t in targets)} ]")
+
     def terminate(self, leader, block, machine, last):
         self.site_of_jump = block.site
         known = self.jumps["jumps"].get(hex(block.site)) if block.kind != "ret" or self.resolver.has_result(leader) else None
@@ -598,6 +612,8 @@ def assumptions(entry, reader, ir, presumed):
         out.append((f"tests in {len(blocks)} blocks fail: they are of a hash of what a register or the stack is left with (a rule of thumb)", blocks))
     if sites := [hex(site) for site in reader.jumps.get("tried", ()) if site in {reader.resolver.blocks[leader].site for leader in reader.jumps_here()}]:
         out.append((f"{len(sites)} jumps go only where they went for the values tried of what the address is computed from", sites))
+    if reader.partly:
+        out.append((f"{len(reader.partly)} jumps go only where they are known to: along some ways, or in the runs that `feedback --ran` got", [hex(site) for site in sorted(reader.partly)]))
     if junk.RESULT in presumed:
         out.append(("the result is one byte, and what is above it is what a register is left with", []))
     if re.search(r"call i64 \(\.\.\.\) @", ir):

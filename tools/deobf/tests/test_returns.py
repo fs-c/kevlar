@@ -6,7 +6,7 @@ import json
 import pytest
 from support import function
 
-from deobf import abi, analysis, lift
+from deobf import abi, analysis, lift, read
 from deobf.remembered import Remembered
 from deobf.resolver import Clock, Resolver
 from deobf.semantics import CALLEE_SAVED
@@ -65,6 +65,16 @@ def test_the_way_that_proves_a_target_is_kept(program):
     assert p.targets(p.resolve("f"), "site") == ({"there"}, "partial")
     ir = p.lifted("f")
     assert "@jump_unresolved(" in ir and f"label %b_{p.symbols['there']:x}" in ir
+
+
+def test_read_goes_on_where_a_jump_is_known_to_go(program):
+    """And says so. What feedback finds is the same, but it also has to see where else the jump could go."""
+    p = program(function("f", "test ecx, ecx\n je .Lother\n lea r8, [rip + there]\n jmp site\n.Lother: mov r8, rdx\nsite: jmp r8\nthere: mov eax, 77\n ret"))
+    jumps, f = p.resolve("f"), p.symbols["f"]
+    reader, ir, presumed = read.read(p.image, p.jumps, jumps, f, {})
+    assert "@jump_unresolved(" not in ir and "77" in ir
+    assert "1 jumps go only where they are known to: along some ways, or in the runs that `feedback --ran` got" in read.heading(f, reader, ir, presumed)
+    assert "@jump_unresolved(" in read.read(p.image, p.jumps, jumps, f, {}, looking=True)[1]
 
 
 def test_nothing_is_proved_past_a_jump_that_is_not_known(program):

@@ -296,5 +296,8 @@ def main(argv=None):
     except (OSError, ValueError, pefile.PEFormatError) as error:
         print(error, file=sys.stderr)
         return 2
-    print(f"still finding targets after {args.rounds} rounds")
+    if args.rounds:
+        print(f"still finding targets after {args.rounds} rounds")
+    elif left := still_open(image, args.output, args.rva):
+        print(f"left open: {' '.join(map(hex, left))}")
     return 1

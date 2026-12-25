@@ -159,7 +159,7 @@ each call of one what that rests on, and for `read`.
 | `pointer`                   | a tail call through a pointer that is kept in a global or an object, was given as an argument, or that a call returned |
 | `not code`                  | the only value it can have is outside the driver's code          |
 | `depends on unknown values` | the targets depend on values from before the paths it looked at  |
-| `partial`                   | it goes to one of these targets, or to a place that is not known: some ways into the block prove them (or `feedback` found them), and `lift` compares the address with them |
+| `partial`                   | it goes to one of these targets, or to a place that is not known: some ways into the block prove them (or `feedback` found them), and `lift` compares the address with them. `read` takes them to be all, and says so |
 | `solver gave up`            | the solver timed out (`--timeout`, in ms)                        |
 
 `--json FILE` writes the jumps, the calls, the conditional jumps that always go one way and the
