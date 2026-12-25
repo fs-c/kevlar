@@ -69,3 +69,10 @@ def test_all_that_a_value_comes_to_by_the_ways_into_its_block():
     expressions = linear.Expressions(lines, lambda v: True)
     assert linear.outcomes(expressions, "%where", lambda v: v % 1000 == 0, {"%x": "b", "%y": "b"}) == {1000, 3000}
     assert not expressions.taken
+
+
+def test_a_value_of_a_loop_does_not_come_to_a_few():
+    lines = """  %x = phi i64 [ 1000, %first ], [ %next, %b ]
+  %next = add i64 %x, 1000
+  %where = mul i64 %x, 3""".splitlines()
+    assert linear.outcomes(linear.Expressions(lines, lambda v: True), "%where", lambda v: v % 1000 == 0, {"%x": "b"}) is None

@@ -724,7 +724,7 @@ def outcomes(expressions, x, fine, homes):
         for source in next(iter(ways.values())):
             expressions.taken = {**was, **{v: way[source] for v, way in ways.items()}}
             expressions.parsed = {v: p for v, p in expressions.parsed.items() if v not in ways}
-            some = outcomes(expressions, x, fine, {v: b for v, b in homes.items() if b != block}) if not any(v in expressions.order(way[source])[1] for v, way in ways.items()) else None
+            some = outcomes(expressions, x, fine, {v: b for v, b in homes.items() if b != block}) if not any(v in itertools.chain(*expressions.order(way[source])) for v, way in ways.items()) else None
             every = None if some is None else every | some
             if every is None or len(every) > MOST_OUTCOMES:
                 every = None
