@@ -61,7 +61,8 @@ def tests(ir, name, presumed, spare=()):
             questions.add(m[1])
             out.append(line)
             continue
-        if failing and (m[2] == "eq") in (tried := {bool(x) for x in everywhere.outcomes(m[1], set(everywhere.order(m[1])[1]) - hashes.meaningless(m[1], deep=True))}):
+        never = failing and (found and found[0] != "is" or asked[m[1]].never())
+        if never and (m[2] == "eq") in (tried := {bool(x) for x in everywhere.outcomes(m[1], set(everywhere.order(m[1])[1]) - hashes.meaningless(m[1], deep=True))}):
             if len(tried) == 1:
                 out.append(f"  {m[1]} = xor i1 false, {str(tried.pop()).lower()}")
                 changed += 1
@@ -139,7 +140,8 @@ def of_left_over(expressions, hashes, home, a, b):
             return (value(a, values | given) - value(b, values | given)) % 2**64
 
         tries = [expressions.values(inputs, rng) for _ in range(TRIES)]
-        if all(len({result(plain, left) for left in tries}) == 1 for plain in tries) and len({result(plain, tries[0]) for plain in tries}) > 1:
+        any_ = [{v: rng.getrandbits(64) % 2 ** expressions.width_of(v) for v in inputs} for _ in range(TRIES)]  # what is left over is no small number
+        if all(len({result(plain, left) for left in any_}) == 1 for plain in tries) and len({result(plain, tries[0]) for plain in tries}) > 1:
             return False
     return True
 
@@ -217,6 +219,10 @@ class Way:
 
     def fails(self):
         return any(w.fails() for w in self.ways.values()) if self.ways else self.question.result() == [[]]
+
+    def never(self):
+        """Whether it fails whichever way its block is come to."""
+        return all(w.never() for w in self.ways.values()) if self.ways else self.fails()
 
     def write(self, prefix, out, starts, ends):
         """The i1 of it; adds what computes it to out, or to the ends of the blocks that it comes from."""

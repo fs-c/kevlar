@@ -189,7 +189,16 @@ class Expressions:
         if m := CAST.match(e):
             return int(m[2]) if m[1] != "trunc" else int(m[4])
         m = re.match(r"(?:phi|load) i(\d+)\b", e)
-        return int(m[1]) if m else 64
+        return max(self.width_of_way(w, int(m[1])) for w in ways) if m and (ways := re.findall(r"\[ (.+?), %", e)) else int(m[1]) if m else 64
+
+    def width_of_way(self, w, n):
+        """The bits that what comes into a phi of n bits may have set."""
+        if re.fullmatch(r"\d+", w):
+            return max(int(w).bit_length(), 1)
+        e = self.definitions.get(w, "")
+        if m := re.match(r"(?:and i\d+ \S+, |tail call i\d+ @llvm\.umin\.i\d+\(i\d+ \S+, i\d+ )(\d+)", e):
+            return max(int(m[1]).bit_length(), 1)
+        return int(m[1]) if (m := re.match(r"zext (?:nneg )?i(\d+) ", e)) else n
 
     def choices(self, v, seen=()):
         """The values of an input that is one of a few constants, also by way of other inputs."""
@@ -288,7 +297,7 @@ class Expressions:
             if STACK in self.definitions.get(v, ""):  # an address of a stack: aligned, and large
                 given[v] = 0xFFFFF80000000008 + (rng.getrandbits(40) << 4)
                 continue
-            given[v] = rng.choice(few) % 2**n if few else rng.getrandbits(rng.choice((n, n, min(n, 16), min(n, 8))))
+            given[v] = rng.choice(few) % 2**n if few else rng.getrandbits(rng.choice((n, n, min(n, 16), min(n, 8), min(n, 4))))
             if v in self.bounds and (most := self.most(v)) is not None:
                 given[v] %= most + 1
         return given
@@ -428,7 +437,7 @@ class Expressions:
                 other = self.flipped(v, *values, rng, cut)
                 if other is None:
                     return None
-                rows = [{w: rng.getrandbits(self.width_of(w)) for w in inputs} for _ in range(8)]
+                rows = [self.values(inputs, rng) for _ in range(8)]
                 out += [{**row, **other} for row in rows]
         return out
 
@@ -516,7 +525,7 @@ class Expressions:
                 operations, inputs = self.order(root)
                 orders = {v: self.order(v, inputs) for v in phis}
                 inputs = sorted({*inputs, *(w for _, more in orders.values() for w in more)})
-                rows = [{v: rng.getrandbits(self.width_of(v)) for v in inputs} for _ in range(BY_WAYS)]
+                rows = [self.values(inputs, rng) for _ in range(BY_WAYS)]
                 if len(inputs) > MOST_INPUTS or (more := self.turned(operations, inputs, rows)) is None:
                     return None
                 tried += [(self.value(operations, root, row), {v: self.value(o, v, row) for v, (o, _) in orders.items()}) for row in rows + more]
@@ -877,14 +886,15 @@ def mask(expressions, v, n, ends, term, new, cut=()):
 
     def also(x):
         """Whether it is so, too, where comparisons on the way are what they seldom are."""
-        turned = expressions.turned(operations, inputs, [{w: rng.getrandbits(expressions.width_of(w)) for w in inputs} for _ in range(TRIALS)], cut)
-        return turned is not None and all(expressions.value(operations, v, row) % 2**n == (row[x] & bits) ^ flip for row in turned)
+        tried = [expressions.values(inputs, rng) for _ in range(TRIALS)]
+        turned = expressions.turned(operations, inputs, tried, cut)
+        return turned is not None and all(expressions.value(operations, v, row) % 2**n == (row[x] & bits) ^ flip for row in tried + turned)
 
     if 1 < len(inputs) <= 4 and len(operations) >= LEAST_FEW and ends:  # all but one may cancel out
         counts = [w for w in inputs if expressions.depends(v, [w])]
         if len(counts) == 1 and expressions.width_of(counts[0]) == n:
             x, others = counts[0], [w for w in inputs if w != counts[0]]
-            at = lambda a: expressions.value(operations, v, {x: a, **{w: rng.getrandbits(expressions.width_of(w)) for w in others}}) % 2**n
+            at = lambda a: expressions.value(operations, v, {x: a, **expressions.values(others, rng)}) % 2**n
             flip = at(0)
             bits = at(2**n - 1) ^ flip
             if all(at(a) == (a & bits) ^ flip for a in [*(1 << k for k in range(n)), *(rng.getrandbits(n) for _ in range(TRIALS))]) and also(x):

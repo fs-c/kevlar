@@ -1388,3 +1388,30 @@ def test_expressions_compile_to_what_they_are():
         for _ in range(50):
             given = {v: rng.choice((rng.getrandbits(64), rng.getrandbits(3), 2**64 - 1 - rng.getrandbits(3))) % 2 ** (1 if v == "%c" else int(v[2:])) for v in inputs}
             assert compiled(*(given[v] for v in inputs)) == expressions.value(operations, f"%v{k}", given), (e, given)
+
+
+def test_a_bit_that_is_cleared_stays_cleared():
+    """From 0x1d9c8: random numbers of 32 bits hardly ever are the number of a bit, and the text had x for this."""
+    lines = """  %k = phi i32 [ 0, %a ], [ %next, %b ]
+  %next = and i32 %n, 7
+  %x = load i8, ptr %p
+  %x4 = zext i8 %x to i32
+  %up = xor i32 %k, 7
+  %by = lshr i32 %x4, %up
+  %set = trunc i32 %by to i1
+  %bit = ashr exact i32 -128, %k
+  %bit1 = trunc nsw i32 %bit to i8
+  %less = add i8 %x, %bit1
+  %most = select i1 %set, i8 %less, i8 -1
+  %out = and i8 %most, %x""".splitlines()
+    expressions = linear.Expressions(lines, lambda v: True)
+    assert expressions.width("%k") == 3
+    assert expressions.sum("%out") is None
+
+
+def test_a_bit_by_its_number(program):
+    body = "mov ecx, ecx\n and ecx, 7\n mov eax, 0x80\n shr al, cl\n and al, dl\n movzx eax, al\n ret"
+    p = program(function("f", body))
+    text = p.shown("f")
+    assert "0x80 >> " in text and "-0x80" not in text, text
+    same(p, "f")

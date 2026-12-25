@@ -960,7 +960,8 @@ class Printer:
             cast = f"(s{op.type[1:]})" if op.extra in ("ashr", "sdiv", "srem") else ""
             if op.extra == "shl" and op.type == "i64" and (re.fullmatch(r"\d+", a) and int(a) < 2**32 or a in self.inline and (of := self.ops[a]).kind == "zext" and of.extra == "i1"):
                 cast = "(u64)"  # C shifts a small number, or what a comparison gives, in 32 bits
-            return f"{cast}{self.text(a, 11 if cast else binds, op.type)} {sign} {self.text(b, binds + 1, op.type, op.extra not in ('and', 'or', 'xor'))}", binds
+            unsigned = op.extra in ("lshr", "udiv", "urem")  # -0x80 >> n is another number than 0x80 >> n
+            return f"{cast}{self.text(a, 11 if cast else binds, op.type, not unsigned)} {sign} {self.text(b, binds + 1, op.type, not unsigned and op.extra not in ('and', 'or', 'xor'))}", binds
         return f"/* {op.extra} */", ATOM
 
     def status(self, v):
