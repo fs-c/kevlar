@@ -2,6 +2,7 @@
 
 import itertools
 import re
+import types
 
 import pytest
 
@@ -44,6 +45,14 @@ def decided(body, returns):
 def test_point_of_a_hash(compared, want):
     out, presumed = decided(HASH.replace("%x", "%rcx") + f"  %z = icmp eq i64 %i, {compared - 2**64 if compared >> 63 else compared}\n  %y = zext i1 %z to i64\n  %r = add i64 %rcx, %y\n", "ret i64 %r")  # used also, or it is taken for no argument
     assert want in out if want else "ret i64 %rcx" in out and presumed
+
+
+def test_two_values_that_are_compared_can_be_equal():
+    """No two small numbers are, where one is xored with a constant."""
+    lines = {"%a": f"xor i64 %rcx, {0x1D3C5B7A99E8D7C6}", "%b": "add i64 %rdx, 12"}
+    question = searched.Question(types.SimpleNamespace(definitions=lines), "%a", "%b", 64)
+    searched.answer([question])
+    assert question.never is None and question.result() is None
 
 
 @pytest.mark.parametrize("wanted", [6, 0x5A4D, None])

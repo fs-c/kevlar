@@ -135,6 +135,25 @@ def test_which_branches_are_presumed(program, tmp_path, load, value, presumed):
     assert bool(json.loads(out.read_text(encoding="utf-8"))["presumed_blocks"]) == presumed
 
 
+RELATIONS = {
+    "with a constant": ("mov bx, 0x44f1\n xor bx, dx\n cmp word ptr [rcx], bx", False),
+    "a sum": ("mov ebx, 0x7a3c91d5\n add ebx, edx\n cmp dword ptr [rcx], ebx", False),
+    "of 64 bits": ("mov rbx, 0x1d3c5b7a99e8d7c6\n xor rbx, rdx\n sub rbx, [rcx]", False),
+    "hashes": (f"mov rax, [rcx]\n {HASHED}\n mov rbx, rax\n mov rax, rdx\n {HASHED}\n mov r11, 0x6b43a9b5f1e2d3c7\n xor rax, r11\n or rax, rbx", True),
+}
+
+
+@pytest.mark.parametrize("compared, presumed", RELATIONS.values(), ids=RELATIONS)
+def test_a_comparison_of_two_values_is_not_presumed(program, tmp_path, compared, presumed):
+    """0x384c compares a number that it read with one that a register has, xored with a constant: no small
+    numbers are such a pair, but each number has one that fits."""
+    p = program(function("f", f"push rbx\n {compared}\nsite:\n je 2f\n xor eax, eax\n pop rbx\n ret\n2:\n mov eax, 1\n pop rbx\n ret"))
+    p.resolve("f")
+    out = tmp_path / "points.json"
+    assert points.main(["--multi", "--bits", "20", "--multi-bits", "20", "-o", str(out), str(p.path), str(p.jumps)]) == 0
+    assert bool(json.loads(out.read_text(encoding="utf-8"))["presumed_blocks"]) == presumed
+
+
 def test_what_there_is_no_time_for_stays_two_way(program, tmp_path, capsys):
     p = program(function("f", f"mov rax, rcx\n {HASHED}\n mov r11, {hashed(0x9EA0EA4650820D07)}\n cmp rax, r11\nsite:\n je 2f\n xor eax, eax\n ret\n2:\n mov eax, 1\n ret"))
     p.resolve("f")

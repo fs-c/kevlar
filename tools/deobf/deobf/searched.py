@@ -190,6 +190,7 @@ class Question:
                 except predicates.Unsolved:
                     c = None
                 if c:
+                    self.asked = node, value, inputs
                     rng = random.Random(1)
                     tries = [[rng.getrandbits(w) for w in widths] for _ in range(points.SAMPLES)] + [[v & predicates.mask(w) for w in widths] for v in (0, 1, -1)]
                     return {"c": c, "target": value, "widths": widths, "result_width": expr.width(node), "domain": domain,
@@ -202,6 +203,8 @@ class Question:
         node, value, inputs = self.open.pop(0)
         if hits and self.of_upper_bits(node) is not None:
             self.found.append(None)  # the bits below are not compared: it is no one number
+        elif not hits and points.relates(self.expression.expr, *self.asked):
+            self.found.append(None)
         elif not hits:
             self.never = " and ".join(self.expression.names[i][0] for i in inputs)
         elif len(hits) <= MOST and len(inputs) == 1 and (self.hashes(node) or self.expression.expr.width(node) >= LEAST_WIDTH):

@@ -60,6 +60,7 @@ from .semantics import STACK, test_node
 SAMPLES = 8  # random inputs on which the C has to compute what Expr does
 MAX_HITS = 4  # inputs found per conjunct and thread
 MAX_INPUTS = 8
+RELATED = 6  # values of the other inputs for which relates() looks for one that fits
 MIN_BITS = 6  # of each input wider than a byte, below which a conjunct is not searched
 
 
@@ -142,6 +143,28 @@ def meant(expr, part, value):
     return next((x for x in numbers if not hashed.patternless(str(x), 64)), None) if len(numbers) <= MAX_HITS else None
 
 
+def relates(expr, part, value, inputs):
+    """Whether a conjunct of several inputs only compares them, as `a == b ^ 0xf678`: that has a solution
+    for whatever the others are, but none where all are small. One with a hash looks for values of its own."""
+    if len(inputs) < 2 or any(expr.nodes[n][0] == "mul" for n in expr.symbolic_nodes(part)):
+        return False
+    rng = random.Random(1)
+    tries = [{i: rng.getrandbits(expr.width(i)) for i in inputs} for _ in range(RELATED)]
+    return any(all(solution(expr, part, value, i, given) is not None for given in tries) for i in inputs)
+
+
+def solution(expr, part, value, unknown, given):
+    """A number for one input with which a conjunct holds, the others being given, or None: from its
+    lowest bit up, as sums and bitwise operations have no way from a higher bit to a lower one."""
+    width, some = expr.width(part), [0]
+    if not width:  # a truth value
+        return None
+    for bit in range(expr.width(unknown)):
+        wrong = (2 << min(bit, width - 1)) - 1
+        some = [x for low in some for x in (low, low | 1 << bit) if not (expr.evaluate(part, given | {unknown: x}) ^ value) & wrong][:MAX_HITS]
+    return next((x for x in some if expr.evaluate(part, given | {unknown: x}) == value), None)
+
+
 def examine(resolver, leader):
     """What the condition of a block's branch or computed jump splits into: a dict, or None."""
     found = condition(resolver, leader)
@@ -194,7 +217,7 @@ def examine(resolver, leader):
                 xs = [[0, 1, predicates.mask(w)][number - SAMPLES] & predicates.mask(w) for w in widths]
             samples.append((xs, expr.evaluate(part, dict(zip(inputs, xs)))))
         entry.update(target=value, widths=widths, result_width=expr.width(part), samples=samples,
-                     free_bits=max(expr.width(part), 1) - bin(known).count("1"),
+                     free_bits=max(expr.width(part), 1) - bin(known).count("1"), relates=relates(expr, part, value, inputs),
                      hash=any(expr.nodes[n][0] == "mul" for n in expr.symbolic_nodes(part)), meant=meant(expr, part, value) if len(inputs) == 1 else None)
         conjuncts.append(entry)
     return {
@@ -613,12 +636,12 @@ def main(argv=None):
         if not searched:
             counts["no conjunct searched"] += 1
             continue
-        never = [c for c in searched if not found_for[c["key"]] and c["meant"] is None]
+        never = [c for c in searched if not found_for[c["key"]] and c["meant"] is None and not c["relates"]]
         described = []
         for c in searched:
             xs = found_for[c["key"]]
             show = (lambda t: hex(t[0])) if len(c["inputs"]) == 1 else (lambda t: "(" + ", ".join(hex(x) for x in t) + ")")
-            text = " ".join(show(t) for t in xs[:6]) + (" ..." if len(xs) > 6 else "") if xs else "none" if c["meant"] is None else f"{c['meant']:#x}, which is no random number"
+            text = " ".join(show(t) for t in xs[:6]) + (" ..." if len(xs) > 6 else "") if xs else "one for each value of the others" if c["relates"] else "none" if c["meant"] is None else f"{c['meant']:#x}, which is no random number"
             if xs and c["hash"] and c["free_bits"] <= args.bits + 8:
                 # A hash of so few bits matches some values in the domain by chance.
                 text += f" (compares {c['free_bits']} bits: may be chance)"
