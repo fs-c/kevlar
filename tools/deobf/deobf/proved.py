@@ -133,7 +133,7 @@ def prove(expressions, v, cases=None, left=MOST_CASES, budget=None):
     if found and not found[1] or not left or budget[0] < 0:
         return found
     compared = [w for w in whole.operations if equal(expressions, w, 1) or equal(expressions, w, 0)]  # these say the most
-    for w in compared + whole.operations:
+    for w in (*compared, *whole.operations):
         if w == v or w in (cases or ()) or not expressions.definitions[w].startswith("icmp") or whole.expr.is_const(whole.nodes[w]):
             continue
         value = linear(whole.expr, whole.nodes[w])
@@ -201,7 +201,7 @@ def has_all(expressions, e):
     for x, bits in ((m[2], m[3]), (m[3], m[2])) if m else ():
         for low in (w for w in expressions.order(bits)[0] if expressions.definitions[w] == f"trunc i{m[1]} {x} to i8"):
             operations, inputs = expressions.order(bits, (low,))
-            if inputs == [low] and not any(expressions.value(operations, bits, {low: v}) & ~v for v in range(256)):
+            if inputs == (low,) and not any(expressions.value(operations, bits, {low: v}) & ~v for v in range(256)):
                 return [f"add i{m[1]} {x}, 0"]
     return None
 

@@ -1,0 +1,109 @@
+"""What Expressions remembers has to be as it would be found anew: after a definition changes, and while
+something else is assumed of a value."""
+
+import itertools
+import random
+
+import pytest
+
+from deobf import linear, tables
+
+LINES = """\
+  %a = load i64, ptr %p, align 8
+  %b = load i64, ptr %q, align 8
+  %n = trunc i64 %b to i8
+  %w = sext i8 %n to i64
+  %s = ashr i64 %a, 3
+  %x = xor i64 %s, %w
+  %c = icmp slt i64 %x, -5
+  %m = select i1 %c, i64 %x, i64 %a
+  %f = call i64 @llvm.fshl.i64(i64 %m, i64 %b, i64 7)
+  %u = call i64 @llvm.smin.i64(i64 %f, i64 %w)
+  %r = sub i64 %u, %a
+  %phi = phi i64 [ %a, %one ], [ 9, %two ]
+  %of = add i64 %phi, %b
+  %few = phi i64 [ 4, %one ], [ -1, %two ]""".splitlines()
+
+
+def test_a_value_is_the_same_once_it_is_compiled():
+    expressions = linear.Expressions(LINES, lambda v: True)
+    operations, inputs = expressions.order("%r")
+    rng = random.Random(7)
+    for _ in range(3 * linear.OFTEN):
+        given = {v: rng.choice((0, 1, 2**63, 2**64 - 1, rng.getrandbits(64), rng.getrandbits(8))) for v in inputs}
+        every = expressions.values_by(operations, given)
+        assert expressions.value(operations, "%r", given) == every["%r"]
+        assert expressions.values_of(operations, given) == every
+    assert expressions.often(operations, "%r") and expressions.often(operations, None)
+
+
+def test_what_is_assumed_ends():
+    expressions = linear.Expressions(LINES)
+    before = expressions.order("%of")
+    assert before == (("%of",), ("%b", "%phi"))
+    for _ in range(2):
+        with expressions.assume({"%phi": "%a"}):
+            assert expressions.order("%of") == (("%phi", "%of"), ("%b", "%a"))
+            assert expressions.value(*[expressions.order("%of")[0]], "%of", {"%a": 5, "%b": 3}) == 8
+            with expressions.assume({"%phi": "9"}):
+                assert expressions.value(expressions.order("%of")[0], "%of", {"%b": 3}) == 12
+            assert expressions.value(expressions.order("%of")[0], "%of", {"%a": 5, "%b": 3}) == 8
+        assert expressions.order("%of") == before
+    with pytest.raises(ValueError), expressions.assume({"%phi": "9"}):
+        raise ValueError
+    assert expressions.order("%of") == before and not expressions.taken
+
+
+def test_comparisons_that_are_set_free_are_inputs_meanwhile():
+    expressions = linear.Expressions(LINES)
+    before = expressions.order("%m")
+    assert "%c" in before[0]
+    expressions.set_free({"%c"})
+    assert "%c" in expressions.order("%m")[1]
+    expressions.set_free(set())
+    assert expressions.order("%m") == before
+
+
+def test_a_definition_that_changes_is_looked_at_again():
+    expressions = linear.Expressions(LINES)
+    assert (expressions.width("%few"), expressions.choices("%few")) == (64, [4, -1])
+    assert expressions.order("%new") == ((), ("%new",)) and expressions.width("%new") == 64
+    expressions.definitions["%few"] = "zext i8 %n to i64"
+    assert (expressions.width("%few"), expressions.choices("%few")) == (8, None)
+    del expressions.parsed["%new"]
+    expressions.definitions["%new"] = "add i64 %a, 1"
+    assert expressions.order("%new") == (("%new",), ("%a",))
+
+
+def test_the_smallest_tree_gives_the_table():
+    def at(node, values):
+        return node if not isinstance(node, tuple) else at(node[1] if values[node[0]] else node[2], values)
+
+    rng = random.Random(3)
+    for count in (0, 1, 3, 5):
+        for few in (1, 2, 4):
+            table = {values: rng.randrange(few) for values in itertools.product((0, 1), repeat=count)}
+            node = tables.tree(table, count)
+            assert all(at(node, values) == result for values, result in table.items())
+    chosen = {values: 7 if values[2] else 1 for values in itertools.product((0, 1), repeat=4)}
+    assert tables.tree(chosen, 4) == (2, 7, 1)
+
+
+def test_equations_that_have_a_solution():
+    rng = random.Random(4)
+    for bits, count in itertools.product((1, 8, 64), (1, 2, 6)):
+        for even in (1, 8):  # numbers with no inverse
+            factors = [rng.getrandbits(bits) for _ in range(count)]
+            rows = [[rng.getrandbits(bits) * even for _ in factors] for _ in range(count + linear.SPARE)]
+            rows = [[*row, sum(map(int.__mul__, row, factors)) % 2**bits] for row in rows]
+            assert linear.solvable(rows, bits)
+    assert linear.solvable([[2, 6], [4, 12]], 8) and not linear.solvable([[2, 5], [4, 10]], 8)  # 2 * x is not 5
+    assert not linear.solvable([[1, 0, 1], [0, 1, 1], [1, 1, 3]], 8)
+
+
+def test_values_that_can_be_no_sum_are_not_tried_with_others():
+    lines = [*LINES, "  %sum = add i64 %w, %a", "  %twice = mul i64 %sum, 6", "  %square = mul i64 %a, %w"]
+    expressions = linear.Expressions(lines)
+    assert expressions.small("%twice") == expressions.small("%square") == ["%w"]
+    assert list(expressions.chosen("%twice", ["%w"])) == [("%w",)] and expressions.sum("%twice", ("%w",)) == (0, {"%a": 6, "%w": 6})
+    assert not list(expressions.chosen("%square", ["%w"])) and expressions.sum("%square", ("%w",)) is None

@@ -9,6 +9,7 @@ all values that were tried: a test, and no proof. So it is only for conditions o
 products that mix its bits, and of single bits, for each case: of another value, or of a hash, a part that holds for few would go unseen.
 """
 
+import bisect
 import itertools
 import random
 import re
@@ -30,6 +31,7 @@ def cuts(expressions, root):
     """[(the only value that a condition is computed from, but for single bits, operations from it on,
     those bits)], the farthest first."""
     out, seen, level = [], {root}, [root]
+    every = [(w, [o for o in expressions.parse(w)[1] if o.startswith("%")]) for w in expressions.order(root)[0]]
     while level and len(seen) < NEAR:
         below = []
         for v in level:
@@ -40,14 +42,14 @@ def cuts(expressions, root):
         level = below
         for v in below:
             if expressions.width_of(v) in (8, 16, 32, 64):
-                operations, bits = [], []
-                for w in expressions.order(root, (v,))[0]:
-                    of = [o for o in expressions.parse(w)[1] if o.startswith("%")]
-                    if any(o == v or o in operations for o in of):
+                operations, bits, on = [], [], {v}  # on: v, and what is computed from it
+                for w, of in every:
+                    if not on.isdisjoint(of):
                         operations.append(w)
-                        bits += [o for o in of if o != v and o not in operations and o not in bits]
-                    if len(operations) > MOST or len(bits) > BITS and not set(bits) <= set(operations):
-                        break
+                        on.add(w)
+                        bits += [o for o in of if o not in on and o not in bits]
+                        if len(operations) > MOST or len(bits) > BITS:
+                            break
                 else:
                     enough = len(operations) > (LEAST if bits else 1)
                     if enough and operations[-1] == root and all(is_bit(expressions, o) for o in bits) and not any(mixes(expressions.definitions[w]) for w in operations):
@@ -117,7 +119,7 @@ def asked(expressions, root, v, n, operations, bits):
     """[what asks() says of the low n bits of a value, for each case of the single bits], or None."""
     whole, rng, cases = expressions.width_of(v), random.Random(3), []
     order = sorted(tried(expressions, operations, n, random.Random(1)))
-    value = expressions.compiled(operations, root, [v, *bits])
+    value, values = (expressions.compiled(operations, root, [v, *bits], each) for each in (False, True))
 
     def holds(x):
         # What is above the part must not matter. With one number above each, it did not show for a mask that
@@ -129,9 +131,20 @@ def asked(expressions, root, v, n, operations, bits):
             raise Above
         return some.pop()
 
+    def hold(numbers):
+        """holds() of many."""
+        if n == whole:
+            return values(numbers, *known)
+        drawn = [(rng.getrandbits(whole), 1 << rng.randrange(n, whole)) for _ in numbers]
+        first = values(numbers, *known)
+        for above in ([2**whole - 1] * len(drawn), *zip(*drawn)):
+            if values([x | a >> n << n for x, a in zip(numbers, above)], *known) != first:
+                raise Above
+        return first
+
     try:
         for known in itertools.product((0, 1), repeat=len(bits)):
-            cases.append(asks(holds, order, n))
+            cases.append(asks(holds, hold, order, n))
             if cases[-1] is None:
                 return None
     except Above:
@@ -139,39 +152,40 @@ def asked(expressions, root, v, n, operations, bits):
     return cases
 
 
-def asks(holds, order, n):
+def asks(holds, hold, order, n):
     """("in", numbers, whether it is so for these), or an operator of icmp with one, or "range" with the
-    first and the one after the last, or None where it is none of these: of a condition, by the numbers to try."""
-    results = {x: holds(x) for x in (range(2**n) if n <= 16 else order)}
-    order = sorted(results)
-    true, false = [x for x in order if results[x]], [x for x in order if not results[x]]
+    first and the one after the last, or None where it is none of these: of a condition, by the numbers to
+    try. holds: whether it is so for a number; hold: for each of a list."""
+    order = list(range(2**n)) if n <= 16 else order
+    results = hold(order)
+    true, false = [x for x, so in zip(order, results) if so], [x for x, so in zip(order, results) if not so]
     # A number that was tried can stand for many that were not: `(u32)x == 5` is so for 5 and 2**32 more.
     fits = lambda says, numbers: all(holds(x) == says(x) for x in related(numbers, n, random.Random(2)))
     for some, positive in ((true, True), (false, False)):
         if len(some) <= FEW and fits(lambda x: (x in some) == positive, some):
             return "in", some, positive
+    negative = bisect.bisect_left(order, 2 ** (n - 1))  # where these start, which come first with a sign
     for sign in ("u", "s"):
         value = (lambda x: to_signed(x, n)) if sign == "s" else (lambda x: x)
-        line = sorted(order, key=value)
-        changes = [k for k in range(1, len(line)) if results[line[k]] != results[line[k - 1]]]
+        line, so = (order[negative:] + order[:negative], results[negative:] + results[:negative]) if sign == "s" else (order, results)
+        changes = [k for k, (one, other) in enumerate(itertools.pairwise(so), 1) if one != other]
         if len(changes) == 1:
-            low, high = line[changes[0] - 1], line[changes[0]]
-            first, low, high = results[low], value(low), value(high)
+            first, low, high = so[changes[0] - 1], value(line[changes[0] - 1]), value(line[changes[0]])
             while high - low > 1:
                 middle = (low + high) // 2
                 low, high = (middle, high) if holds(middle % 2**n) == first else (low, middle)
             if fits(lambda x: (value(x) < high) == bool(first), [low % 2**n, high % 2**n]):
                 return sign + "lt", [high % 2**n], bool(first)
-    changes = [k for k in range(1, len(order)) if results[order[k]] != results[order[k - 1]]]
+    changes = [k for k, (one, other) in enumerate(itertools.pairwise(results), 1) if one != other]
     if len(changes) == 2:
         ends = []
         for k in changes:
             low, high = order[k - 1], order[k]
             while high - low > 1:
                 middle = (low + high) // 2
-                low, high = (middle, high) if holds(middle) == results[order[k - 1]] else (low, middle)
+                low, high = (middle, high) if holds(middle) == results[k - 1] else (low, middle)
             ends.append(high)
-        inside = bool(results[order[changes[0]]])
+        inside = bool(results[changes[0]])
         if fits(lambda x: (ends[0] <= x < ends[1]) == inside, [*ends, ends[0] - 1, ends[1] - 1]):
             return "range", ends, inside
     return None

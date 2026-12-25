@@ -14,6 +14,7 @@ are arithmetic in the lift, such as the highest bit of ((a - b ^ a) & (a ^ b)) ^
 """
 
 import collections
+import contextlib
 import functools
 import itertools
 import math
@@ -24,6 +25,8 @@ from .locals import DEFINITION, SERIAL, Addresses, split_function
 from .semantics import GENERAL
 
 TRIALS = 200
+SPARE = 12  # equations more than there are factors, which show that there is no solution
+OFTEN = 8  # times that a value is asked for, from which on it is worth to make a function of it
 SOLVED = 8  # values for each comparison that is made to hold
 LEAST = 4  # operations that an expression has to have for this to look at it
 LEAST_NARROW = 6  # and one of less than 64 bits
@@ -90,6 +93,23 @@ def bounded(lines):
     return dict(out)
 
 
+def solvable(rows, n):
+    """Whether there are factors with which each row, but for its last number, adds up to that, in n bits."""
+    ones, rows = 2**n - 1, [[v & 2**n - 1 for v in row] for row in rows]
+    while rows:
+        # What has the fewest factors of two divides all others.
+        least, at, column = min(((v & -v or 2**n), k, c) for k, row in enumerate(rows) for c, v in enumerate(row[:-1]))
+        pivot = rows.pop(at)
+        if least > ones:  # nothing is left on the left
+            return not pivot[-1] and not any(row[-1] for row in rows)
+        if pivot[-1] % least:
+            return False
+        inverse = pow(pivot[column] // least, -1, 2**n)
+        pivot = [v * inverse & ones for v in pivot]
+        rows = [[a - row[column] // least * b & ones for a, b in zip(row, pivot)] if row[column] else row for row in rows]
+    return True
+
+
 PYTHON = {
     "add": "{0} + {1} & {all}", "sub": "{0} - {1} & {all}", "mul": "{0} * {1} & {all}", "and": "{0} & {1}", "or": "{0} | {1}", "xor": "{0} ^ {1}",
     "shl": "({0} << {1} & {all} if {1} < {n} else 0)", "lshr": "({0} >> {1} if {1} < {n} else 0)", "ashr": "(({0} ^ {sign}) - {sign} >> min({1}, {n} - 1)) & {all}",
@@ -111,10 +131,33 @@ def defined(text, **others):
 function = functools.lru_cache(20000)(defined)  # steps ask for the same of an expression again and again
 
 
+class Definitions(dict):
+    """{value: what it is defined as}, which tells what remembers something of these when one changes."""
+
+    def __init__(self, items, changed):
+        super().__init__(items)
+        self.changed = changed
+
+    def __setitem__(self, v, e):
+        super().__setitem__(v, e)
+        self.changed()
+
+    def __delitem__(self, v):
+        super().__delitem__(v)
+        self.changed()
+
+
 class Expressions:
+    """What the values of a function are computed from.
+
+    Steps ask for the same of a value many times, so order(), width(), choices() and values() remember it. What
+    they say depends on the definitions, and order() on what is assumed too: assume() and set_free() change that.
+    """
+
     def __init__(self, lines, evaluated=None):
         """evaluated: whether to go into a comparison, given its name."""
-        self.definitions = dict(m.groups() for line in lines if (m := DEFINITION.match(line)))
+        self.orders, self.widths, self.few, self.drawn, self.needs, self.uses, self.fixed, self.others = {}, {}, {}, {}, {}, {}, set(), {}
+        self.definitions = Definitions((m.groups() for line in lines if (m := DEFINITION.match(line))), self.forget)
         self.evaluated = evaluated or (lambda v: v not in self.free)
         self.free = set()  # comparisons that count as inputs, which are 0 or 1
         self.turning = {}  # {phi of a loop: (where it starts, what each turn adds)}, computed from that and how many turns
@@ -123,6 +166,28 @@ class Expressions:
         self.taken = {}  # {phi: the way that it is taken to come from}
         self.taken_width = None  # of those that are no phis
         self.parsed = {}
+        self.last = None, None, None  # (the orders when it was asked for, the value, what every() gave)
+        self.texts = {}  # {value: (what it is parsed as, its text() for that)}
+
+    def forget(self):
+        for remembered in (self.orders, self.widths, self.few, self.drawn, self.needs, self.uses, self.fixed, self.others):
+            remembered.clear()
+
+    @contextlib.contextmanager
+    def assume(self, taken=None, width=None, turning=None):
+        """What `taken` (of so many bits, if they are no phis) and `turning` are meanwhile, in place of what they were."""
+        was = self.taken, self.taken_width, self.turning, self.orders, self.uses, self.fixed, self.others, self.needs
+        of = {*self.taken, *self.turning, *(taken or ()), *(turning or ())}  # what is parsed as something else
+        kept = {v: self.parsed.pop(v) for v in of if v in self.parsed}
+        self.taken, self.taken_width, self.turning, self.orders, self.uses, self.fixed, self.others = taken or {}, width, turning or {}, {}, {}, set(), {}
+        self.needs = {v: need for v, need in self.needs.items() if v not in of}
+        try:
+            yield
+        finally:
+            for v in of:
+                self.parsed.pop(v, None)
+            self.parsed.update(kept)
+            self.taken, self.taken_width, self.turning, self.orders, self.uses, self.fixed, self.others, self.needs = was
 
     def parse(self, v):
         """(what gives the value from those of its operands, operands, width), or None for an input."""
@@ -156,20 +221,27 @@ class Expressions:
 
     def order(self, root, inputs=()):
         """What a value is computed from, operands first: (operations, inputs)."""
-        operations, found, seen, stack = [], [], set(), [(root, False)]
+        key = root, frozenset(inputs)
+        if key not in self.orders:
+            self.orders[key] = self.ordered(*key)
+        return self.orders[key]
+
+    def ordered(self, root, inputs):
+        operations, found, seen, stack = [], [], set(), [root] if root.startswith("%") else []
         while stack:
-            v, done = stack.pop()
-            if done:
-                operations.append(v)
-            elif v.startswith("%") and v not in seen:
+            v = stack.pop()
+            if v is None:  # all that the one before it needs is there
+                operations.append(stack.pop())
+            elif v not in seen:
                 seen.add(v)
-                parsed = None if v in inputs and v != root else self.parse(v)
-                if parsed is None:
+                if v not in self.needs:
+                    parsed = self.parse(v)
+                    self.needs[v] = parsed and [o for o in parsed[1] if o.startswith("%")]
+                if self.needs[v] is None or v in inputs and v != root:
                     found.append(v)
                 else:
-                    stack.append((v, True))
-                    stack += [(o, False) for o in parsed[1]]
-        return operations, found
+                    stack += [v, None, *self.needs[v]]
+        return tuple(operations), tuple(found)
 
     def shape(self, root):
         """(what a value is computed from, whatever the names are, the values in the order of that)"""
@@ -177,12 +249,17 @@ class Expressions:
         names = {v: f"%{number}" for number, v in enumerate((*inputs, *operations))}
         text = [f"{self.width(v)} {self.most(v)} {self.choices(v)} {STACK in self.definitions.get(v, '')}" for v in inputs]
         for v in operations:
-            e = f"chain {self.parsed[v][1]}" if v.startswith("%chain.") else self.definitions[v]
+            e = f"chain {self.parsed[v][1]}" if v.startswith("%chain.") else f"taken {self.parse(v)[2]} {self.taken[v]}" if v in self.taken else self.definitions[v]
             text.append(re.sub(r"%[\w.$-]+", lambda m: names.get(m[0], m[0]), e))
         return "\n".join(text), list(names)
 
     def width(self, v):
         """The bits that an input may have set."""
+        if v not in self.widths:
+            self.widths[v] = self.width_by(v)
+        return self.widths[v]
+
+    def width_by(self, v):
         e = self.definitions.get(v, "")
         if e.startswith("icmp"):
             return 1
@@ -200,14 +277,19 @@ class Expressions:
             return max(int(m[1]).bit_length(), 1)
         return int(m[1]) if (m := re.match(r"zext (?:nneg )?i(\d+) ", e)) else n
 
-    def choices(self, v, seen=()):
+    def choices(self, v):
         """The values of an input that is one of a few constants, also by way of other inputs."""
+        if v not in self.few:
+            self.few[v] = self.choices_by(v)
+        return self.few[v]
+
+    def choices_by(self, v, seen=()):
         e, out = self.definitions.get(v, ""), []
         parts = re.findall(r"\[ (.+?), %", e) if e.startswith("phi") else re.findall(r", i\d+ ([^\s,]+)", e) if seen and e.startswith("select") else None
         if parts is None:
             return None
         for part in parts:
-            found = [int(part)] if re.fullmatch(r"-?\d+", part) else [] if part == v or part in seen else self.choices(part, (*seen, v))
+            found = [int(part)] if re.fullmatch(r"-?\d+", part) else [] if part == v or part in seen else self.choices_by(part, (*seen, v))
             if found is None:
                 return None
             out += found
@@ -232,22 +314,49 @@ class Expressions:
         return f"{prefix}.w"
 
     def value(self, operations, root, given):
-        return self.values_of(operations, given)[root]
+        of = self.often(operations, root)
+        return of[1](*[given[v] for v in of[0]]) if of else self.values_by(operations, given)[root]
 
-    def compiled(self, operations, root, inputs):
+    def often(self, operations, wanted):
+        """(inputs, compiled() for these) of what was asked for OFTEN times, else None."""
+        key = tuple(operations), wanted
+        use = self.uses.get(key, 0)
+        if use == OFTEN:
+            known = set(key[0])
+            inputs = tuple(dict.fromkeys(o for v in key[0] for o in self.parse(v)[1] if o.startswith("%") and o not in known))
+            use = inputs, self.compiled(key[0], key[0] if wanted is None else wanted, inputs)
+        self.uses[key] = use + 1 if isinstance(use, int) else use
+        return None if isinstance(use, int) else use
+
+    def compiled(self, operations, root, inputs, each=False):
         """value() as a function of the values of inputs, in that order: worth it for many of them.
-        With a tuple of roots, it gives their values as one."""
+        With a tuple of roots, it gives their values as one; with each, it takes a list of values for the first
+        input, and gives one of results."""
         names, lines, others = {v: f"x{k}" for k, v in enumerate(inputs)}, [], {}
         for number, v in enumerate(operations):
-            f, operands, n, wide = self.parse(v)
-            of = [names[o] if o.startswith("%") else str({"true": 1, "false": 0}[o] if o in ("true", "false") else int(o) % 2**wide) for o in operands]
+            text, of = self.text(v)
             names[v] = f"v{number}"
-            if (text := self.in_python(v, of, n, wide)) is None:
-                text, others[f"f{number}"] = f"f{number}({', '.join(of)}) & {2**n - 1}", f
-            lines.append(f"    v{number} = {text}")
+            if text is None:
+                f, _, n, _ = self.parse(v)
+                text, others[f"f{number}"] = f"f{number}({', '.join(['{}'] * len(of))}) & {2**n - 1}", f
+            lines.append(f"    v{number} = {text.format(*[names.get(o, o) for o in of])}")
         result = names[root] if isinstance(root, str) else f"({''.join(f'{names[v]}, ' for v in root)})"
-        text = "\n".join([f"def function({', '.join(f'x{k}' for k in range(len(inputs)))}):", *lines, f"    return {result}"])
+        given = [f"x{k}" for k in range(len(inputs))]
+        if each:
+            lines = ["    out = []", "    for x0 in every:", *(f"    {line}" for line in lines), f"        out.append({result})"]
+            given[0], result = "every", "out"
+        text = "\n".join([f"def function({', '.join(given)}):", *lines, f"    return {result}"])
         return defined(text, **others) if others else function(text)
+
+    def text(self, v):
+        """(in_python() of an operation, with a place for each operand, or None; the operands: values, and numbers as they are written)"""
+        parsed = self.parse(v)
+        if (known := self.texts.get(v)) and known[0] is parsed:
+            return known[1:]
+        _, operands, n, wide = parsed
+        of = [o if o.startswith("%") else str({"true": 1, "false": 0}[o] if o in ("true", "false") else int(o) % 2**wide) for o in operands]
+        self.texts[v] = parsed, self.in_python(v, [f"{{{k}}}" for k in range(len(of))], n, wide), of
+        return self.texts[v][1:]
 
     def in_python(self, v, of, n, wide):
         """The operation of parse(v), of operands of `wide` bits that are written already, in n bits. None for one that a step made up."""
@@ -278,6 +387,10 @@ class Expressions:
         return f"{kind[1:]}({', '.join(of)})" if kind[0] == "u" else f"{kind[1:]}({', '.join(f'{o} ^ {sign}' for o in of)}) ^ {sign}"
 
     def values_of(self, operations, given):
+        of = self.often(operations, None)
+        return {**given, **dict(zip(operations, of[1](*[given[v] for v in of[0]])))} if of else self.values_by(operations, given)
+
+    def values_by(self, operations, given):
         values = dict(given)
         for v in operations:
             f, operands, n, wide = self.parse(v)
@@ -291,16 +404,20 @@ class Expressions:
 
     def values(self, inputs, rng):
         """Random values that the inputs may have."""
-        given = {}
-        for v in inputs:
-            n, few = self.width(v), self.choices(v)
-            if STACK in self.definitions.get(v, ""):  # an address of a stack: aligned, and large
-                given[v] = 0xFFFFF80000000008 + (rng.getrandbits(40) << 4)
-                continue
-            given[v] = rng.choice(few) % 2**n if few else rng.getrandbits(rng.choice((n, n, min(n, 16), min(n, 8), min(n, 4))))
-            if v in self.bounds and (most := self.most(v)) is not None:
-                given[v] %= most + 1
-        return given
+        key = tuple(inputs), self.at
+        if key not in self.drawn:
+            self.drawn[key] = [(v, *self.drawn_from(v)) for v in key[0]]
+        return {v: draw(rng, of) for v, draw, of in self.drawn[key]}
+
+    def drawn_from(self, v):
+        """(how to draw a value of an input, what from)"""
+        if STACK in self.definitions.get(v, ""):  # an address of a stack: aligned, and large
+            return (lambda rng, _: 0xFFFFF80000000008 + (rng.getrandbits(40) << 4)), None
+        n, few, most = self.width(v), self.choices(v), self.most(v)
+        draw, of = lambda rng, few: rng.choice(few), few and [k % 2**n for k in few]
+        if not few:
+            draw, of = lambda rng, widths: rng.getrandbits(rng.choice(widths)), (n, n, min(n, 16), min(n, 8), min(n, 4))
+        return (draw, of) if most is None else (lambda rng, of: draw(rng, of) % (most + 1), of)
 
     def always(self, root):
         """The value of a condition, if all values tried of what it is computed from give the same."""
@@ -338,6 +455,19 @@ class Expressions:
                                 return out
         return out
 
+    def every(self, root, derived):
+        """What gives the values of a value, of comparisons on the way and of `derived` ones, by those of its
+        inputs. sum() asks for the same with many choices of the latter, so it is made for all that small() has."""
+        if self.last[0] is not self.orders or self.last[1] != root or not set(derived) <= self.last[2].names.keys():
+            operations, inputs = self.order(root)
+            wanted = dict.fromkeys((root, *(v for v in operations if self.definitions.get(v, "").startswith("icmp")), *derived, *(self.small(root) if derived else ())))
+            more = itertools.chain(operations, *(self.order(v)[0] for v in derived))
+            value = self.compiled(list(dict.fromkeys(more)), tuple(wanted), inputs)
+            known = functools.lru_cache(None)(lambda row: value(*row))
+            known.names = {v: k for k, v in enumerate(wanted)}
+            self.last = self.orders, root, known
+        return self.last[2]
+
     def sum(self, root, derived=()):
         """(constant, {value: factor}) if a value is that sum for all values tried, else None.
         The values are inputs, or `derived` ones, which stand for the inputs that they come from."""
@@ -348,16 +478,16 @@ class Expressions:
         rng, zero, all_ = random.Random(1), {v: 0 for v in found}, 2 ** self.width_of(root)
         tests = [v for v in operations if self.definitions.get(v, "").startswith("icmp")]
         if not orders and len(found) > 1 and not any(self.choices(v) or v in self.bounds or STACK in self.definitions.get(v, "") for v in found):
-            value = self.compiled(operations, root, found)  # most values are none, and this shows it at once
             one, other = ([rng.getrandbits(max(self.width(v) - 1, 0)) for v in found] for _ in range(2))
-            if (value(*one) + value(*other) - value(*map(int.__add__, one, other)) - value(*(0 for _ in found))) % all_:
+            value = lambda given: self.value(operations, root, dict(zip(found, given)))  # not worth compiled()
+            if (value(one) + value(other) - value(map(int.__add__, one, other)) - value(zero.values())) % all_:  # most are none, and this shows it at once
                 return None
-        wanted = (root, *orders, *tests)
-        every = self.compiled(list(dict.fromkeys(itertools.chain(operations, *(o[0] for o in orders.values())))), wanted, found)
+        every = self.every(root, derived)
+        names = every.names
 
         def at(given):
-            result, *others = every(*(given[v] for v in found))
-            return result, {**given, **dict(zip(orders, others))}
+            row = every(tuple(given[v] for v in found))
+            return row[0], {**given, **{v: row[names[v]] for v in orders}}
 
         start, values = at(zero)
         factors = {v: (at({**zero, v: 1})[0] - start) % all_ for v in found if not any(v in o[1] for o in orders.values())}
@@ -374,12 +504,12 @@ class Expressions:
         compared = {v: set() for v in tests}
         for number in range(TRIALS):
             given = self.values(found, rng)
-            result, *others = every(*(given[v] for v in found))
-            values = {**given, **dict(zip(orders, others))}
+            row = every(tuple(given.values()))
+            result, values = row[0], {**given, **{v: row[names[v]] for v in orders}}
             if result != (constant + sum(factors[v] * values[v] for v in factors)) % all_:
                 return None
-            for seen, value in zip(compared.values(), others[len(orders):]):
-                seen.add(value)
+            for v, seen in compared.items():
+                seen.add(row[names[v]])
         same = set()
         for v, seen in compared.items():
             if len(seen) == 1 and not self.settled(v):
@@ -396,6 +526,27 @@ class Expressions:
             self.set_free(set())
             return again and self.sum_of_kept(again, (constant, {v: f for v, f in factors.items() if f}))
         return constant, {v: f for v, f in factors.items() if f}
+
+    def chosen(self, root, small):
+        """What sum() may find a value to be of, next to its inputs: one or two of these."""
+        if small and self.may_be_sum(root, tuple(small)):
+            yield from ((s,) for s in small)
+            yield from itertools.combinations(small, 2)
+
+    def may_be_sum(self, root, derived):
+        """Whether a value can be a sum of its inputs and of some `derived` ones, for some of its values: if
+        not, sum() finds none for any choice of these. The factors are the solution of linear equations, one for
+        each of these values; there mostly is none for the lowest bits alone, which takes little to see."""
+        inputs, n, rng = self.order(root)[1], self.width_of(root), random.Random(2)
+        if not inputs or len(inputs) > MOST_INPUTS:
+            return False
+        every = self.every(root, derived)
+        rows = []
+        for _ in range(len(inputs) + len(derived) + 1 + SPARE):
+            given = tuple(self.values(inputs, rng).values())
+            row = every(given)
+            rows.append([1, *given, *(row[every.names[v]] for v in derived), row[0]])
+        return solvable(rows, 1) and (n == 1 or solvable(rows, n))
 
     def settled(self, v):
         """Whether a comparison that came out the same for all values tried is taken to do so always. One of
@@ -443,6 +594,8 @@ class Expressions:
 
     def flipped(self, v, value, rng, cut=()):
         """Values of the inputs of a comparison that make it differ from a value, or None."""
+        if (key := (v, value, frozenset(cut), frozenset(self.free))) in self.fixed:  # which many sums that it is part of ask for
+            return None
         operations, inputs = self.order(v, cut)
         numbers = {int(c) for w in operations for c in re.findall(r"(?<![\w%.])-?\d+(?![\w.])", self.definitions[w])}
         special = sorted({m + by for k in (0, 2**63, *numbers) for m in (k, -k) for by in (-2, -1, 0, 1, 2)})
@@ -456,6 +609,7 @@ class Expressions:
                 whole = self.compiled(operations, v, inputs)
             if (self.value(operations, v, given) if number < 8 else whole(*(given[w] for w in inputs))) != value:
                 return given
+        self.fixed.add(key)
         return None
 
     def depends(self, v, on):
@@ -485,12 +639,8 @@ class Expressions:
         """sum(), of the variables of a loop and with what they start at."""
         if not (turning := self.turns(root)) or len(turning) > 3:
             return None
-        self.parsed = {v: p for v, p in self.parsed.items() if v not in turning}
-        self.turning = turning
-        found = self.sum(root, tuple(turning))
-        self.parsed = {v: p for v, p in self.parsed.items() if v not in turning}
-        self.turning = {}
-        return found
+        with self.assume(turning=turning):
+            return self.sum(root, tuple(turning))
 
     def written(self, root, constant, factors):
         """Whether a value is computed as this sum already, in as few operations as that takes."""
@@ -518,16 +668,30 @@ class Expressions:
     def bits_by_ways(self, root, equal):
         """(phi, mask, flipped) if a value is `phi & mask ^ flipped` whichever way that phi comes from.
         equal: {block: {value: the number that it is there}}"""
-        n, merged, tried = self.width_of(root), self.merged_in(root), []
+        n, merged = self.width_of(root), self.merged_in(root)
         phis = [v for those in (merged or {}).values() for v in those if self.width(v) == n]
         if not phis or not any(e.startswith(("and ", "or ", "xor ")) for v in self.order(root)[0] if (e := self.definitions.get(v, ""))):
             return None
-        rng = random.Random(1)
-        try:
-            for sources in itertools.product(*(sorted(sources) for _, sources in merged)):
-                self.taken = {v: number for source in sources for v, number in equal.get(source, {}).items()}
-                self.taken |= {v: ways[source] for those, source in zip(merged.values(), sources) for v, ways in those.items()}
-                self.parsed = {v: p for v, p in self.parsed.items() if v not in self.taken}
+        ways = []
+        for sources in itertools.product(*(sorted(sources) for _, sources in merged)):
+            taken = {v: number for source in sources for v, number in equal.get(source, {}).items()}
+            ways.append(taken | {v: ways[source] for those, source in zip(merged.values(), sources) for v, ways in those.items()})
+        key = [n]
+        for taken in ways:
+            with self.assume(taken):
+                for v in (root, *phis):
+                    text, names = self.shape(v)
+                    key.append((text, *((names.index(w) if w in names else -1) for w in phis), *(self.width_of(w) for w in self.order(v)[1])))
+        if (key := tuple(key)) not in BITS:
+            found = self.bits_of(root, n, phis, ways)
+            BITS[key] = found and (phis.index(found[0]), *found[1:])
+        return BITS[key] and (phis[BITS[key][0]], *BITS[key][1:])
+
+    def bits_of(self, root, n, phis, ways):
+        """bits_by_ways(), for all the ways that there are: what is taken for each."""
+        rng, tried = random.Random(1), []
+        for taken in ways:
+            with self.assume(taken):
                 operations, inputs = self.order(root)
                 orders = {v: self.order(v, inputs) for v in phis}
                 inputs = sorted({*inputs, *(w for _, more in orders.values() for w in more)})
@@ -535,9 +699,6 @@ class Expressions:
                 if len(inputs) > MOST_INPUTS or (more := self.turned(operations, inputs, rows)) is None:
                     return None
                 tried += [(self.value(operations, root, row), {v: self.value(o, v, row) for v, (o, _) in orders.items()}) for row in rows + more]
-        finally:
-            self.parsed = {v: p for v, p in self.parsed.items() if v not in self.taken}
-            self.taken = {}
         for v in phis:
             (first, start), ones, changes, differs = tried[0], 2**n - 1, 0, 0
             for result, values in tried:
@@ -553,25 +714,23 @@ class Expressions:
         if not merged:
             return None
         found, here = None, {*operations, *inputs}
-        try:
-            for sources in itertools.product(*(sorted(sources) for _, sources in merged)):
-                self.taken = {v: ways[source] for those, source in zip(merged.values(), sources) for v, ways in those.items()}
-                self.parsed = {v: p for v, p in self.parsed.items() if v not in self.taken}
+        for sources in itertools.product(*(sorted(sources) for _, sources in merged)):
+            with self.assume({v: ways[source] for those, source in zip(merged.values(), sources) for v, ways in those.items()}):
                 small = [s for s in self.small(root) if s in here]
-                every = itertools.chain([()], ((s,) for s in small), itertools.combinations(small, 2))
+                every = itertools.chain([()], self.chosen(root, small))
                 result = self.sum(root, found[1]) if found else next(((r, d) for d in every if (r := self.sum(root, d))), None)
                 if not result or found and result != found[0]:
                     return None
                 found = found or result
-        finally:
-            self.parsed = {v: p for v, p in self.parsed.items() if v not in self.taken}
-            self.taken = {}
         return found[0]  # of values that every way into a block has, and so the block
 
     def set_free(self, comparisons):
         for v in self.free | comparisons:
             self.parsed.pop(v, None)
+            self.needs.pop(v, None)
+        self.others[frozenset(self.free)] = self.orders, self.uses  # sum() soon goes back to these
         self.free = self.free | comparisons if comparisons else set()
+        self.orders, self.uses = self.others.get(frozenset(self.free), ({}, {}))
 
     def sum_of_kept(self, one, other):
         return one if one == other else None
@@ -622,6 +781,8 @@ class Expressions:
         return next((("umin" if pick is min else "umax", inputs[0], k) for k in numbers[1:-1] for pick in (min, max) if fits(pick, k)), None)
 
 
+BITS = {}  # {shape of an expression, for each way that its phis come from: what bits_of() found, with the number of the phi}
+MASKS = {}  # {(shape of an expression, ...): the lines that masks() has for it, with numbers for its values}
 SUMS = {}  # {shape of an expression: the sum that it is, of the numbers of its values, or None}
 
 
@@ -671,7 +832,7 @@ def simplify(ir, name):
             continue
         SUMS[shape] = None
         small = expressions.small(v)
-        for derived in itertools.chain([()], ((s,) for s in small), itertools.combinations(small, 2), ((s,) for s in expressions.alike(v))):
+        for derived in itertools.chain([()], expressions.chosen(v, small), ((s,) for s in expressions.alike(v))):
             result = expressions.sum(v, derived)
             if result and len(result[1]) + 1 < len(expressions.order(v, derived)[0]):
                 found[v] = result
@@ -810,12 +971,9 @@ def under(ir, name):
         if arm.startswith("%") and arm != v and (order := expressions.order(arm))[0] and v in {*order[0], *order[1]} and expressions.sum(arm) is None:
             shape, names = expressions.shape(arm)
             if (key := (shape, names.index(v), test[4])) not in UNDER:
-                expressions.parsed.pop(v, None)
-                expressions.taken, expressions.taken_width = {v: test[4]}, int(test[2])
-                order = expressions.order(arm)
-                found = {expressions.value(order[0], arm, given) for given in telling(expressions, arm)}
-                expressions.taken, expressions.taken_width = {}, None
-                expressions.parsed.pop(v, None)
+                with expressions.assume({v: test[4]}, int(test[2])):
+                    order = expressions.order(arm)
+                    found = {expressions.value(order[0], arm, given) for given in telling(expressions, arm)}
                 UNDER[key] = found.pop() if len(found) == 1 else None
             if UNDER[key] is not None:
                 number = str(to_signed(UNDER[key], int(m[5])))
@@ -877,9 +1035,15 @@ def masks(ir, name):
         if not m or expressions.parse(m[1]) is None:
             continue
         new = f"{tag}.{changed}"
-        made = mask(expressions, m[1], int(m[3]), m[1] in ends, m[2] in ("add", "sub"), new)
-        if not made and m[2] in ("or", "add") and len(expressions.order(m[1])[0]) > LEAST_BITWISE:
-            made = next(filter(None, (mask(expressions, m[1], int(m[3]), False, False, new, cut) for cut in cuts(expressions, m[1], int(m[3])))), None)
+        shape, names = expressions.shape(m[1])
+        key = shape, tuple(expressions.width_of(v) for v in expressions.order(m[1])[1]), m[1] in ends
+        if key not in MASKS:
+            made = mask(expressions, m[1], int(m[3]), m[1] in ends, m[2] in ("add", "sub"), "NEW")
+            if not made and m[2] in ("or", "add") and len(expressions.order(m[1])[0]) > LEAST_BITWISE:
+                made = next(filter(None, (mask(expressions, m[1], int(m[3]), False, False, "NEW", cut) for cut in cuts(expressions, m[1], int(m[3])))), None)
+            numbers = {v: f"%<{number}>" for number, v in enumerate(names)}
+            MASKS[key] = made and [re.sub(r"%[\w.$-]+", lambda m: numbers.get(m[0], m[0]), text) for text in made]
+        made = MASKS[key] and [re.sub(r"%<(\d+)>|(?<=%bits|%mask)NEW", lambda m: names[int(m[1])] if m[1] else new, text) for text in MASKS[key]]
         if not made and m[2] and m[1] in ends and len(expressions.order(m[1])[0]) >= LEAST_BITWISE and (found := expressions.bits_by_ways(m[1], equal)):
             v, bits, flip = found
             n = int(m[3])
@@ -1002,17 +1166,14 @@ def outcomes(expressions, x, fine, homes):
     blocks = collections.Counter(homes[v] for v in inputs if v in homes)
     for block, _ in blocks.most_common():
         ways = {v: {source: w for w, source in re.findall(r"\[ (.+?), %([\w.$-]+) \]", expressions.definitions[v])} for v in inputs if homes.get(v) == block}
-        every, was = set(), expressions.taken
+        every = set()
         for source in next(iter(ways.values())):
-            expressions.taken = {**was, **{v: way[source] for v, way in ways.items()}}
-            expressions.parsed = {v: p for v, p in expressions.parsed.items() if v not in ways}
-            some = outcomes(expressions, x, fine, {v: b for v, b in homes.items() if b != block}) if not any(v in itertools.chain(*expressions.order(way[source])) for v, way in ways.items()) else None
+            with expressions.assume({**expressions.taken, **{v: way[source] for v, way in ways.items()}}):
+                some = outcomes(expressions, x, fine, {v: b for v, b in homes.items() if b != block}) if not any(v in itertools.chain(*expressions.order(way[source])) for v, way in ways.items()) else None
             every = None if some is None else every | some
             if every is None or len(every) > MOST_OUTCOMES:
                 every = None
                 break
-        expressions.taken = was
-        expressions.parsed = {v: p for v, p in expressions.parsed.items() if v not in ways}
         if every:
             return every
     return None

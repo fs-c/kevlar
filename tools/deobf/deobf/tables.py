@@ -8,6 +8,7 @@ with those conditions only that it changes with. This is exact: the conditions a
 independent, so that what is written also holds for combinations that never occur.
 """
 
+import functools
 import itertools
 import re
 
@@ -106,19 +107,22 @@ class Added:
 
 def tree(table, count):
     """A table as nested choices: a value, or (number of the condition, if it holds, if not)."""
-    if len(set(table.values())) == 1:
-        return next(iter(table.values()))
+    return smallest(tuple(range(count)), tuple(table[values] for values in itertools.product((0, 1), repeat=count)))[1]
+
+
+@functools.lru_cache(100_000)  # most parts of a table are reached in many orders
+def smallest(numbers, results):
+    """(size, tree) for the results for all values of these conditions, the last of which changes fastest."""
+    if len(set(results)) == 1:
+        return 0, results[0]
     best = None
-    for number in range(count):
-        halves = [{values: r for values, r in table.items() if values[number] == k} for k in (1, 0)]
-        if not halves[0] or not halves[1]:
-            continue
-        yes, no = (tree(half, count) for half in halves)
-        if yes == no:
+    for place, number in enumerate(numbers):
+        left, step = numbers[:place] + numbers[place + 1 :], len(results) >> place + 1
+        no, yes = (smallest(left, tuple(r for k, r in enumerate(results) if k // step % 2 == half)) for half in (0, 1))
+        if yes[1] == no[1]:
             return yes
-        found = number, yes, no
-        if best is None or size(found) < size(best):
-            best = found
+        if best is None or 1 + yes[0] + no[0] < best[0]:
+            best = 1 + yes[0] + no[0], (number, yes[1], no[1])
     return best
 
 
