@@ -109,6 +109,10 @@ def wanted(expressions, root):
     return None
 
 
+class Above(Exception):
+    """A condition of a part of a value changes with what is above the part."""
+
+
 def asked(expressions, root, v, n, operations, bits):
     """[what asks() says of the low n bits of a value, for each case of the single bits], or None."""
     whole, rng, cases = expressions.width_of(v), random.Random(3), []
@@ -116,15 +120,22 @@ def asked(expressions, root, v, n, operations, bits):
     value = expressions.compiled(operations, root, [v, *bits])
 
     def holds(x):
-        # What is above the part must not matter: it is another number each time.
-        if n < whole:
-            x |= rng.choice((0, 2**whole - 1, rng.getrandbits(whole), 1 << rng.randrange(n, whole))) >> n << n
-        return value(x, *known)
+        # What is above the part must not matter. With one number above each, it did not show for a mask that
+        # is 0 or -1: 0 was tried below a number, and 1 below 0.
+        if n == whole:
+            return value(x, *known)
+        some = {bool(value(x | above >> n << n, *known)) for above in (0, 2**whole - 1, rng.getrandbits(whole), 1 << rng.randrange(n, whole))}
+        if len(some) > 1:
+            raise Above
+        return some.pop()
 
-    for known in itertools.product((0, 1), repeat=len(bits)):
-        cases.append(asks(holds, order, n))
-        if cases[-1] is None:
-            return None
+    try:
+        for known in itertools.product((0, 1), repeat=len(bits)):
+            cases.append(asks(holds, order, n))
+            if cases[-1] is None:
+                return None
+    except Above:
+        return None
     return cases
 
 

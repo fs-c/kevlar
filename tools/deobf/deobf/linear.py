@@ -855,14 +855,23 @@ def condition(expressions, x):
     return found and (*found[:2], *(names[v] if isinstance(v, int) else v for v in found[2:]))
 
 
+def in_parts(expressions, inputs, rows):
+    """The rows of values with only a part of one of them, the rest 0: a test that is made in halves is of
+    both, but where values are random or 0, both halves are 0 or neither."""
+    return [{**given, v: given[v] >> k << k if above else given[v] % 2**k} for v in inputs if not expressions.choices(v)
+            for k in (8, 16, 32) if k < expressions.width_of(v) for above in (True, False) for given in rows]
+
+
 def telling(expressions, x):
     """Values for the inputs of a value: random ones, all numbers that it is computed with and their
-    neighbors, and some for each comparison in it that was the same for all of those."""
+    neighbors, parts of the random ones, and some for each comparison in it that was the same for all of those."""
     operations, inputs = expressions.order(x)
     rng = random.Random(1)
     rows, seen = [expressions.values(inputs, rng) for _ in range(TRIALS)], {v: set() for v in operations if v != x and expressions.width_of(v) == 1}
     numbers = {int(c) for v in operations for c in re.findall(r"(?<![\w%.])-?\d+(?![\w.])", expressions.definitions.get(v, ""))} | {0}
-    rows += [{**given, v: (k + by) % 2 ** expressions.width_of(v)} for v in inputs if not expressions.choices(v) for k in numbers for by in (-1, 0, 1) for given in rng.sample(rows, 2)]
+    whole = rows[:]
+    rows += [{**given, v: (k + by) % 2 ** expressions.width_of(v)} for v in inputs if not expressions.choices(v) for k in numbers for by in (-1, 0, 1) for given in rng.sample(whole, 2)]
+    rows += in_parts(expressions, inputs, rng.sample(whole, 2))
     for given in rows[:]:
         found = expressions.values_of(operations, given)
         for v, values in seen.items():
@@ -978,6 +987,7 @@ def comparison(expressions, x, n):
             given[v] = (rng.choice(few) if few else rng.choice((about, about, rng.choice(pool), rng.getrandbits(64))) + rng.randrange(-2, 3)) % 2 ** sized[v]
         rows.append(given)
     rows += [{**rows[k % NEAR], v: at % 2 ** sized[v]} for v in inputs if not expressions.choices(v) for k, at in enumerate(numbers)]
+    rows += in_parts(expressions, inputs, [{v: rng.getrandbits(sized[v]) for v in inputs} | {v: rng.choice(few) % 2 ** sized[v] for v in inputs if (few := expressions.choices(v))} for _ in range(4)])
     tried = len(rows)
     for number in itertools.count():
         if number == tried:  # what was the same so far, but need not be

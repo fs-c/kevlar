@@ -126,3 +126,16 @@ def test_compiled_is_the_same_as_value():
         for y in (0, 5, 2**64 - 3):
             given = {"%rcx": x, "%rdx": y}
             assert function(*[given[v] for v in inputs]) == e.value(operations, "%g", given)
+
+
+def test_a_part_that_what_is_above_matters_to():
+    """%m is 0 or -1, by the lowest bit of the value. Its lowest byte was looked at alone, each with another
+    number above, and the condition taken to compare it with 1, which it never is."""
+    body = """  %n = or i64 %rcx, -2
+  %m = add nsw i64 %n, 1
+  %a = and i64 %m, 6442461793
+  %b = and i64 %m, 6442461599
+  %c = xor i64 %b, 6442461599
+  %s = add nuw nsw i64 %c, %a
+  %z = icmp eq i64 %s, 6442461599"""
+    assert agrees(body, rewritten(body)[0], [0, 1, 2, 3, 2**64 - 1, 2**64 - 2])

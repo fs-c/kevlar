@@ -622,6 +622,35 @@ no:
     assert "ret i64 2" not in text and "load i32" in text, text
 
 
+def test_an_address_that_a_hash_of_an_argument_selects():
+    """What the address is put together with, and cancels out, is left over; what is hashed is not. The
+    test was taken to fail for the one."""
+    hashed_3 = (h := 3 * 0xE0D723F202B83A9D % 2**64) ^ h >> 30
+    body = f"""  %q = icmp eq i64 %rdx, 9
+  br i1 %q, label %one, label %two
+one:
+  %j = call i64 @at_entry.i64(i64 3)
+  %x = and i64 %rcx, 7
+  %p = mul i64 %x, {0xE0D723F202B83A9D - 2**64}
+  %s = lshr i64 %p, 30
+  %h = xor i64 %s, %p
+  %is = icmp eq i64 %h, {hashed_3 - (hashed_3 >> 63 << 64)}
+  %a = xor i64 %j, 6442456903
+  %b = xor i64 %j, 6442457374
+  %to = select i1 %is, i64 %a, i64 %b
+  %back = xor i64 %to, %j
+  br label %both
+two:
+  br label %both
+both:
+  %at = phi i64 [ %back, %one ], [ 6442457374, %two ]
+  %here = icmp eq i64 %at, 6442456903
+  %out = select i1 %here, i64 5, i64 %rdx"""
+    ir = "@ram = external global [0 x i8]\ndeclare i64 @at_entry.i64(i64)\n" + FUNCTION.format(body)
+    out, _ = junk.tests(ir, "sub_1000", presumed := {})
+    assert not presumed and "i64 5" in plugin.optimize(out, outline=False), presumed
+
+
 def test_sum_under_a_mask():
     """What asks whether a size is 4 or 8, next to a register that cancels out."""
     body = """  %a = or i64 %rcx, %r9
@@ -913,3 +942,34 @@ def test_arguments_on_the_stack_of_a_callee(program, callee, takes):
     p.resolve("f")
     ends, bad = check_read.check(p.image, p.directory / "f.json", p.resolve("f"), p.symbols["f"], 20, 1, p.directory)
     assert ends["same"] > 10 and not bad
+
+
+def test_what_a_copy_of_a_call_shows_is_known_of_the_call():
+    """LLVM peels a call off a loop, and only the copy shows that its argument is a buffer: the next attempt
+    has only the call. The callee was taken not to write there, and the caller read what nothing had set."""
+    doubts = locals.Doubts()
+    doubts.elsewhere("%v105880#4")
+    doubts.of_frame("%v105880.peel#4", -40)
+    doubts.of_frame("%v7.r", -8)  # was never in doubt
+    assert doubts.late == {"%v105880#4": -40}
+    assert [locals.first_name(n) for n in ("%v1.peel2.us", "%v1.le", "%v1.1.r", "%peel.1#0")] == ["%v1", "%v1", "%v1.1.r", "%peel.1#0"]
+
+
+def test_a_carry_that_is_tested_in_halves():
+    """Whether anything is left to carry, of 64 bits that were computed as two of 32. No value tried had one
+    half 0 alone, so that of the lower was taken to be the test, and the loop ended too early."""
+    halves = """  %both = and i64 %rcx, %rdx
+  %low = trunc i64 %both to i32
+  %l = zext i32 %low to i64
+  %l2 = shl nuw nsw i64 %l, 1
+  %up = lshr i64 %both, 32
+  %high = trunc nuw i64 %up to i32
+  %h = zext i32 %high to i64
+  %h2 = shl i64 %h, 33
+  %all = or disjoint i64 %h2, %l2
+  %c = icmp eq i64 %all, 0
+  %out = select i1 %c, i64 1, i64 2"""
+    out, _ = linear.comparisons(FUNCTION.format(halves), "sub_1000")
+    of = linear.Expressions(locals.split_function(out, "sub_1000")[1], lambda v: True)
+    for given, want in (((1 << 40, 1 << 40), 0), ((1, 1), 0), ((1 << 40, 1), 1)):
+        assert of.value(of.order("%c")[0], "%c", dict(zip(("%rcx", "%rdx"), given))) == want, out

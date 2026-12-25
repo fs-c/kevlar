@@ -26,6 +26,7 @@ from .linear import CAST, ICMP, INTRINSIC, OPERATION, SELECT
 
 BITS, SEVERAL = 32, 26  # as points --bits and --multi-bits
 MOST = points.MAX_HITS - 1  # values that are written out: the search stops at one more, so that there may be others
+TRIES = 16  # values for what a conjunct changes with
 LEAST_WIDTH = 48  # of what is compared: shorter ones are satisfied by chance
 CACHE = plugin.ROOT / ".build" / "searched"
 
@@ -153,6 +154,19 @@ class Question:
         """How many multiplications by large constants a conjunct has."""
         expr = self.expression.expr
         return sum(expr.nodes[n][0] == "mul" and any(expr.is_const(a) and 2**32 <= expr.value(a) for a in expr.nodes[n][2]) for n in expr.symbolic_nodes(node))
+
+    def hash_of(self, leaves):
+        """Whether a conjunct with a hash changes with some leaves, for values tried."""
+        expr = self.expression.expr
+        for node, _, inputs in self.open:
+            some = [i for i in inputs if self.expression.names[i] in leaves]
+            if some and self.hashes(node):
+                rng = random.Random(1)
+                for _ in range(TRIES):
+                    given = {i: rng.getrandbits(expr.width(i)) for i in inputs}
+                    if expr.evaluate(node, given) != expr.evaluate(node, given | {i: rng.getrandbits(expr.width(i)) for i in some}):
+                        return True
+        return False
 
     def of_upper_bits(self, node):
         """A conjunct by the parts that it reads of its inputs, if one is not the lowest: numbers in those

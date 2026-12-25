@@ -201,7 +201,8 @@ class Way:
                 self.ways = {}  # as it is, then
         elif carried:
             self.lost = True
-        if any(o in hashes.definitions.get(v, "") for v, _ in self.question.leaves for o in OPAQUE) and any(self.question.hashes(c[0]) for c in self.question.open):
+        # Not where it cancels out: the address that a hash of an argument selects is put together with such.
+        if self.question.hash_of({leaf for leaf in self.question.leaves if any(o in hashes.definitions.get(leaf[0], "") for o in OPAQUE)}):
             self.question.never, self.ways = "what is left over", {}
 
     def questions(self):
