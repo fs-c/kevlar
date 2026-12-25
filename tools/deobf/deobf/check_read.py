@@ -354,7 +354,7 @@ def reached(lines, entry):
             name, first = m[1] if m[1] in (f"sub_{entry:x}", "written") else None, True
         elif name and line.strip():
             label = re.match(r'([\w.$-]+|"[^"]+"):', line)
-            if label and not first:
+            if label and not first and not label[1].isdigit():  # of a block that nothing goes to: LLVM takes no address of it
                 out.append((name, label[1]))
             first = False
     out = [b for b in out if b[0] == "written"] or out  # with what is printed, sub_ENTRY only calls it

@@ -283,3 +283,9 @@ def test_a_store_of_another_size_to_a_global_of_a_known_type(program, monkeypatc
     monkeypatch.setattr(show.Printer, "__init__", lambda self, *a, real=show.Printer.__init__: (real(self, *a), self.types.update({p.symbols["owner"]: "HANDLE"}))[0])
     ends, bad = checked(p, "f", printed=True)
     assert not bad and ends["same"] > 10
+
+
+def test_blocks_without_a_name_are_not_counted():
+    """clang numbers a block that nothing goes to, and LLVM takes no address of it: 0x2ce8 could not be checked."""
+    table = check_read.reached(["define i64 @sub_10() {", "entry:", "  br label %b", "178:", "  unreachable", "b:", "  ret i64 0", "}"], 0x10)
+    assert "%b)" in table and "178" not in table

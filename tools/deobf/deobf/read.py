@@ -38,6 +38,7 @@ ARGUMENTS = ("rcx", "rdx", "r8", "r9")
 LOOKS = {"str", "sldt", "sgdt", "sidt"}  # instructions that only read: without use for what they read, they are nothing
 SPECIAL = {"swapgs", "iretq", "syscall", "sysenter", "vmlaunch", "vmresume", "vmrun", "int", "int1", "int3", "into", "ud2"}  # that change more than capstone says
 ARITY = prototypes.ARITY
+PIECE_ROUNDS = 12  # of feedback for one with open jumps, each of which goes on from the targets that the one before found
 LARGEST_OPEN = 200  # blocks of a piece of the protector whose open jumps are looked into
 PATIENCE = 60  # seconds for a piece of the protector, after which one is shown as a call
 CALLEE_PATIENCE = 120  # seconds for what a callee keeps, after which it is taken to follow the calling convention
@@ -610,7 +611,7 @@ def closed(driver, file, rva):
     if not out.exists():
         with contextlib.redirect_stdout(io.StringIO()) as said, tempfile.TemporaryDirectory() as directory:
             made = Path(directory) / "jumps.json"
-            feedback.main(["--read", "--callee-patience", str(PATIENCE), "--rounds", "3", "-o", str(made), str(driver), str(file), f"{rva:x}"])
+            feedback.main(["--read", "--callee-patience", str(PATIENCE), "--rounds", str(PIECE_ROUNDS), "-o", str(made), str(driver), str(file), f"{rva:x}"])
             done = "left open: none" in said.getvalue()  # but for those that read has no way to
             out.write_text(made.read_text(encoding="utf-8") if done else "null", encoding="utf-8")
     return out if out.read_text(encoding="utf-8") != "null" else None
