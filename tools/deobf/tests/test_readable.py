@@ -1244,3 +1244,25 @@ def test_loops_that_are_formulas(program, body):
 def test_a_loop_that_is_no_formula_stays(program):
     body = "xor eax, eax\n1: lea eax, [rax + rcx + 1]\n imul eax, eax\n shr ecx, 1\n jne 1b\n ret"
     assert "for (" in program(function("f", body)).shown("f")
+
+
+def test_a_limit_that_no_number_says():
+    """0x20818 goes on where `(x * 2 | 1) < 512` and `x < 256`: it was read as `x * 2 <= 0x1fc`."""
+    ir = """define i64 @f(i64 %rcx) {
+entry:
+  %v = trunc i64 %rcx to i32
+  %d = shl i32 %v, 1
+  %o = or disjoint i32 %d, 1
+  %s = sub i32 %o, 512
+  %n = icmp slt i32 %s, 0
+  %a = icmp sge i32 %o, 0
+  %b = xor i32 %o, %s
+  %c = and i32 %b, %o
+  %e = icmp slt i32 %c, 0
+  %g = xor i1 %n, %e
+  %r = select i1 %g, i64 1, i64 2
+  ret i64 %r
+}
+"""
+    text = show.Printer(plugin.optimize(linear.comparisons(ir, "f")[0], outline=False), "f").show()
+    assert re.search(r"<= 0x1f[ef]|< 0x(200|1ff)|> 0x1f[ef]|>= 0x(200|1ff)", text), text

@@ -847,6 +847,7 @@ def mask(expressions, v, n, ends, term, new, cut=()):
 
 
 NEAR = 160  # sets of values that a comparison is tried with
+MOST_EDGES = 6  # places where a condition changes, for one input and the others fixed
 MOST_VALUES = 24  # that it may be of
 
 
@@ -980,6 +981,29 @@ def written_out(expressions, v, done):
     return [*(line for w in re.findall(r"%[\w.$-]+", expressions.definitions[v]) for line in written_out(expressions, w, done)), f"  {v} = {expressions.definitions[v]}"]
 
 
+def edges(expressions, x, inputs, rows, numbers, bit):
+    """Rows with the values of each input next to which a bit of x changes, the others being as in some
+    row: a limit that no number says, like that of v for `v * 2 + 1 < 512`."""
+    operations = expressions.order(x)[0]
+    value, out = expressions.compiled(operations, x, inputs), []
+    for v in inputs:
+        n = expressions.width_of(v)
+        if expressions.choices(v) or n < 2:
+            continue
+        line = sorted({k % 2**n for k in numbers} | {2**k + by for k in range(n) for by in (-1, 0)} | {2**n - 2**k for k in range(n)})
+        for row in rows:
+            at = lambda k: value(*(k if w == v else row[w] for w in inputs)) >> bit & 1
+            signs, found = [at(k) for k in line], 0
+            for (low, one), (high, other) in itertools.pairwise(zip(line, signs)):
+                if one != other and found < MOST_EDGES:
+                    found += 1
+                    while high - low > 1:
+                        middle = (low + high) // 2
+                        low, high = (middle, high) if at(middle) == one else (low, middle)
+                    out += [{**row, v: k} for k in (low - 1, low, high, high + 1) if 0 <= k < 2**n]
+    return out
+
+
 def comparison(expressions, x, n):
     """(operator, a, b) of n bits if the highest bit of x is set where a is less than b, else None; for
     `not less`, the operator is that of b and a."""
@@ -1002,6 +1026,7 @@ def comparison(expressions, x, n):
         rows.append(given)
     rows += [{**rows[k % NEAR], v: at % 2 ** sized[v]} for v in inputs if not expressions.choices(v) for k, at in enumerate(numbers)]
     rows += in_parts(expressions, inputs, [{v: rng.getrandbits(sized[v]) for v in inputs} | {v: rng.choice(few) % 2 ** sized[v] for v in inputs if (few := expressions.choices(v))} for _ in range(4)])
+    rows += edges(expressions, x, inputs, [rows[k] for k in range(0, NEAR, NEAR // 4)], numbers, top)
     tried = len(rows)
     for number in itertools.count():
         if number == tried:  # what was the same so far, but need not be
