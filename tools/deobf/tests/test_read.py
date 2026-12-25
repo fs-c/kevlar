@@ -784,3 +784,27 @@ def test_a_loop_of_numbers_is_run():  # 255 + 1, with carries
     assert changed == 1 and "%r = add i64 256, %rcx" in out and "br i1 true, label %out, label %b" in out
     assert adders.ran(FUNCTION.format(RAN.replace("[ 255, %entry ]", "[ %rdx, %entry ]")), "sub_1000")[1] == 0
     assert adders.ran(FUNCTION.format(RAN.replace("i64 %both, 0", "i64 %both, 3")), "sub_1000")[1] == 0  # goes on for ever
+
+
+LEFT_ABOVE = """  %first = call i64 @sub_2000(i64 %rcx)
+  %is = icmp eq i64 %rdx, 0
+  br i1 %is, label %end, label %b
+b:
+  %second = call i64 (...) @sub_3000(i64 %rcx)
+  %above = and i64 %second, -256
+  %byte = load i8, ptr @ram, align 1
+  %low = zext i8 %byte to i64
+  %put = or disjoint i64 %above, %low
+  br label %end
+end:
+  %out = phi i64 [ %first, %entry ], [ %put, %b ]"""
+
+
+def test_what_calls_left_above_a_byte_is_not_returned():
+    ir = "@ram = external global [0 x i8]\ndeclare i64 @sub_2000(i64)\ndeclare i64 @sub_3000(...)\n" + FUNCTION.format(LEFT_ABOVE)
+    presumed = {}
+    out, changed = junk.low_byte(ir, "sub_1000", presumed)
+    assert changed and presumed == {junk.RESULT: {"one byte"}}
+    assert "-256" not in plugin.optimize(out, outline=False), out
+    # Another value above it is a result.
+    assert junk.low_byte(ir.replace("and i64 %second, -256", "and i64 %rdx, -256"), "sub_1000", {})[1] == 0

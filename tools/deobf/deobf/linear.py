@@ -426,7 +426,10 @@ class Expressions:
         """Values that a sum may be of, computed from few others: like a length of 16 bits."""
         out = []
         for v in self.order(root)[0]:
-            if v != root and CAST.match(self.definitions[v]) and self.parse(v)[2] == 64 and len(self.order(v)[0]) <= 8:
+            e = self.definitions[v]
+            # LLVM writes a value of 32 bits with its sign as shl and ashr.
+            extended = CAST.match(e) or (m := re.match(r"ashr (?:exact )?i64 (%\S+), (\d+)$", e)) and re.match(rf"shl (?:nuw |nsw )*i64 %\S+, {m[2]}$", self.definitions.get(m[1], ""))
+            if v != root and extended and self.parse(v)[2] == 64 and len(self.order(v)[0]) <= 8:
                 out.append(v)
         return out[:12]
 

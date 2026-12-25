@@ -406,7 +406,8 @@ def result(ir, name):
 def low_byte(ir, name, presumed):
     """(the IR of a function that returns only a byte without what is above it, 1 if so). That is one
     that returns something with its low byte cleared or replaced on two ways, or on one if it is a
-    number of one byte on all others."""
+    number of one byte on all others, or if what is above the byte is
+    only what calls left there."""
     before, lines, after = split_function(ir, name)
     definitions, ways, stack, seen = definitions_of(lines), [], [m[1] for line in lines if (m := re.match(r"\s+ret i64 (\S+)$", line))], set()
     while stack:
@@ -433,8 +434,36 @@ def low_byte(ir, name, presumed):
             return "put"
         return "byte" if re.match(r"zext (?:nneg )?i[1-8] ", e) or re.match(r"and i64 \S+, 255$", e) else "more"
 
+    def from_calls(v):
+        """Whether what is above the low byte of a value is of the results of calls, or of what is
+        returned as it is on another way, and nothing else."""
+        stack, seen, calls = [(v, 8)], set(), 0  # (value, the lowest of its bits that counts)
+        while stack:
+            if (one := stack.pop()) in seen:
+                continue
+            seen.add(one)
+            w, low = one
+            e = definitions.get(w, "")
+            if re.match(r"(?:tail )?call i64 (?:\([^()]*\) )?@sub_", e):
+                calls += 1
+            elif e.startswith("phi "):
+                stack += [(x, low) for x in re.findall(r"\[ (\S+), %", e)]
+            elif m := re.match(r"or (?:disjoint )?i\d+ (%\S+), (%\S+)$", e):
+                stack += [(x, low) for x in m.groups()]
+            elif m := re.match(r"zext (?:nneg )?i(\d+) (%\S+) to ", e):
+                stack += [(m[2], low)] if low < int(m[1]) else []
+            elif m := re.match(r"trunc (?:nuw |nsw )*i\d+ (%\S+) to ", e):
+                stack.append((m[1], low))
+            elif m := re.match(r"(shl|lshr) (?:nuw |nsw |exact )*i\d+ (%\S+), (\d+)$", e):
+                stack.append((m[2], max(low - int(m[3]), 0) if m[1] == "shl" else low + int(m[3])))
+            elif m := re.match(r"and i\d+ (%\S+), (-?\d+)$", e):
+                stack += [(m[1], low)] if int(m[2]) >> low else []
+            elif (w, False) not in ways or w == v:
+                return False
+        return calls > 0
+
     kinds = collections.Counter(kind(*way) for way in ways)
-    if not kinds["put"] or kinds["put"] < 2 and kinds["more"]:
+    if not kinds["put"] or kinds["put"] < 2 and kinds["more"] and not any(kind(*way) == "put" and from_calls(way[0]) for way in ways):
         return ir, 0
     presumed[RESULT] = {"one byte"}
     tag = f"%low{next(SERIAL)}"

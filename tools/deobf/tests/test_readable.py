@@ -483,6 +483,21 @@ def test_a_condition_that_is_one_bit():  # of %status, with a sign that is taken
     assert linear.one_bit(linear.Expressions(lines, lambda v: True), "%root") == ("set", 64, "%status", "31")
 
 
+def test_a_sum_with_what_is_extended_with_shifts():
+    lines = """  %up = shl i64 %b, 32
+  %s = ashr exact i64 %up, 32
+  %or = or i64 %a, %s
+  %and = and i64 %a, %s
+  %twice = shl i64 %and, 1
+  %xor = xor i64 %or, %and
+  %sum = add i64 %xor, %twice
+  %root = add i64 %sum, 7""".splitlines()
+    ir = "\n".join(["define i64 @f(i64 %a, i64 %b) {", "entry:", *lines, "  ret i64 %root", "}", ""])
+    out, changed = linear.simplify(ir, "f")
+    text = plugin.optimize(out, outline=False)
+    assert changed and " or i64" not in text and " xor i64" not in text and "ashr exact i64" in text, text
+
+
 def test_an_xor_in_halves():
     lines = """  %or = or i64 %a, %b
   %and = and i64 %a, %b
