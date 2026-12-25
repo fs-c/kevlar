@@ -368,6 +368,7 @@ def simplify(ir, name):
         m = DEFINITION.match(line)
         if m is None or m[2].startswith(("getelementptr", "icmp", "phi")) or " call i64 (...) " in line or m[2].startswith("trunc"):
             wanted += re.findall(r"\bi(?:8|16|32|64) (%[\w.$-]+)", line) + re.findall(r"\[ (%[\w.$-]+), %", line if re.search(r" phi i(8|16|32|64) ", line) else "")
+            wanted += re.findall(r" icmp .*, (%[\w.$-]+)$", line)
     # An address: a base and a sum that is spread over a chain of getelementptr.
     addresses, chains = Addresses(lines, "\0"), {}
     for p in dict.fromkeys(p for line in lines if " getelementptr " not in line for p in re.findall(r"ptr (?:captures\(none\) )?(%[\w.$-]+)", line)):
@@ -530,7 +531,7 @@ def comparison(expressions, x, n):
     sized = {v: expressions.width_of(v) for v in (*inputs, *operations)}
     values = [v for v in (*inputs, *operations) if v != x and sized[v] == n][:MOST_VALUES]
     numbers = {int(c) for v in operations for c in re.findall(r"(?<![\w%.])-?\d+(?![\w.])", expressions.definitions[v])}
-    numbers = sorted({(m + by) % 2**n for k in numbers for m in (k, -k) for by in (-1, 0, 1)} | {0}, key=lambda k: min(k, 2**n - k))[:MOST_VALUES]
+    numbers = sorted({(m + by) % 2**n for k in numbers for m in (k, -k) for by in (-1, 0, 1)} | {0, 1, 2**n - 1}, key=lambda k: min(k, 2**n - k))[:MOST_VALUES]
     rng, columns, signs = random.Random(1), {v: [] for v in values}, []
     choices, rows = {v: set() for v in operations if sized[v] == 1 and v != x} if not top else {}, []
     for number in range(NEAR):
@@ -547,6 +548,13 @@ def comparison(expressions, x, n):
             for v, seen in choices.items():
                 if len(seen) == 1 and (other := expressions.flipped(v, *seen, rng)):
                     rows += [{**given, **other} for given in rows[:8]]
+            # A limit that is one of two may show only at one number, so all are tried with either.
+            for v in [v for v in operations if sized[v] == 1 and v != x]:
+                of = expressions.order(v)[1]
+                free = [w for w in inputs if w not in of and not expressions.choices(w)]
+                for value in (0, 1) if free else ():
+                    have = next((given for given in rows if expressions.values_of(operations, given)[v] == value), None)
+                    rows += [{**have, w: at % 2 ** sized[w]} for w in free for at in numbers] if have else []
         if number == len(rows):
             break
         found = expressions.values_of(operations, rows[number])

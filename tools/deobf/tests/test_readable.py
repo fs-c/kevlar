@@ -393,6 +393,17 @@ def test_an_address_by_way_of_where_a_loop_started():
     assert expressions.sum_by_turns("%root") == (96, {"%v": 1}) and not expressions.turning
 
 
+def test_a_limit_that_is_one_of_two():  # not i <= 22, which differs only for i of 22 and a version up to 3
+    lines = """  %version = load i32, ptr %p
+  %i = load i32, ptr %q
+  %new = icmp ugt i32 %version, 3
+  %limit = select i1 %new, i32 22, i32 21
+  %left = sub i32 %limit, %i
+  %root = or i32 %left, %i""".splitlines()
+    how, a, b = linear.comparison(linear.Expressions(lines), "%root", 32)
+    assert (how, a, b) == ("ult", "%limit", "%i")
+
+
 def test_what_nothing_was_written_to():
     ir = """@uninitialized = external constant [0 x i8]
 define i64 @f() {

@@ -119,6 +119,12 @@ def test_what_is_printed_is_checked_too(program, monkeypatch, change):
     assert bool(bad) == bool(change) and (change or ends["same"] > 10)
 
 
+def test_a_loop_that_is_shown_as_a_call(program):
+    p = program(function("f", "xor eax, eax\n2:\n cmp byte ptr [rcx + rax], 0\n je 3f\n inc rax\n jmp 2b\n3:\n ret"))
+    ends, bad = checked(p, "f", printed=True)
+    assert not bad and ends["same"] > 10 and "strlen(rcx" in p.shown("f")
+
+
 def test_a_copy_to_memory_is_printed(program):  # it was dropped, as other functions of LLVM are
     p = program(function("f", "movups xmm0, [rcx]\n movups [rdx], xmm0\n mov rax, [rcx + 0x10]\n mov [rdx + 0x10], rax\n xor eax, eax\n ret"))
     ends, bad = checked(p, "f", printed=True)

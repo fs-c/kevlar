@@ -50,6 +50,7 @@ ARGUMENTS = ("rcx", "rdx", "r8", "r9")
 STOPS = ("jump_unresolved", "unexpected_target", "lift_failed")  # it is not known what comes then
 TRAPS = {"__debugbreak": "int3", "__fastfail": "int", **{f"x86_{name}": name for name in ("int", "int1", "ud2")}}  # a run ends there
 QUIET = ("touches_locals", "x86_df", "x86_lfence", "x86_mfence", "x86_sfence", "x86_pause")  # nothing to see in a run
+LOOPS = {"strlen": 1, "wcslen": 2}  # {what LLVM makes of a loop: the bytes of a character}
 RUNTIME = """
 @uninitialized = constant [65536 x i8] c"{}"
 define ptr @memcpy(ptr %to, ptr %from, i64 %n) noinline {{
@@ -330,6 +331,10 @@ class Written:
             value = self.world.left(lift.REGISTERS[given[1]])
         elif name.startswith("set_"):
             self.results[name[4:]] = given[0]
+        elif what == "loop":
+            width = LOOPS[name.split(".")[1]]
+            while any(self.memory.read(uc, given[0] + width * value + n) for n in range(width)):
+                value += 1
         elif name not in QUIET:
             self.calls.append((name, given))
             fills(self, name, given)
@@ -415,6 +420,8 @@ def check(image, path, jumps, entry, runs, seed, directory, printed=False, names
         except compiled.Uncompiled as error:
             raise Unchecked(f"what is printed does not compile: {error}") from error
     program, called = build(whole, entry, directory)
+    own = {name.split("!")[-1] for name in reader.names.values() if name}
+    called = [(f"loop.{name}" if name in LOOPS and name not in own else name, *rest) for name, *rest in called]
     results = reader.results or ["rax"]
     if "ret i64 poison" in ir or "ret i64 undef" in ir:
         results = []
