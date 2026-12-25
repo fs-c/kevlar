@@ -231,3 +231,86 @@ def joined(ir, name):
                 out += late.pop(at, [])
             out.append(line)
     return before + "\n".join(out) + "\n" + after, changed
+
+
+def lanes(ir, name):
+    """(the IR with bitwise operations in place of sums that are made of parts of words, how many)
+
+    The part of `a | b` less that of `a & b` is that of `a ^ b`, as nothing is borrowed, and the part of
+    `~y & x` plus that of y is that of `y | x`: with vector instructions, the protector does a word that way."""
+    before, lines, after = split_function(ir, name)
+    definitions = {m[1]: m[2] for line in lines if (m := DEFINITION.match(line))}
+    out, changed, tag = [], 0, next(SERIAL)
+
+    def part(v):
+        """(the word, its bits, from where on) that a value is a part of"""
+        m = re.match(rf"trunc (?:nuw |nsw )*i(\d+) ({NAME}) to i\d+$", definitions.get(v, ""))
+        if not m:
+            return None
+        shifted = re.match(rf"lshr (?:exact )?i\d+ ({NAME}), (\d+)$", definitions.get(m[2], ""))
+        return (shifted[1], int(m[1]), int(shifted[2])) if shifted else (m[2], int(m[1]), 0)
+
+    def operands(v, op):
+        m = re.match(rf"{op} (?:disjoint )?i\d+ (\S+), (\S+)$", definitions.get(v, ""))
+        return set(m.groups()) if m else set()
+
+    def within(b, a):
+        """Whether all bits of b are ones of a."""
+        return a in operands(b, "and") or b in operands(a, "or") or bool(operands(a, "or") & operands(b, "and"))
+
+    def complement(a, b, n):
+        if any(operands(v, "xor") == {w, "-1"} for v, w in ((a, b), (b, a))):
+            return True
+        for v, w in ((a, b), (b, a)):  # C - x and x - C - 1, or with x itself
+            m = re.match(rf"sub (?:nuw |nsw )*i{n} (-?\d+), ({NAME})$", definitions.get(v, ""))
+            other = re.match(rf"add (?:nuw |nsw )*i{n} ({NAME}), (-?\d+)$", definitions.get(w, ""))
+            if m and ((other and other[1] == m[2] and (int(m[1]) + int(other[2]) + 1) % 2**n == 0) or (w == m[2] and int(m[1]) == -1)):
+                return True
+        return False
+
+    def apart(a, b, n):
+        return any(complement(p, w, n) for v, w in ((a, b), (b, a)) for p in operands(v, "and") if p.startswith("%"))
+
+    def folded(v, n):
+        """The word of which a part of n bits has each bit of it or-ed in, `(u16)(x | x >> 16 | x >> 32 | x >> 48)`, or None."""
+        if not (m := re.match(rf"trunc (?:nuw |nsw )*i(\d+) ({NAME}) to i{n}$", definitions.get(v, ""))):
+            return None
+        found, words, itself = {0}, set(), set()
+        for v in ored(m[2]):
+            if by := re.match(rf"lshr (?:exact )?i\d+ ({NAME}), (\d+)$", definitions.get(v, "")):
+                words.add(by[1])
+                found.add(int(by[2]))
+            else:
+                itself.add(v)  # the word itself, which may be an `or` as well
+        whole = found == set(range(0, int(m[1]), n)) and len(words) == 1 and itself in (words, ored(*words))
+        return (words.pop(), int(m[1])) if whole else None
+
+    def ored(v):
+        """What a value is the `or` of."""
+        stack, out = [v], set()
+        while stack:
+            if more := operands(v := stack.pop(), "or"):
+                stack += more
+            else:
+                out.add(v)
+        return out
+
+    for line in lines:
+        if (m := re.match(rf"\s+({NAME}) = icmp (eq|ne) i(8|16|32) ({NAME}), 0$", line)) and (whole := folded(m[4], int(m[3]))):
+            line = f"  {m[1]} = icmp {m[2]} i{whole[1]} {whole[0]}, 0"
+            changed += 1
+        m = re.match(rf"\s+({NAME}) = (add|sub) (?:nuw |nsw )*i(\d+) ({NAME}), ({NAME})$", line)
+        a, b = (part(m[4]), part(m[5])) if m else (None, None)
+        if a and b and a[1:] == b[1:]:
+            n, by, how = a[1], a[2], None
+            if m[2] == "sub" and within(b[0], a[0]):
+                how = "xor"
+            elif m[2] == "add" and apart(a[0], b[0], n):
+                how = "or"
+            if how:
+                p = f"%lane{tag}.{changed}"
+                out += [f"  {p} = {how} i{n} {a[0]}, {b[0]}", f"  {p}.s = lshr i{n} {p}, {by}"]
+                line = f"  {m[1]} = trunc i{n} {p}.s to i{m[3]}"
+                changed += 1
+        out.append(line)
+    return before + "\n".join(out) + "\n" + after, changed

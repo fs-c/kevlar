@@ -1415,3 +1415,26 @@ def test_a_bit_by_its_number(program):
     text = p.shown("f")
     assert "0x80 >> " in text and "-0x80" not in text, text
     same(p, "f")
+
+
+@pytest.mark.parametrize("what", ["or", "xor"])
+def test_words_that_are_made_in_lanes(what):
+    """From 0x17ac and 0xace8: x | y == 0 and x ^ y == 0, as paddw and psubw do them."""
+    if what == "or":
+        words = "  %w = add i64 %x, 77\n  %no = sub i64 -78, %x\n  %u = and i64 %no, %y\n"
+    else:
+        words = "  %u = or i64 %x, %y\n  %w = and i64 %x, %y\n"
+    lanes, last = "", "0"
+    for k in range(4):
+        lanes += f"  %a{k}.s = lshr i64 %u, {16 * k}\n  %a{k} = trunc i64 %a{k}.s to i16\n  %b{k}.s = lshr i64 %w, {16 * k}\n  %b{k} = trunc i64 %b{k}.s to i16\n"
+        lanes += f"  %c{k} = {'add' if what == 'or' else 'sub'} i16 %a{k}, %b{k}\n  %d{k} = or i16 %c{k}, {last}\n"
+        last = f"%d{k}"
+    ir = plugin.optimize(f"define i1 @f(i64 %x, i64 %y) {{\nentry:\n{words}{lanes}  %r = icmp eq i16 {last}, 0\n  ret i1 %r\n}}\n", outline=False)
+    for _ in range(3):
+        for step in (parts.lanes, parts.joined, parts.doubled, parts.narrow, linear.simplify):
+            ir = plugin.optimize(step(ir, "f")[0], outline=False)
+    assert "i16" not in ir and "lshr" not in ir, ir
+    expressions = linear.Expressions(locals.split_function(ir, "f")[1], lambda v: True)
+    v = re.search(r"ret i1 (\S+)", ir)[1]
+    for x, y in ((-77 % 2**64, 0), (-77 % 2**64, 1 << 40), (5, 5), (5, 6), (1 << 60, 0)):
+        assert expressions.value(expressions.order(v)[0], v, {"%x": x, "%y": y}) == ((x + 77) % 2**64 | y == 0 if what == "or" else x == y)

@@ -411,11 +411,14 @@ def result(ir, name):
     return before + "\n".join(lines) + "\n" + after, changed
 
 
+LEAST_BYTES = 4
+
+
 def low_byte(ir, name, presumed):
     """(the IR of a function that returns only a byte without what is above it, 1 if so). That is one
     that returns something with its low byte cleared or replaced on two ways, or on one if it is a
     number of one byte on all others, or if what is above the byte is
-    only what calls left there."""
+    only what calls left there, or is put together from single bytes."""
     before, lines, after = split_function(ir, name)
     definitions, ways, stack, seen = definitions_of(lines), [], [m[1] for line in lines if (m := re.match(r"\s+ret i64 (\S+)$", line))], set()
     while stack:
@@ -470,8 +473,22 @@ def low_byte(ir, name, presumed):
                 return False
         return calls > 0
 
+    def in_bytes(v):
+        """How many bytes above the lowest a value is put together from, each of its own, as LLVM does it with a register
+        of which code writes the low byte only."""
+        stack, count = [v], 0
+        while stack:
+            e = definitions.get(stack.pop(), "")
+            if m := re.match(r"(?:or disjoint|add (?:nuw |nsw )*) ?i64 (\S+), (\S+)$", e):
+                stack += m.groups()
+            elif m := re.match(r"shl (?:nuw |nsw )*i64 (%\S+), (\d+)$", e):
+                count += int(m[2]) >= 8 and int(m[2]) % 8 == 0 and bool(re.match(r"zext (?:nneg )?i8 ", definitions.get(m[1], "")))
+        return count
+
     kinds = collections.Counter(kind(*way) for way in ways)
-    if not kinds["put"] or kinds["put"] < 2 and kinds["more"] and not any(kind(*way) == "put" and from_calls(way[0]) for way in ways):
+    if any(in_bytes(v) >= LEAST_BYTES for v, _ in ways):
+        pass
+    elif not kinds["put"] or kinds["put"] < 2 and kinds["more"] and not any(kind(*way) == "put" and from_calls(way[0]) for way in ways):
         return ir, 0
     presumed[RESULT] = {"one byte"}
     tag = f"%low{next(SERIAL)}"
