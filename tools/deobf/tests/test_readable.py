@@ -863,6 +863,32 @@ def test_an_xor_in_parts_of_what_is_computed_is_one():
     assert linear.masks(PIECES.replace("OTHER", "%w").replace("%high = sub", "%high = add"), "f")[1] == 0
 
 
+def test_an_or_in_parts_with_what_is_cleared_first():  # (y & ~(x & bit)) + (x & bit), by halves
+    ir = """define i64 @f(i64 %x, i64 %bit, i64 %y) {
+entry:
+  %o = and i64 %x, %bit
+  %not = xor i64 %o, -1
+  %c = and i64 %y, %not
+  %c1 = trunc i64 %c to i32
+  %o1 = trunc i64 %o to i32
+  %low = add i32 %c1, %o1
+  %c2 = lshr i64 %c, 32
+  %o2 = lshr i64 %o, 32
+  %high = add i64 %c2, %o2
+  %high1 = shl i64 %high, 32
+  %low1 = zext i32 %low to i64
+  %r = or disjoint i64 %high1, %low1
+  ret i64 %r
+}
+"""
+    text = plugin.optimize(linear.masks(ir, "f")[0], outline=False)
+    assert re.search(r" = or i64 (%o, %y|%y, %o)", text) and " add " not in text, text
+    # Where a mask says that x & bit has nothing in the high half, that is y's.
+    small = ir.replace("%o = and i64 %x, %bit", "%m = and i64 %x, 65535\n  %o = and i64 %m, %bit").replace("add i64 %c2, %o2", "add i64 %c2, 0")
+    text = plugin.optimize(linear.masks(small, "f")[0], outline=False)
+    assert re.search(r" = or i64 (%o, %y|%y, %o)", text) and " add " not in text, text
+
+
 def test_a_way_into_a_block_that_brings_a_place_of_the_program():
     assert hashed.Tests(["  %p = phi ptr [ getelementptr (i8, ptr @ram, i64 5368884512), %b_1 ], [ %q, %b_2 ]"]).ways("%p") == [("getelementptr (i8, ptr @ram, i64 5368884512)", "b_1"), ("%q", "b_2")]
     ir = MERGED.replace("%n = phi i64 [ %n1, %one ], [ %n2, %two ]", "%n = phi ptr [ getelementptr (i8, ptr @ram, i64 8), %one ], [ %p2, %two ]")

@@ -14,6 +14,7 @@ are arithmetic in the lift, such as the highest bit of ((a - b ^ a) & (a ^ b)) ^
 """
 
 import collections
+import functools
 import itertools
 import random
 import re
@@ -566,6 +567,7 @@ def simplify(ir, name):
 
 LEAST_BITWISE = 5  # operations
 LEAST_FEW = 6
+DEEP_BITS = 4  # operations that possible() looks through
 NEAREST = 60  # operations that cuts() goes through
 BITWISE = {  # {what it gives for the bits (0, 0), (0, 1), (1, 0), (1, 1) of its two inputs: operations}
     (0, 0, 0, 1): [("and", 0, 1)], (0, 1, 1, 1): [("or", 0, 1)], (0, 1, 1, 0): [("xor", 0, 1)],
@@ -575,18 +577,38 @@ BITWISE = {  # {what it gives for the bits (0, 0), (0, 1), (1, 0), (1, 1) of its
 }
 
 
+def possible(expressions, v, n, deep=DEEP_BITS):
+    """The bits that can be set in a value of n bits, by the masks and shifts in it."""
+    e, ones = expressions.definitions.get(v, ""), 2**n - 1
+    if not v.startswith("%"):
+        return int(v) & ones if re.fullmatch(r"-?\d+", v) else ones
+    if not deep:
+        return ones
+    if m := re.match(rf"(and|or|xor) (?:disjoint )?i{n} (\S+), (\S+)$", e):
+        a, b = (possible(expressions, w, n, deep - 1) for w in (m[2], m[3]))
+        return a & b if m[1] == "and" else a | b
+    if m := re.match(r"zext (?:nneg )?i(\d+) (\S+) to ", e):
+        return possible(expressions, m[2], int(m[1]), deep - 1)
+    if m := re.match(rf"lshr (?:exact )?i{n} (\S+), (\d+)$", e):
+        return possible(expressions, m[1], n, deep - 1) >> int(m[2])
+    if m := re.match(rf"shl (?:nuw |nsw )*i{n} (\S+), (\d+)$", e):
+        return possible(expressions, m[1], n, deep - 1) << int(m[2]) & ones
+    return ones
+
+
 def bitwise(expressions, x, n, inputs=()):
     """The operations of BITWISE for a value of two others, if every bit of it is the same function of
-    those bits of these, for all values tried, else None."""
+    those bits of these, for all values tried that they can have, else None."""
     (operations, (a, b)), ones, rng = expressions.order(x, inputs), 2**n - 1, random.Random(1)
-    at = lambda p, q: expressions.value(operations, x, {a: p, b: q}) % 2**n
-    table = tuple(at(p, q) for p in (0, ones) for q in (0, ones))
-    how = BITWISE.get(tuple(t & 1 for t in table))
-    if how is None or any(t not in (0, ones) for t in table):
-        return None
-    pick = lambda p, q: (table[0] & ~p & ~q | table[1] & ~p & q | table[2] & p & ~q | table[3] & p & q) & ones
-    tried = [(1 << k, by) for k in range(n) for by in (0, 1 << k, ones)] + [(0, 1 << k) for k in range(n)] + [(rng.getrandbits(n), rng.getrandbits(n)) for _ in range(TRIALS)]
-    return how if all(at(p, q) == pick(p, q) for p, q in tried) else None
+    can = possible(expressions, a, n), possible(expressions, b, n)
+    at = functools.cache(lambda p, q: expressions.value(operations, x, {a: p, b: q}) % 2**n)
+    corners = [(p, q) for p in (0, ones) for q in (0, ones)]
+    tried = [*corners, *((1 << k, by) for k in range(n) for by in (0, 1 << k, ones)), *((0, 1 << k) for k in range(n)), *((rng.getrandbits(n), rng.getrandbits(n)) for _ in range(TRIALS))]
+    for table, how in BITWISE.items():
+        pick = lambda p, q: sum(bit * w for bit, w in zip(table, (~p & ~q & ones, ~p & q & ones, p & ~q & ones, p & q)))
+        if all(at(p & can[0], q & can[1]) == pick(p & can[0], q & can[1]) for p, q in tried):
+            return how
+    return None
 
 
 def under(ir, name):
@@ -638,10 +660,11 @@ def cuts(expressions, x, n):
     """Pairs of values, or single ones, that x is computed from alone: what the `and`, `or` and `xor`
     are of that it is made with, the nearest first."""
     seen = set()
+    plain = lambda w: m[1] if (m := re.match(rf"xor i{n} (%\S+), -1$", expressions.definitions.get(w, ""))) else w  # w of ~w
     for v in reversed(expressions.order(x)[0][-NEAREST:]):
         m = re.match(rf"(?:and|or|xor) (?:disjoint )?i{n} (\S+), (\S+)$", expressions.definitions.get(v, ""))
-        cut = tuple(dict.fromkeys(w for w in m.groups() if w.startswith("%"))) if m and v != x else ()
-        if cut and cut not in seen and all(expressions.parse(w) for w in cut):
+        cut = tuple(dict.fromkeys(plain(w) for w in m.groups() if w.startswith("%"))) if m and v != x else ()
+        if cut and cut not in seen:
             seen.add(cut)
             if set(expressions.order(x, cut)[1]) == set(cut):
                 yield cut
