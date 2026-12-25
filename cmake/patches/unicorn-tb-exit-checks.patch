@@ -1,0 +1,380 @@
+diff --git a/qemu/accel/tcg/cputlb.c b/qemu/accel/tcg/cputlb.c
+index 3d0bebd..3464d47 100644
+--- a/qemu/accel/tcg/cputlb.c
++++ b/qemu/accel/tcg/cputlb.c
+@@ -1878,6 +1878,19 @@ _out:
+  * We don't bother with this widened value for SOFTMMU_CODE_ACCESS.
+  */
+ 
++/* Kevlar: a hook or a callback of the access can have requested an exit, or the
++ * access was invalid. The instruction runs again if the guest goes on at it. */
++static inline void check_exit_after_access(CPUArchState *env, uintptr_t retaddr)
++{
++#ifdef TARGET_I386
++    CPUState *cpu = env_cpu(env);
++
++    if (unlikely(cpu_loop_exit_requested(cpu)) && retaddr) {
++        uc_exit_block(cpu->uc, retaddr);
++    }
++#endif
++}
++
+ static uint64_t full_ldub_mmu(CPUArchState *env, target_ulong addr,
+                               TCGMemOpIdx oi, uintptr_t retaddr)
+ {
+@@ -1887,7 +1900,10 @@ static uint64_t full_ldub_mmu(CPUArchState *env, target_ulong addr,
+ tcg_target_ulong helper_ret_ldub_mmu(CPUArchState *env, target_ulong addr,
+                                      TCGMemOpIdx oi, uintptr_t retaddr)
+ {
+-    return full_ldub_mmu(env, addr, oi, retaddr);
++    uint64_t ret = full_ldub_mmu(env, addr, oi, retaddr);
++
++    check_exit_after_access(env, retaddr);
++    return ret;
+ }
+ 
+ static uint64_t full_le_lduw_mmu(CPUArchState *env, target_ulong addr,
+@@ -1900,7 +1916,10 @@ static uint64_t full_le_lduw_mmu(CPUArchState *env, target_ulong addr,
+ tcg_target_ulong helper_le_lduw_mmu(CPUArchState *env, target_ulong addr,
+                                     TCGMemOpIdx oi, uintptr_t retaddr)
+ {
+-    return full_le_lduw_mmu(env, addr, oi, retaddr);
++    uint64_t ret = full_le_lduw_mmu(env, addr, oi, retaddr);
++
++    check_exit_after_access(env, retaddr);
++    return ret;
+ }
+ 
+ static uint64_t full_be_lduw_mmu(CPUArchState *env, target_ulong addr,
+@@ -1913,7 +1932,10 @@ static uint64_t full_be_lduw_mmu(CPUArchState *env, target_ulong addr,
+ tcg_target_ulong helper_be_lduw_mmu(CPUArchState *env, target_ulong addr,
+                                     TCGMemOpIdx oi, uintptr_t retaddr)
+ {
+-    return full_be_lduw_mmu(env, addr, oi, retaddr);
++    uint64_t ret = full_be_lduw_mmu(env, addr, oi, retaddr);
++
++    check_exit_after_access(env, retaddr);
++    return ret;
+ }
+ 
+ static uint64_t full_le_ldul_mmu(CPUArchState *env, target_ulong addr,
+@@ -1926,7 +1948,10 @@ static uint64_t full_le_ldul_mmu(CPUArchState *env, target_ulong addr,
+ tcg_target_ulong helper_le_ldul_mmu(CPUArchState *env, target_ulong addr,
+                                     TCGMemOpIdx oi, uintptr_t retaddr)
+ {
+-    return full_le_ldul_mmu(env, addr, oi, retaddr);
++    uint64_t ret = full_le_ldul_mmu(env, addr, oi, retaddr);
++
++    check_exit_after_access(env, retaddr);
++    return ret;
+ }
+ 
+ static uint64_t full_be_ldul_mmu(CPUArchState *env, target_ulong addr,
+@@ -1939,21 +1964,30 @@ static uint64_t full_be_ldul_mmu(CPUArchState *env, target_ulong addr,
+ tcg_target_ulong helper_be_ldul_mmu(CPUArchState *env, target_ulong addr,
+                                     TCGMemOpIdx oi, uintptr_t retaddr)
+ {
+-    return full_be_ldul_mmu(env, addr, oi, retaddr);
++    uint64_t ret = full_be_ldul_mmu(env, addr, oi, retaddr);
++
++    check_exit_after_access(env, retaddr);
++    return ret;
+ }
+ 
+ uint64_t helper_le_ldq_mmu(CPUArchState *env, target_ulong addr,
+                            TCGMemOpIdx oi, uintptr_t retaddr)
+ {
+-    return load_helper(env, addr, oi, retaddr, MO_LEQ, false,
+-                       helper_le_ldq_mmu);
++    uint64_t ret = load_helper(env, addr, oi, retaddr, MO_LEQ, false,
++                               helper_le_ldq_mmu);
++
++    check_exit_after_access(env, retaddr);
++    return ret;
+ }
+ 
+ uint64_t helper_be_ldq_mmu(CPUArchState *env, target_ulong addr,
+                            TCGMemOpIdx oi, uintptr_t retaddr)
+ {
+-    return load_helper(env, addr, oi, retaddr, MO_BEQ, false,
+-                       helper_be_ldq_mmu);
++    uint64_t ret = load_helper(env, addr, oi, retaddr, MO_BEQ, false,
++                               helper_be_ldq_mmu);
++
++    check_exit_after_access(env, retaddr);
++    return ret;
+ }
+ 
+ /*
+@@ -2455,42 +2489,49 @@ void helper_ret_stb_mmu(CPUArchState *env, target_ulong addr, uint8_t val,
+                         TCGMemOpIdx oi, uintptr_t retaddr)
+ {
+     store_helper(env, addr, val, oi, retaddr, MO_UB);
++    check_exit_after_access(env, retaddr);
+ }
+ 
+ void helper_le_stw_mmu(CPUArchState *env, target_ulong addr, uint16_t val,
+                        TCGMemOpIdx oi, uintptr_t retaddr)
+ {
+     store_helper(env, addr, val, oi, retaddr, MO_LEUW);
++    check_exit_after_access(env, retaddr);
+ }
+ 
+ void helper_be_stw_mmu(CPUArchState *env, target_ulong addr, uint16_t val,
+                        TCGMemOpIdx oi, uintptr_t retaddr)
+ {
+     store_helper(env, addr, val, oi, retaddr, MO_BEUW);
++    check_exit_after_access(env, retaddr);
+ }
+ 
+ void helper_le_stl_mmu(CPUArchState *env, target_ulong addr, uint32_t val,
+                        TCGMemOpIdx oi, uintptr_t retaddr)
+ {
+     store_helper(env, addr, val, oi, retaddr, MO_LEUL);
++    check_exit_after_access(env, retaddr);
+ }
+ 
+ void helper_be_stl_mmu(CPUArchState *env, target_ulong addr, uint32_t val,
+                        TCGMemOpIdx oi, uintptr_t retaddr)
+ {
+     store_helper(env, addr, val, oi, retaddr, MO_BEUL);
++    check_exit_after_access(env, retaddr);
+ }
+ 
+ void helper_le_stq_mmu(CPUArchState *env, target_ulong addr, uint64_t val,
+                        TCGMemOpIdx oi, uintptr_t retaddr)
+ {
+     store_helper(env, addr, val, oi, retaddr, MO_LEQ);
++    check_exit_after_access(env, retaddr);
+ }
+ 
+ void helper_be_stq_mmu(CPUArchState *env, target_ulong addr, uint64_t val,
+                        TCGMemOpIdx oi, uintptr_t retaddr)
+ {
+     store_helper(env, addr, val, oi, retaddr, MO_BEQ);
++    check_exit_after_access(env, retaddr);
+ }
+ 
+ /*
+diff --git a/qemu/accel/tcg/tcg-runtime.c b/qemu/accel/tcg/tcg-runtime.c
+index 777287a..5d0e405 100644
+--- a/qemu/accel/tcg/tcg-runtime.c
++++ b/qemu/accel/tcg/tcg-runtime.c
+@@ -165,24 +165,42 @@ void HELPER(exit_atomic)(CPUArchState *env)
+     cpu_loop_exit_atomic(env_cpu(env), GETPC());
+ }
+ 
++/* Kevlar: ends the running block because an exit was requested. pc is where in
++ * its host code, or 0 if the guest's registers are up to date. */
++void QEMU_NORETURN uc_exit_block(struct uc_struct *uc, uintptr_t pc)
++{
++    // There are stil something we have to before exiting to be compatible with previous behaviors
++
++    // from cpu_tb_exec
++    if (uc->nested_level == 1) {
++        // Only unlock (allow writing to JIT area) if we are the outmost uc_emu_start
++        tb_exec_unlock(uc);
++    }
++    uc->cpu->tcg_exit_req = 0;
++
++    if (uc->skip_sync_pc_on_exit) {
++        uc->skip_sync_pc_on_exit = false;
++        cpu_loop_exit(uc->cpu);
++    } else {
++        cpu_loop_exit_restore(uc->cpu, pc);
++    }
++}
++
+ void HELPER(check_exit_request)(void *p, uint32_t in_delay_slot) {
+     uc_engine *uc = p;
+ 
+     if (cpu_loop_exit_requested(uc->cpu) && !in_delay_slot) {
+-        // There are stil something we have to before exiting to be compatible with previous behaviors
+-
+-        // from cpu_tb_exec
+-        if (uc->nested_level == 1) {
+-            // Only unlock (allow writing to JIT area) if we are the outmost uc_emu_start
+-            tb_exec_unlock(uc);
+-        }
+-        uc->cpu->tcg_exit_req = 0;
+-
+-        if (uc->skip_sync_pc_on_exit) {
+-            uc->skip_sync_pc_on_exit = false;
+-            cpu_loop_exit(uc->cpu);
+-        } else {
+-            cpu_loop_exit_restore(uc->cpu, GETPC());
+-        }
++        uc_exit_block(uc, GETPC());
+     }
+-}
+\ No newline at end of file
++}
++
++/* Kevlar: the start of a block found that an exit was requested. */
++void HELPER(exit_at_start)(void *p, void *tb)
++{
++    uc_engine *uc = p;
++
++    if (!uc->skip_sync_pc_on_exit) {
++        CPU_GET_CLASS(uc->cpu)->synchronize_from_tb(uc->cpu, tb);
++    }
++    uc_exit_block(uc, 0);
++}
+diff --git a/qemu/accel/tcg/tcg-runtime.h b/qemu/accel/tcg/tcg-runtime.h
+index 8ba10e1..f497e2a 100644
+--- a/qemu/accel/tcg/tcg-runtime.h
++++ b/qemu/accel/tcg/tcg-runtime.h
+@@ -260,4 +260,5 @@ DEF_HELPER_FLAGS_4(gvec_leu64, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
+ 
+ DEF_HELPER_FLAGS_5(gvec_bitsel, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, ptr, i32)
+ 
+-DEF_HELPER_2(check_exit_request, void, ptr, i32)
+\ No newline at end of file
++DEF_HELPER_2(check_exit_request, void, ptr, i32)
++DEF_HELPER_2(exit_at_start, noreturn, ptr, ptr)
+diff --git a/qemu/include/exec/exec-all.h b/qemu/include/exec/exec-all.h
+index 6937331..2d13836 100644
+--- a/qemu/include/exec/exec-all.h
++++ b/qemu/include/exec/exec-all.h
+@@ -83,6 +83,7 @@ static inline bool cpu_loop_exit_requested(CPUState *cpu)
+     return (int32_t)cpu_neg(cpu)->icount_decr.u32 < 0;
+ }
+ 
++void QEMU_NORETURN uc_exit_block(struct uc_struct *uc, uintptr_t pc);
+ void cpu_reloading_memory_map(void);
+ /**
+  * cpu_address_space_init:
+diff --git a/qemu/include/exec/gen-icount.h b/qemu/include/exec/gen-icount.h
+index 10ce55e..81ed09d 100644
+--- a/qemu/include/exec/gen-icount.h
++++ b/qemu/include/exec/gen-icount.h
+@@ -32,6 +32,16 @@ static inline void gen_io_end(TCGContext *tcg_ctx)
+ 
+ static inline void gen_tb_start(TCGContext *tcg_ctx, TranslationBlock *tb)
+ {
++#ifdef TARGET_I386
++    /* Kevlar: as this is at the start of the block, no values are in registers
++     * that a branch would lose. gen_tb_end() has the other side. */
++    TCGv_i32 request = tcg_temp_new_i32(tcg_ctx);
++    tcg_ctx->exit_at_start = gen_new_label(tcg_ctx);
++    tcg_gen_ld_i32(tcg_ctx, request, tcg_ctx->cpu_env,
++                   offsetof(ArchCPU, neg.icount_decr.u32) - offsetof(ArchCPU, env));
++    tcg_gen_brcondi_i32(tcg_ctx, TCG_COND_LT, request, 0, tcg_ctx->exit_at_start);
++    tcg_temp_free_i32(tcg_ctx, request);
++#else
+     TCGv_ptr puc = tcg_const_ptr(tcg_ctx, tcg_ctx->uc);
+     TCGv_i32 tmp = tcg_const_i32(tcg_ctx, 0);
+     // Unicorn:
+@@ -43,6 +53,7 @@ static inline void gen_tb_start(TCGContext *tcg_ctx, TranslationBlock *tb)
+     gen_helper_check_exit_request(tcg_ctx, puc, tmp);
+     tcg_temp_free_i32(tcg_ctx, tmp);
+     tcg_temp_free_ptr(tcg_ctx, puc);
++#endif
+ 
+     /* Kevlar: insn_count += the number of instructions in the block, which
+      * gen_tb_end() fills in. */
+@@ -89,6 +100,16 @@ static inline void gen_tb_end(TCGContext *tcg_ctx, TranslationBlock *tb, int num
+         tcg_set_insn_param(tcg_ctx->icount_start_insn, 1, num_insns);
+     }
+ 
++    if (tcg_ctx->exit_at_start) {
++        gen_set_label(tcg_ctx, tcg_ctx->exit_at_start);
++        tcg_ctx->exit_at_start = NULL;
++        TCGv_ptr puc = tcg_const_ptr(tcg_ctx, tcg_ctx->uc);
++        TCGv_ptr block = tcg_const_ptr(tcg_ctx, tb);
++        gen_helper_exit_at_start(tcg_ctx, puc, block);
++        tcg_temp_free_ptr(tcg_ctx, block);
++        tcg_temp_free_ptr(tcg_ctx, puc);
++    }
++
+     tcg_gen_exit_tb(tcg_ctx, tb, TB_EXIT_REQUESTED);
+ }
+ 
+diff --git a/qemu/include/tcg/tcg.h b/qemu/include/tcg/tcg.h
+index e573ef6..36dd544 100644
+--- a/qemu/include/tcg/tcg.h
++++ b/qemu/include/tcg/tcg.h
+@@ -693,6 +693,7 @@ struct TCGContext {
+     /* Kevlar: instructions executed, counted as each block starts. */
+     uint64_t insn_count;
+     TCGOp *insn_count_op;
++    TCGLabel *exit_at_start; /* Kevlar: where the block goes if it must not start */
+     int insn_count_skip; /* instructions of the block that do not run */
+     /* Kevlar: the address of the block's counter, which translator_loop() fills
+      * in, and where blocks without one count. */
+diff --git a/qemu/tcg/tcg-op.c b/qemu/tcg/tcg-op.c
+index d0223ea..768ced9 100644
+--- a/qemu/tcg/tcg-op.c
++++ b/qemu/tcg/tcg-op.c
+@@ -2872,6 +2872,17 @@ void check_exit_request(TCGContext *tcg_ctx)
+     tcg_temp_free_ptr(tcg_ctx, puc);
+ }
+ 
++/* Kevlar: only the slow path of a memory access can request an exit, by a hook,
++ * by a region with callbacks or because the access is invalid. It checks for
++ * that itself, see check_exit_after_access() in cputlb.c. Without the call here,
++ * an access does not write all guest registers back to memory. */
++static inline void check_exit_after_access(TCGContext *tcg_ctx)
++{
++#ifndef TARGET_I386
++    check_exit_request(tcg_ctx);
++#endif
++}
++
+ static void tcg_gen_req_mo(TCGContext *tcg_ctx, TCGBar type)
+ {
+ #ifdef TCG_GUEST_DEFAULT_MO
+@@ -2917,7 +2928,7 @@ void tcg_gen_qemu_ld_i32(TCGContext *tcg_ctx, TCGv_i32 val, TCGv addr, TCGArg id
+         }
+     }
+ 
+-    check_exit_request(tcg_ctx);
++    check_exit_after_access(tcg_ctx);
+ }
+ 
+ void tcg_gen_qemu_st_i32(TCGContext *tcg_ctx, TCGv_i32 val, TCGv addr, TCGArg idx, MemOp memop)
+@@ -2952,7 +2963,7 @@ void tcg_gen_qemu_st_i32(TCGContext *tcg_ctx, TCGv_i32 val, TCGv addr, TCGArg id
+         tcg_temp_free_i32(tcg_ctx, swap);
+     }
+ 
+-    check_exit_request(tcg_ctx);
++    check_exit_after_access(tcg_ctx);
+ }
+ 
+ void tcg_gen_qemu_ld_i64(TCGContext *tcg_ctx, TCGv_i64 val, TCGv addr, TCGArg idx, MemOp memop)
+@@ -2967,7 +2978,7 @@ void tcg_gen_qemu_ld_i64(TCGContext *tcg_ctx, TCGv_i64 val, TCGv addr, TCGArg id
+         } else {
+             tcg_gen_movi_i32(tcg_ctx, TCGV_HIGH(tcg_ctx, val), 0);
+         }
+-        check_exit_request(tcg_ctx);
++        check_exit_after_access(tcg_ctx);
+         return;
+     }
+ #endif
+@@ -3009,7 +3020,7 @@ void tcg_gen_qemu_ld_i64(TCGContext *tcg_ctx, TCGv_i64 val, TCGv addr, TCGArg id
+             g_assert_not_reached();
+         }
+     }
+-    check_exit_request(tcg_ctx);
++    check_exit_after_access(tcg_ctx);
+ }
+ 
+ void tcg_gen_qemu_st_i64(TCGContext *tcg_ctx, TCGv_i64 val, TCGv addr, TCGArg idx, MemOp memop)
+@@ -3019,7 +3030,7 @@ void tcg_gen_qemu_st_i64(TCGContext *tcg_ctx, TCGv_i64 val, TCGv addr, TCGArg id
+ #if TCG_TARGET_REG_BITS == 32
+     if ((memop & MO_SIZE) < MO_64) {
+         tcg_gen_qemu_st_i32(tcg_ctx, TCGV_LOW(tcg_ctx, val), addr, idx, memop);
+-        check_exit_request(tcg_ctx);
++        check_exit_after_access(tcg_ctx);
+         return;
+     }
+ #endif
+@@ -3055,7 +3066,7 @@ void tcg_gen_qemu_st_i64(TCGContext *tcg_ctx, TCGv_i64 val, TCGv addr, TCGArg id
+     if (swap) {
+         tcg_temp_free_i64(tcg_ctx, swap);
+     }
+-    check_exit_request(tcg_ctx);
++    check_exit_after_access(tcg_ctx);
+ }
+ 
+ static void tcg_gen_ext_i32(TCGContext *tcg_ctx, TCGv_i32 ret, TCGv_i32 val, MemOp opc)
