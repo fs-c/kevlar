@@ -44,7 +44,7 @@ from . import analysis, check_lift, compiled, junk, lift, locals, show, trace, w
 from . import read as reading
 from .check_lift import PAGE, SPECIAL, load_elf
 from .image import Image, byte_range, direct_target
-from .semantics import IMPORTS, XMM
+from .semantics import GENERAL, IMPORTS, XMM
 
 # Where the compiled code, its stack and the functions that the IR calls are (16 bytes apart: nothing is
 # mapped there): at numbers that no function comes to by itself, as it does to 0x10000069.
@@ -87,8 +87,11 @@ class World:
 
     def __init__(self, seed, likely=()):
         self.seed, self.likely = seed, sorted(likely)  # likely: results that the function looks for
+        self.results = {}  # {number of a call: its result}, where not any will do
 
     def result(self, number):
+        if number in self.results:
+            return self.results[number]
         rng = random.Random(f"{self.seed} {number}")
         if self.likely and rng.random() < 0.4:
             return rng.choice(self.likely) % 2**64
@@ -183,6 +186,7 @@ class Original(trace.Run):
         super().__init__(known, state, memory, 0)
         self.callees, self.keeps = callees, ()
         self.world, self.calls, self.written, self.resume = world, [], set(), None
+        self.left_by = None  # (the large.Piece that it is to come back from, the register with its result)
         self.pieces = []  # those of the protector that it is in: (the Reader, where it returns to, rsp after that)
         self.uc.hook_add(UC_HOOK_MEM_WRITE, lambda uc, access, address, size, value, data: self.written.update(byte_range(address, size)))
 
@@ -227,6 +231,16 @@ class Original(trace.Run):
             return True
         if self.pieces and insn.mnemonic == "ret" and (rva, rsp) == self.pieces[-1][1:]:
             self.pieces.pop()
+            return True
+        if insn.mnemonic == "call" and direct_target(insn) == rva and not self.pieces and (piece := reader.large.get(rva)):
+            given = [self.uc.reg_read(trace.REGISTER[r]) for r in piece.reads if r in GENERAL]
+            self.calls.append((insn.rva, self.image.base + rva, given + [rsp + offset for offset, _ in piece.touches]))
+            jump = self.known.jumps.get(reader.resolver.block(insn.rva + insn.size).site, {})
+            if targets := jump.get("targets"):  # its result is where to go on
+                self.world.results[len(self.calls)] = self.image.base + targets[self.world.result(len(self.calls)) % len(targets)]
+            self.left_by = piece, reader.result_of(piece, reader.resolver.block(insn.rva + insn.size))
+            self.resume = self.image.base + insn.rva + insn.size, rsp + 8
+            self.uc.emu_stop()
             return True
         callee, target = None, self.image.base + rva
         if insn.mnemonic != "call" and (callee := reader.begins(rva)) is not None and reader.returns_to(rva) is not None:
@@ -279,6 +293,13 @@ class Original(trace.Run):
         (address, rsp), self.resume, self.block = self.resume, None, None
         while self.pieces and (address - self.image.base, rsp) == self.pieces[-1][1:]:
             self.pieces.pop()
+        if self.left_by is not None:
+            (piece, result), self.left_by = self.left_by, None
+            for name in piece.changes:
+                self.uc.reg_write(trace.REGISTER[name], self.world.result(len(self.calls)) if name == result else self.world.left(name))
+            self.uc.reg_write(trace.REGISTER["rsp"], rsp)
+            self.uc.reg_write(ux.UC_X86_REG_EFLAGS, 2)
+            return address
         for name in lift.REGISTERS:
             if (name in trace.VOLATILE or name in XMM[:6]) and name not in self.keeps:
                 self.uc.reg_write(trace.REGISTER[name], self.world.left(name))
@@ -436,6 +457,8 @@ class Written:
             value = trace.BACK if given[0] == locals.RETURN else self.state[lift.REGISTERS[given[0]]]
         elif what == "left_by_call":
             value = self.world.left(lift.REGISTERS[given[1]])
+        elif m := re.fullmatch(r"sub_[0-9a-f]+_(r\w+)", name):  # what a large piece leaves in another register
+            value = self.world.left(m[1])
         elif name.startswith("set_"):
             self.results[name[4:]] = given[0]
         elif what == "loop":
@@ -517,10 +540,10 @@ def points_to_frames(want, got, address, frame, local):
     return word(want) in frame and local(word(got))
 
 
-def check(image, path, jumps, entry, runs, seed, directory, printed=False, names=None, pieces=(), missed=None):
+def check(image, path, jumps, entry, runs, seed, directory, printed=False, names=None, pieces=(), missed=None, largest=None):
     """({how runs ended: count}, [what differs]). missed, a list, gets the blocks that did not run, and how many there are. printed: of the code that read prints, else of its IR;
     pieces: the files of jumps that read had for pieces of the protector."""
-    reader, ir, presumed = reading.read(image, path, jumps, entry, {**{rva: name for rva, name in image.imports.items() if name}, **(names or {})}, pieces)
+    reader, ir, presumed = reading.read(image, path, jumps, entry, {**{rva: name for rva, name in image.imports.items() if name}, **(names or {})}, pieces, largest=largest)
     bits, whole = 8 if junk.RESULT in presumed else 64, ir
     if printed:
         try:
@@ -581,14 +604,14 @@ def check(image, path, jumps, entry, runs, seed, directory, printed=False, names
 
 
 def checked(work):
-    program, path, entry, runs, seed, keep, printed, names, pieces = work
+    program, path, entry, runs, seed, keep, printed, names, pieces, largest = work
     image, jumps = Image(program), json.loads(path.read_text(encoding="utf-8"))
     with tempfile.TemporaryDirectory() as temporary:
         directory = keep or Path(temporary)
         directory.mkdir(parents=True, exist_ok=True)
         missed = []
         try:
-            return entry, *check(image, path, jumps, entry, runs, seed, directory, printed, names, reading.fetch(image, program, analysis.load(image, path), pieces) if pieces else (), missed), missed
+            return entry, *check(image, path, jumps, entry, runs, seed, directory, printed, names, reading.fetch(image, program, analysis.load(image, path), pieces) if pieces else (), missed, largest), missed
         except Unchecked as error:
             return entry, {f"not checked: {error}": runs}, [], []
 
@@ -604,6 +627,7 @@ def main(argv=None):
     parser.add_argument("--printed", action="store_true", help="compile the code that read prints, instead of its IR")
     parser.add_argument("--names", type=Path, action="append", default=[], metavar="FILE", help="names of functions and globals, as for read; repeatable")
     parser.add_argument("--pieces", type=Path, metavar="DIR", help="as for read: runs what pieces of the protector do, instead of taking them for calls")
+    parser.add_argument("--largest", type=int, metavar="N", help="as for read: takes larger pieces of the protector for calls")
     parser.add_argument("--keep", type=Path, help="write the builds to this directory")
     parser.add_argument("--verbose", action="store_true", help="list the blocks that no run came to, by where they are in the program or, with --printed, in the build")
     args = parser.parse_args(argv)
@@ -616,7 +640,7 @@ def main(argv=None):
     except (OSError, ValueError, pefile.PEFormatError) as error:
         print(error, file=sys.stderr)
         return 2
-    work = [(args.program, args.jumps, entry, args.runs, args.seed, args.keep, args.printed, names, args.pieces) for entry in args.rvas or jumps["entries"]]
+    work = [(args.program, args.jumps, entry, args.runs, args.seed, args.keep, args.printed, names, args.pieces, args.largest) for entry in args.rvas or jumps["entries"]]
     wrong = 0
     with concurrent.futures.ProcessPoolExecutor(args.jobs) as pool:
         for entry, ends, bad, missed in pool.map(checked, work):

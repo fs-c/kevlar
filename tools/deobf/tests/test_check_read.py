@@ -44,7 +44,7 @@ def test_calls_and_results_are_the_same(program):
 def test_what_is_wrong_is_found(program, monkeypatch, line, wrong):
     p, real = program(function("f", CALLS) + G), read.read
 
-    def mistaken(*arguments):
+    def mistaken(*arguments, **options):
         reader, ir, presumed = real(*arguments)
         lines = ir.splitlines()
         at = max(n for n, text in enumerate(lines) if line in text)
@@ -161,7 +161,7 @@ def test_what_only_rare_values_reach_is_checked(program, monkeypatch, line):
     """No random argument is 0x123456789: a store after such a comparison could be lost unnoticed."""
     p, real, missed = program(function("f", RARE) + ".data\nowner: .quad 0\n"), read.read, []
 
-    def mistaken(*arguments):
+    def mistaken(*arguments, **options):
         reader, ir, presumed = real(*arguments)
         assert not line or line in ir
         return reader, ir.replace(line, "; " + line) if line else ir, presumed

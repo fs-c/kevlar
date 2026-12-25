@@ -58,6 +58,7 @@ usage. The other modules are what the commands share:
 | `trace`        | running functions in Unicorn, and where their jumps went                      |
 | `recorded`     | where the jumps of a thread went that KEVLAR recorded, for `check-jumps` and `feedback` |
 | `wishes`       | values that a function compares with, for the runs of `check-read`            |
+| `large`        | large pieces of the protector that `read` leaves as calls (`--largest`)       |
 | `check_read`   | running what `read` wrote next to the function                                |
 | `compiled`     | `check-read --printed`: the C that `read` prints as something that compiles   |
 
@@ -822,6 +823,15 @@ LLVM IR instead.
   Without it, a function that calls pieces can look as if it did something else: what they compute and
   copy is missing, and what they give back in registers shows as left over. The heading names such callees: code outside
   the first section that starts by saving registers a callee need not keep. `check-read` has it too.
+- `--largest N` leaves pieces with more than N blocks as calls that `resolve` followed as part of
+  the function (`call CHUNK; jmp REG`, see Chunks). The other way round from `--piece`: one of a real program has 1,294
+  blocks, and `read` did not get done with the function around it. The call gets the registers that the piece
+  reads and the addresses of the function's locals that it touches, and gives back where the function
+  goes on; `sub_X_rdx(...)` is what it leaves in rdx. The registers are from its code. The locals are also from
+  8 runs of it from made-up registers, as the protector hides their addresses in arithmetic: one that no run came
+  to is missing. A piece that touches more than 8 locals, has another way out or does not return in any run
+  is part of the function's body, and stays in it. `--assumed` lists what each piece changes. To read a piece
+  by itself, give `resolve` its RVA. `check-read` has the option too: it takes the pieces for calls, and does not check them.
 - `--as FIELD=STRUCT` says what a pointer without a type leads to: `SystemBuffer=MEMORY_REQUEST`,
   with the structure in a file of its own as another `--structs`. What is in `include/` is always
   known: the headers of images, and what callbacks get. Types of fields whose size `read` cannot tell are

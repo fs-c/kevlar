@@ -22,7 +22,7 @@ from pathlib import Path
 import pefile
 from capstone import x86_const as cx
 
-from . import abi, adders, analysis, calls, constants, guesses, junk, lifetimes, lift, linear, locals, loops, merged, mixed, parts, plugin, points, prototypes, proved, resolve, sets, show, structs, tables
+from . import abi, adders, analysis, calls, constants, guesses, junk, large, lifetimes, lift, linear, locals, loops, merged, mixed, parts, plugin, points, prototypes, proved, resolve, sets, show, structs, tables
 from .image import Image, direct_target
 from .remembered import Remembered
 from .resolver import Block
@@ -58,6 +58,7 @@ class Reader(lift.Function):
             resolver.summaries = Remembered(image, resolver.timeout, resolver.presume, resolver.given_up, patience=CALLEE_PATIENCE)
         resolver.callee_patience = CALLEE_PATIENCE
         self.pieces, self.inside = pieces or {}, False  # inside: written as a piece, into what calls it
+        self.large = {}  # {rva: large.Piece} of the pieces in its own blocks that are left as calls
         self.names = names  # {rva: name} of functions and globals
         self.trusted = self.convention = True
         self.looking = False  # for feedback, which needs to know what is on top of the stack at an open jump
@@ -172,6 +173,58 @@ class Reader(lift.Function):
             if register not in keep and register != "rax":
                 local, t, _ = self.slot(register)
                 self.emit(f"store {t} {self.opaque(t, 'left_by_call', self.number, lift.REGISTERS.index(register))}, ptr {local}")
+
+    def leave_large(self, most):
+        """Leaves the pieces with more than that many blocks as calls."""
+        self.resolver.summaries = self.summaries
+        self.large = {piece.start: piece for piece in large.find(self.resolver, self.successors, most, self.entry, self.jumps)}
+        self.results = self.own_results()  # not by what these put back
+
+    def large_call(self, block):
+        """The large.Piece that a block ends with a call of, or None."""
+        return self.large.get(block.next[0]) if block.kind == "chunk" else None
+
+    def successors(self, leader):
+        block = self.resolver.block(leader)
+        return super().successors(leader) if self.large_call(block) is None else [block.site + large.CALL]
+
+    def call_large(self, piece, block, machine):
+        """Writes a piece that is left as a call as one, and goes on after it."""
+        self.segment(machine)
+        values, behind = [], self.resolver.block(block.site + large.CALL)
+        for register in piece.reads:
+            if register in GENERAL:
+                v = self.value()
+                self.emit(f"{v} = load i64, ptr %slot.{register}")
+                values.append(f"i64 {v}")
+        for offset, _ in piece.touches:
+            v = self.value()
+            self.emit(f"{v}.s = load i64, ptr %slot.rsp")
+            self.emit(f"{v} = add i64 {v}.s, {offset - 8}")
+            values.append(f"i64 {v}")
+        result, f = self.value(), f"sub_{piece.start:x}"
+        self.declare(f'declare i64 @"{f}"(...) nounwind')
+        self.emit(f'{result} = call i64 (...) @"{f}"({", ".join(values)})')
+        given = self.result_of(piece, behind)
+        for register in (*piece.changes, *FLAGS):
+            local, t, _ = self.slot(register)
+            if register == given:
+                v = result
+            elif register in GENERAL:  # it is meant, unlike what other calls leave
+                self.declare(f"declare i64 @{f}_{register}(i64) nounwind willreturn memory(none)")
+                v = self.value()
+                self.emit(f"{v} = call i64 @{f}_{register}(i64 {result})")
+            else:
+                v = self.opaque(t, "left_by_call", self.number, lift.REGISTERS.index(register))
+            self.emit(f"store {t} {v}, ptr {local}")
+        self.emit(f"br label %b_{block.site + large.CALL:x}")
+
+    @staticmethod
+    def result_of(piece, behind):
+        """The register that a call shows as its result: where the code goes on, if the piece leaves that."""
+        goes_by = behind.insns[-1].raw.operands[0] if behind.kind == "jump" else None
+        name = goes_by and goes_by.type == cx.X86_OP_REG and behind.insns[-1].raw.reg_name(goes_by.reg)
+        return next((r for r in (name, "rax", *piece.changes) if r in piece.changes and r in GENERAL), None)
 
     def leave(self, target, callee=None):
         """A jump to another function: a call of it, whose result is the function's."""
@@ -408,6 +461,8 @@ class Reader(lift.Function):
             self.emit(f"switch i64 {target}, label %unknown [ {' '.join(f'i64 {self.image.base + t}, label %b_{t:x}' for t in targets)} ]")
 
     def terminate(self, leader, block, machine, last):
+        if (piece := self.large_call(block)) is not None:
+            return self.call_large(piece, block, machine)
         self.site_of_jump = block.site
         known = self.jumps["jumps"].get(hex(block.site)) if block.kind != "ret" or self.resolver.has_result(leader) else None
         if block.kind == "ret" and not (known and known["targets"]):
@@ -549,9 +604,10 @@ def shape(ir):
     return re.sub(r"( = (?:add|mul|and|or|xor) .*?i\d+) (%\d+), (%\d+)$", lambda m: " ".join((m[1], *sorted(m.groups()[1:]))), ir, flags=re.M)
 
 
-def read(image, path, jumps, entry, names, pieces=(), looking=False):
+def read(image, path, jumps, entry, names, pieces=(), looking=False, largest=None):
     """(the Reader, the IR for reading, the tests presumed). pieces: files of jumps, from resolve or
-    points, of pieces of the protector that the function calls."""
+    points, of pieces of the protector that the function calls. largest: blocks of a piece that resolve
+    followed, of which those with more are left as calls."""
     found = {}
     for file in pieces:
         data = json.loads(Path(file).read_text(encoding="utf-8"))
@@ -559,6 +615,8 @@ def read(image, path, jumps, entry, names, pieces=(), looking=False):
             found[rva] = Reader(image, analysis.load(image, file), data, rva, names, found)
     reader = Reader(image, analysis.load(image, path), jumps, entry, names, found)
     reader.looking = looking
+    if largest is not None:
+        reader.leave_large(largest)
     pointed = {rva: name.split("!")[-1] for rva, name in names.items() if name and not image.is_code(rva)}  # pointers to functions, among them
     callees = {at + rva: (name, ARITY.get(name)) for rva, name in pointed.items() for at in (image.base, IMPORTS)}
     ir, presumed = simplify(reader.for_reading(), entry, callees, image)
@@ -688,6 +746,11 @@ def assumptions(entry, reader, ir, presumed):
         out.append(("the result is one byte, and what is above it is what a register is left with", []))
     if re.search(r"call i64 \(\.\.\.\) @", ir):
         out.append(("callees follow the calling convention, and touch no locals but those that they are given", []))
+    if reader.large:
+        out.append((f"{len(reader.large)} large pieces of the protector, shown as calls, read only the registers and touch only the locals that they are given, as far as runs show the latter", [
+            f"sub_{rva:x}: {len(p.blocks)} blocks, changes {', '.join(p.changes) or 'nothing'}"
+            + (f"; may read {', '.join(xmm)}, too" if (xmm := [r for r in p.reads if r not in GENERAL]) else "")
+            + (f"; {p.unsure} instructions touch locals at places that differ" if p.unsure else "") for rva, p in sorted(reader.large.items())]))
     if late := sorted((reader.summaries.given_up | reader.resolver.given_up) & set(called(reader, reader.jumps_here()))):
         out.append((f"so do {len(late)} that took too long to look at", [hex(rva) for rva in late]))
     if reader.returns:
@@ -751,6 +814,7 @@ def main(argv=None):
     parser.add_argument("--structs", type=Path, action="append", default=[], metavar="FILE", help="C structures with the offsets of their fields, like src/nt/ntoskrnl_struct.h; repeatable")
     parser.add_argument("--piece", type=Path, action="append", default=[], metavar="FILE", help="jumps, as JUMPS, of a piece of the protector that the function calls, to show what it does in place of the call; repeatable")
     parser.add_argument("--pieces", type=Path, metavar="DIR", help="the same for every such piece, with files that are made in DIR where it has none")
+    parser.add_argument("--largest", type=int, metavar="N", help="leave the pieces of the protector with more than N blocks, that resolve followed as part of the function, as calls")
     parser.add_argument("--as", dest="views", action="append", default=[], metavar="FIELD=STRUCT", help="what a field that points to anything points to here, as SystemBuffer=REQUEST, with REQUEST from a file of --structs; repeatable")
     parser.add_argument("--guesses", type=Path, action="append", default=[], metavar="FILE", help="names that were made up from reading the output, see guesses.py; repeatable")
     parser.add_argument("--ir", action="store_true", help="write the LLVM IR instead")
@@ -771,7 +835,7 @@ def main(argv=None):
         return 2
     if args.pieces:
         args.piece += fetch(image, args.driver, analysis.load(image, args.jumps), args.pieces, args.piece)
-    reader, ir, presumed = read(image, args.jumps, jumps, args.rva, names, args.piece)
+    reader, ir, presumed = read(image, args.jumps, jumps, args.rva, names, args.piece, largest=args.largest)
     text = ir
     if not args.ir:
         text = show.Printer(ir, f"sub_{args.rva:x}", image, names, types, fields, dict(v.split("=", 1) for v in args.views)).show()
