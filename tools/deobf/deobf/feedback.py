@@ -1,6 +1,7 @@
 """Goes on resolving a function from what LLVM finds out about its lift.
 
-Usage: python -m deobf feedback [--rounds N] [--jobs N] -o FILE DRIVER JUMPS RVA
+Usage: python -m deobf feedback [--read] [--ran RUN]... [--rounds N] [--stop-after S] [--jobs N] -o FILE
+                                DRIVER JUMPS RVA
 
 resolve looks at a few blocks at a time, so a jump whose target depends on values from further
 back stays open. The lift has the whole function: after -O2, the address that such a jump
@@ -15,7 +16,13 @@ for many values of what it is computed from, where that is a few places in the c
 function, from a pointer in a global or the import table, and the address on top of the stack is one
 in the function, where that returns to.
 
-Without it, no target rests on LLVM alone: lift compares the address of a "partial" jump with its targets, and
+--ran adds what a run showed, before anything is lifted: the targets of open jumps in a file of `deobf trace`
+or in what a KEVLAR run recorded (--record), as for check-jumps. A jump into the kernel after which that
+came back to the function is taken as a call. Where a run contradicts what is proven, it says so. For a function that resolve does
+not get through, this is mostly the fastest way to more of it; what no run went to stays unknown, and
+lift checks for it.
+
+Without --read, no target rests on LLVM alone: lift compares the address of a "partial" jump with its targets, and
 where it is none of them calls @jump_unresolved, as before. Where LLVM proves that this cannot
 happen, the call is gone; where code found later adds a way into the jump with another target,
 the call is back, and the next round finds it. Where the last round shows that the address is
@@ -24,7 +31,8 @@ look at again).
 
 JUMPS is a file from resolve --json or points -o. FILE is written as points -o writes it: with
 the presumptions of JUMPS, which are of blocks and stay (lift checks them). Blocks that are new
-were not looked at by points. Exits with 0 if no jump of the function is left open, 1 if one is
+were not looked at by points. A jump that is open in FILE, but that nothing in the optimized code
+leads to, is told apart from the others: what leads there is taken not to happen. Exits with 0 if no jump of the function is left open, 1 if one is
 and 2 if a file cannot be read.
 """
 
@@ -33,13 +41,15 @@ import collections
 import json
 import re
 import sys
+import time
 from pathlib import Path
 
 import pefile
 
-from . import abi, analysis, conditions, lift, linear, locals, plugin, points
+from . import abi, analysis, check_jumps, conditions, lift, linear, locals, plugin, points, recorded
 from . import read as reading
 from .image import Image
+from .resolver import Clock
 from .semantics import IMPORTS
 
 MOST = 16  # targets of one jump
@@ -142,20 +152,32 @@ def not_followed(resolver, data):
     return {leader: targets for leader, block in resolver.blocks.items() if block.kind == "jump" and (targets := known.get(block.site)) and set(targets) - resolver.blocks.keys()}
 
 
-def go_on(image, path, found, output, jobs, called=None):
-    """Adds {site: targets} to a file's analysis, lets resolve go on, and writes the result."""
+def go_on(image, path, found, output, jobs, called=None, seconds=None, callee_patience=None, runs=()):
+    """Adds {site: targets} to a file's analysis, lets resolve go on, and writes the result. runs: what seen_in()
+    gives; what they show of jumps that are open is added until that is all."""
     old = json.loads(path.read_text(encoding="utf-8"))
     resolver = analysis.load(image, path)
+    resolver.clock, resolver.callee_patience = Clock(seconds), callee_patience
     before = set(resolver.blocks)
-    changed = resolver.go_on(not_followed(resolver, old) | {
-        leader: targets for leader, block in resolver.blocks.items()
-        if block.kind == "jump" and (targets := found.get(block.site))
-    }, jobs, {leader: called[block.site] for leader, block in resolver.blocks.items() if block.kind == "jump" and block.site in (called or {})})
-    if old.get("conditions"):
-        conditions.find(resolver, jobs, changed)
+    more, called, changed, first = not_followed(resolver, old), called or {}, set(), True
+    while (found or called or first) and not resolver.out_of_time:
+        leaders = {block.site: leader for leader, block in resolver.blocks.items() if block.kind == "jump"}
+        changed |= resolver.go_on(more | {leaders[site]: targets for site, targets in found.items() if site in leaders}, jobs,
+                                  {leaders[site]: where for site, where in called.items() if site in leaders})
+        more, first = {}, False
+        settled = {site: jump for site, jump in old["jumps"].items() if jump["status"] == "proven"}  # by presumptions, too
+        now = {hex(site): {"targets": targets, "status": status} for site, (targets, status) in resolver.sites("jmp").items()}
+        found, called, _ = to_add({"jumps": now | settled}, runs)
+        if runs and (found or called):
+            print(f"the runs show targets of {len(found)} more jumps, and {len(called)} that are calls: {len(resolver.blocks.keys() - before)} new blocks until now", flush=True)
+    if old.get("conditions") and not resolver.out_of_time:
+        with resolver.in_time():
+            conditions.find(resolver, jobs, changed)
     analysis.save(resolver, output)
     data = points.carry(old, json.loads(output.read_text(encoding="utf-8")))
-    points.settle_presumed(resolver, data)
+    with resolver.in_time():
+        resolver.clock.check()  # what is not done here the next time does
+        points.settle_presumed(resolver, data)
     output.write_text(json.dumps(data, indent=1), encoding="utf-8")
     return len(resolver.blocks.keys() - before)
 
@@ -174,6 +196,46 @@ def close(path, left, base):
     return sorted(left), closed
 
 
+def still_open(image, path, rva):
+    """The sites of the jumps of a function without a target. One whose block is behind a branch that is
+    presumed to go the other way is not in what LLVM leaves, so look() does not see it."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    resolver = analysis.load(image, path)
+    sites = {resolver.blocks[leader].site for leader in lift.Function(image, resolver, data, rva).blocks() if resolver.blocks[leader].kind == "jump"}
+    return [site for site in sites if not (jump := data["jumps"].get(hex(site), {})).get("targets") and jump.get("status") not in ("proven", "returns")]
+
+
+def seen_in(run):
+    """(where jumps and calls went, {site: where the kernel came back to}) in a run."""
+    if run.is_file():
+        return check_jumps.read_trace(run)[0], {}
+    base, end = check_jumps.driver_range(run)
+    if not (files := sorted(run.glob("record-*.bin"))):
+        raise ValueError(f"{run} has no record-*.bin, as KEVLAR writes with --record")
+    targets, _, rets, returned = recorded.merged(files, base, end)
+    return {**targets, **rets}, returned
+
+
+def to_add(data, runs):
+    """(targets of open jumps, jumps that are calls, what contradicts a proof) that runs show, for go_on()."""
+    found, called, wrong = {}, {}, {}
+    for site, jump in data["jumps"].items():
+        site, known, status = int(site, 16), set(jump["targets"]), jump["status"]
+        seen = {t for targets, _ in runs for t in targets.get(site, ()) if isinstance(t, int)}
+        outside = any(isinstance(t, str) and t != "back" for targets, _ in runs for t in targets.get(site, ()))
+        back = {place for _, returned in runs for place in returned.get(site, ())}
+        if status == "returns" or not seen - known and not (outside and back):
+            continue  # a return to a caller is seen, too
+        if status in ("proven", "import"):
+            if status == "proven" and seen - known:
+                wrong[site] = seen - known
+        elif outside and len(back) == 1 and not seen:
+            called[site] = None, back.pop()
+        elif seen - known and status != "pointer":
+            found[site] = sorted(seen | known)
+    return found, called, wrong
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="deobf feedback", description=__doc__.split("\n")[0])
     parser.add_argument("driver")
@@ -181,7 +243,10 @@ def main(argv=None):
     parser.add_argument("rva", type=lambda v: int(v, 16))
     parser.add_argument("--read", action="store_true", help="find them in what read makes of the function: good for reading only")
     parser.add_argument("--names", type=Path, action="append", default=[], metavar="FILE", help="names of functions and globals, as for read; repeatable")
-    parser.add_argument("--rounds", type=int, default=10)
+    parser.add_argument("--ran", type=Path, action="append", default=[], metavar="RUN", help="also take the targets that a run went to: a file of trace, or the output of a KEVLAR run with --record; repeatable")
+    parser.add_argument("--rounds", type=int, default=10, help="of lifting and going on, at most (10)")
+    parser.add_argument("--stop-after", type=float, metavar="S", help="let resolve go on for S seconds at most each time")
+    parser.add_argument("--callee-patience", type=float, metavar="S", help="as for resolve")
     parser.add_argument("--jobs", type=int, default=1)
     parser.add_argument("-o", "--output", type=Path, required=True)
     args = parser.parse_args(argv)
@@ -189,6 +254,14 @@ def main(argv=None):
         image = Image(args.driver)
         names = {**{at: name for at, name in image.imports.items() if name}, **reading.load_names(args.names)[0]}
         args.output.write_text(args.jumps.read_text(encoding="utf-8"), encoding="utf-8")
+        if runs := [seen_in(run) for run in args.ran]:
+            found, called, _ = to_add(json.loads(args.output.read_text(encoding="utf-8")), runs)
+            if found or called:
+                print(f"the runs show targets of {len(found)} jumps, and {len(called)} that are calls", flush=True)
+                added = go_on(image, args.output, found, args.output, args.jobs, called, args.stop_after, args.callee_patience, runs)
+                print(f"{added} new blocks from the runs", flush=True)
+            for site, targets in to_add(json.loads(args.output.read_text(encoding="utf-8")), runs)[2].items():
+                print(f"{site:#x} went to {' '.join(map(hex, sorted(targets)))}, but is proven not to")
         for number in range(1, args.rounds + 1):
             left, blocks, failed, called, tried = look_reading(image, args.output, args.rva, names) if args.read else (*look(image, args.output, args.rva), {}, set())
             data = json.loads(args.output.read_text(encoding="utf-8"))
@@ -215,8 +288,10 @@ def main(argv=None):
                     print(f"round {number}: {closed} jumps closed", flush=True)
                     continue  # which can show code that was behind them
                 print(f"left open: {' '.join(map(hex, open_sites)) or 'none'}")
-                return int(bool(open_sites))
-            added = go_on(image, args.output, found, args.output, args.jobs, called)
+                if hidden := sorted(set(still_open(image, args.output, args.rva)) - set(open_sites)):
+                    print(f"also open, but {'what read makes' if args.read else 'the lift'} of the function has no way to them: {' '.join(map(hex, hidden))}")
+                return int(bool(open_sites or hidden))
+            added = go_on(image, args.output, found, args.output, args.jobs, called, args.stop_after, args.callee_patience)
             print(f"round {number}: resolve went on: {added} new blocks", flush=True)
     except (OSError, ValueError, pefile.PEFormatError) as error:
         print(error, file=sys.stderr)

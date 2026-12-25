@@ -1,0 +1,95 @@
+"""Reads what KEVLAR records of a thread (--record), for check-jumps and feedback: where its jumps went.
+
+The form of the files is in src/engine/record.h. Only the instructions matter here: where each jump,
+call or return went is the instruction after it, or what the thread ran outside the driver.
+"""
+
+import collections
+import mmap
+import struct
+from pathlib import Path
+
+PREFIXES = {*range(0x40, 0x50), 0x66, 0x67, 0xF2, 0xF3, 0x2E, 0x36, 0x3E, 0x26, 0x64, 0x65}
+STATE = 1 + 8 + 16 * 8 + 8 + 16 * 16  # kind, rip, registers, rflags, xmm
+
+
+def records(data):
+    """("C", address, bytes), ("I", address) or ("S", kind, rip) of a file, in order; the accesses are left
+    out. One that ends in the middle of a record is of a run that was stopped there."""
+    at = 0
+    try:
+        while at < len(data):
+            kind = data[at : at + 1]
+            at += 1
+            if kind == b"I":
+                yield "I", struct.unpack_from("<Q", data, at)[0]
+                at += 8
+            elif kind in b"RW":
+                at += 17
+            elif kind == b"C":
+                address, size = struct.unpack_from("<QB", data, at)
+                yield "C", address, data[at + 9 : at + 9 + size]
+                at += 9 + size
+            elif kind == b"S":
+                yield "S", *struct.unpack_from("<BQ", data, at)
+                at += STATE + 2 + struct.unpack_from("<H", data, at + STATE)[0]
+            else:
+                raise ValueError(f"no record of KEVLAR at {at - 1:#x}")
+    except struct.error:
+        return
+
+
+def kind_of(code):
+    """"jump" or "computed call" for one to an address that is computed, "ret", "branch" for a conditional
+    jump, "call" for a call of a fixed address, else None."""
+    at = next((k for k, b in enumerate(code) if b not in PREFIXES), len(code))
+    first, second = (*code[at : at + 2], 0, 0)[:2]
+    if first == 0xFF and second >> 3 & 7 in (2, 4):
+        return "jump" if second >> 3 & 7 == 4 else "computed call"
+    if first in (0xC2, 0xC3):
+        return "ret"
+    if first == 0xE8:
+        return "call"
+    return "branch" if 0x70 <= first < 0x80 or first == 0x0F and second & 0xF0 == 0x80 else None
+
+
+def read(path, base, end):
+    """(targets, sides, rets, returned) of one file, by the RVA of the jump, as check_jumps.observe() gives
+    the first two, but with where a branch went as its side; rets: the same of returns; returned: {site: {RVA}} where the thread came back to from outside the driver, for jumps that
+    are no tail calls: no call of the driver is just before that."""
+    found = {kind: collections.defaultdict(collections.Counter) for kind in ("jump", "branch", "ret")}
+    found["computed call"] = found["jump"]
+    back, code, before, left, after_calls = collections.defaultdict(set), {}, None, None, set()
+    with open(path, "rb") as file:
+        data = mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) if Path(path).stat().st_size else b""  # they can have gigabytes
+    for record in records(data):
+        if record[0] == "C":
+            code[record[1]] = kind_of(record[2]), len(record[2])
+        elif record[0] == "I":
+            address = record[1]
+            if before is not None and base <= address < end and (kind := code.get(before, (None,))[0]) in found:
+                found[kind][before - base][address - base] += 1
+            before = address if base <= address < end else None
+            if (known := code.get(address, (None, 0)))[0] in ("computed call", "call"):
+                after_calls.add(address + known[1])
+        elif record[1] == 1 and before is not None:  # it leaves the driver
+            if code.get(before, (None,))[0] in ("jump", "computed call"):
+                found["jump"][before - base][f"outside the driver: {record[2]:#x}"] += 1
+                left = before
+            before = None
+        elif record[1] == 2:
+            if left is not None and base <= record[2] < end:
+                back[left - base].add(record[2] - base)
+            before = left = None
+    returned = {site: places for site, places in back.items() if not any(place + base in after_calls for place in places)}
+    return found["jump"], found["branch"], found["ret"], returned
+
+
+def merged(paths, base, end):
+    """The same of several files."""
+    out = *(collections.defaultdict(collections.Counter) for _ in range(3)), collections.defaultdict(set)
+    for path in paths:
+        for into, found in zip(out, read(path, base, end)):
+            for site, seen in found.items():
+                into[site].update(seen)
+    return out

@@ -12,6 +12,8 @@ it found to go only one way. Run KEVLAR with it and --json, as in
 
     kevlar --config probes.conf --json --out RUN driver.sys
 
+Without probes, a KEVLAR run shows the same of the threads that it recorded (--record).
+
 compare compares the targets each computed jump or call went to with the ones found, and the sides
 each one-way jump took with the one found. Of a KEVLAR run, it reads kevlar.log and events.jsonl; a
 probe logs the first 200 times it runs, so later targets are not seen. A jump that resolve left
@@ -27,6 +29,8 @@ import json
 import re
 import sys
 from pathlib import Path
+
+from . import recorded
 
 MAPPED = re.compile(r"Mapped 'DriverImage' at (0x[0-9a-fA-F]+) \(size (0x[0-9a-fA-F]+)\)")
 TRANSFER = re.compile(r"(?:jmp|call) (r\w+)$")
@@ -49,11 +53,22 @@ def driver_range(run):
     raise ValueError(f"{run / 'kevlar.log'} does not say where the driver was mapped")
 
 
-def observe(run):
-    """What each probed jump did: the targets of computed jumps, the sides of conditional ones."""
+def observe(run, jumps):
+    """What each probed or recorded jump did: the targets of computed jumps, the sides of conditional ones."""
     base, end = driver_range(run)
     targets = collections.defaultdict(collections.Counter)
     sides = collections.defaultdict(collections.Counter)
+    if recordings := sorted(run.glob("record-*.bin")):
+        recorded_targets, sides, rets, _ = recorded.merged(recordings, base, end)
+        targets.update(recorded_targets)
+        # Of a return, resolve only has where it goes if that is no caller.
+        targets.update({site: seen for site, seen in rets.items() if jumps["jumps"].get(hex(site), {}).get("status") == "proven"})
+        jumped = {int(site, 16): to for site, to in jumps["one_way"].items()}
+        sides = collections.defaultdict(collections.Counter, {site: seen for site, seen in sides.items() if site in jumped})
+        known = {hex(site) for site in targets} & {*jumps["jumps"], *jumps.get("indirect_calls", {})}
+        targets = collections.defaultdict(collections.Counter, {int(site, 16): targets[int(site, 16)] for site in known})
+        if not (run / "events.jsonl").exists():
+            return targets, sides
     with open(run / "events.jsonl", encoding="utf-8") as file:
         for line in file:
             if '"probe"' not in line:
@@ -161,7 +176,7 @@ def main(argv=None):
             else:
                 write_probes(jumps, sys.stdout)
             return 0
-        targets, sides = read_trace(args.run) if args.run.is_file() else observe(args.run)
+        targets, sides = read_trace(args.run) if args.run.is_file() else observe(args.run, jumps)
     except (OSError, ValueError) as error:
         print(error, file=sys.stderr)
         return 2

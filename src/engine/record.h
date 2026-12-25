@@ -2,7 +2,7 @@
 // Recording a guest thread (--record "ROUTINE PLACE [COUNT]"): from the start of a thread that
 // starts at drv+ROUTINE until it is about to run drv+PLACE for the COUNTth time, each
 // instruction it runs and each memory access it makes go to record-<thread>.bin in the output
-// folder, for tools that follow where values come from (tools/deobf: python -m deobf provenance).
+// folder, for tools that follow where values come from (tools/provenance) or where jumps went (tools/deobf).
 //
 // The file is a series of records, little-endian:
 //   'C' address:u64 size:u8 bytes   the bytes of the instruction at address, before its first
