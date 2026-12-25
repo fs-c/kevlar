@@ -90,9 +90,9 @@ def test_an_open_jump_that_nothing_leads_to_is_told(program, capsys):
     assert "left open: none" in out and "also open, but" in out
 
 
-def recording(p, run, steps):
+def recording(p, run, steps, enters=()):
     """Writes what KEVLAR records of a thread that runs the code at each step, a label, up to a jump or
-    ret, and comes back from the kernel at a step ("kernel", label)."""
+    ret, or one of the calls that it enters, and comes back from the kernel at a step ("kernel", label)."""
     base, out, state = p.image.base, b"", lambda kind, rip: b"S" + struct.pack("<BQ", kind, rip) + bytes(16 * 8 + 8 + 16 * 16) + struct.pack("<H", 3) + b"ntk"
     for step in steps:
         if isinstance(step, tuple):
@@ -104,7 +104,7 @@ def recording(p, run, steps):
             code = bytes(p.image.data[rva : rva + insn.size])
             out += b"C" + struct.pack("<QB", base + rva, len(code)) + code + b"I" + struct.pack("<Q", base + rva)
             rva += insn.size
-            if insn.mnemonic in ("jmp", "ret") or insn.mnemonic.startswith("j"):
+            if insn.mnemonic == "ret" or insn.mnemonic.startswith("j") or insn.rva in {p.symbols[label] for label in enters}:
                 break
     run.mkdir()
     (run / "record-4.bin").write_bytes(out + b"I\x01")  # the run was stopped while it wrote
@@ -152,7 +152,25 @@ def test_a_tail_call_that_a_run_showed_is_none(program):
     ends = whole.index(b"C", 40)  # after the call
     call = next(k for k in range(len(whole)) if whole[k : k + 9] == b"C" + struct.pack("<Q", p.image.base + p.symbols["after"] - 5))
     run.write_bytes(whole[: call + 1 + 9 + 5 + 9] + (p.directory / "more" / "record-4.bin").read_bytes())
-    assert not feedback.seen_in(p.directory / "run")[1] and ends
+    seen = feedback.seen_in(p.directory / "run")
+    assert seen[1] == {p.symbols["site"]: {(p.symbols["after"], p.symbols["after"] - 5)}} and ends
+    p.resolve("f")
+    assert feedback.to_add(json.loads((p.directory / "f.json").read_text()), [seen]) == ({}, {}, {})
+
+
+def test_a_call_that_a_run_showed_in_a_piece_of_the_function(program):
+    """The piece was entered with a call, so a jump to a kernel function there comes back after that."""
+    p = program(function("f", "push r14\n sub rsp, 0x20\n lea r14, [rip + back]\nenter: call piece\nafter: jmp r14\n int3\nback: add rsp, 0x20\n pop r14\n ret")
+                + function("piece", "mov rax, [rip + there]\n add rax, [rip + there]\nsite: jmp rax") + ".data\nthere: .quad 0\n")
+    p.resolve("f")
+    path, out = p.directory / "f.json", p.directory / "out.json"
+    recording(p, p.directory / "run", ["f", "piece", ("kernel", "after"), "back"], enters=["enter"])
+    data = json.loads(path.read_text())
+    assert p.symbols["back"] not in data["leaders"]
+    assert feedback.to_add(data, [feedback.seen_in(p.directory / "run")]) == ({}, {p.symbols["site"]: (None, p.symbols["after"])}, {})
+    feedback.main(["--ran", str(p.directory / "run"), "--rounds", "0", "-o", str(out), str(p.path), str(path), hex(p.symbols["f"])])
+    data = json.loads(out.read_text())
+    assert p.symbols["back"] in data["leaders"] and not feedback.still_open(p.image, out, p.symbols["f"])
 
 
 def test_a_run_of_trace_shows_targets(program):

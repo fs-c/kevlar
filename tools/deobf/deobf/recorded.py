@@ -55,11 +55,12 @@ def kind_of(code):
 
 def read(path, base, end):
     """(targets, sides, rets, returned) of one file, by the RVA of the jump, as check_jumps.observe() gives
-    the first two, but with where a branch went as its side; rets: the same of returns; returned: {site: {RVA}} where the thread came back to from outside the driver, for jumps that
-    are no tail calls: no call of the driver is just before that."""
+    the first two, but with where a branch went as its side; rets: the same of returns; returned:
+    {site: {(RVA, that of the call just before it, or None)}} where the thread came back to from outside the
+    driver after a jump. With a call before it, it can be a tail call: of the function that was called there."""
     found = {kind: collections.defaultdict(collections.Counter) for kind in ("jump", "branch", "ret")}
     found["computed call"] = found["jump"]
-    back, code, before, left, after_calls = collections.defaultdict(set), {}, None, None, set()
+    back, code, before, left, after_calls = collections.defaultdict(set), {}, None, None, {}
     with open(path, "rb") as file:
         data = mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) if Path(path).stat().st_size else b""  # they can have gigabytes
     for record in records(data):
@@ -71,7 +72,7 @@ def read(path, base, end):
                 found[kind][before - base][address - base] += 1
             before = address if base <= address < end else None
             if (known := code.get(address, (None, 0)))[0] in ("computed call", "call"):
-                after_calls.add(address + known[1])
+                after_calls[address + known[1]] = address - base
         elif record[1] == 1 and before is not None:  # it leaves the driver
             if code.get(before, (None,))[0] in ("jump", "computed call"):
                 found["jump"][before - base][f"outside the driver: {record[2]:#x}"] += 1
@@ -81,7 +82,7 @@ def read(path, base, end):
             if left is not None and base <= record[2] < end:
                 back[left - base].add(record[2] - base)
             before = left = None
-    returned = {site: places for site, places in back.items() if not any(place + base in after_calls for place in places)}
+    returned = {site: {(place, after_calls.get(place + base)) for place in places} for site, places in back.items()}
     return found["jump"], found["branch"], found["ret"], returned
 
 

@@ -167,7 +167,8 @@ def go_on(image, path, found, output, jobs, called=None, seconds=None, callee_pa
         more, first = {}, False
         settled = {site: jump for site, jump in old["jumps"].items() if jump["status"] == "proven"}  # by presumptions, too
         now = {hex(site): {"targets": targets, "status": status} for site, (targets, status) in resolver.sites("jmp").items()}
-        found, called, _ = to_add({"jumps": now | settled}, runs)
+        blocks = [(leader, block.kind, block.site, ()) for leader, block in resolver.blocks.items()]
+        found, called, _ = to_add({"jumps": now | settled, "analysis": {"blocks": blocks}}, runs)
         if runs and (found or called):
             print(f"the runs show targets of {len(found)} more jumps, and {len(called)} that are calls: {len(resolver.blocks.keys() - before)} new blocks until now", flush=True)
     if old.get("conditions") and not resolver.out_of_time:
@@ -206,7 +207,7 @@ def still_open(image, path, rva):
 
 
 def seen_in(run):
-    """(where jumps and calls went, {site: where the kernel came back to}) in a run."""
+    """(where jumps and calls went, {site: where the kernel came back to, as recorded.read() has it}) in a run."""
     if run.is_file():
         return check_jumps.read_trace(run)[0], {}
     base, end = check_jumps.driver_range(run)
@@ -219,11 +220,13 @@ def seen_in(run):
 def to_add(data, runs):
     """(targets of open jumps, jumps that are calls, what contradicts a proof) that runs show, for go_on()."""
     found, called, wrong = {}, {}, {}
+    chunks = {site for _, kind, site, _ in data.get("analysis", {}).get("blocks", ()) if kind == "chunk"}  # calls of pieces of the function itself
     for site, jump in data["jumps"].items():
         site, known, status = int(site, 16), set(jump["targets"]), jump["status"]
         seen = {t for targets, _ in runs for t in targets.get(site, ()) if isinstance(t, int)}
         outside = any(isinstance(t, str) and t != "back" for targets, _ in runs for t in targets.get(site, ()))
-        back = {place for _, returned in runs for place in returned.get(site, ())}
+        places = {place for _, returned in runs for place in returned.get(site, ())}
+        back = set() if any(call is not None and call not in chunks for _, call in places) else {place for place, _ in places}
         if status == "returns" or not seen - known and not (outside and back):
             continue  # a return to a caller is seen, too
         if status in ("proven", "import"):
@@ -261,7 +264,7 @@ def main(argv=None):
                 added = go_on(image, args.output, found, args.output, args.jobs, called, args.stop_after, args.callee_patience, runs)
                 print(f"{added} new blocks from the runs", flush=True)
             for site, targets in to_add(json.loads(args.output.read_text(encoding="utf-8")), runs)[2].items():
-                print(f"{site:#x} went to {' '.join(map(hex, sorted(targets)))}, but is proven not to")
+                print(f"{site:#x} went to {' '.join(map(hex, sorted(targets)))}, but is proven not to in this function (others can use the same code)")
         for number in range(1, args.rounds + 1):
             left, blocks, failed, called, tried = look_reading(image, args.output, args.rva, names) if args.read else (*look(image, args.output, args.rva), {}, set())
             data = json.loads(args.output.read_text(encoding="utf-8"))
