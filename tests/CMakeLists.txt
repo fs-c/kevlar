@@ -78,7 +78,8 @@ kevlar_add_driver_test(process basic ARGS --process game.exe:4096:4100 OUTPUT "g
 kevlar_add_driver_test(threads threads OUTPUT "idle, 2 threads finished")
 # Locks of threads that run in parallel.
 kevlar_add_driver_test(locks locks OUTPUT "locks: all checks passed")
-kevlar_add_driver_test(exceptions exceptions)
+# A bad pointer given to a function raises an exception in its caller; outside any handler, the call has no effect.
+kevlar_add_driver_test(exceptions exceptions OUTPUT "invented +bad pointer given to RtlInitUnicodeString: 0xffff900012345000")
 kevlar_add_driver_test(no_seh exceptions ARGS --no-seh EXIT_CODE 2 OUTPUT "DriverEntry did not return")
 kevlar_add_driver_test(status_failure status EXIT_CODE 2 OUTPUT "0xc0000022 .STATUS_ACCESS_DENIED")
 kevlar_add_driver_test(status_override status ARGS --override-status 0xC0000022)
@@ -148,10 +149,10 @@ set(Kernel32 "${CMAKE_CURRENT_BINARY_DIR}/kernel32.lib")
 add_custom_command(OUTPUT "${Kernel32}"
   COMMAND "${KEVLAR_LLD_LINK}" /lib /machine:x64 "/def:${CMAKE_CURRENT_SOURCE_DIR}/programs/kernel32.def" "/out:${Kernel32}"
   DEPENDS programs/kernel32.def VERBATIM)
-foreach(Program threads device watched)
+foreach(Program threads device watched pointers)
   set(Object "${CMAKE_CURRENT_BINARY_DIR}/program_${Program}.obj")
   add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/${Program}.exe"
-    COMMAND "${CMAKE_CXX_COMPILER}" --target=x86_64-pc-windows-msvc -x c -std=c11 -O1 -Wall -Werror -ffreestanding -fno-stack-protector
+    COMMAND "${CMAKE_CXX_COMPILER}" --target=x86_64-pc-windows-msvc -x c -std=c11 -O1 -Wall -Werror -ffreestanding -fno-stack-protector -fms-extensions
       -c "${CMAKE_CURRENT_SOURCE_DIR}/programs/${Program}.c" -o "${Object}"
     COMMAND "${KEVLAR_LLD_LINK}" /nologo /subsystem:console /entry:start /nodefaultlib "/out:${CMAKE_CURRENT_BINARY_DIR}/${Program}.exe" "${Object}" "${Kernel32}"
     DEPENDS programs/${Program}.c programs/win32.h "${Kernel32}" VERBATIM)
@@ -159,20 +160,23 @@ foreach(Program threads device watched)
 endforeach()
 add_custom_target(kevlar_test_programs ALL DEPENDS ${Programs})
 
-# kevlar_add_program_test(<test> <program> <driver or ""> <exit code of the program> [OUTPUT regex] [NOT_OUTPUT regex])
+# kevlar_add_program_test(<test> <program> <driver or ""> <exit code of the program> [NOT_OUTPUT regex]
+#   [BEFORE regex] [OUTPUT regex]), the latter for the log before and after the program ends
 function(kevlar_add_program_test test program driver code)
-  cmake_parse_arguments(PARSE_ARGV 4 Arg "" "OUTPUT;NOT_OUTPUT" "")
+  cmake_parse_arguments(PARSE_ARGV 4 Arg "" "BEFORE;OUTPUT;NOT_OUTPUT" "")
   if(driver)
     set(driver "${CMAKE_CURRENT_BINARY_DIR}/${driver}.sys")
   endif()
   add_test(NAME program.${test}
     COMMAND "${CMAKE_COMMAND}" "-DKEVLAR=$<TARGET_FILE:kevlar>" "-DDRIVER=${driver}" "-DMODULES=${Modules}"
       "-DOUT=${CMAKE_CURRENT_BINARY_DIR}/out/program_${test}" "-DARGS=--program|${CMAKE_CURRENT_BINARY_DIR}/${program}.exe"
-      -DEXIT_CODE=0 "-DOUTPUT=The program ends with exit code ${code} .*${Arg_OUTPUT}" "-DNOT_OUTPUT=${Arg_NOT_OUTPUT}" -P "${CMAKE_CURRENT_SOURCE_DIR}/run_driver.cmake")
+      -DEXIT_CODE=0 "-DOUTPUT=${Arg_BEFORE}.*The program ends with exit code ${code} .*${Arg_OUTPUT}" "-DNOT_OUTPUT=${Arg_NOT_OUTPUT}" -P "${CMAKE_CURRENT_SOURCE_DIR}/run_driver.cmake")
   set_tests_properties(program.${test} PROPERTIES TIMEOUT 60)
 endfunction()
 kevlar_add_program_test(threads threads "" 1067)
 kevlar_add_program_test(device device system 42)
+# Bad pointers raise access violations in the caller; one that nothing handles ends the program.
+kevlar_add_program_test(pointers pointers "" 3221225477 BEFORE "GetFileAttributesA was called with a bad pointer")
 # The driver sees the process, its threads, images and handles, and runs requests on the thread that sent them.
 kevlar_add_program_test(watched watched watch 42 OUTPUT "watch: the program ended after 3 of its 3 threads: ok"
   NOT_OUTPUT "FAILED|undelivered +(process|thread|object|image)")

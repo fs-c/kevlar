@@ -62,8 +62,8 @@ uint32_t User::ErrorOf(NTSTATUS Status) {
     }
 }
 
-std::wstring User::TextOf(const wchar_t* Guest) { return Guest ? std::wstring(UcPtr(Guest)) : std::wstring(); }
-std::wstring User::TextOf(const char* Guest) { return Guest ? Widen(UcPtr(Guest)) : std::wstring(); }
+std::wstring User::TextOf(const wchar_t* Guest) { return Guest ? std::wstring(UcString(Guest)) : std::wstring(); }
+std::wstring User::TextOf(const char* Guest) { return Guest ? Widen(UcString(Guest)) : std::wstring(); }
 
 std::wstring User::NtPathOf(std::wstring Path) {
     std::replace(Path.begin(), Path.end(), L'/', L'\\');
@@ -109,13 +109,13 @@ void User::WaitForEnd() {
 template <typename Char> static int CopyOut(const std::basic_string<Char>& Text, Char* Guest, int Size) {
     if (!Size) return (int)Text.size();
     if ((size_t)Size < Text.size()) return User::Fail(122, 0);
-    memcpy(UcPtr(Guest), Text.data(), Text.size() * sizeof(Char));
+    memcpy(UcBuffer(Guest, Text.size() * sizeof(Char)), Text.data(), Text.size() * sizeof(Char));
     return (int)Text.size();
 }
 
 static std::wstring Take(const wchar_t* Guest, int Count) {
-    auto Host = UcPtr(Guest);
-    return Count < 0 ? std::wstring(Host, wcslen(Host) + 1) : std::wstring(Host, Count);
+    if (Count < 0) return std::wstring(UcString(Guest)) + L'\0';
+    return std::wstring(UcBuffer(Guest, Count * sizeof(wchar_t)), Count);
 }
 
 static std::wstring MapCase(std::wstring Text, uint32_t Flags) {
@@ -125,8 +125,8 @@ static std::wstring MapCase(std::wstring Text, uint32_t Flags) {
 
 static void RegisterStrings() {
     AddHandler("MultiByteToWideChar", [](uint32_t, uint32_t, const char* Text, int Count, wchar_t* Out, int Size) {
-        auto Host = UcPtr(Text);
-        return CopyOut(Widen({ Host, Count < 0 ? strlen(Host) + 1 : (size_t)Count }), Out, Size);
+        size_t Length = Count < 0 ? UcString(Text).size() + 1 : (size_t)Count;
+        return CopyOut(Widen({ UcBuffer(Text, Length), Length }), Out, Size);
     });
     AddHandler("WideCharToMultiByte", [](uint32_t, uint32_t, const wchar_t* Text, int Count, char* Out, int Size) {
         return CopyOut(Narrow(std::wstring_view(Take(Text, Count))), Out, Size);
@@ -142,8 +142,9 @@ static void RegisterStrings() {
         return Left < Right ? 1 : Left == Right ? 2 : 3;
     });
     AddHandler("GetStringTypeW", [](uint32_t Type, const wchar_t* Text, int Count, uint16_t* Out) {
-        auto Host = UcPtr(Out);
-        for (wchar_t C : Take(Text, Count)) {
+        auto Source = Take(Text, Count);
+        auto Host = UcBuffer(Out, Source.size() * sizeof(*Out));
+        for (wchar_t C : Source) {
             uint16_t Bits = 0;
             if (Type == 1 && C < 0x80)
                 Bits = (isupper(C) ? 1 : 0) | (islower(C) ? 2 : 0) | (isdigit(C) ? 4 : 0) | (isspace(C) ? 8 : 0) | (ispunct(C) ? 0x10 : 0) |
@@ -156,7 +157,7 @@ static void RegisterStrings() {
     AddHandler("GetOEMCP", [] { return 437u; });
     AddHandler("IsValidCodePage", [](uint32_t Page) { return Page == 1252 || Page == 437 || Page == 65001 ? 1 : 0; });
     AddHandler("GetCPInfo", [](uint32_t, uint8_t* Info) {
-        memset(UcPtr(Info), 0, 20);
+        memset(UcBuffer(Info, 20), 0, 20);
         Store(Info, 1u); // MaxCharSize
         Store(Info + 4, (uint8_t)'?');
         return 1;
@@ -168,7 +169,8 @@ static void RegisterStrings() {
 static uint64_t Reallocate(void*, uint32_t, uint64_t Old, uint64_t Size) {
     uint64_t New = User::HeapAllocate(Size), Length = User::HeapSizeOf(Old);
     if (!New || Length == ~0ULL) return 0;
-    memcpy(UcPtr((void*)New), UcPtr((void*)Old), std::min(Size, Length));
+    size_t Copied = std::min(Size, Length);
+    memcpy(UcBuffer((void*)New, Copied), UcBuffer((void*)Old, Copied), Copied);
     User::HeapRelease(Old);
     return New;
 }
@@ -384,8 +386,9 @@ static void RegisterThreads() {
     AddHandler("ReleaseSemaphore", [](HANDLE Semaphore, int Count, LONG* Previous) { return ReleaseSemaphore(Semaphore, Count, UcPtr(Previous)); });
     AddHandler("WaitForSingleObject", [](HANDLE Handle, uint32_t Ms) { return User::WaitFor(1, &Handle, false, Ms); });
     AddHandler("WaitForSingleObjectEx", [](HANDLE Handle, uint32_t Ms, int) { return User::WaitFor(1, &Handle, false, Ms); });
-    AddHandler("WaitForMultipleObjects",
-        [](uint32_t Count, const HANDLE* Handles, int All, uint32_t Ms) { return User::WaitFor(Count, UcPtr(Handles), All, Ms); });
+    AddHandler("WaitForMultipleObjects", [](uint32_t Count, const HANDLE* Handles, int All, uint32_t Ms) {
+        return User::WaitFor(Count, UcBuffer(Handles, Count * sizeof(HANDLE)), All, Ms);
+    });
 
     AddHandler("TlsAlloc", [] { return TakeSlot(TlsUsed); });
     AddHandler("TlsFree", [](uint32_t Index) { return Index < 64 ? (TlsUsed &= ~(1ULL << Index), 1) : 0; });
@@ -513,7 +516,7 @@ static void RegisterModules() {
     AddHandler("FreeLibrary", [](uint64_t) { return 1; });
     AddHandler("GetProcAddress", [](uint64_t Base, const char* Name) {
         auto Module = User::ModuleAt(Base ? Base : OwnBase());
-        auto Text = (uint64_t)Name < 0x10000 ? "#" + std::to_string((uint64_t)Name) : std::string(UcPtr(Name));
+        auto Text = (uint64_t)Name < 0x10000 ? "#" + std::to_string((uint64_t)Name) : std::string(UcString(Name));
         uint64_t Address = Module ? User::FindExport(*Module, Text) : 0;
         return Address ? Address : User::Fail<uint64_t>(127, 0);
     });
@@ -522,8 +525,7 @@ static void RegisterModules() {
         uint32_t Length = ModuleFileName(Base, Path);
         if (!Length || !Size) return 0u;
         bool Fits = Length < Size;
-        memcpy(UcPtr(Out), Path.c_str(), 2 * (Fits ? Length + 1 : Size));
-        if (!Fits) UcPtr(Out)[Size - 1] = 0;
+        User::CopyText(Out, Path.substr(0, Fits ? Length : Size - 1));
         User::SetLastError(Fits ? 0 : 122);
         return Fits ? Length : Size;
     });
@@ -532,8 +534,7 @@ static void RegisterModules() {
         if (!ModuleFileName(Base, Path) || !Size) return 0u;
         auto Text = Narrow(std::wstring_view(Path));
         bool Fits = Text.size() < Size;
-        memcpy(UcPtr(Out), Text.c_str(), Fits ? Text.size() + 1 : Size);
-        if (!Fits) UcPtr(Out)[Size - 1] = 0;
+        User::CopyText(Out, Text.substr(0, Fits ? Text.size() : Size - 1));
         User::SetLastError(Fits ? 0 : 122);
         return Fits ? (uint32_t)Text.size() : Size;
     });
@@ -549,17 +550,20 @@ static void RegisterModules() {
     AddHandler("FreeEnvironmentStringsW", [](uint64_t) { return 1; });
     AddHandler("GetEnvironmentVariableW", [](const wchar_t* Name, wchar_t* Out, uint32_t Size) {
         auto Wanted = User::TextOf(Name) + L"=";
-        for (auto Entry = UcPtr((wchar_t*)User::Environment()); *Entry; Entry += wcslen(Entry) + 1) {
-            if (_wcsnicmp(Entry, Wanted.c_str(), Wanted.size()) != 0) continue;
-            std::wstring Value = Entry + Wanted.size();
+        for (auto Entry = (const wchar_t*)User::Environment();;) {
+            auto Text = User::TextOf(Entry);
+            if (Text.empty()) break;
+            Entry += Text.size() + 1;
+            if (_wcsnicmp(Text.c_str(), Wanted.c_str(), Wanted.size()) != 0) continue;
+            auto Value = Text.substr(Wanted.size());
             if (Value.size() >= Size) return (uint32_t)Value.size() + 1;
-            memcpy(UcPtr(Out), Value.c_str(), 2 * Value.size() + 2);
+            User::CopyText(Out, Value);
             return (uint32_t)Value.size();
         }
         return User::Fail(203, 0u);
     });
     AddHandler("GetStartupInfoW", [](uint8_t* Info) {
-        memset(UcPtr(Info), 0, 0x68);
+        memset(UcBuffer(Info, 0x68), 0, 0x68);
         Store(Info, 0x68u);
     });
     AddHandler("GetLastError", [] { return User::GetLastError(); });
@@ -578,9 +582,10 @@ static void RegisterModules() {
         return Feature == 23 ? 1 : Feature < 64 && Shared ? Shared[0x274 + Feature] : 0; // 23: __fastfail
     });
     auto Version = [](uint32_t* Info) { // OSVERSIONINFOW, also with the fields of the EX version
-        auto Host = UcPtr(Info);
-        uint32_t Size = Host[0];
-        memset((uint8_t*)Host + 4, 0, Size - 4);
+        uint32_t Size = *UcPtr(Info);
+        if (Size < 20) return User::Fail(122, 0);
+        auto Host = UcBuffer(Info, Size);
+        memset(Host + 1, 0, Size - 4);
         Host[1] = 10, Host[3] = 26100, Host[4] = 2;
         return 1;
     };
@@ -639,7 +644,7 @@ template <typename Char> static int ProcessEntry(HANDLE Snapshot, uint8_t* Out, 
     if constexpr (sizeof(Char) == 2) Name = Widen(Process->Name);
     else Name = Process->Name;
     Name.resize(std::min<size_t>(Name.size(), 259));
-    memcpy(UcPtr(Out + 0x2C), Name.c_str(), (Name.size() + 1) * sizeof(Char));
+    User::CopyText((Char*)(Out + 0x2C), Name);
     return 1;
 }
 
@@ -664,8 +669,8 @@ static int ModuleEntry(HANDLE Snapshot, uint8_t* Out, bool First) {
     Store(Out + 0x18, Module->Base);
     Store(Out + 0x20, (uint32_t)Module->Size);
     Store(Out + 0x28, Module->Base);
-    strncpy(UcPtr((char*)Out + 0x30), Name.c_str(), 255);
-    strncpy(UcPtr((char*)Out + 0x130), Full.c_str(), 259);
+    User::CopyText((char*)Out + 0x30, Name.substr(0, 255));
+    User::CopyText((char*)Out + 0x130, Full.substr(0, 259));
     return 1;
 }
 
@@ -706,7 +711,7 @@ static void RegisterProcesses() {
         if (!Process) return User::Fail(6, 0);
         auto Path = Process->ImagePath.empty() ? L"C:\\Windows\\System32\\" + Widen(Process->Name) : VirtualFs::DosPath(Process->ImagePath);
         if (*UcPtr(Size) <= Path.size()) return User::Fail(122, 0);
-        memcpy(UcPtr(Out), Path.c_str(), 2 * Path.size() + 2);
+        User::CopyText(Out, Path);
         *UcPtr(Size) = (uint32_t)Path.size();
         return 1;
     });

@@ -28,6 +28,9 @@ void InstallSseAlignCheck(uc_engine* Uc); // Unicorn does not raise #GP for misa
 // Raises an exception in the guest once the calling hook returned. If no handler accepts it,
 // IfUnhandled can repair the state; the thread continues at RIP if that returns true.
 void RaiseAfterHook(uc_engine* Uc, const GuestException& Exception, std::function<bool()> IfUnhandled = {});
+// The same from a handler, in its caller: Rip and InCaller are filled in. The handler's result
+// stays in RAX if IfUnhandled continues.
+void RaiseFromHandler(GuestException Exception, std::function<bool()> IfUnhandled);
 
 // Called on the single step trap: ends the instruction that ran with zero pages for unmapped
 // memory (hooks_memory.cpp). True if the trap was only for that and the guest does not see it.

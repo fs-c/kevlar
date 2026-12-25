@@ -6,21 +6,21 @@ static const void* ResolveGuest(uint64_t Address) { return UnicornMem::UcToHost(
 // Formats into a guest buffer of Capacity characters. Returns the length, or -1 if the text
 // does not fit; Strict (the _s functions) then leaves an empty string instead of a cut one.
 static int FormatWide(const char* Api, wchar_t* Buffer, size_t Capacity, const wchar_t* Format, const uint64_t* Args, size_t ArgCount, bool Strict) {
-    auto HostBuffer = UcPtr(Buffer);
-    auto HostFormat = UcPtr((wchar_t*)Format);
-    if (!HostBuffer || !HostFormat || !Capacity) {
-        Logger::Log("{RED}\t%s: buf=%p fmt=%p size=%zu{RESET}\n", Api, HostBuffer, HostFormat, Capacity);
+    if (!Buffer || !Format || !Capacity) {
+        Logger::Log("{RED}\t%s: buf=%p fmt=%p size=%zu{RESET}\n", Api, Buffer, Format, Capacity);
         return -1;
     }
+    auto HostFormat = UcString(Format).data();
     auto Text = FormatGuest(HostFormat, { Args, ArgCount, ResolveGuest });
     Logger::Log("{GRY}\t%s: \"%ls\" -> \"%ls\"{RESET}\n", Api, HostFormat, Text.c_str());
 
     bool Fits = Strict ? Text.size() < Capacity : Text.size() <= Capacity;
     if (!Fits && Strict) {
-        HostBuffer[0] = 0;
+        *UcPtr(Buffer) = 0;
         return -1;
     }
     size_t Copied = std::min(Text.size(), Capacity);
+    auto HostBuffer = UcBuffer(Buffer, std::min(Copied + 1, Capacity) * sizeof(wchar_t));
     memcpy(HostBuffer, Text.data(), Copied * sizeof(wchar_t));
     if (Copied < Capacity) HostBuffer[Copied] = 0;
     return Fits ? (int)Text.size() : -1;
@@ -54,12 +54,12 @@ int h_swprintf_s(wchar_t* Buffer, size_t SizeOfBuffer, const wchar_t* Format, ..
     return FormatWide("swprintf_s", Buffer, SizeOfBuffer, Format, Args, std::size(Args), true);
 }
 
-errno_t h_wcscpy_s(wchar_t* Dest, rsize_t DestSize, const wchar_t* Src) { return wcscpy_s(UcPtr(Dest), DestSize, UcPtr((wchar_t*)Src)); }
+errno_t h_wcscpy_s(wchar_t* Dest, rsize_t DestSize, const wchar_t* Src) {
+    return wcscpy_s(UcBuffer(Dest, DestSize * sizeof(wchar_t)), DestSize, UcString(Src).data());
+}
 
 errno_t h_wcscat_s(wchar_t* StrDestination, size_t NumberOfElements, const wchar_t* StrSource) {
-    auto HostDest = UcPtr(StrDestination);
-    auto HostSrc = UcPtr((wchar_t*)StrSource);
-    return wcscat_s(HostDest, NumberOfElements, HostSrc);
+    return wcscat_s(UcBuffer(StrDestination, NumberOfElements * sizeof(wchar_t)), NumberOfElements, UcString(StrSource).data());
 }
 
 void h_ProbeForRead(void* Address, size_t Len, ULONG Align) {
@@ -70,110 +70,49 @@ void h_ProbeForWrite(void* Address, size_t Len, ULONG Align) {
 }
 
 int h__wcsnicmp(const wchar_t* Str1, const wchar_t* Str2, uint64_t Count) {
-    auto Host1 = UcPtr((wchar_t*)Str1);
-    auto Host2 = UcPtr((wchar_t*)Str2);
-    return _wcsnicmp(Host1, Host2, (size_t)Count);
+    return _wcsnicmp(UcString(Str1, Count).data(), UcString(Str2, Count).data(), Count);
 }
-
-int h__wcsicmp(const wchar_t* Str1, const wchar_t* Str2) {
-    auto Host1 = UcPtr((wchar_t*)Str1);
-    auto Host2 = UcPtr((wchar_t*)Str2);
-    return _wcsicmp(Host1, Host2);
-}
-
-int h__stricmp(const char* Str1, const char* Str2) {
-    auto Host1 = UcPtr((char*)Str1);
-    auto Host2 = UcPtr((char*)Str2);
-    return _stricmp(Host1, Host2);
-}
-
+int h__wcsicmp(const wchar_t* Str1, const wchar_t* Str2) { return _wcsicmp(UcString(Str1).data(), UcString(Str2).data()); }
+int h__stricmp(const char* Str1, const char* Str2) { return _stricmp(UcString(Str1).data(), UcString(Str2).data()); }
 int h__strnicmp(const char* Str1, const char* Str2, uint64_t Count) {
-    auto Host1 = UcPtr((char*)Str1);
-    auto Host2 = UcPtr((char*)Str2);
-    return _strnicmp(Host1, Host2, (size_t)Count);
+    return _strnicmp(UcString(Str1, Count).data(), UcString(Str2, Count).data(), Count);
 }
 
-size_t h_wcslen(const wchar_t* Str) {
-    auto Host = UcPtr((wchar_t*)Str);
-    if (!Host) return 0;
-    return wcslen(Host);
-}
+size_t h_wcslen(const wchar_t* Str) { return UcString(Str).size(); }
+size_t h_strlen(const char* Str) { return UcString(Str).size(); }
 
-size_t h_strlen(const char* Str) {
-    auto Host = UcPtr((char*)Str);
-    if (!Host) return 0;
-    return strlen(Host);
+// The guest address of what a host function found in a guest string.
+template <typename Char> static Char* InGuest(const Char* Guest, std::basic_string_view<Char> Host, const Char* Found) {
+    return Found ? (Char*)Guest + (Found - Host.data()) : nullptr;
 }
 
 wchar_t* h_wcsrchr(const wchar_t* Str, wchar_t Ch) {
-    auto Host = UcPtr((wchar_t*)Str);
-    if (!Host) return nullptr;
-    auto Ret = wcsrchr(Host, Ch);
-    if (!Ret) return nullptr;
-    uint64_t Offset = (uint64_t)Ret - (uint64_t)Host;
-    return (wchar_t*)((uint64_t)Str + Offset);
+    auto Host = UcString(Str);
+    return InGuest(Str, Host, wcsrchr(Host.data(), Ch));
 }
-
 wchar_t* h_wcschr(const wchar_t* Str, wchar_t Ch) {
-    auto Host = UcPtr((wchar_t*)Str);
-    if (!Host) return nullptr;
-    auto Ret = wcschr(Host, Ch);
-    if (!Ret) return nullptr;
-    uint64_t Offset = (uint64_t)Ret - (uint64_t)Host;
-    return (wchar_t*)((uint64_t)Str + Offset);
+    auto Host = UcString(Str);
+    return InGuest(Str, Host, wcschr(Host.data(), Ch));
 }
-
 char* h_strrchr(const char* Str, int Ch) {
-    auto Host = UcPtr((char*)Str);
-    if (!Host) return nullptr;
-    auto Ret = strrchr(Host, Ch);
-    if (!Ret) return nullptr;
-    uint64_t Offset = (uint64_t)Ret - (uint64_t)Host;
-    return (char*)((uint64_t)Str + Offset);
+    auto Host = UcString(Str);
+    return InGuest(Str, Host, strrchr(Host.data(), Ch));
 }
 
-int h_wcscmp(const wchar_t* Str1, const wchar_t* Str2) {
-    auto Host1 = UcPtr((wchar_t*)Str1);
-    auto Host2 = UcPtr((wchar_t*)Str2);
-    return wcscmp(Host1, Host2);
-}
-
-int h_strcmp(const char* Str1, const char* Str2) {
-    auto Host1 = UcPtr((char*)Str1);
-    auto Host2 = UcPtr((char*)Str2);
-    return strcmp(Host1, Host2);
-}
-
+int h_wcscmp(const wchar_t* Str1, const wchar_t* Str2) { return wcscmp(UcString(Str1).data(), UcString(Str2).data()); }
+int h_strcmp(const char* Str1, const char* Str2) { return strcmp(UcString(Str1).data(), UcString(Str2).data()); }
 int h_wcsncmp(const wchar_t* Str1, const wchar_t* Str2, size_t Count) {
-    auto Host1 = UcPtr((wchar_t*)Str1);
-    auto Host2 = UcPtr((wchar_t*)Str2);
-    return wcsncmp(Host1, Host2, Count);
+    return wcsncmp(UcString(Str1, Count).data(), UcString(Str2, Count).data(), Count);
 }
-
-int h_strncmp(const char* Str1, const char* Str2, size_t Count) {
-    auto Host1 = UcPtr((char*)Str1);
-    auto Host2 = UcPtr((char*)Str2);
-    return strncmp(Host1, Host2, Count);
-}
+int h_strncmp(const char* Str1, const char* Str2, size_t Count) { return strncmp(UcString(Str1, Count).data(), UcString(Str2, Count).data(), Count); }
 
 wchar_t* h_wcsstr(const wchar_t* Str, const wchar_t* SubStr) {
-    auto Host1 = UcPtr((wchar_t*)Str);
-    auto Host2 = UcPtr((wchar_t*)SubStr);
-    if (!Host1 || !Host2) return nullptr;
-    auto Ret = wcsstr(Host1, Host2);
-    if (!Ret) return nullptr;
-    uint64_t Offset = (uint64_t)Ret - (uint64_t)Host1;
-    return (wchar_t*)((uint64_t)Str + Offset);
+    auto Host = UcString(Str);
+    return InGuest(Str, Host, wcsstr(Host.data(), UcString(SubStr).data()));
 }
-
 char* h_strstr(const char* Str, const char* SubStr) {
-    auto Host1 = UcPtr((char*)Str);
-    auto Host2 = UcPtr((char*)SubStr);
-    if (!Host1 || !Host2) return nullptr;
-    auto Ret = strstr(Host1, Host2);
-    if (!Ret) return nullptr;
-    uint64_t Offset = (uint64_t)Ret - (uint64_t)Host1;
-    return (char*)((uint64_t)Str + Offset);
+    auto Host = UcString(Str);
+    return InGuest(Str, Host, (const char*)strstr(Host.data(), UcString(SubStr).data()));
 }
 
 int h_towupper(int C) { return towupper(C); }
@@ -182,13 +121,15 @@ int h_toupper(int C) { return toupper(C); }
 int h_tolower(int C) { return tolower(C); }
 
 wchar_t* h__wcslwr(wchar_t* Str) {
-    if (auto Host = UcPtr(Str)) _wcslwr(Host);
+    _wcslwr((wchar_t*)UcString(Str).data());
     return Str;
 }
 
 wchar_t* h_wcsncat(wchar_t* Dest, const wchar_t* Src, size_t Count) {
-    auto HostDest = UcPtr(Dest);
-    auto HostSrc = UcPtr((wchar_t*)Src);
-    if (HostDest && HostSrc) wcsncat(HostDest, HostSrc, Count);
+    size_t Length = UcString(Dest).size();
+    auto Source = UcString(Src, Count);
+    auto Host = UcBuffer(Dest, (Length + Source.size() + 1) * sizeof(wchar_t));
+    memcpy(Host + Length, Source.data(), Source.size() * sizeof(wchar_t));
+    Host[Length + Source.size()] = 0;
     return Dest;
 }

@@ -9,6 +9,7 @@
 #include "nt/ntoskrnl_struct.h"
 
 #include <atomic>
+#include <algorithm>
 #include <map>
 #include <mutex>
 
@@ -23,28 +24,13 @@ template <typename T> void Store(T* GuestPointer, T Value) {
 
 template <typename T> T Load(uint64_t Address) {
     T Value{};
-    if (auto Host = UnicornMem::UcToHost(Address)) memcpy(&Value, Host, sizeof(T));
-    else uc_mem_read(CurrentEngine(), Address, &Value, sizeof(T));
+    UnicornMem::Read(CurrentEngine(), Address, &Value, sizeof(T));
     return Value;
 }
 
-bool CopyOut(uint64_t Address, const void* Data, size_t Size) {
-    if (!Size) return true;
-    if (auto Host = UnicornMem::UcToHost(Address)) {
-        memcpy(Host, Data, Size);
-        return true;
-    }
-    return uc_mem_write(CurrentEngine(), Address, Data, Size) == UC_ERR_OK;
-}
+bool CopyOut(uint64_t Address, const void* Data, size_t Size) { return UnicornMem::Write(CurrentEngine(), Address, Data, Size); }
 
-bool CopyIn(uint64_t Address, void* Data, size_t Size) {
-    if (!Size) return true;
-    if (auto Host = UnicornMem::UcToHost(Address)) {
-        memcpy(Data, Host, Size);
-        return true;
-    }
-    return uc_mem_read(CurrentEngine(), Address, Data, Size) == UC_ERR_OK;
-}
+bool CopyIn(uint64_t Address, void* Data, size_t Size) { return UnicornMem::Read(CurrentEngine(), Address, Data, Size); }
 
 uint64_t Volume() { return FilterManager::Volume(); }
 
@@ -150,20 +136,10 @@ NTSTATUS h_FltGetFilterInformation(PVOID Filter, uint32_t InfoClass, PVOID Buffe
 }
 
 PVOID h_FltGetRoutineAddress(const char* FltRoutineName) {
-    auto HostName = UcPtr(FltRoutineName);
-    bool IsAscii = true;
-    int Len = 0;
-    for (int I = 0; I < 256 && HostName[I]; I++) {
-        if ((unsigned char)HostName[I] < 0x20 || (unsigned char)HostName[I] > 0x7E) {
-            IsAscii = false;
-            break;
-        }
-        Len++;
-    }
-
-    if (IsAscii && Len > 0) {
-        Logger::Log("{CYN}FltGetRoutineAddress: %s{RESET}\n", HostName);
-        std::string Name(HostName, Len);
+    std::string Name(UcString(FltRoutineName, 256));
+    bool IsAscii = std::all_of(Name.begin(), Name.end(), [](char C) { return C >= 0x20 && C <= 0x7E; });
+    if (IsAscii && !Name.empty()) {
+        Logger::Log("{CYN}FltGetRoutineAddress: %s{RESET}\n", Name.c_str());
         if (auto Func = Provider::FindFunction(Name)) return (PVOID)UnicornEmu::AllocateSentinel(Name.c_str(), Func);
     } else {
         Logger::Log("{YEL}FltGetRoutineAddress: (encrypted/unreadable, returning generic stub){RESET}\n");
@@ -553,7 +529,7 @@ NTSTATUS h_FltQueryDirectoryFile(PVOID Instance, PVOID FileObject, PVOID FileInf
     Store(LengthReturned, (ULONG)0);
     if (!FilterManager::FindFile((uint64_t)FileObject)) return STATUS_INVALID_PARAMETER;
     std::optional<std::wstring> Pattern;
-    if (UcPtr(FileName)) Pattern = ReadUnicodeString(FileName);
+    if (FileName) Pattern = ReadUnicodeString(FileName);
     auto Result = FilterManager::QueryDirectory((uint64_t)FileObject, FilterManager::Requestor::Caller(), FileInformationClass, Length, Pattern,
         RestartScan, ReturnSingleEntry, { .Buffer = (uint64_t)FileInformation, .Below = (uint64_t)Instance });
     Store(LengthReturned, (ULONG)Result.Information);

@@ -10,9 +10,7 @@ NTSTATUS h_RtlInitUnicodeString(PUNICODE_STRING DestinationString, PCWSTR Source
         HostDest->Buffer = nullptr;
         return STATUS_SUCCESS;
     }
-    auto HostSrc = UcPtr((PWSTR)SourceString);
-    if (!HostSrc) return (NTSTATUS)0xC0000005;
-    size_t Len = wcslen(HostSrc);
+    size_t Len = UcString(SourceString).size();
     HostDest->Length = (USHORT)(Len * sizeof(wchar_t));
     HostDest->MaximumLength = (USHORT)((Len + 1) * sizeof(wchar_t));
     HostDest->Buffer = (PWSTR)SourceString;
@@ -22,8 +20,7 @@ NTSTATUS h_RtlInitUnicodeString(PUNICODE_STRING DestinationString, PCWSTR Source
 void h_RtlInitAnsiString(STRING* DestinationString, const char* SourceString) {
     auto HostDest = UcPtr(DestinationString);
     if (SourceString) {
-        auto HostSrc = UcPtr((char*)SourceString);
-        size_t Len = strlen(HostSrc);
+        size_t Len = UcString(SourceString).size();
         HostDest->Length = (USHORT)Len;
         HostDest->MaximumLength = (USHORT)(Len + 1);
         HostDest->Buffer = (char*)SourceString;
@@ -56,7 +53,7 @@ NTSTATUS h_RtlDuplicateUnicodeString(int Flags, const UNICODE_STRING* Source, UN
     wchar_t* SrcBufHost = nullptr;
     if (HostSrc) {
         Length = HostSrc->Length;
-        if (HostSrc->Buffer) SrcBufHost = UcPtr(HostSrc->Buffer);
+        if (HostSrc->Buffer) SrcBufHost = UcBuffer(HostSrc->Buffer, Length);
     }
 
     if (AddNul && Length == 0xFFFE) return (NTSTATUS)0xC0000106;
@@ -78,23 +75,17 @@ NTSTATUS h_RtlDuplicateUnicodeString(int Flags, const UNICODE_STRING* Source, UN
     HostDst->Length = Length;
     HostDst->Buffer = DstBufUc;
 
-    Logger::Log("{CYN}\tRtlDuplicateUnicodeString : %ls = 0{RESET}\n", SrcBufHost ? SrcBufHost : L"(null)");
+    Logger::Log("{CYN}\tRtlDuplicateUnicodeString : %ls = 0{RESET}\n", SrcBufHost ? std::wstring(SrcBufHost, Length / 2).c_str() : L"(null)");
     return STATUS_SUCCESS;
 }
 
 void h_RtlCopyUnicodeString(PUNICODE_STRING Dest, PUNICODE_STRING Src) {
     auto HostDest = UcPtr(Dest);
-    auto HostSrc = UcPtr(Src);
-    UNICODE_STRING LocalSrc = *HostSrc;
-    LocalSrc.Buffer = UcPtr(LocalSrc.Buffer);
-    auto HostDestBuf = UcPtr(HostDest->Buffer);
-    USHORT CopyLen = LocalSrc.Length;
-    if (CopyLen > HostDest->MaximumLength - sizeof(wchar_t)) CopyLen = HostDest->MaximumLength - sizeof(wchar_t);
-    if (HostDestBuf && LocalSrc.Buffer) {
-        memcpy(HostDestBuf, LocalSrc.Buffer, CopyLen);
-        HostDestBuf[CopyLen / sizeof(wchar_t)] = 0;
-    }
-    HostDest->Length = CopyLen;
+    auto Text = ReadUnicodeString(Src);
+    auto Bytes = (USHORT)std::min<size_t>(Text.size() * sizeof(wchar_t), HostDest->MaximumLength);
+    if (Bytes) memcpy(UcBuffer(HostDest->Buffer, Bytes), Text.data(), Bytes);
+    if (Bytes + sizeof(wchar_t) <= HostDest->MaximumLength) *UcPtr(HostDest->Buffer + Bytes / sizeof(wchar_t)) = 0;
+    HostDest->Length = Bytes;
 }
 
 // Appends Bytes bytes of text to Dest, with a terminator if there is room for it. The text may
@@ -105,10 +96,10 @@ static NTSTATUS AppendText(PUNICODE_STRING GuestDest, const wchar_t* Text, size_
     std::wstring Shown = Text ? std::wstring(Text, Bytes / sizeof(wchar_t)) : L"(null)"; // before the text may move
     NTSTATUS Status = STATUS_SUCCESS;
     if (Bytes) {
-        auto Buffer = UcPtr(Dest->Buffer);
         if (Dest->Length + Bytes > Dest->MaximumLength) Status = STATUS_BUFFER_TOO_SMALL;
-        else if (!Buffer || !Text) Status = STATUS_ACCESS_VIOLATION;
+        else if (!Dest->Buffer || !Text) Status = STATUS_ACCESS_VIOLATION;
         else {
+            auto Buffer = UcBuffer(Dest->Buffer, Dest->MaximumLength);
             memmove((uint8_t*)Buffer + Dest->Length, Text, Bytes);
             Dest->Length = (USHORT)(Dest->Length + Bytes);
             if (Dest->Length + sizeof(wchar_t) <= Dest->MaximumLength) Buffer[Dest->Length / sizeof(wchar_t)] = 0;
@@ -119,16 +110,16 @@ static NTSTATUS AppendText(PUNICODE_STRING GuestDest, const wchar_t* Text, size_
 }
 
 NTSTATUS h_RtlAppendUnicodeToString(PUNICODE_STRING Destination, PCWSTR Source) {
-    auto Text = UcPtr((PWSTR)Source);
+    if (!Source) return AppendText(Destination, nullptr, 0, "RtlAppendUnicodeToString");
+    auto Text = UcString(Source);
     // As RtlInitUnicodeString() would count it.
-    size_t Bytes = Text ? std::min<size_t>(wcslen(Text) * sizeof(wchar_t), 0xFFFC) : 0;
-    return AppendText(Destination, Text, Bytes, "RtlAppendUnicodeToString");
+    return AppendText(Destination, Text.data(), std::min<size_t>(Text.size() * sizeof(wchar_t), 0xFFFC), "RtlAppendUnicodeToString");
 }
 
 NTSTATUS h_RtlAppendUnicodeStringToString(PUNICODE_STRING Destination, PUNICODE_STRING Source) {
     auto Src = UcPtr(Source);
     if (!Src) return STATUS_ACCESS_VIOLATION;
-    return AppendText(Destination, Src->Length ? UcPtr(Src->Buffer) : nullptr, Src->Length, "RtlAppendUnicodeStringToString");
+    return AppendText(Destination, Src->Length ? UcBuffer(Src->Buffer, Src->Length) : nullptr, Src->Length, "RtlAppendUnicodeStringToString");
 }
 
 // Like the Rtl functions: the difference of the first characters that differ, else of the
@@ -166,7 +157,7 @@ void h_RtlFreeUnicodeString(PUNICODE_STRING UnicodeString) {
 static std::string ReadAnsiString(STRING* GuestString) {
     auto Host = UcPtr(GuestString);
     if (!Host || !Host->Buffer || !Host->Length) return {};
-    return std::string(UcPtr(Host->Buffer), Host->Length);
+    return std::string(UcBuffer(Host->Buffer, Host->Length), Host->Length);
 }
 
 LONG h_RtlCompareString(const STRING* String1, const STRING* String2, BOOLEAN CaseInSensitive) {
@@ -187,9 +178,9 @@ template <class String, class Char> static NTSTATUS StoreString(String* GuestDes
         if (!Dest->Buffer) return STATUS_NO_MEMORY;
         Dest->MaximumLength = (USHORT)(Bytes + sizeof(Char));
     }
-    auto Buffer = UcPtr(Dest->Buffer);
     size_t Copied = std::min<size_t>(Bytes, Dest->MaximumLength);
-    if (Buffer) {
+    if (Dest->Buffer && Dest->MaximumLength) {
+        auto Buffer = UcBuffer(Dest->Buffer, std::min<size_t>(Bytes + sizeof(Char), Dest->MaximumLength));
         memcpy(Buffer, Text.data(), Copied);
         if (Copied + sizeof(Char) <= Dest->MaximumLength) Buffer[Copied / sizeof(Char)] = 0;
     }
@@ -206,11 +197,11 @@ NTSTATUS h_RtlUnicodeStringToAnsiString(STRING* Dest, PUNICODE_STRING Src, BOOLE
 
 NTSTATUS h_RtlMultiByteToUnicodeN(
     PWCH UnicodeString, ULONG MaxBytesInUnicodeString, PULONG BytesInUnicodeString, const CHAR* MultiByteString, ULONG BytesInMultiByteString) {
-    auto HostOut = UcPtr(UnicodeString);
-    auto HostIn = UcPtr((CHAR*)MultiByteString);
-    if (!HostOut || !HostIn) return STATUS_ACCESS_VIOLATION;
+    if (!UnicodeString || !MultiByteString) return STATUS_ACCESS_VIOLATION;
     // One character per byte: the source may contain terminators and need not be valid UTF-8.
     ULONG Count = std::min<ULONG>(MaxBytesInUnicodeString / sizeof(wchar_t), BytesInMultiByteString);
+    auto HostOut = UcBuffer(UnicodeString, Count * sizeof(wchar_t));
+    auto HostIn = UcBuffer(MultiByteString, BytesInMultiByteString);
     for (ULONG I = 0; I < Count; I++) HostOut[I] = (unsigned char)HostIn[I];
     if (auto HostBytes = UcPtr(BytesInUnicodeString)) *HostBytes = Count * sizeof(wchar_t);
     Logger::Log("{GRY}\tRtlMultiByteToUnicodeN: %s{RESET}\n", std::string(HostIn, strnlen(HostIn, BytesInMultiByteString)).c_str());

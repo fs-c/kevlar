@@ -325,10 +325,9 @@ NTSTATUS h_ZwQueryDirectoryObject(
         UNICODE_STRING Name;
         UNICODE_STRING TypeName;
     };
-    auto HostBuffer = (uint8_t*)UcPtr(Buffer);
     auto HostContext = UcPtr(Context);
     if (!ObjectDirectory::IsHandle(DirectoryHandle)) return STATUS_INVALID_HANDLE;
-    if (!HostBuffer || !HostContext) return STATUS_INVALID_PARAMETER;
+    if (!Buffer || !HostContext) return STATUS_INVALID_PARAMETER;
 
     auto Entries = ListEntries((uint64_t)DirectoryHandle);
     size_t First = RestartScan ? 0 : *HostContext;
@@ -346,6 +345,7 @@ NTSTATUS h_ZwQueryDirectoryObject(
     if (auto HostReturnLength = UcPtr(ReturnLength)) *HostReturnLength = (ULONG)(Records + Strings);
     if (Last == First) return STATUS_BUFFER_TOO_SMALL;
 
+    auto HostBuffer = (uint8_t*)UcBuffer(Buffer, Records + Strings);
     memset(HostBuffer, 0, Records + Strings);
     size_t TextOffset = Records;
     auto Place = [&](UNICODE_STRING& Target, const std::wstring& Text) {

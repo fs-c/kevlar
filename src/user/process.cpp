@@ -83,13 +83,17 @@ uint64_t User::HeapSizeOf(uint64_t Address) {
     return Size;
 }
 
+// Each is an allocation of its own, so that accesses past its end are found.
 uint64_t User::AllocatePages(uint64_t Size) {
-    std::lock_guard Guard(HeapLock);
     uint64_t Aligned = (Size + 0xFFFF) & ~0xFFFFULL;
-    if (Aligned > kPagesSize - PagesNext) return 0;
-    uint64_t At = PagesNext;
+    std::lock_guard Guard(HeapLock);
+    if (!Aligned || Aligned > kPagesSize - PagesNext) return 0;
+    auto Host = mmap(nullptr, Aligned, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (Host == MAP_FAILED) return 0;
+    uint64_t At = kPagesBase + PagesNext;
     PagesNext += Aligned;
-    return kPagesBase + At;
+    UnicornMem::TrackExisting(At, Host, Aligned, "user pages");
+    return At;
 }
 
 uint64_t User::CopyString(const std::string& Text) {
@@ -411,7 +415,7 @@ bool User::Load(const Settings& Settings) {
     auto Pe = PEFile::Open(Settings.Program, "program:" + FileName);
     HeapHost = MapRange(kHeapBase, kHeapSize, "user heap");
     auto Peb = MapRange(kPebBase, kPebSize, "PEB");
-    if (!Pe || !HeapHost || !Peb || !MapRange(kPagesBase, kPagesSize, "user pages")) return false;
+    if (!Pe || !HeapHost || !Peb) return false;
     if (KusdBlock &&
         !UnicornEmu::MapRegionPtr(UnicornEmu::PrimaryEngine, kUserSharedData, 0x1000, UC_PROT_READ, KusdBlock, "KUSER_SHARED_DATA (user)"))
         return false;

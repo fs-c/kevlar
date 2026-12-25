@@ -55,12 +55,12 @@ void h_ExReleasePushLockExclusiveEx(volatile uint64_t* PushLock, uint32_t Flags)
 }
 
 void h_ExAcquireSpinLockExclusiveAtDpcLevel(volatile LONG* SpinLock) {
-    auto HostLock = UcPtr(SpinLock);
+    volatile LONG* HostLock = UcPtr(SpinLock);
     while (_InterlockedCompareExchange(HostLock, 1, 0) != 0) _mm_pause();
 }
 
 void h_ExReleaseSpinLockExclusiveFromDpcLevel(volatile LONG* SpinLock) {
-    auto HostLock = UcPtr(SpinLock);
+    volatile LONG* HostLock = UcPtr(SpinLock);
     _InterlockedExchange(HostLock, 0);
 }
 

@@ -161,10 +161,10 @@ NTSTATUS h_NtReadFile(HANDLE FileHandle, HANDLE Event, PVOID ApcRoutine, PVOID A
         Status = Result.Status;
         Read = (DWORD)Result.Information;
     } else {
-        Status = !IsFileHandle(FileHandle)                                        ? STATUS_INVALID_HANDLE
-                 : !ReadFile(FileHandle, UcPtr(Buffer), Length, &Read, OffsetPtr) ? STATUS_INVALID_PARAMETER
-                 : Read == 0 && Length != 0                                       ? STATUS_END_OF_FILE
-                                                                                  : STATUS_SUCCESS;
+        Status = !IsFileHandle(FileHandle)                                                   ? STATUS_INVALID_HANDLE
+                 : !ReadFile(FileHandle, UcBuffer(Buffer, Length), Length, &Read, OffsetPtr) ? STATUS_INVALID_PARAMETER
+                 : Read == 0 && Length != 0                                                  ? STATUS_END_OF_FILE
+                                                                                             : STATUS_SUCCESS;
     }
     WriteIoStatus(IoStatusBlock, Status, Read);
     Logger::Log("{CYN}\tNtReadFile: handle=%p offset=%s len=%u -> %08x read=%u{RESET}\n", FileHandle,
@@ -184,9 +184,9 @@ NTSTATUS h_NtWriteFile(HANDLE FileHandle, HANDLE Event, PVOID ApcRoutine, PVOID 
         Status = Result.Status;
         Written = (DWORD)Result.Information;
     } else {
-        Status = !IsFileHandle(FileHandle)                                            ? STATUS_INVALID_HANDLE
-                 : !WriteFile(FileHandle, UcPtr(Buffer), Length, &Written, OffsetPtr) ? STATUS_ACCESS_DENIED
-                                                                                      : STATUS_SUCCESS;
+        Status = !IsFileHandle(FileHandle)                                                       ? STATUS_INVALID_HANDLE
+                 : !WriteFile(FileHandle, UcBuffer(Buffer, Length), Length, &Written, OffsetPtr) ? STATUS_ACCESS_DENIED
+                                                                                                 : STATUS_SUCCESS;
     }
     WriteIoStatus(IoStatusBlock, Status, Written);
     Logger::Log("{CYN}\tNtWriteFile: handle=%p offset=%s len=%u -> %08x{RESET}\n", FileHandle, OffsetPtr ? std::to_string(Offset).c_str() : "current",
@@ -254,8 +254,8 @@ NTSTATUS SetFileInformation(HANDLE Handle, int FileInformationClass, const std::
 
 NTSTATUS h_ZwSetInformationFile(
     HANDLE FileHandle, PVOID IoStatusBlock, PVOID FileInformation, ULONG Length, FILE_INFORMATION_CLASS FileInformationClass) {
-    std::vector<uint8_t> Information(Length);
-    if (auto Host = (uint8_t*)UcPtr(FileInformation)) memcpy(Information.data(), Host, Length);
+    auto HostInformation = (uint8_t*)UcBuffer(FileInformation, Length);
+    std::vector<uint8_t> Information(HostInformation, HostInformation + Length);
     NTSTATUS Status;
     if (uint64_t Object = FilteredObject(FileHandle))
         Status = FilterManager::SetInformation(Object, FilterManager::Requestor::Caller(), (ULONG)FileInformationClass, Information).Status;
@@ -347,7 +347,7 @@ NTSTATUS QueryDirectory(HANDLE Handle, int FileInformationClass, ULONG Length, c
 static NTSTATUS QueryDirectoryHandle(const char* Api, HANDLE FileHandle, PVOID IoStatusBlock, PVOID FileInformation, ULONG Length,
     uint32_t FileInformationClass, bool Single, PUNICODE_STRING FileName, bool Restart) {
     std::optional<std::wstring> Pattern;
-    if (UcPtr(FileName)) Pattern = ReadUnicodeString(FileName);
+    if (FileName) Pattern = ReadUnicodeString(FileName);
     NTSTATUS Status;
     uint64_t Copied = 0;
     if (uint64_t Object = FilteredObject(FileHandle)) {
@@ -358,7 +358,8 @@ static NTSTATUS QueryDirectoryHandle(const char* Api, HANDLE FileHandle, PVOID I
     } else {
         std::vector<uint8_t> Out;
         Status = QueryDirectory(FileHandle, (int)FileInformationClass, Length, Pattern, Restart, Single, Out);
-        if (auto Host = (uint8_t*)UcPtr(FileInformation)) memcpy(Host, Out.data(), Copied = std::min<size_t>(Out.size(), Length));
+        Copied = std::min<size_t>(Out.size(), Length);
+        if (Copied) memcpy(UcBuffer(FileInformation, Copied), Out.data(), Copied);
     }
     WriteIoStatus(IoStatusBlock, Status, Copied);
     Logger::Log("{CYN}\t%s: handle=%p class=%u pattern=%ls -> %08x, %llu bytes{RESET}\n", Api, FileHandle, FileInformationClass,

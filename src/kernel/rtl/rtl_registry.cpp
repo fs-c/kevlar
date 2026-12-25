@@ -4,6 +4,8 @@
 #include "env/virtual_registry.h"
 
 // Full NT path of a key named relative to one of the RTL_REGISTRY_* roots; empty if unknown.
+static std::wstring TextOrEmpty(PCWSTR Guest) { return Guest ? std::wstring(UcString(Guest)) : std::wstring(); }
+
 static std::wstring ReadRelativePath(ULONG RelativeTo, PCWSTR Path) {
     constexpr ULONG kHandle = 0x40000000, kOptional = 0x80000000;
     static const wchar_t* Roots[] = {
@@ -17,25 +19,22 @@ static std::wstring ReadRelativePath(ULONG RelativeTo, PCWSTR Path) {
     if (RelativeTo & kHandle) return VirtualReg::GetPath((HANDLE)Path);
     RelativeTo &= ~kOptional;
     if (RelativeTo >= std::size(Roots)) return {};
-    auto HostPath = UcPtr((PWSTR)Path);
-    return Roots[RelativeTo] + std::wstring(HostPath ? HostPath : L"");
+    return Roots[RelativeTo] + TextOrEmpty(Path);
 }
 
 NTSTATUS h_RtlWriteRegistryValue(ULONG RelativeTo, PCWSTR Path, PCWSTR ValueName, ULONG ValueType, PVOID ValueData, ULONG ValueLength) {
     auto Key = ReadRelativePath(RelativeTo, Path);
-    auto HostName = UcPtr((PWSTR)ValueName);
-    std::wstring Name = HostName ? HostName : L"";
-    NTSTATUS Status = !VirtualReg::IsValidPath(Key)                                                 ? STATUS_OBJECT_NAME_NOT_FOUND
-                      : VirtualReg::WriteValue(Key, Name, ValueType, UcPtr(ValueData), ValueLength) ? STATUS_SUCCESS
-                                                                                                    : STATUS_ACCESS_DENIED;
+    auto Name = TextOrEmpty(ValueName);
+    NTSTATUS Status = !VirtualReg::IsValidPath(Key)                                                                 ? STATUS_OBJECT_NAME_NOT_FOUND
+                      : VirtualReg::WriteValue(Key, Name, ValueType, UcBuffer(ValueData, ValueLength), ValueLength) ? STATUS_SUCCESS
+                                                                                                                    : STATUS_ACCESS_DENIED;
     Logger::Log("{CYN}\tRtlWriteRegistryValue: %ls\\%ls type=%u len=%u -> %08x{RESET}\n", Key.c_str(), Name.c_str(), ValueType, ValueLength, Status);
     return Status;
 }
 
 NTSTATUS h_RtlDeleteRegistryValue(ULONG RelativeTo, PCWSTR Path, PCWSTR ValueName) {
     auto Key = ReadRelativePath(RelativeTo, Path);
-    auto HostName = UcPtr((PWSTR)ValueName);
-    std::wstring Name = HostName ? HostName : L"";
+    auto Name = TextOrEmpty(ValueName);
     NTSTATUS Status = VirtualReg::DeleteValue(Key, Name) ? STATUS_SUCCESS : STATUS_OBJECT_NAME_NOT_FOUND;
     Logger::Log("{CYN}\tRtlDeleteRegistryValue: %ls\\%ls -> %08x{RESET}\n", Key.c_str(), Name.c_str(), Status);
     return Status;

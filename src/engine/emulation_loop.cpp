@@ -5,7 +5,9 @@
 #include "engine/instruction_emulator.h"
 #include "engine/memory.h"
 #include "engine/threading.h"
+#include "nt/nt_define.h"
 #include "nt/nt_status.h"
+#include "user/process.h"
 
 #include <condition_variable>
 #include <functional>
@@ -35,13 +37,16 @@ void UnicornEmu::RaiseAfterHook(uc_engine* Uc, const GuestException& Exception, 
     uc_emu_stop(Uc);
 }
 
-void UnicornEmu::RaiseFromHandler(uint32_t Code) {
+void UnicornEmu::RaiseFromHandler(GuestException Exception, std::function<bool()> IfUnhandled) {
     auto Uc = UnicornThread::GetCurrentEngine();
-    uint64_t Rsp = ReadReg(Uc, UC_X86_REG_RSP), Caller = 0;
-    uc_mem_read(Uc, Rsp, &Caller, sizeof(Caller));
-    RaiseAfterHook(Uc, { .Code = Code, .Rip = Caller, .InCaller = true });
+    uint64_t Rsp = ReadReg(Uc, UC_X86_REG_RSP);
+    UnicornMem::Read(Uc, Rsp, &Exception.Rip, sizeof(Exception.Rip));
+    Exception.InCaller = true;
+    RaiseAfterHook(Uc, Exception, std::move(IfUnhandled));
     Request.Rsp = Rsp + 8;
 }
+
+void UnicornEmu::RaiseFromHandler(uint32_t Code) { RaiseFromHandler({ .Code = Code }, {}); }
 
 void UnicornEmu::StopCurrentThread() {
     Request.Stop = true;
@@ -61,11 +66,15 @@ bool UnicornEmu::RunUntilReturn(uc_engine* Uc, uint64_t Rip) {
             Request = {};
             bool Continue = Exceptions::Dispatch(Uc, *Raised.Exception);
             if (Request.Stop) return false; // a handler ended the thread
-            if (!Continue && Raised.IfUnhandled) Continue = Raised.IfUnhandled();
+            // Drivers go on without the memory that they miss, so that a run shows more than the first gap. A program ends, as on Windows.
+            auto Thread = UnicornThread::GetCurrent();
+            bool Ends = Thread && Thread->User && Raised.Exception->Code == (uint32_t)STATUS_ACCESS_VIOLATION;
+            if (!Continue && Raised.IfUnhandled && !Ends) Continue = Raised.IfUnhandled();
             if (!Continue) {
                 Logger::Log("{RED}Nothing handles exception 0x%08x (%s) at %s{RESET}\n", Raised.Exception->Code, NtStatusName(Raised.Exception->Code),
                     DescribeAddress(Raised.Exception->Rip).c_str());
                 LogCpuState(Uc);
+                if (Thread && Thread->User) User::End(Raised.Exception->Code);
                 return false;
             }
             Rip = ReadReg(Uc, UC_X86_REG_RIP);

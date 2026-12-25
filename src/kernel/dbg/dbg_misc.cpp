@@ -2,8 +2,7 @@
 #include "kernel/dbg/dbg_misc.h"
 
 ULONG h_DbgPrompt(PCCH Prompt, PCH Response, ULONG Length) {
-    auto HostPrompt = UcPtr(Prompt);
-    Logger::Log("{MAG}\tDbgPrompt: \"%s\"{RESET}\n", HostPrompt ? HostPrompt : "(null)");
+    Logger::Log("{MAG}\tDbgPrompt: \"%s\"{RESET}\n", Prompt ? UcString(Prompt).data() : "(null)");
     return 0;
 }
 
@@ -16,7 +15,6 @@ NTSTATUS h_KdSystemDebugControl(int Command, PVOID InputBuffer, ULONG InputBuffe
     Logger::Log("{MAG}\tKdSystemDebugControl: cmd=%d inLen=%u outLen=%u{RESET}\n", Command, InputBufferLength, OutputBufferLength);
     auto HostRetLen = UcPtr(ReturnLength);
     if (HostRetLen) *HostRetLen = 0;
-    auto HostOutBuf = UcPtr(OutputBuffer);
-    if (HostOutBuf && OutputBufferLength > 0) memset(HostOutBuf, 0, OutputBufferLength);
+    if (OutputBuffer) memset(UcBuffer(OutputBuffer, OutputBufferLength), 0, OutputBufferLength);
     return 0;
 }

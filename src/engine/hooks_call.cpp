@@ -10,6 +10,7 @@
 #include "engine/memory.h"
 #include "engine/stats.h"
 #include "engine/clock.h"
+#include "engine/threading.h"
 #include "exports/provider.h"
 #include "nt/common.h"
 #include "nt/nt_status.h"
@@ -148,6 +149,21 @@ static void EmitCall(const char* Name, const Provider::Signature& Info, const ui
     Events::Emit("call", Call);
 }
 
+// A handler was given a pointer to memory that does not exist. System services tell a program
+// so; any other function raises the exception that the real one would have run into.
+static uint64_t HandleBadPointer(const char* Name, uint64_t Address) {
+    auto Thread = UnicornThread::GetCurrent();
+    if (Thread && Thread->User && (std::string_view(Name).starts_with("Nt") || std::string_view(Name).starts_with("Zw")))
+        return (uint32_t)STATUS_ACCESS_VIOLATION;
+    Logger::Log("{RED}%s was called with a bad pointer: 0x%llx is not mapped{RESET}\n", Name, Address);
+    UnicornEmu::RaiseFromHandler(GuestException::AccessViolation(0, Address, GuestException::kRead),
+        [Address, Key = "bad pointer given to " + std::string(Name), Caller = UnicornEmu::CurrentCaller()] {
+            Gaps::Report(Gaps::Kind::Invented, Key, Gaps::Text("0x%llx is not mapped; the call returns 0 without effect", Address), Caller);
+            return true;
+        });
+    return 0;
+}
+
 // Calls a handler with the arguments of the guest function that was just entered, and stores
 // the result in RAX. The return to the caller is up to the hook.
 static void RunHandler(uc_engine* Uc, const char* Name, PVOID HostFunc, const Provider::Signature& Info) {
@@ -176,6 +192,8 @@ static void RunHandler(uc_engine* Uc, const char* Name, PVOID HostFunc, const Pr
     try {
         Result = ((uint64_t (*)(...))HostFunc)(Rcx, Rdx, R8, R9, Stack[0], Stack[1], Stack[2], Stack[3], Stack[4], Stack[5], Stack[6], Stack[7],
             Stack[8], Stack[9], Stack[10], Stack[11]);
+    } catch (const GuestFault& Fault) {
+        Result = HandleBadPointer(Name, Fault.Address);
     } catch (const std::exception& Error) {
         Logger::Log("{RED}The handler of %s(%llx, %llx, %llx, %llx) failed: %s{RESET}\n", Name, Rcx, Rdx, R8, R9, Error.what());
     }

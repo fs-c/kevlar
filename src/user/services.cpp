@@ -53,7 +53,7 @@ static int SetState(HANDLE Service, uint32_t State) {
 
 static void WriteState(uint32_t* Status, uint32_t State) {
     uint32_t Values[7] = { 1, State, State == 4 ? 1u : 0u, 0, 0, 0, 0 }; // a kernel driver
-    memcpy(UcPtr(Status), Values, sizeof(Values));
+    memcpy(UcBuffer(Status, sizeof(Values)), Values, sizeof(Values));
 }
 
 // Registry handles carry their path (VirtualReg); the roots are fixed values.
@@ -76,7 +76,7 @@ static int32_t OpenKey(uint64_t Root, const std::wstring& Name, bool Create, HAN
 }
 
 static int32_t SetValue(uint64_t Key, const std::wstring& Name, uint32_t Type, const void* Data, uint32_t Size, bool Wide) {
-    auto Host = (const uint8_t*)UcPtr(Data);
+    auto Host = (const uint8_t*)UcBuffer(Data, Size);
     std::vector<uint8_t> Bytes(Host, Host + Size);
     if (!Wide && (Type == 1 || Type == 2 || Type == 7)) {
         auto Text = Widen({ (const char*)Host, Size });
@@ -98,7 +98,7 @@ static int32_t GetValue(uint64_t Key, const std::wstring& Name, uint32_t* Type, 
     Store(Size, (uint32_t)Bytes.size());
     if (!Data) return 0;
     if (Room < Bytes.size()) return 234;
-    memcpy(UcPtr(Data), Bytes.data(), Bytes.size());
+    memcpy(UcBuffer(Data, Bytes.size()), Bytes.data(), Bytes.size());
     return 0;
 }
 
@@ -116,7 +116,8 @@ static void RegisterSignatures() {
             return 1;
         });
     AddHandler("CryptMsgGetParam", [](HANDLE, uint32_t, uint32_t, uint8_t* Out, uint32_t* Size) {
-        if (Out) memset(UcPtr(Out), 0, std::min(*UcPtr(Size), 0x80u));
+        uint32_t Room = Out ? std::min(*UcPtr(Size), 0x80u) : 0;
+        if (Out) memset(UcBuffer(Out, Room), 0, Room);
         Store(Size, 0x80u);
         return 1;
     });
@@ -127,19 +128,19 @@ static void RegisterSignatures() {
     AddHandler("CertFreeCertificateContext", [](uint64_t) { return 1; });
     AddHandler("CertGetNameStringA", [](void*, uint32_t, uint32_t, void*, char* Out, uint32_t Size) {
         static const char kName[] = "Unknown";
-        if (Out && Size >= sizeof(kName)) memcpy(UcPtr(Out), kName, sizeof(kName));
+        if (Out && Size >= sizeof(kName)) memcpy(UcBuffer(Out, sizeof(kName)), kName, sizeof(kName));
         return (uint32_t)sizeof(kName);
     });
     AddHandler("CertGetNameStringW", [](void*, uint32_t, uint32_t, void*, wchar_t* Out, uint32_t Size) {
         static const wchar_t kName[] = L"Unknown";
-        if (Out && Size >= 8) memcpy(UcPtr(Out), kName, sizeof(kName));
+        if (Out && Size >= 8) memcpy(UcBuffer(Out, sizeof(kName)), kName, sizeof(kName));
         return 8u;
     });
 }
 
 static void RegisterNetwork() {
     AddHandler("WSAStartup", [](uint16_t, uint8_t* Data) {
-        memset(UcPtr(Data), 0, 0x198);
+        memset(UcBuffer(Data, 0x198), 0, 0x198);
         Store(Data, 0x02020202u);
         return 0;
     });
@@ -238,7 +239,7 @@ void User::RegisterServices() {
         auto Host = UcPtr((uint8_t*)Sid);
         Host[0] = 1;
         Host[1] = Count;
-        memcpy(Host + 2, UcPtr(Authority), 6);
+        memcpy(Host + 2, UcBuffer(Authority, 6), 6);
         memcpy(Host + 8, Parts, 4 * std::min<int>(Count, 8));
         Store(Out, Sid);
         return 1;
@@ -284,7 +285,7 @@ void User::RegisterServices() {
             { 0x2B, L"C:\\Program Files\\Common Files" }, { 0x2C, L"C:\\Program Files (x86)\\Common Files" } };
         auto Found = kFolders.find(Folder & 0xFF);
         if (Found == kFolders.end()) return (int32_t)0x80070057;
-        memcpy(UcPtr(Out), Found->second.c_str(), 2 * Found->second.size() + 2);
+        CopyText(Out, Found->second);
         return 0;
     });
     RegisterSignatures();

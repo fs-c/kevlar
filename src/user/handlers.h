@@ -42,7 +42,13 @@ std::wstring TextOf(const wchar_t* Guest);
 std::wstring TextOf(const char* Guest);
 std::wstring NtPathOf(std::wstring Path); // "\??\C:\..."
 template <typename T> void Store(void* Guest, T Value) {
-    if (Guest) memcpy(UcPtr(Guest), &Value, sizeof(Value));
+    if (Guest) memcpy(UcBuffer(Guest, sizeof(Value)), &Value, sizeof(Value));
+}
+
+// Copies a text with its terminator.
+template <typename Char> void CopyText(Char* Guest, const std::basic_string<Char>& Text) {
+    size_t Bytes = (Text.size() + 1) * sizeof(Char);
+    memcpy(UcBuffer(Guest, Bytes), Text.c_str(), Bytes);
 }
 
 // Null if that is not possible, or the process ends.

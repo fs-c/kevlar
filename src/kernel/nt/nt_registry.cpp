@@ -78,9 +78,9 @@ NTSTATUS h_ZwDeleteKey(HANDLE KeyHandle) {
 NTSTATUS h_ZwSetValueKey(HANDLE KeyHandle, PUNICODE_STRING ValueName, ULONG TitleIndex, ULONG Type, PVOID Data, ULONG DataSize) {
     auto Path = VirtualReg::GetPath(KeyHandle);
     auto Name = ReadUnicodeString(ValueName);
-    NTSTATUS Status = Path.empty()                                                      ? STATUS_INVALID_HANDLE
-                      : VirtualReg::WriteValue(Path, Name, Type, UcPtr(Data), DataSize) ? STATUS_SUCCESS
-                                                                                        : STATUS_ACCESS_DENIED;
+    NTSTATUS Status = Path.empty()                                                                   ? STATUS_INVALID_HANDLE
+                      : VirtualReg::WriteValue(Path, Name, Type, UcBuffer(Data, DataSize), DataSize) ? STATUS_SUCCESS
+                                                                                                     : STATUS_ACCESS_DENIED;
     Logger::Log("{CYN}\tSet value %ls\\%ls type=%u size=%u -> %08x{RESET}\n", Path.c_str(), Name.c_str(), Type, DataSize, Status);
     return Status;
 }
@@ -107,7 +107,8 @@ struct InformationWriter {
     NTSTATUS Finish(PVOID Buffer, ULONG Length, PULONG ResultLength) {
         if (auto HostLength = UcPtr(ResultLength)) *HostLength = (ULONG)Data.size();
         if (Length < FixedSize) return STATUS_BUFFER_TOO_SMALL;
-        if (auto Host = UcPtr(Buffer)) memcpy(Host, Data.data(), std::min<size_t>(Data.size(), Length));
+        size_t Copied = std::min<size_t>(Data.size(), Length);
+        if (Buffer) memcpy(UcBuffer(Buffer, Copied), Data.data(), Copied);
         return Length < Data.size() ? STATUS_BUFFER_OVERFLOW : STATUS_SUCCESS;
     }
 };

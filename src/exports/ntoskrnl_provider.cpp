@@ -38,7 +38,7 @@
 static constexpr uint32_t kPciConfiguration = 4;
 
 static ULONG h_HalGetBusDataByOffset(ULONG BusDataType, ULONG BusNumber, ULONG SlotNumber, PVOID Buffer, ULONG Offset, ULONG Length) {
-    auto Host = (uint8_t*)UcPtr(Buffer);
+    auto Host = (uint8_t*)UcBuffer(Buffer, Length);
     if (BusDataType != kPciConfiguration || !Host) {
         Gaps::Report(Gaps::Kind::Unimplemented, Gaps::Text("HalGetBusData bus type %u", BusDataType), "returning 0 bytes");
         return 0;
@@ -54,7 +54,7 @@ static ULONG h_HalGetBusData(ULONG BusDataType, ULONG BusNumber, ULONG SlotNumbe
 }
 
 static ULONG h_HalSetBusDataByOffset(ULONG BusDataType, ULONG BusNumber, ULONG SlotNumber, PVOID Buffer, ULONG Offset, ULONG Length) {
-    auto Host = (uint8_t*)UcPtr(Buffer);
+    auto Host = (uint8_t*)UcBuffer(Buffer, Length);
     if (BusDataType != kPciConfiguration || !Host) {
         Gaps::Report(Gaps::Kind::Unimplemented, Gaps::Text("HalSetBusData bus type %u", BusDataType), "returning 0 bytes");
         return 0;

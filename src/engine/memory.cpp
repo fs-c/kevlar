@@ -189,6 +189,28 @@ bool UnicornMem::FindAllocation(uint64_t UcAddr, uint64_t& OutBase, void*& OutHo
     return true;
 }
 
+// The host address of tracked memory, if all of it lies in one allocation.
+static uint8_t* WholeRange(uint64_t UcAddr, uint64_t Size) {
+    uint64_t Base, AllocationSize;
+    void* Host;
+    if (!UnicornMem::FindAllocation(UcAddr, Base, Host, AllocationSize) || Size > Base + AllocationSize - UcAddr) return nullptr;
+    return (uint8_t*)Host + (UcAddr - Base);
+}
+
+bool UnicornMem::Read(uc_engine* Uc, uint64_t UcAddr, void* Out, uint64_t Size) {
+    if (!Size) return true;
+    if (auto Host = WholeRange(UcAddr, Size)) return memcpy(Out, Host, Size), true;
+    return uc_mem_read(Uc, UcAddr, Out, Size) == UC_ERR_OK;
+}
+
+bool UnicornMem::Write(uc_engine* Uc, uint64_t UcAddr, const void* Data, uint64_t Size) {
+    if (!Size) return true;
+    if (uc_mem_write(Uc, UcAddr, Data, Size) == UC_ERR_OK) return true; // first, as it notices changes of code
+    auto Host = WholeRange(UcAddr, Size);
+    if (Host) memcpy(Host, Data, Size);
+    return Host != nullptr;
+}
+
 std::string UnicornMem::GetName(uint64_t UcAddr) {
     std::shared_lock Guard(Lock);
     auto It = Find(UcAddr);

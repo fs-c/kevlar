@@ -128,7 +128,19 @@ static NTSTATUS Special(void) {
     }
     CHECK(code == STATUS_SUCCESS);
 
-    __debugbreak(); // nothing handles it: continues
+    UNICODE_STRING text = { 1, 2, 0 };
+    code = STATUS_SUCCESS;
+    __try {
+        RtlInitUnicodeString(&text, (WCHAR*)0xFFFF900012345000);
+    } __except (CheckRecord((EXCEPTION_POINTERS*)__exception_info(), STATUS_ACCESS_VIOLATION, 0xFFFF900012345000)) {
+        code = __exception_code();
+    }
+    CHECK(code == STATUS_ACCESS_VIOLATION && text.Length == 1);
+
+    // Nothing handles these: the driver continues.
+    RtlInitUnicodeString(&text, (WCHAR*)0xFFFF900012345000);
+    CHECK(text.Length == 1);
+    __debugbreak();
     return STATUS_SUCCESS;
 }
 

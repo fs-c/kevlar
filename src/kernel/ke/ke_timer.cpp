@@ -25,10 +25,10 @@ struct ArmedTimer {
 };
 
 static void FireTimer(const ArmedTimer& Info) {
-    if (auto HostTimer = UcPtr(Info.Timer)) HostTimer->Header.SignalState = 1;
+    if (auto HostTimer = (_KTIMER*)UnicornMem::UcToHost((uint64_t)Info.Timer)) HostTimer->Header.SignalState = 1;
     if (auto Handle = HandleManager::GetHandle((uintptr_t)Info.Timer)) SetEvent((HANDLE)Handle);
-    if (!Info.Dpc) return;
-    auto HostDpc = UcPtr(Info.Dpc);
+    auto HostDpc = (_KDPC*)UnicornMem::UcToHost((uint64_t)Info.Dpc);
+    if (!HostDpc) return;
     auto Routine = (uint64_t)HostDpc->DeferredRoutine, Context = (uint64_t)HostDpc->DeferredContext;
     Logger::Log("{CYN}\tTimer %p expired, DPC routine=0x%llx context=0x%llx{RESET}\n", Info.Timer, Routine, Context);
     if (Routine) UnicornThread::Create(Routine, { (uint64_t)Info.Dpc, Context, 0, 0 });

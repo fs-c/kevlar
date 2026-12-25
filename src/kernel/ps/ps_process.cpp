@@ -263,22 +263,16 @@ static void ExReleaseRundownProtectionImpl(volatile LONG64* Count) {
     }
 }
 
+// EPROCESS.RundownProtect.
+static volatile LONG64* ExitRundown(_EPROCESS* Process) { return UcPtr((LONG64*)((uint8_t*)Process + 0x458)); }
+
 NTSTATUS h_PsAcquireProcessExitSynchronization(_EPROCESS* Process) {
-    auto HostProc = UcPtr(Process);
-    if (!HostProc) return STATUS_PROCESS_IS_TERMINATING;
-
-    auto RunRef = reinterpret_cast<volatile LONG64*>(reinterpret_cast<uint8_t*>(HostProc) + 0x458);
-
-    return ExAcquireRundownProtectionImpl(RunRef) ? STATUS_SUCCESS : STATUS_PROCESS_IS_TERMINATING; // 0xC000010A
+    if (!Process) return STATUS_PROCESS_IS_TERMINATING;
+    return ExAcquireRundownProtectionImpl(ExitRundown(Process)) ? STATUS_SUCCESS : STATUS_PROCESS_IS_TERMINATING; // 0xC000010A
 }
 
 void h_PsReleaseProcessExitSynchronization(_EPROCESS* Process) {
-    auto HostProc = UcPtr(Process);
-    if (!HostProc) return;
-
-    auto RunRef = reinterpret_cast<volatile LONG64*>(reinterpret_cast<uint8_t*>(HostProc) + 0x458);
-
-    ExReleaseRundownProtectionImpl(RunRef);
+    if (Process) ExReleaseRundownProtectionImpl(ExitRundown(Process));
 }
 
 NTSTATUS h_PsSetCreateProcessNotifyRoutineEx2(uint32_t NotifyType, PVOID NotifyInformation, BOOLEAN Remove) {

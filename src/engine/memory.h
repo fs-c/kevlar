@@ -42,6 +42,11 @@ bool IsTracked(uint64_t UcAddr);
 bool FindAllocation(uint64_t UcAddr, uint64_t& OutBase, void*& OutHost, uint64_t& OutSize);
 std::string GetName(uint64_t UcAddr); // "" if it is not tracked or has no name
 
+// Copies from and to guest memory: tracked allocations, and else what the engine has mapped.
+// False if part of it is not there.
+bool Read(uc_engine* Uc, uint64_t UcAddr, void* Out, uint64_t Size);
+bool Write(uc_engine* Uc, uint64_t UcAddr, const void* Data, uint64_t Size);
+
 uint64_t EndOfPool(); // first address after everything allocated so far
 
 }

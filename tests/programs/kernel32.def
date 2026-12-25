@@ -17,3 +17,7 @@ EXPORTS
   CreateFileA
   DeviceIoControl
   ExitProcess
+  GetCurrentThread
+  GetFileAttributesA
+  VirtualAlloc
+  __C_specific_handler

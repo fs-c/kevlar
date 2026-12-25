@@ -90,13 +90,7 @@ NTSTATUS h_IoCreateDevice(_DRIVER_OBJECT* DriverObject, ULONG DeviceExtensionSiz
         uc_mem_write(CurrentEngine(), (uint64_t)DeviceObject, &DevUcAddr, sizeof(DevUcAddr));
     }
 
-    auto HostDevName = DeviceName ? UcPtr(DeviceName) : nullptr;
-    std::wstring DevNameStr;
-    if (HostDevName && HostDevName->Buffer) {
-        auto HostBuf = UcPtr(HostDevName->Buffer);
-        if (HostBuf) DevNameStr = std::wstring(HostBuf, HostDevName->Length / sizeof(wchar_t));
-    }
-
+    auto DevNameStr = ReadUnicodeString(DeviceName);
     Logger::Log("  {GRN}Created device: {WHT}%ls {GRN}-> {WHT}0x%llx{RESET}\n", DevNameStr.empty() ? L"(null)" : DevNameStr.c_str(), DevUcAddr);
 
     {
@@ -124,15 +118,9 @@ NTSTATUS h_IoDeleteSymbolicLink(PUNICODE_STRING SymbolicLinkName) {
 
 // Links are kept only as a second name of a device that IoCreateDevice made.
 NTSTATUS h_IoCreateSymbolicLink(PUNICODE_STRING SymbolicLinkName, PUNICODE_STRING DeviceName) {
-    auto HostSym = UcPtr(SymbolicLinkName);
-    auto HostDev = UcPtr(DeviceName);
-    auto HostSymBuf = UcPtr(HostSym->Buffer);
-    auto HostDevBuf = UcPtr(HostDev->Buffer);
-    Logger::Log("{CYN}\tSymbolic Link Name : %ls{RESET}\n", HostSymBuf);
-    Logger::Log("{CYN}\tDeviceName : %ls{RESET}\n", HostDevBuf);
-
-    std::wstring SymStr(HostSymBuf, HostSym->Length / sizeof(wchar_t));
-    std::wstring DevStr(HostDevBuf, HostDev->Length / sizeof(wchar_t));
+    auto SymStr = ReadUnicodeString(SymbolicLinkName), DevStr = ReadUnicodeString(DeviceName);
+    Logger::Log("{CYN}\tSymbolic Link Name : %ls{RESET}\n", SymStr.c_str());
+    Logger::Log("{CYN}\tDeviceName : %ls{RESET}\n", DevStr.c_str());
 
     {
         std::lock_guard<std::mutex> Guard(DeviceTracker::DeviceLock);
@@ -222,11 +210,12 @@ void h_IofCompleteRequest(void* Pirp, CHAR Boost) {
 #define IRP_INPUT_OPERATION 0x00000040
 
         if ((HostIrp->Flags & IRP_BUFFERED_IO) && (HostIrp->Flags & IRP_INPUT_OPERATION) && HostIrp->IoStatus.Information > 0) {
-            auto SysBuf = UcPtr((void*)HostIrp->AssociatedIrp.SystemBuffer);
-            auto UserBuf = UcPtr(HostIrp->UserBuffer);
+            size_t Size = HostIrp->IoStatus.Information;
+            auto SysBuf = UcBuffer((void*)HostIrp->AssociatedIrp.SystemBuffer, Size);
+            auto UserBuf = UcBuffer(HostIrp->UserBuffer, Size);
             if (SysBuf && UserBuf && SysBuf != UserBuf) {
                 __try {
-                    memcpy(UserBuf, SysBuf, (size_t)HostIrp->IoStatus.Information);
+                    memcpy(UserBuf, SysBuf, Size);
                 } __except (EXCEPTION_EXECUTE_HANDLER) {
                     Logger::Log("{RED}IofCompleteRequest: exception copying SystemBuffer->UserBuffer{RESET}\n");
                 }
@@ -269,9 +258,8 @@ NTSTATUS h_IoGetDeviceInterfaces(const GUID* InterfaceClassGuid, _DEVICE_OBJECT*
     if (PhysicalDeviceObject) {
         auto HostDev = UcPtr(PhysicalDeviceObject);
         if (HostDev->DriverObject) {
-            auto HostDrv = UcPtr(HostDev->DriverObject);
-            auto HostDrvNameBuf = UcPtr(HostDrv->DriverName.Buffer);
-            Logger::Log("{CYN}Device driver name : %ls{RESET}\t", HostDrvNameBuf);
+            auto Name = ReadUnicodeString((UNICODE_STRING*)&HostDev->DriverObject->DriverName);
+            Logger::Log("{CYN}Device driver name : %ls{RESET}\t", Name.c_str());
         }
     }
     *HostLinkList = (wchar_t*)nullptr;

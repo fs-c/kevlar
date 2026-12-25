@@ -64,7 +64,7 @@ static int ReadPipe(Object& Pipe, void* Buffer, uint32_t Size, uint32_t* Read, O
     }
     auto& Message = Pipe.Messages.front();
     uint32_t Count = std::min<uint32_t>(Size, (uint32_t)Message.size());
-    memcpy(UcPtr(Buffer), Message.data(), Count);
+    memcpy(UcBuffer(Buffer, Count), Message.data(), Count);
     bool Whole = Count == Message.size();
     if (Whole) Pipe.Messages.erase(Pipe.Messages.begin());
     else Message.erase(Message.begin(), Message.begin() + Count);
@@ -79,7 +79,7 @@ static int Read(HANDLE Handle, void* Buffer, uint32_t Size, uint32_t* Read, Over
     if (Object && Object->Type == Object::Kind::Pipe) return ReadPipe(*Object, Buffer, Size, Read, Request);
     if (Object && Object->Type == Object::Kind::Device) {
         ULONG Count = 0;
-        auto Result = IoManager::DispatchRead(Object->Device, Object->File, UcPtr(Buffer), Size, 0, &Count);
+        auto Result = IoManager::DispatchRead(Object->Device, Object->File, UcBuffer(Buffer, Size), Size, 0, &Count);
         Store(Read, Count);
         Complete(Request, (uint32_t)Result.Status, Count);
         return Result.Status >= 0 ? 1 : User::Fail(User::ErrorOf(Result.Status), 0);
@@ -87,7 +87,7 @@ static int Read(HANDLE Handle, void* Buffer, uint32_t Size, uint32_t* Read, Over
     if (!IsFileHandle(Handle)) return User::Fail(6, 0);
     DWORD Count = 0;
     int64_t Offset = Request ? (int64_t)UcPtr(Request)->Offset : 0;
-    bool Ok = ReadFile(Handle, UcPtr(Buffer), Size, &Count, Request ? &Offset : nullptr);
+    bool Ok = ReadFile(Handle, UcBuffer(Buffer, Size), Size, &Count, Request ? &Offset : nullptr);
     Store(Read, Count);
     Complete(Request, Ok && (Count || !Size) ? 0 : 0xC0000011, Count);
     if (Request && !Count && Size) return User::Fail(38, 0);
@@ -99,7 +99,7 @@ static int Write(HANDLE Handle, const void* Buffer, uint32_t Size, uint32_t* Wri
     DWORD Count = 0;
     if (Object && Object->Type == Object::Kind::Device) {
         ULONG Sent = 0;
-        auto Result = IoManager::DispatchWrite(Object->Device, Object->File, (void*)UcPtr(Buffer), Size, 0, &Sent);
+        auto Result = IoManager::DispatchWrite(Object->Device, Object->File, (void*)UcBuffer(Buffer, Size), Size, 0, &Sent);
         Store(Written, Sent);
         Complete(Request, (uint32_t)Result.Status, Sent);
         return Result.Status >= 0 ? 1 : User::Fail(User::ErrorOf(Result.Status), 0);
@@ -111,7 +111,7 @@ static int Write(HANDLE Handle, const void* Buffer, uint32_t Size, uint32_t* Wri
         return User::Fail(6, 0);
     } else {
         int64_t Offset = Request ? (int64_t)UcPtr(Request)->Offset : 0;
-        if (!WriteFile(Handle, UcPtr(Buffer), Size, &Count, Request ? &Offset : nullptr)) return User::Fail(5, 0);
+        if (!WriteFile(Handle, UcBuffer(Buffer, Size), Size, &Count, Request ? &Offset : nullptr)) return User::Fail(5, 0);
     }
     Store(Written, Count);
     Complete(Request, 0, Count);
@@ -159,7 +159,8 @@ void User::RegisterFiles() {
             auto Object = FindObject(Handle);
             if (!Object || Object->Type != Object::Kind::Device) return Fail(6, 0);
             ULONG Count = 0;
-            auto Result = IoManager::DispatchDeviceIoControl(Object->Device, Object->File, Code, UcPtr(In), InSize, UcPtr(Out), OutSize, &Count);
+            auto Result = IoManager::DispatchDeviceIoControl(
+                Object->Device, Object->File, Code, UcBuffer(In, InSize), InSize, UcBuffer(Out, OutSize), OutSize, &Count);
             Store(Returned, (uint32_t)Count);
             Complete(Request, (uint32_t)Result.Status, Count);
             return Result.Status >= 0 ? 1 : Fail(ErrorOf(Result.Status), 0);

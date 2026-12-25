@@ -94,7 +94,6 @@ NTSTATUS h_NtQuerySystemInformation(
 
 NTSTATUS h_NtQueryInformationProcess(
     HANDLE ProcessHandle, PROCESSINFOCLASS ProcessInformationClass, PVOID ProcessInformation, ULONG ProcessInformationLength, PULONG ReturnLength) {
-    auto HostInfo = UcPtr(ProcessInformation);
     auto HostRetLen = UcPtr(ReturnLength);
     constexpr int kProcessImageFileName = 0x1B;
     constexpr ULONG kEmptyNameSize = 64;
@@ -102,7 +101,8 @@ NTSTATUS h_NtQueryInformationProcess(
     ULONG Required = (int)ProcessInformationClass == kProcessImageFileName ? kEmptyNameSize : ProcessInformationLength;
     NTSTATUS Status = ProcessInformationLength < Required ? STATUS_INFO_LENGTH_MISMATCH : STATUS_SUCCESS;
     if (HostRetLen) *HostRetLen = Required;
-    if (Status == STATUS_SUCCESS && HostInfo) {
+    if (Status == STATUS_SUCCESS && ProcessInformation) {
+        auto HostInfo = UcBuffer(ProcessInformation, Required);
         memset(HostInfo, 0, Required);
         if (ProcessHandle == (HANDLE)-1 && Required >= sizeof(DWORD) && (int)ProcessInformationClass != kProcessImageFileName) *(DWORD*)HostInfo = 1;
     }
@@ -166,11 +166,10 @@ NTSTATUS h_NtQueryInformationFile(
         Status = Result.Status;
         Copied = Result.Information;
     } else {
-        auto HostInfo = (uint8_t*)UcPtr(FileInformation);
         std::vector<uint8_t> Out;
         Status = QueryFileInformation(FileHandle, (int)FileInformationClass, Length, Out);
         Copied = Status == STATUS_SUCCESS || Status == STATUS_BUFFER_OVERFLOW ? std::min<size_t>(Out.size(), Length) : 0;
-        if (HostInfo) memcpy(HostInfo, Out.data(), Copied);
+        if (Copied) memcpy(UcBuffer(FileInformation, Copied), Out.data(), Copied);
     }
     WriteIoStatus(IoStatusBlock, Status, Copied);
     Logger::Log("{CYN}\tNtQueryInformationFile: handle=%p class=%d -> %08x{RESET}\n", FileHandle, (int)FileInformationClass, Status);
@@ -198,14 +197,14 @@ NTSTATUS h_ZwQueryFullAttributesFile(OBJECT_ATTRIBUTES* ObjectAttributes, PFILE_
 NTSTATUS h_ZwQueryVirtualMemory(
     HANDLE ProcessHandle, void* BaseAddress, uint32_t MemInfoClass, void* MemInfo, uint64_t MemInfoLength, uint64_t* ReturnLength) {
     Logger::Log("{BLU}\tZwQueryVirtualMemory: handle=%p base=%p class=%u{RESET}\n", ProcessHandle, BaseAddress, MemInfoClass);
-    if (auto Host = UcPtr(MemInfo)) memset(Host, 0, MemInfoLength);
+    if (MemInfo) memset(UcBuffer(MemInfo, MemInfoLength), 0, MemInfoLength);
     if (auto Host = UcPtr(ReturnLength)) *Host = MemInfoLength;
     return STATUS_SUCCESS;
 }
 
 NTSTATUS h_ZwTraceControl(
     ULONG FunctionCode, PVOID InputBuffer, ULONG InputBufferLength, PVOID OutputBuffer, ULONG OutputBufferLength, PULONG ReturnLength) {
-    if (auto Host = UcPtr(OutputBuffer)) memset(Host, 0, OutputBufferLength);
+    if (OutputBuffer) memset(UcBuffer(OutputBuffer, OutputBufferLength), 0, OutputBufferLength);
     if (auto Host = UcPtr(ReturnLength)) *Host = 0;
     return STATUS_SUCCESS;
 }
