@@ -132,7 +132,7 @@ NTSTATUS DriverLoader::Start(const std::wstring& ServiceKey, const std::function
     Identity.ObjectName = (FileSystem ? L"\\FileSystem\\" : L"\\Driver\\") + Service;
     Identity.ImagePath = TextOf(ServiceKey, L"ImagePath");
     if (Identity.ImagePath.empty()) Identity.ImagePath = L"\\SystemRoot\\System32\\drivers\\" + Service + L".sys";
-    else if (!Identity.ImagePath.starts_with(L"\\")) Identity.ImagePath = L"\\SystemRoot\\" + Identity.ImagePath;
+    else if (!Identity.ImagePath.starts_with(L'\\')) Identity.ImagePath = L"\\SystemRoot\\" + Identity.ImagePath;
     Identity.FileName = NameOf(Identity.ImagePath);
 
     auto File = VirtualFs::Query(Identity.ImagePath);

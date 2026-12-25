@@ -133,8 +133,8 @@ bool DriverIrps::Finish(uint64_t Address) {
 
 // ---- making requests ----
 
-PVOID h_IoAllocateIrp(CHAR StackSize, BOOLEAN ChargeQuota) { return (PVOID)Allocate(StackSize); }
-PVOID h_IoAllocateIrpEx(_DEVICE_OBJECT* DeviceObject, CHAR StackSize, BOOLEAN ChargeQuota) { return (PVOID)Allocate(StackSize); }
+PVOID h_IoAllocateIrp(CHAR StackSize, BOOLEAN /*ChargeQuota*/) { return (PVOID)Allocate(StackSize); }
+PVOID h_IoAllocateIrpEx(_DEVICE_OBJECT* /*DeviceObject*/, CHAR StackSize, BOOLEAN /*ChargeQuota*/) { return (PVOID)Allocate(StackSize); }
 
 void h_IoFreeIrp(_IRP* Irp) {
     {
@@ -156,7 +156,7 @@ void h_IoReuseIrp(_IRP* Irp, NTSTATUS Status) {
 }
 
 NTSTATUS h_IoSetCompletionRoutineEx(
-    _DEVICE_OBJECT* DeviceObject, _IRP* Irp, PVOID CompletionRoutine, PVOID Context, BOOLEAN OnSuccess, BOOLEAN OnError, BOOLEAN OnCancel) {
+    _DEVICE_OBJECT* /*DeviceObject*/, _IRP* Irp, PVOID CompletionRoutine, PVOID Context, BOOLEAN OnSuccess, BOOLEAN OnError, BOOLEAN OnCancel) {
     auto Location = UcPtr(UcPtr(Irp)->Tail.Overlay.CurrentStackLocation - 1);
     Location->CompletionRoutine = (decltype(Location->CompletionRoutine))CompletionRoutine;
     Location->Context = Context;
@@ -186,7 +186,7 @@ BOOLEAN h_IoCancelIrp(_IRP* Irp) {
 }
 
 void h_IoAcquireCancelSpinLock(UCHAR* Irql) { *UcPtr(Irql) = 0; }
-void h_IoReleaseCancelSpinLock(UCHAR Irql) {}
+void h_IoReleaseCancelSpinLock(UCHAR /*Irql*/) {}
 
 // An IRP with one location filled in for the device, which the caller sends with IofCallDriver.
 static uint64_t Build(uint64_t DeviceAddress, UCHAR Major, uint64_t Event, uint64_t StatusBlock, _IRP*& Irp, _IO_STACK_LOCATION*& Next) {
@@ -293,17 +293,20 @@ PVOID h_IoGetAttachedDevice(_DEVICE_OBJECT* DeviceObject) { return (PVOID)Driver
 
 PVOID h_IoGetRelatedDeviceObject(_FILE_OBJECT* FileObject) { return (PVOID)DriverIrps::TopOf((uint64_t)UcPtr(FileObject)->DeviceObject); }
 
-NTSTATUS h_IoGetDeviceObjectPointer(PUNICODE_STRING ObjectName, ACCESS_MASK DesiredAccess, PVOID* FileObject, PVOID* DeviceObject) {
+NTSTATUS h_IoGetDeviceObjectPointer(PUNICODE_STRING ObjectName, ACCESS_MASK /*DesiredAccess*/, PVOID* FileObject, PVOID* DeviceObject) {
     auto Name = ReadUnicodeString(ObjectName);
     std::wstring Rest;
     uint64_t Device = DeviceTracker::FindByPath(Name, Rest), File = 0;
     NTSTATUS Status = STATUS_OBJECT_NAME_NOT_FOUND;
-    if (!Device && (Device = ObjectDirectory::FindDeviceObject(Name))) { // of a driver whose code does not run
-        File = IoManager::AllocateFileObject(Device);
-        Status = STATUS_SUCCESS;
-    } else if (Device) {
+    if (Device) {
         File = IoManager::AllocateFileObject(Device, Rest);
         Status = IoManager::Send({ .Device = Device, .File = File, .ByKernel = true }).Status;
+    } else {
+        Device = ObjectDirectory::FindDeviceObject(Name); // of a driver whose code does not run
+        if (Device) {
+            File = IoManager::AllocateFileObject(Device);
+            Status = STATUS_SUCCESS;
+        }
     }
     Logger::Log("{CYN}\tIoGetDeviceObjectPointer: %ls -> 0x%llx (%08x){RESET}\n", Name.c_str(), Device, Status);
     if (Status < 0) return Status;

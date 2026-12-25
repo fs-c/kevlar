@@ -186,10 +186,11 @@ int ControlProgram(const std::wstring& Name, uint32_t Control) {
     if (Control == 1 && !(Service->Status[2] & 1)) return User::Fail(1052, 0); // it does not accept SERVICE_CONTROL_STOP
     Service->Controls.push_back(Control);
     uint32_t Number = ++Service->Sent;
-    while (KeepWaiting() && (Service = Find()) && Service->Handled < Number) {
+    while (Service && Service->Handled < Number && KeepWaiting()) {
         Guard.unlock();
         Sleep(1);
         Guard.lock();
+        Service = Find(); // it may be deleted by now
     }
     return 1;
 }

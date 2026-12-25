@@ -134,7 +134,7 @@ TEST(Options, ProbesTakePlaceActionAndArguments) {
 }
 
 TEST(Options, InvalidProbesSayWhy) {
-    for (auto [Probe, Why] :
+    for (const auto& [Probe, Why] :
         std::vector<std::pair<std::string, std::string>>{ { "0x10", "PLACE ACTION" }, { "0x10 frob", "unknown action" },
             { "0x10 set", "unknown action" }, { "0x10 set zz=1", "REG=VALUE" }, { "0x10 set rax", "REG=VALUE" }, { "0x10 jump", "unknown action" },
             { "0x10 jump +3", "invalid place" }, { "-1 log", "invalid place" }, { "0x10 return x", "number" }, { "0x10 log 1", "unknown action" } }) {

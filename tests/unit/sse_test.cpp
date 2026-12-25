@@ -23,50 +23,50 @@ constexpr uint64_t kCode = 0x10000, kData = 0x20000;
 // Runs an instruction on the host, with the registers of a State.
 class Host {
 public:
-    Host() { Page = (uint8_t*)mmap(nullptr, 4096, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0); }
-    ~Host() { munmap(Page, 4096); }
+    Host() { Page_ = (uint8_t*)mmap(nullptr, 4096, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0); }
+    ~Host() { munmap(Page_, 4096); }
     void Run(const Bytes& Code, State& S) {
         Bytes All = Code;
         All.push_back(0xC3);
-        memcpy(Page, All.data(), All.size());
+        memcpy(Page_, All.data(), All.size());
         asm volatile("lea -128(%%rsp), %%rsp\n movdqa (%[s]), %%xmm0\n movdqa 16(%[s]), %%xmm1\n movdqa 32(%[s]), %%xmm9\n"
                      "lea 48(%[s]), %%rdi\n mov 64(%[s]), %%rax\n call *%[f]\n"
                      "movdqa %%xmm0, (%[s])\n movdqa %%xmm1, 16(%[s])\n movdqa %%xmm9, 32(%[s])\n mov %%rax, 64(%[s])\n lea 128(%%rsp), %%rsp\n"
             :
-            : [s] "b"(&S), [f] "r"(Page)
+            : [s] "b"(&S), [f] "r"(Page_)
             : "rax", "rdi", "xmm0", "xmm1", "xmm9", "memory", "cc");
     }
 
 private:
-    uint8_t* Page;
+    uint8_t* Page_;
 };
 
 class Guest {
 public:
     Guest() {
-        uc_open(UC_ARCH_X86, UC_MODE_64, &Uc);
-        uc_mem_map(Uc, kCode, 0x1000, UC_PROT_ALL);
-        uc_mem_map(Uc, kData, 0x1000, UC_PROT_ALL);
+        uc_open(UC_ARCH_X86, UC_MODE_64, &Uc_);
+        uc_mem_map(Uc_, kCode, 0x1000, UC_PROT_ALL);
+        uc_mem_map(Uc_, kData, 0x1000, UC_PROT_ALL);
     }
-    ~Guest() { uc_close(Uc); }
+    ~Guest() { uc_close(Uc_); }
     uc_err Run(const Bytes& Code, State& S) {
         constexpr int kRegisters[] = { UC_X86_REG_XMM0, UC_X86_REG_XMM1, UC_X86_REG_XMM9 };
         uint64_t Rdi = kData;
-        uc_mem_write(Uc, kCode, Code.data(), Code.size());
-        uc_ctl_remove_cache(Uc, kCode, kCode + 0x1000);
-        for (int I = 0; I < 3; I++) uc_reg_write(Uc, kRegisters[I], S.Xmm[I]);
-        uc_mem_write(Uc, kData, S.Xmm[3], 16);
-        uc_reg_write(Uc, UC_X86_REG_RDI, &Rdi);
-        uc_reg_write(Uc, UC_X86_REG_RAX, &S.Rax);
-        auto Error = uc_emu_start(Uc, kCode, kCode + Code.size(), 0, 0);
-        for (int I = 0; I < 3; I++) uc_reg_read(Uc, kRegisters[I], S.Xmm[I]);
-        uc_mem_read(Uc, kData, S.Xmm[3], 16);
-        uc_reg_read(Uc, UC_X86_REG_RAX, &S.Rax);
+        uc_mem_write(Uc_, kCode, Code.data(), Code.size());
+        uc_ctl_remove_cache(Uc_, kCode, kCode + 0x1000);
+        for (int I = 0; I < 3; I++) uc_reg_write(Uc_, kRegisters[I], S.Xmm[I]);
+        uc_mem_write(Uc_, kData, S.Xmm[3], 16);
+        uc_reg_write(Uc_, UC_X86_REG_RDI, &Rdi);
+        uc_reg_write(Uc_, UC_X86_REG_RAX, &S.Rax);
+        auto Error = uc_emu_start(Uc_, kCode, kCode + Code.size(), 0, 0);
+        for (int I = 0; I < 3; I++) uc_reg_read(Uc_, kRegisters[I], S.Xmm[I]);
+        uc_mem_read(Uc_, kData, S.Xmm[3], 16);
+        uc_reg_read(Uc_, UC_X86_REG_RAX, &S.Rax);
         return Error;
     }
 
 private:
-    uc_engine* Uc = nullptr;
+    uc_engine* Uc_ = nullptr;
 };
 
 std::string Hex(const Bytes& Code) {
@@ -91,7 +91,7 @@ State RandomState(std::mt19937_64& Random) {
 void Compare(const std::vector<Bytes>& Instructions, int Rounds = 24) {
     Host Real;
     Guest Emulated;
-    std::mt19937_64 Random(1);
+    std::mt19937_64 Random(1); // NOLINT(bugprone-random-generator-seed): the same values in every run
     for (auto& Code : Instructions)
         for (int I = 0; I < Rounds; I++) {
             State Start = RandomState(Random), Expected = Start, Actual = Start;

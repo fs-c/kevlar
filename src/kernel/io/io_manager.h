@@ -46,7 +46,7 @@ struct Result {
 Result Send(const Request& Request, std::function<void(const Result&)> Later = nullptr);
 
 // A driver completed the request: the output goes back to who sent it.
-void Complete(uint64_t Irp);
+void Complete(uint64_t Address);
 
 // Cancels requests that drivers have, as when their thread ends: calls the cancel routines, which
 // complete them. 0 means any. False if there are none.

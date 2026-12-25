@@ -80,7 +80,8 @@ template <typename F> static bool WaitUntil(std::unique_lock<std::mutex>& Guard,
     bool Result = false;
     GuestClock::WaitUntil(Deadline, [&](DWORD Ms) {
         if (Ms) Changed.wait_for(Guard, std::chrono::milliseconds(Ms));
-        return (Result = Ready()) || User::IsEnding();
+        Result = Ready();
+        return Result || User::IsEnding();
     });
     return Result;
 }
