@@ -166,3 +166,9 @@ def test_the_sections_of_an_image(program):  # with a pointer that starts at a f
     for printed in (False, True):
         ends, bad = checked(p, "f", printed=printed)
         assert not bad, bad
+
+
+def test_what_is_tested_for_failure_is_a_status(program):
+    p = program(function("f", "sub rsp, 0x28\n call g\n test eax, eax\n js 2f\n call g\n mov [rip + slot], eax\n2:\n xor eax, eax\n add rsp, 0x28\n ret") + G)
+    ends, bad = checked(p, "f", printed=True)
+    assert not bad and ends["same"] > 10 and "NT_SUCCESS(sub_" in p.shown("f")

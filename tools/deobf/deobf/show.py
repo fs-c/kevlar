@@ -227,6 +227,9 @@ class Printer:
     def statuses(self):
         """Has the low half of an NTSTATUS, or of another result of 32 bits, be that: it is all there is of one."""
         self.small, same = self.results(), {}
+        failed = {op.args[0] for op in self.ops.values() if op.kind == "binary" and op.extra == "and" and op.args[1] in (str(2**31), str(-(2**31)))}
+        # What is tested for failure as an NTSTATUS is, and has no more bits, is taken for one.
+        self.tested = {v for v in failed & self.small if self.ops[v].kind == "call"}
         for v, op in self.ops.items():
             if op.kind == "binary" and op.type == "i64" and op.extra == "and" and op.args[1] == str(2**32 - 1):
                 source = self.ops.get(op.args[0])
@@ -716,7 +719,7 @@ class Printer:
         if op.kind == "load":
             name = camel(self.access(op.args[0], width(op.type))) if self.address(op.args[0])[0] != "@arguments" else "argument"
         elif op.kind == "call":
-            name = "status" if returns(op.extra[0]) == "NTSTATUS" else "result"
+            name = "status" if returns(op.extra[0]) == "NTSTATUS" or v in self.tested else "result"
         elif op.kind in ("select", "zext"):  # a field, or nothing
             inner = [self.ops[a] for a in op.args if a in self.inline]
             while inner and inner[-1].kind in ("zext", "select"):
@@ -907,7 +910,7 @@ class Printer:
         op = self.ops.get(v)
         while op and op.kind in ("trunc", "freeze") and v in self.inline:
             v, op = op.args[0], self.ops.get(op.args[0])
-        return v if op and op.kind == "call" and returns(op.extra[0]) == "NTSTATUS" else None
+        return v if op and op.kind == "call" and (returns(op.extra[0]) == "NTSTATUS" or v in self.tested) else None
 
     def bits(self, v):
         """How many bits a value has in C, as far as that is less than its type."""
@@ -1184,7 +1187,7 @@ class Printer:
         if op.kind == "phi" and op.type in ("i32", "i64") and self.status_merged(v):
             return "NTSTATUS "
         if v in self.small and all(m in self.small or self.ops[m].type == "i32" for m in self.members.get(v, ())):
-            return "u32 "
+            return "NTSTATUS " if v in self.tested else "u32 "
         if not kind and op.type == "i64" and (found := self.kinds.of(v)) and found != "NTSTATUS":
             return f"{found} " if not found.endswith("*") else found
         if op.kind == "call" and self.bits(v) < 64 and v not in self.small:

@@ -412,6 +412,77 @@ def test_a_wide_text_with_room_behind_it():
     assert named.written(text + b"\0" * 6) == 'L"Protocol\\0\\0"' and named.written(text + b"\0" * 20) is None
 
 
+def test_a_sum_that_is_the_same_by_either_way():  # a + b, with a & b computed in two ways
+    lines = """  %both = and i64 %a, %b
+  %na = xor i64 %a, -1
+  %nb = xor i64 %b, -1
+  %neither = or i64 %na, %nb
+  %other = xor i64 %neither, -1
+  %merged = phi i64 [ %both, %one ], [ %other, %two ]
+  %either = or i64 %a, %b
+  %root = add i64 %merged, %either""".splitlines()
+    expressions = linear.Expressions(lines)
+    assert expressions.sum("%root") is None and expressions.sum_by_ways("%root") == (0, {"%a": 1, "%b": 1})
+    assert not expressions.taken and expressions.sum("%root") is None
+    lines[4] = "  %other = xor i64 %neither, -2"
+    assert linear.Expressions(lines).sum_by_ways("%root") is None
+
+
+def test_a_sum_that_is_one_as_far_as_a_test_lets_it_come():
+    lines = """entry:
+  %n = load i32, ptr %p
+  %high = icmp ugt i32 %n, 3856
+  br i1 %high, label %out, label %in
+in:
+  %w = zext i32 %n to i64
+  %low = and i64 %w, 65535
+  %root = add i64 %low, %a
+  ret i64 %root
+out:
+  ret i64 0""".splitlines()
+    expressions = linear.Expressions(lines)
+    expressions.bounds = linear.bounded(lines)
+    assert expressions.bounds == {"%n": [(3856, {"in"})]}
+    assert expressions.sum("%root", ("%w",)) is None
+    expressions.at = "in"
+    assert expressions.sum("%root", ("%w",)) == (0, {"%w": 1, "%a": 1})
+
+
+def test_the_smaller_of_two():
+    lines = """  %a = add i64 %n, -64
+  %b = sub i64 64, %n
+  %c = or i64 %a, %b
+  %d = sub i64 63, %n
+  %e = or i64 %d, %n
+  %f = and i64 %c, %e
+  %g = lshr i64 %f, 57
+  %h = and i64 %g, 64
+  %more = icmp ugt i64 %n, 64
+  %i = select i1 %more, i64 0, i64 %n
+  %root = or i64 %h, %i""".splitlines()
+    assert linear.Expressions(lines).limited("%root") == ("umin", "%n", 64)
+    assert linear.Expressions(lines).limited("%i") is None
+    ir = "\n".join(["define i64 @f(i64 %n) {", "entry:", *lines, "  ret i64 %root", "}", ""])
+    assert "@llvm.umin.i64(i64 %n, i64 64)" in plugin.optimize(linear.simplify(ir, "f")[0], outline=False)
+
+
+def test_a_condition_that_is_one_bit():  # of %status, with a sign that is taken out again
+    lines = """  %status = load i64, ptr %p
+  %hash = load i64, ptr %q
+  %up = lshr i64 %status, 24
+  %byte = and i64 %up, 255
+  %negative = icmp slt i64 %hash, 0
+  %high = select i1 %negative, i64 32768, i64 1024
+  %both = or i64 %byte, %high
+  %less = and i64 %both, 1152
+  %flags = select i1 %negative, i64 %less, i64 %both
+  %top = lshr i64 %flags, 8
+  %all = or i64 %top, %flags
+  %bit = and i64 %all, 128
+  %root = icmp ne i64 %bit, 0""".splitlines()
+    assert linear.one_bit(linear.Expressions(lines, lambda v: True), "%root") == ("set", 64, "%status", "31")
+
+
 def test_a_limit_that_is_one_of_two():  # not i <= 22, which differs only for i of 22 and a version up to 3
     lines = """  %version = load i32, ptr %p
   %i = load i32, ptr %q
