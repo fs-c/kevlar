@@ -126,12 +126,12 @@ def narrow(ir, name):
             small[m[1]] = m[2]
         m = re.match(r"\s+(%[\w.$-]+) = (and|or|xor) (?:disjoint )?i128 ([^\s,]+), (\S+)$", line)
         if m and of(m[3]) and of(m[4]):
-            new = f"%narrow{next(SERIAL)}"
+            new = f"%in64.{next(SERIAL)}"
             small[m[1]] = new
             made += [f"  {new} = {m[2]} i64 {signed(of(m[3]))}, {signed(of(m[4]))}", f"  {m[1]} = zext i64 {new} to i128"]
             changed += 1
         elif (m := re.match(r"\s+(%[\w.$-]+) = lshr (?:exact )?i128 (%[^\s,]+), (\d+)$", line)) and m[2] in small and int(m[3]) < 64:
-            small[m[1]] = new = f"%narrow{next(SERIAL)}"
+            small[m[1]] = new = f"%in64.{next(SERIAL)}"
             made += [f"  {new} = lshr i64 {small[m[2]]}, {m[3]}", f"  {m[1]} = zext i64 {new} to i128"]
             changed += 1
         elif (m := re.match(r"\s+(%[\w.$-]+) = trunc (?:nuw |nsw )*i128 (%\S+) to i(\d+)$", line)) and m[2] in small and int(m[3]) < 64:

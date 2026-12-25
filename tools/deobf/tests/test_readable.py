@@ -6,7 +6,7 @@ import pytest
 from support import function
 from test_read import same
 
-from deobf import adders, analysis, check_read, constants, guesses, hashed, junk, lifetimes, linear, merged, named, parts, plugin, read, show, structs
+from deobf import adders, analysis, check_read, constants, guesses, hashed, junk, lifetimes, linear, locals, merged, named, parts, plugin, read, show, structs
 
 
 def test_a_table_of_constants_is_in_place_of_its_loads(program):
@@ -949,3 +949,22 @@ entry:
 """
     text = show.Printer(ir, "f", None, {}, {}, None).show()
     assert "uninitialized" not in text and "other(" in text, text
+
+
+@pytest.mark.parametrize("register, size", [(19, 120), (25, 32)], ids=["xmm2", "xmm8"])
+def test_a_buffer_ends_where_a_register_is_that_a_function_has_to_keep(register, size):
+    ir = f"""@uninitialized = external constant [0 x i8]
+declare i128 @at_entry.i128(i64)
+declare i64 @call_pointer(...)
+define void @f() {{
+entry:
+  %frame = alloca [16424 x i8], align 16
+  %buffer = getelementptr i8, ptr %frame, i64 {locals.FRAME - 0x78}
+  %in = getelementptr i8, ptr %frame, i64 {locals.FRAME - 0x58}
+  %x = call i128 @at_entry.i128(i64 {register})
+  store i128 %x, ptr %in, align 1
+  %r = call i64 (...) @call_pointer(i64 1, i64 2, ptr %buffer)
+  ret void
+}}
+"""
+    assert f"%local_78 = alloca [{size} x i8]" in locals.split(ir, "f", read.RSP)[0]

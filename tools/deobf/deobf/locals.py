@@ -27,7 +27,7 @@ import math
 import re
 
 from . import prototypes
-from .semantics import GENERAL
+from .semantics import CALLEE_SAVED, GENERAL, XMM
 
 SERIAL = itertools.count()  # for names that no step before gave
 DEFINITION = re.compile(r"^\s+(%[\w.$-]+) = (.*)$")
@@ -714,6 +714,9 @@ def reloads(ir, name, rsp):
     return before + "\n".join(out) + "\n" + after, changed
 
 
+KEPT = {number for number, register in enumerate((*GENERAL, "rsp", "gs", *XMM)) if register in CALLEE_SAVED} | {RETURN}  # what a function saves
+
+
 def split(ir, name, rsp, last=True):
     """(the IR with buffers that calls get in allocas of their own, how many of them are new); not
     last, addresses of them that are saved stay what to_frame() and reloads() know them as."""
@@ -727,7 +730,8 @@ def split(ir, name, rsp, last=True):
         m = re.match(r"\s+store i\d+ (%[\w.$-]+), ptr (%[\w.$-]+)", line)
         if m and block == "entry":  # the registers of the caller and the cookie: no part of a buffer
             base, terms, offset = addresses.pointer(m[2])
-            if base == "%frame" and not terms and re.search(r"@at_entry\.|^xor ", addresses.definitions.get(m[1], "")):
+            e = addresses.definitions.get(m[1], "")
+            if base == "%frame" and not terms and (e.startswith("xor ") or (r := re.search(r"@at_entry\.\w+\(i64 (\d+)\)", e)) and int(r[1]) in KEPT):
                 saved.append(offset)
         m = re.search(r" call i64 \(\.\.\.\) @\"?([\w.!?$]+)\"?\((.*)\)", line)
         if not m:
