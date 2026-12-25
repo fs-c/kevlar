@@ -71,30 +71,19 @@ static int ModuleEntry(HANDLE Snapshot, uint8_t* Out, bool First) {
 
 // ---- opening ----
 
-// Shows the drivers that the program opens a process or thread. The access that they leave.
-static uint32_t Announce(uint64_t Object, bool Thread, uint32_t Access) {
-    constexpr uint32_t kMaximumAllowed = 0x02000000, kAll = 0x1FFFFF;
-    Callbacks::HandleOpen Open;
-    Open.TargetObject = Object;
-    Open.Thread = Thread;
-    Open.DesiredAccess = Access & kMaximumAllowed ? kAll : Access;
-    Callbacks::HandleOpened(Open);
-    return Open.GrantedAccess;
-}
-
 static HANDLE OpenProcess(uint32_t Access, int Inherit, uint32_t Pid) {
     uint64_t Process = GetProcessObject(Pid);
     if (!Process || !Pid) return User::Fail(87, (HANDLE) nullptr);
     if (Pid == 4) return User::Fail(5, (HANDLE) nullptr);
     auto Target = User::Find(Pid);
-    return User::AddObject({ .Type = Object::Kind::Process, .Pid = Pid, .Target = Target, .Access = Announce(Process, false, Access) }, Inherit);
+    return User::AddObject({ .Type = Object::Kind::Process, .Pid = Pid, .Target = Target }, Inherit, User::AskDrivers(Process, false, Access));
 }
 
 static HANDLE OpenThread(uint32_t Access, int Inherit, uint32_t Tid) {
     uint64_t Thread = GetThreadObject(Tid);
     if (!Thread) return User::Fail(87, (HANDLE) nullptr);
     return User::AddObject(
-        { .Type = Object::Kind::Thread, .Tid = Tid, .Thread = UnicornThread::FindById(Tid), .Access = Announce(Thread, true, Access) }, Inherit);
+        { .Type = Object::Kind::Thread, .Tid = Tid, .Thread = UnicornThread::FindById(Tid) }, Inherit, User::AskDrivers(Thread, true, Access));
 }
 
 // The process table's entry for a handle; nothing, with the last error set, if there is none.
@@ -111,7 +100,7 @@ static int ExitCodeOf(HANDLE Handle, uint32_t* Code) {
     if (Handle == (HANDLE)-1) return Store(Code, kStillActive), 1;
     auto Object = User::FindObject(Handle);
     if (!Object || Object->Type != Object::Kind::Process) return User::Fail(6, 0);
-    if (!(Object->Access & 0x1400)) return User::Fail(5, 0); // PROCESS_QUERY_(LIMITED_)INFORMATION
+    if (!(*User::AccessOf(Handle) & 0x1400)) return User::Fail(5, 0); // PROCESS_QUERY_(LIMITED_)INFORMATION
     Store(Code, Object->Target && Object->Target->Ended ? Object->Target->ExitCode.load() : kStillActive);
     return 1;
 }
@@ -120,7 +109,7 @@ static int Terminate(HANDLE Handle, uint32_t Code) {
     if (Handle == (HANDLE)-1) return User::End(*User::Current(), Code), 1;
     auto Object = User::FindObject(Handle);
     if (!Object || Object->Type != Object::Kind::Process) return User::Fail(6, 0);
-    if (!(Object->Access & 1)) return User::Fail(5, 0);
+    if (!(*User::AccessOf(Handle) & 1)) return User::Fail(5, 0);
     if (Object->Target && Object->Target->Ended) return User::Fail(5, 0);
     if (Object->Target) User::End(*Object->Target, Code);
     else Gaps::Report(Gaps::Kind::Ignored, "TerminateProcess", "of a process that is only known by name");
@@ -134,7 +123,7 @@ static int DuplicateBetween(HANDLE From, HANDLE Source, HANDLE To, HANDLE* Targe
     HANDLE New;
     {
         UnicornMem::InSpace Space(FromPid);
-        New = User::Duplicate(Source, ToPid, Options & kSameAccess ? 0 : Access, Inherit);
+        New = User::Duplicate(Source, ToPid, Options & kSameAccess ? std::nullopt : std::optional(Access), Inherit);
         if (New && (Options & kCloseSource)) User::CloseObject(Source);
     }
     if (!New) return User::Fail(6, 0);
@@ -228,12 +217,10 @@ static int CreateProcess(const Char* Application, const Char* CommandLine, const
     if (!Thread) return User::Fail(User::ErrorOf((NTSTATUS)New->ExitCode.load()), 0);
 
     ProcessInformation Result{ .Pid = (uint32_t)New->Pid, .Tid = (uint32_t)New->Tid };
-    Result.Process = User::AddObject(
-        { .Type = Object::Kind::Process, .Pid = New->Pid, .Target = New, .Access = Announce(GetProcessObject(New->Pid), false, 0x1FFFFF) },
-        User::Inherits(ProcessSecurity));
-    Result.Thread = User::AddObject(
-        { .Type = Object::Kind::Thread, .Tid = New->Tid, .Thread = Thread, .Access = Announce(Thread->EthreadUcAddr, true, 0x1FFFFF) },
-        User::Inherits(ThreadSecurity));
+    Result.Process = User::AddObject({ .Type = Object::Kind::Process, .Pid = New->Pid, .Target = New }, User::Inherits(ProcessSecurity),
+        User::AskDrivers(GetProcessObject(New->Pid), false, User::kAllAccess));
+    Result.Thread = User::AddObject({ .Type = Object::Kind::Thread, .Tid = New->Tid, .Thread = Thread }, User::Inherits(ThreadSecurity),
+        User::AskDrivers(Thread->EthreadUcAddr, true, User::kAllAccess));
     Store(Out, Result);
     if (!(Flags & kSuspended)) UnicornThread::Resume(Thread);
     User::SetLastError(0);
@@ -250,8 +237,8 @@ static HANDLE CreateRemoteThread(HANDLE Process, void*, uint64_t, uint64_t Routi
     }
     if (!Thread) return User::Fail(8, (HANDLE) nullptr);
     Store(Id, (uint32_t)Thread->ThreadId);
-    HANDLE Handle = User::AddObject(
-        { .Type = Object::Kind::Thread, .Tid = Thread->ThreadId, .Thread = Thread, .Access = Announce(Thread->EthreadUcAddr, true, 0x1FFFFF) });
+    HANDLE Handle = User::AddObject({ .Type = Object::Kind::Thread, .Tid = Thread->ThreadId, .Thread = Thread }, false,
+        User::AskDrivers(Thread->EthreadUcAddr, true, User::kAllAccess));
     if (!(Flags & 4)) UnicornThread::Resume(Thread);
     return Handle;
 }
@@ -290,6 +277,11 @@ void User::RegisterProcesses() {
     AddHandler("GetExitCodeProcess", ExitCodeOf);
     AddHandler("TerminateProcess", Terminate);
     AddHandler("DuplicateHandle", DuplicateBetween);
+    AddHandler("ntdll.dll!NtDuplicateObject",
+        [](HANDLE From, HANDLE Source, HANDLE To, HANDLE* Target, uint32_t Access, uint32_t Attributes, uint32_t Options) {
+            if (DuplicateBetween(From, Source, To, Target, Access, (Attributes & 2) != 0, Options)) return 0u;
+            return GetLastError() == 5 ? 0xC0000022u : 0xC0000008u;
+        });
     AddHandler("CreateProcessA", CreateProcess<char>);
     AddHandler("CreateProcessW", CreateProcess<wchar_t>);
     AddHandler("CreateRemoteThread", CreateRemoteThread);

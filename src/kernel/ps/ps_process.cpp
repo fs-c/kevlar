@@ -6,6 +6,7 @@
 #include "kernel/ob/ob_object.h"
 #include "engine/clock.h"
 #include "env/process_table.h"
+#include "user/process.h"
 
 #include <atomic>
 #include <map>
@@ -434,6 +435,14 @@ NTSTATUS h_ZwResumeThread(HANDLE ThreadHandle, PULONG PreviousSuspendCount) {
 }
 
 NTSTATUS h_ZwTerminateProcess(HANDLE ProcessHandle, NTSTATUS ExitStatus) {
-    Gaps::Report(Gaps::Kind::Ignored, "ZwTerminateProcess", Gaps::Text("process=%p status=0x%x", ProcessHandle, ExitStatus));
+    uint64_t Pid = ProcessHandle ? ProcessIdFromHandle(ProcessHandle) : 0;
+    if (!Pid) return STATUS_INVALID_HANDLE;
+    Logger::Log("{MAG}\tZwTerminateProcess: process %llu, status 0x%x{RESET}\n", Pid, ExitStatus);
+    if (auto Program = User::Find(Pid)) {
+        if (Program->Ending) return STATUS_PROCESS_IS_TERMINATING;
+        User::End(*Program, (uint32_t)ExitStatus);
+    } else {
+        Gaps::Report(Gaps::Kind::Ignored, "ZwTerminateProcess", Gaps::Text("process %llu is only known by name, status=0x%x", Pid, ExitStatus));
+    }
     return STATUS_SUCCESS;
 }

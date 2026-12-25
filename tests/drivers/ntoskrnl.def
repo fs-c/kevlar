@@ -62,6 +62,12 @@ EXPORTS
     PsSetCreateThreadNotifyRoutine
     PsSetLoadImageNotifyRoutine
     ObRegisterCallbacks
+    ObGetObjectType
+    ObQueryNameString
+    ZwDuplicateObject
+    ZwTerminateProcess
+    ExEnumHandleTable
+    ExfUnblockPushLock
     PsGetCurrentProcessId
     PsGetCurrentProcess
     PsLookupProcessByProcessId

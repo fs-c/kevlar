@@ -446,12 +446,10 @@ static void RegisterThreads() {
         constexpr uint32_t kSuspended = 4;
         auto Thread = User::StartThread(Routine, Argument, 0, true);
         if (!Thread) return User::Fail(8, (HANDLE) nullptr);
-        Callbacks::HandleOpen Open;
-        Open.TargetObject = Thread->EthreadUcAddr;
-        Open.Thread = true;
-        Callbacks::HandleOpened(Open);
+        uint32_t Access = User::AskDrivers(Thread->EthreadUcAddr, true, User::kAllAccess);
         Store(Id, (uint32_t)Thread->ThreadId);
         HANDLE Handle = User::Own(Thread->HostThread, User::Inherits(Security));
+        User::SetAccess(Handle, Access);
         if (!(Flags & kSuspended)) UnicornThread::Resume(Thread);
         return Handle;
     });
@@ -489,7 +487,7 @@ static void RegisterThreads() {
     AddHandler("SetPriorityClass", [](HANDLE, uint32_t) { return 1; });
     AddHandler("SetThreadInformation", [](HANDLE, uint32_t, void*, uint32_t) { return 1; });
     static constexpr auto kSleep = [](uint32_t Ms) {
-        int64_t Deadline = GuestClock::InterruptTime() + Ms * 10000LL;
+        int64_t Deadline = Ms == INFINITE ? GuestClock::kForever : GuestClock::InterruptTime() + Ms * 10000LL;
         GuestClock::WaitUntil(Deadline, [](DWORD Host) {
             if (Host) Sleep(Host);
             return User::IsEnding();

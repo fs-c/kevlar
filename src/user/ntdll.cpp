@@ -108,7 +108,8 @@ static void RegisterWaits() {
     });
     AddService("NtDelayExecution", [](uint8_t Alertable, const int64_t* Timeout) {
         if (Alertable) return Wait(0, nullptr, false, Timeout, true) == User::kUserApc ? User::kUserApc : kSuccess;
-        int64_t Deadline = GuestClock::InterruptTime() + Milliseconds(Timeout) * 10000LL;
+        uint32_t Ms = Milliseconds(Timeout);
+        int64_t Deadline = Ms == INFINITE ? GuestClock::kForever : GuestClock::InterruptTime() + Ms * 10000LL;
         GuestClock::WaitUntil(Deadline, [](DWORD Host) {
             if (Host) Sleep(Host);
             return User::IsEnding();

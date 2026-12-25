@@ -21,7 +21,8 @@ struct DeviceInfo {
 uint64_t FindByPath(const std::wstring& Path, std::wstring& Rest);
 // The same for a path that names only a device.
 uint64_t FindByName(const std::wstring& Name);
-std::vector<uint64_t> All(); // that were not deleted
+std::vector<uint64_t> All();          // that were not deleted
+std::wstring NameOf(uint64_t Device); // empty if it has none, or is not one that a driver created
 void CountRequest(uint64_t Device);
 // The devices of a driver that was unloaded.
 void RemoveDriver(uint64_t DriverObject);

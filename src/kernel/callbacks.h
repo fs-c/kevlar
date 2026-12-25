@@ -59,14 +59,15 @@ int ProcessEnded(uint64_t Pid, uint64_t Eprocess, uint64_t ParentPid);
 int ThreadStarted(uint64_t Pid, uint64_t Tid, bool Create, uint64_t CreatorPid = 0);
 int ImageLoaded(uint64_t Pid, const std::wstring& Path, uint64_t Base, uint64_t Size, bool KernelImage);
 
-// A handle to a process (or thread) is opened; the object callbacks may take away access
+// A handle to a process (or thread) is opened or duplicated; the object callbacks may take away access
 // rights. They run in the process of the caller's UnicornThread::AsProcess scope, the opener.
 struct HandleOpen {
     uint64_t TargetObject = 0; // EPROCESS or ETHREAD
     bool Thread = false;
     uint32_t DesiredAccess = 0x1FFFFF;
     bool KernelHandle = false;
-    uint32_t GrantedAccess = 0; // the result
+    uint64_t FromPid = 0, ToPid = 0; // of a duplicate: the processes that have the old handle and get the new one
+    uint32_t GrantedAccess = 0;      // the result
 };
 int HandleOpened(HandleOpen& Open);
 

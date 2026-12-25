@@ -69,6 +69,13 @@ std::vector<uint64_t> All() {
     return Result;
 }
 
+std::wstring NameOf(uint64_t Device) {
+    std::lock_guard Guard(DeviceLock);
+    for (auto& Dev : Devices)
+        if (Dev.UcAddr == Device) return Dev.DeviceName;
+    return {};
+}
+
 void RemoveDriver(uint64_t DriverObject) {
     std::lock_guard Guard(DeviceLock);
     for (auto& Dev : Devices)

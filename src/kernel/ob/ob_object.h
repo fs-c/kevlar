@@ -7,9 +7,14 @@ LONG_PTR h_ObfReferenceObject(PVOID Object);
 NTSTATUS h_ObOpenObjectByPointer(PVOID Object, ULONG HandleAttributes, PVOID PassedAccessState, ACCESS_MASK DesiredAccess, uint64_t ObjectType,
     uint64_t AccessMode, PHANDLE Handle);
 // The object of a handle that ObOpenObjectByPointer or ObOpenObjectByName opened, or of a handle to
-// a process, thread or device that the current program has. 0 if there is none.
+// a process, thread, file, device or event that the current program has. 0 if there is none.
 uint64_t ObjectFromHandle(HANDLE Handle);
+// A handle for drivers, in any process.
+HANDLE AddDriverHandle(uint64_t Object);
+// The OBJECT_TYPE of a process, thread, file, driver or device; 0 for others.
+uint64_t ObjectTypeOf(uint64_t Object);
 bool CloseObjectHandle(HANDLE Handle);
+uint64_t h_ObGetObjectType(uint64_t Object);
 NTSTATUS h_ObQueryNameString(PVOID Object, PVOID ObjectNameInfo, ULONG Length, PULONG ReturnLength);
 NTSTATUS h_ObReferenceObjectByHandle(
     HANDLE Handle, ACCESS_MASK DesiredAccess, _OBJECT_TYPE* ObjectType, uint64_t AccessMode, PVOID* Object, void* HandleInformation);

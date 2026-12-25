@@ -106,8 +106,6 @@ static uint64_t h_PsReferenceProcessFilePointer(uint64_t Process, uint64_t OutFi
     return 0;
 }
 
-static uint64_t h_ObGetObjectType(uint64_t Object) { return (uint64_t)PsProcessType; }
-
 void NtoskrnlProvider::Initialize() {
     Provider::AddFuncImpl("ExAcquireSpinLockShared", h_ExAcquireSpinLockShared);
     Provider::AddFuncImpl("ExReleaseSpinLockShared", h_ExReleaseSpinLockShared);

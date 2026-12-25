@@ -69,7 +69,7 @@ function(kevlar_add_driver_test test driver)
   set_tests_properties(driver.${test} PROPERTIES TIMEOUT 60)
 endfunction()
 
-foreach(Driver basic threads exceptions status imports system pci memory objects minifilter devices probes locks watch processes guards gate)
+foreach(Driver basic threads exceptions status imports system pci memory objects minifilter devices probes locks watch processes guards gate keeper)
   kevlar_add_driver(${Driver})
 endforeach()
 kevlar_add_driver(minifilter_quiet SOURCE minifilter DEFINES MINIFILTER_NO_OWN_IO)
@@ -186,7 +186,7 @@ function(kevlar_add_program file)
     COMMAND_EXPAND_LISTS VERBATIM)
   set(Programs ${Programs} "${Output}" PARENT_SCOPE)
 endfunction()
-foreach(Program threads device watched pointers known asker faults files paused direct locks guarded sentry)
+foreach(Program threads device watched pointers known asker faults files paused direct locks guarded sentry kept)
   kevlar_add_program(${Program}.exe SOURCE ${Program})
 endforeach()
 kevlar_add_program(shared.dll SOURCE shared DLL)
@@ -274,5 +274,7 @@ kevlar_add_program_test(direct direct "" 42 ARGS --dlls "${CMAKE_CURRENT_BINARY_
   BEFORE "unimplemented SYSCALL NtNoSuchService")
 # File operations and images of programs go through a filter, which holds threads until a program answers.
 kevlar_add_program_test(gated gated gate 42 NOT_OUTPUT "FAILED|unimplemented|did not (return|complete)")
+# A driver takes rights from handles to a process, by callbacks and in a handle table, and finds the objects behind handles.
+kevlar_add_program_test(kept kept keeper 42 NOT_OUTPUT "FAILED|unimplemented|undelivered|did not return")
 # A program installs itself as a service, talks to it through a named pipe, and stops it.
 kevlar_add_program_test(hosted hosted "" 42 BEFORE "The service KevlarHosted starts.*The service's state is 1" NOT_OUTPUT "FAILED|undelivered")

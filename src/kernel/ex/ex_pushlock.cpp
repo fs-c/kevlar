@@ -2,6 +2,10 @@
 #include "kernel/ex/ex_pushlock.h"
 #include "kernel/ke/ke_misc.h"
 #include "kernel/ke/ke_sync.h"
+#include "kernel/ob/ob_object.h"
+#include "kernel/ps/ps_process.h"
+#include "user/handlers.h"
+#include "user/process.h"
 
 #include <atomic>
 #include <immintrin.h>
@@ -82,13 +86,53 @@ static uint64_t LookupHandleTableEntry(uint64_t Table, uint64_t Handle) {
     return Page ? Page + 4 * (Handle & 0x3FF) : 0;
 }
 
+// The handles of a program are not in guest memory: each is put into an entry for the procedure, which can
+// take away access. Bits 20 to 63 of an entry are bits 4 to 47 of the object header's address.
+static bool EnumerateProgram(uint64_t Pid, uint64_t HandleTable, uint64_t Procedure, uint64_t Parameter, HANDLE& Found) {
+    constexpr uint64_t kHeaderSize = 0x30, kAccessBits = 0x1FFFFFF;
+    uint64_t Entry = UnicornMem::AllocatePool(CurrentEngine(), 0x10);
+    auto Host = (uint64_t*)UnicornMem::UcToHost(Entry);
+    bool Stopped = false;
+    for (HANDLE Handle : User::HandlesOf(Pid)) {
+        uint32_t Access;
+        {
+            UnicornMem::InSpace Space(Pid);
+            uint64_t Object = ObjectFromHandle(Handle);
+            if (!Object || !Host) continue; // only KEVLAR has the object
+            Access = User::AccessOf(Handle).value_or(0);
+            Host[0] = (Object - kHeaderSize) << 16;
+            Host[1] = Access;
+        }
+        Stopped = (UnicornEmu::CallGuest(Procedure, { HandleTable, Entry, (uint64_t)Handle, Parameter }) & 0xFF) != 0;
+        if (auto Left = (uint32_t)(Host[1] & kAccessBits); Left != Access) {
+            Logger::Log(
+                "{MAG}\tExEnumHandleTable: the access of handle %p of process %llu goes from 0x%x to 0x%x{RESET}\n", Handle, Pid, Access, Left);
+            UnicornMem::InSpace Space(Pid);
+            User::SetAccess(Handle, Left);
+        }
+        if (Stopped) Found = Handle;
+        if (Stopped || UnicornEmu::IsLeaving()) break;
+    }
+    UnicornMem::FreePool(CurrentEngine(), Entry);
+    return Stopped;
+}
+
 // Calls EnumHandleProcedure(HandleTable, Entry, Handle, EnumParameter) for each handle in use,
 // with the entry locked, until it returns TRUE. Bit 0 of an entry is set while it is in use and
 // not locked; the procedure unlocks it.
 BOOLEAN h_ExEnumHandleTable(PVOID HandleTable, PVOID EnumHandleProcedure, PVOID EnumParameter, PHANDLE Handle) {
-    auto Thread = UnicornThread::GetCurrentEthread();
-    Thread->Tcb.KernelApcDisable--;
+    h_KeEnterCriticalRegion();
     BOOLEAN Found = FALSE;
+    for (auto Program : User::Processes()) {
+        auto Process = (_EPROCESS*)UnicornMem::UcToHost(Program->Ended ? 0 : GetProcessObject(Program->Pid));
+        if (!Process || !HandleTable || (PVOID)Process->ObjectTable != HandleTable) continue;
+        HANDLE Last = nullptr;
+        Found = EnumerateProgram(Program->Pid, (uint64_t)HandleTable, (uint64_t)EnumHandleProcedure, (uint64_t)EnumParameter, Last);
+        if (Found && Handle)
+            if (auto HostHandle = UcPtr(Handle)) *HostHandle = Last;
+        h_KeLeaveCriticalRegion();
+        return Found;
+    }
     for (uint64_t Value = 4; !Found; Value += 4) {
         uint64_t Entry = LookupHandleTableEntry((uint64_t)HandleTable, Value);
         auto Host = Entry ? (uint64_t*)UnicornMem::UcToHost(Entry) : nullptr;
@@ -104,6 +148,6 @@ BOOLEAN h_ExEnumHandleTable(PVOID HandleTable, PVOID EnumHandleProcedure, PVOID 
         if (Found && Handle)
             if (auto HostHandle = UcPtr(Handle)) *HostHandle = (HANDLE)Value;
     }
-    h_KeLeaveCriticalRegionThread(&Thread->Tcb);
+    h_KeLeaveCriticalRegion();
     return Found;
 }

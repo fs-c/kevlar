@@ -271,6 +271,7 @@ Process* User::Create(const Settings& Settings, const Creation& From) {
     if (auto Object = (_EPROCESS*)UnicornMem::UcToHost(Ok ? GetProcessObject(P->Pid) : 0)) {
         Object->Peb = (_PEB*)PebAddress();
         Object->SectionBaseAddress = (void*)P->Program->Base;
+        Object->ObjectTable = (_HANDLE_TABLE*)UnicornMem::AllocateVariable(CurrentEngine(), 0x80, "HANDLE_TABLE"); // see ExEnumHandleTable
     }
     if (!Ok) {
         P->Ending = P->Ended = true;
@@ -382,6 +383,7 @@ void User::ThreadEnded(ThreadContext& Thread) {
     Callbacks::ProcessEnded(P.Pid, Eprocess, P.ParentPid);
     Pipes::CancelAll(P.Pid);
     CloseHandles(P.Pid); // after the callbacks, as on Windows
+    if (auto Object = (_EPROCESS*)UnicornMem::UcToHost(Eprocess)) Object->ObjectTable = nullptr;
     IoManager::Forget(P.Pid);
     ServiceEnded(P);
     EndConsoleLine(P);

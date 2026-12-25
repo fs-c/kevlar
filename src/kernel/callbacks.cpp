@@ -221,19 +221,25 @@ int Callbacks::ImageLoaded(uint64_t Pid, const std::wstring& Path, uint64_t Base
 }
 
 int Callbacks::HandleOpened(HandleOpen& Open) {
-    constexpr uint32_t kHandleCreate = 1;
+    constexpr uint32_t kHandleCreate = 1, kHandleDuplicate = 2;
+    const uint32_t Operation = Open.ToPid ? kHandleDuplicate : kHandleCreate;
     uint64_t Type = (uint64_t)(Open.Thread ? PsThreadType : PsProcessType);
     int Count = 0;
     Open.GrantedAccess = Open.DesiredAccess;
     char Event[96];
-    snprintf(Event, sizeof(Event), "opening a %s handle with access 0x%x", Open.Thread ? "thread" : "process", Open.DesiredAccess);
+    snprintf(Event, sizeof(Event), "%s a %s handle with access 0x%x", Open.ToPid ? "duplicating" : "opening", Open.Thread ? "thread" : "process",
+        Open.DesiredAccess);
     for (auto& R : OfKind(Kind::Object)) {
-        if (R.ObjectType != Type || !(R.Operations & kHandleCreate)) continue;
-        // OB_PRE_OPERATION_INFORMATION and OB_PRE_CREATE_HANDLE_INFORMATION
-        GuestBlock Parameters(0x10), Pre(0x28);
+        if (R.ObjectType != Type || !(R.Operations & Operation)) continue;
+        // OB_PRE_OPERATION_INFORMATION and OB_PRE_CREATE_HANDLE_INFORMATION, or OB_PRE_DUPLICATE_HANDLE_INFORMATION
+        GuestBlock Parameters(0x18), Pre(0x28);
         Parameters.Put<uint32_t>(0, Open.GrantedAccess);
         Parameters.Put<uint32_t>(4, Open.DesiredAccess);
-        Pre.Put<uint32_t>(0x00, kHandleCreate);
+        if (Open.ToPid) {
+            Parameters.Put<uint64_t>(8, GetProcessObject(Open.FromPid));
+            Parameters.Put<uint64_t>(0x10, GetProcessObject(Open.ToPid));
+        }
+        Pre.Put<uint32_t>(0x00, Operation);
         Pre.Put<uint32_t>(0x04, Open.KernelHandle ? 1 : 0);
         Pre.Put<uint64_t>(0x08, Open.TargetObject);
         Pre.Put<uint64_t>(0x10, Type);
@@ -250,7 +256,7 @@ int Callbacks::HandleOpened(HandleOpen& Open) {
             // OB_POST_OPERATION_INFORMATION and OB_POST_CREATE_HANDLE_INFORMATION
             GuestBlock PostParameters(0x10), Post(0x30);
             PostParameters.Put<uint32_t>(0, Open.GrantedAccess);
-            Post.Put<uint32_t>(0x00, kHandleCreate);
+            Post.Put<uint32_t>(0x00, Operation);
             Post.Put<uint32_t>(0x04, Open.KernelHandle ? 1 : 0);
             Post.Put<uint64_t>(0x08, Open.TargetObject);
             Post.Put<uint64_t>(0x10, Type);

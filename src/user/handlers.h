@@ -22,7 +22,6 @@ struct Object {
     uint64_t Pid = 0, Tid = 0;       // process, thread
     ThreadContext* Thread = nullptr; // if it is emulated
     Process* Target = nullptr;       // process: if it runs a program
-    uint32_t Access = 0;             // what the drivers' callbacks left of it
     uint64_t Device = 0, File = 0;   // device: guest addresses
     bool Overlapped = false;         // device: requests with an OVERLAPPED do not wait
     std::string Name;                // service
@@ -34,18 +33,28 @@ struct Object {
 };
 // Handles are for the current process, and for those that inherit them. Handles of the host's
 // table (events, files, ...) serve programs too, once Own says whose they are.
-HANDLE AddObject(Object Value, bool Inherit = false);
+constexpr uint32_t kAllAccess = 0x1FFFFF;
+HANDLE AddObject(Object Value, bool Inherit = false, uint32_t Access = kAllAccess);
 HANDLE AddKernelObject(Object Value); // for drivers, which can use it in any process
 HANDLE Own(HANDLE Host, bool Inherit = false);
 bool IsOwn(HANDLE Handle);                         // false if it is one of other processes
 std::shared_ptr<Object> FindObject(HANDLE Handle); // null if it is not one for the current process
-bool CloseObject(HANDLE Handle);                   // of either sort; false if the process does not have it
-void CloseHandles(uint64_t Pid);                   // of a process that ends
+// The access that the current process has through a handle, of which drivers can take away some.
+// Nothing if it does not have the handle. Others that inherited it have access of their own.
+std::optional<uint32_t> AccessOf(HANDLE Handle);
+void SetAccess(HANDLE Handle, uint32_t Access);
+std::vector<HANDLE> HandlesOf(uint64_t Pid);
+bool CloseObject(HANDLE Handle); // of either sort; false if the process does not have it
+void CloseHandles(uint64_t Pid); // of a process that ends
 void InheritHandles(uint64_t From, uint64_t To);
 bool SetInherit(HANDLE Handle, bool Inherit);
 bool GetInherit(HANDLE Handle);
-// A handle to the same object for a process; an access of 0 stays the same. Null if there is none.
-HANDLE Duplicate(HANDLE Handle, uint64_t Pid, uint32_t Access, bool Inherit);
+// A handle to the same object for a process, with the same access unless one is given. Null if the
+// current process does not have the handle. Drivers see it if it is one to a process or a thread.
+HANDLE Duplicate(HANDLE Handle, uint64_t Pid, std::optional<uint32_t> Access, bool Inherit);
+// Shows the drivers' callbacks a new handle of the current process to an EPROCESS or ETHREAD, or one
+// that is duplicated from a process to another. What they leave of the access.
+uint32_t AskDrivers(uint64_t Object, bool Thread, uint32_t Access, uint64_t FromPid = 0, uint64_t ToPid = 0);
 bool Inherits(const void* SecurityAttributes); // of the guest; can be null
 
 // Events, mutexes and semaphores that processes and drivers find by name. Takes New, unless there

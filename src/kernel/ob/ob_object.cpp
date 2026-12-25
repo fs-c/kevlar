@@ -18,11 +18,11 @@ static std::mutex DriverHandleLock;
 static std::unordered_map<uint64_t, uint64_t> DriverHandles;
 static uint64_t NextDriverHandle = 0x2006;
 
-static uint64_t AllocateDriverHandle(uint64_t ObjUc) {
+HANDLE AddDriverHandle(uint64_t Object) {
     std::lock_guard<std::mutex> Lk(DriverHandleLock);
     uint64_t H = NextDriverHandle++;
-    DriverHandles[H] = ObjUc;
-    return H;
+    DriverHandles[H] = Object;
+    return (HANDLE)H;
 }
 
 // Objects are never freed, so references are not counted.
@@ -41,6 +41,40 @@ LONG_PTR h_ObfReferenceObject(PVOID Object) {
     return 0;
 }
 
+uint64_t ObjectTypeOf(uint64_t Object) {
+    // DISPATCHER_HEADER: the type in the first byte, 0 in the second, the size in the third. The objects
+    // of the I/O manager: the type in the first two bytes, the size in the next two.
+    auto Header = (const uint8_t*)UnicornMem::UcToHost(Object);
+    if (!Header) return 0;
+    uint16_t Type, Size;
+    memcpy(&Type, Header, sizeof(Type));
+    memcpy(&Size, Header + 2, sizeof(Size));
+    if (Type == 3 && Size >= sizeof(_DEVICE_OBJECT)) return IoDeviceObjectType;
+    if (Type == 4 && Size == sizeof(_DRIVER_OBJECT)) return IoDriverObjectType;
+    if (Type == 5 && Size == sizeof(_FILE_OBJECT)) return IoFileObjectType;
+    if (Header[0] == 3) return (uint64_t)PsProcessType;
+    if (Header[0] == 6) return (uint64_t)PsThreadType;
+    return 0;
+}
+
+uint64_t h_ObGetObjectType(uint64_t Object) { return ObjectTypeOf(Object); }
+
+// A handle to a process or thread for the current program, which can use it itself. Null for other objects.
+static HANDLE AddProgramHandle(uint64_t Object, uint32_t Access, bool Inherit) {
+    constexpr ACCESS_MASK kMaximumAllowed = 0x02000000, kGenericAll = 0x10000000;
+    if (Access & (kMaximumAllowed | kGenericAll)) Access = User::kAllAccess;
+    uint64_t Type = ObjectTypeOf(Object);
+    if (Type == (uint64_t)PsProcessType) {
+        auto Pid = (uint64_t)((_EPROCESS*)UnicornMem::UcToHost(Object))->UniqueProcessId;
+        return User::AddObject({ .Type = User::Object::Kind::Process, .Pid = Pid, .Target = User::Find(Pid) }, Inherit, Access);
+    }
+    if (Type == (uint64_t)PsThreadType) {
+        auto Tid = (uint64_t)((_ETHREAD*)UnicornMem::UcToHost(Object))->Cid.UniqueThread;
+        return User::AddObject({ .Type = User::Object::Kind::Thread, .Tid = Tid, .Thread = UnicornThread::FindById(Tid) }, Inherit, Access);
+    }
+    return nullptr;
+}
+
 NTSTATUS h_ObOpenObjectByPointer(PVOID Object, ULONG HandleAttributes, PVOID PassedAccessState, ACCESS_MASK DesiredAccess, uint64_t ObjectType,
     uint64_t AccessMode, PHANDLE Handle) {
     if (!Object) {
@@ -49,7 +83,11 @@ NTSTATUS h_ObOpenObjectByPointer(PVOID Object, ULONG HandleAttributes, PVOID Pas
     }
     auto HostHandle = UcPtr(Handle);
     if (!HostHandle) return STATUS_ACCESS_VIOLATION;
-    *HostHandle = (HANDLE)AllocateDriverHandle((uint64_t)Object);
+    constexpr ULONG kInherit = 0x2, kKernelHandle = 0x200;
+    HANDLE ForProgram = User::Current() && !(HandleAttributes & kKernelHandle)
+                            ? AddProgramHandle((uint64_t)Object, DesiredAccess, (HandleAttributes & kInherit) != 0)
+                            : nullptr;
+    *HostHandle = ForProgram ? ForProgram : AddDriverHandle((uint64_t)Object);
     Logger::Log("{GRY}\tObOpenObjectByPointer: object %p -> handle %p{RESET}\n", Object, *HostHandle);
     return STATUS_SUCCESS;
 }
@@ -80,11 +118,36 @@ uint64_t ObjectFromHandle(HANDLE Handle) {
         auto It = DriverHandles.find((uint64_t)(uintptr_t)Handle);
         if (It != DriverHandles.end()) return It->second;
     }
-    auto Object = User::Current() ? User::FindObject(Handle) : nullptr;
-    if (!Object) return EventFromHandle(Handle);
-    if (Object->Type == User::Object::Kind::Process) return GetProcessObject(Object->Pid);
-    if (Object->Type == User::Object::Kind::Thread) return GetThreadObject(Object->Tid);
-    return Object->File;
+    if (!User::Current() || !User::AccessOf(Handle)) return 0;
+    if (auto Object = User::FindObject(Handle)) {
+        if (Object->Type == User::Object::Kind::Process) return GetProcessObject(Object->Pid);
+        if (Object->Type == User::Object::Kind::Thread) return GetThreadObject(Object->Tid);
+        return Object->File;
+    }
+    if (auto Thread = User::ThreadOf(Handle)) return Thread->EthreadUcAddr;
+    if (IsFileHandle(Handle)) return FilterManager::EnsureFileObject(Handle);
+    return EventFromHandle(Handle);
+}
+
+// A handle of the program that the calling thread belongs to. Nothing if it is not one, or if only
+// KEVLAR has the object.
+static std::optional<NTSTATUS> ReferenceForProgram(
+    HANDLE Handle, ACCESS_MASK DesiredAccess, uint64_t Type, bool FromUser, PVOID* Object, void* Information) {
+    constexpr NTSTATUS kTypeMismatch = (NTSTATUS)0xC0000024;
+    auto Access = User::Current() ? User::AccessOf(Handle) : std::nullopt;
+    if (!Access) return std::nullopt;
+    uint64_t Found = ObjectFromHandle(Handle), Is = Found ? ObjectTypeOf(Found) : 0;
+    bool Other = Type && (Is ? Type != Is : Type == (uint64_t)PsProcessType || Type == (uint64_t)PsThreadType);
+    if (!Found && !Other) return std::nullopt;
+    NTSTATUS Status = Other ? kTypeMismatch : FromUser && (DesiredAccess & ~*Access) ? STATUS_ACCESS_DENIED : STATUS_SUCCESS;
+    *Object = Status >= 0 ? (PVOID)Found : nullptr;
+    if (auto Info = Status >= 0 ? UcPtr((uint32_t*)Information) : nullptr) { // OBJECT_HANDLE_INFORMATION
+        Info[0] = User::GetInherit(Handle) ? 2 : 0;                          // OBJ_INHERIT
+        Info[1] = *Access;
+    }
+    Logger::Log("{GRN}\tObReferenceObjectByHandle: handle %p of a program, access 0x%x of 0x%x -> object %p (%08x){RESET}\n", Handle, DesiredAccess,
+        *Access, *Object, Status);
+    return Status;
 }
 
 bool CloseObjectHandle(HANDLE Handle) {
@@ -92,8 +155,34 @@ bool CloseObjectHandle(HANDLE Handle) {
     return DriverHandles.erase((uint64_t)(uintptr_t)Handle) > 0;
 }
 
+static std::wstring NameOf(uint64_t Object) {
+    uint64_t Type = ObjectTypeOf(Object);
+    if (Type == IoDriverObjectType) return ReadUnicodeString((PUNICODE_STRING)(Object + offsetof(_DRIVER_OBJECT, DriverName)));
+    if (Type == IoDeviceObjectType) {
+        auto Name = DeviceTracker::NameOf(Object);
+        return Name.empty() ? ObjectDirectory::NameOfDevice(Object) : Name;
+    }
+    if (Type == IoFileObjectType) {
+        if (auto File = FilterManager::FindFile(Object)) return FilterManager::VolumeName() + File->Path;
+        auto Device = (uint64_t)((_FILE_OBJECT*)UnicornMem::UcToHost(Object))->DeviceObject;
+        return (Device ? NameOf(Device) : L"") + ReadUnicodeString((PUNICODE_STRING)(Object + offsetof(_FILE_OBJECT, FileName)));
+    }
+    return {}; // processes and threads have none
+}
+
 NTSTATUS h_ObQueryNameString(PVOID Object, PVOID ObjectNameInfo, ULONG Length, PULONG ReturnLength) {
-    Gaps::Report(Gaps::Kind::Unimplemented, "ObQueryNameString", "returning success without a name");
+    auto Name = NameOf((uint64_t)Object);
+    auto TextSize = Name.empty() ? 0 : (Name.size() + 1) * sizeof(wchar_t);
+    auto Needed = (ULONG)(sizeof(UNICODE_STRING) + TextSize);
+    if (auto HostLength = UcPtr(ReturnLength)) *HostLength = Needed;
+    Logger::Log("{CYN}\tObQueryNameString: %p -> %ls{RESET}\n", Object, Name.empty() ? L"no name" : Name.c_str());
+    if (Length < Needed) return STATUS_INFO_LENGTH_MISMATCH;
+    // OBJECT_NAME_INFORMATION: a UNICODE_STRING followed by its text
+    auto Info = (UNICODE_STRING*)UcBuffer(ObjectNameInfo, Needed);
+    Info->Length = (USHORT)(Name.size() * sizeof(wchar_t));
+    Info->MaximumLength = (USHORT)TextSize;
+    Info->Buffer = TextSize ? (PWSTR)((uint64_t)ObjectNameInfo + sizeof(UNICODE_STRING)) : nullptr;
+    memcpy(Info + 1, Name.c_str(), TextSize);
     return STATUS_SUCCESS;
 }
 
@@ -106,6 +195,8 @@ NTSTATUS h_ObReferenceObjectByHandle(
         Logger::Log("{GRY}\tObReferenceObjectByHandle: current %s -> %p{RESET}\n", Thread ? "thread" : "process", *HostObject);
         return STATUS_SUCCESS;
     }
+    bool FromUser = (AccessMode & 0xFF) != 0; // a KPROCESSOR_MODE
+    if (auto Status = ReferenceForProgram(Handle, DesiredAccess, (uint64_t)ObjectType, FromUser, HostObject, HandleInformation)) return *Status;
     if (uint64_t Object = ObjectFromHandle(Handle)) {
         *HostObject = (PVOID)Object;
         Logger::Log("{GRN}\tObReferenceObjectByHandle: object handle 0x%llx -> object 0x%llx{RESET}\n", (uint64_t)(uintptr_t)Handle, Object);
@@ -153,6 +244,10 @@ NTSTATUS h_ObReferenceObjectByHandle(
     auto Thread = UnicornThread::FindById((uint64_t)Handle);
     if (Thread && (!ObjectType || ObjectType == PsThreadType)) {
         *HostObject = (PVOID)Thread->EthreadUcAddr;
+    } else if (FromUser && User::Current()) { // a program passed something that is no handle of it
+        *HostObject = nullptr;
+        Logger::Log("{YEL}\tObReferenceObjectByHandle: the program has no handle %p{RESET}\n", Handle);
+        return STATUS_INVALID_HANDLE;
     } else if (ObjectType == PsThreadType) {
         *HostObject = (PVOID)ETHREAD_BASE_UC;
     } else {
@@ -213,7 +308,7 @@ NTSTATUS h_ObOpenObjectByName(OBJECT_ATTRIBUTES* ObjectAttributes, void* ObjectT
             Logger::Log("{YEL}\t-> no such driver{RESET}\n");
             return STATUS_OBJECT_NAME_NOT_FOUND;
         }
-        *HostHandle = (HANDLE)AllocateDriverHandle(Object);
+        *HostHandle = AddDriverHandle(Object);
         Logger::Log("{GRN}\t-> driver object 0x%llx handle %p{RESET}\n", Object, *HostHandle);
         return STATUS_SUCCESS;
     }

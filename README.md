@@ -114,6 +114,10 @@ build/kevlar example.sys --program client.exe --dlls /path/to/system32
   is for programs only.
 - Every process has its own address space. Drivers see the process, its threads, images and
   handles through their callbacks, and can attach to it, copy its memory and map it.
+- A handle allows its process what the callbacks of drivers left of the access that was asked for,
+  also when it is a duplicate. Drivers can find the object of a program's handle, duplicate it, give
+  a program a new one, and walk or change the handle table of a process.
+- Drivers can end a program.
 - Files and registry are those of the drivers: `vfs/` and `vreg/`. `\\.\Name` opens the device of
   a driver, and requests run in its dispatch routine, on the thread that sent them.
 - Programs can start others with `CreateProcess`: files of `vfs/`, and those of the DLL directory

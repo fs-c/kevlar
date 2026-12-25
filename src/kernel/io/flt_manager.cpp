@@ -986,8 +986,9 @@ uint64_t FilterManager::FileObjectOf(HANDLE Handle) {
     return It == Objects.end() ? 0 : It->second;
 }
 
-uint64_t FilterManager::FilteredObject(HANDLE Handle) {
-    if (!Active()) return 0;
+uint64_t FilterManager::FilteredObject(HANDLE Handle) { return Active() ? EnsureFileObject(Handle) : 0; }
+
+uint64_t FilterManager::EnsureFileObject(HANDLE Handle) {
     if (uint64_t Object = FileObjectOf(Handle)) return Object;
     auto Path = VirtualFs::GetPath(Handle);
     if (Path.size() < 3 || towupper(Path[0]) != L'C') return 0;

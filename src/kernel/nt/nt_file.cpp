@@ -374,15 +374,9 @@ NTSTATUS h_ZwDeviceIoControlFile(HANDLE FileHandle, HANDLE Event, PVOID ApcRouti
     return STATUS_SUCCESS;
 }
 
-// Devices and sections are objects that programs have too.
-static bool IsForPrograms(HANDLE Handle) {
-    auto Object = User::FindObject(Handle);
-    return Object && (Object->Type == User::Object::Kind::Device || Object->Type == User::Object::Kind::Section);
-}
-
 NTSTATUS h_ZwClose(HANDLE Handle) {
     Logger::Log("{CYN}\tZwClose: handle=%p{RESET}\n", Handle);
-    if (CloseObjectHandle(Handle) || (IsForPrograms(Handle) && User::CloseObject(Handle))) return STATUS_SUCCESS;
+    if (CloseObjectHandle(Handle) || User::CloseObject(Handle)) return STATUS_SUCCESS; // the second: of the current program, or an open device
     if (!Handle || GuestFile::Close(Handle)) return STATUS_SUCCESS;
     if (VirtualReg::IsHandle(Handle)) {
         VirtualReg::CloseKeyHandle(Handle);
@@ -391,7 +385,8 @@ NTSTATUS h_ZwClose(HANDLE Handle) {
     } else if (!HandleManager::GetHandle((uintptr_t)Handle)) {
         // Thread handles are host handles. Objects in guest memory are not in the host's
         // table, so this does nothing for them.
-        CloseHandle(Handle);
+        constexpr uint64_t kLastStandardHandle = 0x30; // of the console
+        if (!CloseHandle(Handle) && CalledByProgram() && (uint64_t)Handle > kLastStandardHandle) return STATUS_INVALID_HANDLE;
     }
     return STATUS_SUCCESS;
 }

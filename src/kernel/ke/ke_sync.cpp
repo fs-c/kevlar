@@ -70,7 +70,7 @@ void h_KeInitializeGuardedMutex(_KGUARDED_MUTEX* Mutex) {
 
 // A critical region only counts in KernelApcDisable; APC delivery does not wait for it.
 void h_KeEnterCriticalRegion() { UnicornThread::GetCurrentEthread()->Tcb.KernelApcDisable--; }
-void h_KeLeaveCriticalRegion() { h_KeLeaveCriticalRegionThread(&UnicornThread::GetCurrentEthread()->Tcb); }
+void h_KeLeaveCriticalRegion() { UnicornThread::GetCurrentEthread()->Tcb.KernelApcDisable++; }
 void h_KeEnterGuardedRegion() {}
 void h_KeLeaveGuardedRegion() {}
 

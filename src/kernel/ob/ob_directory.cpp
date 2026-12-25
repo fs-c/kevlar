@@ -315,6 +315,14 @@ uint64_t ObjectDirectory::FindDeviceObject(const std::wstring& Name) {
     return 0;
 }
 
+std::wstring ObjectDirectory::NameOfDevice(uint64_t Device) {
+    std::lock_guard Guard(Lock);
+    for (auto& D : Known)
+        for (auto& [Name, Object] : D.DeviceObjects)
+            if (Object == Device) return Name;
+    return {};
+}
+
 std::vector<ObjectDirectory::MissingModule> ObjectDirectory::MissingModules() {
     std::lock_guard Guard(Lock);
     std::vector<MissingModule> Missing;

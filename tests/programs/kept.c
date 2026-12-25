@@ -1,0 +1,125 @@
+// A program that the driver tests/drivers/keeper.c keeps from another one, which it started itself.
+#include "win32.h"
+
+#define EXPECT(condition)                                                                                                                            \
+    do {                                                                                                                                             \
+        if (!(condition)) ExitProcess(1000 + __LINE__);                                                                                              \
+    } while (0)
+#define FAILS(call, error) EXPECT(!(call) && GetLastError() == (error))
+
+enum { PROTECT = 0x222000, REFERENCE = 0x222004, NAME = 0x222008, OPEN = 0x22200C, TAKE = 0x222010, END = 0x222014 };
+enum { ANY, A_PROCESS, A_THREAD, A_FILE };
+enum { KERNEL, USER };
+#define READ_MEMORY 0x10
+#define DENIED ((int)0xC0000022)
+#define OTHER_TYPE ((int)0xC0000024)
+#define NO_HANDLE ((int)0xC0000008)
+
+typedef struct {
+    HANDLE Handle;
+    DWORD Process, Access, Type, Mode;
+    int Status;
+    DWORD Id, Granted, Duplicates, Walked;
+    unsigned short Name[64];
+} REQUEST;
+static REQUEST request;
+static HANDLE device;
+static int Secret = 1;
+
+static REQUEST* Ask(DWORD code, HANDLE handle, DWORD process, DWORD access) {
+    DWORD count = 0;
+    request.Handle = handle;
+    request.Process = process;
+    request.Access = access;
+    for (int i = 0; i < 64; i++) request.Name[i] = 0;
+    EXPECT(DeviceIoControl(device, code, &request, sizeof(request), &request, sizeof(request), &count, 0) && count == sizeof(request));
+    return &request;
+}
+static int Reference(HANDLE handle, DWORD access, DWORD type, DWORD mode) {
+    request.Type = type;
+    request.Mode = mode;
+    return Ask(REFERENCE, handle, 0, access)->Status;
+}
+static int IsNamed(HANDLE handle, const char* name) {
+    if (Ask(NAME, handle, 0, 0)->Status) return 0;
+    int i = 0;
+    while (name[i] && request.Name[i] == name[i]) i++;
+    return !name[i] && !request.Name[i];
+}
+static int CanRead(HANDLE process) {
+    int value = 0;
+    if (ReadProcessMemory(process, &Secret, &value, 4, 0)) return value == 1;
+    EXPECT(GetLastError() == 5);
+    return 0;
+}
+
+static PROCESS Start(char* arguments, int inherit) {
+    STARTUP startup = { sizeof(STARTUP) };
+    PROCESS process;
+    EXPECT(CreateProcessA(0, arguments, 0, 0, inherit, 0, 0, 0, &startup, &process));
+    return process;
+}
+
+void start(void) {
+    char waiting[] = "kept.exe waiting", heir[] = "kept.exe heir";
+    const char* arguments = GetCommandLineA();
+    while (*arguments != ' ' && *arguments) arguments++;
+    if (arguments[0] && arguments[1] == 'w') Sleep(INFINITE);
+    HANDLE inherited = 0;
+    DWORD count, code;
+    if (arguments[0] && arguments[1] == 'h') {
+        EXPECT(ReadFile(GetStdHandle(-10), &inherited, sizeof(inherited), &count, 0));
+        EXPECT(GetExitCodeProcess(inherited, &code) && code == 259); // the handle is good, but not for this:
+        ExitProcess(CanRead(inherited) ? 1 : 11);
+    }
+
+    device = CreateFileA("\\\\.\\KevlarKeeper", 0xC0000000, 0, 0, 3, 0, 0);
+    EXPECT(device != (HANDLE)-1);
+    PROCESS child = Start(waiting, 0);
+    HANDLE opened, copy;
+    EXPECT(DuplicateHandle((HANDLE)-1, child.Process, (HANDLE)-1, &inherited, 0, 1, 2) && CanRead(inherited)); // the same access
+    EXPECT(Ask(PROTECT, 0, child.Pid, 0)->Duplicates == 0);
+
+    // New handles do not let anybody read, and nor do duplicates of one that does.
+    opened = OpenProcess(0x1FFFFF, 0, child.Pid);
+    EXPECT(opened && !CanRead(opened) && CanRead(child.Process));
+    EXPECT(DuplicateHandle((HANDLE)-1, child.Process, (HANDLE)-1, &copy, 0, 0, 2) && !CanRead(copy) && CanRead(child.Process));
+
+    // What the driver finds behind the handles.
+    EXPECT(Reference(child.Process, READ_MEMORY, A_PROCESS, USER) == 0 && request.Id == child.Pid && request.Granted == 0x1FFFFF);
+    EXPECT(Reference(copy, READ_MEMORY, A_PROCESS, USER) == DENIED && request.Duplicates == 1);
+    EXPECT(Reference(copy, READ_MEMORY, A_PROCESS, KERNEL) == 0 && request.Granted == 0x1FFFEF);
+    EXPECT(Reference(copy, 0x400, A_PROCESS, USER) == 0);
+    EXPECT(Reference(copy, 0, A_THREAD, KERNEL) == OTHER_TYPE && Reference(child.Thread, 0, A_THREAD, USER) == 0);
+    EXPECT(CloseHandle(copy) && Reference(copy, 0, A_PROCESS, USER) == NO_HANDLE && Reference((HANDLE)0x1234567, 0, ANY, USER) == NO_HANDLE);
+    HANDLE thread = CreateThread(0, 0, (DWORD (*)(void*))Sleep, 0, 0, 0), event = CreateEventA(0, 1, 0, 0);
+    EXPECT(Reference(thread, 0x40, A_THREAD, USER) == 0 && Reference(thread, 0, A_FILE, USER) == OTHER_TYPE && Reference(event, 2, ANY, USER) == 0);
+    HANDLE file = CreateFileA("C:\\kept.txt", 0xC0000000, 0, 0, 2, 0x80, 0);
+    EXPECT(Reference(file, 1, A_FILE, USER) == 0 && Reference(file, 1, A_PROCESS, USER) == OTHER_TYPE && Reference(device, 1, A_FILE, USER) == 0);
+    EXPECT(IsNamed(file, "\\Device\\HarddiskVolume3\\kept.txt") && IsNamed(device, "\\Device\\KevlarKeeper") && IsNamed(opened, ""));
+
+    // A process gets the handle that reads, but the driver goes through its table before it runs.
+    HANDLE childIn, toChild;
+    SECURITY security = { sizeof(SECURITY), 0, 1 };
+    STARTUP startup = { sizeof(STARTUP) };
+    PROCESS second;
+    EXPECT(CreatePipe(&childIn, &toChild, &security, 0));
+    startup.Flags = 0x100;
+    startup.Standard[0] = childIn;
+    EXPECT(CreateProcessA(0, heir, 0, 0, 1, 0, 0, 0, &startup, &second));
+    EXPECT(WriteFile(toChild, &inherited, sizeof(inherited), &count, 0));
+    EXPECT(WaitForSingleObject(second.Process, INFINITE) == 0 && GetExitCodeProcess(second.Process, &code) && code == 11);
+    EXPECT(CanRead(inherited)); // the same handle, but in this process
+
+    // The driver opens a handle for this process, which can read and nothing else.
+    HANDLE given = Ask(OPEN, 0, child.Pid, READ_MEMORY)->Handle;
+    EXPECT(!request.Status && request.Walked == 1 && CanRead(given));
+    FAILS(TerminateProcess(given, 1), 5);
+    EXPECT(CloseHandle(given));
+    // It closes one of this process, and ends the other.
+    EXPECT(Ask(TAKE, inherited, 0, 0)->Status == 0);
+    FAILS(CloseHandle(inherited), 6);
+    EXPECT(WaitForSingleObject(child.Process, 0) == 258 && Ask(END, 0, child.Pid, 0)->Status == 0);
+    EXPECT(WaitForSingleObject(child.Process, INFINITE) == 0 && GetExitCodeProcess(child.Process, &code) && code == 0x77);
+    ExitProcess(42);
+}

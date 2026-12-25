@@ -17,6 +17,7 @@ bool IsHandle(HANDLE Handle);
 uint64_t FindDriverObject(const std::wstring& Name);
 // Guest address of a DEVICE_OBJECT of one of these drivers ("\Device\Null"); 0 if none.
 uint64_t FindDeviceObject(const std::wstring& Name);
+std::wstring NameOfDevice(uint64_t Device); // of such a device; empty for others
 
 // The drivers whose objects were made up so far, by module file: what the modules directory
 // would need for them to be real.

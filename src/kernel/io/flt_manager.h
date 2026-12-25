@@ -53,6 +53,7 @@ uint64_t FileObjectOf(HANDLE Handle);
 // The same for operations that filters see: 0 if there are no filters, and a new one for a file on
 // C: that was opened before.
 uint64_t FilteredObject(HANDLE Handle);
+uint64_t EnsureFileObject(HANDLE Handle); // also without filters
 // The file object behind a loaded image, the same one for all processes. It stays, and no filter saw
 // it being opened. It has a name, but nothing to read if there is no such file; 0 for a file that is
 // not on C:.
