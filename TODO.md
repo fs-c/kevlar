@@ -28,6 +28,8 @@ names, RVAs, process IDs or scenario data in `src/` or core tests.
 - `GetFileAttributes` and `NtQueryAttributesFile` look at the file system directly; Windows sends
   `IRP_MJ_NETWORK_QUERY_OPEN`, or opens the file if a filter refuses that.
 - `LoadLibrary` opens a DLL and all that it imports before it maps the first of them.
+- No communication ports: `FltCreateCommunicationPort`, and `FilterConnectCommunicationPort` for
+  programs.
 
 ### Memory
 
@@ -52,6 +54,8 @@ names, RVAs, process IDs or scenario data in `src/` or core tests.
 - No loopback sockets, no listing of `C:\Windows\System32`, no TLS callbacks, and DLLs do not
   hear of new threads. Services in a shared host process do not start.
 - System calls on files work for files; devices and pipes need the Win32 functions.
+- Registry callbacks are not called, and object callbacks not for handles that drivers open.
+- APCs to threads that a driver created stay queued.
 - An event that a driver had a handle to keeps its name when all handles are closed, as kernel
   objects are never freed. Drivers cannot open mutexes and semaphores of programs.
 - Probes do not reach threads that already ran when a driver was loaded later.
