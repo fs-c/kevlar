@@ -219,11 +219,12 @@ def examine_in_time(resolver, leader):
 def domains(widths, bits):
     """(first value, how many) for each input: 2^(bits + 1) values in all, two's complement
     values around 0, as many bits of them for each input that is wider than a byte, and all
-    values of inputs of a byte or less. None if that leaves too few for the wide ones."""
+    values of inputs of a byte or less. None if that leaves too few for the wide ones, or if those
+    of a byte or less have more values than that."""
     narrow = sum(w for w in widths if w <= 8)
     wide = [w for w in widths if w > 8]
     each = (bits + 1 - narrow) // len(wide) if wide else 0
-    if wide and each < MIN_BITS:
+    if wide and each < MIN_BITS or narrow > bits + 1:
         return None
     out = []
     for w in widths:

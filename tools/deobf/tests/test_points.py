@@ -1,6 +1,7 @@
 """The search of points: it finds the values that a conjunct is satisfied by, wherever they are."""
 
 import json
+import math
 import random
 
 import pytest
@@ -50,6 +51,14 @@ def test_finds_the_planted_values(tmp_path, widths, planted, bits, found):
     c = conjunct(widths, planted, bits)
     want = [tuple(p & predicates.mask(w) if w <= 64 else p for p, w in zip(planted, widths))] if found else []
     assert points.search([c], 3, tmp_path) == [want]
+
+
+@pytest.mark.parametrize("widths, bits, searched", [([8] * 8, 24, False), ([8] * 4, 24, False), ([8] * 3, 24, True), ([1] * 8 + [64], 24, True), ([8, 8, 8, 64], 24, False)])
+def test_no_search_has_more_values_than_asked_for(widths, bits, searched):
+    """Eight bytes that are compared with 0 have 2^64: that search never ended, and all others waited for it."""
+    domain = points.domains(widths, bits)
+    assert (domain is not None) == searched
+    assert domain is None or math.prod(count for _, count in domain) <= 2 ** (bits + 1)
 
 
 def test_goes_through_several(tmp_path):
