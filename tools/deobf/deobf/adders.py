@@ -95,7 +95,7 @@ def copies(ir, name):
         if not edge or edge[2] == edge[3] or block not in (edge[2], edge[3]):
             continue
         inside = {m[1] for n in numbers if (m := re.match(rf"\s+({NAME}) = ", lines[n]))}
-        phis = {v: dict((p, w) for w, p in re.findall(r"\[ (\S+), %([\w.$-]+) \]", definitions[v])) for v in inside if definitions[v].startswith("phi i64 ")}
+        phis = {v: dict((p, w) for w, p in re.findall(r"\[ (.+?), %([\w.$-]+) \]", definitions[v])) for v in inside if definitions[v].startswith("phi i64 ")}
         for bit, ways in phis.items():
             doubled = re.match(rf"shl (?:nuw |nsw )*i64 {re.escape(bit)}, 1$", definitions.get(ways.get(block), ""))
             first = {w for p, w in ways.items() if p != block}
@@ -188,7 +188,7 @@ def shuffled(ir, name):
         for number, (at, phis) in enumerate(groups.items()):
             ways = collections.defaultdict(collections.Counter)
             for v in phis:
-                for w, source in dict.fromkeys(re.findall(r"\[ (\S+), %([\w.$-]+) \]", definitions[v])):
+                for w, source in dict.fromkeys(re.findall(r"\[ (.+?), %([\w.$-]+) \]", definitions[v])):
                     ways[source][w] += w != "0"
             ways = {source: +values for source, values in ways.items()}
             common = functools.reduce(lambda a, b: a & b, ways.values())
@@ -230,7 +230,7 @@ def counted(ir, name):
     for block, numbers in blocks.items():
         phis = {}  # {counter: (its start, what it is next)}
         for v in (m[1] for n in numbers if (m := re.match(rf"\s+({NAME}) = phi i\d+ ", lines[n]))):
-            ways = re.findall(r"\[ (\S+), %([\w.$-]+) \]", definitions[v])
+            ways = re.findall(r"\[ (.+?), %([\w.$-]+) \]", definitions[v])
             starts = {w for w, _ in ways if not w.startswith("%")}
             nexts = {w for w, _ in ways if w.startswith("%")}
             if len(starts) == len(nexts) == 1 and re.fullmatch(r"\d+", next(iter(starts))):
@@ -293,7 +293,7 @@ def ran(ir, name):
         state, nexts = {}, {}
         for v in inside:
             if definitions[v].startswith("phi i"):
-                ways = re.findall(r"\[ (\S+), %([\w.$-]+) \]", definitions[v])
+                ways = re.findall(r"\[ (.+?), %([\w.$-]+) \]", definitions[v])
                 starts = {w for w, p in ways if p != block}
                 if len(starts) == 1 and re.fullmatch(r"-?\d+", start := starts.pop()):
                     state[v], nexts[v] = int(start) % 2 ** expressions.width_of(v), next(w for w, p in ways if p == block)
@@ -371,7 +371,7 @@ def loop_start(expressions, lines, blocks, block, a, b, x):
     """(what a starts from, what b does, whether twice that) if a block is such a loop, and nothing
     but x of it is used after it; each is [(value, the block it comes from)]."""
     definitions = expressions.definitions
-    ways = lambda v: re.findall(r"\[ (\S+), %([\w.$-]+) \]", definitions.get(v, "")) if definitions.get(v, "").startswith("phi i64") else []
+    ways = lambda v: re.findall(r"\[ (.+?), %([\w.$-]+) \]", definitions.get(v, "")) if definitions.get(v, "").startswith("phi i64") else []
     carried = {v for n in blocks[block] if (m := re.match(rf"\s+({NAME}) = and i64 (\S+), (\S+)$", lines[n])) and {m[2], m[3]} == {a, b} for v in [m[1]]}
     for one, other in ((a, b), (b, a)):
         twice = re.match(rf"shl (?:nuw |nsw )*i64 ({NAME}), 1$", definitions.get(other, ""))

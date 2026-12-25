@@ -324,7 +324,7 @@ def arguments(ir, name):
         e = definitions.get(v, "")
         if e.startswith("phi"):
             # What a callee uses is there on every way: one that hands on what is left over will do.
-            return v not in seen and any(opaque(w, (*seen, v)) for w in re.findall(r"\[ (\S+), %", e))
+            return v not in seen and any(opaque(w, (*seen, v)) for w in re.findall(r"\[ (.+?), %", e))
         return any(o in e for o in OPAQUE) or "@uninitialized" in e or v in ("undef", "poison")
 
     for line in lines:
@@ -417,9 +417,9 @@ def low_byte(ir, name, presumed):
         seen.add(v)
         e = definitions.get(v, "")
         if e.startswith("phi "):
-            stack += re.findall(r"\[ (\S+), %", e)
+            stack += re.findall(r"\[ (.+?), %", e)
         elif (m := re.match(r"(?:shl (?:nuw |nsw )*i64 (%\S+), 8|zext (?:nneg )?i\d+ (%\S+) to i64)$", e)) and definitions.get(m[1] or m[2], "").startswith("phi "):
-            ways += [(w, bool(m[1])) for w in re.findall(r"\[ (\S+), %", definitions[m[1] or m[2]])]
+            ways += [(w, bool(m[1])) for w in re.findall(r"\[ (.+?), %", definitions[m[1] or m[2]])]
         else:
             ways.append((v, False))
     cleared = lambda v: re.match(r"and i(32|64) %\S+, (-256|4294967040)$|shl (?:nuw |nsw )*i64 %\S+, 8$", definitions.get(v, ""))
@@ -447,7 +447,7 @@ def low_byte(ir, name, presumed):
             if re.match(r"(?:tail )?call i64 (?:\([^()]*\) )?@sub_", e):
                 calls += 1
             elif e.startswith("phi "):
-                stack += [(x, low) for x in re.findall(r"\[ (\S+), %", e)]
+                stack += [(x, low) for x in re.findall(r"\[ (.+?), %", e)]
             elif m := re.match(r"or (?:disjoint )?i\d+ (%\S+), (%\S+)$", e):
                 stack += [(x, low) for x in m.groups()]
             elif m := re.match(r"zext (?:nneg )?i(\d+) (%\S+) to ", e):

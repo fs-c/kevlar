@@ -179,7 +179,7 @@ class Addresses:
         """[(value, block)] of a phi or select of addresses, with "" for the blocks of a select."""
         e = self.definitions.get(v, "")
         if re.match(r"phi (i64|ptr) ", e):
-            return re.findall(r"\[ (\S+), %([\w.$-]+) \]", e)
+            return re.findall(r"\[ (.+?), %([\w.$-]+) \]", e)
         m = re.match(r"select i1 \S+, (i64|ptr) (\S+), (?:i64|ptr) (\S+)$", e)
         return [(m[2], ""), (m[3], "")] if m else []
 

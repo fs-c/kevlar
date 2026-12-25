@@ -63,7 +63,7 @@ def constants(definitions, value, above=(), computed=False):
     if m := re.match(r"select i1 [^,]+, i64 (\S+), i64 (\S+?)(?:,|$)", text):
         parts = m.groups()
     elif text.startswith("phi i64 "):
-        parts = re.findall(r"\[ (\S+), %", text)
+        parts = re.findall(r"\[ (.+?), %", text)
     elif (m := re.match(r"(\w+) (?:(?:nuw|nsw|disjoint) )*i64 (\S+), (\S+?)(?:,|$)", text)) and m.group(1) in OPERATIONS:
         a, b = (constants(definitions, part, above, True) for part in m.groups()[1:])
         if a is None or b is None or len(a) * len(b) > MOST:
@@ -162,15 +162,16 @@ def go_on(image, path, found, output, jobs, called=None):
 
 def close(path, left, base):
     """Writes the "partial" jumps as proven whose address is always one of their targets, by the
-    lift of all that was found (left, from look). The sites of those that are not."""
-    data = json.loads(path.read_text(encoding="utf-8"))
+    lift of all that was found (left, from look). (The sites of those that are not, how many are now)"""
+    data, closed = json.loads(path.read_text(encoding="utf-8")), 0
     for site, jump in data["jumps"].items():
         values = left.get(int(site, 16), set())
         if jump["status"] == "partial" and values is not None and {v - base for v in values} <= set(jump["targets"]):
             jump.update(status="proven", lifted=True)
             left.pop(int(site, 16), None)
+            closed += 1
     path.write_text(json.dumps(data, indent=1), encoding="utf-8")
-    return sorted(left)
+    return sorted(left), closed
 
 
 def main(argv=None):
@@ -209,7 +210,10 @@ def main(argv=None):
                 print(f"round {number}: {site:#x} " + (f"goes to {' '.join(map(hex, sorted(targets)))}" if targets else "is open"))
             print(f"round {number}: {blocks} blocks, {len(failed)} not lifted, {len(left)} jumps open, {len(found)} with new targets", flush=True)
             if not found and not called and not not_followed(analysis.load(image, args.output), json.loads(args.output.read_text(encoding="utf-8"))):
-                open_sites = close(args.output, left, image.base)
+                open_sites, closed = close(args.output, left, image.base)
+                if args.read and closed and number < args.rounds:
+                    print(f"round {number}: {closed} jumps closed", flush=True)
+                    continue  # which can show code that was behind them
                 print(f"left open: {' '.join(map(hex, open_sites)) or 'none'}")
                 return int(bool(open_sites))
             added = go_on(image, args.output, found, args.output, args.jobs, called)

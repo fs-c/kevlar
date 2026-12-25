@@ -18,7 +18,7 @@ from pathlib import Path
 import pefile
 from capstone import x86_const as cx
 
-from . import abi, adders, analysis, calls, constants, guesses, junk, lifetimes, lift, linear, locals, parts, plugin, prototypes, proved, sets, show, structs, tables
+from . import abi, adders, analysis, calls, constants, guesses, junk, lifetimes, lift, linear, locals, merged, parts, plugin, prototypes, proved, sets, show, structs, tables
 from .image import Image, direct_target
 from .remembered import Remembered
 from .semantics import CALLEE_SAVED, FLAGS, GENERAL, IMPORTS
@@ -354,7 +354,7 @@ def settle(ir, name, presumed, spare, doubts=None, callees=None, image=None):
     """The IR after the steps that make room for each other, until none changes it."""
     steps = (lambda ir: locals.to_frame(ir, name, RSP, doubts), lambda ir: locals.reloads(ir, name, RSP), lambda ir: parts.joined(ir, name), lambda ir: parts.doubled(ir, name),
              lambda ir: sets.conditions(ir, name), lambda ir: junk.tests(ir, name, presumed, spare), lambda ir: tables.choices(ir, name),
-             lambda ir: calls.apart(ir, name, callees or {}), lambda ir: adders.sums(ir, name),
+             lambda ir: calls.apart(ir, name, callees or {}), lambda ir: merged.phis(ir, name), lambda ir: adders.sums(ir, name),
              lambda ir: adders.copies(ir, name), lambda ir: adders.shuffled(ir, name), lambda ir: linear.simplify(ir, name), lambda ir: linear.masks(ir, name), lambda ir: linear.larger(ir, name), lambda ir: linear.under(ir, name),
              lambda ir: adders.ran(ir, name), lambda ir: adders.counted(ir, name), *((lambda ir: constants.loads(ir, name, image),) if image else ()))
     for _ in range(ROUNDS):
@@ -368,7 +368,7 @@ def settle(ir, name, presumed, spare, doubts=None, callees=None, image=None):
 
 def finish(ir, name, presumed, spare):
     """The IR with local variables in place of the frame, and without what they leave of no use."""
-    steps = (lambda ir: locals.split(ir, name, RSP), lambda ir: constants.unrolled(ir, name), lambda ir: locals.unread(ir, name), lambda ir: lifetimes.apart(ir, name), lambda ir: linear.simplify(ir, name), lambda ir: linear.masks(ir, name), lambda ir: linear.under(ir, name), lambda ir: junk.tests(ir, name, presumed, spare),
+    steps = (lambda ir: locals.split(ir, name, RSP), lambda ir: constants.unrolled(ir, name), lambda ir: locals.unread(ir, name), lambda ir: lifetimes.apart(ir, name), lambda ir: merged.phis(ir, name), lambda ir: linear.simplify(ir, name), lambda ir: linear.masks(ir, name), lambda ir: linear.under(ir, name), lambda ir: junk.tests(ir, name, presumed, spare),
              lambda ir: junk.arguments(ir, name), lambda ir: junk.unset(ir, name), lambda ir: junk.result(ir, name), lambda ir: junk.low_byte(ir, name, presumed), lambda ir: junk.choices(ir, name), lambda ir: sets.conditions(ir, name), lambda ir: tables.choices(ir, name), lambda ir: linear.comparisons(ir, name),
              lambda ir: proved.simplify(ir, name))
     return run(ir, steps * 3, len(steps))
@@ -577,7 +577,7 @@ def pointers(image, ir):
         if v.isdecimal():
             return {int(v)}
         e = "" if v in seen else definitions.get(v, "")
-        ways = re.findall(r"i64 ([^\s,]+)", e) if e.startswith("select ") else re.findall(r"\[ (\S+), %", e) if e.startswith("phi ") else ()
+        ways = re.findall(r"i64 ([^\s,]+)", e) if e.startswith("select ") else re.findall(r"\[ (.+?), %", e) if e.startswith("phi ") else ()
         return set().union(*(sites(w, (*seen, v)) for w in ways))
 
     for value, at in re.findall(r'@(?:call_pointer|jump_unresolved)\(i64 (\S+), i64 ([^\s,)]+)', ir):

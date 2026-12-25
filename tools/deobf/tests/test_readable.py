@@ -6,7 +6,7 @@ import pytest
 from support import function
 from test_read import same
 
-from deobf import constants, guesses, junk, lifetimes, linear, named, parts, plugin, read, show, structs
+from deobf import constants, guesses, hashed, junk, lifetimes, linear, merged, named, parts, plugin, read, show, structs
 
 
 def test_a_table_of_constants_is_in_place_of_its_loads(program):
@@ -484,6 +484,58 @@ def test_an_xor_that_is_a_sum():
     assert linear.masks(ir.replace("add i64 %less, %a", "add i64 %less, %b"), "f")[1] == 0
 
 
+def test_a_value_that_only_one_of_two_matters_for():  # (a & ~M) + (a & M ^ M) in parts, with b in it
+    lines = """  %in = and i64 %a, 4080
+  %out = and i64 %a, -4081
+  %nb = xor i64 %b, -1
+  %one = and i64 %out, %b
+  %two = and i64 %out, %nb
+  %flip = xor i64 %in, 4080
+  %three = add i64 %one, %flip
+  %root = add i64 %two, %three""".splitlines()
+    ir = "\n".join(["define i64 @f(i64 %a, i64 %b) {", "entry:", *lines, "  ret i64 %root", "}", ""])
+    out, changed = linear.masks(ir, "f")
+    assert changed == 1 and "ret i64 %1" in (text := plugin.optimize(out, outline=False)) or "= xor i64 %a, 4080" in text
+    assert linear.masks(ir.replace("%one = and i64 %out, %b", "%one = or i64 %out, %b"), "f")[1] == 0
+
+
+MERGED = """define i64 @f(i64 %a, i64 %b, i1 %c) {
+entry:
+  br i1 %c, label %one, label %two
+one:
+  %x1 = load i64, ptr %p1
+  %k1 = and i64 %x1, 255
+  %n1 = xor i64 %k1, 255
+  %s1 = shl nuw i64 %a, 3
+  %t1 = add i64 %s1, %n1
+  br label %end
+two:
+  %x2 = load i64, ptr %p2
+  %k2 = and i64 %x2, 255
+  %n2 = xor i64 %k2, 255
+  %s2 = shl i64 %a, 3
+  %t2 = add i64 %s2, %n2
+  br label %end
+end:
+  %n = phi i64 [ %n1, %one ], [ %n2, %two ]
+  %x = phi i64 [ %x1, %one ], [ %x2, %two ]
+  %t = phi i64 [ %t1, %one ], [ %t2, %two ]
+  %other = phi i64 [ %n1, %one ], [ %k2, %two ]
+  ret i64 %t
+}
+"""
+
+
+def test_what_two_ways_compute_alike_is_computed_after_them():
+    out, changed = merged.phis(MERGED, "f")
+    assert changed == 2, out
+    end = out.split("\nend:\n")[1]
+    assert "%x = phi" in end and "%other = phi" in end and "%n = xor i64" in end and "%t = add i64" in end
+    text = plugin.optimize(out.replace("i1 %c)", "i1 %c, ptr %p1, ptr %p2)"), outline=False)
+    assert text.count(" xor ") == 1 and text.count(" shl ") == 1, text
+    assert merged.phis(MERGED.replace("  %x = phi i64 [ %x1, %one ], [ %x2, %two ]\n", ""), "f")[1] == 1  # only t, of n
+
+
 def test_what_nothing_uses_is_not_written():
     lines = ["    u64 v1 = *(u64 *)r8;", "    u64 v2 = v1 * 3;", "    u8 v3 = rotl9(v2, 1) & 0xff;", "    u64 v4 = f(v1);", "    u64 result = v1;"]
     assert show.without_unused(lines) == [lines[0], *lines[3:]]
@@ -728,3 +780,9 @@ def test_sums_that_one_is_chosen_of():
     ir = "\n".join(["define i64 @f(i64 %a, i64 %b) {", "entry:", *lines, "  ret i64 %root", "}", ""])
     out, changed = linear.simplify(ir, "f")
     assert changed and "select i1 %is, i64 5000, i64 6000" in plugin.optimize(out, outline=False)
+
+
+def test_a_way_into_a_block_that_brings_a_place_of_the_program():
+    assert hashed.Tests(["  %p = phi ptr [ getelementptr (i8, ptr @ram, i64 5368884512), %b_1 ], [ %q, %b_2 ]"]).ways("%p") == [("getelementptr (i8, ptr @ram, i64 5368884512)", "b_1"), ("%q", "b_2")]
+    ir = MERGED.replace("%n = phi i64 [ %n1, %one ], [ %n2, %two ]", "%n = phi ptr [ getelementptr (i8, ptr @ram, i64 8), %one ], [ %p2, %two ]")
+    assert "%n = phi ptr [ getelementptr (i8, ptr @ram, i64 8), %one ], [ %p2, %two ]" in merged.phis(ir, "f")[0]

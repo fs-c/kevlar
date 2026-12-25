@@ -180,7 +180,7 @@ class Tests:
     def ways(self, v):
         """[(value, block)] that a phi merges."""
         e = self.definitions.get(v, "")
-        return re.findall(r"\[ (\S+), %(\S+) \]", e) if e.startswith("phi") else []
+        return re.findall(r"\[ (.+?), %([\w.$-]+) \]", e) if e.startswith("phi") else []
 
     def carries_hash(self, v, seen):
         """Whether a value may be a hash that comes from another block: shared code makes them. Also

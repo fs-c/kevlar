@@ -170,7 +170,7 @@ class Expressions:
     def choices(self, v, seen=()):
         """The values of an input that is one of a few constants, also by way of other inputs."""
         e, out = self.definitions.get(v, ""), []
-        parts = re.findall(r"\[ (\S+), %", e) if e.startswith("phi") else re.findall(r", i\d+ ([^\s,]+)", e) if seen and e.startswith("select") else None
+        parts = re.findall(r"\[ (.+?), %", e) if e.startswith("phi") else re.findall(r", i\d+ ([^\s,]+)", e) if seen and e.startswith("select") else None
         if parts is None:
             return None
         for part in parts:
@@ -365,7 +365,7 @@ class Expressions:
         something else that it is computed from also comes from."""
         inputs, out = self.order(root)[1], {}
         for v in inputs:
-            m = re.match(r"phi i64 \[ (\S+), %\S+ \], \[ (\S+), %\S+ \]$", self.definitions.get(v, ""))
+            m = re.match(r"phi i64 \[ (.+?), %\S+ \], \[ (.+?), %\S+ \]$", self.definitions.get(v, ""))
             for start, on in (m.groups(), m.groups()[::-1]) if m else ():
                 step = re.match(rf"add (?:nuw |nsw )*i64 {re.escape(v)}, (-?\d+)$", self.definitions.get(on, ""))
                 if step and start.startswith("%"):
@@ -394,7 +394,7 @@ class Expressions:
         (operations, inputs), merged = self.order(root), {}  # {(block, where it is come from): {phi: its ways}}
         for v in inputs:
             e = self.definitions.get(v, "")
-            ways = {source: w for w, source in re.findall(r"\[ ([^\s,]+), %([\w.$-]+) \]", e)} if re.match(r"phi i\d+ ", e) else {}
+            ways = {source: w for w, source in re.findall(r"\[ (.+?), %([\w.$-]+) \]", e)} if re.match(r"phi i\d+ ", e) else {}
             if len(ways) == 2 and not any(v in self.order(w)[1] for w in ways.values()):
                 merged.setdefault((self.homes.get(v, v), frozenset(ways)), {})[v] = ways
         merged = {key: phis for key, phis in merged.items() if any(self.parse(w) for ways in phis.values() for w in ways.values())}
@@ -565,6 +565,7 @@ def simplify(ir, name):
 
 
 LEAST_BITWISE = 5  # operations
+LEAST_FEW = 6
 BITWISE = {  # {what it gives for the bits (0, 0), (0, 1), (1, 0), (1, 1) of its two inputs: operations}
     (0, 0, 0, 1): [("and", 0, 1)], (0, 1, 1, 1): [("or", 0, 1)], (0, 1, 1, 0): [("xor", 0, 1)],
     (1, 1, 1, 0): [("and", 0, 1), ("xor", "{}.0", "-1")], (1, 0, 0, 0): [("or", 0, 1), ("xor", "{}.0", "-1")], (1, 0, 0, 1): [("xor", 0, 1), ("xor", "{}.0", "-1")],
@@ -637,6 +638,7 @@ def masks(ir, name):
     of one value, where each bit of the result is for all values tried what the same bit of it says."""
     before, lines, after = split_function(ir, name)
     expressions, out, changed, tag = Expressions(lines), [], 0, next(SERIAL)
+    ends = {v for line in lines if not re.match(r"\s+%[\w.$-]+ = (?:add|sub) ", line) for v in re.findall(r"%[\w.$-]+", line.split(" = ", 1)[-1])}  # that are not only terms of a sum
     for line in lines:
         m = re.match(r"\s+(%[\w.$-]+) = (?:(or|and|xor|shl|add|sub) (?:disjoint |nuw |nsw )*|(?:tail )?call )i(8|16|32|64) ", line)
         out.append(line)
@@ -650,6 +652,17 @@ def masks(ir, name):
                 made.append(f"  {m[1] if number == len(how) - 1 else f'{v}.{number}'} = {name} i{n} {names[0]}, {names[1]}")
             out[-1:] = made
             changed += 1
+            continue
+        if 1 < len(inputs) <= 4 and len(operations) >= LEAST_FEW and m[1] in ends:  # all but one may cancel out
+            counts = [v for v in inputs if expressions.depends(m[1], [v])]
+            if len(counts) == 1 and expressions.width_of(counts[0]) == n:
+                rng, x, others = random.Random(1), counts[0], [v for v in inputs if v != counts[0]]
+                at = lambda a: expressions.value(operations, m[1], {x: a, **{v: rng.getrandbits(expressions.width_of(v)) for v in others}}) % 2**n
+                flip = at(0)
+                mask = at(2**n - 1) ^ flip
+                if all(at(a) == (a & mask) ^ flip for a in [*(1 << k for k in range(n)), *(rng.getrandbits(n) for _ in range(TRIALS))]):
+                    out[-1:] = [f"  %mask{tag}.{changed} = and i{n} {x}, {mask}", f"  {m[1]} = xor i{n} %mask{tag}.{changed}, {flip}"]
+                    changed += 1
             continue
         if len(inputs) != 1 or m[2] in ("add", "sub") or len(operations) < (2 if any("@llvm.fsh" in expressions.definitions[v] for v in operations) else 5) or expressions.width_of(inputs[0]) < n:
             continue
@@ -719,7 +732,7 @@ def outcomes(expressions, x, fine, homes):
     inputs = expressions.order(x)[1]
     blocks = collections.Counter(homes[v] for v in inputs if v in homes)
     for block, _ in blocks.most_common():
-        ways = {v: {source: w for w, source in re.findall(r"\[ ([^\s,]+), %([\w.$-]+) \]", expressions.definitions[v])} for v in inputs if homes.get(v) == block}
+        ways = {v: {source: w for w, source in re.findall(r"\[ (.+?), %([\w.$-]+) \]", expressions.definitions[v])} for v in inputs if homes.get(v) == block}
         every, was = set(), expressions.taken
         for source in next(iter(ways.values())):
             expressions.taken = {**was, **{v: way[source] for v, way in ways.items()}}
@@ -766,7 +779,7 @@ def by_way(expressions, x, homes):
     if len(operations) > 6 or len({homes[v] for v in phis}) != 1 or any(v in expressions.definitions for v in inputs if v not in homes):
         return None
     out, tag = {}, next(SERIAL)
-    ways = {v: {b: w for w, b in re.findall(r"\[ (\S+), %([\w.$-]+) \]", expressions.definitions[v])} for v in phis}
+    ways = {v: {b: w for w, b in re.findall(r"\[ (.+?), %([\w.$-]+) \]", expressions.definitions[v])} for v in phis}
     for number, block in enumerate(ways[phis[0]]):
         named = {v: ways[v][block] for v in phis}
         for v in operations:

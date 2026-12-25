@@ -59,7 +59,7 @@ class Parts:
             while todo and len(found) < 2 and None not in found:
                 e = self.definitions.get(todo.pop(), "")
                 if e.startswith("phi "):
-                    ways = set(re.findall(r"\[ (\S+), %", e)) - seen
+                    ways = set(re.findall(r"\[ (.+?), %", e)) - seen
                     seen |= ways
                     todo += ways
                 else:
@@ -90,7 +90,7 @@ class Parts:
             return self.made[parts]
         block = blocks.pop()
         name = self.made[parts] = f"%whole{self.tag}.{len(self.made)}"
-        ways = [re.findall(r"\[ (\S+), %([\w.$-]+) \]", self.definitions[v]) for v, _, _ in parts]
+        ways = [re.findall(r"\[ (.+?), %([\w.$-]+) \]", self.definitions[v]) for v, _, _ in parts]
         arms, put = {}, 0
         for source in dict.fromkeys(b for _, b in ways[0]):
             on = tuple((next(w for w, b in way if b == source), width, at) for way, (_, width, at) in zip(ways, parts))
@@ -122,7 +122,7 @@ def doubled(ir, name):
         if m := re.match(r"([\w.$-]+):", line):
             at = m[1]
         elif m := re.match(rf"\s+({NAME}) = phi i(\d+) (.*)", line):
-            phis[at][m[1]] = int(m[2]), {b: v for v, b in re.findall(r"\[ (\S+), %([\w.$-]+) \]", m[3])}
+            phis[at][m[1]] = int(m[2]), {b: v for v, b in re.findall(r"\[ (.+?), %([\w.$-]+) \]", m[3])}
 
     def cut(v, at, bits):
         """(value, from which bit, how many) that some bits of a value are, by way of casts and shifts."""

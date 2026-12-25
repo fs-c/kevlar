@@ -34,7 +34,7 @@ class Data:
         """(phi, [what a value is on each way into that]), or None."""
         e = self.definitions.get(v, "")
         if m := re.match(r"phi i(\d+) (.*)$", e):
-            every = re.findall(r"\[ (\S+), %[\w.$-]+ \]", m[2])
+            every = re.findall(r"\[ (.+?), %[\w.$-]+ \]", m[2])
             return (v, [int(w) % 2 ** int(m[1]) for w in every]) if all(re.fullmatch(r"-?\d+", w) for w in every) else None
         if m := re.match(r"zext (?:nneg )?i\d+ (\S+) to i64$", e):
             return self.ways(m[1])
@@ -74,7 +74,7 @@ def unrolled(ir, name):
             continue
         text = [lines[n] for n in numbers]
         places = [re.search(r"\bptr ([^\s,]+)", line)[1] for line in text if re.search(r" = load | store ", line)]
-        starts = [m[1] for line in text if " = phi " in line for m in re.finditer(r"\[ (\S+), %([\w.$-]+) \]", line) if m[2] != block]
+        starts = [m[1] for line in text if " = phi " in line for m in re.finditer(r"\[ (.+?), %([\w.$-]+) \]", line) if m[2] != block]
         if not any(" store " in line for line in text) or any(" call " in line for line in text) or not all(re.fullmatch(r"-?\d+", v) for v in starts):
             continue
         if not all(addresses.pointer(p)[0] in own for p in places) or not any(written_there(lines[:numbers[0]], addresses, addresses.pointer(p)[0]) for p in places):
