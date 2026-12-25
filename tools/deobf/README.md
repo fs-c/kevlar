@@ -54,6 +54,8 @@ usage. The other modules are what the commands share:
 | `lifetimes`    | a local for each of the variables that share a slot of the stack, for `read`  |
 | `guesses`      | names that were made up from reading the output, for `read`                   |
 | `trace`        | running functions in Unicorn, and where their jumps went                      |
+| `recorded`     | where the jumps of a thread went that KEVLAR recorded, for `check-jumps` and `feedback` |
+| `wishes`       | values that a function compares with, for the runs of `check-read`            |
 | `check_read`   | running what `read` wrote next to the function                                |
 | `compiled`     | `check-read --printed`: the C that `read` prints as something that compiles   |
 
@@ -90,7 +92,8 @@ worktree of the commit before.
 `tests/obfuscate.py` obfuscates the functions of `tests/programs.c` the way the protector of the
 samples does, as far as that is understood, and knows where each jump really goes. A run that goes
 where `resolve` proved that it cannot, or a lift (also `read`'s) that computes something else than
-the function as compiled, is a mistake; it then looks for the fewest transforms that still show it. What it makes
+the function as compiled, is a mistake, and so is what `check-read` finds in what `read` prints with what
+`points` presumes; it then looks for the fewest transforms that still show it. What it makes
 is simpler than the samples: that everything in it is found does not mean that it is there.
 
 There is no truth for the samples (`samples/README.md`), so `tests/baseline.py` compares two
@@ -139,6 +142,15 @@ code that no call leads to. `--jobs N` explores from N entries at once, in separ
 `--calls` also follows calls to the functions they go to. Following `partial` targets can lead
 through much of a large function, each stub to the next, and what is not known at one is not known
 at those behind it: `--patience S` ends that S seconds after starting from an entry.
+
+Some functions take hours. `--stop-after S` ends the search from an entry after S seconds, as Ctrl-C
+does at any time; `--json` then has what was found until there, with `out of time` for what was not
+looked at, and `--from FILE` goes on from it. Often the time goes into one callee that calls much
+protected code, to prove what it keeps: 0x24d8 did not get past 91 blocks in many minutes because of
+0x14375. With `--callee-patience S`, a callee that takes longer is taken to follow the calling
+convention, like a call to a place that is not known (see What callees give back); 0x24d8 then has all of its
+97 blocks after a minute. The file lists these callees under `"given_up"`, for `lift`, which checks after
+each call of one what that rests on, and for `read`.
 
 | Status                      | Meaning                                                          |
 | --------------------------- | ---------------------------------------------------------------- |
@@ -383,7 +395,9 @@ mise exec -- python -m deobf points --jobs 16 -o points.json ../../build/driver.
 A conjunct that values in the range satisfy is a test of its inputs: `rax == 0`, a bit or range
 test, a word in memory equal to rbx (0x84d0c), or a comparison with a constant that the hash
 hides, as `ebp == 0xC0000185` (STATUS_IO_DEVICE_ERROR) above. A hash that compares few bits
-matches some values by chance; those are marked. A conjunct that no value in the range satisfies
+matches some values by chance; those are marked. A hash may be of a part of a word, like its upper
+half (a length in a UNICODE_STRING next to its maximum): the search then goes through the values of
+that part, and what it finds is said of it. A conjunct that no value in the range satisfies
 hides a point outside it, as random as the hash's constants, and `points` takes the branch to
 never go that way. That is an assumption, not a proof: 24 bits miss the NTSTATUS codes and
 SHA-256 constants that 32 bits find, and with several inputs the range is smaller still, so a
@@ -458,6 +472,21 @@ written as `proven`, with `"lifted": true`. (0xb158b is the `ret` of the chunk, 
 compares with where the calls of chunks return.) `resolve` only looks again at what the new ways
 change; for 0x13e5 a round takes 4 minutes. The presumptions of the input stay; blocks that are
 new have none until `points` runs again.
+
+`--ran RUN` starts with the targets that a run showed, a file of `trace` or the output of a KEVLAR run
+with `--record`, before anything is lifted. Where a jump that is open went, `resolve` goes on from, with
+the jumps behind it that the run went through, too; a jump into the kernel after which that came back to
+the function is a call. For a function that `resolve` does not get into, as its first jumps depend on
+something that it does not know, that is the quickest way to more of it. The jumps stay `partial`: a run
+says where one went, not that it goes nowhere else. What contradicts a proof is printed.
+
+```sh
+kevlar --config scenario.conf --record "0x958c 0xffffff0" --out run driver.sys  # to its end: nothing is at 0xffffff0
+mise exec -- python -m deobf feedback --ran run --stop-after 300 -o more.json driver.sys jumps.json 0x958c
+```
+
+A jump that is open in the file, but that nothing in the optimized lift leads to, is told apart from the
+others: what leads there is presumed not to happen, or is lost. `--stop-after` and `--callee-patience` are as for `resolve`.
 
 It is for functions like this one, and not what keeps most others open: in a sample of 174 blocked
 entries of up to 120 blocks, it settles 7 of 272 open jumps. Those mostly go where a value from a
@@ -556,7 +585,7 @@ A target that was seen but not found, or a one-way jump that went both ways, is 
 `resolve`, and the exit code is 1. Where a jump went that `resolve` left open is listed: in
 0x3b52e2f of the service, `jmp` at 0x3b53d7c goes to 0x3b5b698 each time. A jump with two targets that went only one way may
 have a condition that did not change in that run, or a target that never occurs. Only jumps
-that ran are checked.
+that ran are checked. A KEVLAR run with `--record` needs no probes: `compare` reads the recordings.
 
 ## lift
 
@@ -757,7 +786,9 @@ LLVM IR instead.
   copy is missing, and what they give back in registers shows as left over. `check-read` has it too.
 - `--as FIELD=STRUCT` says what a pointer without a type leads to: `SystemBuffer=MEMORY_REQUEST`,
   with the structure in a file of its own as another `--structs`. What is in `include/` is always
-  known: the headers of images, and what callbacks get. `x + *(s32 *)(x + 0x3c)` can only be the
+  known: the headers of images, and what callbacks get. Types of fields whose size `read` cannot tell are
+  listed on stderr: a field after one of these is at a wrong offset, unless its line says which it has
+  (`//0x18`, as in the headers of the repository). `x + *(s32 *)(x + 0x3c)` can only be the
   headers of an image at `x`, so `x`, that and the sections after it get their types.
 
 The output starts with what it takes for granted in this function, and with the globals that it uses,
@@ -840,10 +871,15 @@ function that uses a structure of the kernel by its fields does not compile this
 
 Callees do not run: both sides get the same made-up values from them, and only `memcpy`, `memmove`
 and `memset`, where they have their names, fill anything. What a function reads of a buffer that its
-callee should have filled can therefore differ with no mistake behind it. A run that faults, or goes past
+callee should have filled can therefore differ with no mistake behind it. Instructions like `cpuid` and `rdtsc` give made-up values, too, the same on both sides. A run that faults, or goes past
 a jump that `resolve` left open, says nothing, and random values do not meet the hash tests that
-`read` presumes to fail, so it does not check those. Functions with instructions like `cpuid` are
-left out. `tests/baseline.py` does this for each function of the quick set.
+`read` presumes to fail, so it does not check those. `tests/baseline.py` does this for each function of the quick set.
+
+Random values are hardly ever what a function compares with, and what is behind such a comparison
+would never run: a missing call there stayed unnoticed. So half of the runs start with values in
+registers and memory that some comparisons of the function ask for (`wishes.py`), and others vary a run
+that came to new code. It prints how many of the blocks of what `read` wrote ran, and `--verbose` which did
+not: agreement says nothing of those.
 
 For a function that does nothing without proper arguments, like device control, random ones check
 little. It takes scenarios made for it: a caller that is let in, a request, what the kernel functions
