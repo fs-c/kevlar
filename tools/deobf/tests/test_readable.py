@@ -1648,3 +1648,14 @@ def test_the_check_of_the_cookie_by_a_computed_address(program):
     text = p.shown("f", {"check": "__security_check_cookie"})
     assert "return 7;" in text and "check_cookie" not in text, text
     assert "sub_" in p.shown("f").split("{", 1)[1], "a function without that name is called"
+
+
+def test_a_sum_with_what_a_loop_goes_on_with():
+    """From 0x67a0: in place of the phi, a value is computed from itself, and what computes it had no order."""
+    lines = ["entry:", "  br label %loop", "loop:", "  %x = phi i64 [ %a, %entry ], [ %z, %loop ]", "  %y = or i64 %x, 3", "  %z = add i64 %y, 5"]
+    expressions = linear.Expressions(lines, lambda v: True)
+    assert not expressions.circular("%z")
+    with expressions.assume({"%x": "%z"}):
+        assert expressions.circular("%z")
+    with expressions.assume({"%x": "%a"}):
+        assert not expressions.circular("%z")

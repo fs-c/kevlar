@@ -716,6 +716,8 @@ class Expressions:
         found, here = None, {*operations, *inputs}
         for sources in itertools.product(*(sorted(sources) for _, sources in merged)):
             with self.assume({v: ways[source] for those, source in zip(merged.values(), sources) for v, ways in those.items()}):
+                if self.circular(root):
+                    return None
                 small = [s for s in self.small(root) if s in here]
                 every = itertools.chain([()], self.chosen(root, small))
                 result = self.sum(root, found[1]) if found else next(((r, d) for d in every if (r := self.sum(root, d))), None)
@@ -723,6 +725,16 @@ class Expressions:
                     return None
                 found = found or result
         return found[0]  # of values that every way into a block has, and so the block
+
+    def circular(self, root):
+        """Whether a value is computed from itself, as with what a loop goes on with in place of a phi of it."""
+        operations, inputs = self.order(root)
+        there = set(inputs)
+        for v in operations:
+            if any(o.startswith("%") and o not in there for o in self.parse(v)[1]):
+                return True
+            there.add(v)
+        return False
 
     def set_free(self, comparisons):
         for v in self.free | comparisons:
