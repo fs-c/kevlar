@@ -929,6 +929,10 @@ def test_a_piece_that_goes_on_in_a_known_function_calls_it(program, tmp_path):
     text = show.Printer(ir, f"sub_{p.symbols['f']:x}", p.image, names, {}, None).show()
     assert re.search(r"memmove\(\S*room\S*|memmove\(\S*g_[0-9a-f]+, rcx, rdx\)", text) and "for (" not in text and "while" not in text, text
     assert "return 7;" in text
+    # Without the piece, the heading says that what it does is missing.
+    for given in ((), files):
+        reader, ir, presumed = read.read(p.image, p.jumps, jumps, p.symbols["f"], names, given)
+        assert ("--pieces" in read.heading(p.symbols["f"], reader, ir, presumed)) == (not given)
     names = {p.symbols["memmove"]: "memmove"}
     ends, bad = check_read.check(p.image, p.jumps, jumps, p.symbols["f"], 10, 1, tmp_path, printed=True, names=names, pieces=files)
     assert ends == {"same": 10}, (ends, bad)

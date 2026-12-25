@@ -612,6 +612,21 @@ def assumptions(entry, reader, ir, presumed):
     return out
 
 
+def saves_volatile(image, rva):
+    """Whether code outside the first section starts by saving registers that callees may change, as pieces
+    of the protector do, and no compiler."""
+    if image.is_first_code(rva):
+        return False
+    for _ in range(16):
+        insn = image.insn(rva)
+        if not insn or insn.mnemonic != "push":
+            return False
+        if insn.ops in set(GENERAL) - set(CALLEE_SAVED):
+            return True
+        rva += insn.size
+    return False
+
+
 def heading(entry, reader, ir, presumed, text=""):
     """What the output rests on, as comments."""
     blocks = reader.jumps_here()
@@ -624,6 +639,10 @@ def heading(entry, reader, ir, presumed, text=""):
     if gone := {to: at for to, at in called(reader, set(reader.resolver.blocks) - set(blocks)).items() if to not in here} if reader.jumps.get("presumed_blocks") else {}:
         shown = [f"{reader.names.get(to) or f'sub_{to:x}'} (at {at:#x})" for to, at in gone.items()]
         out.append(f"// Ways that are taken to be dead call {len(gone)} functions that this does not: {', '.join(shown[:6])}{', ...' if len(shown) > 6 else ''}.")
+    calls = {direct_target(insn): insn.rva for leader in blocks if (block := reader.resolver.blocks.get(leader)) for insn in block.insns or () if insn.mnemonic == "call"}
+    if unknown := {to: at for to, at in calls.items() if to is not None and to not in reader.pieces and saves_volatile(reader.image, to)}:
+        shown = [f"sub_{to:x} (at {at:#x})" for to, at in unknown.items()]
+        out.append(f"// What {', '.join(shown[:6])}{', ...' if len(shown) > 6 else ''} compute is not known here, and conditions on it may be missing: pieces of the protector, which --pieces DIR looks into.")
     if not reader.jumps.get("presumed_blocks") and len(blocks) > 100:
         out.append("// `points` did not look at the conditions of these jumps: hashes that decide nothing are likely left.")
     if reader.results:

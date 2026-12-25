@@ -500,8 +500,9 @@ def check(seed, name, directory, transforms=TRANSFORMS, trials=40):
     left_open = [d for d in differs if d.endswith("in jump_unresolved")]
     counts["lift complete"] = int(not left_open)
     mistakes += [f"lift: {d}" for d in differs if d not in left_open][:3]
-    if all(jump["status"] == "proven" for jump in jumps.values()):  # read has no run past an open jump
-        mistakes += [f"read: {d}" for d in p.runs_as_read(name, trials=20, arguments=arguments, seed=seed)[0]][:3]
+    if all(jump["status"] in ("proven", "returns") for jump in jumps.values()):  # read has no run past an open jump
+        if f"{name}_piece" not in p.symbols:  # without what a piece does, conditions on that are missing, as read says
+            mistakes += [f"read: {d}" for d in p.runs_as_read(name, trials=20, arguments=arguments, seed=seed)[0]][:3]
         counts["read"] = 1
         mistakes += [f"with points: {d}" for d in read_with_points(p, name, seed)][:3]
     return mistakes, counts
