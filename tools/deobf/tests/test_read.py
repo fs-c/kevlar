@@ -763,3 +763,24 @@ def test_prototypes_know_what_functions_fill_in():
     assert prototypes.ARITY["ObReferenceObjectByHandle"] == 6
     assert prototypes.BEHIND["ZwReadFile", 7] == 8 and ("ZwReadFile", 5) not in prototypes.BEHIND
     assert prototypes.BEHIND["ZwOpenFile", 3] == 16 and prototypes.BEHIND["ZwQueryValueKey", 5] == 4
+
+
+RAN = """  br label %b
+b:
+  %a = phi i64 [ 255, %entry ], [ %a.next, %b ]
+  %c = phi i64 [ 1, %entry ], [ %c.next, %b ]
+  %both = and i64 %a, %c
+  %a.next = xor i64 %a, %c
+  %c.next = shl i64 %both, 1
+  %last = icmp eq i64 %both, 0
+  br i1 %last, label %out, label %b
+out:
+  %r = add i64 %a.next, %rcx
+  ret i64 %r"""
+
+
+def test_a_loop_of_numbers_is_run():  # 255 + 1, with carries
+    out, changed = adders.ran(FUNCTION.format(RAN), "sub_1000")
+    assert changed == 1 and "%r = add i64 256, %rcx" in out and "br i1 true, label %out, label %b" in out
+    assert adders.ran(FUNCTION.format(RAN.replace("[ 255, %entry ]", "[ %rdx, %entry ]")), "sub_1000")[1] == 0
+    assert adders.ran(FUNCTION.format(RAN.replace("i64 %both, 0", "i64 %both, 3")), "sub_1000")[1] == 0  # goes on for ever

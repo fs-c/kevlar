@@ -259,6 +259,50 @@ def counted(ir, name):
     return ir, 0
 
 
+def ran(ir, name):
+    """(the IR without the loops that only compute numbers from numbers, how many): what is used of
+    such a loop after it is what it has come to in its last round."""
+    before, lines, after = split_function(ir, name)
+    expressions, changed = Expressions(lines, lambda v: True), 0
+    definitions, blocks = expressions.definitions, blocks_of(lines)
+    for block, numbers in blocks.items():
+        edge = next((m for n in numbers if (m := EDGE.match(lines[n]))), None)
+        if not edge or edge[2] == edge[3] or block not in (edge[2], edge[3]) or any(re.search(r"\b(store|call|load)\b", lines[n]) for n in numbers):
+            continue
+        inside = [m[1] for n in numbers if (m := re.match(rf"\s+({NAME}) = ", lines[n]))]
+        state, nexts = {}, {}
+        for v in inside:
+            if definitions[v].startswith("phi i"):
+                ways = re.findall(r"\[ (\S+), %([\w.$-]+) \]", definitions[v])
+                starts = {w for w, p in ways if p != block}
+                if len(starts) == 1 and re.fullmatch(r"-?\d+", start := starts.pop()):
+                    state[v], nexts[v] = int(start) % 2 ** expressions.width_of(v), next(w for w, p in ways if p == block)
+        # Without those that are computed from anything else.
+        while gone := [v for v, w in nexts.items() if w.startswith("%") and w not in nexts and not (expressions.parse(w) and set(expressions.order(w, nexts)[1]) <= set(nexts))]:
+            for v in gone:
+                del state[v], nexts[v]
+        if not state or not expressions.parse(edge[1]) or not set(expressions.order(edge[1], state)[1]) <= set(state):
+            continue
+        used = {v for other, those in blocks.items() if other != block for n in those for v in re.findall(NAME, lines[n])} & set(inside)
+        if any(v not in state and not (expressions.parse(v) and set(expressions.order(v, state)[1]) <= set(state)) for v in used):
+            continue
+        at = lambda w: int(w) if not w.startswith("%") else state[w] if w in state else expressions.value(expressions.order(w, state)[0], w, state)
+        for _ in range(ROUNDS):
+            if bool(at(edge[1])) != (edge[2] == block):
+                break
+            state = {v: at(w) % 2 ** expressions.width_of(v) for v, w in nexts.items()}
+        else:
+            continue
+        outside = [n for other, those in blocks.items() if other != block for n in those]
+        for v in used:
+            value = at(v) % 2 ** expressions.width_of(v)
+            replace(lines, outside, v, str(value) if expressions.width_of(v) > 1 else ("false", "true")[value])
+        last = next(n for n in numbers if EDGE.match(lines[n]))
+        lines[last] = f"  br i1 true, label %{edge[3] if edge[2] == block else edge[2]}, label %{block}"
+        changed += 1
+    return before + "\n".join(lines) + "\n" + after, changed
+
+
 def goes_through_all(expressions, edge, block, bit, start):
     """Whether a loop ends just after its round for the highest bit, from the one for start."""
     order, inputs = expressions.order(edge[1], (bit,))
