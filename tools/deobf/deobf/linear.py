@@ -638,11 +638,11 @@ def masks(ir, name):
     before, lines, after = split_function(ir, name)
     expressions, out, changed, tag = Expressions(lines), [], 0, next(SERIAL)
     for line in lines:
-        m = re.match(r"\s+(%[\w.$-]+) = (?:(?:or|and|xor|shl) (?:disjoint |nuw |nsw )*|(?:tail )?call )i(8|16|32|64) ", line)
+        m = re.match(r"\s+(%[\w.$-]+) = (?:(or|and|xor|shl|add|sub) (?:disjoint |nuw |nsw )*|(?:tail )?call )i(8|16|32|64) ", line)
         out.append(line)
         if not m or expressions.parse(m[1]) is None:
             continue
-        (operations, inputs), n = expressions.order(m[1]), int(m[2])
+        (operations, inputs), n = expressions.order(m[1]), int(m[3])
         if len(inputs) == 2 and len(operations) >= LEAST_BITWISE and all(expressions.width_of(v) == n for v in inputs) and (how := bitwise(expressions, m[1], n)):
             made, v = [], f"%bits{tag}.{changed}"
             for number, (name, a, b) in enumerate(how):
@@ -651,7 +651,7 @@ def masks(ir, name):
             out[-1:] = made
             changed += 1
             continue
-        if len(inputs) != 1 or len(operations) < (2 if any("@llvm.fsh" in expressions.definitions[v] for v in operations) else 5) or expressions.width_of(inputs[0]) < n:
+        if len(inputs) != 1 or m[2] in ("add", "sub") or len(operations) < (2 if any("@llvm.fsh" in expressions.definitions[v] for v in operations) else 5) or expressions.width_of(inputs[0]) < n:
             continue
         rng, at = random.Random(1), lambda x: expressions.value(operations, m[1], {inputs[0]: x}) % 2**n
         flip = at(0)

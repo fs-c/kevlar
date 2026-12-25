@@ -472,6 +472,18 @@ def test_the_time_that_the_kernel_shares(program):
     assert "return SharedUserData->SystemTime;" in p.shown("f", structs=fields)
 
 
+def test_an_xor_that_is_a_sum():
+    lines = """  %and = and i64 %a, %b
+  %not = xor i64 %a, -1
+  %rest = and i64 %b, %not
+  %less = sub i64 %rest, %and
+  %root = add i64 %less, %a""".splitlines()
+    ir = "\n".join(["define i64 @f(i64 %a, i64 %b) {", "entry:", *lines, "  ret i64 %root", "}", ""])
+    out, changed = linear.masks(ir, "f")
+    assert changed == 1 and re.search(r"%root = xor i64 (%a, %b|%b, %a)\n", out)
+    assert linear.masks(ir.replace("add i64 %less, %a", "add i64 %less, %b"), "f")[1] == 0
+
+
 def test_what_nothing_uses_is_not_written():
     lines = ["    u64 v1 = *(u64 *)r8;", "    u64 v2 = v1 * 3;", "    u8 v3 = rotl9(v2, 1) & 0xff;", "    u64 v4 = f(v1);", "    u64 result = v1;"]
     assert show.without_unused(lines) == [lines[0], *lines[3:]]
