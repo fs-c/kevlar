@@ -89,7 +89,12 @@ class Reader(lift.Function):
         used = [i + 1 for i, r in enumerate(ARGUMENTS) if read is not None and r in read[1]]
         if self.names.get(rva) in ARITY:
             return self.names[rva], ARITY[self.names[rva]]
-        return self.names.get(rva, name), max(used, default=0) if read is not None else None
+        on_stack = self.summaries.on_stack(rva) or 0
+        if on_stack == abi.VARIES:
+            on_stack = abi.passed(self.resolver, site or self.site)
+        if read is None:  # so all four registers, too
+            return self.names.get(rva, name), max(on_stack, 4)
+        return self.names.get(rva, name), max(*used, on_stack, 0)
 
     def call(self, name, *arguments, keep=("rsp", "gs"), site=None, sync=None):
         if name == "tail_call" or name == "jump_unresolved" and self.site_of_jump in self.tails:
@@ -131,7 +136,7 @@ class Reader(lift.Function):
             self.emit(f"store i64 {v}, ptr %slot.rsp")
             self.emit(f"call void @piece_{rva:x}({', '.join(f'ptr {self.slot(r)[0]}' for r in lift.REGISTERS)})")
             return
-        known, arity = self.callee(name, arguments[1] if name == "call_indirect" else None)
+        known, arity = self.callee(name, arguments[1] if name == "call_indirect" else site)
         values = [] if known else [f"i64 {arguments[0]}", f"i64 {site or arguments[1]}"]
         for register in ARGUMENTS[: 4 if arity is None else arity]:
             v = self.value()

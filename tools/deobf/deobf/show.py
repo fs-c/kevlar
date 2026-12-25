@@ -10,7 +10,7 @@ import collections
 import re
 from collections import defaultdict, namedtuple
 
-from . import headers, kinds, lift, named, prototypes, shared, structs as structures
+from . import abi, headers, kinds, lift, named, prototypes, shared, structs as structures
 from .linear import to_signed
 from .locals import RETURN, split_function
 from .semantics import IMPORTS
@@ -28,7 +28,6 @@ RAM = re.compile(r"getelementptr (?:inbounds |nuw |nusw )*\(i8, ptr @(ram|argume
 TOKEN = r"(?:[%@][\w.$+-]+|-?\d+|true|false|undef|poison|null)"
 MOST = 14  # operations in one expression
 DEEP = 4  # blocks in blocks that are worth a goto
-GAP = 3  # arguments that a function may leave unread before one that it reads
 UNNAMED = {"Parameter1", "Parameter2", "Parameter3", "Parameter4", "String", "String1", "String2", "Value", "Size", "Length", "Source", "Destination"}  # say little of a value
 SELF = ".self"  # after the name of a function that calls itself: LLVM has no other of its name
 ATOM = 12  # what binds tightest
@@ -302,7 +301,7 @@ class Printer:
             if op.kind == "store" and op.type == "i64" and op.args[1][1:] in lift_arguments and self.address(op.args[0]) == ("@arguments", {}, 8 * lift_arguments.index(op.args[1][1:])):
                 self.spilled.add(key)  # it is that argument already
         for number in sorted(read):  # one after a wide gap is of the frame of the caller, which pieces of the protector use
-            if number < max(self.arity, 4) + GAP:
+            if number < max(self.arity, 4) + abi.GAP:
                 self.arity = number + 1
         given = [a for op in self.ops.values() for a in (op.args if op.kind == "call" else op.args[1:] if op.kind == "store" else op.args if op.kind in ("phi", "select", "ptrtoint") else ())]
         changed = any(self.address(a)[0] == "@arguments" for a in given if a.startswith(("%", "@arguments")))

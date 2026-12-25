@@ -6,7 +6,7 @@ import pytest
 from obfuscate import FUNCTIONS, TRANSFORMS, arguments, obfuscate
 from support import Program, function
 
-from deobf import adders, calls, junk, lift, linear, locals, parts, plugin, prototypes, proved, read, show, structs
+from deobf import abi, adders, calls, check_read, junk, lift, linear, locals, parts, plugin, prototypes, proved, read, show, structs, summaries
 
 SIMPLE = [t for t in TRANSFORMS if t not in ("masks", "loops", "shared")]
 CASES = [(seed, name, SIMPLE) for seed in range(3) for name in FUNCTIONS]
@@ -858,3 +858,58 @@ def test_what_calls_left_above_a_byte_is_not_returned():
     assert "-256" not in plugin.optimize(out, outline=False), out
     # Another value above it is a result.
     assert junk.low_byte(ir.replace("and i64 %second, -256", "and i64 %rdx, -256"), "sub_1000", {})[1] == 0
+
+
+CALLER = """push rbx
+ sub rsp, 0x40
+ mov rbx, rcx
+ mov [rsp + 0x20], rdx
+ mov qword ptr [rsp + 0x28], 7
+ mov [rsp + 0x30], rbx
+ mov rcx, rdx
+ mov edx, 2
+ call g
+ add rsp, 0x40
+ pop rbx
+ ret"""
+
+
+@pytest.mark.parametrize("callee, takes", [("""mov r11, rsp
+ push rbx
+ sub rsp, 0x20
+ mov rbx, [r11 + 0x28]
+ cmp ecx, 5
+ je 2f
+ add rbx, [rsp + 0x58]
+2:
+ lea rax, [rbx + rdx]
+ add rax, [rsp + 0x60]
+ .rept 12
+ add rax, rdx
+ .endr
+ add rsp, 0x20
+ pop rbx
+ ret""", 7), ("""mov rax, rsp
+ mov [rax + 0x10], rdx
+ mov [rax + 0x18], r8
+ mov [rax + 0x20], r9
+ lea r9, [rax + 0x10]
+ xor eax, eax
+2:
+ add rax, [r9]
+ add r9, 8
+ dec ecx
+ jne 2b
+ .rept 12
+ add rax, rdx
+ .endr
+ ret""", abi.VARIES)], ids=["fixed", "varies"])
+def test_arguments_on_the_stack_of_a_callee(program, callee, takes):
+    """A callee of the driver was shown to get no more than the four in registers."""
+    p = program(function("f", CALLER) + function("g", callee))
+    text = p.shown("f")
+    assert re.search(r"= sub_\w+\(rdx, 2, .*, rdx, 7, rcx\)|return sub_\w+\(rdx, 2, .*, rdx, 7, rcx\)", text), text
+    assert abi.on_stack(summaries.Summaries(p.image).explore(p.symbols["g"])[0], p.symbols["g"]) == takes
+    p.resolve("f")
+    ends, bad = check_read.check(p.image, p.directory / "f.json", p.resolve("f"), p.symbols["f"], 20, 1, p.directory)
+    assert ends["same"] > 10 and not bad
