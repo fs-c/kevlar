@@ -21,7 +21,7 @@ from pathlib import Path
 import pefile
 from capstone import x86_const as cx
 
-from . import abi, adders, analysis, calls, constants, guesses, junk, lifetimes, lift, linear, locals, loops, merged, parts, plugin, points, prototypes, proved, resolve, sets, show, structs, tables
+from . import abi, adders, analysis, calls, constants, guesses, junk, lifetimes, lift, linear, locals, loops, merged, mixed, parts, plugin, points, prototypes, proved, resolve, sets, show, structs, tables
 from .image import Image, direct_target
 from .remembered import Remembered
 from .resolver import Block
@@ -180,8 +180,35 @@ class Reader(lift.Function):
             self.emit(f"{v} = load i64, ptr %slot.rax")
             self.emit(f"ret i64 {v}")
 
+    def of_any_count(self, insn):
+        return insn.mnemonic in ("rep stosb", "rep movsb", "rep movsd", "rep movsq") and not any(op.mem.segment for op in insn.raw.operands if op.type == cx.X86_OP_MEM)
+
+    def filled(self, insn):
+        """rep stos and rep movs as memset and memcpy, forward as the calling convention has it."""
+        size, copies = insn.raw.operands[0].size, "movs" in insn.mnemonic
+        v = self.value()
+        self.emit(f"{v}.c = load i64, ptr %slot.rcx")
+        self.emit(f"{v}.n = mul i64 {v}.c, {size}")
+        for register in ("rdi", "rsi") if copies else ("rdi",):
+            self.emit(f"{v}.{register} = load i64, ptr %slot.{register}")
+            self.emit(f"{v}.{register}.p = getelementptr i8, ptr @ram, i64 {v}.{register}")
+        if copies:
+            self.declare("declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)")
+            self.emit(f"call void @llvm.memcpy.p0.p0.i64(ptr align 1 {v}.rdi.p, ptr align 1 {v}.rsi.p, i64 {v}.n, i1 false)")
+        else:
+            self.declare("declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)")
+            self.emit(f"{v}.a = load i64, ptr %slot.rax")
+            self.emit(f"{v}.b = trunc i64 {v}.a to i8")
+            self.emit(f"call void @llvm.memset.p0.i64(ptr align 1 {v}.rdi.p, i8 {v}.b, i64 {v}.n, i1 false)")
+        for register in ("rdi", "rsi") if copies else ("rdi",):
+            self.emit(f"{v}.{register}.e = add i64 {v}.{register}, {v}.n")
+            self.emit(f"store i64 {v}.{register}.e, ptr %slot.{register}")
+        self.emit("store i64 0, ptr %slot.rcx")
+
     def system(self, insn):
         """An instruction of the system, with what it reads, and what it leaves in what it writes."""
+        if insn.mnemonic.startswith("rep "):
+            return self.filled(insn)
         if insn.mnemonic == "int" and insn.raw.operands[0].imm == 0x29:  # it does not come back
             v = self.value()
             self.declare("declare void @__fastfail(i32) noreturn nounwind")
@@ -451,7 +478,7 @@ def settle(ir, name, presumed, spare, doubts=None, callees=None, image=None):
     steps = (lambda ir: locals.to_frame(ir, name, RSP, doubts), lambda ir: locals.reloads(ir, name, RSP), lambda ir: parts.joined(ir, name), lambda ir: parts.doubled(ir, name), lambda ir: parts.narrow(ir, name),
              lambda ir: sets.conditions(ir, name), lambda ir: junk.tests(ir, name, presumed, spare), lambda ir: tables.choices(ir, name),
              lambda ir: calls.apart(ir, name, callees or {}), lambda ir: merged.phis(ir, name), lambda ir: adders.sums(ir, name),
-             lambda ir: adders.copies(ir, name), lambda ir: adders.shuffled(ir, name), lambda ir: linear.simplify(ir, name), lambda ir: linear.masks(ir, name), lambda ir: linear.larger(ir, name), lambda ir: linear.under(ir, name),
+             lambda ir: adders.copies(ir, name), lambda ir: adders.shuffled(ir, name), lambda ir: linear.simplify(ir, name), lambda ir: linear.masks(ir, name), lambda ir: linear.larger(ir, name), lambda ir: linear.under(ir, name), lambda ir: mixed.sums(ir, name),
              lambda ir: loops.formulas(ir, name), lambda ir: adders.ran(ir, name), lambda ir: adders.unused(ir, name), lambda ir: adders.counted(ir, name), *((lambda ir: constants.loads(ir, name, image),) if image else ()))
     for _ in range(ROUNDS):
         ir = run(ir, steps * ROUNDS, len(steps))

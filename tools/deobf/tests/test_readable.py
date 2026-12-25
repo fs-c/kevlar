@@ -6,7 +6,7 @@ import pytest
 from support import function
 from test_read import same
 
-from deobf import adders, analysis, check_read, constants, guesses, hashed, junk, lifetimes, linear, locals, merged, named, parts, plugin, read, show, structs
+from deobf import adders, analysis, check_read, constants, guesses, hashed, junk, lifetimes, linear, locals, merged, mixed, named, parts, plugin, read, show, structs
 
 
 def test_a_table_of_constants_is_in_place_of_its_loads(program):
@@ -1266,3 +1266,42 @@ entry:
 """
     text = show.Printer(plugin.optimize(linear.comparisons(ir, "f")[0], outline=False), "f").show()
     assert re.search(r"<= 0x1f[ef]|< 0x(200|1ff)|> 0x1f[ef]|>= 0x(200|1ff)", text), text
+
+
+def test_sums_of_bitwise_expressions():
+    """From 0x16dd: with a value that makes no difference."""
+    ir = """define i8 @f(i64 %rcx, i64 %rdx, i64 %r8) {
+entry:
+  %x = trunc i64 %rcx to i8
+  %y = trunc i64 %rdx to i8
+  %junk = trunc i64 %r8 to i8
+  %nx = xor i8 %x, -1
+  %ny = xor i8 %y, -1
+  %nj = xor i8 %junk, -1
+  %a = and i8 %x, %y
+  %a1 = and i8 %a, %junk
+  %a2 = and i8 %a, %nj
+  %b = and i8 %x, %ny
+  %c = and i8 %nx, %y
+  %s1 = mul i8 %a1, 12
+  %s2 = mul i8 %a2, 12
+  %s3 = mul i8 %b, 5
+  %s4 = mul i8 %c, 7
+  %t1 = add i8 %s1, %s2
+  %t2 = add i8 %t1, %s3
+  %t3 = add i8 %t2, %s4
+  %t4 = add i8 %t3, 9
+  ret i8 %t4
+}
+"""
+    out, changed = mixed.sums(ir, "f")
+    out = plugin.optimize(out, outline=False)
+    assert changed == 1 and "trunc i64 %r8" not in out and " and " not in out and re.search(r"mul i8 \S+, 5", out) and re.search(r"mul i8 \S+, 7", out), out
+
+
+def test_rep_with_any_count(program):
+    body = "push rdi\n push rsi\n mov rdi, rcx\n mov rsi, rdx\n mov rcx, r8\n and ecx, 0x3f\n rep movsb\n mov ecx, r9d\n and ecx, 7\n mov eax, 0x55\n rep stosb\n lea rax, [rdi + 8]\n pop rsi\n pop rdi\n ret"
+    p = program(function("f", body))
+    text = p.shown("f")
+    assert "memcpy(rcx, rdx, v1)" in text and "v1 = r8 & 0x3f" in text and re.search(r"memset\(\S+.*, 0x55, ", text), text
+    same(p, "f")

@@ -900,6 +900,8 @@ class Printer:
             return text, 11 if text.startswith("*") else ATOM
         if op.kind == "address":
             return self.pointer(v), 9
+        if op.kind == "call" and self.strict and self.bits(v) == 32:  # which a build has as a u64
+            return f"(u32){self.called(op)}", 11
         if op.kind == "call":
             return self.called(op), ATOM
         if op.kind == "part":

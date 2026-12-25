@@ -1205,6 +1205,10 @@ class Function:
             self.frame.after(machine)
         return result
 
+    def of_any_count(self, insn):
+        """Whether an instruction with rep goes to system(), instead of being run as often as is known."""
+        return False
+
     def system(self, insn):
         """An instruction that becomes a call which takes the registers."""
         # swapgs, wrmsr and iretq change what the SDM says; others (vmcall, ...) are checked,
@@ -1270,7 +1274,7 @@ class Function:
                 node = node if size == 64 else ast.zx(48, ast.extract(15, 0, node))
                 self.call(f"x86_write_{name}", self.segment(machine, node), keep=tuple(REGISTERS))
                 machine = Segment(self.image)
-            elif splits(insn):
+            elif splits(insn) or self.of_any_count(insn):
                 self.segment(machine)
                 self.system(insn)
                 machine = Segment(self.image)

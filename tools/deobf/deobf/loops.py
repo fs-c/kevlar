@@ -35,7 +35,7 @@ class Loop:
         self.phis = {v: {s: w for w, s in re.findall(r"\[ (.+?), %([\w.$-]+) \]", definitions[v])} for v in self.inside if re.match(r"phi i\d+ ", definitions[v])}
         self.width = {v: int(re.match(r"phi i(\d+)", definitions[v])[1]) for v in self.phis}
         self.starts = {v: {w for s, w in ways.items() if s != block} for v, ways in self.phis.items()}
-        self.fixed = {v: int(next(iter(w))) % 2 ** self.width[v] for v, w in self.starts.items() if len(w) == 1 and re.fullmatch(r"-?\d+", next(iter(w)))}
+        self.fixed = {v: [int(k) % 2 ** self.width[v] for k in sorted(w)] for v, w in self.starts.items() if w and all(re.fullmatch(r"-?\d+", k) for k in w)}  # numbers that it starts as
         self.next = {v: ways.get(block) for v, ways in self.phis.items()}
         self.test = edge[1]
         self.outside = []
@@ -154,7 +154,7 @@ def solve(loop, asked):
         return None
 
     pick = lambda n: rng.getrandbits(rng.choice((n, n, n, max(n // 2, 1))))
-    values = [([loop.fixed.get(v, pick(loop.width[v]) & may[v]) for v in loop.phis], [pick(n) for n in widths]) for _ in range(TRIED)]
+    values = [([rng.choice(loop.fixed[v]) if v in loop.fixed else pick(loop.width[v]) & may[v] for v in loop.phis], [pick(n) for n in widths]) for _ in range(TRIED)]
     results = []
     for start, given in values:
         if (result := run(start, given)) is None:
@@ -176,7 +176,7 @@ def total(loop, rows, n, run, k, may):
     """("sum", bits, constant, {value: factor}) or None."""
     phis = list(loop.phis)
     free = [(0, i, v) for i, v in enumerate(phis) if v not in loop.fixed] + [(1, i, v) for i, v in enumerate(loop.outside)]
-    zero = [[loop.fixed.get(v, 0) for v in phis], [0] * len(loop.outside)]
+    zero = [[loop.fixed.get(v, [0])[0] for v in phis], [0] * len(loop.outside)]
     if (start := run(*zero)) is None:
         return None
     factors = {}
