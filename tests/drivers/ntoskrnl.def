@@ -59,6 +59,22 @@ EXPORTS
     PsSetLoadImageNotifyRoutine
     ObRegisterCallbacks
     PsGetCurrentProcessId
+    PsGetCurrentProcess
+    PsLookupProcessByProcessId
+    PsGetProcessSectionBaseAddress
+    PsGetProcessPeb
+    PsGetThreadTeb
+    PsGetProcessExitStatus
+    KeStackAttachProcess
+    KeUnstackDetachProcess
+    MmCopyVirtualMemory
+    ZwOpenProcess
+    ZwQueryInformationProcess
+    ZwAllocateVirtualMemory
+    ZwFreeVirtualMemory
+    ZwQueryVirtualMemory
+    MmProbeAndLockPages
+    MmUnlockPages
     PsGetProcessId
     IoCreateDevice
     IoCreateSymbolicLink

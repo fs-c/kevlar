@@ -4,8 +4,11 @@
 #include "diagnostics/diag_center.h"
 #include "engine/engine_internal.h"
 #include "env/system_info.h"
+#include "env/process_table.h"
 #include "env/virtual_fs.h"
 #include "kernel/io/flt_manager.h"
+#include "kernel/mm/process_memory.h"
+#include "kernel/ps/ps_process.h"
 
 // Guest copies of process names. They outlive the query, as the caller may keep the list.
 static uint64_t AllocateGuestText(const std::wstring& Text) {
@@ -95,20 +98,36 @@ NTSTATUS h_NtQuerySystemInformation(
 
 NTSTATUS h_NtQueryInformationProcess(
     HANDLE ProcessHandle, PROCESSINFOCLASS ProcessInformationClass, PVOID ProcessInformation, ULONG ProcessInformationLength, PULONG ReturnLength) {
-    auto HostRetLen = UcPtr(ReturnLength);
-    constexpr int kProcessImageFileName = 0x1B;
+    constexpr int kBasicInformation = 0, kImageFileName = 0x1B;
     constexpr ULONG kEmptyNameSize = 64;
+    int Class = (int)ProcessInformationClass;
+    uint64_t Pid = ProcessIdFromHandle(ProcessHandle);
+    auto Process = UcPtr((_EPROCESS*)(Pid ? GetProcessObject(Pid) : 0));
 
-    ULONG Required = (int)ProcessInformationClass == kProcessImageFileName ? kEmptyNameSize : ProcessInformationLength;
-    NTSTATUS Status = ProcessInformationLength < Required ? STATUS_INFO_LENGTH_MISMATCH : STATUS_SUCCESS;
-    if (HostRetLen) *HostRetLen = Required;
-    if (Status == STATUS_SUCCESS && ProcessInformation) {
-        auto HostInfo = UcBuffer(ProcessInformation, Required);
-        memset(HostInfo, 0, Required);
-        if (ProcessHandle == (HANDLE)-1 && Required >= sizeof(DWORD) && (int)ProcessInformationClass != kProcessImageFileName) *(DWORD*)HostInfo = 1;
+    std::vector<uint8_t> Data(ProcessInformationLength); // other classes: zeroes
+    if (Class == kBasicInformation && Process) {
+        uint64_t Fields[6] = { (uint32_t)Process->ExitStatus, (uint64_t)Process->Peb, (1ULL << std::min(GuestProcessorCount(), 63u)) - 1, 8, Pid,
+            (uint64_t)Process->InheritedFromUniqueProcessId };
+        Data.assign((uint8_t*)Fields, (uint8_t*)Fields + sizeof(Fields));
+    } else if (Class == kImageFileName) {
+        auto Entry = Pid ? ProcessTable::FindByPid(Pid) : std::nullopt;
+        auto Path = Entry ? Entry->ImagePath : std::wstring();
+        size_t Bytes = Path.size() * sizeof(wchar_t);
+        Data.assign(Path.empty() ? kEmptyNameSize : sizeof(UNICODE_STRING) + Bytes + sizeof(wchar_t), 0);
+        if (!Path.empty()) {
+            auto Name = (UNICODE_STRING*)Data.data();
+            Name->Length = (USHORT)Bytes;
+            Name->MaximumLength = (USHORT)(Bytes + sizeof(wchar_t));
+            Name->Buffer = (PWSTR)((uint64_t)ProcessInformation + sizeof(UNICODE_STRING));
+            memcpy(Data.data() + sizeof(UNICODE_STRING), Path.data(), Bytes);
+        }
+    } else if (ProcessHandle == (HANDLE)-1 && Data.size() >= sizeof(DWORD)) {
+        Data[0] = 1;
     }
-    Logger::Log("{CYN}\tNtQueryInformationProcess: handle=%p class=0x%x len=%u -> %08x{RESET}\n", ProcessHandle, (unsigned)ProcessInformationClass,
-        ProcessInformationLength, Status);
+    NTSTATUS Status = !Pid ? STATUS_INVALID_HANDLE : ProcessInformationLength < Data.size() ? STATUS_INFO_LENGTH_MISMATCH : STATUS_SUCCESS;
+    if (auto HostRetLen = UcPtr(ReturnLength)) *HostRetLen = (ULONG)Data.size();
+    if (Status == STATUS_SUCCESS && ProcessInformation) memcpy(UcBuffer(ProcessInformation, Data.size()), Data.data(), Data.size());
+    Logger::Log("{CYN}\tNtQueryInformationProcess: process %llu, class=0x%x len=%u -> %08x{RESET}\n", Pid, Class, ProcessInformationLength, Status);
     return Status;
 }
 
@@ -198,6 +217,18 @@ NTSTATUS h_ZwQueryFullAttributesFile(OBJECT_ATTRIBUTES* ObjectAttributes, PFILE_
 NTSTATUS h_ZwQueryVirtualMemory(
     HANDLE ProcessHandle, void* BaseAddress, uint32_t MemInfoClass, void* MemInfo, uint64_t MemInfoLength, uint64_t* ReturnLength) {
     Logger::Log("{BLU}\tZwQueryVirtualMemory: handle=%p base=%p class=%u{RESET}\n", ProcessHandle, BaseAddress, MemInfoClass);
+    uint64_t Pid = ProcessIdFromHandle(ProcessHandle);
+    if (MemInfoClass == 0 && Pid && UnicornMem::IsUserAddress((uint64_t)BaseAddress)) {
+        if (MemInfoLength < sizeof(MEMORY_BASIC_INFORMATION)) return STATUS_INFO_LENGTH_MISMATCH;
+        auto Host = UcPtr((MEMORY_BASIC_INFORMATION*)MemInfo);
+        if (!Host) return STATUS_ACCESS_VIOLATION;
+        {
+            UnicornMem::InSpace Space(Pid);
+            *Host = ProcessMemory::Query((uint64_t)BaseAddress);
+        }
+        if (auto HostLength = UcPtr(ReturnLength)) *HostLength = sizeof(MEMORY_BASIC_INFORMATION);
+        return STATUS_SUCCESS;
+    }
     if (MemInfo) memset(UcBuffer(MemInfo, MemInfoLength), 0, MemInfoLength);
     if (auto Host = UcPtr(ReturnLength)) *Host = MemInfoLength;
     return STATUS_SUCCESS;

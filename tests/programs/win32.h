@@ -37,5 +37,11 @@ IMPORT int VirtualFree(void* address, SIZE_T size, DWORD type);
 IMPORT const char* GetCommandLineA(void);
 IMPORT void* LoadLibraryA(const char* name);
 IMPORT void* GetProcAddress(void* module, const char* name);
+typedef struct {
+    SIZE_T Internal, InternalHigh, Offset;
+    HANDLE Event;
+} OVERLAPPED;
+IMPORT int GetOverlappedResult(HANDLE file, OVERLAPPED* request, DWORD* transferred, int wait);
+IMPORT int ReadFile(HANDLE file, void* buffer, DWORD size, DWORD* read, OVERLAPPED* overlapped);
 IMPORT int DeviceIoControl(HANDLE device, DWORD code, void* in, DWORD inSize, void* out, DWORD outSize, DWORD* returned, void* overlapped);
 IMPORT __declspec(noreturn) void ExitProcess(DWORD code);

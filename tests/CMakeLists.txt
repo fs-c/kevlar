@@ -64,7 +64,7 @@ function(kevlar_add_driver_test test driver)
   set_tests_properties(driver.${test} PROPERTIES TIMEOUT 60)
 endfunction()
 
-foreach(Driver basic threads exceptions status imports system pci memory objects minifilter devices probes locks watch)
+foreach(Driver basic threads exceptions status imports system pci memory objects minifilter devices probes locks watch processes)
   kevlar_add_driver(${Driver})
 endforeach()
 kevlar_add_driver(minifilter_quiet SOURCE minifilter DEFINES MINIFILTER_NO_OWN_IO)
@@ -170,7 +170,7 @@ function(kevlar_add_program file)
     COMMAND_EXPAND_LISTS VERBATIM)
   set(Programs ${Programs} "${Output}" PARENT_SCOPE)
 endfunction()
-foreach(Program threads device watched pointers)
+foreach(Program threads device watched pointers known)
   kevlar_add_program(${Program}.exe SOURCE ${Program})
 endforeach()
 kevlar_add_program(shared.dll SOURCE shared DLL)
@@ -203,6 +203,11 @@ kevlar_add_program_test(pointers pointers "" 3221225477 BEFORE "GetFileAttribute
 # Two processes have the same addresses, but not the same memory; DLLs are loaded at the start and later.
 kevlar_add_program_test(twins twins "" 11 ARGS --program-args 1 --program "${CMAKE_CURRENT_BINARY_DIR}/twins.exe" --program-args 2
   FILE summary.json MATCHES "\"exit_code\":11}" "\"exit_code\":12}")
+# A driver reads and writes both processes: attached, by copying, with handles and through MDLs.
+kevlar_add_driver_test(processes processes
+  ARGS --program "${CMAKE_CURRENT_BINARY_DIR}/known.exe" --program-args 1 --program "${CMAKE_CURRENT_BINARY_DIR}/known.exe" --program-args 2
+  OUTPUT "processes: both files are closed.*processes: a process ends with 2[12]" NOT_OUTPUT "FAILED|undelivered|invented"
+  FILE summary.json MATCHES "\"exit_code\":21}" "\"exit_code\":22}")
 # The driver sees the process, its threads, images and handles, and runs requests on the thread that sent them.
 kevlar_add_program_test(watched watched watch 42 OUTPUT "watch: the program ended after 3 of its 3 threads: ok"
   NOT_OUTPUT "FAILED|undelivered +(process|thread|object|image)")

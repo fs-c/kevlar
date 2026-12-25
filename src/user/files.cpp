@@ -18,25 +18,31 @@ struct Overlapped { // OVERLAPPED
 };
 static constexpr uint64_t kPending = 0x103;
 
+// Also on a driver's thread, for which a bad address of the program must not be an error.
 static void Complete(Overlapped* Guest, uint64_t Status, uint64_t Transferred) {
-    if (!Guest) return;
-    auto Host = UcPtr(Guest);
-    Host->Transferred = Transferred;
-    __atomic_store_n(&Host->Status, Status, __ATOMIC_RELEASE);
-    if (Status != kPending && Host->Event) SetEvent((HANDLE)((uint64_t)Host->Event & ~1ULL));
+    Overlapped Request;
+    auto Uc = CurrentEngine();
+    if (!Guest || !UnicornMem::Read(Uc, (uint64_t)Guest, &Request, sizeof(Request))) return;
+    UnicornMem::Write(Uc, (uint64_t)&Guest->Transferred, &Transferred, 8);
+    UnicornMem::Write(Uc, (uint64_t)&Guest->Status, &Status, 8);
+    if (Status != kPending && Request.Event) SetEvent((HANDLE)((uint64_t)Request.Event & ~1ULL));
 }
 
 static HANDLE Open(std::wstring Path, uint32_t Access, uint32_t Disposition, uint32_t Flags) {
     if (Path.starts_with(L"\\\\.\\") && !(Path.size() > 5 && Path[5] == L':')) {
-        auto Name = Path.substr(4);
+        auto Name = Path.substr(4), Rest = std::wstring();
+        if (auto End = Name.find(L'\\'); End != std::wstring::npos) { // the driver gets what follows the device's name
+            Rest = Name.substr(End);
+            Name.resize(End);
+        }
         uint64_t Device = DeviceTracker::FindByName(L"\\DosDevices\\" + Name);
         if (!Device) Device = DeviceTracker::FindByName(L"\\??\\" + Name);
         if (!Device) {
             Gaps::Report(Gaps::Kind::Missing, "device " + Narrow(std::wstring_view(Name)), "the driver does not offer it");
             return User::Fail(2, INVALID_HANDLE_VALUE);
         }
-        uint64_t File = IoManager::AllocateFileObject(UnicornEmu::PrimaryEngine, Device);
-        auto Result = IoManager::DispatchCreate(Device, File);
+        uint64_t File = IoManager::AllocateFileObject(Device, Rest);
+        auto Result = IoManager::Send({ .Device = Device, .File = File });
         Logger::Log("{CYN}\tThe program opens device %ls -> 0x%x{RESET}\n", Name.c_str(), (uint32_t)Result.Status);
         if (Result.Status < 0) return User::Fail(User::ErrorOf(Result.Status), INVALID_HANDLE_VALUE);
         return User::AddObject({ .Type = Object::Kind::Device, .Device = Device, .File = File });
@@ -53,6 +59,20 @@ static HANDLE Open(std::wstring Path, uint32_t Access, uint32_t Disposition, uin
     if (Status < 0) return User::Fail(Disposition == 1 && Status == (NTSTATUS)0xC0000035 ? 80 : User::ErrorOf(Status), INVALID_HANDLE_VALUE);
     User::SetLastError((Disposition == 2 || Disposition == 4) && Information != 2 ? 183 : 0);
     return Handle;
+}
+
+// Sends a request to a device. If it stays pending, an overlapped one is completed later.
+static int SendToDevice(const Object& Device, IoManager::Request Send, uint32_t* Transferred, Overlapped* Request) {
+    Send.Device = Device.Device;
+    Send.File = Device.File;
+    if (Request) Send.Offset = (int64_t)UcPtr(Request)->Offset;
+    Complete(Request, kPending, 0);
+    auto Later = [Request](const IoManager::Result& Result) { Complete(Request, (uint32_t)Result.Status, Result.Information); };
+    auto Result = IoManager::Send(Send, Request ? std::function<void(const IoManager::Result&)>(Later) : nullptr);
+    if (Result.Status == kPending) return User::Fail(997, 0);
+    Store(Transferred, (uint32_t)Result.Information);
+    Complete(Request, (uint32_t)Result.Status, Result.Information);
+    return Result.Status >= 0 ? 1 : User::Fail(User::ErrorOf(Result.Status), 0);
 }
 
 static int ReadPipe(Object& Pipe, void* Buffer, uint32_t Size, uint32_t* Read, Overlapped* Request) {
@@ -77,13 +97,8 @@ static int ReadPipe(Object& Pipe, void* Buffer, uint32_t Size, uint32_t* Read, O
 static int Read(HANDLE Handle, void* Buffer, uint32_t Size, uint32_t* Read, Overlapped* Request) {
     auto Object = User::FindObject(Handle);
     if (Object && Object->Type == Object::Kind::Pipe) return ReadPipe(*Object, Buffer, Size, Read, Request);
-    if (Object && Object->Type == Object::Kind::Device) {
-        ULONG Count = 0;
-        auto Result = IoManager::DispatchRead(Object->Device, Object->File, UcBuffer(Buffer, Size), Size, 0, &Count);
-        Store(Read, Count);
-        Complete(Request, (uint32_t)Result.Status, Count);
-        return Result.Status >= 0 ? 1 : User::Fail(User::ErrorOf(Result.Status), 0);
-    }
+    if (Object && Object->Type == Object::Kind::Device)
+        return SendToDevice(*Object, { .Major = IoManager::kRead, .Out = { .Guest = (uint64_t)Buffer, .Size = Size } }, Read, Request);
     if (!IsFileHandle(Handle)) return User::Fail(6, 0);
     DWORD Count = 0;
     int64_t Offset = Request ? (int64_t)UcPtr(Request)->Offset : 0;
@@ -97,13 +112,8 @@ static int Read(HANDLE Handle, void* Buffer, uint32_t Size, uint32_t* Read, Over
 static int Write(HANDLE Handle, const void* Buffer, uint32_t Size, uint32_t* Written, Overlapped* Request) {
     auto Object = User::FindObject(Handle);
     DWORD Count = 0;
-    if (Object && Object->Type == Object::Kind::Device) {
-        ULONG Sent = 0;
-        auto Result = IoManager::DispatchWrite(Object->Device, Object->File, (void*)UcBuffer(Buffer, Size), Size, 0, &Sent);
-        Store(Written, Sent);
-        Complete(Request, (uint32_t)Result.Status, Sent);
-        return Result.Status >= 0 ? 1 : User::Fail(User::ErrorOf(Result.Status), 0);
-    }
+    if (Object && Object->Type == Object::Kind::Device)
+        return SendToDevice(*Object, { .Major = IoManager::kWrite, .In = { .Guest = (uint64_t)Buffer, .Size = Size } }, Written, Request);
     if (Object || (uint64_t)Handle <= 0x30) { // a pipe's client, or the console
         Logger::Log("{CYN}\tThe program writes %u bytes to %s{RESET}\n", Size, Object ? "the pipe" : "the console");
         Count = Size;
@@ -158,12 +168,12 @@ void User::RegisterFiles() {
         [](HANDLE Handle, uint32_t Code, void* In, uint32_t InSize, void* Out, uint32_t OutSize, uint32_t* Returned, Overlapped* Request) {
             auto Object = FindObject(Handle);
             if (!Object || Object->Type != Object::Kind::Device) return Fail(6, 0);
-            ULONG Count = 0;
-            auto Result = IoManager::DispatchDeviceIoControl(
-                Object->Device, Object->File, Code, UcBuffer(In, InSize), InSize, UcBuffer(Out, OutSize), OutSize, &Count);
-            Store(Returned, (uint32_t)Count);
-            Complete(Request, (uint32_t)Result.Status, Count);
-            return Result.Status >= 0 ? 1 : Fail(ErrorOf(Result.Status), 0);
+            return SendToDevice(*Object,
+                { .Major = IoManager::kDeviceControl,
+                    .Code = Code,
+                    .In = { .Guest = (uint64_t)In, .Size = InSize },
+                    .Out = { .Guest = (uint64_t)Out, .Size = OutSize } },
+                Returned, Request);
         });
     AddHandler("GetFileSizeEx", [](HANDLE Handle, int64_t* Size) {
         int64_t Value = 0;

@@ -42,7 +42,7 @@ typedef struct {
 } CLIENT_ID;
 typedef struct {
     ULONG64 Opaque[8];
-} KEVENT, KMUTEX, KDPC, KTIMER; // at least as large as the real ones
+} KEVENT, KMUTEX, KDPC, KTIMER, KAPC_STATE; // at least as large as the real ones
 
 __declspec(dllimport) ULONG DbgPrint(const char*, ...);
 __declspec(dllimport) void RtlInitUnicodeString(UNICODE_STRING*, const WCHAR*);
@@ -107,6 +107,23 @@ __declspec(dllimport) NTSTATUS PsSetCreateProcessNotifyRoutineEx(void (*)(PVOID,
 __declspec(dllimport) NTSTATUS PsSetCreateThreadNotifyRoutine(void (*)(HANDLE, HANDLE, BOOLEAN));
 __declspec(dllimport) NTSTATUS PsSetLoadImageNotifyRoutine(void (*)(UNICODE_STRING*, HANDLE, UCHAR*));
 __declspec(dllimport) NTSTATUS ObRegisterCallbacks(PVOID, PVOID*);
+__declspec(dllimport) extern PVOID PsInitialSystemProcess;
+__declspec(dllimport) PVOID PsGetCurrentProcess(void);
+__declspec(dllimport) NTSTATUS PsLookupProcessByProcessId(HANDLE, PVOID*);
+__declspec(dllimport) PVOID PsGetProcessSectionBaseAddress(PVOID);
+__declspec(dllimport) PVOID PsGetProcessPeb(PVOID);
+__declspec(dllimport) PVOID PsGetThreadTeb(PVOID);
+__declspec(dllimport) NTSTATUS PsGetProcessExitStatus(PVOID);
+__declspec(dllimport) void KeStackAttachProcess(PVOID, KAPC_STATE*);
+__declspec(dllimport) void KeUnstackDetachProcess(KAPC_STATE*);
+__declspec(dllimport) NTSTATUS MmCopyVirtualMemory(PVOID, PVOID Source, PVOID, PVOID Target, SIZE_T, char Mode, SIZE_T*);
+__declspec(dllimport) NTSTATUS ZwOpenProcess(HANDLE*, ULONG, OBJECT_ATTRIBUTES*, CLIENT_ID*);
+__declspec(dllimport) NTSTATUS ZwQueryInformationProcess(HANDLE, int Class, PVOID, ULONG, ULONG*);
+__declspec(dllimport) NTSTATUS ZwAllocateVirtualMemory(HANDLE, PVOID*, ULONG64, SIZE_T*, ULONG Type, ULONG Protect);
+__declspec(dllimport) NTSTATUS ZwFreeVirtualMemory(HANDLE, PVOID*, SIZE_T*, ULONG Type);
+__declspec(dllimport) NTSTATUS ZwQueryVirtualMemory(HANDLE, PVOID, int Class, PVOID, SIZE_T, SIZE_T*);
+__declspec(dllimport) void MmProbeAndLockPages(PVOID, char Mode, int Operation);
+__declspec(dllimport) void MmUnlockPages(PVOID);
 __declspec(dllimport) HANDLE PsGetCurrentProcessId(void);
 __declspec(dllimport) HANDLE PsGetProcessId(PVOID);
 __declspec(dllimport) HANDLE PsGetThreadId(PVOID);

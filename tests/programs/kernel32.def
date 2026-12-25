@@ -16,6 +16,8 @@ EXPORTS
   CloseHandle
   CreateFileA
   DeviceIoControl
+  GetOverlappedResult
+  ReadFile
   ExitProcess
   GetCurrentThread
   GetFileAttributesA

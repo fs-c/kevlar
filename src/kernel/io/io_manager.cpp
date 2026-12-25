@@ -1,124 +1,274 @@
 #include "kernel/io/io_manager.h"
-#include "kernel/io/irp_dispatch.h"
+#include "engine/gaps.h"
 #include "kernel/io/io_device.h"
-#include "engine/engine.h"
-#include "engine/memory.h"
-#include "engine/threading.h"
-#include "nt/ntoskrnl_struct.h"
-#include "base/logger.h"
+#include "kernel/mm/mm_mdl.h"
+#include "user/process.h"
+
 #include "base/json.h"
 
-std::unordered_map<uint64_t, IoManager::IrpCompletionInfo> CompletionMap;
-std::mutex CompletionLock;
+#include <algorithm>
+#include <deque>
+#include <map>
+#include <memory>
 
-void IoManager::Initialize() {
-    std::lock_guard<std::mutex> Guard(CompletionLock);
-    CompletionMap.clear();
-}
+static constexpr ULONG kBufferedIo = 0x10, kDeallocateBuffer = 0x20, kInputOperation = 0x40; // IRP.Flags
+static constexpr ULONG kDeviceBufferedIo = 0x04, kDeviceDirectIo = 0x10;                     // DEVICE_OBJECT.Flags
+static constexpr NTSTATUS kInvalidRequest = 0xC0000010, kNoResources = 0xC000009A, kCancelled = 0xC0000120, kPending = 0x103;
 
-void IoManager::Shutdown() {
-    std::lock_guard<std::mutex> Guard(CompletionLock);
-    for (auto& Pair : CompletionMap) {
-        if (Pair.second.Event) {
-            SetEvent(Pair.second.Event);
-            CloseHandle(Pair.second.Event);
+namespace {
+
+// Kernel memory for IRPs and buffers is used again, as engines keep it mapped. Not at once: some
+// drivers still read an IRP that they completed.
+std::mutex FreeLock;
+auto& FreeBlocks = *new std::map<uint64_t, std::deque<uint64_t>>; // addresses by size
+
+uint64_t TakeBlock(uint64_t Size) {
+    Size = PAGE_ALIGN_UP(Size);
+    {
+        constexpr size_t kResting = 16;
+        std::lock_guard Guard(FreeLock);
+        if (auto& Blocks = FreeBlocks[Size]; Blocks.size() > kResting) {
+            uint64_t Address = Blocks.front();
+            Blocks.pop_front();
+            memset(UnicornMem::UcToHost(Address), 0, Size);
+            return Address;
         }
     }
-    CompletionMap.clear();
+    return UnicornMem::AllocateVariable(CurrentEngine(), Size, "request");
 }
 
-void IoManager::SignalCompletion(uint64_t IrpUcAddr, NTSTATUS Status, ULONG_PTR Information) {
-    std::lock_guard<std::mutex> Guard(CompletionLock);
-    auto It = CompletionMap.find(IrpUcAddr);
-    if (It != CompletionMap.end()) {
-        It->second.Status = Status;
-        It->second.Information = Information;
-        It->second.Completed = true;
-        if (It->second.Event) {
-            SetEvent(It->second.Event);
-        }
-        Logger::Log("{CYN}IoManager::SignalCompletion IRP=0x%llx Status=0x%08x Info=0x%llx{RESET}\n", IrpUcAddr, Status, (uint64_t)Information);
-    }
+struct Block {
+    uint64_t Address, Size;
+};
+void ReturnBlocks(const std::vector<Block>& Blocks) {
+    std::lock_guard Guard(FreeLock);
+    for (auto& B : Blocks) FreeBlocks[PAGE_ALIGN_UP(B.Size)].push_back(B.Address);
 }
 
-uint64_t IoManager::AllocateIrp(uc_engine* Uc, CCHAR StackSize) {
-    uint64_t TotalSize = sizeof(_IRP) + (uint64_t)StackSize * sizeof(_IO_STACK_LOCATION);
-    uint64_t IrpUcAddr = UnicornMem::AllocateVariable(Uc, TotalSize, "IRP");
-    if (!IrpUcAddr) {
-        Logger::Log("{RED}IoManager::AllocateIrp failed to allocate %llu bytes{RESET}\n", TotalSize);
-        return 0;
-    }
+// A request that a driver has.
+struct Sent {
+    HANDLE Done;
+    IoManager::Result Result;
+    IoManager::Buffer Out;                               // where the output goes that is in System now
+    uint64_t System = 0;                                 // kernel address
+    uint64_t Pid = 0;                                    // of the process with the buffer
+    uint64_t Mdl = 0;                                    // to release
+    std::vector<Block> Blocks;                           // the IRP and its buffers
+    std::function<void(const IoManager::Result&)> Later; // instead of someone who waits for Done
 
-    auto IrpHost = (_IRP*)UnicornMem::UcToHost(IrpUcAddr);
-    if (!IrpHost) {
-        Logger::Log("{RED}IoManager::AllocateIrp UcToHost failed for 0x%llx{RESET}\n", IrpUcAddr);
-        return 0;
-    }
+    Sent() : Done(CreateEventW(nullptr, TRUE, FALSE, nullptr)) {}
+    ~Sent() { CloseHandle(Done); }
+    Sent(const Sent&) = delete;
+    Sent& operator=(const Sent&) = delete;
+};
 
-    memset(IrpHost, 0, (size_t)TotalSize);
+std::mutex Lock;
+auto& Requests = *new std::map<uint64_t, std::shared_ptr<Sent>>; // by IRP
 
-    IrpHost->Type = 6;
-    IrpHost->Size = (USHORT)sizeof(_IRP);
-    IrpHost->StackCount = StackSize;
-    IrpHost->CurrentLocation = StackSize + 1;
-
-    uint64_t PastEndSlotUcAddr = IrpUcAddr + sizeof(_IRP) + (uint64_t)StackSize * sizeof(_IO_STACK_LOCATION);
-    IrpHost->Tail.Overlay.CurrentStackLocation = (_IO_STACK_LOCATION*)PastEndSlotUcAddr;
-
-    Logger::Log("{GRN}IoManager::AllocateIrp UC=0x%llx StackSize=%d TotalBytes=%llu{RESET}\n", IrpUcAddr, StackSize, TotalSize);
-
-    return IrpUcAddr;
+// The request, which nobody else gets then; null if it was completed or given up already.
+std::shared_ptr<Sent> Take(uint64_t Irp) {
+    std::lock_guard Guard(Lock);
+    auto It = Requests.find(Irp);
+    if (It == Requests.end()) return nullptr;
+    auto Result = It->second;
+    Requests.erase(It);
+    return Result;
 }
 
-void IoManager::FreeIrp(uint64_t IrpUcAddr) {
-    if (IrpUcAddr) {
-        Logger::Log("{GRY}IoManager::FreeIrp 0x%llx{RESET}\n", IrpUcAddr);
-    }
-}
-
-uint64_t IoManager::AllocateFileObject(uc_engine* Uc, uint64_t DeviceObjUcAddr) {
-    uint64_t FileObjUcAddr = UnicornMem::AllocateVariable(Uc, sizeof(_FILE_OBJECT), "FileObject");
-    if (!FileObjUcAddr) {
-        Logger::Log("{RED}IoManager::AllocateFileObject allocation failed{RESET}\n");
-        return 0;
-    }
-
-    auto FileObjHost = (_FILE_OBJECT*)UnicornMem::UcToHost(FileObjUcAddr);
-    if (!FileObjHost) {
-        Logger::Log("{RED}IoManager::AllocateFileObject UcToHost failed{RESET}\n");
-        return 0;
-    }
-
-    memset(FileObjHost, 0, sizeof(_FILE_OBJECT));
-    FileObjHost->Type = 5;
-    FileObjHost->Size = (SHORT)sizeof(_FILE_OBJECT);
-    FileObjHost->DeviceObject = (_DEVICE_OBJECT*)DeviceObjUcAddr;
-
-    Logger::Log("{GRN}IoManager::AllocateFileObject UC=0x%llx DevObj=0x%llx{RESET}\n", FileObjUcAddr, DeviceObjUcAddr);
-
-    return FileObjUcAddr;
-}
-
-void IoManager::FreeFileObject(uint64_t FileObjUcAddr) {
-    if (FileObjUcAddr) {
-        Logger::Log("{GRY}IoManager::FreeFileObject 0x%llx{RESET}\n", FileObjUcAddr);
-    }
-}
-
-uint64_t ReadDispatchRoutine(_DRIVER_OBJECT* DrvObjHost, UCHAR MajorFunction) {
-    if (MajorFunction >= 28) return 0;
-    return (uint64_t)DrvObjHost->MajorFunction[MajorFunction];
-}
-
-std::vector<std::pair<const char*, uint64_t>> IoManager::DispatchRoutines() {
+const char* NameOf(uint8_t Major) {
     static const char* const kNames[28] = { "create", "create_named_pipe", "close", "read", "write", "query_information", "set_information",
         "query_ea", "set_ea", "flush_buffers", "query_volume_information", "set_volume_information", "directory_control", "file_system_control",
         "device_control", "internal_device_control", "shutdown", "lock_control", "cleanup", "create_mailslot", "query_security", "set_security",
         "power", "system_control", "device_change", "query_quota", "set_quota", "pnp" };
+    return Major < 28 ? kNames[Major] : "?";
+}
+
+uint64_t NewIrp(int Locations, std::vector<Block>& Blocks) {
+    uint64_t Size = sizeof(_IRP) + Locations * sizeof(_IO_STACK_LOCATION), Address = TakeBlock(Size);
+    Blocks.push_back({ Address, Size });
+    auto Irp = (_IRP*)UnicornMem::UcToHost(Address);
+    if (!Irp) return 0;
+    Irp->Type = 6;
+    Irp->Size = (USHORT)Size;
+    Irp->StackCount = (CHAR)Locations;
+    Irp->CurrentLocation = (CHAR)(Locations + 1);
+    Irp->Tail.Overlay.CurrentStackLocation = (_IO_STACK_LOCATION*)(Address + Size);
+    return Address;
+}
+
+// Copies a buffer of the sender into new kernel memory with room for at least AtLeast bytes; 0 if it cannot be read.
+uint64_t CopyIn(const IoManager::Buffer& In, std::vector<Block>& Blocks, uint32_t AtLeast = 0) {
+    uint64_t Size = std::max<uint64_t>({ In.Size, AtLeast, 1 }), Address = TakeBlock(Size);
+    if (Address) Blocks.push_back({ Address, Size });
+    auto Host = UnicornMem::UcToHost(Address);
+    if (!Host || !In.Size) return Address;
+    if (In.Host) return memcpy(Host, In.Host, In.Size), Address;
+    return UnicornMem::Read(CurrentEngine(), In.Guest, Host, In.Size) ? Address : 0;
+}
+
+// Puts the buffers into the IRP as the transfer type of the request says. False if there is no
+// memory at the sender's addresses. Drivers get host memory as copies in kernel memory.
+bool AddBuffers(const IoManager::Request& R, ULONG DeviceFlags, _IRP& Irp, _IO_STACK_LOCATION& Location, Sent& Entry) {
+    enum { kBuffered, kDirect, kNeither } Type;
+    if (R.Major == IoManager::kDeviceControl) Type = (R.Code & 3) == 0 ? kBuffered : (R.Code & 3) == 3 ? kNeither : kDirect;
+    else Type = DeviceFlags & kDeviceBufferedIo ? kBuffered : DeviceFlags & kDeviceDirectIo ? kDirect : kNeither;
+
+    bool Control = R.Major == IoManager::kDeviceControl;
+    if (Control) {
+        Location.Parameters.DeviceIoControl.IoControlCode = R.Code;
+        Location.Parameters.DeviceIoControl.InputBufferLength = R.In.Size;
+        Location.Parameters.DeviceIoControl.OutputBufferLength = R.Out.Size;
+    } else if (R.Major == IoManager::kRead || R.Major == IoManager::kWrite) {
+        auto& Parameters = Location.Parameters.Read; // the same as Write
+        Parameters.Length = R.Major == IoManager::kRead ? R.Out.Size : R.In.Size;
+        Parameters.ByteOffset.QuadPart = R.Offset;
+    } else {
+        return true;
+    }
+
+    // Without a program there are no user-mode addresses: copies stand for them, and the output is copied back.
+    bool Foreign = (R.In.Size && R.In.Host) || (R.Out.Size && R.Out.Host);
+    Entry.Out = R.Out;
+    if (Type == kBuffered) {
+        Entry.System = CopyIn(R.In, Entry.Blocks, R.Out.Size);
+        if (!Entry.System) return false;
+        Irp.AssociatedIrp.SystemBuffer = (void*)Entry.System;
+        Irp.UserBuffer = Foreign ? (void*)Entry.System : (void*)R.Out.Guest;
+        Irp.Flags = kBufferedIo | kDeallocateBuffer | (R.Out.Size ? kInputOperation : 0);
+        return true;
+    }
+    if (Control && Type == kDirect && R.In.Size) {
+        uint64_t Input = CopyIn(R.In, Entry.Blocks);
+        if (!Input) return false;
+        Irp.AssociatedIrp.SystemBuffer = (void*)Input;
+    }
+    // The buffer that is not copied: for reads and control requests the output, for writes the input.
+    auto& Raw = R.Major == IoManager::kWrite ? R.In : R.Out;
+    uint64_t Address = Raw.Guest;
+    if (Raw.Size && Raw.Host) {
+        Address = CopyIn(Raw, Entry.Blocks); // drivers can look at what the sender left in there
+        if (Control || R.Major == IoManager::kRead) Entry.System = Address;
+    }
+    if (Type == kDirect && Raw.Size) {
+        Entry.Mdl = CreateLockedMdl(Address, Raw.Size);
+        if (!Entry.Mdl) return false;
+        Irp.MdlAddress = (_MDL*)Entry.Mdl;
+    }
+    // Drivers that set neither flag for their device but use the system buffer get one with host memory only.
+    Irp.UserBuffer = (void*)Address;
+    if (!Control && Type == kNeither && Foreign) Irp.AssociatedIrp.SystemBuffer = (void*)Address;
+    if (Control && Type == kNeither)
+        Location.Parameters.DeviceIoControl.Type3InputBuffer = (void*)(R.In.Host && R.In.Size ? CopyIn(R.In, Entry.Blocks) : R.In.Guest);
+    return true;
+}
+
+} // namespace
+
+uint64_t IoManager::AllocateFileObject(uint64_t Device, const std::wstring& Name) {
+    size_t Bytes = Name.size() * sizeof(wchar_t);
+    uint64_t Address = UnicornMem::AllocateVariable(CurrentEngine(), sizeof(_FILE_OBJECT) + Bytes + sizeof(wchar_t), "FileObject");
+    auto File = (_FILE_OBJECT*)UnicornMem::UcToHost(Address);
+    if (!File) return 0;
+    File->Type = 5;
+    File->Size = (SHORT)sizeof(_FILE_OBJECT);
+    File->DeviceObject = (_DEVICE_OBJECT*)Device;
+    if (Bytes) {
+        memcpy(File + 1, Name.data(), Bytes);
+        File->FileName.Length = (USHORT)Bytes;
+        File->FileName.MaximumLength = (USHORT)(Bytes + sizeof(wchar_t));
+        File->FileName.Buffer = (PWSTR)(Address + sizeof(_FILE_OBJECT));
+    }
+    return Address;
+}
+
+IoManager::Result IoManager::Send(const Request& R, std::function<void(const Result&)> Later) {
+    DeviceTracker::CountRequest(R.Device);
+    uint64_t Top = R.Device; // requests go to what is attached to the device, if anything is
+    auto Device = (_DEVICE_OBJECT*)UnicornMem::UcToHost(Top);
+    while (auto Above = Device ? (_DEVICE_OBJECT*)UnicornMem::UcToHost((uint64_t)Device->AttachedDevice) : nullptr) {
+        Top = (uint64_t)Device->AttachedDevice;
+        Device = Above;
+    }
+    auto Driver = Device ? (_DRIVER_OBJECT*)UnicornMem::UcToHost((uint64_t)Device->DriverObject) : nullptr;
+    uint64_t Routine = Driver ? (uint64_t)Driver->MajorFunction[R.Major] : 0;
+    char What[64];
+    snprintf(What, sizeof(What), R.Major == kDeviceControl ? "%s 0x%08x" : "%s", NameOf(R.Major), R.Code);
+    if (!Routine) {
+        Logger::Log("{YEL}The driver has no dispatch routine for %s requests{RESET}\n", What);
+        return { kInvalidRequest };
+    }
+
+    int Locations = std::max<int>(Device->StackSize, 1);
+    auto Entry = std::make_shared<Sent>();
+    uint64_t Address = NewIrp(Locations, Entry->Blocks);
+    auto Irp = (_IRP*)UnicornMem::UcToHost(Address);
+    if (!Irp) return { kNoResources };
+    uint64_t LocationAddress = Address + sizeof(_IRP) + (Locations - 1) * sizeof(_IO_STACK_LOCATION);
+    auto Location = (_IO_STACK_LOCATION*)UnicornMem::UcToHost(LocationAddress);
+    Irp->RequestorMode = 1;
+    Irp->CurrentLocation = (CHAR)Locations;
+    Irp->Tail.Overlay.CurrentStackLocation = (_IO_STACK_LOCATION*)LocationAddress;
+    Irp->Tail.Overlay.Thread = (_ETHREAD*)UnicornThread::GetCurrentEthreadAddress();
+    Irp->Tail.Overlay.OriginalFileObject = (_FILE_OBJECT*)R.File;
+    Location->MajorFunction = R.Major;
+    Location->DeviceObject = (_DEVICE_OBJECT*)Top;
+    Location->FileObject = (_FILE_OBJECT*)R.File;
+    Entry->Pid = UnicornMem::Space();
+    if (!AddBuffers(R, Device->Flags, *Irp, *Location, *Entry)) return { STATUS_ACCESS_VIOLATION };
+    {
+        std::lock_guard Guard(Lock);
+        Requests[Address] = Entry;
+    }
+
+    Logger::Log("{CYN}Request %s: %u bytes in, up to %u out, IRP 0x%llx -> %s{RESET}\n", What, R.In.Size, R.Out.Size, Address,
+        UnicornEmu::DescribeAddress(Routine).c_str());
+    auto Thread = UnicornThread::CreateForCaller(Routine, { Top, Address, 0, 0 });
+    if (!Thread) {
+        Take(Address);
+        return { kNoResources };
+    }
+    auto Start = GetTickCount64();
+    while (WaitForSingleObject(Entry->Done, 10) != WAIT_OBJECT_0) {
+        bool Late = R.LimitSeconds && GetTickCount64() - Start > R.LimitSeconds * 1000ULL, Ending = !R.LimitSeconds && User::IsEnding();
+        if (Later && !Thread->Running) {
+            std::lock_guard Guard(Lock);
+            auto It = Requests.find(Address);
+            if (It == Requests.end()) continue; // it is being completed right now
+            It->second->Later = std::move(Later);
+            Logger::Log("{CYN}Request %s stays pending{RESET}\n", What);
+            return { kPending };
+        }
+        if (!(Late || Ending) || !Take(Address)) continue;
+        Logger::Log(
+            "{YEL}Request %s: %s{RESET}\n", What, Late ? "the driver did not complete it in time" : "the program ends before it is completed");
+        return Late ? Result{ Irp->IoStatus.Status, Irp->IoStatus.Information, true } : Result{ kCancelled };
+    }
+    Logger::Log("{CYN}Request %s: status 0x%08x, information 0x%llx{RESET}\n", What, (uint32_t)Entry->Result.Status, Entry->Result.Information);
+    return Entry->Result;
+}
+
+void IoManager::Complete(uint64_t Address) {
+    auto Irp = (_IRP*)UnicornMem::UcToHost(Address);
+    auto Entry = Irp ? Take(Address) : nullptr;
+    if (!Entry) return;
+    Entry->Result = { Irp->IoStatus.Status, Irp->IoStatus.Information };
+    UnicornMem::InSpace Space(Entry->Pid);
+    bool IsError = (uint32_t)Irp->IoStatus.Status >> 30 == 3;
+    uint64_t Size = std::min<uint64_t>(Irp->IoStatus.Information, Entry->Out.Size);
+    auto Source = IsError || !Size ? nullptr : UnicornMem::UcToHost(Entry->System);
+    if (Source && Entry->Out.Host) memcpy(Entry->Out.Host, Source, Size);
+    else if (Source) UnicornMem::Write(CurrentEngine(), Entry->Out.Guest, Source, Size);
+    if (Entry->Mdl) ReleaseMdl(Entry->Mdl);
+    ReturnBlocks(Entry->Blocks);
+    if (Entry->Later) Entry->Later(Entry->Result);
+    SetEvent(Entry->Done);
+}
+
+std::vector<std::pair<const char*, uint64_t>> IoManager::DispatchRoutines() {
     auto Driver = (_DRIVER_OBJECT*)UnicornMem::UcToHost(DRIVER_OBJ_BASE_UC);
     std::vector<std::pair<const char*, uint64_t>> Result;
-    for (UCHAR Major = 0; Driver && Major < 28; Major++)
-        if (uint64_t Routine = ReadDispatchRoutine(Driver, Major)) Result.push_back({ kNames[Major], Routine });
+    for (int Major = 0; Driver && Major < 28; Major++)
+        if (auto Routine = (uint64_t)Driver->MajorFunction[Major]) Result.push_back({ NameOf((uint8_t)Major), Routine });
     return Result;
 }
 
@@ -132,164 +282,4 @@ std::string IoManager::DispatchRoutinesJson() {
     }
     if (!Text.empty()) Logger::Log("{CYN}Dispatch routines: %s{RESET}\n", Text.c_str());
     return Routines.Str();
-}
-
-void CompletionMapInsert(uint64_t IrpUcAddr, HANDLE Event) {
-    std::lock_guard<std::mutex> Guard(CompletionLock);
-    CompletionMap[IrpUcAddr] = { Event, 0, 0, false };
-}
-
-void CompletionMapRemove(uint64_t IrpUcAddr) {
-    std::lock_guard<std::mutex> Guard(CompletionLock);
-    CompletionMap.erase(IrpUcAddr);
-}
-
-bool CompletionMapRead(uint64_t IrpUcAddr, NTSTATUS* OutStatus, ULONG_PTR* OutInfo) {
-    std::lock_guard<std::mutex> Guard(CompletionLock);
-    auto It = CompletionMap.find(IrpUcAddr);
-    if (It != CompletionMap.end() && It->second.Completed) {
-        *OutStatus = It->second.Status;
-        *OutInfo = It->second.Information;
-        return true;
-    }
-    return false;
-}
-
-static IoManager::DispatchResult DispatchSimpleIrpSeh(uint64_t DeviceObjUcAddr, uint64_t FileObjUcAddr, UCHAR MajorFunction) {
-    DeviceTracker::CountRequest(DeviceObjUcAddr);
-    IoManager::DispatchResult Result = {};
-    Result.Status = KEVLAR_STATUS_INTERNAL_ERROR;
-    Result.Information = 0;
-    Result.TimedOut = false;
-
-    auto DrvObjHost = (_DRIVER_OBJECT*)UnicornMem::UcToHost(DRIVER_OBJ_BASE_UC);
-    if (!DrvObjHost) {
-        Logger::Log("{RED}IoManager::DispatchSimple: cannot resolve DRIVER_OBJECT{RESET}\n");
-        Result.Status = (NTSTATUS)0xC0000001;
-        return Result;
-    }
-
-    uint64_t DispatchAddr = ReadDispatchRoutine(DrvObjHost, MajorFunction);
-    if (!DispatchAddr) {
-        Logger::Log("{YEL}IoManager::DispatchSimple MJ=0x%02x: no dispatch routine registered{RESET}\n", MajorFunction);
-        Result.Status = (NTSTATUS)0xC0000010;
-        return Result;
-    }
-
-    uint64_t IrpUcAddr = IoManager::AllocateIrp(UnicornEmu::PrimaryEngine, 1);
-    if (!IrpUcAddr) {
-        Result.Status = (NTSTATUS)0xC000009A;
-        return Result;
-    }
-
-    auto IrpHost = (_IRP*)UnicornMem::UcToHost(IrpUcAddr);
-    if (!IrpHost) {
-        IoManager::FreeIrp(IrpUcAddr);
-        Result.Status = KEVLAR_STATUS_INTERNAL_ERROR;
-        return Result;
-    }
-
-    uint64_t IoSlUcAddr = IrpUcAddr + sizeof(_IRP);
-    auto IoSlHost = (_IO_STACK_LOCATION*)UnicornMem::UcToHost(IoSlUcAddr);
-    if (!IoSlHost) {
-        IoManager::FreeIrp(IrpUcAddr);
-        Result.Status = KEVLAR_STATUS_INTERNAL_ERROR;
-        return Result;
-    }
-
-    IoSlHost->MajorFunction = MajorFunction;
-    IoSlHost->MinorFunction = 0;
-    IoSlHost->Flags = 0;
-    IoSlHost->Control = 0;
-    IoSlHost->DeviceObject = (_DEVICE_OBJECT*)DeviceObjUcAddr;
-    IoSlHost->FileObject = (_FILE_OBJECT*)FileObjUcAddr;
-
-    IrpHost->RequestorMode = 1;
-    IrpHost->CurrentLocation = 1;
-    IrpHost->Tail.Overlay.CurrentStackLocation = (_IO_STACK_LOCATION*)IoSlUcAddr;
-
-    HANDLE CompletionEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    if (!CompletionEvent) {
-        IoManager::FreeIrp(IrpUcAddr);
-        Result.Status = KEVLAR_STATUS_INTERNAL_ERROR;
-        return Result;
-    }
-
-    CompletionMapInsert(IrpUcAddr, CompletionEvent);
-
-    Logger::Log(
-        "{CYN}IoManager::Dispatch MJ=0x%02x -> 0x%llx DevObj=0x%llx IRP=0x%llx{RESET}\n", MajorFunction, DispatchAddr, DeviceObjUcAddr, IrpUcAddr);
-
-    ThreadContext* DispatchThread = UnicornThread::CreateForCaller(DispatchAddr, { DeviceObjUcAddr, IrpUcAddr, 0, 0 });
-
-    if (!DispatchThread) {
-        Logger::Log("{RED}IoManager::Dispatch MJ=0x%02x: failed to create dispatch thread{RESET}\n", MajorFunction);
-        CompletionMapRemove(IrpUcAddr);
-        CloseHandle(CompletionEvent);
-        IoManager::FreeIrp(IrpUcAddr);
-        Result.Status = KEVLAR_STATUS_INTERNAL_ERROR;
-        return Result;
-    }
-
-    DWORD WaitResult = WaitForSingleObject(CompletionEvent, 30000);
-
-    if (WaitResult == WAIT_TIMEOUT) {
-        Logger::Log("{YEL}IoManager::Dispatch MJ=0x%02x: timed out after 30s{RESET}\n", MajorFunction);
-
-        if (DispatchThread->Running) {
-            WaitForSingleObject(DispatchThread->HostThread, 5000);
-        }
-
-        auto FreshIrpHost = (_IRP*)UnicornMem::UcToHost(IrpUcAddr);
-        if (FreshIrpHost) {
-            Result.Status = FreshIrpHost->IoStatus.Status;
-            Result.Information = FreshIrpHost->IoStatus.Information;
-        }
-        Result.TimedOut = true;
-    } else {
-        NTSTATUS CompStatus = 0;
-        ULONG_PTR CompInfo = 0;
-        if (CompletionMapRead(IrpUcAddr, &CompStatus, &CompInfo)) {
-            Result.Status = CompStatus;
-            Result.Information = CompInfo;
-        } else {
-            auto FreshIrpHost = (_IRP*)UnicornMem::UcToHost(IrpUcAddr);
-            if (FreshIrpHost) {
-                Result.Status = FreshIrpHost->IoStatus.Status;
-                Result.Information = FreshIrpHost->IoStatus.Information;
-            }
-        }
-    }
-
-    CompletionMapRemove(IrpUcAddr);
-    CloseHandle(CompletionEvent);
-    IoManager::FreeIrp(IrpUcAddr);
-
-    Logger::Log("{CYN}IoManager::Dispatch MJ=0x%02x result: Status=0x%08x Info=0x%llx%s{RESET}\n", MajorFunction, Result.Status,
-        (uint64_t)Result.Information, Result.TimedOut ? " (TIMEOUT)" : "");
-
-    return Result;
-}
-
-static IoManager::DispatchResult DispatchSimpleIrp(uint64_t DeviceObjUcAddr, uint64_t FileObjUcAddr, UCHAR MajorFunction) {
-    __try {
-        return DispatchSimpleIrpSeh(DeviceObjUcAddr, FileObjUcAddr, MajorFunction);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        Logger::Log("{RED}IoManager::DispatchSimple MJ=0x%02x: exception 0x%08x{RESET}\n", MajorFunction, GetExceptionCode());
-        IoManager::DispatchResult Result = {};
-        Result.Status = KEVLAR_STATUS_INTERNAL_ERROR;
-        return Result;
-    }
-}
-
-IoManager::DispatchResult IoManager::DispatchCreate(uint64_t DeviceObjUcAddr, uint64_t FileObjUcAddr) {
-    return DispatchSimpleIrp(DeviceObjUcAddr, FileObjUcAddr, 0x00);
-}
-
-IoManager::DispatchResult IoManager::DispatchClose(uint64_t DeviceObjUcAddr, uint64_t FileObjUcAddr) {
-    return DispatchSimpleIrp(DeviceObjUcAddr, FileObjUcAddr, 0x02);
-}
-
-IoManager::DispatchResult IoManager::DispatchCleanup(uint64_t DeviceObjUcAddr, uint64_t FileObjUcAddr) {
-    return DispatchSimpleIrp(DeviceObjUcAddr, FileObjUcAddr, 0x12);
 }

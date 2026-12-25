@@ -235,6 +235,14 @@ bool UnicornMem::IsFree(uint64_t UcAddr, uint64_t Size) {
     return Next == Allocations.end() || Next->first - UcAddr >= Size;
 }
 
+uint64_t UnicornMem::FreeAfter(uint64_t UcAddr) {
+    std::shared_lock Guard(Lock);
+    auto Space = UserAllocations.find(CurrentSpace);
+    if (Space == UserAllocations.end()) return kUserEnd;
+    auto Next = Space->second.lower_bound(UcAddr);
+    return Next == Space->second.end() ? kUserEnd : Next->first;
+}
+
 uint64_t UnicornMem::Reserve(uint64_t Size) {
     std::unique_lock Guard(Lock);
     uint64_t Address = NextPoolAddr;

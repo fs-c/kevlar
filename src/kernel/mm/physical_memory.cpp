@@ -49,8 +49,7 @@ struct Page {
 };
 
 struct View {
-    uint64_t Pages;
-    uint64_t FirstPa;
+    std::vector<uint64_t> Pages;   // physical addresses
     std::vector<uint64_t> Sources; // the first virtual address of each page; 0 for device pages
 };
 
@@ -199,8 +198,9 @@ uint64_t PhysicalMemory::FromVirtual(uint64_t Va) {
         auto It = Views.upper_bound(Va);
         if (It == Views.begin()) return 0;
         --It;
-        if (Va - It->first >= It->second.Pages * kPage || It->second.Sources[(Va - It->first) / kPage]) return 0;
-        return It->second.FirstPa + (Va - It->first);
+        uint64_t Index = (Va - It->first) / kPage;
+        if (Index >= It->second.Pages.size() || It->second.Sources[Index]) return 0;
+        return It->second.Pages[Index] + (Va & ~kPageMask);
     }
     if (auto It = ByHost.find((uintptr_t)Host); It != ByHost.end()) return It->second + Offset;
     uint64_t Pa = AllocatePage();
@@ -255,10 +255,17 @@ bool PhysicalMemory::AssignContiguous(uint64_t Va, uint64_t Size, uint64_t Lowes
 uint64_t PhysicalMemory::MapView(uc_engine* Uc, uint64_t Pa, uint64_t Size, const char* Api) {
     uint64_t First = Pa & kPageMask, Count = ((Pa & ~kPageMask) + std::max<uint64_t>(Size, 1) + kPage - 1) / kPage;
     if (Count > 0x40000) return 0; // 1 GB
-    std::vector<uint8_t*> Hosts;   // null for device pages
-    View Mapped = { Count, First, {} };
-    for (uint64_t I = 0; I < Count; I++) {
-        uint64_t Pa = First + I * kPage;
+    std::vector<uint64_t> Pages;
+    for (uint64_t I = 0; I < Count; I++) Pages.push_back(First + I * kPage);
+    uint64_t Base = MapPages(Uc, Pages, Api);
+    return Base ? Base + (Pa & ~kPageMask) : 0;
+}
+
+uint64_t PhysicalMemory::MapPages(uc_engine* Uc, const std::vector<uint64_t>& Pages, const char* Api) {
+    uint64_t Count = Pages.size();
+    std::vector<uint8_t*> Hosts; // null for device pages
+    View Mapped = { Pages, {} };
+    for (uint64_t Pa : Pages) {
         if (!IsRam(Pa) && IsDevicePage(Pa)) {
             Hosts.push_back(nullptr);
             Mapped.Sources.push_back(0);
@@ -268,7 +275,7 @@ uint64_t PhysicalMemory::MapView(uc_engine* Uc, uint64_t Pa, uint64_t Size, cons
         auto Host = HostOf(Pa, Api);
         if (!Host) return 0;
         Hosts.push_back(Host);
-        Mapped.Sources.push_back(Pages[Pa].Va);
+        Mapped.Sources.push_back(::Pages[Pa].Va);
     }
     uint64_t Base = UnicornMem::Reserve(Count * kPage);
     // Host memory that is consecutive is mapped as one region, and so is device memory.
@@ -279,8 +286,8 @@ uint64_t PhysicalMemory::MapView(uc_engine* Uc, uint64_t Pa, uint64_t Size, cons
             while (I + Run < Count && Hosts[I + Run] == Hosts[I] + Run * kPage) Run++;
             Ok = UnicornMem::MapAlias(Uc, Base + I * kPage, Hosts[I], Run * kPage, "PhysicalView");
         } else {
-            while (I + Run < Count && !Hosts[I + Run]) Run++;
-            auto Range = new DeviceRange{ First + I * kPage }; // engines that mapped it keep it
+            while (I + Run < Count && !Hosts[I + Run] && Pages[I + Run] == Pages[I] + Run * kPage) Run++;
+            auto Range = new DeviceRange{ Pages[I] }; // engines that mapped it keep it
             Ok = UnicornMem::MapMmio(Uc, Base + I * kPage, Run * kPage, OnDeviceRead, OnDeviceWrite, Range, "DeviceView");
         }
         if (!Ok) {
@@ -291,7 +298,7 @@ uint64_t PhysicalMemory::MapView(uc_engine* Uc, uint64_t Pa, uint64_t Size, cons
     }
     std::lock_guard Guard(Lock);
     Views[Base] = std::move(Mapped);
-    return Base + (Pa & ~kPageMask);
+    return Base;
 }
 
 bool PhysicalMemory::UnmapView(uc_engine* Uc, uint64_t Va) {
@@ -302,12 +309,12 @@ bool PhysicalMemory::UnmapView(uc_engine* Uc, uint64_t Va) {
         auto It = Views.upper_bound(Va);
         if (It == Views.begin()) return false;
         --It;
-        if (Va - It->first >= It->second.Pages * kPage) return false;
+        if (Va - It->first >= It->second.Pages.size() * kPage) return false;
         Base = It->first;
         Removed = std::move(It->second);
         Views.erase(It);
     }
-    UnicornMem::UnmapAlias(Uc, Base, Removed.Pages * kPage);
+    UnicornMem::UnmapAlias(Uc, Base, Removed.Pages.size() * kPage);
     // Unicorn does not see writes through other addresses: code it translated from these pages
     // must be translated again. Other engines can still run the old code.
     for (uint64_t Source : Removed.Sources)

@@ -442,6 +442,13 @@ void NtoskrnlProvider::Initialize() {
     Provider::AddFuncImpl("ObReferenceObjectByName", h_ObReferenceObjectByName);
     Provider::AddFuncImpl("KeStackAttachProcess", h_KeStackAttachProcess);
     Provider::AddFuncImpl("KeUnstackDetachProcess", h_KeUnstackDetachProcess);
+    Provider::AddFuncImpl("KeAttachProcess", h_KeAttachProcess);
+    Provider::AddFuncImpl("KeDetachProcess", h_KeDetachProcess);
+    Provider::AddFuncImpl("KeIsAttachedProcess", h_KeIsAttachedProcess);
+    Provider::AddFuncImpl("ZwOpenProcess", h_ZwOpenProcess);
+    Provider::AddFuncImpl("NtOpenProcess", h_ZwOpenProcess);
+    Provider::AddFuncImpl("PsGetThreadTeb", h_PsGetThreadTeb);
+    Provider::AddFuncImpl("PsGetCurrentThreadTeb", h_PsGetCurrentThreadTeb);
     Provider::AddFuncImpl("KeInitializeApc", h_KeInitializeApc);
     Provider::AddFuncImpl("KeInsertQueueApc", h_KeInsertQueueApc);
     Provider::AddFuncImpl("KeTestAlertThread", h_KeTestAlertThread);

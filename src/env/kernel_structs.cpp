@@ -68,6 +68,7 @@ static void PopulateThread() {
 static void PopulateProcess() {
     auto& Process = FakeSystemProcess;
     memset((void*)&Process, 0, sizeof(Process));
+    Process.ExitStatus = 0x103;                                           // STATUS_PENDING: it runs
     Process.Pcb.Header.Type = 3;                                          // ProcessObject
     Process.Pcb.Header.Size = (UCHAR)(sizeof(_KPROCESS) / sizeof(ULONG)); // the low byte, as the field has one
     InitListHead(Process.Pcb.Header.WaitListHead, EPROCESS_BASE_UC + offsetof(_EPROCESS, Pcb.Header.WaitListHead));

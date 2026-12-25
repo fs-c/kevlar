@@ -3,6 +3,7 @@
 #include "kernel/mm/mm_virtual.h"
 #include "kernel/mm/mm_pool.h"
 #include "kernel/mm/physical_memory.h"
+#include "kernel/mm/process_memory.h"
 #include "pe/pe_file.h"
 #include <unordered_map>
 #include <mutex>
@@ -89,12 +90,15 @@ NTSTATUS h_MmUnmapViewOfSection(void* Process, void* BaseAddress) {
 
 NTSTATUS h_MmCopyVirtualMemory(void* SourceProcess, void* SourceAddress, void* TargetProcess, void* TargetAddress, uint64_t BufferSize,
     uint8_t PreviousMode, uint64_t* ReturnSize) {
-    Logger::Log("{BLU}\tMmCopyVirtualMemory: src=%p dst=%p size=%llu{RESET}\n", SourceAddress, TargetAddress, BufferSize);
-    if (ReturnSize) {
-        auto HostRet = UcPtr(ReturnSize);
-        *HostRet = 0;
-    }
-    return 0xC0000005;
+    auto IdOf = [](void* Process) { return (uint64_t)UcPtr((_EPROCESS*)Process)->UniqueProcessId; };
+    uint64_t From = IdOf(SourceProcess), To = IdOf(TargetProcess), Copied = 0;
+    bool Kernel = !UnicornMem::IsUserAddress((uint64_t)SourceAddress) || !UnicornMem::IsUserAddress((uint64_t)TargetAddress);
+    NTSTATUS Status = PreviousMode && Kernel ? STATUS_ACCESS_VIOLATION
+                                             : ProcessMemory::Copy(From, (uint64_t)SourceAddress, To, (uint64_t)TargetAddress, BufferSize, Copied);
+    if (auto Host = UcPtr(ReturnSize)) *Host = Copied;
+    Logger::Log("{BLU}\tMmCopyVirtualMemory: process %llu %p -> process %llu %p, size=%llu -> %08x{RESET}\n", From, SourceAddress, To, TargetAddress,
+        BufferSize, Status);
+    return Status;
 }
 
 PVOID h_MmGetVirtualForPhysical(uint64_t PhysicalAddress) {

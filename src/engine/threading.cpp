@@ -186,6 +186,7 @@ static void FillKpcr(ThreadContext* Ctx) {
     memset(Host, 0, kKpcrSize);
     if (Ctx->User) {
         User::FillTeb(*Ctx);
+        Ctx->EthreadHostPtr->Tcb.Teb = (void*)Ctx->KpcrAddr;
         uc_reg_write(Ctx->Engine, UC_X86_REG_GS_BASE, &Ctx->KpcrAddr);
         return;
     }

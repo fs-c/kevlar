@@ -38,6 +38,9 @@ bool AssignContiguous(uint64_t Va, uint64_t Size, uint64_t Lowest, uint64_t High
 // Writes there change the memory at its other addresses at once. Code that the guest runs
 // from such memory is translated again when the view is unmapped (in the engine of Uc).
 uint64_t MapView(uc_engine* Uc, uint64_t Pa, uint64_t Size, const char* Api);
+// The same for single pages, given by their physical addresses, one after the other. Returns the
+// address of the first one.
+uint64_t MapPages(uc_engine* Uc, const std::vector<uint64_t>& Pages, const char* Api);
 // False if Va is not in a view.
 bool UnmapView(uc_engine* Uc, uint64_t Va);
 

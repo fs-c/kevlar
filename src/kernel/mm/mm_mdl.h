@@ -2,6 +2,11 @@
 // Memory descriptor lists: probing, locking and mapping them.
 #include "nt/common.h"
 
+// For requests with direct I/O: an MDL of locked memory at Va, in the current process. 0 if there is no such memory.
+uint64_t CreateLockedMdl(uint64_t Va, uint32_t Length);
+// Unlocks, unmaps and frees it.
+void ReleaseMdl(uint64_t Mdl);
+
 PMDL NTAPI h_IoAllocateMdl(IN PVOID VirtualAddress, IN ULONG Length, IN BOOLEAN SecondaryBuffer, IN BOOLEAN ChargeQuota, IN _IRP* Irp);
 void h_IoFreeMdl(PMDL Mdl);
 void h_MmProbeAndLockPages(PMDL Mdl, uint32_t AccessMode, uint32_t Operation);

@@ -7,6 +7,8 @@
 #include "kernel/ob/ob_directory.h"
 #include "kernel/io/flt_manager.h"
 #include "kernel/io/io_device.h"
+#include "kernel/ps/ps_process.h"
+#include "user/handlers.h"
 #include <unordered_map>
 #include <mutex>
 
@@ -51,9 +53,16 @@ NTSTATUS h_ObOpenObjectByPointer(PVOID Object, ULONG HandleAttributes, PVOID Pas
 }
 
 uint64_t ObjectFromHandle(HANDLE Handle) {
-    std::lock_guard<std::mutex> Lk(DriverHandleLock);
-    auto It = DriverHandles.find((uint64_t)(uintptr_t)Handle);
-    return It == DriverHandles.end() ? 0 : It->second;
+    {
+        std::lock_guard<std::mutex> Lk(DriverHandleLock);
+        auto It = DriverHandles.find((uint64_t)(uintptr_t)Handle);
+        if (It != DriverHandles.end()) return It->second;
+    }
+    auto Object = User::Current() ? User::FindObject(Handle) : nullptr;
+    if (!Object) return 0;
+    if (Object->Type == User::Object::Kind::Process) return GetProcessObject(Object->Pid);
+    if (Object->Type == User::Object::Kind::Thread) return GetThreadObject(Object->Tid);
+    return Object->File;
 }
 
 bool CloseObjectHandle(HANDLE Handle) {

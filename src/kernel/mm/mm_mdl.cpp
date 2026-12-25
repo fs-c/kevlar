@@ -1,6 +1,7 @@
 #include "nt/common.h"
 #include "kernel/mm/mm_mdl.h"
 #include "kernel/mm/physical_memory.h"
+#include "kernel/ps/ps_process.h"
 
 #define ADDRESS_AND_SIZE_TO_SPAN_PAGES(_Va, _Size) ((ULONG)((((ULONG_PTR)(_Va) & (PAGE_SIZE - 1)) + (_Size) + (PAGE_SIZE - 1)) >> PAGE_SHIFT))
 
@@ -88,22 +89,38 @@ static void FillPfnArray(MDL* HostMdl) {
         Pfns[I] = PhysicalMemory::FromVirtual((uint64_t)HostMdl->StartVa + I * PAGE_SIZE) >> PAGE_SHIFT;
 }
 
-void h_MmProbeAndLockPages(PMDL Mdl, uint32_t AccessMode, uint32_t Operation) {
-    auto HostMdl = UcPtr(Mdl);
-    for (uint64_t Page = (uint64_t)HostMdl->StartVa; Page < (uint64_t)HostMdl->StartVa + HostMdl->ByteOffset + HostMdl->ByteCount;
-        Page += PAGE_SIZE) {
-        if (!PhysicalMemory::FromVirtual(Page)) {
-            UnicornEmu::RaiseFromHandler((uint32_t)STATUS_ACCESS_VIOLATION);
-            return;
-        }
-    }
+// False if part of the memory is not there. User-mode memory is that of the current process, which
+// the MDL keeps.
+static bool LockPages(MDL* HostMdl) {
+    for (uint64_t Page = (uint64_t)HostMdl->StartVa; Page < (uint64_t)HostMdl->StartVa + HostMdl->ByteOffset + HostMdl->ByteCount; Page += PAGE_SIZE)
+        if (!PhysicalMemory::FromVirtual(Page)) return false;
     FillPfnArray(HostMdl);
     HostMdl->MdlFlags |= MDL_PAGES_LOCKED;
+    if (UnicornMem::IsUserAddress((uint64_t)HostMdl->StartVa)) HostMdl->Process = (_EPROCESS*)GetProcessObject(UnicornMem::Space());
+    return true;
+}
+
+void h_MmProbeAndLockPages(PMDL Mdl, uint32_t AccessMode, uint32_t Operation) {
+    if (!LockPages(UcPtr(Mdl))) UnicornEmu::RaiseFromHandler((uint32_t)STATUS_ACCESS_VIOLATION);
 }
 
 void h_MmUnlockPages(PMDL Mdl) {
     auto HostMdl = UcPtr(Mdl);
+    if (HostMdl->MdlFlags & MDL_MAPPED_TO_SYSTEM_VA) h_MmUnmapLockedPages(HostMdl->MappedSystemVa, Mdl);
     HostMdl->MdlFlags &= ~MDL_PAGES_LOCKED;
+    HostMdl->Process = nullptr;
+}
+
+uint64_t CreateLockedMdl(uint64_t Va, uint32_t Length) {
+    auto Mdl = h_IoAllocateMdl((PVOID)Va, Length, FALSE, FALSE, nullptr);
+    if (Mdl && LockPages(UcPtr(Mdl))) return (uint64_t)Mdl;
+    if (Mdl) h_IoFreeMdl(Mdl);
+    return 0;
+}
+
+void ReleaseMdl(uint64_t Mdl) {
+    h_MmUnlockPages((PMDL)Mdl);
+    h_IoFreeMdl((PMDL)Mdl);
 }
 
 void h_MmBuildMdlForNonPagedPool(PMDL Mdl) {
@@ -113,15 +130,21 @@ void h_MmBuildMdlForNonPagedPool(PMDL Mdl) {
     HostMdl->MdlFlags |= MDL_SOURCE_IS_NONPAGED_POOL;
 }
 
-// Kernel-mode mappings are the memory's own addresses, which have the same physical pages and
-// let Unicorn notice changes to code. User-mode mappings map the same host memory in user space.
+// Kernel-mode mappings of kernel memory are its own addresses, which have the same physical pages
+// and let Unicorn notice changes to code. Those of a program's memory are new addresses, as its own
+// ones mean something else in other processes. User-mode mappings map the same host memory in user space.
 PVOID h_MmMapLockedPagesSpecifyCache(
     PMDL Mdl, uint32_t AccessMode, uint32_t CacheType, PVOID RequestedAddress, ULONG BugCheckOnFailure, uint32_t Priority) {
     auto HostMdl = UcPtr(Mdl);
     uint64_t KernelVa = (uint64_t)HostMdl->StartVa + HostMdl->ByteOffset;
 
     if (AccessMode == 1) {
-        void* HostBuf = UnicornMem::UcToHost((uint64_t)HostMdl->StartVa);
+        uint64_t Base, Size, Offset;
+        void* HostBuf = nullptr;
+        if (UnicornMem::FindAllocation((uint64_t)HostMdl->StartVa, Base, HostBuf, Size)) {
+            Offset = (uint64_t)HostMdl->StartVa - Base;
+            HostBuf = HostMdl->ByteOffset + (uint64_t)HostMdl->ByteCount <= Size - Offset ? (uint8_t*)HostBuf + Offset : nullptr;
+        }
         if (!HostBuf) {
             Logger::Log("{RED}MmMapLockedPagesSpecifyCache: cannot resolve host ptr for StartVa=0x%llx{RESET}\n", (uint64_t)HostMdl->StartVa);
             return nullptr;
@@ -143,6 +166,16 @@ PVOID h_MmMapLockedPagesSpecifyCache(
         return (PVOID)(UsermodeAddr + HostMdl->ByteOffset);
     }
 
+    if (HostMdl->MdlFlags & MDL_MAPPED_TO_SYSTEM_VA) return HostMdl->MappedSystemVa;
+    if (UnicornMem::IsUserAddress(KernelVa)) {
+        if (!(HostMdl->MdlFlags & MDL_PAGES_LOCKED)) FillPfnArray(HostMdl);
+        std::vector<uint64_t> Pages(ADDRESS_AND_SIZE_TO_SPAN_PAGES(HostMdl->ByteOffset, HostMdl->ByteCount));
+        auto Pfns = UcBuffer((PpfnNumber)(Mdl + 1), Pages.size() * sizeof(PfnNumber));
+        for (size_t I = 0; I < Pages.size(); I++) Pages[I] = Pfns[I] << PAGE_SHIFT;
+        uint64_t Base = PhysicalMemory::MapPages(CurrentEngine(), Pages, "MmMapLockedPagesSpecifyCache");
+        if (!Base) return nullptr;
+        KernelVa = Base + HostMdl->ByteOffset;
+    }
     HostMdl->MappedSystemVa = (PVOID)KernelVa;
     HostMdl->MdlFlags |= MDL_MAPPED_TO_SYSTEM_VA;
     return (PVOID)KernelVa;
@@ -151,7 +184,7 @@ PVOID h_MmMapLockedPagesSpecifyCache(
 void h_MmUnmapLockedPages(PVOID BaseAddress, PMDL Mdl) {
     uint64_t Addr = (uint64_t)BaseAddress;
 
-    if (Addr < 0x7FFFFFFEFFFFULL && Addr >= USERMODE_MAPPING_BASE) {
+    if (UnicornMem::IsUserAddress(Addr)) {
         UnicornMem::FreeUsermode(CurrentEngine(), Addr);
 
         {
@@ -161,6 +194,7 @@ void h_MmUnmapLockedPages(PVOID BaseAddress, PMDL Mdl) {
 
         Logger::Log("{GRN}MmUnmapLockedPages: unmapped usermode 0x%llx{RESET}\n", Addr);
     } else if (auto HostMdl = UcPtr(Mdl)) {
+        if (PhysicalMemory::UnmapView(CurrentEngine(), Addr)) HostMdl->MappedSystemVa = nullptr;
         HostMdl->MdlFlags &= ~MDL_MAPPED_TO_SYSTEM_VA;
     }
 }

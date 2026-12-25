@@ -194,61 +194,9 @@ NTSTATUS h_IoWMIOpenBlock(LPCGUID Guid, ULONG DesiredAccess, PVOID* DataBlockObj
 
 NTSTATUS h_IoWMIQueryAllData(PVOID DataBlockObject, PULONG InOutBufferSize, PVOID OutBuffer) { return STATUS_SUCCESS; }
 
-// Copies buffered output back, fills in the I/O status and wakes the waiter. Drivers cannot build
-// IRPs here (IoAllocateIrp is not provided), so IRPs come from IoManager, which sets no
-// completion routines, and none are called.
-void h_IofCompleteRequest(void* Pirp, CHAR Boost) {
-    __try {
-        uint64_t IrpUcAddr = (uint64_t)Pirp;
-        auto HostIrp = (_IRP*)UcPtr((_IRP*)Pirp);
-        if (!HostIrp) return;
-
-        Logger::Log("{GRY}IofCompleteRequest: IRP=0x%llx Status=0x%08x Info=%llu{RESET}\n", IrpUcAddr, HostIrp->IoStatus.Status,
-            HostIrp->IoStatus.Information);
-
-#define IRP_BUFFERED_IO 0x00000010
-#define IRP_INPUT_OPERATION 0x00000040
-
-        if ((HostIrp->Flags & IRP_BUFFERED_IO) && (HostIrp->Flags & IRP_INPUT_OPERATION) && HostIrp->IoStatus.Information > 0) {
-            size_t Size = HostIrp->IoStatus.Information;
-            auto SysBuf = UcBuffer((void*)HostIrp->AssociatedIrp.SystemBuffer, Size);
-            auto UserBuf = UcBuffer(HostIrp->UserBuffer, Size);
-            if (SysBuf && UserBuf && SysBuf != UserBuf) {
-                __try {
-                    memcpy(UserBuf, SysBuf, Size);
-                } __except (EXCEPTION_EXECUTE_HANDLER) {
-                    Logger::Log("{RED}IofCompleteRequest: exception copying SystemBuffer->UserBuffer{RESET}\n");
-                }
-            }
-        }
-
-        if (HostIrp->UserIosb) {
-            __try {
-                auto HostUserIosb = (_IO_STATUS_BLOCK*)UcPtr((_IO_STATUS_BLOCK*)HostIrp->UserIosb);
-                if (HostUserIosb) {
-                    HostUserIosb->Status = HostIrp->IoStatus.Status;
-                    HostUserIosb->Information = HostIrp->IoStatus.Information;
-                }
-            } __except (EXCEPTION_EXECUTE_HANDLER) {
-                Logger::Log("{RED}IofCompleteRequest: exception writing UserIosb{RESET}\n");
-            }
-        }
-
-        if (HostIrp->UserEvent) {
-            __try {
-                auto EventUcAddr = (uintptr_t)HostIrp->UserEvent;
-                auto HEvent = HandleManager::GetHandle(EventUcAddr);
-                if (HEvent) SetEvent((HANDLE)HEvent);
-            } __except (EXCEPTION_EXECUTE_HANDLER) {
-                Logger::Log("{RED}IofCompleteRequest: exception signaling UserEvent{RESET}\n");
-            }
-        }
-
-        IoManager::SignalCompletion(IrpUcAddr, HostIrp->IoStatus.Status, HostIrp->IoStatus.Information);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        Logger::Log("{RED}IofCompleteRequest: outer exception 0x%08x{RESET}\n", GetExceptionCode());
-    }
-}
+// Drivers cannot build IRPs here (IoAllocateIrp is not provided), so IRPs come from IoManager,
+// which sets no completion routines, and none are called.
+void h_IofCompleteRequest(void* Irp, CHAR Boost) { IoManager::Complete((uint64_t)Irp); }
 
 NTSTATUS h_IoGetDeviceInterfaces(const GUID* InterfaceClassGuid, _DEVICE_OBJECT* PhysicalDeviceObject, ULONG Flags, wchar_t** SymbolicLinkList) {
     GUID LocalGuid = {};

@@ -2,6 +2,8 @@
 #include "kernel/nt/nt_memory.h"
 #include "engine/gaps.h"
 #include "kernel/mm/physical_memory.h"
+#include "kernel/mm/process_memory.h"
+#include "kernel/ps/ps_process.h"
 
 #include <algorithm>
 #include <map>
@@ -171,56 +173,61 @@ NTSTATUS h_ZwFlushInstructionCache(HANDLE ProcessHandle, void* BaseAddress, uint
     return STATUS_SUCCESS;
 }
 
-// There is one address space. Memory allocated in any process is mapped in user space there.
 NTSTATUS h_ZwAllocateVirtualMemory(
     HANDLE ProcessHandle, PVOID* BaseAddress, uint64_t ZeroBits, uint64_t* RegionSize, ULONG AllocationType, ULONG Protect) {
-    auto HostBase = UcPtr(BaseAddress);
+    auto HostBase = UcPtr((uint64_t*)BaseAddress);
     auto HostSize = UcPtr(RegionSize);
-    if (!HostBase || !HostSize || !*HostSize || *HostSize > 0x40000000) return STATUS_INVALID_PARAMETER;
-    if (*HostBase && UnicornMem::IsTracked((uint64_t)*HostBase)) return STATUS_SUCCESS; // commits a reserved region
-
-    uint64_t Size = PAGE_ALIGN_UP(*HostSize);
-    void* Memory = _aligned_malloc(Size, 0x1000);
-    if (!Memory) return STATUS_NO_MEMORY;
-    memset(Memory, 0, Size);
-    uint64_t Address = UnicornMem::AllocateUsermode(CurrentEngine(), Size, Memory);
-    if (!Address) {
-        _aligned_free(Memory);
-        return STATUS_NO_MEMORY;
+    uint64_t Pid = ProcessIdFromHandle(ProcessHandle), Base = HostBase ? *HostBase : 0, Size = HostSize ? *HostSize : 0;
+    if (!HostBase || !HostSize) return STATUS_ACCESS_VIOLATION;
+    if (!Pid) return STATUS_INVALID_HANDLE;
+    NTSTATUS Status;
+    {
+        UnicornMem::InSpace Space(Pid);
+        Status = ProcessMemory::Allocate(Base, Size, AllocationType);
     }
-    if (*HostBase) Gaps::Report(Gaps::Kind::Ignored, "ZwAllocateVirtualMemory base address", Gaps::Text("requested %p", *HostBase));
-    *HostBase = (PVOID)Address;
-    *HostSize = Size;
-    Logger::Log("{BLU}\tZwAllocateVirtualMemory: handle=%p size=0x%llx type=%08x protect=%08x -> 0x%llx{RESET}\n", ProcessHandle, Size,
-        AllocationType, Protect, Address);
-    return STATUS_SUCCESS;
+    if (Status == STATUS_SUCCESS) {
+        *HostBase = Base;
+        *HostSize = Size;
+    }
+    Logger::Log("{BLU}\tZwAllocateVirtualMemory: process %llu, size=0x%llx type=%08x protect=%08x -> %08x, 0x%llx{RESET}\n", Pid, Size,
+        AllocationType, Protect, Status, Base);
+    return Status;
 }
 
 NTSTATUS h_ZwFreeVirtualMemory(HANDLE ProcessHandle, PVOID* BaseAddress, uint64_t* RegionSize, ULONG FreeType) {
-    auto HostBase = UcPtr(BaseAddress);
-    Logger::Log("{BLU}\tZwFreeVirtualMemory: handle=%p base=%p type=%08x{RESET}\n", ProcessHandle, HostBase ? *HostBase : nullptr, FreeType);
-    return STATUS_SUCCESS;
-}
-
-static NTSTATUS CopyGuestMemory(void* Target, void* Source, uint64_t Size, uint64_t* Copied) {
-    constexpr NTSTATUS kPartialCopy = (NTSTATUS)0x8000000D;
-    std::vector<uint8_t> Data(std::min<uint64_t>(Size, 0x10000000));
-    auto Uc = CurrentEngine();
-    bool Ok = Data.size() == Size && UnicornMem::Read(Uc, (uint64_t)Source, Data.data(), Size) &&
-              UnicornMem::Write(Uc, (uint64_t)Target, Data.data(), Size);
-    if (auto Host = UcPtr(Copied)) *Host = Ok ? Size : 0;
-    return Ok ? STATUS_SUCCESS : kPartialCopy;
+    auto HostBase = UcPtr((uint64_t*)BaseAddress);
+    auto HostSize = UcPtr(RegionSize);
+    uint64_t Pid = ProcessIdFromHandle(ProcessHandle), Base = HostBase ? *HostBase : 0, Size = HostSize ? *HostSize : 0;
+    if (!HostBase || !HostSize) return STATUS_ACCESS_VIOLATION;
+    if (!Pid) return STATUS_INVALID_HANDLE;
+    NTSTATUS Status;
+    {
+        UnicornMem::InSpace Space(Pid);
+        Status = ProcessMemory::Free(Base, Size, FreeType);
+    }
+    if (Status == STATUS_SUCCESS) {
+        *HostBase = Base;
+        *HostSize = Size;
+    }
+    Logger::Log("{BLU}\tZwFreeVirtualMemory: process %llu, base=0x%llx type=%08x -> %08x{RESET}\n", Pid, Base, FreeType, Status);
+    return Status;
 }
 
 NTSTATUS h_ZwReadVirtualMemory(HANDLE ProcessHandle, void* BaseAddress, void* Buffer, uint64_t BufferSize, uint64_t* NumberOfBytesRead) {
-    NTSTATUS Status = CopyGuestMemory(Buffer, BaseAddress, BufferSize, NumberOfBytesRead);
-    Logger::Log("{BLU}\tZwReadVirtualMemory: handle=%p base=%p size=%llu -> %08x{RESET}\n", ProcessHandle, BaseAddress, BufferSize, Status);
+    uint64_t Pid = ProcessIdFromHandle(ProcessHandle), Copied = 0;
+    NTSTATUS Status =
+        Pid ? ProcessMemory::Copy(Pid, (uint64_t)BaseAddress, UnicornMem::Space(), (uint64_t)Buffer, BufferSize, Copied) : STATUS_INVALID_HANDLE;
+    if (auto Host = UcPtr(NumberOfBytesRead)) *Host = Copied;
+    Logger::Log("{BLU}\tZwReadVirtualMemory: process %llu, base=%p size=%llu -> %08x{RESET}\n", Pid, BaseAddress, BufferSize, Status);
     return Status;
 }
 
 NTSTATUS h_ZwWriteVirtualMemory(HANDLE ProcessHandle, void* BaseAddress, void* Buffer, uint64_t BufferSize, uint64_t* NumberOfBytesWritten) {
-    NTSTATUS Status = CopyGuestMemory(BaseAddress, Buffer, BufferSize, NumberOfBytesWritten);
-    Logger::Log("{BLU}\tZwWriteVirtualMemory: handle=%p base=%p size=%llu -> %08x{RESET}\n", ProcessHandle, BaseAddress, BufferSize, Status);
+    uint64_t Pid = ProcessIdFromHandle(ProcessHandle), Copied = 0;
+    NTSTATUS Status =
+        Pid ? ProcessMemory::Copy(UnicornMem::Space(), (uint64_t)Buffer, Pid, (uint64_t)BaseAddress, BufferSize, Copied) : STATUS_INVALID_HANDLE;
+    if (auto Host = UcPtr(NumberOfBytesWritten)) *Host = Copied;
+    Logger::Log("{BLU}\tZwWriteVirtualMemory: process %llu, base=%p size=%llu -> %08x{RESET}\n", Pid, BaseAddress, BufferSize, Status);
     return Status;
 }
 

@@ -5,6 +5,8 @@
 #include "env/process_table.h"
 #include "env/virtual_fs.h"
 #include "kernel/callbacks.h"
+#include "kernel/io/io_manager.h"
+#include "kernel/mm/process_memory.h"
 #include "kernel/nt/nt_file.h"
 #include "kernel/ps/ps_process.h"
 #include "user/handlers.h"
@@ -32,8 +34,19 @@ std::shared_ptr<User::Object> User::FindObject(HANDLE Handle) {
     return It == Objects.end() ? nullptr : It->second;
 }
 bool User::CloseObject(HANDLE Handle) {
-    std::lock_guard Guard(ObjectLock);
-    return Objects.erase((uint64_t)Handle) > 0;
+    std::shared_ptr<Object> Closed;
+    {
+        std::lock_guard Guard(ObjectLock);
+        auto It = Objects.find((uint64_t)Handle);
+        if (It == Objects.end()) return false;
+        Closed = std::move(It->second);
+        Objects.erase(It);
+    }
+    if (Closed->Type == Object::Kind::Device) {
+        IoManager::Send({ .Device = Closed->Device, .File = Closed->File, .Major = IoManager::kCleanup });
+        IoManager::Send({ .Device = Closed->Device, .File = Closed->File, .Major = IoManager::kClose });
+    }
+    return true;
 }
 
 uint64_t User::ProcessOf(HANDLE Handle) {
@@ -57,6 +70,11 @@ uint32_t User::ErrorOf(NTSTATUS Status) {
     switch ((uint32_t)Status) {
     case 0x00000000: return 0;
     case 0x00000103: return 997;
+    case 0xC0000001: return 31;
+    case 0xC0000002: return 1;
+    case 0xC0000005: return 998;
+    case 0xC0000017: return 8;
+    case 0xC0000018: return 487;
     case 0xC0000034: return 2;
     case 0xC000003A: return 3;
     case 0xC0000022: return 5;
@@ -66,7 +84,15 @@ uint32_t User::ErrorOf(NTSTATUS Status) {
     case 0xC0000010: return 1;
     case 0xC0000023: return 122;
     case 0xC0000035: return 183;
+    case 0xC000009A: return 1450;
+    case 0xC000009F: return 487;
+    case 0xC00000A0: return 487;
+    case 0xC00000A3: return 21;
+    case 0xC00000B5: return 121;
     case 0xC00000BB: return 50;
+    case 0xC0000120: return 995;
+    case 0x80000005: return 234;
+    case 0x8000000D: return 299;
     default: return 317; // ERROR_MR_MID_NOT_FOUND, as Windows gives for statuses it does not know
     }
 }
@@ -185,39 +211,25 @@ static uint64_t Reallocate(void*, uint32_t, uint64_t Old, uint64_t Size) {
 }
 
 static uint64_t AllocateVirtual(uint64_t Address, uint64_t Size, uint32_t Type) {
-    constexpr uint32_t kReserve = 0x2000;
-    if (Address && UnicornMem::IsTracked(Address)) return Type & kReserve ? User::Fail(487, 0ULL) : Address & ~0xFFFULL; // commits it
-    uint64_t At = User::AllocatePages(Address, Size);
-    return At ? At : User::Fail<uint64_t>(Address ? 487 : 8, 0);
+    auto Status = ProcessMemory::Allocate(Address, Size, Type);
+    return Status >= 0 ? Address : User::Fail(User::ErrorOf(Status), 0ULL);
 }
 
 static int FreeVirtual(uint64_t Address, uint64_t Size, uint32_t Type) {
-    constexpr uint32_t kDecommit = 0x4000;
-    if (!(Type & kDecommit)) return User::ReleasePages(Address) ? 1 : User::Fail(487, 0);
-    uint64_t Base, Length;
-    void* Host;
-    if (!UnicornMem::FindAllocation(Address, Base, Host, Length)) return User::Fail(487, 0);
-    if (!Size) Size = Base + Length - Address; // it stays accessible, but its contents are gone
-    memset(UcBuffer((void*)Address, Size), 0, Size);
-    return 1;
+    if (!(Type & MEM_DECOMMIT) && Size) return User::Fail(87, 0);
+    auto Status = ProcessMemory::Free(Address, Size, Type);
+    return Status >= 0 ? 1 : User::Fail(User::ErrorOf(Status), 0);
 }
 
 // Copies between the current process and one that a handle names; false with the last error set.
 static bool CopyMemory(HANDLE Process, uint64_t There, void* Here, uint64_t Size, uint64_t* Copied, bool Write) {
-    auto Pid = User::ProcessOf(Process);
+    uint64_t Pid = User::ProcessOf(Process), Self = UnicornMem::Space(), Done = 0;
     Store(Copied, 0ULL);
     if (!Pid) return false;
-    auto Uc = CurrentEngine();
-    std::vector<uint8_t> Data(Size);
-    bool Ok = !Write || UnicornMem::Read(Uc, (uint64_t)Here, Data.data(), Size);
-    if (Ok) {
-        UnicornMem::InSpace Space(Pid);
-        Ok = Write ? UnicornMem::Write(Uc, There, Data.data(), Size) : UnicornMem::Read(Uc, There, Data.data(), Size);
-    }
-    Ok = Ok && (Write || UnicornMem::Write(Uc, (uint64_t)Here, Data.data(), Size));
-    if (!Ok) return User::Fail(299, false);
-    Store(Copied, Size);
-    return true;
+    auto Status =
+        Write ? ProcessMemory::Copy(Self, (uint64_t)Here, Pid, There, Size, Done) : ProcessMemory::Copy(Pid, There, Self, (uint64_t)Here, Size, Done);
+    Store(Copied, Done);
+    return Status >= 0 || User::Fail(User::ErrorOf(Status), false);
 }
 
 static void RegisterMemory() {
@@ -262,22 +274,13 @@ static void RegisterMemory() {
     AddHandler("VirtualQueryEx", [](HANDLE Process, uint64_t Address, uint8_t* Out, uint64_t Size) -> uint64_t {
         auto Pid = User::ProcessOf(Process);
         if (!Pid) return 0;
-        uint64_t Base = Address & ~0xFFFULL, Length = 0x10000;
-        void* Host = nullptr;
-        if (Size < 48) return User::Fail(24, 0);
-        bool Known;
+        if (Size < sizeof(MEMORY_BASIC_INFORMATION)) return User::Fail(24, 0);
+        if (!UnicornMem::IsUserAddress(Address)) return User::Fail(87, 0);
+        MEMORY_BASIC_INFORMATION Info;
         {
             UnicornMem::InSpace Space(Pid);
-            Known = UnicornMem::FindAllocation(Address, Base, Host, Length);
+            Info = ProcessMemory::Query(Address);
         }
-        struct {
-            uint64_t Base, AllocationBase;
-            uint32_t AllocationProtect, Partition;
-            uint64_t Size;
-            uint32_t State, Protect, Type, Unused;
-        } Info = { Known ? Address & ~0xFFFULL : Base, Known ? Base : 0, Known ? 0x40u : 0, 0, Known ? Base + Length - (Address & ~0xFFFULL) : Length,
-            Known ? 0x1000u : 0x10000u, Known ? 0x40u : 1u, Known ? 0x20000u : 0u, 0 };
-        if (Address >> 47) return User::Fail(87, 0);
         Store(Out, Info);
         return sizeof(Info);
     });

@@ -216,6 +216,10 @@ Process* User::Create(const Settings& Settings) {
         BindProgram(*P);
         Ok = CreatePeb(*P);
     }
+    if (auto Object = (_EPROCESS*)UnicornMem::UcToHost(Ok ? GetProcessObject(P->Pid) : 0)) {
+        Object->Peb = (_PEB*)PebAddress();
+        Object->SectionBaseAddress = (void*)P->Program->Base;
+    }
     if (!Ok) {
         P->Ending = P->Ended = true;
         ProcessTable::Remove(P->Pid);
@@ -296,6 +300,10 @@ void User::ThreadEnded(ThreadContext& Thread) {
     }
     SetExitCode(P, (uint32_t)Thread.Result, ", as its last thread did");
     uint64_t Eprocess = GetProcessObject(P.Pid);
+    if (auto Object = (_EPROCESS*)UnicornMem::UcToHost(Eprocess)) {
+        Object->ExitStatus = (NTSTATUS)P.ExitCode.load();
+        Object->ExitTime.QuadPart = GuestClock::SystemTime();
+    }
     Callbacks::ProcessEnded(P.Pid, Eprocess, P.ParentPid);
     P.Ended = true;
     ProcessTable::Remove(P.Pid);

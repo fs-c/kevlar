@@ -40,9 +40,64 @@ LARGE_INTEGER h_KeQueryPerformanceCounter(PLARGE_INTEGER PerformanceFrequency) {
     return Result;
 }
 
-void h_KeStackAttachProcess(void* Process, void* ApcState) { Logger::Log("{CYN}\tKeStackAttachProcess: process=%p{RESET}\n", Process); }
+// ---- threads in other processes ----
 
-void h_KeUnstackDetachProcess(void* ApcState) { Logger::Log("{CYN}\tKeUnstackDetachProcess{RESET}\n"); }
+// From here on the thread is in this process: its engine has the user-mode memory of it.
+static void GoToProcess(_KPROCESS* Process) {
+    UnicornThread::GetCurrentEthread()->Tcb.ApcState.Process = Process;
+    UnicornMem::SwitchSpace(CurrentEngine(), (uint64_t)UcPtr((_EPROCESS*)Process)->UniqueProcessId);
+}
+
+// The state's process says what detaching has to do, as on Windows: 1: nothing, the thread was
+// there already; null: the thread goes home; else it goes to that process, to which it was attached.
+void h_KeStackAttachProcess(void* Process, void* ApcState) {
+    auto& Thread = UnicornThread::GetCurrentEthread()->Tcb;
+    auto State = UcPtr((_KAPC_STATE*)ApcState);
+    auto Target = UcPtr((_EPROCESS*)Process);
+    if (!State || !Target) throw GuestFault(0);
+    auto Now = Thread.ApcState.Process;
+    Logger::Log("{CYN}\tKeStackAttachProcess: process %llu{RESET}\n", (uint64_t)Target->UniqueProcessId);
+    if (Now == Process) {
+        State->Process = (_KPROCESS*)1;
+        return;
+    }
+    State->Process = Thread.ApcStateIndex ? Now : nullptr;
+    if (!Thread.ApcStateIndex) Thread.SavedApcState.Process = Now;
+    Thread.ApcStateIndex = 1;
+    GoToProcess((_KPROCESS*)Process);
+}
+
+void h_KeUnstackDetachProcess(void* ApcState) {
+    auto& Thread = UnicornThread::GetCurrentEthread()->Tcb;
+    auto State = UcPtr((_KAPC_STATE*)ApcState);
+    if (!State) throw GuestFault(0);
+    if (State->Process != (_KPROCESS*)1 && Thread.ApcStateIndex) {
+        auto Back = State->Process ? State->Process : Thread.SavedApcState.Process;
+        if (!State->Process) Thread.ApcStateIndex = 0;
+        GoToProcess(Back);
+    }
+    Logger::Log("{CYN}\tKeUnstackDetachProcess{RESET}\n");
+}
+
+// The older functions, which allow only one level.
+void h_KeAttachProcess(void* Process) {
+    auto& Thread = UnicornThread::GetCurrentEthread()->Tcb;
+    Logger::Log("{CYN}\tKeAttachProcess: process=%p{RESET}\n", Process);
+    if (Thread.ApcState.Process == Process) return;
+    if (!Thread.ApcStateIndex) Thread.SavedApcState.Process = Thread.ApcState.Process;
+    Thread.ApcStateIndex = 1;
+    GoToProcess((_KPROCESS*)Process);
+}
+
+void h_KeDetachProcess() {
+    auto& Thread = UnicornThread::GetCurrentEthread()->Tcb;
+    Logger::Log("{CYN}\tKeDetachProcess{RESET}\n");
+    if (!Thread.ApcStateIndex) return;
+    Thread.ApcStateIndex = 0;
+    GoToProcess(Thread.SavedApcState.Process);
+}
+
+BOOLEAN h_KeIsAttachedProcess() { return UnicornThread::GetCurrentEthread()->Tcb.ApcStateIndex != 0; }
 
 BOOLEAN h_KeTestAlertThread(uint8_t AlertMode) {
     Logger::Log("{CYN}\tKeTestAlertThread: mode=%u{RESET}\n", AlertMode);

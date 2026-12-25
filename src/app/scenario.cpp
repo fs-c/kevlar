@@ -441,11 +441,12 @@ void RunStep(const Scenario::Step& Step, Json::Object& Result, std::string& Summ
             return;
         }
         auto Key = std::make_pair(Name, By);
-        IoManager::DispatchResult Io = {};
+        IoManager::Result Io;
+        IoManager::Request Request{ .Device = Device, .LimitSeconds = 30 };
         if (Action == "open") {
-            uint64_t File = IoManager::AllocateFileObject(UnicornEmu::PrimaryEngine, Device);
-            Io = IoManager::DispatchCreate(Device, File);
-            if (Io.Status >= 0) OpenFiles[Key] = { Device, File };
+            Request.File = IoManager::AllocateFileObject(Device);
+            Io = IoManager::Send(Request);
+            if (Io.Status >= 0) OpenFiles[Key] = { Device, Request.File };
         } else {
             auto It = OpenFiles.find(Key);
             if (It == OpenFiles.end()) {
@@ -453,30 +454,36 @@ void RunStep(const Scenario::Step& Step, Json::Object& Result, std::string& Summ
                 Result.Add("error", Json::String(Summary));
                 return;
             }
-            uint64_t File = It->second.File;
+            Request.File = It->second.File;
             if (Action == "close") {
-                IoManager::DispatchCleanup(Device, File);
-                Io = IoManager::DispatchClose(Device, File);
+                Request.Major = IoManager::kCleanup;
+                IoManager::Send(Request);
+                Request.Major = IoManager::kClose;
+                Io = IoManager::Send(Request);
                 OpenFiles.erase(It);
             } else if (Action == "ioctl") {
                 auto In = Step.Named.contains("in") ? *Hex(Step.Named.at("in")) : std::vector<uint8_t>();
                 std::vector<uint8_t> Out(Get(Step, "out", 0));
-                ULONG Returned = 0;
-                Io = IoManager::DispatchDeviceIoControl(
-                    Device, File, (ULONG)Value(Step, 1), In.data(), (ULONG)In.size(), Out.data(), (ULONG)Out.size(), &Returned);
-                Returned = std::min<ULONG>(Returned, (ULONG)Out.size());
-                Result.Add("returned", Json::Number((uint64_t)Returned)).Add("out", Json::String(ToHex(Out.data(), Returned)));
+                Request.Major = IoManager::kDeviceControl;
+                Request.Code = (uint32_t)Value(Step, 1);
+                Request.In = { .Host = In.data(), .Size = (uint32_t)In.size() };
+                Request.Out = { .Host = Out.data(), .Size = (uint32_t)Out.size() };
+                Io = IoManager::Send(Request);
+                uint64_t Returned = std::min<uint64_t>(Io.Information, Out.size());
+                Result.Add("returned", Json::Number(Returned)).Add("out", Json::String(ToHex(Out.data(), Returned)));
             } else if (Action == "read") {
                 std::vector<uint8_t> Data(Value(Step, 1));
-                ULONG Read = 0;
-                Io = IoManager::DispatchRead(Device, File, Data.data(), (ULONG)Data.size(), 0, &Read);
-                Read = std::min<ULONG>(Read, (ULONG)Data.size());
-                Result.Add("returned", Json::Number((uint64_t)Read)).Add("data", Json::String(ToHex(Data.data(), Read)));
+                Request.Major = IoManager::kRead;
+                Request.Out = { .Host = Data.data(), .Size = (uint32_t)Data.size() };
+                Io = IoManager::Send(Request);
+                uint64_t Read = std::min<uint64_t>(Io.Information, Data.size());
+                Result.Add("returned", Json::Number(Read)).Add("data", Json::String(ToHex(Data.data(), Read)));
             } else if (Action == "write") {
                 auto Data = *Hex(Step.Values[1]);
-                ULONG Written = 0;
-                Io = IoManager::DispatchWrite(Device, File, Data.data(), (ULONG)Data.size(), 0, &Written);
-                Result.Add("written", Json::Number((uint64_t)Written));
+                Request.Major = IoManager::kWrite;
+                Request.In = { .Host = Data.data(), .Size = (uint32_t)Data.size() };
+                Io = IoManager::Send(Request);
+                Result.Add("written", Json::Number(Io.Information));
             }
         }
         Result.Add("status", Json::String(StatusText(Io.Status))).Add("information", Json::Number((uint64_t)Io.Information));

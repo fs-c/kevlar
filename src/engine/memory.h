@@ -59,6 +59,7 @@ void TrackExisting(uint64_t UcAddr, void* HostPtr, uint64_t Size, const char* Na
 // The opposite: new accesses find nothing there. The engine unmaps it, others may keep it.
 void Untrack(uc_engine* Uc, uint64_t UcAddr);
 bool IsFree(uint64_t UcAddr, uint64_t Size); // no memory in this range
+uint64_t FreeAfter(uint64_t UcAddr);         // the end of the free range at a user-mode address
 
 // Guest addresses for memory that is mapped elsewhere already: Reserve() takes a range of kernel
 // addresses, MapAlias() maps host memory there (page aligned, owned by someone else) and

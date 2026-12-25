@@ -8,13 +8,15 @@
 #include "env/process_table.h"
 
 #include <atomic>
+#include <map>
 #include <mutex>
-#include <unordered_map>
 
-// Objects of the configured processes and their threads, created on first use.
+// Objects of the configured processes and their threads, created on first use. Ids are used again,
+// so the time when the process started belongs to the key.
 static std::mutex ObjectLock;
-static std::unordered_map<uint64_t, uint64_t> ProcessObjects; // PID -> EPROCESS
-static std::unordered_map<uint64_t, uint64_t> ThreadObjects;  // TID -> ETHREAD
+using Key = std::pair<uint64_t, int64_t>;
+static std::map<Key, uint64_t> ProcessObjects; // PID -> EPROCESS
+static std::map<Key, uint64_t> ThreadObjects;  // TID -> ETHREAD
 
 static constexpr uint64_t kSystemPid = 4;
 
@@ -28,7 +30,7 @@ uint64_t GetProcessObject(uint64_t Pid) {
     if (!Process) return 0;
 
     std::lock_guard Guard(ObjectLock);
-    auto& Object = ProcessObjects[Pid];
+    auto& Object = ProcessObjects[{ Pid, Process->StartedAfterBoot }];
     if (Object) return Object;
     Object = UnicornMem::AllocateVariable(CurrentEngine(), sizeof(_EPROCESS), "EPROCESS");
     auto Host = (_EPROCESS*)UnicornMem::UcToHost(Object);
@@ -36,6 +38,7 @@ uint64_t GetProcessObject(uint64_t Pid) {
     Host->Pcb.Header.Type = 3;                                          // ProcessObject
     Host->Pcb.Header.Size = (UCHAR)(sizeof(_KPROCESS) / sizeof(ULONG)); // the low byte, as the field has one
     Host->UniqueProcessId = (void*)Pid;
+    Host->ExitStatus = STATUS_PENDING; // it runs
     Host->CreateTime.QuadPart = GuestClock::BootTime() + Process->StartedAfterBoot;
     Host->InheritedFromUniqueProcessId = (void*)(Pid ? (Process->ParentPid ? Process->ParentPid : kSystemPid) : 0);
     strncpy((char*)Host->ImageFileName, Process->Name.c_str(), sizeof(Host->ImageFileName) - 1); // cut off, as on Windows
@@ -53,7 +56,7 @@ uint64_t GetThreadObject(uint64_t Tid) {
     uint64_t Owner = GetProcessObject(Process->Pid);
 
     std::lock_guard Guard(ObjectLock);
-    auto& Object = ThreadObjects[Tid];
+    auto& Object = ThreadObjects[{ Tid, Process->StartedAfterBoot }];
     if (Object) return Object;
     Object = UnicornMem::AllocateVariable(CurrentEngine(), sizeof(_ETHREAD), "ETHREAD");
     auto Host = (_ETHREAD*)UnicornMem::UcToHost(Object);
@@ -71,6 +74,12 @@ uint64_t GetThreadObject(uint64_t Tid) {
     InitListHead(Object, Host->Tcb.ApcState.ApcListHead[0], offsetof(_ETHREAD, Tcb.ApcState.ApcListHead[0]));
     InitListHead(Object, Host->Tcb.ApcState.ApcListHead[1], offsetof(_ETHREAD, Tcb.ApcState.ApcListHead[1]));
     return Object;
+}
+
+uint64_t ProcessIdFromHandle(HANDLE Handle) {
+    if (Handle == (HANDLE)-1) return UnicornMem::Space();
+    auto Process = (_EPROCESS*)UnicornMem::UcToHost(ObjectFromHandle(Handle));
+    return Process && Process->Pcb.Header.Type == 3 ? (uint64_t)Process->UniqueProcessId : 0;
 }
 
 NTSTATUS h_PsLookupThreadByThreadId(HANDLE ThreadId, PVOID* Thread) {
@@ -105,6 +114,12 @@ _PEB* h_PsGetProcessPeb(_EPROCESS* Process) {
     auto HostProc = UcPtr(Process);
     return HostProc->Peb;
 }
+
+PVOID h_PsGetThreadTeb(_ETHREAD* Thread) {
+    auto HostThread = UcPtr(Thread);
+    return HostThread ? HostThread->Tcb.Teb : nullptr;
+}
+PVOID h_PsGetCurrentThreadTeb() { return UnicornThread::GetCurrentEthread()->Tcb.Teb; }
 
 HANDLE h_PsGetProcessInheritedFromUniqueProcessId(_EPROCESS* Process) {
     auto HostProc = UcPtr(Process);
@@ -290,13 +305,15 @@ NTSTATUS h_PsResumeProcess(void* Process) {
 }
 
 void* h_PsGetProcessSectionBaseAddress(void* Process) {
+    auto Host = UcPtr((_EPROCESS*)Process);
     Logger::Log("{CYN}\tPsGetProcessSectionBaseAddress: process=%p{RESET}\n", Process);
-    return nullptr;
+    return Host ? Host->SectionBaseAddress : nullptr;
 }
 
 NTSTATUS h_PsGetProcessExitStatus(void* Process) {
+    auto Host = UcPtr((_EPROCESS*)Process);
     Logger::Log("{CYN}\tPsGetProcessExitStatus: process=%p{RESET}\n", Process);
-    return 0x103;
+    return Host ? Host->ExitStatus : STATUS_PENDING;
 }
 
 void* h_PsGetProcessWin32Process(void* Process) {
@@ -376,6 +393,22 @@ NTSTATUS h_ZwQueryInformationThread(HANDLE ThreadHandle, ULONG InfoClass, PVOID 
 }
 
 // CLIENT_ID: UniqueProcess, UniqueThread.
+NTSTATUS h_ZwOpenProcess(PHANDLE ProcessHandle, ACCESS_MASK DesiredAccess, PVOID ObjectAttributes, PVOID ClientId) {
+    auto Cid = UcPtr((_CLIENT_ID*)ClientId);
+    if (!Cid) return STATUS_INVALID_PARAMETER;
+    uint64_t Pid = (uint64_t)Cid->UniqueProcess;
+    if (auto Thread = UcPtr((_ETHREAD*)(Cid->UniqueThread ? GetThreadObject((uint64_t)Cid->UniqueThread) : 0)); Thread || Cid->UniqueThread) {
+        if (!Thread || (Pid && Thread->Cid.UniqueProcess != (void*)Pid)) return STATUS_INVALID_CID;
+        Pid = (uint64_t)Thread->Cid.UniqueProcess;
+    }
+    uint64_t Object = Pid ? GetProcessObject(Pid) : 0;
+    if (!Object) {
+        Logger::Log("{YEL}\tZwOpenProcess: no process %llu{RESET}\n", Pid);
+        return STATUS_INVALID_CID;
+    }
+    return h_ObOpenObjectByPointer((PVOID)Object, 0, nullptr, DesiredAccess, 0, 0, ProcessHandle);
+}
+
 NTSTATUS h_ZwOpenThread(PHANDLE ThreadHandle, ACCESS_MASK DesiredAccess, PVOID ObjectAttributes, PVOID ClientId) {
     auto Cid = UcPtr((_CLIENT_ID*)ClientId);
     if (!Cid) return STATUS_INVALID_PARAMETER;

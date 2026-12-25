@@ -6,7 +6,8 @@ uint64_t h_ObfDereferenceObject(PVOID Obj);
 LONG_PTR h_ObfReferenceObject(PVOID Object);
 NTSTATUS h_ObOpenObjectByPointer(PVOID Object, ULONG HandleAttributes, PVOID PassedAccessState, ACCESS_MASK DesiredAccess, uint64_t ObjectType,
     uint64_t AccessMode, PHANDLE Handle);
-// A handle opened by ObOpenObjectByPointer or ObOpenObjectByName, and its object.
+// The object of a handle that ObOpenObjectByPointer or ObOpenObjectByName opened, or of a handle to
+// a process, thread or device that the current program has. 0 if there is none.
 uint64_t ObjectFromHandle(HANDLE Handle);
 bool CloseObjectHandle(HANDLE Handle);
 NTSTATUS h_ObQueryNameString(PVOID Object, PVOID ObjectNameInfo, ULONG Length, PULONG ReturnLength);

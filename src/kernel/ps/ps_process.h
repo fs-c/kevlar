@@ -5,7 +5,12 @@
 // no such process or thread (any longer).
 uint64_t GetProcessObject(uint64_t Pid);
 uint64_t GetThreadObject(uint64_t Tid);
+// The process that a handle names; 0 if it names none.
+uint64_t ProcessIdFromHandle(HANDLE Handle);
 
+NTSTATUS h_ZwOpenProcess(PHANDLE ProcessHandle, ACCESS_MASK DesiredAccess, PVOID ObjectAttributes, PVOID ClientId);
+PVOID h_PsGetThreadTeb(_ETHREAD* Thread);
+PVOID h_PsGetCurrentThreadTeb();
 PVOID h_PsGetProcessWow64Process(_EPROCESS* Process);
 _PEB* h_PsGetProcessPeb(_EPROCESS* Process);
 HANDLE h_PsGetProcessInheritedFromUniqueProcessId(_EPROCESS* Process);
