@@ -1,5 +1,6 @@
 """What makes the output of `read` easier to read: names, variables of their own, loops and conditions."""
 
+import random
 import re
 
 import pytest
@@ -1369,3 +1370,21 @@ def test_a_condition_with_more_than_equations_is_not_taken_for_those():
   %w = zext i1 %a to i64""".splitlines()
     assert hashed.Tests(lines).solve("%w", "1", 64)
     assert hashed.Tests(lines).solve("%z", "1", 64) in (None, [[("%z", 64, 1)]])
+
+
+def test_expressions_compile_to_what_they_are():
+    kinds, rng = [], random.Random(5)
+    for n in (8, 32, 64):
+        kinds += [f"{op} i{n} %x{n}, %y{n}" for op in linear.BINARY] + [f"icmp {op} i{n} %x{n}, %y{n}" for op in linear.COMPARE]
+        kinds += [f"{op} i{n} %x{n}, 3" for op in ("shl", "lshr", "ashr")] + [f"select i1 %c, i{n} %x{n}, i{n} %y{n}", f"zext i{n} %x{n} to i128", f"sext i{n} %x{n} to i128"]
+        kinds += [f"call i{n} @llvm.{op}.i{n}(i{n} %x{n}, i{n} %y{n})" for op in ("umin", "umax", "smin", "smax", "usub.sat", "uadd.sat")]
+        kinds += [f"call i{n} @llvm.{op}.i{n}(i{n} %x{n}, i{n} %y{n}, i{n} {by})" for op in ("fshl", "fshr") for by in (0, 5, n + 1)]
+    kinds += ["trunc i64 %x64 to i8"]
+    lines = [f"  %v{k} = {e}" for k, e in enumerate(kinds)]
+    expressions = linear.Expressions(lines, lambda v: True)
+    for k, e in enumerate(kinds):
+        operations, inputs = expressions.order(f"%v{k}")
+        compiled = expressions.compiled(operations, f"%v{k}", inputs)
+        for _ in range(50):
+            given = {v: rng.choice((rng.getrandbits(64), rng.getrandbits(3), 2**64 - 1 - rng.getrandbits(3))) % 2 ** (1 if v == "%c" else int(v[2:])) for v in inputs}
+            assert compiled(*(given[v] for v in inputs)) == expressions.value(operations, f"%v{k}", given), (e, given)

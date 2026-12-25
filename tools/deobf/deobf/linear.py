@@ -90,6 +90,27 @@ def bounded(lines):
     return dict(out)
 
 
+PYTHON = {
+    "add": "{0} + {1} & {all}", "sub": "{0} - {1} & {all}", "mul": "{0} * {1} & {all}", "and": "{0} & {1}", "or": "{0} | {1}", "xor": "{0} ^ {1}",
+    "shl": "({0} << {1} & {all} if {1} < {n} else 0)", "lshr": "({0} >> {1} if {1} < {n} else 0)", "ashr": "(({0} ^ {sign}) - {sign} >> min({1}, {n} - 1)) & {all}",
+}
+
+
+def rotated(a, b, by, n, left):
+    by %= n
+    return ((a << n | b) >> (n - by if left else by)) & 2**n - 1 if by else a if left else b
+
+
+def defined(text, **others):
+    """The function that Python code defines."""
+    names = {"rotated": rotated, **others}
+    exec(text, names)
+    return names["function"]
+
+
+function = functools.lru_cache(20000)(defined)  # steps ask for the same of an expression again and again
+
+
 class Expressions:
     def __init__(self, lines, evaluated=None):
         """evaluated: whether to go into a comparison, given its name."""
@@ -207,16 +228,45 @@ class Expressions:
     def compiled(self, operations, root, inputs):
         """value() as a function of the values of inputs, in that order: worth it for many of them.
         With a tuple of roots, it gives their values as one."""
-        names, functions, lines = {v: f"x{k}" for k, v in enumerate(inputs)}, {}, []
+        names, lines, others = {v: f"x{k}" for k, v in enumerate(inputs)}, [], {}
         for number, v in enumerate(operations):
             f, operands, n, wide = self.parse(v)
-            functions[f"f{number}"] = f
             of = [names[o] if o.startswith("%") else str({"true": 1, "false": 0}[o] if o in ("true", "false") else int(o) % 2**wide) for o in operands]
             names[v] = f"v{number}"
-            lines.append(f"    v{number} = f{number}({', '.join(of)}) & {2**n - 1}")
+            if (text := self.in_python(v, of, n, wide)) is None:
+                text, others[f"f{number}"] = f"f{number}({', '.join(of)}) & {2**n - 1}", f
+            lines.append(f"    v{number} = {text}")
         result = names[root] if isinstance(root, str) else f"({''.join(f'{names[v]}, ' for v in root)})"
-        exec("\n".join([f"def function({', '.join(f'x{k}' for k in range(len(inputs)))}):", *lines, f"    return {result}"]), functions)
-        return functions["function"]
+        text = "\n".join([f"def function({', '.join(f'x{k}' for k in range(len(inputs)))}):", *lines, f"    return {result}"])
+        return defined(text, **others) if others else function(text)
+
+    def in_python(self, v, of, n, wide):
+        """The operation of parse(v), of operands of `wide` bits that are written already, in n bits. None for one that a step made up."""
+        e, all_, sign = re.sub(r"range\([^)]*\) ", "", self.definitions.get(v, "")), 2**n - 1, 2 ** (wide - 1)
+        if v in self.turning:
+            return f"{of[0]} + {self.turning[v][1]} * ({of[1]} & 0xFFFF) & {all_}"
+        if v in self.taken:
+            return f"{of[0]} & {all_}"
+        if m := OPERATION.match(e):
+            return PYTHON[m[1]].format(*of, n=n, all=all_, sign=sign)
+        if e == "chain":
+            return f"{' + '.join(of)} & {all_}"
+        if m := CAST.match(e):
+            return {"zext": of[0], "trunc": f"{of[0]} & {all_}"}.get(m[1], f"({of[0]} ^ {sign}) - {sign} & {all_}")
+        if m := ICMP.match(e):
+            how = {"eq": "==", "ne": "!=", "lt": "<", "le": "<=", "gt": ">", "ge": ">="}[m[1][-2:]]
+            a, b = (f"({o} ^ {sign})" for o in of) if m[1][0] == "s" else of
+            return f"int({a} {how} {b})"
+        if SELECT.match(e):
+            return f"{of[1]} if {of[0]} else {of[2]}"
+        if not (m := INTRINSIC.match(e)):
+            return None
+        kind = m[2]
+        if kind in ("fshl", "fshr"):
+            return f"rotated({', '.join(of)}, {n}, {kind == 'fshl'})"
+        if kind.endswith("sat"):
+            return f"max({of[0]} - {of[1]}, 0)" if kind == "usub.sat" else f"min({of[0]} + {of[1]}, {all_})"
+        return f"{kind[1:]}({', '.join(of)})" if kind[0] == "u" else f"{kind[1:]}({', '.join(f'{o} ^ {sign}' for o in of)}) ^ {sign}"
 
     def values_of(self, operations, given):
         values = dict(given)
@@ -288,6 +338,11 @@ class Expressions:
             return None
         rng, zero, all_ = random.Random(1), {v: 0 for v in found}, 2 ** self.width_of(root)
         tests = [v for v in operations if self.definitions.get(v, "").startswith("icmp")]
+        if not orders and len(found) > 1 and not any(self.choices(v) or v in self.bounds or STACK in self.definitions.get(v, "") for v in found):
+            value = self.compiled(operations, root, found)  # most values are none, and this shows it at once
+            one, other = ([rng.getrandbits(max(self.width(v) - 1, 0)) for v in found] for _ in range(2))
+            if (value(*one) + value(*other) - value(*map(int.__add__, one, other)) - value(*(0 for _ in found))) % all_:
+                return None
         wanted = (root, *orders, *tests)
         every = self.compiled(list(dict.fromkeys(itertools.chain(operations, *(o[0] for o in orders.values())))), wanted, found)
 
