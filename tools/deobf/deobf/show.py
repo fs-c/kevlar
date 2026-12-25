@@ -11,7 +11,7 @@ import re
 from collections import defaultdict, namedtuple
 
 from . import abi, headers, kinds, lift, named, prototypes, shared, structs as structures
-from .linear import to_signed
+from .linear import DEFINITION, to_signed
 from .locals import RETURN, split_function
 from .semantics import IMPORTS
 
@@ -87,6 +87,32 @@ def camel(name):
     return name[:1].lower() + name[1:] if re.fullmatch(r"\w+", name) and not re.match(r"[\da-f]+$", name) else ""
 
 
+def by_part(lines):
+    """The lines with a phi of each part in place of phis of all that an instruction gives, as LLVM
+    makes one of two cpuid."""
+    whole = {m[1]: (m[2].split(", "), m[3]) for line in lines if (m := re.match(r"\s+(%[\w.$-]+) = phi \{ (.*?) \} (.*)$", line))}
+    if not whole:
+        return lines
+    part = lambda v, k: f"%part{k}.{v[1:]}"
+    used = sorted({int(m[2]) for line in lines if (m := re.search(rf"= extractvalue \{{ .*? \}} ({TOKEN}), (\d+)$", line)) and m[1] in whole})
+    merged = {v for _, ways in whole.values() for v in re.findall(rf"\[ ({TOKEN}), %", ways) if v not in whole}
+    out = []
+    for line in lines:
+        m = DEFINITION.match(line)
+        if m and m[1] in whole:
+            types, ways = whole[m[1]]
+            out += [f"  {part(m[1], k)} = phi {t} " + re.sub(rf"\[ (%[\w.$-]+), %", lambda w: f"[ {part(w[1], k)}, %", ways) for k, t in enumerate(types) if k in used]
+        elif m and (e := re.match(rf"extractvalue \{{ .*? \}} ({TOKEN}), (\d+)$", m[2])) and e[1] in whole:
+            types = whole[e[1]][0]
+            out.append(f"  {m[1]} = freeze {types[int(e[2])]} {part(e[1], e[2])}")
+        else:
+            out.append(line)
+            if m and m[1] in merged:
+                types = re.search(r"\{ (.*?) \}", m[2])[1]
+                out += [f"  {part(m[1], k)} = extractvalue {{ {types} }} {m[1]}, {k}" for k in used]
+    return out
+
+
 class Printer:
     def __init__(self, ir, function, image=None, names=None, types=None, structs=None, views=None):
         self.name, self.image, self.names, self.structs = function, image, names or {}, structs or {}
@@ -94,6 +120,7 @@ class Printer:
         self.views = views or {}  # {a field that points to anything: the structure that it points to here}
         self.types = types or {}  # {rva: the type of a global, or the parameters of a function}
         before, lines, _ = split_function(ir, function)
+        lines = by_part(lines)
         self.result_below = m[1] if (m := re.match(r"define [^@]*range\(i64 0, (\d+)\)", lines[0])) else None
         self.blocks, self.ops, self.where, self.ends = {}, {}, {}, {}
         self.strict = False  # for compiled.py: with what a compiler needs to know, and a reader does not

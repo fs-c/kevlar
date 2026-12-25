@@ -1087,3 +1087,39 @@ def test_a_shift_to_the_left_is_one_of_64_bits(program, tmp_path, what):
     for printed in (False, True):
         ends, bad = check_read.check(p.image, p.jumps, jumps, p.symbols["f"], 60, 1, tmp_path, printed=printed)
         assert not bad and ends
+
+
+def test_loops_that_copy_32_bits_are_values(program):
+    """As in 0xaac4: a loop over the bits of a value that is kept in 64."""
+    body = "mov edx, ecx\n not edx\n xor r8d, r8d\n mov eax, 1\n.Lf.1:\n mov r9, rax\n and r9, rdx\n or r8, r9\n test eax, 0x7fffffff\n lea eax, [rax + rax]\n jne .Lf.1\n mov rax, r8\n ret"
+    text = program(function("f", body)).shown("f")
+    assert "for (" not in text and "while" not in text and "~(u32)rcx" in text, text
+
+
+def test_what_a_loop_computes_from_its_counter_is_no_variable_of_its_own(program):
+    body = "push rbx\n push rsi\n sub rsp, 0x28\n mov rsi, rcx\n xor ebx, ebx\n mov edx, 7\n.Lf.1:\n mov ecx, ebx\n call [rip + g]\n inc ebx\n mov edx, ebx\n not edx\n imul edx, edx, 5\n add edx, 12\n cmp ebx, esi\n jne .Lf.1\n add rsp, 0x28\n pop rsi\n pop rbx\n ret"
+    text = program(function("f", body) + ".data\ng: .quad 0\n").shown("f")
+    assert len(re.findall(r"^    u\d+ v\d+;", text, re.M)) == 1, text
+
+
+def test_two_cpuid_that_llvm_merges():
+    ir = """declare { i32, i32, i32, i32 } @x86_cpuid(i32, i32)
+define i64 @f(i64 %rcx) {
+entry:
+  %a = tail call { i32, i32, i32, i32 } @x86_cpuid(i32 0, i32 0)
+  %c = icmp eq i64 %rcx, 0
+  br i1 %c, label %b_1, label %b_2
+
+b_1:
+  %b = tail call { i32, i32, i32, i32 } @x86_cpuid(i32 1, i32 0)
+  br label %b_2
+
+b_2:
+  %p = phi { i32, i32, i32, i32 } [ %a, %entry ], [ %b, %b_1 ]
+  %x = extractvalue { i32, i32, i32, i32 } %p, 1
+  %y = zext i32 %x to i64
+  ret i64 %y
+}
+"""
+    text = show.Printer(ir, "f").show()
+    assert "info.ebx" in text and "info_2.ebx" in text and "ecx" not in text, text

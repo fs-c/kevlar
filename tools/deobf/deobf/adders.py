@@ -14,7 +14,7 @@ import functools
 import random
 import re
 
-from .linear import Expressions
+from .linear import Expressions, to_signed
 from .locals import SERIAL, split_function
 
 NAME = r"%[\w.$-]+"
@@ -97,30 +97,30 @@ def copies(ir, name):
         inside = {m[1] for n in numbers if (m := re.match(rf"\s+({NAME}) = ", lines[n]))}
         phis = {v: dict((p, w) for w, p in re.findall(r"\[ (.+?), %([\w.$-]+) \]", definitions[v])) for v in inside if definitions[v].startswith("phi i64 ")}
         for bit, ways in phis.items():
-            doubled = re.match(rf"shl (?:nuw |nsw )*i64 {re.escape(bit)}, 1$", definitions.get(ways.get(block), ""))
+            top = highest(definitions, bit, ways.get(block, ""))
             first = {w for p, w in ways.items() if p != block}
             start = int(first.pop()) if len(first) == 1 and re.fullmatch(r"\d+", next(iter(first))) else 0
-            if not doubled or start.bit_count() != 1 or not goes_through_all(expressions, edge, block, bit, start):
+            if not top or start.bit_count() != 1 or start > top or not goes_through_all(expressions, edge, block, bit, start, top):
                 continue
             added = []
             last, outside = next(n for n in numbers if EDGE.match(lines[n])), [n for other, those in blocks.items() if other != block for n in those]
             for y, others in phis.items():
-                if y == bit or not (found := each_bit(expressions, others.get(block, ""), y, bit, inside)):
+                if y == bit or not (found := each_bit(expressions, others.get(block, ""), y, bit, inside, top)):
                     continue
                 how, x = found
                 # What y was at the start is a phi of its own, for several ways into the loop.
                 was, number = f"%copy{tag}.{next(SERIAL)}", next(n for n in numbers if re.match(rf"\s+{re.escape(y)} = ", lines[n]))
                 lines[number] += f"\n  {was} = phi i64 " + ", ".join(f"[ {others[p] if p != block else was}, %{p} ]" for p in re.findall(r"%([\w.$-]+) \]", definitions[y]))
                 done = lambda result, bits: f"  {was}.{bits} = {how} i64 {was}, {was}.{result}\n" if how != "clear" else f"  {was}.{result}.not = xor i64 {was}.{result}, -1\n  {was}.{bits} = and i64 {was}, {was}.{result}.not\n"
-                added.append(f"  {was}.x = and i64 {x}, {-start}\n" + done("x", "y"))
+                added.append(f"  {was}.x = and i64 {x}, {to_signed(2 * top - start, 64)}\n" + done("x", "y"))
                 replace(lines, outside, others[block], f"{was}.y")
                 if any(re.search(rf"{re.escape(y)}(?![\w.$-])", lines[n]) for n in outside):  # before the last round
-                    added.append(f"  {was}.but = and i64 {x}, {2**63 - start}\n" + done("but", "z"))
+                    added.append(f"  {was}.but = and i64 {x}, {top - start}\n" + done("but", "z"))
                     replace(lines, outside, y, f"{was}.z")
             if not added:
                 continue
             changed += 1
-            replace(lines, outside, bit, str(-(2**63)))
+            replace(lines, outside, bit, str(to_signed(top, 64)))
             replace(lines, outside, ways[block], "0")
             used = {v for n in outside for v in re.findall(NAME, lines[n])}
             if used.isdisjoint(inside) and not any(re.search(r"\b(store|call|load)\b", lines[n]) for n in numbers):
@@ -130,7 +130,17 @@ def copies(ir, name):
     return before + "\n".join(lines) + "\n" + after, changed
 
 
-def each_bit(expressions, value, y, bit, inside):
+def highest(definitions, bit, after):
+    """The last bit that a loop goes through where a round makes `after` of it, or None: one of 64
+    bits, or of 32 that are kept in 64."""
+    if re.match(rf"shl (?:nuw |nsw )*i64 {re.escape(bit)}, 1$", definitions.get(after, "")):
+        return 2**63
+    if (m := re.match(rf"zext (?:nneg )?i32 ({NAME}) to i64$", definitions.get(after, ""))) and (m := re.match(rf"shl (?:nuw |nsw )*i32 ({NAME}), 1$", definitions.get(m[1], ""))):
+        return 2**31 if re.match(rf"trunc (?:nuw |nsw )*i64 {re.escape(bit)} to i32$", definitions.get(m[1], "")) else None
+    return None
+
+
+def each_bit(expressions, value, y, bit, inside, top=2**63):
     """("or", x), ("clear", x) or ("xor", x) if a round makes y `y | x & bit`, `y & ~(x & bit)` or
     `y ^ x & bit`, for all values tried of a bit; x comes from before the loop."""
     if value not in inside:
@@ -142,10 +152,10 @@ def each_bit(expressions, value, y, bit, inside):
         return None
     rng, at = random.Random(1), lambda a, b: expressions.value(operations, value, {y: a, bit: b})
     # Without one, it is a number: the bits that a round changes, in 0 or in all ones.
-    x = from_before[0] if from_before else next((n for a in (0, ALL) if (n := sum(b for b in (1 << k for k in range(64)) if (at(a, b) ^ a) & b))), 0)
+    x = from_before[0] if from_before else next((n for a in (0, ALL) if (n := sum(b for b in (1 << k for k in range(top.bit_length())) if (at(a, b) ^ a) & b))), 0)
     if not x:
         return None
-    rows = [{y: rng.getrandbits(64), bit: 1 << rng.randrange(64), x: rng.getrandbits(64) if from_before else x} for _ in range(100)]
+    rows = [{y: rng.getrandbits(64), bit: 1 << rng.randrange(top.bit_length()), x: rng.getrandbits(64) if from_before else x} for _ in range(100)]
     results = [expressions.value(operations, value, row) for row in rows]
     for how, f in (("or", lambda a, b: a | b), ("clear", lambda a, b: a & ~b), ("xor", lambda a, b: a ^ b)):
         if all(result == f(row[y], row[x] & row[bit]) for row, result in zip(rows, results)):
@@ -369,12 +379,12 @@ def unused(ir, name):
     return ir, 0
 
 
-def goes_through_all(expressions, edge, block, bit, start):
+def goes_through_all(expressions, edge, block, bit, start, top=2**63):
     """Whether a loop ends just after its round for the highest bit, from the one for start."""
     order, inputs = expressions.order(edge[1], (bit,))
     if set(inputs) != {bit}:
         return False
-    rounds = [2**n for n in range(start.bit_length() - 1, 64)]
+    rounds = [2**n for n in range(start.bit_length() - 1, top.bit_length())]
     goes_on = [bool(expressions.value(order, edge[1], {bit: b})) == (edge[2] == block) for b in rounds]
     return not goes_on[-1] and all(goes_on[:-1])
 
