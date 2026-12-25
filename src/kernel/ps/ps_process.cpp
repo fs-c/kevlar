@@ -406,6 +406,12 @@ NTSTATUS h_ZwQueryInformationThread(HANDLE ThreadHandle, ULONG InfoClass, PVOID 
 }
 
 // CLIENT_ID: UniqueProcess, UniqueThread.
+// The attributes for a handle, of which OBJ_KERNEL_HANDLE says that it is not one of the program that runs.
+static ULONG HandleAttributes(PVOID ObjectAttributes) {
+    auto Attributes = UcPtr((OBJECT_ATTRIBUTES*)ObjectAttributes);
+    return Attributes ? Attributes->Attributes : 0;
+}
+
 NTSTATUS h_ZwOpenProcess(PHANDLE ProcessHandle, ACCESS_MASK DesiredAccess, PVOID ObjectAttributes, PVOID ClientId) {
     auto Cid = UcPtr((_CLIENT_ID*)ClientId);
     if (!Cid) return STATUS_INVALID_PARAMETER;
@@ -419,7 +425,7 @@ NTSTATUS h_ZwOpenProcess(PHANDLE ProcessHandle, ACCESS_MASK DesiredAccess, PVOID
         Logger::Log("{YEL}\tZwOpenProcess: no process %llu{RESET}\n", Pid);
         return STATUS_INVALID_CID;
     }
-    return h_ObOpenObjectByPointer((PVOID)Object, 0, nullptr, DesiredAccess, 0, 0, ProcessHandle);
+    return h_ObOpenObjectByPointer((PVOID)Object, HandleAttributes(ObjectAttributes), nullptr, DesiredAccess, 0, 0, ProcessHandle);
 }
 
 NTSTATUS h_ZwOpenThread(PHANDLE ThreadHandle, ACCESS_MASK DesiredAccess, PVOID ObjectAttributes, PVOID ClientId) {
@@ -431,7 +437,7 @@ NTSTATUS h_ZwOpenThread(PHANDLE ThreadHandle, ACCESS_MASK DesiredAccess, PVOID O
         Logger::Log("{YEL}\tZwOpenThread: no thread %llu in process %llu{RESET}\n", Tid, (uint64_t)Cid->UniqueProcess);
         return STATUS_INVALID_CID;
     }
-    return h_ObOpenObjectByPointer((PVOID)Object, 0, nullptr, DesiredAccess, 0, 0, ThreadHandle);
+    return h_ObOpenObjectByPointer((PVOID)Object, HandleAttributes(ObjectAttributes), nullptr, DesiredAccess, 0, 0, ThreadHandle);
 }
 
 static NTSTATUS ChangeThread(const char* Api, HANDLE Handle, PULONG PreviousCount, int (*Change)(ThreadContext*)) {

@@ -8,7 +8,7 @@
 #define FAILS(call, error) EXPECT(!(call) && GetLastError() == (error))
 
 enum { PROTECT = 0x222000, REFERENCE = 0x222004, NAME = 0x222008, OPEN = 0x22200C, TAKE = 0x222010, END = 0x222014 };
-enum { INTERRUPT = 0x222018, CALL = 0x22201C, WHERE = 0x222020, PAUSE = 0x222024, RESUME = 0x222028 };
+enum { INTERRUPT = 0x222018, CALL = 0x22201C, WHERE = 0x222020, PAUSE = 0x222024, RESUME = 0x222028, OPEN_KERNEL = 0x22202C };
 enum { ANY, A_PROCESS, A_THREAD, A_FILE };
 enum { KERNEL, USER };
 #define READ_MEMORY 0x10
@@ -128,6 +128,9 @@ void start(void) {
     EXPECT(!request.Status && request.Walked == 1 && CanRead(given));
     FAILS(TerminateProcess(given, 1), 5);
     EXPECT(CloseHandle(given));
+    // One that it opens for itself is of no use here.
+    EXPECT(Ask(OPEN_KERNEL, 0, child.Pid, READ_MEMORY)->Status == 0 && request.Handle);
+    FAILS(CloseHandle(request.Handle), 6);
 
     // It interrupts threads: one that runs in the other process, one that waits here, and the one that asks.
     DWORD id, ownThread = GetCurrentThreadId();

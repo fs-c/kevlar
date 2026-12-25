@@ -19,7 +19,7 @@ __declspec(dllimport) NTSTATUS PsGetContextThread(PVOID, PVOID, char);
 
 // FILE_DEVICE_UNKNOWN, METHOD_BUFFERED. In and out: a Request.
 enum { PROTECT = 0x222000, REFERENCE = 0x222004, NAME = 0x222008, OPEN = 0x22200C, TAKE = 0x222010, END = 0x222014 };
-enum { INTERRUPT = 0x222018, CALL = 0x22201C, WHERE = 0x222020, PAUSE = 0x222024, RESUME = 0x222028 };
+enum { INTERRUPT = 0x222018, CALL = 0x22201C, WHERE = 0x222020, PAUSE = 0x222024, RESUME = 0x222028, OPEN_KERNEL = 0x22202C };
 typedef struct {
     HANDLE Handle;
     ULONG Process, Access, Type, Mode; // Type: 1 for a process, 2 for a thread, 3 for a file. INTERRUPT, CALL, WHERE: Process is a thread
@@ -120,6 +120,8 @@ static void Handle(ULONG code, Request* request) {
     PVOID types[] = { 0, PsProcessType, PsThreadType, IoFileObjectType }, object = 0;
     HANDLE handle = 0;
     ULONG information[2] = { 0 }, length = 0;
+    OBJECT_ATTRIBUTES attributes = { sizeof(attributes), 0, 0, KERNEL_HANDLE };
+    CLIENT_ID client = { (HANDLE)(ULONG64)request->Process, 0 };
     struct {
         UNICODE_STRING Name;
         WCHAR Text[80];
@@ -147,6 +149,7 @@ static void Handle(ULONG code, Request* request) {
     case TAKE: request->Status = ZwDuplicateObject((HANDLE)-1, request->Handle, 0, 0, 0, 0, 1); break; // DUPLICATE_CLOSE_SOURCE
     case PAUSE: request->Status = PsSuspendProcess(object); break;
     case RESUME: request->Status = PsResumeProcess(object); break;
+    case OPEN_KERNEL: request->Status = ZwOpenProcess(&request->Handle, request->Access, &attributes, &client); break;
     case END:
         EXPECT(ObOpenObjectByPointer(object, KERNEL_HANDLE, 0, 1, PsProcessType, 0, &handle) == STATUS_SUCCESS);
         request->Status = ZwTerminateProcess(handle, 0x77);

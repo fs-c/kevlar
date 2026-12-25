@@ -376,7 +376,8 @@ NTSTATUS h_ZwDeviceIoControlFile(HANDLE FileHandle, HANDLE Event, PVOID ApcRouti
 
 NTSTATUS h_ZwClose(HANDLE Handle) {
     Logger::Log("{CYN}\tZwClose: handle=%p{RESET}\n", Handle);
-    if (CloseObjectHandle(Handle) || User::CloseObject(Handle)) return STATUS_SUCCESS; // the second: of the current program, or an open device
+    if (User::CloseObject(Handle)) return STATUS_SUCCESS; // of the current program, or an open device
+    if (!CalledByProgram() && CloseObjectHandle(Handle)) return STATUS_SUCCESS;
     if (!Handle || GuestFile::Close(Handle)) return STATUS_SUCCESS;
     if (VirtualReg::IsHandle(Handle)) {
         VirtualReg::CloseKeyHandle(Handle);
