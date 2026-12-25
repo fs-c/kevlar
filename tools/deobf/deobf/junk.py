@@ -184,9 +184,9 @@ class Way:
             return
         # Of phis that hand on hashes or numbers, what each way brings; of a single block at a time.
         merged = {v for v, level in self.question.leaves if level == len(levels) and v in home}
-        carried = {v for v in merged if hashes.carries_hash(v, set())}
+        carried = {v for v in merged if hashes.from_elsewhere(v)}
         blocks = {home[v] for v in carried} or {home[v] for v in merged if any(number_of(w) for w, _ in hashes.ways(v))}
-        if any(hashes.carries_hash(v, set()) for v, level in self.question.leaves if v not in merged):
+        if any(hashes.from_elsewhere(v) for v, level in self.question.leaves if v not in merged):
             self.lost = True
         elif len(blocks) == 1 and len(levels) < DEEP:
             self.into, ways = blocks.pop(), collections.defaultdict(dict)
@@ -236,7 +236,7 @@ def ask(lines, hashes, home):
         leaves = hashes.under(m[4], m[5])[1]
         # One factor is enough next to a number that the protector made up: hashed.py may have solved a part.
         partly = hashes.factors(m[4]) and hashed.patternless(m[5], int(m[3])) or hashes.twisted(m[4])
-        if partly or hashes.hashed(m[4], m[5]) or any(v in home and hashes.carries_hash(v, set()) for v in leaves):
+        if partly or hashes.hashed(m[4], m[5]) or any(v in home and hashes.from_elsewhere(v) for v in leaves):
             way = Way(hashes, home, (m[4], m[5], int(m[3])))
             if not way.lost:
                 found[m[1]] = way

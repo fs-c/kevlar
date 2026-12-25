@@ -247,25 +247,29 @@ class Expressions:
         """What a condition is for some values of what it is computed from. solved: inputs that are also
         given the values for which comparisons on the way hold, as random ones never are the end of a table."""
         operations, found = self.order(root)
-        rng, out = random.Random(1), set()
+        rng, out, whole = random.Random(1), set(), self.compiled(operations, root, found)
         for number in range(TRIALS):
-            out.add(self.value(operations, root, self.values(found, rng)))
+            given = self.values(found, rng)
+            out.add(whole(*(given[v] for v in found)))
             if len(out) > 1:
                 return out
         equal = [v for v in operations if v != root and re.match(r"icmp (samesign )?(eq|ne) ", self.definitions.get(v, ""))] if solved else []
-        for _ in range(SOLVED if equal else 0):
+        number = lambda o, values: values[o] if o.startswith("%") else int(o) if re.fullmatch(r"-?\d+", o) else 0
+        tests = []  # (its operands, bits, inputs, those to change, a function of its inputs, what that gives where both are equal)
+        for v in equal:
+            own, inputs = self.order(v)
+            if change := [x for x in inputs if x in solved]:
+                tests.append((*self.parse(v)[1], self.parse(v)[3], inputs, change, self.compiled(own, v, inputs), " eq " in self.definitions[v]))
+        for _ in range(SOLVED if tests else 0):
             given = self.values(found, rng)
             values = self.values_of(operations, given)
-            for v in equal:
-                a, b = self.parse(v)[1]
-                number = lambda o, values: values[o] if o.startswith("%") else int(o) if re.fullmatch(r"-?\d+", o) else 0
-                n, inputs = self.parse(v)[3], self.order(v)[1]
+            for a, b, n, inputs, change, test, same in tests:
                 by = (number(a, values) - number(b, values)) % 2**n
-                for x in inputs:
-                    for way in (by, -by) if x in solved else ():
-                        tried = self.values_of(operations, given | {x: (given[x] + way) % 2 ** self.width(x)})
-                        if (number(a, tried) - number(b, tried)) % 2**n == 0:
-                            out.add(tried[root])
+                for x in change:
+                    for way in (by, -by):
+                        tried = given | {x: (given[x] + way) % 2 ** self.width(x)}
+                        if test(*(tried[i] for i in inputs)) == same:
+                            out.add(whole(*(tried[v] for v in found)))
                             if len(out) > 1:
                                 return out
         return out

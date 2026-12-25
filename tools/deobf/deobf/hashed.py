@@ -13,6 +13,7 @@ nothing. decide() says of such a test which it is:
 - Any other is kept: the output shows it.
 """
 
+import functools
 import re
 
 from . import predicates
@@ -35,6 +36,10 @@ class Tests:
             if m := re.match(r"mul (?:nuw |nsw )*i(\d+) (%\S+), (-?\d+)$", e):
                 self.multiples.setdefault((m[2], int(m[1])), []).append(int(m[3]) % 2 ** int(m[1]))
         self.shifted = {m[1] for e in self.definitions.values() if (m := re.match(r"lshr (?:exact )?i\d+ (%\S+), \d+$", e))}
+
+        # What these gave: they are asked for the same values over and over.
+        for name in ("operands", "under", "factors", "from_elsewhere"):
+            setattr(self, name, functools.cache(getattr(self, name)))
 
     def operands(self, v):
         e = self.definitions.get(v, "")
@@ -181,6 +186,9 @@ class Tests:
         """[(value, block)] that a phi merges."""
         e = self.definitions.get(v, "")
         return re.findall(r"\[ (.+?), %([\w.$-]+) \]", e) if e.startswith("phi") else []
+
+    def from_elsewhere(self, v):
+        return self.carries_hash(v, set())
 
     def carries_hash(self, v, seen):
         """Whether a value may be a hash that comes from another block: shared code makes them. Also
