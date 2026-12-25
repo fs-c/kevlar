@@ -224,7 +224,9 @@ class Tests:
 
 
 def patternless(text, width):
-    """Whether a number is one of 64 bits that nobody writes: hardly a byte of it is 0 or 0xff."""
+    """Whether a number is one of 64 bits that nobody writes: hardly a byte of it is 0 or 0xff, and it is
+    no text, which compilers compare 8 characters at a time."""
     if width != 64 or not re.fullmatch(r"-?\d+", text):
         return False
-    return sum(b not in (0, 255) for b in (int(text) % 2**64).to_bytes(8, "little")) >= 7
+    data = (int(text) % 2**64).to_bytes(8, "little")
+    return sum(b not in (0, 255) for b in data) >= 7 and not all(0x20 <= b < 0x7F for b in data)

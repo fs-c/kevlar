@@ -16,10 +16,12 @@ predicates.Expr on random inputs, and runs it on 2^(N+1) values: with one input,
 |x| < 2^N, as a 64-bit two's complement value (--bits, by default 32: every 32-bit value, zero-
 or sign-extended, which covers NTSTATUS codes); with several, 2^(M+1) values (--multi-bits, by
 default 26), every value of the inputs of a byte or less and the bits left shared out between
-the wider ones, such as |x|, |y| < 2^13. A conjunct that some values satisfy is a test, such as
+the wider ones, such as |x|, |y| < 2^13. An input is what the conjunct reads: the field at 4 of an
+8-byte word is one of 32 bits, whose values are not near 0 as ones of the word. A conjunct that some values satisfy is a test, such as
 a bit test or x == y, and the values found are printed. One that none satisfies hides a point
 outside them: values as random as the constants of the hash, which the code never has. The
-branch is then taken to never go that way.
+branch is then taken to never go that way, but for a conjunct that predicates.solve inverts and that
+asks for a number that code does have, such as 8 characters of a name.
 
 That is an assumption, not a proof: the point exists, or may, and the code could have it.
 Running the driver tests it: check-jumps reports a branch that went the way it was taken to
@@ -49,7 +51,7 @@ from pathlib import Path
 import pefile
 from triton import AST_NODE, SYMBOLIC
 
-from . import analysis, predicates
+from . import analysis, hashed, predicates
 from .image import Image
 from .resolver import DONE, parallel_map
 from .semantics import STACK, test_node
@@ -112,17 +114,31 @@ def leaf_maker(expr):
     return leaf
 
 
-def input_name(machine, facts, kind, where):
-    if kind == "register":
-        return machine.ctx.getRegister(where).getName()
+def input_name(machine, facts, kind, where, low=0):
+    """low: the first bit of it that is read, for a part of an input (predicates.by_parts)."""
     if kind == "slot":
         # Offsets from rsp at the start of the block; STACK stands for it unless facts know rsp.
         offset = where - facts.rsp if facts is not None and facts.rsp is not None else where
-        return f"[rsp{offset:+#x}]"
-    if kind == "memory":
-        return "[pointer]"  # an address Triton chose for an unknown pointer: it means nothing
-    alias = machine.ctx.getSymbolicVariable(where).getAlias()
-    return alias.removeprefix("entry_") if alias else f"v{where}"
+        out, low = f"[rsp{offset + low // 8:+#x}]", low % 8
+    elif kind == "memory":
+        out, low = "[pointer]", 0  # an address Triton chose for an unknown pointer: it means nothing
+    elif kind == "register":
+        out = machine.ctx.getRegister(where).getName()
+    else:
+        alias = machine.ctx.getSymbolicVariable(where).getAlias()
+        out = alias.removeprefix("entry_") if alias else f"v{where}"
+    return f"{out} >> {low}" if low else out
+
+
+def meant(expr, part, value):
+    """The number that a conjunct of one input compares it with, if that is one that code has, such as
+    a name of 8 characters, and not as random as what the protector compares with; or None."""
+    try:
+        solutions = predicates.solve(expr, part, value)
+    except predicates.Unsolved:
+        return None
+    numbers = [x for solution in solutions for x in solution.values()]
+    return next((x for x in numbers if not hashed.patternless(str(x), 64)), None) if len(numbers) <= MAX_HITS else None
 
 
 def examine(resolver, leader):
@@ -154,6 +170,7 @@ def examine(resolver, leader):
     facts = resolver.facts.get(leader)
     conjuncts = []
     for part, value in parts:
+        part = predicates.by_parts(expr, part)
         inputs = sorted(expr.inputs(part), key=lambda i: (expr.width(i), str(expr.variables[i])))
         entry = {"inputs": [input_name(machine, facts, *expr.variables[i]) for i in inputs]}
         if not inputs or len(inputs) > MAX_INPUTS:
@@ -177,7 +194,7 @@ def examine(resolver, leader):
             samples.append((xs, expr.evaluate(part, dict(zip(inputs, xs)))))
         entry.update(target=value, widths=widths, result_width=expr.width(part), samples=samples,
                      free_bits=max(expr.width(part), 1) - bin(known).count("1"),
-                     hash=any(expr.nodes[n][0] == "mul" for n in expr.symbolic_nodes(part)))
+                     hash=any(expr.nodes[n][0] == "mul" for n in expr.symbolic_nodes(part)), meant=meant(expr, part, value) if len(inputs) == 1 else None)
         conjuncts.append(entry)
     return {
         "kind": resolver.blocks[leader].kind,
@@ -436,7 +453,7 @@ def examine_target(resolver, leader, path, options):
     gives another) for the computed jump at the end of a path, or None."""
     machine, node = resolver.run_once(path, "none")
     expr = predicates.Expr()
-    root = predicates.from_triton(expr, node, leaf_maker(expr))
+    root = predicates.by_parts(expr, predicates.from_triton(expr, node, leaf_maker(expr)))
     inputs = sorted(expr.inputs(root), key=lambda i: (expr.width(i), str(expr.variables[i])))
     if not inputs or len(inputs) > MAX_INPUTS or (len(inputs) > 1 and not options.get("multi")):
         return None
@@ -571,12 +588,12 @@ def main(argv=None):
         if not searched:
             counts["no conjunct searched"] += 1
             continue
-        never = [c for c in searched if not found_for[c["key"]]]
+        never = [c for c in searched if not found_for[c["key"]] and c["meant"] is None]
         described = []
         for c in searched:
             xs = found_for[c["key"]]
             show = (lambda t: hex(t[0])) if len(c["inputs"]) == 1 else (lambda t: "(" + ", ".join(hex(x) for x in t) + ")")
-            text = " ".join(show(t) for t in xs[:6]) + (" ..." if len(xs) > 6 else "") if xs else "none"
+            text = " ".join(show(t) for t in xs[:6]) + (" ..." if len(xs) > 6 else "") if xs else "none" if c["meant"] is None else f"{c['meant']:#x}, which is no random number"
             if xs and c["hash"] and c["free_bits"] <= args.bits + 8:
                 # A hash of so few bits matches some values in the domain by chance.
                 text += f" (compares {c['free_bits']} bits: may be chance)"

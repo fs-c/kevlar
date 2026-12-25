@@ -1418,6 +1418,52 @@ def _check(ctx, expr, before, after, checks, solved):
 # Searching.
 
 
+def by_parts(expr, root):
+    """root with a variable of its own for each part of an input that it reads apart from the rest, and
+    only for the bits that it reads: `x >> 32 == 6` asks for 32 bits, and what is searched (points.py)
+    is values of those. expr.variables of a part is that of the input, and where in it the part starts.
+    What root is for some values of the parts, it is for each value of the inputs that has them there."""
+    read = {}  # variable: [(lowest bit, bit after the highest)] that an operation takes of it
+    for node in expr.symbolic_nodes(root):
+        op, _, args = expr.nodes[node]
+        for child in expr.children(node):
+            if expr.nodes[child][0] == "var":
+                bits = (args[1], args[0] + 1) if op == "extract" else (0, expr.width(child))
+                if op == "and" and len(others := [a for a in args if a != child]) == 1 and expr.is_const(others[0]) and (kept := expr.value(others[0])):
+                    bits = (kept & -kept).bit_length() - 1, kept.bit_length()
+                read.setdefault(child, set()).add(bits)
+    made = {}
+    for variable, ranges in read.items():
+        parts = []
+        for low, high in sorted(ranges):
+            if parts and low < parts[-1][1]:
+                parts[-1][1] = max(parts[-1][1], high)
+            else:
+                parts.append([low, high])
+        width, pieces, top = expr.width(variable), [], expr.width(variable)
+        if parts == [[0, width]]:
+            continue
+        for low, high in reversed(parts):
+            if high < top:
+                pieces.append(expr.const(0, top - high))
+            piece = expr.make("var", high - low, (variable, low))
+            if variable in expr.variables:
+                expr.variables[piece] = (*expr.variables[variable][:2], low)
+            pieces.append(piece)
+            top = low
+        if top:
+            pieces.append(expr.const(0, top))
+        made[variable] = expr.make("concat", width, *pieces) if len(pieces) > 1 else pieces[0]
+    if not made:
+        return root
+    for node in reversed(expr.symbolic_nodes(root)):  # children first
+        op, width, args = expr.nodes[node]
+        if node not in made:
+            places = expr.child_positions(op, args)
+            made[node] = expr.make(op, width, *(made.get(a, a) if n in places else a for n, a in enumerate(args))) if places else node
+    return made[root]
+
+
 def c_type(width):
     return "uint64_t" if width <= 64 else "u128"
 

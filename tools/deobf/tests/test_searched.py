@@ -46,6 +46,14 @@ def test_point_of_a_hash(compared, want):
     assert want in out if want else "ret i64 %rcx" in out and presumed
 
 
+@pytest.mark.parametrize("wanted", [6, 0x5A4D, None])
+def test_hash_of_the_upper_half(wanted):
+    """Small numbers there are far from 0 as ones of the whole value, which may be any that has them."""
+    want = hashed(wanted) if wanted else 0x123456789ABCDEF1
+    out, presumed = decided("  %x = lshr i64 %rcx, 32\n" + HASH + f"  %z = icmp eq i64 %i, {want - 2**64 if want >> 63 else want}\n  %y = zext i1 %z to i64\n  %r = add i64 %rcx, %y\n", "ret i64 %r")
+    assert bool(presumed) == (wanted is None) and ("ret i64 %rcx" in out) == (wanted is None)
+
+
 @pytest.mark.parametrize("numbers, want", [((5, 9), {"left": 1, "right": 0}), ((9, 5), {"left": 0, "right": 1}), ((9, 8), {"left": 0, "right": 0}), ((5, 5), {"left": 1, "right": 1})])
 @pytest.mark.parametrize("nested", [False, True])
 def test_hash_of_numbers_from_several_ways(numbers, want, nested):

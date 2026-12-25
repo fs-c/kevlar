@@ -154,11 +154,20 @@ class Question:
         expr = self.expression.expr
         return sum(expr.nodes[n][0] == "mul" and any(expr.is_const(a) and 2**32 <= expr.value(a) for a in expr.nodes[n][2]) for n in expr.symbolic_nodes(node))
 
+    def of_upper_bits(self, node):
+        """A conjunct by the parts that it reads of its inputs, if one is not the lowest: numbers in those
+        are far from 0 as ones of the whole input. Else None."""
+        expr = self.expression.expr
+        part = predicates.by_parts(expr, node)
+        return part if any(expr.nodes[i][2][0][1] for i in expr.inputs(part) - expr.inputs(node)) else None
+
     def ask(self):
         """The next conjunct as points.search() takes it, or None if there is none that it can."""
         expr = self.expression.expr
         while self.never is None and self.open:
             node, value, inputs = self.open[0]
+            if (part := self.of_upper_bits(node)) is not None:
+                node, inputs = part, sorted(expr.inputs(part), key=lambda i: (expr.width(i), i))
             widths = [expr.width(i) for i in inputs]
             domain = points.domains(widths, BITS if len(widths) == 1 else SEVERAL) if len(inputs) <= points.MAX_INPUTS else None
             if domain and expr.width(node) >= (LEAST_WIDTH if self.hashes(node) else 1):
@@ -177,7 +186,9 @@ class Question:
 
     def told(self, hits):
         node, value, inputs = self.open.pop(0)
-        if not hits:
+        if hits and self.of_upper_bits(node) is not None:
+            self.found.append(None)  # the bits below are not compared: it is no one number
+        elif not hits:
             self.never = " and ".join(self.expression.names[i][0] for i in inputs)
         elif len(hits) <= MOST and len(inputs) == 1 and (self.hashes(node) or self.expression.expr.width(node) >= LEAST_WIDTH):
             i, some = inputs[0], [x[0] for x in hits]

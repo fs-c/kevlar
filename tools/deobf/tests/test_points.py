@@ -1,6 +1,11 @@
 """The search of points: it finds the values that a conjunct is satisfied by, wherever they are."""
 
+import json
+import random
+
 import pytest
+
+from support import function
 
 from deobf import points, predicates
 
@@ -61,3 +66,51 @@ def test_notices_a_loop_that_misses_inputs(tmp_path, monkeypatch):
     monkeypatch.setattr(points, "SCAN", points.SCAN.replace("(int64_t)(first + i)", "(int64_t)(first + i | 1)"))
     with pytest.raises(points.BuildError, match="miss inputs"):
         points.search([c], 2, tmp_path)
+
+
+@pytest.mark.parametrize("low, width, value, both", [(32, 32, 6, False), (56, 8, 0xBC, False), (16, 16, 0x5A4D, True), (4, 28, 0x123, False), (0, 64, 7, False)])
+def test_a_field_in_the_upper_half_of_a_word(tmp_path, low, width, value, both):
+    """`*(u32 *)(p + 4) == 6` compares bits of an 8-byte word that a small number in the word has not."""
+    expr = predicates.Expr()
+    word = expr.make("var", 64, ("memory", 0))
+    expr.variables[word] = "memory", 0
+    read = expr.make("lshr", 64, word, expr.const(low, 64)) if low else word
+    if low + width < 64:
+        read = expr.make("zx", 64, 64 - width, expr.make("extract", width, width - 1, 0, read))
+    root = expr.make("mul", 64, read, expr.const(ODD, 64))
+    if both:  # another part of the word, in the same conjunct
+        root = expr.make("add", 64, root, expr.make("zx", 64, 56, expr.make("extract", 8, 7, 0, word)))
+    parts = predicates.by_parts(expr, root)
+    inputs = sorted(expr.inputs(parts), key=expr.width)
+    widths = [expr.width(i) for i in inputs]
+    assert widths == ([8, width] if both else [width]) and expr.variables[inputs[-1]] == (("memory", 0, low) if low else ("memory", 0))
+    rng = random.Random(1)
+    for _ in range(50):  # the same for each word that has the parts there
+        x = rng.getrandbits(64)
+        assert expr.evaluate(root, {word: x}) == expr.evaluate(parts, {i: x >> (v[2] if len(v := expr.variables[i]) > 2 else 0) & predicates.mask(expr.width(i)) for i in inputs})
+    c = {"c": predicates.to_c(expr, parts, "F", inputs), "target": value * ODD & MASK, "widths": widths, "result_width": 64, "samples": [], "domain": points.domains(widths, 24)}
+    assert tuple([0] * both + [value]) in points.search([c], 3, tmp_path)[0]
+
+
+HASHED = "mov r11, 0x366FE42BDAD84CA7\n imul rax, r11\n mov r11, rax\n shr r11, 29\n xor rax, r11\n mov r11, 0x6A09E667F3BCC909\n imul rax, r11"
+
+
+def hashed(x):
+    x = x * ODD & MASK
+    return (x ^ x >> 29) * 0x6A09E667F3BCC909 & MASK
+
+
+@pytest.mark.parametrize("load, value, presumed", [
+    ("mov eax, [rip + word]", 6, False),
+    ("mov eax, [rip + word + 4]", 6, False),
+    ("movzx eax, byte ptr [rip + word + 7]", 0xBC, False),
+    ("mov rax, [rip + word]", 0x9EA0EA4650820D07, True),
+    ("mov rax, [rip + word]", int.from_bytes(b"TMSetup\\", "little"), False),
+], ids=["low", "high", "last byte", "random", "text"])
+def test_which_branches_are_presumed(program, tmp_path, load, value, presumed):
+    """What the driver asks for in 0x2984 (the major version of Windows, which is at 4 in its word) and 0x1a9e4."""
+    p = program(".p2align 3\n" + function("f", f"{load}\n {HASHED}\n mov r11, {hashed(value)}\n cmp rax, r11\nsite:\n je 2f\n xor eax, eax\n ret\n2:\n mov eax, 1\n ret") + ".data\n.p2align 3\nword: .quad 0\n")
+    p.resolve("f")
+    out = tmp_path / "points.json"
+    assert points.main(["--bits", "24", "-o", str(out), str(p.path), str(p.jumps)]) == 0
+    assert bool(json.loads(out.read_text(encoding="utf-8"))["presumed_blocks"]) == presumed
