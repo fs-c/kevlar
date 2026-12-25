@@ -968,3 +968,122 @@ entry:
 }}
 """
     assert f"%local_78 = alloca [{size} x i8]" in locals.split(ir, "f", read.RSP)[0]
+
+
+ONE_EDGE = """declare i64 @KeReleaseMutex(...)
+declare i64 @other(...)
+define i64 @f(i64 %rcx) {
+entry:
+  %exits = icmp eq i64 %rcx, 0
+  %state = call i64 (...) @KeReleaseMutex(i64 4096, i64 0)
+  br i1 %exits, label %done, label %start
+start:
+  %r = phi i64 [ %state, %entry ], [ 5, %again ]
+  %n = call i64 (...) @other(i64 %rcx)
+  %more = icmp eq i64 %n, 9
+  br i1 %more, label %again, label %out
+again:
+  %x = call i64 (...) @other(i64 3)
+  br label %start
+out:
+  ret i64 %r
+done:
+  %q = call i64 (...) @other(i64 1)
+  ret i64 %q
+}
+"""
+
+
+def test_a_call_whose_result_only_one_way_uses(program):
+    """The mutex that the process callback releases was shown as released on one of its two ways only."""
+    text = show.Printer(ONE_EDGE, "f", None).show()
+    assert re.search(r"^    (\w+ = )?KeReleaseMutex\(.*\n    if ", text, re.M), text
+    # As machine code: what the function gives back is what the first call did, but on a way that does not say.
+    body = """push rbx
+ sub rsp, 0x20
+ mov rbx, rcx
+ call g
+ cmp rbx, 7
+ je 3f
+2:
+ mov [rip + slot], rax
+ mov rcx, rbx
+ call g
+ cmp eax, 9
+ jne 4f
+ mov eax, 5
+ jmp 2b
+3:
+ mov ecx, 1
+ call g
+4:
+ xor eax, eax
+ add rsp, 0x20
+ pop rbx
+ ret"""
+    p = program(function("f", body) + function("g", ".rept 30\n add rdx, rcx\n .endr\n jmp h\nh:\n mov rax, rdx\n ret") + ".data\nslot: .quad 0\n")
+    path = p.directory / "f.json"
+    ends, bad = check_read.check(p.image, path, p.resolve("f"), p.symbols["f"], 60, 1, p.directory, True)
+    assert not bad and ends["same"] > 10
+
+
+def test_the_results_of_an_instruction_have_names(program):
+    p = program(function("f", "push rbx\n mov r8, rdx\n mov eax, 7\n xor ecx, ecx\n cpuid\n mov [r8], ebx\n mov eax, ecx\n shr eax, 31\n pop rbx\n ret"))
+    text = p.shown("f")
+    assert re.search(r"cpuid (\w+) = x86_cpuid\(7, 0\);(.|\n)*\1\.ebx(.|\n)*\1\.ecx >> 0x1f", text) and "extractvalue" not in text, text
+
+
+def test_a_function_without_a_frame_shows_none(program):
+    text = program(function("f", "mov eax, [rcx]\n mov dword ptr [rdx], eax\n xor eax, eax\n ret")).shown("f")
+    assert "frame" not in text and "return_address" not in text and "*(u32 *)rdx = *(u32 *)rcx;" in text, text
+
+
+def test_offsets_that_follow_from_sizes():
+    """Every field after one of a type without a known size had the offset of that one."""
+    text = """typedef struct _ENTRY {
+    LIST_ENTRY Links;
+    PVOID Base;
+    LATER Later;
+    KIND Kind;
+    unsigned char Name[0x100];
+    UNICODE_STRING Text;
+    ulong Last;
+} ENTRY, *PENTRY;
+typedef struct _LATER {
+    ULONG64 A;
+    _LARGE_INTEGER B;
+} LATER;
+typedef enum _KIND
+{
+    One,
+} KIND;
+struct _UNICODE_STRING {
+    USHORT Length; //at 0x0
+    USHORT MaximumLength; //at 0x2
+    WCHAR* Buffer; //at 0x8
+};
+struct _OTHER {
+    NOT_KNOWN X;
+    ULONG Y;
+};
+"""
+    fields = structs.load(text)
+    assert [(f.name, f.offset) for f in fields["ENTRY"]] == [("Links", 0), ("Base", 0x10), ("Later", 0x18), ("Kind", 0x28), ("Name", 0x2C), ("Text", 0x130), ("Last", 0x140)]
+    assert structs.unknown(fields) == ["NOT_KNOWN"]
+
+
+def test_the_structures_of_the_repository_have_sizes():
+    fields = structs.load((read.STRUCTS[0].parents[3] / "src/nt/ntoskrnl_struct.h").read_text(encoding="utf-8"))
+    assert not structs.unknown(fields)
+    at = {name: {f.name: f.offset for f in fields[name]} for name in ("LDR_DATA_TABLE_ENTRY", "SYSTEM_MODULE_EX", "OBJECT_ATTRIBUTES")}
+    assert at["LDR_DATA_TABLE_ENTRY"]["DllBase"] == 0x30 and at["SYSTEM_MODULE_EX"]["FullDllName"] == 0x30 and at["OBJECT_ATTRIBUTES"]["Attributes"] == 0x18
+
+
+@pytest.mark.parametrize("what", ["mov eax, 1", "mov eax, 0x80000001", "movzx eax, dl", "mov eax, edx", "xor eax, eax\n cmp rdx, r8\n sete al", "mov eax, edx\n and eax, 0xfff"])
+def test_a_shift_to_the_left_is_one_of_64_bits(program, tmp_path, what):
+    """`1 << n` is a shift of 32 bits in C: the bits above were lost."""
+    p = program(function("f", f"{what}\n shl rax, cl\n ret"))
+    jumps = p.resolve("f")
+    for printed in (False, True):
+        ends, bad = check_read.check(p.image, p.jumps, jumps, p.symbols["f"], 60, 1, tmp_path, printed=printed)
+        assert not bad and ends

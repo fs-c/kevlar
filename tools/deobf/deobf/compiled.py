@@ -20,6 +20,10 @@ typedef s32 NTSTATUS; typedef u64 HANDLE; typedef u8 BOOLEAN;
 #define llvm_memset(a, b, n) __builtin_memset((void *)(a), b, n)
 u64 at_entry_i64(u64); u128 at_entry_i128(u64); bool at_entry_i1(u64);
 u64 left_by_call_i64(u64, u64); u128 left_by_call_i128(u64, u64); bool left_by_call_i1(u64, u64);
+typedef struct { u32 eax, ebx, ecx, edx; } cpuid; typedef struct { u64 tsc; u32 aux; } rdtscp; typedef struct { u64 value; u8 status; } vmread;
+static cpuid x86_cpuid(u32 a, u32 c) { return (cpuid){a * 3 + c, a ^ c ^ 0x9E3779B9, c + 0x1234567, a - c}; }  // as check_lift.HELPERS
+static rdtscp x86_rdtscp(void) { return (rdtscp){0x1122334455667788, 0xABCDEF01}; }
+static vmread x86_vmread(u64 f) { return (vmread){f * 7 + 1, f % 3}; }
 void __debugbreak(void); void __fastfail(u32) __attribute__((noreturn)); void jump_unresolved(u64, u64);
 """ + "".join(f"#define {how}{bits}(x, n) __builtin_rotate{side}{bits}(x, n)\n" for how, side in (("rotl", "left"), ("rotr", "right")) for bits in (8, 16, 32, 64)) + "".join(f"#define bswap{bits}(x) __builtin_bswap{bits}(x)\n" for bits in (16, 32, 64))
 HEAD += "".join(f"#define STATUS_{name} {n:#x}\n" for n, name in named.STATUS.items()) + "".join(f"#define {named.PREFIX[k]}{name} {n:#x}\n" for k, d in named.RIGHTS.items() for n, name in d.items())
@@ -106,7 +110,7 @@ def to_ir(text, entry, base, directory, small=(), names=None):
     path = directory / f"{entry:x}.c"
     path.write_text(code, encoding="utf-8")
     done = subprocess.run(["clang", "-std=c23", "-O0", "-w", "-Wno-error=int-conversion", "-Wno-error=incompatible-pointer-types", "-fwrapv", "-fno-strict-aliasing", "-ffreestanding", "-fno-builtin", "-fno-stack-protector",
-                           "--target=x86_64-unknown-linux-gnu", "-S", "-emit-llvm", "-o", "-", path], capture_output=True, text=True)
+                           "--target=x86_64-unknown-linux-gnu", "-S", "-emit-llvm", "-fno-discard-value-names", "-o", "-", path], capture_output=True, text=True)
     if done.returncode:
         raise Uncompiled(next((line for line in done.stderr.splitlines() if "error:" in line), "clang failed"))
     ir = re.sub(r"@(at_entry|left_by_call)_(i\d+)\b", r"@\1.\2", done.stdout)

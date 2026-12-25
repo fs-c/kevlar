@@ -1645,11 +1645,11 @@ def main(argv=None):
         function.frame_claims = load_claims(args.frame_claims)
     ir = function.lift(own_frame=args.own_frame)
     if args.opt:
-        ir = plugin.optimize(ir, outline=not args.no_outline)
+        ir = plugin.optimize(plugin.clocks(ir), outline=not args.no_outline)
     if args.trusted:
         trusted = function.lift_trusted(args.own_frame)
         if args.opt:
-            trusted = plugin.optimize(trusted, outline=not args.no_outline)
+            trusted = plugin.optimize(plugin.clocks(trusted), outline=not args.no_outline)
         presumed = sorted(function.stops)
         note = [f"; Takes {len(presumed)} presumptions of points to hold, unchecked: this equals the driver only on runs",
                 "; where none of these branches goes the other way (each compares a value with a 64-bit constant):"]

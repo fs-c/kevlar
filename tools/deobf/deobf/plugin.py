@@ -5,6 +5,9 @@ import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+# Where KUSER_SHARED_DATA, for the kernel and for programs, has the time and the ticks.
+SHARED_PAGES, CLOCKS = {0xFFFFF78000000000, 0x7FFE0000}, {*range(0x0, 0x4), *range(0x8, 0x20), *range(0x320, 0x330)}
+CLOCK = re.compile(r"(= load )(i\d+, ptr getelementptr (?:inbounds |nuw |nusw )*\(i8, ptr @ram, i64 (-?\d+)\))")
 
 
 def build(name):
@@ -28,6 +31,16 @@ def opt(options, ir):
         line = re.match(r"opt: <stdin>:(\d+)", done.stderr)
         raise ValueError(f"{done.stderr[:500]}\nin: {ir.splitlines()[int(line[1]) - 1][:300] if line else ''}")
     return done.stdout
+
+
+def clocks(ir):
+    """The IR with the loads of a clock volatile: each may give another value, and LLVM would take two for
+    one. Which loads they are shows once their addresses are followed through the registers."""
+    page = lambda n: (int(n) % 2**64) & ~0xFFF
+    if not any(page(n) in SHARED_PAGES for n in set(re.findall(r"-?\b\d{10,}\b", ir))):
+        return ir
+    found = lambda m: int(m[3]) % 2**64 % 0x1000 in CLOCKS if page(m[3]) in SHARED_PAGES else False
+    return CLOCK.sub(lambda m: f"{m[1]}volatile {m[2]}" if found(m) else m[0], opt(["-passes=sroa,sccp"], ir))
 
 
 def optimize(ir, outline=True):

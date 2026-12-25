@@ -29,6 +29,7 @@ TOKEN = r"(?:[%@][\w.$+-]+|-?\d+|true|false|undef|poison|null)"
 MOST = 14  # operations in one expression
 DEEP = 4  # blocks in blocks that are worth a goto
 UNNAMED = {"Parameter1", "Parameter2", "Parameter3", "Parameter4", "String", "String1", "String2", "Value", "Size", "Length", "Source", "Destination"}  # say little of a value
+SEVERAL = {"cpuid": ("eax", "ebx", "ecx", "edx"), "rdtscp": ("tsc", "aux"), "vmread": ("value", "status")}  # instructions with more than one result
 SELF = ".self"  # after the name of a function that calls itself: LLVM has no other of its name
 ATOM = 12  # what binds tightest
 
@@ -41,8 +42,8 @@ def parse(text):
     if m := re.match(rf"getelementptr {FLAGS}(\S+|\[\d+ x i8\]), ptr ({TOKEN}), (?:i64 0, )?i64 ({TOKEN})$", text):
         size = 1 if m[1] == "i8" or m[1].startswith("[") else int(m[1][1:]) // 8 if re.fullmatch(r"i\d+", m[1]) else None
         return Op("address", "ptr", (m[2], m[3]), size) if size else Op("raw", "ptr", (), text)
-    if m := re.match(rf"load (?:volatile )?(i\d+|ptr), ptr ({TOKEN}),", text + ","):
-        return Op("load", m[1], (m[2],), None)
+    if m := re.match(rf"load (volatile )?(i\d+|ptr), ptr ({TOKEN}),", text + ","):
+        return Op("load", m[2], (m[3],), m[1])  # volatile: what it reads changes by itself
     if m := re.match(rf"store (?:volatile )?(i\d+|ptr) ({TOKEN}), ptr ({TOKEN}),", text + ","):
         return Op("store", m[1], (m[3], m[2]), None)
     if m := re.match(rf"icmp {FLAGS}(\w+) (\S+) ({TOKEN}), ({TOKEN})$", text):
@@ -61,6 +62,11 @@ def parse(text):
     if m := re.match(r"call (\S+) (?:\(.*?\) )?@\"?([\w.!?$]+)\"?\((.*)\)", text):
         parts = [p.split() for p in m[3].split(", ")] if m[3] else []
         return Op("call", m[1], tuple(p[-1] for p in parts), (m[2], [p[0] for p in parts]))
+    if (m := re.match(r"call \{ .*? \} @x86_(\w+)\((.*)\)", text)) and m[1] in SEVERAL:
+        parts = [p.split() for p in m[2].split(", ")] if m[2] else []
+        return Op("call", m[1], tuple(p[-1] for p in parts), (f"x86_{m[1]}", [p[0] for p in parts]))
+    if m := re.match(rf"extractvalue (\{{ .*? \}}) ({TOKEN}), (\d+)$", text):
+        return Op("part", m[1][2:-2].split(", ")[int(m[3])], (m[2],), int(m[3]))
     return Op("raw", "", (), text)
 
 
@@ -560,7 +566,7 @@ class Printer:
             if op.kind == "phi":
                 for a, b in zip(op.args, op.extra):
                     if a.startswith("%"):
-                        users[a].append(("end", b))
+                        users[a].append(("phi", b))  # on the way from b
                         stack.append(a)
                 continue
             for v in self.operands(key):
@@ -577,7 +583,7 @@ class Printer:
                 uses, spot = users[key], None
                 if len(uses) == 1:
                     kind, user = uses[0]
-                    spot = (user, len(self.blocks[user])) if kind == "end" else at.get(user, self.where[user])
+                    spot = (user, len(self.blocks[user])) if kind != "use" else at.get(user, self.where[user])
                 pure = op.kind != "load" and not self.effect(key)
                 if pure:
                     fine = len(uses) == 1 and (spot[0] == b or not self.loops) or self.trivial(key)
@@ -589,9 +595,9 @@ class Printer:
                     between = [k for k in keys[i + 1 : spot[1]] if k in wanted and k != user]  # which takes it before it does anything
                     if op.kind == "load":
                         fine = not any(self.effect(k) and self.clobbers(k, key) for k in between) and op.type != "i1"
+                        fine = fine and not (op.extra and any(self.effect(k) or self.ops[k].extra == "volatile " for k in between))  # a clock is read when it is
                     else:
-                        fine = spot[1] == len(keys) and not any(self.effect(k) or self.ops[k].kind == "load" for k in between) and "phi" not in {self.ops[u].kind for _, u in uses if u in self.ops}
-                        fine = fine and self.decides(key)
+                        fine = spot[1] == len(keys) and not any(self.effect(k) or self.ops[k].kind == "load" for k in between) and self.decides(key)
                 if fine and key not in self.heads:
                     self.inline.add(key)
                 at[key] = spot if fine and spot else (b, i)
@@ -619,10 +625,11 @@ class Printer:
             self.one.update(dict.fromkeys(group, first))
 
     def decides(self, key):
-        """Whether a call has no use but in the condition of a branch."""
+        """Whether a call has no use but in the condition of a branch. One that a phi has on one of the
+        ways from there would only be written on that way."""
         while self.users[key] and self.users[key][0][0] == "use":
             key = self.users[key][0][1]
-        return bool(self.users[key]) and self.ends.get(self.users[key][0][1], "").startswith("br i1")
+        return bool(self.users[key]) and self.users[key][0][0] == "end" and self.ends.get(self.users[key][0][1], "").startswith("br i1")
 
     def trivial(self, key):
         op = self.ops[key]
@@ -724,6 +731,10 @@ class Printer:
         op, name = self.ops[v], ""
         if op.kind == "load":
             name = camel(self.access(op.args[0], width(op.type))) if self.address(op.args[0])[0] != "@arguments" else "argument"
+        elif op.type in SEVERAL:
+            name = "info" if op.type == "cpuid" else "read"
+        elif op.kind == "part":
+            name = SEVERAL[self.ops[op.args[0]].type][op.extra]
         elif op.kind == "call":
             name = "status" if returns(op.extra[0]) == "NTSTATUS" or v in self.tested else "result"
         elif op.kind in ("select", "zext"):  # a field, or nothing
@@ -793,7 +804,9 @@ class Printer:
             place = self.place(rva)
             if self.sizes.get(rva) == size:
                 return place + "[0]"
-            return place[1:] if place.startswith("&") else f"*(u{size * 8} *){place}"
+            kind = self.types.get(rva) or self.kinds and self.kinds.of_global(rva)
+            whole = not kind or size == (8 if "*" in str(kind) else structures.SIZES.get(str(kind).strip(), 8))  # not two pointers at once
+            return place[1:] if place.startswith("&") and whole else f"*(u{size * 8} *){place}"
         if base == "@ram" and self.sizes.get(rva := self.rva(constant)) == size and all(f % size == 0 for f in terms.values()):
             return f"{self.place(rva)}[{self.sum({t: f // size for t, f in terms.items()}, 0)[0]}]"
         if found := self.field(base, terms, constant, size):
@@ -824,6 +837,8 @@ class Printer:
                 text, binds = f"{text} + {self.sum(terms, constant)[0]}", 9
         elif found := self.field(base, terms, constant, None):
             return "&" + found[0]
+        elif not terms and constant % 2**64 >= 2**63:  # of the kernel
+            text, binds = f"{constant % 2**64:#x}", ATOM
         else:
             text, binds = self.sum(terms, constant)
         return f"({text})" if binds < least else text
@@ -857,6 +872,9 @@ class Printer:
             return self.pointer(v), 9
         if op.kind == "call":
             return self.called(op), ATOM
+        if op.kind == "part":
+            of = self.ops[op.args[0]]
+            return f"{self.text(op.args[0], ATOM)}.{SEVERAL[of.type][op.extra]}", ATOM
         if op.kind in ("ptrtoint", "inttoptr", "freeze", "bitcast"):
             return (self.pointer(op.args[0]), 9) if op.kind == "ptrtoint" else self.value(op.args[0])
         if op.kind == "zext":
@@ -908,6 +926,8 @@ class Printer:
             if op.extra == "add" and re.fullmatch(r"-\d+", b):
                 sign, b = "-", b[1:]
             cast = f"(s{op.type[1:]})" if op.extra in ("ashr", "sdiv", "srem") else ""
+            if op.extra == "shl" and op.type == "i64" and (re.fullmatch(r"\d+", a) and int(a) < 2**32 or a in self.inline and (of := self.ops[a]).kind == "zext" and of.extra == "i1"):
+                cast = "(u64)"  # C shifts a small number, or what a comparison gives, in 32 bits
             return f"{cast}{self.text(a, 11 if cast else binds, op.type)} {sign} {self.text(b, binds + 1, op.type, op.extra not in ('and', 'or', 'xor'))}", binds
         return f"/* {op.extra} */", ATOM
 
@@ -1190,6 +1210,8 @@ class Printer:
         """The type of the variable of a value, as it is written before the name."""
         kind = self.pointee(v)
         op = self.ops[v]
+        if op.type in SEVERAL:
+            return f"{op.type} "
         if op.kind == "phi" and op.type in ("i32", "i64") and self.status_merged(v):
             return "NTSTATUS "
         if v in self.small and all(m in self.small or self.ops[m].type == "i32" for m in self.members.get(v, ())):

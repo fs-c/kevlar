@@ -390,7 +390,7 @@ def simplify(ir, entry, callees=None, image=None):
     are taken to be that if then nothing uses them in the end.
     """
     name = f"sub_{entry:x}"
-    base, presumed, doubts = consistent(plugin.optimize(ir, outline=False), name, callees, image)
+    base, presumed, doubts = consistent(plugin.optimize(plugin.clocks(ir), outline=False), name, callees, image)
     spare = junk.undecided(base, name)
     while spare:
         also = {b: set(v) for b, v in presumed.items()}
@@ -451,7 +451,10 @@ def finish(ir, name, presumed, spare):
     steps = (lambda ir: locals.split(ir, name, RSP), lambda ir: constants.unrolled(ir, name), lambda ir: locals.unread(ir, name), lambda ir: lifetimes.apart(ir, name), lambda ir: merged.phis(ir, name), lambda ir: linear.simplify(ir, name), lambda ir: linear.masks(ir, name), lambda ir: linear.under(ir, name), lambda ir: junk.tests(ir, name, presumed, spare),
              lambda ir: junk.arguments(ir, name), lambda ir: junk.unset(ir, name), lambda ir: junk.result(ir, name), lambda ir: junk.low_byte(ir, name, presumed), lambda ir: junk.choices(ir, name), lambda ir: sets.conditions(ir, name), lambda ir: tables.choices(ir, name), lambda ir: linear.comparisons(ir, name),
              lambda ir: proved.simplify(ir, name))
-    return run(ir, steps * 3, len(steps))
+    ir = run(ir, steps * 3, len(steps))
+    # Where no step had anything to do, as in a function that only stores to an address that it gets, the
+    # frame that they made room for is still there.
+    return short(plugin.optimize(ir, outline=False)) if re.search(r"= alloca ", ir) else ir
 
 
 def short(ir):
@@ -652,6 +655,8 @@ def main(argv=None):
         names = {**image.imports, **names}
         guessed = [guess for path in args.guesses for guess in guesses.load(path.read_text(encoding="utf-8"))]
         fields = {k: v for path in (*STRUCTS, *args.structs) for k, v in structs.load(path.read_text(encoding="utf-8")).items()}
+        if args.structs and (unsized := structs.unknown(fields)):
+            print(f"--structs: no size is known for {', '.join(unsized)}, so a field after one of these that has no offset of its own is at a wrong one", file=sys.stderr)
     except (OSError, ValueError, pefile.PEFormatError) as error:
         print(error, file=sys.stderr)
         return 2
