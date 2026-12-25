@@ -59,6 +59,7 @@ usage. The other modules are what the commands share:
 | `recorded`     | where the jumps of a thread went that KEVLAR recorded, for `check-jumps` and `feedback` |
 | `wishes`       | values that a function compares with, for the runs of `check-read`            |
 | `large`        | large pieces of the protector that `read` leaves as calls (`--largest`)       |
+| `kept`         | results that take long, kept in `.build/` from one run to the next            |
 | `check_read`   | running what `read` wrote next to the function                                |
 | `compiled`     | `check-read --printed`: the C that `read` prints as something that compiles   |
 
@@ -931,6 +932,11 @@ would never run: a missing call there stayed unnoticed. So half of the runs star
 registers and memory that some comparisons of the function ask for (`wishes.py`), and others vary a run
 that came to new code. It prints how many of the blocks of what `read` wrote ran, and `--verbose` which did
 not: agreement says nothing of those.
+
+It takes the last `read` of the same function, if that took more than 5 seconds, from `.build/`, and so does not wait for
+another one. The program, the jumps, the names, the options, LLVM and all code of `deobf` that it depends on
+have to be the same (`kept.py`). `read` itself always does its work, except for looking at the pieces
+of `--largest` again.
 
 Where the heading of `read` says that a `ret` returns "though the stack pointer is not known there",
 `check-read` takes it to return, too: a callee gave rsp, and here gives any number. So it does not check that.

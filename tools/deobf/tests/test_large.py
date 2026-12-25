@@ -1,4 +1,4 @@
-"""Large pieces of the protector that `read` leaves as calls."""
+"""Large pieces of the protector that `read` leaves as calls, and the results that it keeps."""
 
 import json
 import re
@@ -6,7 +6,7 @@ import re
 import pytest
 from support import function
 
-from deobf import analysis, check_read, large, read, show
+from deobf import analysis, check_read, kept, large, read, show
 
 
 LARGE = function("f", """push r14
@@ -90,3 +90,35 @@ def test_a_piece_that_is_a_part_of_the_body_is_not(program, change, why):
     reader, ir, _ = read.read(p.image, p.jumps, jumps, p.symbols["f"], {}, largest=2)
     assert not reader.large and "@sub_" not in ir.replace(f"@sub_{p.symbols['f']:x}", ""), why
     assert read.read(p.image, p.jumps, jumps, p.symbols["f"], {}, largest=3)[0].large == {}
+
+
+def test_what_took_long_is_kept_for_the_same_only(program, tmp_path, monkeypatch):
+    p = program(LARGE)
+    p.shown("f")
+    jumps = json.loads(p.jumps.read_text())
+    monkeypatch.setattr(kept, "KEPT_IN", tmp_path / "kept")
+    ask = lambda entry="f", names=None, **options: read.read(p.image, p.jumps, jumps, p.symbols[entry], names or {}, largest=2, **options)
+    ask()
+    assert not list(tmp_path.glob("kept/*"))  # which was quick
+    monkeypatch.setattr(kept, "WORTH", 0)
+    reader, ir, presumed = ask()
+    assert sorted(file.name.split("-")[0] for file in tmp_path.glob("kept/*")) == ["large", "read"]
+    finds, steps = [], []
+    find, simplify = large.find, read.simplify
+    monkeypatch.setattr(large, "find", lambda *given: finds.append(1) or find(*given))
+    monkeypatch.setattr(read, "simplify", lambda *given: steps.append(1) or simplify(*given))
+    again = ask(again=True)
+    assert not finds and not steps and again[1:] == (ir, presumed) and again[0].large == reader.large
+    state = lambda r: (r.pointers, r.tails, r.constant, r.names, r.returns)
+    assert state(again[0]) == state(reader)
+    ask()
+    assert not finds and steps  # only who says so gets a finished one
+    count = len(steps)
+    ask(again=True, names={p.symbols["piece"]: "other"})
+    assert not finds and len(steps) > count
+    jumps["given_up"] = [p.symbols["piece"]]
+    ask(again=True)
+    assert finds
+    for file in tmp_path.glob("kept/*"):
+        file.write_bytes(file.read_bytes()[:9])
+    assert ask(again=True)[1]  # one that is broken is made again

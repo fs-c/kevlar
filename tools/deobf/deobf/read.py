@@ -17,12 +17,13 @@ import os
 import re
 import tempfile
 import sys
+import time
 from pathlib import Path
 
 import pefile
 from capstone import x86_const as cx
 
-from . import abi, adders, analysis, calls, constants, guesses, junk, large, lifetimes, lift, linear, locals, loops, merged, mixed, parts, plugin, points, prototypes, proved, resolve, sets, show, structs, tables
+from . import abi, adders, analysis, calls, constants, guesses, junk, kept, large, lifetimes, lift, linear, locals, loops, merged, mixed, parts, plugin, points, prototypes, proved, resolve, sets, show, structs, tables
 from .image import Image, direct_target
 from .remembered import Remembered
 from .resolver import Block
@@ -177,7 +178,13 @@ class Reader(lift.Function):
     def leave_large(self, most):
         """Leaves the pieces with more than that many blocks as calls."""
         self.resolver.summaries = self.summaries
-        self.large = {piece.start: piece for piece in large.find(self.resolver, self.successors, most, self.entry, self.jumps)}
+        graph, stack = {}, [self.entry]
+        while stack:
+            if (leader := stack.pop()) not in graph:
+                graph[leader] = tuple(self.successors(leader))
+                stack += graph[leader]
+        key = kept.hashed("large", self.image.data, self.image.base, json.dumps(self.jumps, sort_keys=True), self.entry, most, sorted(graph.items()))
+        self.large = {piece.start: piece for piece in kept.result("large", key, lambda: large.find(self.resolver, self.successors, most, self.entry, self.jumps))}
         self.results = self.own_results()  # not by what these put back
 
     def large_call(self, block):
@@ -604,10 +611,11 @@ def shape(ir):
     return re.sub(r"( = (?:add|mul|and|or|xor) .*?i\d+) (%\d+), (%\d+)$", lambda m: " ".join((m[1], *sorted(m.groups()[1:]))), ir, flags=re.M)
 
 
-def read(image, path, jumps, entry, names, pieces=(), looking=False, largest=None):
+def read(image, path, jumps, entry, names, pieces=(), looking=False, largest=None, again=False):
     """(the Reader, the IR for reading, the tests presumed). pieces: files of jumps, from resolve or
     points, of pieces of the protector that the function calls. largest: blocks of a piece that resolve
-    followed, of which those with more are left as calls."""
+    followed, of which those with more are left as calls. again: whether what an earlier call with the same
+    gave will do, which lacks what only the heading says."""
     found = {}
     for file in pieces:
         data = json.loads(Path(file).read_text(encoding="utf-8"))
@@ -617,6 +625,15 @@ def read(image, path, jumps, entry, names, pieces=(), looking=False, largest=Non
     reader.looking = looking
     if largest is not None:
         reader.leave_large(largest)
+    known = {rva: name for rva, name in names.items() if name}
+    key = kept.hashed("read", plugin.version(), *(p.read_bytes() for p in sorted((plugin.ROOT / "passes").glob("*.cpp"))), image.data, image.base, sorted(image.imports.items()), Path(path).read_bytes(),
+                      json.dumps(jumps, sort_keys=True), entry, sorted(known.items()), looking, largest, CALLEE_PATIENCE)
+    if again and not pieces and (before := kept.load("read", key)):
+        ir, presumed, reader.pointers, reader.tails, reader.constant, reader.names, reader.returns = before
+        reader.split_calls()
+        return reader, ir, presumed
+
+    began = time.process_time()
     pointed = {rva: name.split("!")[-1] for rva, name in names.items() if name and not image.is_code(rva)}  # pointers to functions, among them
     callees = {at + rva: (name, ARITY.get(name)) for rva, name in pointed.items() for at in (image.base, IMPORTS)}
     ir, presumed = simplify(reader.for_reading(), entry, callees, image)
@@ -626,6 +643,8 @@ def read(image, path, jumps, entry, names, pieces=(), looking=False, largest=Non
             break
         reader.pointers, reader.tails, reader.constant = known
         ir, presumed = simplify(reader.for_reading(), entry, callees, image)
+    if not pieces:
+        kept.save("read", key, (ir, presumed, reader.pointers, reader.tails, reader.constant, reader.names, reader.returns), began)
     return reader, ir, presumed
 
 

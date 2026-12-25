@@ -1,5 +1,6 @@
 """The LLVM pass plugins in passes/, built on demand into .build/ with clang++ and llvm-config."""
 
+import functools
 import re
 import subprocess
 from pathlib import Path
@@ -23,6 +24,12 @@ def build(name):
 def sinks():
     """The plugin with the pass deobf-sinks."""
     return build("Sinks")
+
+
+@functools.cache
+def version():
+    """What opt says that it is."""
+    return subprocess.run(["opt", "--version"], capture_output=True, text=True, check=True).stdout
 
 
 def opt(options, ir):

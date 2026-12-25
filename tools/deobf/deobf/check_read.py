@@ -556,7 +556,7 @@ def points_to_frames(want, got, address, frame, local):
 def check(image, path, jumps, entry, runs, seed, directory, printed=False, names=None, pieces=(), missed=None, largest=None):
     """({how runs ended: count}, [what differs]). missed, a list, gets the blocks that did not run, and how many there are. printed: of the code that read prints, else of its IR;
     pieces: the files of jumps that read had for pieces of the protector."""
-    reader, ir, presumed = reading.read(image, path, jumps, entry, {**{rva: name for rva, name in image.imports.items() if name}, **(names or {})}, pieces, largest=largest)
+    reader, ir, presumed = reading.read(image, path, jumps, entry, {**{rva: name for rva, name in image.imports.items() if name}, **(names or {})}, pieces, largest=largest, again=True)
     bits, whole = 8 if junk.RESULT in presumed else 64, ir
     if printed:
         try:
