@@ -689,3 +689,10 @@ declare i64 @g(i16, i32, i16)
     out, changed = parts.doubled(ir, "f")
     assert changed == 2 and re.search(r"%h.of = lshr i64 %v, 16", out) and "%k = phi i16" in out
     plugin.optimize(out, outline=False)
+
+
+def test_a_jump_to_what_a_call_returned(program):
+    p = program(function("f", "sub rsp, 0x28\n call [rip + find]\n add rsp, 0x28\n jmp rax") + ".data\nfind: .quad 0\n")
+    p.resolve("f")
+    text = p.shown("f", {"find": "Find"})
+    assert "result = Find(rcx" in text and "result_2 = (*result)(" in text and "return result_2;" in text, text

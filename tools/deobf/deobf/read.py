@@ -368,7 +368,7 @@ def settle(ir, name, presumed, spare, doubts=None, callees=None, image=None):
 
 def finish(ir, name, presumed, spare):
     """The IR with local variables in place of the frame, and without what they leave of no use."""
-    steps = (lambda ir: locals.split(ir, name, RSP), lambda ir: constants.unrolled(ir, name), lambda ir: locals.unread(ir, name), lambda ir: lifetimes.apart(ir, name), lambda ir: linear.simplify(ir, name), lambda ir: linear.masks(ir, name), lambda ir: junk.tests(ir, name, presumed, spare),
+    steps = (lambda ir: locals.split(ir, name, RSP), lambda ir: constants.unrolled(ir, name), lambda ir: locals.unread(ir, name), lambda ir: lifetimes.apart(ir, name), lambda ir: linear.simplify(ir, name), lambda ir: linear.masks(ir, name), lambda ir: linear.under(ir, name), lambda ir: junk.tests(ir, name, presumed, spare),
              lambda ir: junk.arguments(ir, name), lambda ir: junk.unset(ir, name), lambda ir: junk.result(ir, name), lambda ir: junk.low_byte(ir, name, presumed), lambda ir: junk.choices(ir, name), lambda ir: sets.conditions(ir, name), lambda ir: tables.choices(ir, name), lambda ir: linear.comparisons(ir, name),
              lambda ir: proved.simplify(ir, name))
     return run(ir, steps * 3, len(steps))
@@ -590,7 +590,7 @@ def pointers(image, ir):
 
 
 def left_to(image, ir):
-    """{site: the RVA of the function, None for one whose address is in a global or the import table} of
+    """{site: the RVA of the function, None for one whose address is in a global or the import table, or comes from a call} of
     the jumps that resolve left open and that leave for another function, with rsp as it was at the entry."""
     definitions, out, starts = dict(abi.DEFINITION.findall(ir)), {}, None
     for value, site, moved in re.findall(r"@jump_unresolved\(i64 (\S+), i64 (\d+), i64 (\S+)\)", ir):
@@ -601,7 +601,7 @@ def left_to(image, ir):
             known = to in starts and image.is_first_code(to) or int(value) - IMPORTS in image.imports
             to = to if to in starts else None
         else:
-            known = abi.LOAD.match(definitions.get(value, ""))
+            known = abi.LOAD.match(definitions.get(value, "")) or re.match(r"(?:tail )?call i64 ", definitions.get(value, ""))
         out.setdefault(int(site), set()).add((to, bool(known) and moved == "0"))
     return {site: next(iter(found))[0] for site, found in out.items() if len(found) == 1 and next(iter(found))[1]}
 

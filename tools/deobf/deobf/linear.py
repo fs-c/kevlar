@@ -599,11 +599,12 @@ def under(ir, name):
         if arm.startswith("%") and arm != v and (order := expressions.order(arm))[0] and v in {*order[0], *order[1]} and expressions.sum(arm) is None:
             expressions.parsed.pop(v, None)
             expressions.taken, expressions.taken_width = {v: test[4]}, int(test[2])
-            found = expressions.sum(arm) if expressions.order(arm)[1] else (expressions.value(expressions.order(arm)[0], arm, {}), {})
+            order = expressions.order(arm)
+            found = {expressions.value(order[0], arm, given) for given in telling(expressions, arm)}
             expressions.taken, expressions.taken_width = {}, None
             expressions.parsed.pop(v, None)
-            if found and not found[1]:
-                number = str(to_signed(found[0], int(m[5])))
+            if len(found) == 1:
+                number = str(to_signed(found.pop(), int(m[5])))
                 line = m[1] + (number + m[4] + m[6] if test[1] == "eq" else m[3] + m[4] + number)
                 changed += 1
         out.append(line)
