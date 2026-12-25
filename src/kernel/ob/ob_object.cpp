@@ -78,6 +78,15 @@ static HANDLE AddProgramHandle(uint64_t Object, uint32_t Access, bool Inherit) {
     return Event ? User::Own(DuplicateHandle(Event), Inherit) : nullptr;
 }
 
+// Object callbacks (ObRegisterCallbacks) are called for the handles of programs. Windows calls them for a driver's own, too.
+static void ReportSkippedCallbacks(uint64_t Object) {
+    uint64_t Type = ObjectTypeOf(Object);
+    if (Type != (uint64_t)PsProcessType && Type != (uint64_t)PsThreadType) return;
+    for (auto& R : Callbacks::List())
+        if (R.Type == Callbacks::Kind::Object && R.ObjectType == Type && (R.Operations & 1)) // OB_OPERATION_HANDLE_CREATE
+            return Gaps::Report(Gaps::Kind::Undelivered, "object callbacks for handles of drivers", UnicornEmu::DescribeData(Object));
+}
+
 NTSTATUS h_ObOpenObjectByPointer(PVOID Object, ULONG HandleAttributes, PVOID PassedAccessState, ACCESS_MASK DesiredAccess, uint64_t ObjectType,
     uint64_t AccessMode, PHANDLE Handle) {
     if (!Object) {
@@ -90,6 +99,7 @@ NTSTATUS h_ObOpenObjectByPointer(PVOID Object, ULONG HandleAttributes, PVOID Pas
     HANDLE ForProgram = User::Current() && !(HandleAttributes & kKernelHandle)
                             ? AddProgramHandle((uint64_t)Object, DesiredAccess, (HandleAttributes & kInherit) != 0)
                             : nullptr;
+    if (!ForProgram) ReportSkippedCallbacks((uint64_t)Object);
     *HostHandle = ForProgram ? ForProgram : AddDriverHandle((uint64_t)Object);
     Logger::Log("{GRY}\tObOpenObjectByPointer: object %p -> handle %p{RESET}\n", Object, *HostHandle);
     return STATUS_SUCCESS;
@@ -272,7 +282,7 @@ void h_ObUnRegisterCallbacks(PVOID RegistrationHandle) {
     while (Callbacks::Unregister(Callbacks::Kind::Object, (uint64_t)RegistrationHandle)) {}
 }
 
-void* h_ObGetFilterVersion(void* Arg) { return nullptr; }
+USHORT h_ObGetFilterVersion() { return 0x100; } // OB_FLT_REGISTRATION_VERSION
 
 NTSTATUS h_ObDereferenceObjectDeferDelete(PVOID Object) { return 0; }
 
@@ -320,4 +330,7 @@ NTSTATUS h_ObOpenObjectByPointerWithTag(PVOID Object, ULONG HandleAttributes, PV
     return h_ObOpenObjectByPointer(Object, HandleAttributes, PassedAccessState, DesiredAccess, ObjectType, AccessMode, Handle);
 }
 
-NTSTATUS h_ZwMakeTemporaryObject(HANDLE Handle) { return STATUS_SUCCESS; }
+NTSTATUS h_ZwMakeTemporaryObject(HANDLE Handle) {
+    Gaps::Report(Gaps::Kind::Ignored, "ZwMakeTemporaryObject", Gaps::Text("handle=%p: the name can stay once it is closed", Handle));
+    return STATUS_SUCCESS;
+}

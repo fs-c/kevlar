@@ -1,4 +1,5 @@
 #include "kernel/ps/se_token.h"
+#include "engine/gaps.h"
 #include "engine/memory.h"
 #include "engine/threading.h"
 
@@ -25,6 +26,7 @@ NTSTATUS h_SeQueryInformationToken(PACCESS_TOKEN Token, TOKEN_INFORMATION_CLASS 
         *HostTokenInfo = (PVOID)PrivBuf;
         return 0;
     } else if (TokenInformationClass == 0x1) {
+        Gaps::Report(Gaps::Kind::Invented, "TokenUser of SeQueryInformationToken", "without a SID");
         uint64_t UserBuf = UnicornMem::AllocateVariable(CurrentEngine(), 64, "TokenUser");
         auto HostUser = (uint8_t*)UnicornMem::UcToHost(UserBuf);
         memset(HostUser, 0, 64);
@@ -38,6 +40,8 @@ NTSTATUS h_SeQueryInformationToken(PACCESS_TOKEN Token, TOKEN_INFORMATION_CLASS 
         return 0;
     }
 
+    Gaps::Report(
+        Gaps::Kind::Unimplemented, Gaps::Text("SeQueryInformationToken class %d", (int)TokenInformationClass), "returning success, but no data");
     *HostTokenInfo = nullptr;
     return 0;
 }

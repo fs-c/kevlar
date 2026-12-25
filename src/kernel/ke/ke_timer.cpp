@@ -1,4 +1,5 @@
 #include "kernel/ke/ke_timer.h"
+#include "engine/gaps.h"
 #include "kernel/ke/ke_event.h"
 #include "engine/clock.h"
 #include "engine/coverage.h"
@@ -124,4 +125,4 @@ void h_KeInitializeDpc(PVOID Dpc, PVOID DeferredRoutine, PVOID DeferredContext) 
     HostDpc->DeferredContext = DeferredContext;
 }
 
-void h_KeFlushQueuedDpcs() {}
+void h_KeFlushQueuedDpcs() { Gaps::Report(Gaps::Kind::Ignored, "KeFlushQueuedDpcs", "DPCs that run now can go on after it"); }

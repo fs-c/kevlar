@@ -90,7 +90,7 @@ PVOID h_MmGetSystemRoutineAddress(PUNICODE_STRING SystemRoutineName) {
 }
 
 NTSTATUS h_MmUnmapViewOfSection(void* Process, void* BaseAddress) {
-    Logger::Log("{BLU}\tMmUnmapViewOfSection: process=%p base=%p{RESET}\n", Process, BaseAddress);
+    Gaps::Report(Gaps::Kind::Unimplemented, "MmUnmapViewOfSection", Gaps::Text("process=%p base=%p stays, returning success", Process, BaseAddress));
     return 0;
 }
 

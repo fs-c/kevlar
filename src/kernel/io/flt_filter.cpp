@@ -131,6 +131,7 @@ NTSTATUS h_FltObjectReference(PVOID Object) { return STATUS_SUCCESS; }
 void h_FltObjectDereference(PVOID Object) {}
 
 NTSTATUS h_FltGetFilterInformation(PVOID Filter, uint32_t InfoClass, PVOID Buffer, ULONG BufSize, PULONG BytesReturned) {
+    Gaps::Report(Gaps::Kind::Unimplemented, Gaps::Text("FltGetFilterInformation class %u", InfoClass), "returning STATUS_INVALID_PARAMETER");
     Store(BytesReturned, (ULONG)0);
     return STATUS_INVALID_PARAMETER;
 }
@@ -220,10 +221,14 @@ NTSTATUS h_FltPerformAsynchronousIo(PVOID CallbackData, PVOID CallbackRoutine, P
     return STATUS_PENDING;
 }
 
-NTSTATUS h_FltCancellableWaitForSingleObject(PVOID Object, PLARGE_INTEGER Timeout, PVOID CbdData) { return 0; }
+NTSTATUS h_FltCancellableWaitForSingleObject(PVOID Object, PLARGE_INTEGER Timeout, PVOID CbdData) {
+    Gaps::Report(Gaps::Kind::Unimplemented, "FltCancellableWaitForSingleObject", "returning success at once, without waiting");
+    return 0;
+}
 
 NTSTATUS h_FltCancellableWaitForMultipleObjects(
     ULONG Count, PVOID* ObjectArray, uint32_t WaitType, PLARGE_INTEGER Timeout, PVOID WaitBlockArray, PVOID CbdData) {
+    Gaps::Report(Gaps::Kind::Unimplemented, "FltCancellableWaitForMultipleObjects", "returning success at once, without waiting");
     return 0;
 }
 
@@ -427,6 +432,7 @@ NTSTATUS h_FltDeleteStreamHandleContext(PVOID Instance, PVOID FileObject, PVOID*
 NTSTATUS h_FltCreateFile(PVOID Filter, PVOID Instance, PHANDLE FileHandle, ACCESS_MASK DesiredAccess, PVOID ObjAttr, PVOID IoStatusBlock,
     PLARGE_INTEGER AllocSize, ULONG FileAttrs, ULONG ShareAccess, ULONG CreateDisp, ULONG CreateOpts, PVOID EaBuffer, ULONG EaLength, ULONG Flags) {
     if (!ObjAttr) return STATUS_INVALID_PARAMETER;
+    ReportIgnoredCreation({ .EaLength = EaBuffer ? EaLength : 0 });
     uint64_t Object = 0;
     return OpenGuestFile("FltCreateFile", FileHandle, (OBJECT_ATTRIBUTES*)ObjAttr, IoStatusBlock,
         { .Access = DesiredAccess,
@@ -442,6 +448,7 @@ NTSTATUS h_FltCreateFileEx(PVOID Filter, PVOID Instance, PHANDLE FileHandle, PVO
     PVOID IoStatusBlock, PLARGE_INTEGER AllocSize, ULONG FileAttrs, ULONG ShareAccess, ULONG CreateDisp, ULONG CreateOpts, PVOID EaBuffer,
     ULONG EaLength, ULONG Flags) {
     if (!ObjAttr || !UcPtr(FileHandle)) return STATUS_INVALID_PARAMETER;
+    ReportIgnoredCreation({ .EaLength = EaBuffer ? EaLength : 0 });
     Store(FileObject, (PVOID) nullptr);
     uint64_t Object = 0;
     NTSTATUS Status = OpenGuestFile("FltCreateFileEx", FileHandle, (OBJECT_ATTRIBUTES*)ObjAttr, IoStatusBlock,
@@ -467,6 +474,7 @@ NTSTATUS h_FltCreateFileEx(PVOID Filter, PVOID Instance, PHANDLE FileHandle, PVO
 NTSTATUS h_FltCreateFileEx2(PVOID Filter, PVOID Instance, PHANDLE FileHandle, PVOID* FileObject, ACCESS_MASK DesiredAccess, PVOID ObjAttr,
     PVOID IoStatusBlock, PLARGE_INTEGER AllocSize, ULONG FileAttrs, ULONG ShareAccess, ULONG CreateDisp, ULONG CreateOpts, PVOID EaBuffer,
     ULONG EaLength, ULONG Flags, PVOID DriverContext) {
+    ReportIgnoredCreation({ .DriverContext = DriverContext != nullptr });
     return h_FltCreateFileEx(Filter, Instance, FileHandle, FileObject, DesiredAccess, ObjAttr, IoStatusBlock, AllocSize, FileAttrs, ShareAccess,
         CreateDisp, CreateOpts, EaBuffer, EaLength, Flags);
 }

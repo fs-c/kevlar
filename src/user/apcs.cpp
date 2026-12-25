@@ -1,5 +1,6 @@
 // APCs of programs: they wait in a queue until their thread waits alertably, or starts.
 #include "engine/clock.h"
+#include "engine/gaps.h"
 #include "engine/engine.h"
 #include "engine/threading.h"
 #include "user/handlers.h"
@@ -87,15 +88,21 @@ uint32_t User::WaitAlertably(uint32_t Count, const HANDLE* Handles, bool All, ui
 }
 
 void User::RegisterApcs() {
+    // Special user APCs interrupt a thread; the others wait until it is ready for them.
+    static constexpr auto kReportSpecial = [](uint64_t Flags) {
+        if (Flags & 1) Gaps::Report(Gaps::Kind::Undelivered, "special user APCs", "they wait for the thread like the others");
+    };
     AddHandler("ntdll.dll!NtQueueApcThread", [](HANDLE Handle, uint64_t Routine, uint64_t A, uint64_t B, uint64_t C) {
         auto Thread = ThreadOf(Handle);
         return Thread && QueueApc(*Thread, Routine, { A, B, C, 0 }) ? 0u : 0xC0000008u;
     });
-    AddHandler("ntdll.dll!NtQueueApcThreadEx", [](HANDLE Handle, HANDLE, uint64_t Routine, uint64_t A, uint64_t B, uint64_t C) {
+    AddHandler("ntdll.dll!NtQueueApcThreadEx", [](HANDLE Handle, uint64_t Reserve, uint64_t Routine, uint64_t A, uint64_t B, uint64_t C) {
+        if (Reserve == 1) kReportSpecial(1); // instead of a reserve object
         auto Thread = ThreadOf(Handle);
         return Thread && QueueApc(*Thread, Routine, { A, B, C, 0 }) ? 0u : 0xC0000008u;
     });
-    AddHandler("ntdll.dll!NtQueueApcThreadEx2", [](HANDLE Handle, HANDLE, uint32_t, uint64_t Routine, uint64_t A, uint64_t B, uint64_t C) {
+    AddHandler("ntdll.dll!NtQueueApcThreadEx2", [](HANDLE Handle, HANDLE, uint32_t Flags, uint64_t Routine, uint64_t A, uint64_t B, uint64_t C) {
+        kReportSpecial(Flags);
         auto Thread = ThreadOf(Handle);
         return Thread && QueueApc(*Thread, Routine, { A, B, C, 0 }) ? 0u : 0xC0000008u;
     });

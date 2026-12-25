@@ -6,9 +6,14 @@
 
 PVOID h_KeGetCurrentThread() { return (PVOID)UnicornThread::GetCurrentEthreadAddress(); }
 
+static uint64_t AreApcsDisabled() {
+    if (UnicornThread::GetCurrentEthread()->Tcb.KernelApcDisable)
+        Gaps::Report(Gaps::Kind::Invented, "whether APCs are disabled", "no, although the thread is in a critical region");
+    return 0;
+}
 uint64_t h_KeAreAllApcsDisabled() { return 0; }
 
-uint64_t h_KeAreApcsDisabled() { return 0; }
+uint64_t h_KeAreApcsDisabled() { return AreApcsDisabled(); }
 
 ULONG h_KeQueryTimeIncrement() { return GuestClock::kTimeIncrement; }
 
@@ -27,8 +32,14 @@ ULONG_PTR h_KeIpiGenericCall(PVOID BroadcastFunction, ULONG_PTR Context) {
 }
 
 uint64_t h_KeGetCurrentIrql() { return 0; }
-uint64_t h_KeRaiseIrqlToDpcLevel() { return 0; }
-void h_KfRaiseIrql(UCHAR NewIrql) {}
+static void RaiseIrql(UCHAR Irql) {
+    Gaps::Report(Gaps::Kind::Ignored, "raised IRQLs", Gaps::Text("not to %u: it stays PASSIVE_LEVEL, and others go on", Irql));
+}
+uint64_t h_KeRaiseIrqlToDpcLevel() {
+    RaiseIrql(2);
+    return 0;
+}
+void h_KfRaiseIrql(UCHAR NewIrql) { RaiseIrql(NewIrql); }
 void h_KeLowerIrql(UCHAR NewIrql) {}
 void h_KfLowerIrql(UCHAR NewIrql) {}
 
@@ -101,11 +112,12 @@ BOOLEAN h_KeIsAttachedProcess() { return UnicornThread::GetCurrentEthread()->Tcb
 
 BOOLEAN h_KeTestAlertThread(uint8_t AlertMode) {
     Logger::Log("{CYN}\tKeTestAlertThread: mode=%u{RESET}\n", AlertMode);
+    if (AlertMode) Gaps::Report(Gaps::Kind::Ignored, "KeTestAlertThread", "user APCs that wait are not delivered for it");
     return FALSE;
 }
 
 BOOLEAN h_KeAlertThread(void* Thread, uint8_t AlertMode) {
-    Logger::Log("{MAG}\tKeAlertThread: thread=%p mode=%u{RESET}\n", Thread, AlertMode);
+    Gaps::Report(Gaps::Kind::Undelivered, "alerts of threads", Gaps::Text("thread=%p mode=%u: its waits go on", Thread, AlertMode));
     return FALSE;
 }
 

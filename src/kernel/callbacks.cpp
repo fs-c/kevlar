@@ -19,6 +19,7 @@ namespace {
 
 std::mutex Lock;
 std::vector<Callbacks::Registration> Registrations;
+std::vector<Callbacks::Registration> Uncalled; // that were never called until they were unregistered
 
 // Guest memory for the arguments of a callback, freed when it goes out of scope.
 class GuestBlock {
@@ -131,8 +132,10 @@ void Callbacks::Register(Registration Registration) {
 
 bool Callbacks::Unregister(Kind Type, uint64_t RoutineOrHandle) {
     std::lock_guard Guard(Lock);
-    return std::erase_if(Registrations,
-               [&](auto& R) { return R.Type == Type && (R.Routine == RoutineOrHandle || (R.Handle && R.Handle == RoutineOrHandle)); }) > 0;
+    auto IsMeant = [&](auto& R) { return R.Type == Type && (R.Routine == RoutineOrHandle || (R.Handle && R.Handle == RoutineOrHandle)); };
+    for (auto& R : Registrations)
+        if (IsMeant(R) && !R.Calls) Uncalled.push_back(R);
+    return std::erase_if(Registrations, IsMeant) > 0;
 }
 
 std::vector<Callbacks::Registration> Callbacks::List() {
@@ -309,8 +312,15 @@ std::string Callbacks::Json() {
 }
 
 void Callbacks::ReportUncalled() {
-    for (auto& R : List())
+    auto All = List();
+    {
+        std::lock_guard Guard(Lock);
+        All.insert(All.end(), Uncalled.begin(), Uncalled.end());
+    }
+    for (auto& R : All)
         if (!R.Calls)
             Gaps::Report(Gaps::Kind::Undelivered, std::string(KindName(R.Type)) + " callbacks",
-                "registered with " + R.Via + " but never called (a scenario can cause the events)", R.Routine);
+                "registered with " + R.Via + " but never called" +
+                    (R.Type == Kind::Registry ? ": KEVLAR does not call them" : " (a scenario can cause the events)"),
+                R.Routine);
 }

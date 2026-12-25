@@ -1,4 +1,5 @@
 #include "nt/common.h"
+#include "engine/gaps.h"
 #include "kernel/ke/ke_sync.h"
 
 #include <immintrin.h>
@@ -101,7 +102,8 @@ LONG h_KeReleaseSemaphore(PVOID Semaphore, LONG Increment, LONG Adjustment, BOOL
 
 void h_KeCapturePersistentThreadState(PVOID Thread, ULONG BugCheckCode, ULONG BugCheckParameter1, ULONG BugCheckParameter2, ULONG BugCheckParameter3,
     ULONG BugCheckParameter4, PVOID Context) {
-    Logger::Log("{GRY}\tKeCapturePersistentThreadState: thread=%p bugcheck=0x%x{RESET}\n", Thread, BugCheckCode);
+    Gaps::Report(Gaps::Kind::Unimplemented, "KeCapturePersistentThreadState",
+        Gaps::Text("thread=%p bugcheck=0x%x: the header of the dump stays as it was", Thread, BugCheckCode));
 }
 
 void h_KeLeaveCriticalRegionThread(_KTHREAD* Thread) {

@@ -100,7 +100,12 @@ static void RegisterNetwork() {
     AddHandler("htons", [](uint16_t Value) { return (uint32_t)__builtin_bswap16(Value); });
     AddHandler("socket", [](int, int, int) { return User::AddObject({ .Type = Object::Kind::Socket }); });
     AddHandler("closesocket", [](HANDLE Socket) { return User::CloseObject(Socket) ? 0 : -1; });
-    AddHandler("ioctlsocket", [](HANDLE, int, uint32_t*) { return 0; });
+    AddHandler("ioctlsocket", [](HANDLE, int Command, uint32_t*) {
+        constexpr uint32_t kNonBlocking = 0x8004667E; // FIONBIO: all sockets are that way
+        if ((uint32_t)Command != kNonBlocking)
+            Gaps::Report(Gaps::Kind::Ignored, Gaps::Text("ioctlsocket command 0x%x", (uint32_t)Command), "returning success");
+        return 0;
+    });
     AddHandler("gethostbyname", [](const char* Name) {
         Gaps::Report(Gaps::Kind::Invented, "gethostbyname " + Narrow(std::wstring_view(User::TextOf(Name))), "10.0.0.1");
         uint64_t Entry = User::HeapAllocate(0x80); // HOSTENT, then the lists it names
@@ -119,7 +124,10 @@ static void RegisterNetwork() {
             Gaps::Text("%d bytes to %u.%u.%u.%u, port %u", Size, Host[4], Host[5], Host[6], Host[7], Host[2] << 8 | Host[3]));
         return Size;
     });
-    AddHandler("recvfrom", [](HANDLE, void*, int, int, void*, int*) { return User::Fail(10035, -1); });
+    AddHandler("recvfrom", [](HANDLE, void*, int, int, void*, int*) {
+        Gaps::Report(Gaps::Kind::Undelivered, "packets from the network", "none arrive");
+        return User::Fail(10035, -1);
+    });
     AddHandler("WSAGetLastError", [] { return User::GetLastError(); });
 }
 
@@ -132,7 +140,9 @@ void User::RegisterAdvapi() {
         Store(Out, AddObject({ .Type = Object::Kind::Token }));
         return 1;
     });
-    AddHandler("LookupPrivilegeValueA", [](void*, const char*, uint64_t* Out) {
+    AddHandler("LookupPrivilegeValueA", [](void*, const char* Name, uint64_t* Out) {
+        if (auto Text = Narrow(std::wstring_view(TextOf(Name))); _stricmp(Text.c_str(), "SeDebugPrivilege") != 0)
+            Gaps::Report(Gaps::Kind::Invented, "privilege " + Text, "the number of SeDebugPrivilege");
         Store(Out, 20ULL); // SeDebugPrivilege
         return 1;
     });
@@ -153,7 +163,8 @@ void User::RegisterAdvapi() {
         return 1;
     });
     AddHandler("FreeSid", [](uint64_t Sid) { return HeapRelease(Sid), 0ULL; });
-    AddHandler("SetEntriesInAclA", [](uint32_t, void*, void*, uint64_t* Out) {
+    AddHandler("SetEntriesInAclA", [](uint32_t Count, void*, void*, uint64_t* Out) {
+        Gaps::Report(Gaps::Kind::Invented, "access control lists", Gaps::Text("one without its %u entries", Count));
         Store(Out, HeapAllocate(0x40));
         return 0;
     });

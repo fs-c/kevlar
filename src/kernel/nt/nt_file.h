@@ -25,6 +25,13 @@ bool Close(HANDLE Handle); // false if it is not a file
 
 // Opens or creates a file for any of the file creating APIs, or a device. Opening has what is not
 // in ObjectAttributes; for Below, see FltCreateFile.
+// What a function for that was asked for besides, which has no effect. Reports it.
+struct IgnoredCreation {
+    ULONG EaLength = 0;
+    uint32_t Type = 0;          // CREATE_FILE_TYPE: a pipe or mailslot
+    bool DriverContext = false; // IO_DRIVER_CREATE_CONTEXT
+};
+void ReportIgnoredCreation(const IgnoredCreation& Ignored);
 NTSTATUS OpenGuestFile(const char* Api, PHANDLE FileHandle, OBJECT_ATTRIBUTES* ObjectAttributes, PVOID IoStatusBlock, FilterManager::Opening Opening,
     uint64_t* FileObject = nullptr);
 

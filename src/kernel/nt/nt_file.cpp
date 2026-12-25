@@ -219,9 +219,22 @@ NTSTATUS OpenGuestFile(const char* Api, PHANDLE FileHandle, OBJECT_ATTRIBUTES* O
     return Status;
 }
 
+void ReportIgnoredCreation(const IgnoredCreation& Ignored) {
+    if (Ignored.EaLength) Gaps::Report(Gaps::Kind::Ignored, "extended attributes of files", Gaps::Text("%u bytes", Ignored.EaLength));
+    if (Ignored.Type) Gaps::Report(Gaps::Kind::Unimplemented, Gaps::Text("IoCreateFileEx type %u", Ignored.Type), "treated as an ordinary file");
+    if (Ignored.DriverContext) Gaps::Report(Gaps::Kind::Ignored, "IO_DRIVER_CREATE_CONTEXT", "the file is opened as without it");
+}
+
+// Operations are complete when the function returns. That is not announced in another way.
+static void ReportCompletion(HANDLE Event, PVOID ApcRoutine) {
+    if (Event) Gaps::Report(Gaps::Kind::Undelivered, "events of file operations", Gaps::Text("event=%p is not set", Event));
+    if (ApcRoutine) Gaps::Report(Gaps::Kind::Undelivered, "APCs of file operations", Gaps::Text("routine=%p", ApcRoutine));
+}
+
 NTSTATUS h_NtCreateFile(PHANDLE FileHandle, ACCESS_MASK DesiredAccess, OBJECT_ATTRIBUTES* ObjectAttributes, PVOID IoStatusBlock,
     PLARGE_INTEGER AllocationSize, ULONG FileAttributes, ULONG ShareAccess, ULONG CreateDisposition, ULONG CreateOptions, PVOID EaBuffer,
     ULONG EaLength) {
+    ReportIgnoredCreation({ .EaLength = EaBuffer ? EaLength : 0 });
     return OpenGuestFile("NtCreateFile", FileHandle, ObjectAttributes, IoStatusBlock,
         { .Access = DesiredAccess, .Disposition = CreateDisposition, .Options = CreateOptions, .Attributes = FileAttributes, .Share = ShareAccess });
 }
@@ -258,6 +271,7 @@ static NTSTATUS SendToDevice(const User::Object& Device, IoManager::Request Requ
 
 NTSTATUS h_NtReadFile(HANDLE FileHandle, HANDLE Event, PVOID ApcRoutine, PVOID ApcContext, PVOID IoStatusBlock, PVOID Buffer, ULONG Length,
     PLARGE_INTEGER ByteOffset, PULONG Key) {
+    ReportCompletion(Event, ApcRoutine);
     DWORD Read = 0;
     int64_t Offset = 0;
     NTSTATUS Status;
@@ -276,6 +290,7 @@ NTSTATUS h_NtReadFile(HANDLE FileHandle, HANDLE Event, PVOID ApcRoutine, PVOID A
 
 NTSTATUS h_NtWriteFile(HANDLE FileHandle, HANDLE Event, PVOID ApcRoutine, PVOID ApcContext, PVOID IoStatusBlock, PVOID Buffer, ULONG Length,
     PLARGE_INTEGER ByteOffset, PULONG Key) {
+    ReportCompletion(Event, ApcRoutine);
     DWORD Written = 0;
     int64_t Offset = 0;
     NTSTATUS Status;
@@ -362,6 +377,7 @@ NTSTATUS h_ZwSetInformationFile(
 
 NTSTATUS h_ZwDeviceIoControlFile(HANDLE FileHandle, HANDLE Event, PVOID ApcRoutine, PVOID ApcContext, PVOID IoStatusBlock, ULONG IoControlCode,
     PVOID InputBuffer, ULONG InputBufferLength, PVOID OutputBuffer, ULONG OutputBufferLength) {
+    ReportCompletion(Event, ApcRoutine);
     if (auto Device = DeviceOf(FileHandle)) {
         IoManager::Request Request{ .Major = IoManager::kDeviceControl, .Code = IoControlCode };
         Request.In = { .Guest = (uint64_t)InputBuffer, .Size = InputBufferLength };
@@ -468,12 +484,14 @@ static NTSTATUS QueryDirectoryHandle(const char* Api, HANDLE FileHandle, PVOID I
 
 NTSTATUS h_NtQueryDirectoryFile(HANDLE FileHandle, HANDLE Event, PVOID ApcRoutine, PVOID ApcContext, PVOID IoStatusBlock, PVOID FileInformation,
     ULONG Length, uint32_t FileInformationClass, BOOLEAN ReturnSingleEntry, PUNICODE_STRING FileName, BOOLEAN RestartScan) {
+    ReportCompletion(Event, ApcRoutine);
     return QueryDirectoryHandle(
         "NtQueryDirectoryFile", FileHandle, IoStatusBlock, FileInformation, Length, FileInformationClass, ReturnSingleEntry, FileName, RestartScan);
 }
 
 NTSTATUS h_NtQueryDirectoryFileEx(HANDLE FileHandle, HANDLE Event, PVOID ApcRoutine, PVOID ApcContext, PVOID IoStatusBlock, PVOID FileInformation,
     ULONG Length, uint32_t FileInformationClass, ULONG QueryFlags, PUNICODE_STRING FileName) {
+    ReportCompletion(Event, ApcRoutine);
     // SL_RESTART_SCAN, SL_RETURN_SINGLE_ENTRY
     return QueryDirectoryHandle(
         "NtQueryDirectoryFileEx", FileHandle, IoStatusBlock, FileInformation, Length, FileInformationClass, QueryFlags & 2, FileName, QueryFlags & 1);

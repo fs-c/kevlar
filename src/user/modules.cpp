@@ -1,5 +1,6 @@
 // Modules of programs: finding and loading them, and their functions.
 #include "engine/engine.h"
+#include "engine/gaps.h"
 #include "pe/pe_file.h"
 #include "user/handlers.h"
 
@@ -10,6 +11,12 @@ static uint64_t ModuleHandle(const std::wstring& Name) {
     return Module ? Module->Base : User::Fail<uint64_t>(126, 0);
 }
 static uint64_t OwnBase() { return User::Current()->Program->Base; }
+
+// Images stay until the process ends. For the DLLs of Windows that makes no difference.
+static void ReportUnload(uint64_t Base) {
+    auto Module = User::ModuleAt(Base & ~3ULL); // the low bits mark handles for data
+    if (Module && Module->IsPrivate) Gaps::Report(Gaps::Kind::Ignored, "DLLs that are unloaded", Module->Name + " stays, and is not told");
+}
 
 static uint64_t LoadByName(const std::wstring& Name) {
     NTSTATUS Status = STATUS_SUCCESS;
@@ -84,9 +91,15 @@ void User::RegisterModules() {
     });
     AddHandler("LoadLibraryA", [](const char* Name) { return LoadByName(User::TextOf(Name)); });
     AddHandler("LoadLibraryW", [](const wchar_t* Name) { return LoadByName(User::TextOf(Name)); });
-    AddHandler("LoadLibraryExA", [](const char* Name, HANDLE, uint32_t) { return LoadByName(User::TextOf(Name)); });
-    AddHandler("LoadLibraryExW", [](const wchar_t* Name, HANDLE, uint32_t) { return LoadByName(User::TextOf(Name)); });
-    AddHandler("FreeLibrary", [](uint64_t) { return 1; });
+    static constexpr auto kLoadEx = [](const std::wstring& Name, uint32_t Flags) {
+        if (Flags & (1 | 2 | 0x20 | 0x40)) // DONT_RESOLVE_DLL_REFERENCES, LOAD_LIBRARY_AS_DATAFILE, ..._AS_IMAGE_RESOURCE, ..._AS_DATAFILE_EXCLUSIVE
+            Gaps::Report(
+                Gaps::Kind::Ignored, "DLLs that are loaded only to be read", Gaps::Text("%ls, flags 0x%x: it runs, too", Name.c_str(), Flags));
+        return LoadByName(Name);
+    };
+    AddHandler("LoadLibraryExA", [](const char* Name, HANDLE, uint32_t Flags) { return kLoadEx(User::TextOf(Name), Flags); });
+    AddHandler("LoadLibraryExW", [](const wchar_t* Name, HANDLE, uint32_t Flags) { return kLoadEx(User::TextOf(Name), Flags); });
+    AddHandler("FreeLibrary", [](uint64_t Base) { return ReportUnload(Base), 1; });
     AddHandler("GetProcAddress", [](uint64_t Base, const char* Name) {
         auto Address = AddressOf(Base, (uint64_t)Name < 0x10000 ? "#" + std::to_string((uint64_t)Name) : std::string(UcString(Name)));
         return Address ? Address : User::Fail<uint64_t>(127, 0);
@@ -115,7 +128,7 @@ void User::RegisterModules() {
     for (auto Name : { "LdrQueryImageFileExecutionOptions", "LdrQueryImageFileExecutionOptionsEx" }) // no program has any
         AddHandler(Name, [](void*, const wchar_t*, uint32_t, void*, uint32_t, uint32_t*) { return (NTSTATUS)0xC0000034; });
     AddHandler("LdrLoadDll", LoadDll);
-    AddHandler("LdrUnloadDll", [](uint64_t) { return STATUS_SUCCESS; });
+    AddHandler("LdrUnloadDll", [](uint64_t Base) { return ReportUnload(Base), STATUS_SUCCESS; });
     AddHandler("LdrGetDllHandle", [](const wchar_t*, uint32_t*, UNICODE_STRING* Name, uint64_t* Base) { return DllHandle(Name, Base); });
     AddHandler("LdrGetDllHandleEx", [](uint32_t, const wchar_t*, uint32_t*, UNICODE_STRING* Name, uint64_t* Base) { return DllHandle(Name, Base); });
     AddHandler("LdrGetProcedureAddress", ProcedureAddress);

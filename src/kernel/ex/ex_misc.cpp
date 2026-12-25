@@ -1,4 +1,5 @@
 #include "nt/common.h"
+#include "engine/gaps.h"
 #include "kernel/callbacks.h"
 #include "kernel/ex/ex_misc.h"
 
@@ -7,6 +8,7 @@ NTSTATUS h_ExCreateCallback(void* Object, void* ObjectAttributes, bool Create, b
     auto Name = ReadObjectName((OBJECT_ATTRIBUTES*)ObjectAttributes);
     Logger::Log("{CYN}\tCallback object : %llx{RESET}\n", Object);
     Logger::Log("{CYN}\tCallback name : %ls{RESET}\n", Name.empty() ? L"(null)" : Name.c_str());
+    Gaps::Report(Gaps::Kind::Invented, "callback objects", Gaps::Text("%ls: nothing notifies it", Name.c_str()));
     *HostCo = (CallbackObject*)0x10e4e9c820;
     return 0;
 }
@@ -35,6 +37,7 @@ NTSTATUS h_ExGetFirmwareEnvironmentVariable(PUNICODE_STRING VariableName, LPGUID
             HostGuid->Data3, HostGuid->Data4);
     else Logger::Log("{CYN}\tReading UEFI Var : %ls - GUID : <untranslated>{RESET}\n", Name.c_str());
     if (HostValLen && *HostValLen) Logger::Log("{GRY}\tRequested length : %llx{RESET}\n", *HostValLen);
+    Gaps::Report(Gaps::Kind::Invented, Gaps::Text("UEFI variable %ls", Name.c_str()), "returning success, but no data");
 
     return STATUS_SUCCESS;
 }

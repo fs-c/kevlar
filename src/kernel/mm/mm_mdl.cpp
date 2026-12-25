@@ -147,6 +147,7 @@ PVOID h_MmMapLockedPagesSpecifyCache(
     uint64_t KernelVa = (uint64_t)HostMdl->StartVa + HostMdl->ByteOffset;
 
     if (AccessMode == 1) {
+        if (RequestedAddress) Gaps::Report(Gaps::Kind::Ignored, "addresses for mappings in user memory", Gaps::Text("%p", RequestedAddress));
         uint64_t Base, Size, Offset;
         void* HostBuf = nullptr;
         if (UnicornMem::FindAllocation((uint64_t)HostMdl->StartVa, Base, HostBuf, Size)) {

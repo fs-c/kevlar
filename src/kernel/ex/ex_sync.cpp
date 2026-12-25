@@ -1,4 +1,5 @@
 #include "nt/common.h"
+#include "engine/gaps.h"
 #include "kernel/ex/ex_sync.h"
 #include "kernel/ke/ke_misc.h"
 
@@ -37,7 +38,11 @@ void h_ExAcquireFastMutex(PFAST_MUTEX FastMutex) {
 
 void h_ExReleaseFastMutex(PFAST_MUTEX FastMutex) { h_ExReleaseFastMutexUnsafe(FastMutex); }
 
-_SLIST_ENTRY* h_ExpInterlockedPopEntrySList(PSLIST_HEADER SListHead) { return nullptr; }
+_SLIST_ENTRY* h_ExpInterlockedPopEntrySList(PSLIST_HEADER SListHead) {
+    if (auto Head = (const uint64_t*)UcPtr(SListHead); Head && (Head[1] & ~0xFULL)) // Next
+        Gaps::Report(Gaps::Kind::Unimplemented, "ExpInterlockedPopEntrySList", "returning null, although the list has entries");
+    return nullptr;
+}
 
 void h_ExInitializePushLock(volatile uint64_t* PushLock) {
     auto HostLock = UcPtr((uint64_t*)PushLock);
@@ -65,9 +70,14 @@ void h_ExReleaseSpinLockExclusiveFromDpcLevel(volatile LONG* SpinLock) {
 }
 
 // Resources are not tracked: every acquisition succeeds at once.
-BOOLEAN h_ExAcquireResourceExclusiveLite(_ERESOURCE* Resource, BOOLEAN Wait) { return TRUE; }
+static BOOLEAN AcquireResource() {
+    Gaps::Report(Gaps::Kind::Ignored, "locks of resources (ERESOURCE)", "a thread gets one at once, also if another one has it");
+    return TRUE;
+}
 
-BOOLEAN h_ExAcquireResourceSharedLite(_ERESOURCE* Resource, BOOLEAN Wait) { return TRUE; }
+BOOLEAN h_ExAcquireResourceExclusiveLite(_ERESOURCE* Resource, BOOLEAN Wait) { return AcquireResource(); }
+
+BOOLEAN h_ExAcquireResourceSharedLite(_ERESOURCE* Resource, BOOLEAN Wait) { return AcquireResource(); }
 
 void h_ExReleaseResourceLite(_ERESOURCE* Resource) {}
 
@@ -79,8 +89,12 @@ NTSTATUS h_ExInitializeResourceLite(_ERESOURCE* Resource) {
 
 NTSTATUS h_ExDeleteResourceLite(_ERESOURCE* Resource) { return STATUS_SUCCESS; }
 
-BOOLEAN h_ExIsResourceAcquiredSharedLite(_ERESOURCE* Resource) { return FALSE; }
-BOOLEAN h_ExIsResourceAcquiredExclusiveLite(_ERESOURCE* Resource) { return FALSE; }
+static BOOLEAN IsResourceAcquired() {
+    Gaps::Report(Gaps::Kind::Invented, "whether a thread has a resource (ERESOURCE)", "never");
+    return FALSE;
+}
+BOOLEAN h_ExIsResourceAcquiredSharedLite(_ERESOURCE* Resource) { return IsResourceAcquired(); }
+BOOLEAN h_ExIsResourceAcquiredExclusiveLite(_ERESOURCE* Resource) { return IsResourceAcquired(); }
 
 // EX_SPIN_LOCK: bit 31 is set while a thread holds the lock exclusively, bit 30 while a thread
 // waits for the shared holders to leave, and the low bits count the shared holders. There are

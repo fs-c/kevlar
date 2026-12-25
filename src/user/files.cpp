@@ -277,7 +277,12 @@ void User::RegisterFiles() {
     });
     AddHandler("GetFileAttributesW", [](const wchar_t* Path) { return Attributes(TextOf(Path)); });
     AddHandler("GetFileAttributesA", [](const char* Path) { return Attributes(TextOf(Path)); });
-    AddHandler("SetFileAttributesW", [](const wchar_t* Path, uint32_t) { return Attributes(TextOf(Path)) == 0xFFFFFFFF ? 0 : 1; });
+    AddHandler("SetFileAttributesW", [](const wchar_t* Path, uint32_t New) {
+        uint32_t Now = Attributes(TextOf(Path));
+        if (Now != 0xFFFFFFFF && New != Now && New != FILE_ATTRIBUTE_NORMAL)
+            Gaps::Report(Gaps::Kind::Ignored, "file attributes", Gaps::Text("0x%x for %ls: the file system keeps none", New, TextOf(Path).c_str()));
+        return Now == 0xFFFFFFFF ? 0 : 1;
+    });
     AddHandler("DeleteFileW", [](const wchar_t* Path) { return Delete(TextOf(Path)); });
     AddHandler("DeleteFileA", [](const char* Path) { return Delete(TextOf(Path)); });
 

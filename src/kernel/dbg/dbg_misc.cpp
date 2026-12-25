@@ -1,4 +1,5 @@
 #include "nt/common.h"
+#include "engine/gaps.h"
 #include "kernel/dbg/dbg_misc.h"
 
 ULONG h_DbgPrompt(PCCH Prompt, PCH Response, ULONG Length) {
@@ -12,7 +13,8 @@ NTSTATUS h_KdChangeOption(ULONG Option, ULONG InBufferBytes, PVOID InBuffer, ULO
 
 NTSTATUS h_KdSystemDebugControl(int Command, PVOID InputBuffer, ULONG InputBufferLength, PVOID OutputBuffer, ULONG OutputBufferLength,
     PULONG ReturnLength, KPROCESSOR_MODE PreviousMode) {
-    Logger::Log("{MAG}\tKdSystemDebugControl: cmd=%d inLen=%u outLen=%u{RESET}\n", Command, InputBufferLength, OutputBufferLength);
+    Gaps::Report(Gaps::Kind::Invented, Gaps::Text("KdSystemDebugControl command %d", Command),
+        Gaps::Text("%u bytes in, %u bytes of zeroes out, returning success", InputBufferLength, OutputBufferLength));
     auto HostRetLen = UcPtr(ReturnLength);
     if (HostRetLen) *HostRetLen = 0;
     if (OutputBuffer) memset(UcBuffer(OutputBuffer, OutputBufferLength), 0, OutputBufferLength);

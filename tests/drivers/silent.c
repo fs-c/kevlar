@@ -1,0 +1,43 @@
+// Calls functions that KEVLAR does not implement in full, but that seem to succeed. Each has to leave a gap in the
+// report: tests/CMakeLists.txt has the list.
+#include "ddk.h"
+
+typedef ULONG64 (*FUNCTION)(ULONG64, ULONG64, ULONG64, ULONG64, ULONG64, ULONG64, ULONG64, ULONG64, ULONG64);
+
+static ULONG64 Buffer[64], Out;
+static ULONG Length = 8;
+
+static FUNCTION Find(const WCHAR* name) {
+    UNICODE_STRING text;
+    RtlInitUnicodeString(&text, name);
+    return (FUNCTION)MmGetSystemRoutineAddress(&text);
+}
+
+#define CALL9(name, a, b, c, d, e, f, g, h, i, ...)                                                                                                  \
+    Find(L##name)((ULONG64)(a), (ULONG64)(b), (ULONG64)(c), (ULONG64)(d), (ULONG64)(e), (ULONG64)(f), (ULONG64)(g), (ULONG64)(h), (ULONG64)(i))
+#define CALL(...) CALL9(__VA_ARGS__, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+
+static NTSTATUS OnRegistry(PVOID context, PVOID kind, PVOID information) { return STATUS_SUCCESS; }
+
+NTSTATUS DriverEntry(PVOID driver, PVOID path) {
+    UNICODE_STRING name;
+    RtlInitUnicodeString(&name, L"KevlarVariable");
+    CALL("KeAlertThread", Buffer, 0);
+    CALL("KfRaiseIrql", 2);
+    CALL("RtlWalkFrameChain", Buffer, 4, 0);
+    CALL("MmUnmapViewOfSection", Buffer, 0x10000);
+    CALL("ZwQueryVirtualMemory", -1, Buffer, 6, Buffer, 0x20, 0);
+    CALL("ZwTraceControl", 1, 0, 0, 0, 0, &Length);
+    CALL("ZwReadFile", 0, 0x44, Buffer, 0, &Buffer[8], Buffer, 8, 0, 0);
+    CALL("ExGetFirmwareEnvironmentVariable", &name, Buffer, Buffer, &Length, 0);
+    CALL("IoWMIOpenBlock", Buffer, 1, &Out);
+    CALL("KdSystemDebugControl", 8, 0, 0, Buffer, 8, 0, 0);
+    CALL("ExAcquireResourceExclusiveLite", Buffer, 1);
+    CALL("SeQueryInformationToken", 0, 7, &Out);
+    CALL("FltCancellableWaitForSingleObject", Buffer, 0, 0);
+    // Registered and gone again before the end.
+    CALL("CmRegisterCallback", OnRegistry, 0, &Out);
+    CALL("CmUnRegisterCallback", Out);
+    DbgPrint("silent: done\n");
+    return STATUS_SUCCESS;
+}

@@ -73,17 +73,20 @@ static ULONG h_HalSetBusData(ULONG BusDataType, ULONG BusNumber, ULONG SlotNumbe
 }
 
 static uint64_t h_HalAcpiGetTableEx(uint64_t Signature, uint64_t Instance, uint64_t OutTable, uint64_t OutSize) {
-    Logger::Log("{GRY}\tHalAcpiGetTableEx: sig=0x%x instance=%llu{RESET}\n", (uint32_t)Signature, Instance);
-
+    Gaps::Report(Gaps::Kind::Unimplemented, Gaps::Text("ACPI table %.4s", (const char*)&Signature), Gaps::Text("instance %llu: not found", Instance));
     return (uint32_t)STATUS_NOT_FOUND;
 }
 
 static uint64_t h_DbgSetDebugPrintCallback(uint64_t Callback, uint64_t Enable) {
     Logger::Log("{GRY}\tDbgSetDebugPrintCallback: callback=0x%llx enable=%llu{RESET}\n", Callback, Enable);
+    if (Enable) Gaps::Report(Gaps::Kind::Undelivered, "debug print callbacks", "output of DbgPrint does not go there");
     return 0;
 }
 
-static uint64_t h_FsRtlNumberOfRunsInBaseMcb(uint64_t Mcb) { return 0; }
+static uint64_t h_FsRtlNumberOfRunsInBaseMcb(uint64_t Mcb) {
+    Gaps::Report(Gaps::Kind::Unimplemented, "map control blocks (MCB)", "no runs");
+    return 0;
+}
 
 static void h_RtlGetDefaultCodePage(PUSHORT AnsiCodePage, PUSHORT OemCodePage) {
     auto HostAnsi = UcPtr(AnsiCodePage);
@@ -93,6 +96,7 @@ static void h_RtlGetDefaultCodePage(PUSHORT AnsiCodePage, PUSHORT OemCodePage) {
 }
 
 static uint64_t h_PsReferenceProcessFilePointer(uint64_t Process, uint64_t OutFilePointer) {
+    Gaps::Report(Gaps::Kind::Invented, "file objects of processes", Gaps::Text("process 0x%llx: one without a name", Process));
     auto HostOut = UcPtr((PVOID*)OutFilePointer);
     if (HostOut) {
         uint64_t FakeFileObj = UnicornMem::AllocateVariable(UnicornThread::GetCurrentEngine(), 0x100, "FakeFileObject");

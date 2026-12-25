@@ -170,13 +170,23 @@ static std::wstring MapCase(std::wstring Text, uint32_t Flags) {
     return Text;
 }
 
+// Narrow text is UTF-8 here, whatever its code page is.
+template <typename Char> static void ReportCodePage(uint32_t Page, std::basic_string_view<Char> Text) {
+    if (Page != 65001 && std::any_of(Text.begin(), Text.end(), [](Char C) { return (std::make_unsigned_t<Char>)C >= 0x80; }))
+        Gaps::Report(Gaps::Kind::Invented, Gaps::Text("characters of code page %u", Page), "taken as UTF-8");
+}
+
 static void RegisterStrings() {
-    AddHandler("MultiByteToWideChar", [](uint32_t, uint32_t, const char* Text, int Count, wchar_t* Out, int Size) {
+    AddHandler("MultiByteToWideChar", [](uint32_t Page, uint32_t, const char* Text, int Count, wchar_t* Out, int Size) {
         size_t Length = Count < 0 ? UcString(Text).size() + 1 : (size_t)Count;
-        return CopyOut(Widen({ UcBuffer(Text, Length), Length }), Out, Size);
+        std::string_view Source(UcBuffer(Text, Length), Length);
+        ReportCodePage(Page, Source);
+        return CopyOut(Widen(Source), Out, Size);
     });
-    AddHandler("WideCharToMultiByte", [](uint32_t, uint32_t, const wchar_t* Text, int Count, char* Out, int Size) {
-        return CopyOut(Narrow(std::wstring_view(Take(Text, Count))), Out, Size);
+    AddHandler("WideCharToMultiByte", [](uint32_t Page, uint32_t, const wchar_t* Text, int Count, char* Out, int Size) {
+        auto Source = Take(Text, Count);
+        ReportCodePage(Page, std::wstring_view(Source));
+        return CopyOut(Narrow(std::wstring_view(Source)), Out, Size);
     });
     AddHandler("LCMapStringW", [](uint32_t, uint32_t Flags, const wchar_t* Text, int Count, wchar_t* Out, int Size) {
         return CopyOut(MapCase(Take(Text, Count), Flags), Out, Size);
@@ -485,7 +495,12 @@ static void RegisterThreads() {
     AddHandler("GetCurrentThread", [] { return (HANDLE)-2; });
     AddHandler("SetThreadPriority", [](HANDLE, int) { return 1; });
     AddHandler("SetPriorityClass", [](HANDLE, uint32_t) { return 1; });
-    AddHandler("SetThreadInformation", [](HANDLE, uint32_t, void*, uint32_t) { return 1; });
+    AddHandler("SetThreadInformation", [](HANDLE, uint32_t Class, void*, uint32_t) {
+        constexpr uint32_t kMemoryPriority = 0, kCpuPriority = 1, kPowerThrottling = 3;
+        if (Class != kMemoryPriority && Class != kCpuPriority && Class != kPowerThrottling)
+            Gaps::Report(Gaps::Kind::Ignored, Gaps::Text("SetThreadInformation class %u", Class), "returning success");
+        return 1;
+    });
     static constexpr auto kSleep = [](uint32_t Ms) {
         int64_t Deadline = Ms == INFINITE ? GuestClock::kForever : GuestClock::InterruptTime() + Ms * 10000LL;
         GuestClock::WaitUntil(Deadline, [](DWORD Host) {
@@ -531,7 +546,10 @@ static void RegisterThreads() {
         if (Slot) *Slot = Value;
         return Slot ? 1 : 0;
     });
-    AddHandler("FlsAlloc", [](void*) { return TakeSlot(User::Current()->FlsUsed); });
+    AddHandler("FlsAlloc", [](uint64_t Callback) {
+        if (Callback) Gaps::Report(Gaps::Kind::Undelivered, "FLS callbacks", "none are called for values that are left when a thread ends");
+        return TakeSlot(User::Current()->FlsUsed);
+    });
     AddHandler("FlsFree", [](uint32_t Index) { return Index < 64 ? (User::Current()->FlsUsed &= ~(1ULL << Index), 1) : 0; });
     AddHandler("FlsGetValue", [](uint32_t Index) {
         User::SetLastError(0);

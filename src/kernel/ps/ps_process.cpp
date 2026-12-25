@@ -198,6 +198,8 @@ NTSTATUS h_PsSetCreateProcessNotifyRoutineEx(void* NotifyRoutine, BOOLEAN Remove
 
 NTSTATUS h_PsCreateSystemThread(PHANDLE ThreadHandle, ULONG DesiredAccess, OBJECT_ATTRIBUTES* ObjectAttributes, HANDLE ProcessHandle, void* ClientId,
     void* StartRoutine, PVOID StartContext) {
+    if (uint64_t Pid = ProcessHandle ? ProcessIdFromHandle(ProcessHandle) : kSystemPid; Pid != kSystemPid)
+        Gaps::Report(Gaps::Kind::Ignored, "threads of drivers in other processes", Gaps::Text("process %llu: it runs in the System process", Pid));
     auto Ctx = UnicornThread::Create((uint64_t)StartRoutine, { (uint64_t)StartContext, 0, 0, 0 }, ThreadHandle);
     if (!Ctx) return STATUS_NO_MEMORY;
     struct {
@@ -319,11 +321,11 @@ NTSTATUS h_PsGetProcessExitStatus(void* Process) {
 }
 
 void* h_PsGetProcessWin32Process(void* Process) {
-    Logger::Log("{CYN}\tPsGetProcessWin32Process: process=%p{RESET}\n", Process);
+    Gaps::Report(Gaps::Kind::Invented, "PsGetProcessWin32Process", Gaps::Text("process=%p: null, as of one without windows", Process));
     return nullptr;
 }
 
-ULONG h_PsGetProcessSessionId(void* Process) { return 1; }
+ULONG h_PsGetProcessSessionId(void* Process) { return (uint64_t)UcPtr((_EPROCESS*)Process)->UniqueProcessId == kSystemPid ? 0 : 1; }
 PVOID h_PsReferenceSiloContext(PVOID Object) { return nullptr; }
 
 NTSTATUS h_PsGetContextThread(PVOID Thread, PCONTEXT Context, uint8_t PreviousMode) {

@@ -20,7 +20,7 @@ NTSTATUS h_ObReferenceObjectByHandle(
     HANDLE Handle, ACCESS_MASK DesiredAccess, _OBJECT_TYPE* ObjectType, uint64_t AccessMode, PVOID* Object, void* HandleInformation);
 NTSTATUS h_ObRegisterCallbacks(PVOID CallbackRegistration, PVOID* RegistrationHandle);
 void h_ObUnRegisterCallbacks(PVOID RegistrationHandle);
-void* h_ObGetFilterVersion(void* Arg);
+USHORT h_ObGetFilterVersion();
 NTSTATUS h_ObDereferenceObjectDeferDelete(PVOID Object);
 void h_ObDereferenceObjectWithTag(PVOID Object, ULONG Tag);
 NTSTATUS h_ObOpenObjectByName(OBJECT_ATTRIBUTES* ObjectAttributes, void* ObjectType, uint8_t AccessMode, void* AccessState, ACCESS_MASK DesiredAccess,

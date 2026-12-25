@@ -1,4 +1,5 @@
 #include "nt/common.h"
+#include "engine/gaps.h"
 #include "kernel/rtl/rtl_misc.h"
 #include "engine/exceptions.h"
 #include "engine/unwind.h"
@@ -153,7 +154,10 @@ NTSTATUS h_RtlStringFromGUID(GUID* Guid, PUNICODE_STRING GuidString) {
     return STATUS_SUCCESS;
 }
 
-ULONG h_RtlWalkFrameChain(PVOID* Callers, ULONG Count, ULONG Flags) { return 0; }
+ULONG h_RtlWalkFrameChain(PVOID* Callers, ULONG Count, ULONG Flags) {
+    Gaps::Report(Gaps::Kind::Unimplemented, "RtlWalkFrameChain", "no frames");
+    return 0;
+}
 
 PVOID h_RtlPcToFileHeader(PVOID PcValue, PVOID* BaseOfImage) {
     auto Address = (uint64_t)PcValue;

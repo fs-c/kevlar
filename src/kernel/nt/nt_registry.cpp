@@ -52,12 +52,15 @@ NTSTATUS h_ZwOpenKey(PHANDLE KeyHandle, ACCESS_MASK DesiredAccess, OBJECT_ATTRIB
 }
 
 NTSTATUS h_ZwOpenKeyEx(PHANDLE KeyHandle, ACCESS_MASK DesiredAccess, OBJECT_ATTRIBUTES* ObjectAttributes, ULONG OpenOptions) {
+    if (OpenOptions & 8) Gaps::Report(Gaps::Kind::Ignored, "symbolic links in the registry", "REG_OPTION_OPEN_LINK");
     return OpenKey(KeyHandle, ObjectAttributes);
 }
 
 NTSTATUS h_ZwCreateKey(PHANDLE KeyHandle, ACCESS_MASK DesiredAccess, OBJECT_ATTRIBUTES* ObjectAttributes, ULONG TitleIndex, PUNICODE_STRING Class,
     ULONG CreateOptions, PULONG Disposition) {
     auto Path = ReadKeyPath(ObjectAttributes);
+    if (CreateOptions & 2)
+        Gaps::Report(Gaps::Kind::Ignored, "symbolic links in the registry", Gaps::Text("%ls becomes an ordinary key", Path.c_str()));
     bool Existed = VirtualReg::KeyExists(Path);
     NTSTATUS Status = Existed || VirtualReg::CreateKey(Path) ? STATUS_SUCCESS : STATUS_OBJECT_NAME_NOT_FOUND;
     if (auto HostHandle = UcPtr(KeyHandle)) *HostHandle = Status == STATUS_SUCCESS ? VirtualReg::OpenHandle(Path) : nullptr;
@@ -141,7 +144,9 @@ static NTSTATUS WriteValueInformation(
         Out.EndOfFixedPart();
         Out.Append(Value.Data.data(), DataBytes);
         break;
-    default: return STATUS_INVALID_PARAMETER;
+    default:
+        Gaps::Report(Gaps::Kind::Unimplemented, Gaps::Text("ZwQueryValueKey class %u", InfoClass), "returning STATUS_INVALID_PARAMETER");
+        return STATUS_INVALID_PARAMETER;
     }
     return Out.Finish(Buffer, Length, ResultLength);
 }
@@ -180,7 +185,10 @@ static NTSTATUS WriteKeyInformation(const std::wstring& Path, uint32_t InfoClass
         Out.Append(Name);
         return Out.Finish(Buffer, Length, ResultLength);
     }
-    if (InfoClass > 2) return STATUS_INVALID_PARAMETER;
+    if (InfoClass > 2) {
+        Gaps::Report(Gaps::Kind::Unimplemented, Gaps::Text("ZwQueryKey class %u", InfoClass), "returning STATUS_INVALID_PARAMETER");
+        return STATUS_INVALID_PARAMETER;
+    }
 
     Out.Append(&LastWriteTime, sizeof(LastWriteTime));
     Out.Add(0);           // TitleIndex

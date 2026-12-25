@@ -497,7 +497,10 @@ static void RegisterSettings() {
         Gaps::Report(Gaps::Kind::Unimplemented, Gaps::Text("CSRSS request 0x%x", Number), "returns STATUS_NOT_SUPPORTED");
         return kNotSupported;
     });
-    AddService("NtQueryLicenseValue", [](void*, uint32_t*, void*, uint32_t, uint32_t*) { return kNotFound; });
+    AddService("NtQueryLicenseValue", [](UNICODE_STRING* Name, uint32_t*, void*, uint32_t, uint32_t*) {
+        Gaps::Report(Gaps::Kind::Unimplemented, Gaps::Text("license value %ls", ReadUnicodeString(Name).c_str()), "not found");
+        return kNotFound;
+    });
     AddService("NtSetInformationProcess", [](HANDLE, uint32_t Class, void*, uint32_t) {
         Gaps::Report(Gaps::Kind::Ignored, Gaps::Text("NtSetInformationProcess class %u", Class), "returns success");
         return kSuccess;

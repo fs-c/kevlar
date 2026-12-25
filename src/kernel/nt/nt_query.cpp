@@ -220,6 +220,8 @@ NTSTATUS h_ZwQueryVirtualMemory(
         if (auto HostLength = UcPtr(ReturnLength)) *HostLength = sizeof(MEMORY_BASIC_INFORMATION);
         return STATUS_SUCCESS;
     }
+    Gaps::Report(Gaps::Kind::Invented, Gaps::Text("ZwQueryVirtualMemory class %u%s", MemInfoClass, MemInfoClass ? "" : " of kernel memory"),
+        Gaps::Text("%p: returning zeroes", BaseAddress));
     if (MemInfo) memset(UcBuffer(MemInfo, MemInfoLength), 0, MemInfoLength);
     if (auto Host = UcPtr(ReturnLength)) *Host = MemInfoLength;
     return STATUS_SUCCESS;
@@ -227,6 +229,7 @@ NTSTATUS h_ZwQueryVirtualMemory(
 
 NTSTATUS h_ZwTraceControl(
     ULONG FunctionCode, PVOID InputBuffer, ULONG InputBufferLength, PVOID OutputBuffer, ULONG OutputBufferLength, PULONG ReturnLength) {
+    Gaps::Report(Gaps::Kind::Ignored, Gaps::Text("ZwTraceControl function %u", FunctionCode), "returning success and zeroes");
     if (OutputBuffer) memset(UcBuffer(OutputBuffer, OutputBufferLength), 0, OutputBufferLength);
     if (auto Host = UcPtr(ReturnLength)) *Host = 0;
     return STATUS_SUCCESS;
