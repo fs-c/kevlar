@@ -343,7 +343,7 @@ class Reader(lift.Function):
             seen.add(at)
             block = self.resolver.block(at)
             if block.kind == "ret":
-                jump = self.jumps["jumps"].get(hex(block.site))
+                jump = self.jumps["jumps"].get(hex(block.site)) if self.resolver.has_result(at) else None
                 if jump is None:
                     own = True
                 elif jump["status"] in ("proven", "returns") and jump["targets"]:
@@ -360,7 +360,7 @@ class Reader(lift.Function):
 
     def terminate(self, leader, block, machine, last):
         self.site_of_jump = block.site
-        known = self.jumps["jumps"].get(hex(block.site))
+        known = self.jumps["jumps"].get(hex(block.site)) if block.kind != "ret" or self.resolver.has_result(leader) else None
         if block.kind == "ret" and not (known and known["targets"]):
             if known:  # by a stack pointer that is not known: from a chunk they are, as it pushes the address
                 self.returns.append(block.site)

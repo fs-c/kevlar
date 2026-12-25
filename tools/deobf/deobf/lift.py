@@ -732,7 +732,7 @@ class Function:
             return [one] if one is not None else list(block.next)
         if block.kind == "jump" and leader in self.resolver.tailcalls:
             return [self.resolver.tailcalls[leader][1]]
-        if block.kind in ("jump", "ret"):
+        if block.kind == "jump" or block.kind == "ret" and self.resolver.has_result(leader):
             jump = self.jumps["jumps"].get(hex(block.site), {})
             return jump.get("targets", []) if jump.get("status") in ("proven", "returns", "partial") else []
         if block.kind == "chunk":
@@ -1398,7 +1398,7 @@ class Function:
                 else:
                     self.call("jump_unresolved", target, last.rva)
                 self.emit("ret void")
-        elif block.kind == "ret" and hex(block.site) in self.jumps["jumps"]:
+        elif block.kind == "ret" and hex(block.site) in self.jumps["jumps"] and self.resolver.has_result(leader):
             # A chunk returns within the function: to where the call that entered it pushed.
             jump = self.jumps["jumps"][hex(block.site)]
             targets, status = jump.get("targets", []), jump.get("status")

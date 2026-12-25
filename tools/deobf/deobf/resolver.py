@@ -1382,11 +1382,20 @@ class Resolver:
             entry[0].update(targets)
             if status != "proven" and entry[1] in DONE:
                 entry[1] = status
+        if mnemonic == "ret":  # one that another block ends with, too, as what goes back to the caller
+            for leader, block in self.blocks.items():
+                if block.kind == "ret" and block.site in out and out[block.site][1] == "proven" and not self.has_result(leader):
+                    out[block.site][1] = "returns"
         for entry in out.values() if mnemonic != "call" else []:
             # Known from some of the blocks that end there, or along some ways into one.
             if entry[0] and entry[1] not in (*DONE, "returns"):
                 entry[1] = "partial"
         return {site: (sorted(t), s) for site, (t, s) in sorted(out.items())}
+
+    def has_result(self, leader):
+        """Whether the ret that ends a block may go on within the function, as it does from a chunk. The
+        same ret may be the end of another block, from where it returns to the caller."""
+        return (leader, len(self.block(leader).insns) - 1) in self.results
 
     def exact_sides(self, leader):
         """The sides of the branch, or targets of the computed jump, at the end of a block that

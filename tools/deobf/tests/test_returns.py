@@ -185,3 +185,14 @@ def test_a_long_block_is_no_bad_code(program, monkeypatch):
     written = lift.Function(p.image, resolver, {"jumps": {}, "indirect_calls": {}}, p.symbols["f"])
     with pytest.raises(lift.LiftError):
         written.block(long)
+
+
+def test_a_ret_that_two_blocks_end_with(program):
+    """One goes on within the function there, the other returns to the caller. What was proven for the one
+    was taken for the other, as the file has it by the address of the ret."""
+    p = program(function("f", "push rbx\n mov rbx, rcx\n test ecx, ecx\n je a\n lea rax, [rip + there]\n push rax\n jmp b\na:\n mov eax, 5\n pop rbx\nb: ret\nthere:\n lea rax, [rbx + 7]\n pop rbx\n ret"))
+    found = p.resolve("f")
+    assert found["jumps"][hex(p.symbols["b"])] == {"targets": [p.symbols["there"]], "status": "returns"}
+    arguments = lambda rng: {"rcx": rng.choice([0, 9])}
+    assert p.runs_as_lifted("f", arguments=arguments) == ([], 6)
+    assert p.runs_as_read("f", arguments=arguments, trials=12) == ([], 12)

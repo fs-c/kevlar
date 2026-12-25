@@ -15,7 +15,7 @@ from unicorn import x86_const as ux
 
 from deobf import analysis, check_lift, lift, locals, read, searched, show
 from deobf.image import Image
-from deobf.resolver import Resolver
+from deobf.resolver import Resolver, is_chunk_call
 
 searched.BITS, searched.SEVERAL = 20, 18  # the values that the functions here compare with are small
 
@@ -276,14 +276,15 @@ def start_state(image, rng, arguments=None):
 
 def run_function(image, rva, state, memory, went=None, limit=2_000_000):
     """The registers after a function returned, or None if it faulted or took too long. went,
-    {RVA of an instruction: set}, gets the RVAs where control went from there."""
+    {RVA of an instruction: set}, gets the RVAs where control went from there, but not within the functions
+    that it calls: the same code can run there and as a part of it, where a call is a jump."""
     uc, written = check_lift.machine(memory)
     for name in lift.GENERAL + ["rsp"] + lift.XMM:
         uc.reg_write(getattr(ux, f"UC_X86_REG_{name.upper()}"), state[name])
     uc.reg_write(ux.UC_X86_REG_EFLAGS, 2 | sum(state[name] << bit for name, bit in check_lift.EFLAGS.items()))
     uc.msr_write(check_lift.GS_BASE, state["gs"])
     uc.msr_write(0xC0000100, getattr(check_lift, "FS", 0))  # the base of fs; DEOBF_CODE may have none
-    last = [None]
+    last, inside = [None], []  # inside: where the calls that it is in return to
 
     def step(uc, address, size, data):
         before = last[0] is not None and image.insn(last[0])
@@ -291,8 +292,13 @@ def run_function(image, rva, state, memory, went=None, limit=2_000_000):
             op = before.raw.operands[0]
             uc.reg_write(getattr(ux, f"UC_X86_REG_{before.raw.reg_name(op.reg).upper()}"), check_lift.CR0 & (1 << 8 * op.size) - 1)
         last[0] = address - image.base
-        if went and before and before.rva in went:
-            went[before.rva].add(address - image.base)
+        here = address - image.base
+        if went and before and before.rva in went and not inside:
+            went[before.rva].add(here)
+        if before and before.mnemonic == "call" and not is_chunk_call(image, before) and here != before.rva + before.size:
+            inside.append(before.rva + before.size)
+        elif inside and inside[-1] == here:
+            inside.pop()
 
     uc.hook_add(UC_HOOK_CODE, step)
     try:
