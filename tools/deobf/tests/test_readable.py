@@ -449,6 +449,29 @@ b:
     assert expressions.sum_by_ways("%root") == (48, {"%a": 1}) and expressions.size("%root") == 6
 
 
+def test_a_number_where_it_is_chosen():
+    lines = """  %x = load i64, ptr %p
+  %h = lshr i64 %x, 31
+  %k = xor i64 %h, %x
+  %n = mul i64 %k, 123456789
+  %z = and i64 %n, %y
+  %w = add i64 %z, 77
+  %is = icmp eq i64 %x, 0
+  %root = select i1 %is, i64 %w, i64 5""".splitlines()
+    ir = "\n".join(["define i64 @f(ptr %p, i64 %y) {", "entry:", *lines, "  ret i64 %root", "}", ""])
+    out, changed = linear.under(ir, "f")
+    assert changed == 1 and "select i1 %is, i64 77, i64 5" in out
+    assert linear.under(ir.replace("icmp eq", "icmp ne"), "f")[1] == 0
+    assert "i64 5, i64 77" in linear.under(ir.replace("icmp eq", "icmp ne").replace("i64 %w, i64 5", "i64 5, i64 %w"), "f")[0]
+
+
+def test_the_time_that_the_kernel_shares(program):
+    p = program(function("f", "mov rax, 0xfffff78000000014\n mov rax, [rax]\n ret"))
+    p.resolve("f")
+    fields = structs.load((read.STRUCTS[0].parent / "shared.h").read_text(encoding="utf-8"))
+    assert "return SharedUserData->SystemTime;" in p.shown("f", structs=fields)
+
+
 def test_a_larger_one_that_has_the_bits_of_both():
     lines = """  %or = or i64 %a, %b
   %a.h = lshr i64 %a, 40

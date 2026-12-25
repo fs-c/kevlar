@@ -16,6 +16,7 @@ from .locals import RETURN, split_function
 from .semantics import IMPORTS
 
 # What the kernel's routines give back and take, as far as it helps to read a call.
+SHARED = 0xFFFFF78000000000  # KUSER_SHARED_DATA
 MAJOR = {0: "IRP_MJ_CREATE", 2: "IRP_MJ_CLOSE", 3: "IRP_MJ_READ", 4: "IRP_MJ_WRITE", 14: "IRP_MJ_DEVICE_CONTROL", 15: "IRP_MJ_INTERNAL_DEVICE_CONTROL"}
 BINARY = {"add": ("+", 9), "sub": ("-", 9), "mul": ("*", 10), "udiv": ("/", 10), "sdiv": ("/", 10), "urem": ("%", 10), "srem": ("%", 10),
           "shl": ("<<", 8), "lshr": (">>", 8), "ashr": (">>", 8), "and": ("&", 5), "xor": ("^", 4), "or": ("|", 3)}
@@ -468,6 +469,9 @@ class Printer:
         if base in self.locals:
             found = not terms and self.locals[base] and structures.find(self.structs, self.locals[base], constant, size)
             return (f"{self.local_names[base]}.{found[0]}", found[1]) if found else None
+        if base == "@ram" and not terms and constant % 2**64 >> 12 == SHARED >> 12:
+            found = structures.find(self.structs, "KUSER_SHARED_DATA", constant % 4096, size)
+            return (f"SharedUserData->{found[0]}", found[1]) if found else None
         typed = [t for t, f in terms.items() if f == 1 and self.pointee(t)] if base == "@ram" else []
         if len(typed) != 1:
             return None
@@ -816,7 +820,7 @@ class Printer:
             constant += 8 if text == "rsp_at_entry" else 0
             if terms or constant:
                 text, binds = f"{text} + {self.sum(terms, constant)[0]}", 9
-        elif terms and (found := self.field(base, terms, constant, None)):
+        elif found := self.field(base, terms, constant, None):
             return "&" + found[0]
         else:
             text, binds = self.sum(terms, constant)

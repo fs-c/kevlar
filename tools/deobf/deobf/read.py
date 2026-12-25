@@ -355,7 +355,7 @@ def settle(ir, name, presumed, spare, doubts=None, callees=None, image=None):
     steps = (lambda ir: locals.to_frame(ir, name, RSP, doubts), lambda ir: locals.reloads(ir, name, RSP), lambda ir: parts.joined(ir, name), lambda ir: parts.doubled(ir, name),
              lambda ir: sets.conditions(ir, name), lambda ir: junk.tests(ir, name, presumed, spare), lambda ir: tables.choices(ir, name),
              lambda ir: calls.apart(ir, name, callees or {}), lambda ir: adders.sums(ir, name),
-             lambda ir: adders.copies(ir, name), lambda ir: adders.shuffled(ir, name), lambda ir: linear.simplify(ir, name), lambda ir: linear.masks(ir, name), lambda ir: linear.larger(ir, name),
+             lambda ir: adders.copies(ir, name), lambda ir: adders.shuffled(ir, name), lambda ir: linear.simplify(ir, name), lambda ir: linear.masks(ir, name), lambda ir: linear.larger(ir, name), lambda ir: linear.under(ir, name),
              lambda ir: adders.ran(ir, name), lambda ir: adders.counted(ir, name), *((lambda ir: constants.loads(ir, name, image),) if image else ()))
     for _ in range(ROUNDS):
         ir = run(ir, steps * ROUNDS, len(steps))

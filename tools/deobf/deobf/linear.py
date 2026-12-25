@@ -97,6 +97,7 @@ class Expressions:
         self.bounds, self.at = {}, None  # as bounded() gives them, and the block that values are looked at in
         self.homes = {}  # {phi, or another value: its block}
         self.taken = {}  # {phi: the way that it is taken to come from}
+        self.taken_width = None  # of those that are no phis
         self.parsed = {}
 
     def parse(self, v):
@@ -107,7 +108,7 @@ class Expressions:
                 start, by = self.turning[v]
                 out = (lambda a, k: a + by * (k & 0xFFFF)), (start, f"%turns.{v[1:]}"), 64, 64
             elif v in self.taken:
-                n = int(re.match(r"phi i(\d+)", e)[1])
+                n = self.taken_width or int(re.match(r"phi i(\d+)", e)[1])
                 out = (lambda a: a), (self.taken[v],), n, n
             elif m := OPERATION.match(e):
                 f, n = BINARY[m[1]], int(m[2])
@@ -584,6 +585,29 @@ def bitwise(expressions, x, n):
     pick = lambda p, q: (table[0] & ~p & ~q | table[1] & ~p & q | table[2] & p & ~q | table[3] & p & q) & ones
     tried = [(1 << k, by) for k in range(n) for by in (0, 1 << k, ones)] + [(0, 1 << k) for k in range(n)] + [(rng.getrandbits(n), rng.getrandbits(n)) for _ in range(TRIALS)]
     return how if all(at(p, q) == pick(p, q) for p, q in tried) else None
+
+
+def under(ir, name):
+    """(the IR with numbers for what is a number where it is chosen, how many): `x == 0 ? f(x) : y`"""
+    before, lines, after = split_function(ir, name)
+    expressions, out, changed, tag = Expressions(lines), [], 0, next(SERIAL)
+    for line in lines:
+        m = re.match(r"(\s+%\S+ = select i1 (%\S+), i\d+ )([^\s,]+)(, i(\d+) )([^\s,]+)$", line)
+        test = re.match(r"icmp (?:samesign )?(eq|ne) i(\d+) (%[\w.$-]+), (-?\d+)$", expressions.definitions.get(m[2], "")) if m else None
+        arm = m[3 if test[1] == "eq" else 6] if test else ""
+        v = test[3] if test else None
+        if arm.startswith("%") and arm != v and (order := expressions.order(arm))[0] and v in {*order[0], *order[1]} and expressions.sum(arm) is None:
+            expressions.parsed.pop(v, None)
+            expressions.taken, expressions.taken_width = {v: test[4]}, int(test[2])
+            found = expressions.sum(arm) if expressions.order(arm)[1] else (expressions.value(expressions.order(arm)[0], arm, {}), {})
+            expressions.taken, expressions.taken_width = {}, None
+            expressions.parsed.pop(v, None)
+            if found and not found[1]:
+                number = str(to_signed(found[0], int(m[5])))
+                line = m[1] + (number + m[4] + m[6] if test[1] == "eq" else m[3] + m[4] + number)
+                changed += 1
+        out.append(line)
+    return before + "\n".join(out) + "\n" + after, changed
 
 
 def larger(ir, name):
