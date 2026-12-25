@@ -1222,3 +1222,25 @@ entry:
 }}
 """
     assert f"| {shown};" in show.Printer(ir, "f").show()
+
+
+LOOPS = {
+    "or of two, 32 bits": "mov r9d, edx\n and r9d, ecx\n xor eax, eax\n mov r10d, 1\n1: mov r11d, r9d\n and r11d, r10d\n and r11d, r8d\n or eax, r11d\n shl r10d, 1\n jne 1b\n ret",
+    "sum, 32 bits": "1: mov eax, ecx\n and eax, edx\n xor ecx, edx\n lea edx, [rax + rax]\n test eax, 0x7fffffff\n jne 1b\n mov eax, ecx\n ret",
+    "sum, 8 bits": "1: mov eax, ecx\n and eax, edx\n xor ecx, edx\n lea edx, [rax + rax]\n test al, 0x7f\n jne 1b\n movzx eax, cl\n ret",
+    "by carries": "not ecx\n mov eax, edx\n mov r10d, 1\n1: mov r11d, eax\n not r11d\n and r11d, ecx\n and r11d, r10d\n add eax, r11d\n add r10d, r10d\n jne 1b\n ret",
+    "clears": "mov eax, r8d\n mov r10d, 1\n1: mov r11d, ecx\n xor r11d, edx\n and r11d, r10d\n not r11d\n and eax, r11d\n add r10d, r10d\n jne 1b\n ret",
+}
+
+
+@pytest.mark.parametrize("body", LOOPS.values(), ids=LOOPS)
+def test_loops_that_are_formulas(program, body):
+    p = program(function("f", body))
+    text = p.shown("f")
+    assert "for (" not in text and "while" not in text, text
+    same(p, "f")
+
+
+def test_a_loop_that_is_no_formula_stays(program):
+    body = "xor eax, eax\n1: lea eax, [rax + rcx + 1]\n imul eax, eax\n shr ecx, 1\n jne 1b\n ret"
+    assert "for (" in program(function("f", body)).shown("f")

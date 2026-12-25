@@ -21,7 +21,7 @@ from pathlib import Path
 import pefile
 from capstone import x86_const as cx
 
-from . import abi, adders, analysis, calls, constants, guesses, junk, lifetimes, lift, linear, locals, merged, parts, plugin, points, prototypes, proved, resolve, sets, show, structs, tables
+from . import abi, adders, analysis, calls, constants, guesses, junk, lifetimes, lift, linear, locals, loops, merged, parts, plugin, points, prototypes, proved, resolve, sets, show, structs, tables
 from .image import Image, direct_target
 from .remembered import Remembered
 from .resolver import Block
@@ -452,7 +452,7 @@ def settle(ir, name, presumed, spare, doubts=None, callees=None, image=None):
              lambda ir: sets.conditions(ir, name), lambda ir: junk.tests(ir, name, presumed, spare), lambda ir: tables.choices(ir, name),
              lambda ir: calls.apart(ir, name, callees or {}), lambda ir: merged.phis(ir, name), lambda ir: adders.sums(ir, name),
              lambda ir: adders.copies(ir, name), lambda ir: adders.shuffled(ir, name), lambda ir: linear.simplify(ir, name), lambda ir: linear.masks(ir, name), lambda ir: linear.larger(ir, name), lambda ir: linear.under(ir, name),
-             lambda ir: adders.ran(ir, name), lambda ir: adders.unused(ir, name), lambda ir: adders.counted(ir, name), *((lambda ir: constants.loads(ir, name, image),) if image else ()))
+             lambda ir: loops.formulas(ir, name), lambda ir: adders.ran(ir, name), lambda ir: adders.unused(ir, name), lambda ir: adders.counted(ir, name), *((lambda ir: constants.loads(ir, name, image),) if image else ()))
     for _ in range(ROUNDS):
         ir = run(ir, steps * ROUNDS, len(steps))
         after = run(ir, (lambda ir: proved.simplify(ir, name),), 2)  # takes long, so only of what the others leave
