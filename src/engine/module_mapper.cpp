@@ -23,7 +23,7 @@ static uint64_t ReserveModuleRange(uint64_t Size) {
 
 static PIMAGE_NT_HEADERS NtHeaders(uint8_t* Image) { return (PIMAGE_NT_HEADERS)(Image + ((PIMAGE_DOS_HEADER)Image)->e_lfanew); }
 
-static void Relocate(uint8_t* Image, uint64_t Size, uint64_t NewBase) {
+void UnicornEmu::RelocateImage(uint8_t* Image, uint64_t Size, uint64_t NewBase) {
     auto Nt = NtHeaders(Image);
     uint64_t Delta = NewBase - Nt->OptionalHeader.ImageBase;
     Nt->OptionalHeader.ImageBase = NewBase;
@@ -62,7 +62,7 @@ static uint8_t* MapImage(PEFile* Module, uint64_t Base, const char* Name) {
     if (!Host) return nullptr;
     memset(Host, 0, Size);
     memcpy(Host, Module->Image(), Module->GetVirtualSize());
-    Relocate(Host, Size, Base);
+    UnicornEmu::RelocateImage(Host, Size, Base);
     Unwind::RegisterImage(Host, Size, Base);
     return UnicornEmu::MapRegionPtr(UnicornEmu::PrimaryEngine, Base, Size, UC_PROT_ALL, Host, Name) ? Host : nullptr;
 }
@@ -73,12 +73,6 @@ uint64_t UnicornEmu::MapDriverImage(PEFile* Driver, uint64_t DesiredBase) {
         return 0;
     }
     return MapImage(Driver, DesiredBase, "DriverImage") ? DesiredBase : 0;
-}
-
-uint64_t UnicornEmu::MapUserImage(PEFile* Module, uint64_t Base, const char* Name) {
-    if (!MapImage(Module, Base, Name)) return 0;
-    MappedSysMods.push_back({ Base, PAGE_ALIGN_UP(Module->GetVirtualSize()), Name, Module });
-    return Base;
 }
 
 uint64_t UnicornEmu::MapSystemModule(PEFile* Module, const char* Name) {

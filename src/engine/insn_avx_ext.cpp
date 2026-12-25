@@ -119,7 +119,7 @@ bool TryEmulateAvxExt(uc_engine* Uc, const ZydisDecodedInstruction& Instr, Zydis
             if (!WriteXmm(Uc, Operands[0].reg.value, Half)) return false;
         } else if (Operands[0].type == ZYDIS_OPERAND_TYPE_MEMORY) {
             uint64_t Addr = ComputeAddr(Uc, Operands[0], Instr, Rip);
-            uc_mem_write(Uc, Addr, &Half, 16);
+            UnicornMem::Write(Uc, Addr, &Half, 16);
         } else return false;
         break;
     }
@@ -140,7 +140,7 @@ bool TryEmulateAvxExt(uc_engine* Uc, const ZydisDecodedInstruction& Instr, Zydis
             }
         } else if (Operands[1].type == ZYDIS_OPERAND_TYPE_MEMORY) {
             uint64_t Addr = ComputeAddr(Uc, Operands[1], Instr, Rip);
-            uc_mem_read(Uc, Addr, &Val, 1);
+            UnicornMem::Read(Uc, Addr, &Val, 1);
         } else return false;
         YMM256 Dst;
         memset(Dst.B, Val, 32);
@@ -156,7 +156,7 @@ bool TryEmulateAvxExt(uc_engine* Uc, const ZydisDecodedInstruction& Instr, Zydis
             Val = ((uint16_t*)&Src)[0];
         } else if (Operands[1].type == ZYDIS_OPERAND_TYPE_MEMORY) {
             uint64_t Addr = ComputeAddr(Uc, Operands[1], Instr, Rip);
-            uc_mem_read(Uc, Addr, &Val, 2);
+            UnicornMem::Read(Uc, Addr, &Val, 2);
         } else return false;
         YMM256 Dst;
         for (int I = 0; I < 16; I++) ((uint16_t*)Dst.B)[I] = Val;
@@ -172,7 +172,7 @@ bool TryEmulateAvxExt(uc_engine* Uc, const ZydisDecodedInstruction& Instr, Zydis
             Val = ((uint32_t*)&Src)[0];
         } else if (Operands[1].type == ZYDIS_OPERAND_TYPE_MEMORY) {
             uint64_t Addr = ComputeAddr(Uc, Operands[1], Instr, Rip);
-            uc_mem_read(Uc, Addr, &Val, 4);
+            UnicornMem::Read(Uc, Addr, &Val, 4);
         } else return false;
         YMM256 Dst;
         for (int I = 0; I < 8; I++) ((uint32_t*)Dst.B)[I] = Val;
@@ -188,7 +188,7 @@ bool TryEmulateAvxExt(uc_engine* Uc, const ZydisDecodedInstruction& Instr, Zydis
             Val = ((uint64_t*)&Src)[0];
         } else if (Operands[1].type == ZYDIS_OPERAND_TYPE_MEMORY) {
             uint64_t Addr = ComputeAddr(Uc, Operands[1], Instr, Rip);
-            uc_mem_read(Uc, Addr, &Val, 8);
+            UnicornMem::Read(Uc, Addr, &Val, 8);
         } else return false;
         YMM256 Dst;
         for (int I = 0; I < 4; I++) ((uint64_t*)Dst.B)[I] = Val;

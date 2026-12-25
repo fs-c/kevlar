@@ -1,3 +1,4 @@
+#include "engine/memory.h"
 #include "kernel/nt/nt_query.h"
 #include "engine/gaps.h"
 #include "diagnostics/diag_center.h"
@@ -65,7 +66,7 @@ NTSTATUS h_NtQuerySystemInformation(
     std::vector<uint8_t> Input;
     if (SystemInformation && SystemInformationLength) {
         Input.resize(std::min<ULONG>(SystemInformationLength, 0x100));
-        if (uc_mem_read(Uc, SystemInformation, Input.data(), Input.size()) != UC_ERR_OK) Input.clear();
+        if (!UnicornMem::Read(Uc, SystemInformation, Input.data(), Input.size())) Input.clear();
     }
 
     auto Result = SystemInfo::Query(SystemInformationClass, Input, AllocateGuestText);
@@ -80,10 +81,10 @@ NTSTATUS h_NtQuerySystemInformation(
         Result.Status = STATUS_INFO_LENGTH_MISMATCH;
     }
 
-    if (ReturnLength) uc_mem_write(Uc, (uint64_t)ReturnLength, &Required, sizeof(Required));
+    if (ReturnLength) UnicornMem::Write(Uc, (uint64_t)ReturnLength, &Required, sizeof(Required));
     bool Copy = Result.Status == STATUS_SUCCESS || Result.Status == STATUS_BUFFER_TOO_SMALL;
     if (Copy && SystemInformation && !Result.Data.empty() && Result.Data.size() <= SystemInformationLength &&
-        uc_mem_write(Uc, SystemInformation, Result.Data.data(), Result.Data.size()) != UC_ERR_OK)
+        !UnicornMem::Write(Uc, SystemInformation, Result.Data.data(), Result.Data.size()))
         Result.Status = STATUS_ACCESS_VIOLATION;
 
     Logger::Log("{CYN}\tNtQuerySystemInformation: class=0x%x (%s) len=0x%x required=0x%x -> %08x caller=drv+0x%llx{RESET}\n", SystemInformationClass,

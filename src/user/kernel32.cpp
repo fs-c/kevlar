@@ -1,4 +1,4 @@
-// Memory, threads, synchronization, modules, strings and time.
+// Memory, threads, synchronization, strings and time.
 #include "engine/clock.h"
 #include "engine/engine.h"
 #include "engine/gaps.h"
@@ -36,6 +36,15 @@ bool User::CloseObject(HANDLE Handle) {
     return Objects.erase((uint64_t)Handle) > 0;
 }
 
+uint64_t User::ProcessOf(HANDLE Handle) {
+    if (Handle == (HANDLE)-1) return Current()->Pid;
+    auto Object = FindObject(Handle);
+    if (!Object || Object->Type != Object::Kind::Process) return Fail(6, 0ULL);
+    if (Find(Object->Pid)) return Object->Pid;
+    Gaps::Report(Gaps::Kind::Missing, "process " + std::to_string(Object->Pid), "it is only known by name, and has no memory");
+    return Fail(299, 0ULL);
+}
+
 void User::SetLastError(uint32_t Error) {
     if (auto Thread = UnicornThread::GetCurrent(); Thread && Thread->User) memcpy(Thread->KpcrHost + 0x68, &Error, 4);
 }
@@ -69,7 +78,7 @@ std::wstring User::NtPathOf(std::wstring Path) {
     std::replace(Path.begin(), Path.end(), L'/', L'\\');
     if (Path.starts_with(L"\\\\?\\") || Path.starts_with(L"\\\\.\\")) return L"\\??\\" + Path.substr(4);
     if (Path.size() > 1 && Path[1] == L':') return L"\\??\\" + Path;
-    auto Own = Widen(GuestPath());
+    auto Own = Widen(Current()->Program->GuestPath);
     if (Path.starts_with(L"\\")) return L"\\??\\" + Own.substr(0, 2) + Path;
     return L"\\??\\" + Own.substr(0, Own.find_last_of(L'\\') + 1) + Path;
 }
@@ -175,61 +184,92 @@ static uint64_t Reallocate(void*, uint32_t, uint64_t Old, uint64_t Size) {
     return New;
 }
 
+static uint64_t AllocateVirtual(uint64_t Address, uint64_t Size, uint32_t Type) {
+    constexpr uint32_t kReserve = 0x2000;
+    if (Address && UnicornMem::IsTracked(Address)) return Type & kReserve ? User::Fail(487, 0ULL) : Address & ~0xFFFULL; // commits it
+    uint64_t At = User::AllocatePages(Address, Size);
+    return At ? At : User::Fail<uint64_t>(Address ? 487 : 8, 0);
+}
+
+static int FreeVirtual(uint64_t Address, uint64_t Size, uint32_t Type) {
+    constexpr uint32_t kDecommit = 0x4000;
+    if (!(Type & kDecommit)) return User::ReleasePages(Address) ? 1 : User::Fail(487, 0);
+    uint64_t Base, Length;
+    void* Host;
+    if (!UnicornMem::FindAllocation(Address, Base, Host, Length)) return User::Fail(487, 0);
+    if (!Size) Size = Base + Length - Address; // it stays accessible, but its contents are gone
+    memset(UcBuffer((void*)Address, Size), 0, Size);
+    return 1;
+}
+
+// Copies between the current process and one that a handle names; false with the last error set.
+static bool CopyMemory(HANDLE Process, uint64_t There, void* Here, uint64_t Size, uint64_t* Copied, bool Write) {
+    auto Pid = User::ProcessOf(Process);
+    Store(Copied, 0ULL);
+    if (!Pid) return false;
+    auto Uc = CurrentEngine();
+    std::vector<uint8_t> Data(Size);
+    bool Ok = !Write || UnicornMem::Read(Uc, (uint64_t)Here, Data.data(), Size);
+    if (Ok) {
+        UnicornMem::InSpace Space(Pid);
+        Ok = Write ? UnicornMem::Write(Uc, There, Data.data(), Size) : UnicornMem::Read(Uc, There, Data.data(), Size);
+    }
+    Ok = Ok && (Write || UnicornMem::Write(Uc, (uint64_t)Here, Data.data(), Size));
+    if (!Ok) return User::Fail(299, false);
+    Store(Copied, Size);
+    return true;
+}
+
 static void RegisterMemory() {
     auto Allocate = [](void*, uint32_t, uint64_t Size) { return User::HeapAllocate(Size); };
-    auto Release = [](void*, uint32_t, uint64_t Address) {
-        User::HeapRelease(Address);
-        return 1;
-    };
+    auto Release = [](void*, uint32_t, uint64_t Address) { return !Address || User::HeapRelease(Address) ? 1 : User::Fail(87, 0); };
     auto SizeOf = [](void*, uint32_t, uint64_t Address) { return User::HeapSizeOf(Address); };
     for (auto Name : { "HeapAlloc", "RtlAllocateHeap" }) AddHandler(Name, Allocate);
     for (auto Name : { "HeapFree", "RtlFreeHeap" }) AddHandler(Name, Release);
     for (auto Name : { "HeapReAlloc", "RtlReAllocateHeap" }) AddHandler(Name, Reallocate);
     for (auto Name : { "HeapSize", "RtlSizeHeap" }) AddHandler(Name, SizeOf);
-    AddHandler("GetProcessHeap", [] { return 0x0000000200001010ULL; });
+    AddHandler("GetProcessHeap", [] { return User::Current()->Heap; });
     AddHandler("HeapCreate", [](uint32_t, uint64_t, uint64_t) { return User::HeapAllocate(0x100); });
     AddHandler("HeapDestroy", [](void*) { return 1; });
     AddHandler("HeapSetInformation", [](void*, uint32_t, void*, uint64_t) { return 1; });
     AddHandler("LocalAlloc", [](uint32_t, uint64_t Size) { return User::HeapAllocate(Size); });
-    AddHandler("LocalFree", [](uint64_t Address) {
-        User::HeapRelease(Address);
-        return 0ULL;
+    AddHandler("LocalFree", [](uint64_t Address) { return !Address || User::HeapRelease(Address) ? 0ULL : User::Fail(6, Address); });
+    AddHandler("VirtualAlloc", [](uint64_t Address, uint64_t Size, uint32_t Type, uint32_t) { return AllocateVirtual(Address, Size, Type); });
+    AddHandler("VirtualAllocEx", [](HANDLE Process, uint64_t Address, uint64_t Size, uint32_t Type, uint32_t) {
+        auto Pid = User::ProcessOf(Process);
+        if (!Pid) return uint64_t(0);
+        UnicornMem::InSpace Space(Pid);
+        return AllocateVirtual(Address, Size, Type);
     });
-    AddHandler("VirtualAlloc", [](uint64_t Address, uint64_t Size, uint32_t, uint32_t) {
-        if (Address) return UnicornMem::IsTracked(Address) ? Address : User::Fail<uint64_t>(487, 0); // commits what is reserved
-        uint64_t At = User::AllocatePages(Size);
-        return At ? At : User::Fail<uint64_t>(8, 0);
+    AddHandler("VirtualFree", FreeVirtual);
+    AddHandler("VirtualFreeEx", [](HANDLE Process, uint64_t Address, uint64_t Size, uint32_t Type) {
+        auto Pid = User::ProcessOf(Process);
+        if (!Pid) return 0;
+        UnicornMem::InSpace Space(Pid);
+        return FreeVirtual(Address, Size, Type);
     });
-    AddHandler("VirtualFree", [](uint64_t, uint64_t, uint32_t) { return 1; });
     AddHandler("VirtualProtect", [](uint64_t Address, uint64_t, uint32_t, uint32_t* Old) { // everything is accessible
         if (!UnicornMem::IsTracked(Address)) return User::Fail(487, 0);
         Store(Old, (uint32_t)PAGE_EXECUTE_READWRITE);
         return 1;
     });
     AddHandler("ReadProcessMemory", [](HANDLE Process, uint64_t Address, void* Out, uint64_t Size, uint64_t* Read) {
-        auto Object = User::FindObject(Process);
-        bool Own = Process == (HANDLE)-1 || (Object && Object->Pid == User::Pid());
-        auto Source = Own ? UnicornMem::UcToHost(Address) : nullptr;
-        if (!Source) {
-            if (!Own) Gaps::Report(Gaps::Kind::Unimplemented, "memory of other processes", "ReadProcessMemory fails");
-            Store(Read, 0ULL);
-            return User::Fail(299, 0);
-        }
-        memcpy(UcPtr(Out), Source, Size);
-        Store(Read, Size);
-        return 1;
+        return CopyMemory(Process, Address, Out, Size, Read, false) ? 1 : 0;
+    });
+    AddHandler("WriteProcessMemory", [](HANDLE Process, uint64_t Address, void* Data, uint64_t Size, uint64_t* Written) {
+        return CopyMemory(Process, Address, Data, Size, Written, true) ? 1 : 0;
     });
     AddHandler("VirtualQueryEx", [](HANDLE Process, uint64_t Address, uint8_t* Out, uint64_t Size) -> uint64_t {
-        auto Object = User::FindObject(Process);
-        bool Own = Process == (HANDLE)-1 || (Object && Object->Pid == User::Pid());
-        if (!Own) {
-            Gaps::Report(Gaps::Kind::Unimplemented, "memory of other processes", "VirtualQueryEx fails");
-            return User::Fail(5, 0);
-        }
+        auto Pid = User::ProcessOf(Process);
+        if (!Pid) return 0;
         uint64_t Base = Address & ~0xFFFULL, Length = 0x10000;
         void* Host = nullptr;
         if (Size < 48) return User::Fail(24, 0);
-        bool Known = UnicornMem::FindAllocation(Address, Base, Host, Length);
+        bool Known;
+        {
+            UnicornMem::InSpace Space(Pid);
+            Known = UnicornMem::FindAllocation(Address, Base, Host, Length);
+        }
         struct {
             uint64_t Base, AllocationBase;
             uint32_t AllocationProtect, Partition;
@@ -246,7 +286,6 @@ static void RegisterMemory() {
 // ---- threads and synchronization ----
 
 static constexpr int kTlsSlots = 64;
-static std::atomic<uint64_t> TlsUsed = 0, FlsUsed = 0;
 static thread_local uint64_t FlsValues[64];
 
 static uint32_t TakeSlot(std::atomic<uint64_t>& Used) {
@@ -353,16 +392,18 @@ static void RegisterThreads() {
     });
     AddHandler("ExitThread", ExitThread);
     AddHandler("RtlExitUserThread", ExitThread);
-    AddHandler("ExitProcess", [](uint32_t Code) { User::End(Code); });
-    AddHandler("RtlExitUserProcess", [](uint32_t Code) { User::End(Code); });
+    AddHandler("ExitProcess", [](uint32_t Code) { User::End(*User::Current(), Code); });
+    AddHandler("RtlExitUserProcess", [](uint32_t Code) { User::End(*User::Current(), Code); });
     AddHandler("TerminateProcess", [](HANDLE Process, uint32_t Code) {
         auto Object = User::FindObject(Process);
-        if (Process == (HANDLE)-1 || (Object && Object->Pid == User::Pid())) User::End(Code);
-        else Gaps::Report(Gaps::Kind::Ignored, "TerminateProcess", "of another process");
+        auto Target = Process == (HANDLE)-1 ? User::Current() : Object ? User::Find(Object->Pid) : nullptr;
+        if (!Object && !Target) return User::Fail(6, 0);
+        if (Target) User::End(*Target, Code);
+        else Gaps::Report(Gaps::Kind::Ignored, "TerminateProcess", "of a process that is only known by name");
         return 1;
     });
     AddHandler("GetCurrentThreadId", [] { return (uint32_t)ThreadId(); });
-    AddHandler("GetCurrentProcessId", [] { return (uint32_t)User::Pid(); });
+    AddHandler("GetCurrentProcessId", [] { return (uint32_t)User::Current()->Pid; });
     AddHandler("GetCurrentProcess", [] { return (HANDLE)-1; });
     AddHandler("GetCurrentThread", [] { return (HANDLE)-2; });
     AddHandler("SetThreadPriority", [](HANDLE, int) { return 1; });
@@ -390,8 +431,8 @@ static void RegisterThreads() {
         return User::WaitFor(Count, UcBuffer(Handles, Count * sizeof(HANDLE)), All, Ms);
     });
 
-    AddHandler("TlsAlloc", [] { return TakeSlot(TlsUsed); });
-    AddHandler("TlsFree", [](uint32_t Index) { return Index < 64 ? (TlsUsed &= ~(1ULL << Index), 1) : 0; });
+    AddHandler("TlsAlloc", [] { return TakeSlot(User::Current()->TlsUsed); });
+    AddHandler("TlsFree", [](uint32_t Index) { return Index < 64 ? (User::Current()->TlsUsed &= ~(1ULL << Index), 1) : 0; });
     AddHandler("TlsGetValue", [](uint32_t Index) {
         auto Slot = TlsSlot(Index);
         User::SetLastError(Slot ? 0 : 87);
@@ -402,8 +443,8 @@ static void RegisterThreads() {
         if (Slot) *Slot = Value;
         return Slot ? 1 : 0;
     });
-    AddHandler("FlsAlloc", [](void*) { return TakeSlot(FlsUsed); });
-    AddHandler("FlsFree", [](uint32_t Index) { return Index < 64 ? (FlsUsed &= ~(1ULL << Index), 1) : 0; });
+    AddHandler("FlsAlloc", [](void*) { return TakeSlot(User::Current()->FlsUsed); });
+    AddHandler("FlsFree", [](uint32_t Index) { return Index < 64 ? (User::Current()->FlsUsed &= ~(1ULL << Index), 1) : 0; });
     AddHandler("FlsGetValue", [](uint32_t Index) {
         User::SetLastError(0);
         return Index < 64 ? FlsValues[Index] : 0ULL;
@@ -443,114 +484,16 @@ static void RegisterThreads() {
     });
 }
 
-// ---- modules and the process ----
+// ---- the process ----
 
-static uint64_t ModuleHandle(const std::wstring& Name) {
-    if (auto Module = User::FindModule(Narrow(Name))) return Module->Base;
-    if (Name.starts_with(L"api-ms-"))
-        if (auto Module = User::FindModule("kernelbase.dll")) return Module->Base;
-    return User::Fail<uint64_t>(126, 0);
-}
-static uint64_t OwnBase() { return User::Modules().front().Base; }
-
-static uint64_t LoadByName(const std::wstring& Name) {
-    uint64_t Base = ModuleHandle(Name);
-    if (!Base) Gaps::Report(Gaps::Kind::Missing, Narrow(Name), "LoadLibrary: not mapped");
-    return Base;
-}
-
-static uint32_t ModuleFileName(uint64_t Base, std::wstring& Path) {
-    auto Module = Base ? User::ModuleAt(Base) : &User::Modules().front();
-    if (!Module) return User::Fail(126, 0);
-    Path = Module == &User::Modules().front() ? Widen(User::GuestPath()) : L"C:\\Windows\\System32\\" + Widen(Module->Name);
-    return (uint32_t)Path.size();
-}
-
-// The guest address of the data entry of a resource. Name and Type are numbers or strings.
-static uint64_t FindResource(uint64_t Base, uint64_t Name, uint64_t Type, bool Wide) {
-    if (!Base) Base = OwnBase();
-    auto Image = (uint8_t*)UnicornMem::UcToHost(Base);
-    if (!Image) return User::Fail<uint64_t>(6, 0);
-    auto Nt = (PIMAGE_NT_HEADERS)(Image + ((PIMAGE_DOS_HEADER)Image)->e_lfanew);
-    uint32_t Root = Nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_RESOURCE].VirtualAddress;
-    if (!Root) return User::Fail<uint64_t>(1812, 0);
-    uint32_t At = 0;
-    uint64_t Wanted[3] = { Type, Name, 0 };
-    for (int Level = 0; Level < 3; Level++) {
-        auto Directory = Image + Root + At;
-        int Named = *(uint16_t*)(Directory + 12), Numbered = *(uint16_t*)(Directory + 14);
-        uint32_t Next = 0;
-        for (int I = 0; I < Named + Numbered && !Next; I++) {
-            uint32_t Id = *(uint32_t*)(Directory + 16 + I * 8), Offset = *(uint32_t*)(Directory + 20 + I * 8);
-            if (Level == 2) {
-                Next = Offset; // the first language
-            } else if (Id & 0x80000000) {
-                auto Text = Image + Root + (Id & 0x7FFFFFFF);
-                if (Wanted[Level] < 0x10000) continue;
-                std::wstring Entry((wchar_t*)(Text + 2), *(uint16_t*)Text);
-                auto Text2 = Wide ? User::TextOf((wchar_t*)Wanted[Level]) : User::TextOf((char*)Wanted[Level]);
-                if (_wcsicmp(Entry.c_str(), Text2.c_str()) == 0) Next = Offset;
-            } else if (Id == Wanted[Level]) {
-                Next = Offset;
-            }
-        }
-        if (!Next) return User::Fail<uint64_t>(Level ? 1814 : 1813, 0);
-        At = Next & 0x7FFFFFFF;
-    }
-    return Base + Root + At;
-}
-
-static void RegisterModules() {
-    AddHandler("GetModuleHandleA", [](const char* Name) { return Name ? ModuleHandle(User::TextOf(Name)) : OwnBase(); });
-    AddHandler("GetModuleHandleW", [](const wchar_t* Name) { return Name ? ModuleHandle(User::TextOf(Name)) : OwnBase(); });
-    AddHandler("GetModuleHandleExW", [](uint32_t Flags, const wchar_t* Name, uint64_t* Out) {
-        auto Module = Flags & 4 ? User::ModuleAt((uint64_t)Name) : nullptr;
-        uint64_t Base = Flags & 4 ? (Module ? Module->Base : 0) : Name ? ModuleHandle(User::TextOf(Name)) : OwnBase();
-        Store(Out, Base);
-        return Base ? 1 : 0;
-    });
-    AddHandler("LoadLibraryA", [](const char* Name) { return LoadByName(User::TextOf(Name)); });
-    AddHandler("LoadLibraryW", [](const wchar_t* Name) { return LoadByName(User::TextOf(Name)); });
-    AddHandler("LoadLibraryExA", [](const char* Name, HANDLE, uint32_t) { return LoadByName(User::TextOf(Name)); });
-    AddHandler("LoadLibraryExW", [](const wchar_t* Name, HANDLE, uint32_t) { return LoadByName(User::TextOf(Name)); });
-    AddHandler("FreeLibrary", [](uint64_t) { return 1; });
-    AddHandler("GetProcAddress", [](uint64_t Base, const char* Name) {
-        auto Module = User::ModuleAt(Base ? Base : OwnBase());
-        auto Text = (uint64_t)Name < 0x10000 ? "#" + std::to_string((uint64_t)Name) : std::string(UcString(Name));
-        uint64_t Address = Module ? User::FindExport(*Module, Text) : 0;
-        return Address ? Address : User::Fail<uint64_t>(127, 0);
-    });
-    AddHandler("GetModuleFileNameW", [](uint64_t Base, wchar_t* Out, uint32_t Size) {
-        std::wstring Path;
-        uint32_t Length = ModuleFileName(Base, Path);
-        if (!Length || !Size) return 0u;
-        bool Fits = Length < Size;
-        User::CopyText(Out, Path.substr(0, Fits ? Length : Size - 1));
-        User::SetLastError(Fits ? 0 : 122);
-        return Fits ? Length : Size;
-    });
-    AddHandler("GetModuleFileNameA", [](uint64_t Base, char* Out, uint32_t Size) {
-        std::wstring Path;
-        if (!ModuleFileName(Base, Path) || !Size) return 0u;
-        auto Text = Narrow(std::wstring_view(Path));
-        bool Fits = Text.size() < Size;
-        User::CopyText(Out, Text.substr(0, Fits ? Text.size() : Size - 1));
-        User::SetLastError(Fits ? 0 : 122);
-        return Fits ? (uint32_t)Text.size() : Size;
-    });
-    AddHandler("FindResourceA", [](uint64_t Base, uint64_t Name, uint64_t Type) { return FindResource(Base, Name, Type, false); });
-    AddHandler("FindResourceW", [](uint64_t Base, uint64_t Name, uint64_t Type) { return FindResource(Base, Name, Type, true); });
-    AddHandler("LoadResource", [](uint64_t Base, uint32_t* Entry) { return Entry ? (Base ? Base : OwnBase()) + *UcPtr(Entry) : 0ULL; });
-    AddHandler("SizeofResource", [](uint64_t, uint32_t* Entry) { return Entry ? UcPtr(Entry)[1] : 0u; });
-    AddHandler("LockResource", [](uint64_t Data) { return Data; });
-
-    AddHandler("GetCommandLineA", [] { return User::CommandLineA(); });
-    AddHandler("GetCommandLineW", [] { return User::CommandLineW(); });
-    AddHandler("GetEnvironmentStringsW", [] { return User::Environment(); });
+static void RegisterProcess() {
+    AddHandler("GetCommandLineA", [] { return User::Current()->CommandLineA; });
+    AddHandler("GetCommandLineW", [] { return User::Current()->CommandLineW; });
+    AddHandler("GetEnvironmentStringsW", [] { return User::Current()->Environment; });
     AddHandler("FreeEnvironmentStringsW", [](uint64_t) { return 1; });
     AddHandler("GetEnvironmentVariableW", [](const wchar_t* Name, wchar_t* Out, uint32_t Size) {
         auto Wanted = User::TextOf(Name) + L"=";
-        for (auto Entry = (const wchar_t*)User::Environment();;) {
+        for (auto Entry = (const wchar_t*)User::Current()->Environment;;) {
             auto Text = User::TextOf(Entry);
             if (Text.empty()) break;
             Entry += Text.size() + 1;
@@ -578,7 +521,7 @@ static void RegisterModules() {
         return 1;
     });
     AddHandler("IsProcessorFeaturePresent", [](uint32_t Feature) {
-        auto Shared = (uint8_t*)UnicornMem::UcToHost(0x7FFE0000);
+        auto Shared = (uint8_t*)UnicornMem::UcToHost(USER_KUSD_BASE_UC);
         return Feature == 23 ? 1 : Feature < 64 && Shared ? Shared[0x274 + Feature] : 0; // 23: __fastfail
     });
     auto Version = [](uint32_t* Info) { // OSVERSIONINFOW, also with the fields of the EX version
@@ -663,9 +606,9 @@ static int ModuleEntry(HANDLE Snapshot, uint8_t* Out, bool First) {
     if (!Base) return 0;
     auto Module = User::ModuleAt(*Base);
     std::wstring Path;
-    ModuleFileName(*Base, Path);
+    User::ModuleFileName(*Base, Path);
     auto Full = Narrow(std::wstring_view(Path)), Name = Full.substr(Full.find_last_of('\\') + 1);
-    Store(Out + 8, (uint32_t)User::Pid());
+    Store(Out + 8, (uint32_t)User::Current()->Pid);
     Store(Out + 0x18, Module->Base);
     Store(Out + 0x20, (uint32_t)Module->Size);
     Store(Out + 0x28, Module->Base);
@@ -686,8 +629,8 @@ static void RegisterProcesses() {
                 for (auto Tid : P.OtherThreads) Snapshot.Items.push_back(Tid);
             }
         else if (Flags & 0x18) {
-            if (Pid && Pid != User::Pid()) return User::Fail(5, INVALID_HANDLE_VALUE);
-            for (auto& M : User::Modules()) Snapshot.Items.push_back(M.Base);
+            if (Pid && Pid != User::Current()->Pid) return User::Fail(5, INVALID_HANDLE_VALUE);
+            for (auto M : User::Modules()) Snapshot.Items.push_back(M->Base);
         }
         return User::AddObject(std::move(Snapshot));
     });
@@ -707,7 +650,7 @@ static void RegisterProcesses() {
     });
     AddHandler("QueryFullProcessImageNameW", [](HANDLE Handle, uint32_t, wchar_t* Out, uint32_t* Size) {
         auto Object = User::FindObject(Handle);
-        auto Process = ProcessTable::FindByPid(Handle == (HANDLE)-1 ? User::Pid() : Object ? Object->Pid : 0);
+        auto Process = ProcessTable::FindByPid(Handle == (HANDLE)-1 ? User::Current()->Pid : Object ? Object->Pid : 0);
         if (!Process) return User::Fail(6, 0);
         auto Path = Process->ImagePath.empty() ? L"C:\\Windows\\System32\\" + Widen(Process->Name) : VirtualFs::DosPath(Process->ImagePath);
         if (*UcPtr(Size) <= Path.size()) return User::Fail(122, 0);
@@ -727,12 +670,13 @@ void User::RegisterKernel32() {
     RegisterStrings();
     RegisterMemory();
     RegisterThreads();
-    RegisterModules();
+    RegisterProcess();
     RegisterProcesses();
 }
 
 void User::RegisterHandlers() {
     RegisterKernel32();
+    RegisterModules();
     RegisterFiles();
     RegisterServices();
 }

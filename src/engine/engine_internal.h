@@ -51,6 +51,7 @@ void OnUserDllExec(uc_engine* Uc, uint64_t Addr, uint32_t Size, void* UserData);
 bool OnMemFetchUnmapped(uc_engine* Uc, uc_mem_type Type, uint64_t Addr, int Size, int64_t Value, void* UserData);
 bool OnMemReadUnmapped(uc_engine* Uc, uc_mem_type Type, uint64_t Addr, int Size, int64_t Value, void* UserData);
 bool OnMemWriteUnmapped(uc_engine* Uc, uc_mem_type Type, uint64_t Addr, int Size, int64_t Value, void* UserData);
+bool OnMemWriteProtected(uc_engine* Uc, uc_mem_type Type, uint64_t Addr, int Size, int64_t Value, void* UserData);
 // hooks_exception.cpp
 void OnInterrupt(uc_engine* Uc, uint32_t IntNo, void* UserData);
 void OnSyscall(uc_engine* Uc, void* UserData);

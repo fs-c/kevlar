@@ -3,6 +3,7 @@
 #include "engine/exceptions.h"
 #include "engine/unwind.h"
 #include "env/kuser_shared_data.h"
+#include "user/process.h"
 
 uint64_t h_RtlRandomEx(PULONG Seed) {
     auto HostSeed = UcPtr(Seed);
@@ -78,7 +79,7 @@ PIMAGE_NT_HEADERS h_RtlImageNtHeader(PVOID ImageBase) {
     return (PIMAGE_NT_HEADERS)((uint64_t)ImageBase + Dos->e_lfanew);
 }
 
-static bool ReadGuest(uint64_t Address, void* Out, size_t Size) { return uc_mem_read(CurrentEngine(), Address, Out, Size) == UC_ERR_OK; }
+static bool ReadGuest(uint64_t Address, void* Out, size_t Size) { return UnicornMem::Read(CurrentEngine(), Address, Out, Size); }
 
 PRUNTIME_FUNCTION h_RtlLookupFunctionEntry(uint64_t ControlPc, uint64_t* ImageBase, PVOID HistoryTable) {
     auto Function = Unwind::FindFunction(ReadGuest, ControlPc);
@@ -97,7 +98,7 @@ PVOID h_RtlVirtualUnwind(DWORD HandlerType, uint64_t ImageBase, uint64_t Control
         Logger::Log("{RED}\tRtlVirtualUnwind: cannot unwind %s{RESET}\n", UnicornEmu::DescribeAddress(ControlPc).c_str());
         return nullptr;
     }
-    uc_mem_write(CurrentEngine(), (uint64_t)ContextRecord, &Context, sizeof(Context));
+    UnicornMem::Write(CurrentEngine(), (uint64_t)ContextRecord, &Context, sizeof(Context));
     if (auto HostData = UcPtr(HandlerData)) *HostData = (PVOID)Frame.HandlerData;
     if (auto HostFrame = UcPtr(EstablisherFrame)) *HostFrame = Frame.Establisher;
     return (PVOID)Frame.Handler;
@@ -108,7 +109,7 @@ void h_RtlCaptureContext(PCONTEXT ContextRecord) {
     Exceptions::CaptureContext(CurrentEngine(), Context);
     ReadGuest(Context.Rsp, &Context.Rip, sizeof(Context.Rip)); // as it is after the call
     Context.Rsp += 8;
-    uc_mem_write(CurrentEngine(), (uint64_t)ContextRecord, &Context, sizeof(Context));
+    UnicornMem::Write(CurrentEngine(), (uint64_t)ContextRecord, &Context, sizeof(Context));
 }
 
 void h_ExRaiseStatus(NTSTATUS Status) { UnicornEmu::RaiseFromHandler(Status); }
@@ -124,7 +125,7 @@ NTSTATUS h_RtlGUIDFromString(PUNICODE_STRING GuidString, GUID* Guid) {
     if (Fields != 11 || End != 38 || Text.size() != 38) return STATUS_INVALID_PARAMETER;
     GUID Value = { D1, (USHORT)D2, (USHORT)D3, {} };
     for (int I = 0; I < 8; I++) Value.Data4[I] = (UCHAR)D4[I];
-    return uc_mem_write(CurrentEngine(), (uint64_t)Guid, &Value, sizeof(Value)) == UC_ERR_OK ? STATUS_SUCCESS : STATUS_ACCESS_VIOLATION;
+    return UnicornMem::Write(CurrentEngine(), (uint64_t)Guid, &Value, sizeof(Value)) ? STATUS_SUCCESS : STATUS_ACCESS_VIOLATION;
 }
 
 std::string FormatGuid(const GUID& Guid) {
@@ -158,6 +159,7 @@ PVOID h_RtlPcToFileHeader(PVOID PcValue, PVOID* BaseOfImage) {
     uint64_t Base = UnicornEmu::IsDriverAddress(Address) ? DRIVER_BASE_UC : 0;
     for (auto& Module : UnicornEmu::MappedSysMods)
         if (Address >= Module.UcBase && Address < Module.UcBase + Module.Size) Base = Module.UcBase;
+    if (auto Module = UnicornMem::IsUserAddress(Address) ? User::ModuleAt(Address) : nullptr) Base = Module->Base;
     if (auto HostBase = UcPtr(BaseOfImage)) *HostBase = (PVOID)Base;
     return (PVOID)Base;
 }

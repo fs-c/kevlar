@@ -2,6 +2,7 @@
 // Shared by the instruction emulators: register mapping between Zydis and Unicorn, and SIMD
 // register access.
 
+#include "engine/memory.h"
 #include <unicorn/unicorn.h>
 #include <Zydis/Zydis.h>
 #include <cstdint>
@@ -87,7 +88,7 @@ inline bool ReadXmmOperand(uc_engine* Uc, const ZydisDecodedOperand& Op, const Z
     if (Op.type == ZYDIS_OPERAND_TYPE_REGISTER) return ReadXmm(Uc, Op.reg.value, Out);
     if (Op.type == ZYDIS_OPERAND_TYPE_MEMORY) {
         uint64_t Addr = ComputeAddr(Uc, Op, Instr, InstrAddr);
-        return uc_mem_read(Uc, Addr, &Out, 16) == UC_ERR_OK;
+        return UnicornMem::Read(Uc, Addr, &Out, 16);
     }
     return false;
 }
@@ -109,7 +110,7 @@ inline bool ReadGprOperand(
     if (Op.type == ZYDIS_OPERAND_TYPE_MEMORY) {
         uint64_t Addr = ComputeAddr(Uc, Op, Instr, InstrAddr);
         Out = 0;
-        return uc_mem_read(Uc, Addr, &Out, Size) == UC_ERR_OK;
+        return UnicornMem::Read(Uc, Addr, &Out, Size);
     }
     return false;
 }
@@ -118,7 +119,7 @@ inline bool ReadYmmOperand(uc_engine* Uc, const ZydisDecodedOperand& Op, const Z
     if (Op.type == ZYDIS_OPERAND_TYPE_REGISTER) return ReadYmm(Uc, Op.reg.value, Out);
     if (Op.type == ZYDIS_OPERAND_TYPE_MEMORY) {
         uint64_t Addr = ComputeAddr(Uc, Op, Instr, InstrAddr);
-        return uc_mem_read(Uc, Addr, &Out, 32) == UC_ERR_OK;
+        return UnicornMem::Read(Uc, Addr, &Out, 32);
     }
     return false;
 }

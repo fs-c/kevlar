@@ -74,7 +74,7 @@ bool UnicornEmu::RunUntilReturn(uc_engine* Uc, uint64_t Rip) {
                 Logger::Log("{RED}Nothing handles exception 0x%08x (%s) at %s{RESET}\n", Raised.Exception->Code, NtStatusName(Raised.Exception->Code),
                     DescribeAddress(Raised.Exception->Rip).c_str());
                 LogCpuState(Uc);
-                if (Thread && Thread->User) User::End(Raised.Exception->Code);
+                if (Thread && Thread->User) User::End(*User::Current(), Raised.Exception->Code);
                 return false;
             }
             Rip = ReadReg(Uc, UC_X86_REG_RIP);
@@ -113,7 +113,7 @@ uint64_t UnicornEmu::CallGuest(uint64_t Function, const std::array<uint64_t, 4>&
     // Below the caller's frame: return address and home space, aligned as after a call.
     uint64_t Rsp = ((ReadReg(Uc, UC_X86_REG_RSP) - 0x40) & ~0xFULL) - 8;
     uint64_t Return = SENTINEL_RET_ADDR;
-    uc_mem_write(Uc, Rsp, &Return, sizeof(Return));
+    UnicornMem::Write(Uc, Rsp, &Return, sizeof(Return));
     WriteReg(Uc, UC_X86_REG_RSP, Rsp);
 
     bool Returned = RunUntilReturn(Uc, Function);
@@ -129,7 +129,7 @@ bool UnicornEmu::RunDriverEntry(uint64_t EntryPoint, NTSTATUS& OutStatus) {
     auto Uc = PrimaryEngine;
     uint64_t Rsp = STACK_BASE_UC + STACK_SIZE_UC - 0x108;
     uint64_t Return = SENTINEL_RET_ADDR;
-    uc_mem_write(Uc, Rsp, &Return, sizeof(Return));
+    UnicornMem::Write(Uc, Rsp, &Return, sizeof(Return));
     WriteReg(Uc, UC_X86_REG_RSP, Rsp);
     WriteReg(Uc, UC_X86_REG_RCX, DRIVER_OBJ_BASE_UC);
     WriteReg(Uc, UC_X86_REG_RDX, REGISTRY_PATH_BASE_UC);
@@ -189,7 +189,7 @@ void UnicornEmu::LogCpuState(uc_engine* Uc) {
     Logger::Log("{GRY}  Code addresses on the stack:{RESET}\n");
     for (uint64_t Offset = 0, Found = 0; Offset < 0x1000 && Found < 16; Offset += 8) {
         uint64_t Value = 0;
-        if (uc_mem_read(Uc, Rsp + Offset, &Value, sizeof(Value)) != UC_ERR_OK) break;
+        if (!UnicornMem::Read(Uc, Rsp + Offset, &Value, sizeof(Value))) break;
         if (!IsDriverAddress(Value) && Value - SYSMOD_BASE_UC >= SYSMOD_RANGE_SIZE) continue;
         Logger::Log("{GRY}    [rsp+0x%llx] %s{RESET}\n", Offset, DescribeAddress(Value).c_str());
         Found++;

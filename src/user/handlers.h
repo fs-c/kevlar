@@ -30,6 +30,10 @@ HANDLE AddObject(Object Value);
 std::shared_ptr<Object> FindObject(HANDLE Handle);
 bool CloseObject(HANDLE Handle);
 
+// The id of the program's process that a process handle names. 0, with the last error set, if it
+// names none, or a process of the process table that runs no program.
+uint64_t ProcessOf(HANDLE Handle);
+
 void SetLastError(uint32_t Error);
 uint32_t GetLastError();
 template <typename T> T Fail(uint32_t Error, T Result) {
@@ -51,13 +55,16 @@ template <typename Char> void CopyText(Char* Guest, const std::basic_string<Char
     memcpy(UcBuffer(Guest, Bytes), Text.c_str(), Bytes);
 }
 
-// Null if that is not possible, or the process ends.
+// Of the current process. Null if that is not possible, or the process ends.
 ThreadContext* StartThread(uint64_t Routine, uint64_t First, uint64_t Second = 0, bool Suspended = false);
 // Waits like WaitForSingleObject; ends early when the program does.
 uint32_t WaitFor(uint32_t Count, const HANDLE* Handles, bool All, uint32_t Milliseconds);
 void WaitForEnd();
+// The path of a module, of the program for 0. Returns its length; 0, with the last error set, if there is none.
+uint32_t ModuleFileName(uint64_t Base, std::wstring& Path);
 
 void RegisterKernel32();
+void RegisterModules();
 void RegisterFiles();
 void RegisterServices();
 

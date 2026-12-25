@@ -11,7 +11,7 @@ void InsnEmulator::Initialize() { InitCrc32cTable(); }
 
 bool InsnEmulator::TryEmulate(uc_engine* Uc, uint64_t Rip) {
     uint8_t Code[16] = {};
-    if (uc_mem_read(Uc, Rip, Code, 16) != UC_ERR_OK) return false;
+    if (!UnicornMem::Read(Uc, Rip, Code, 16)) return false;
 
     ZydisDecodedInstruction Instr;
     ZydisDecodedOperand Operands[ZYDIS_MAX_OPERAND_COUNT];
@@ -175,7 +175,7 @@ bool InsnEmulator::TryEmulate(uc_engine* Uc, uint64_t Rip) {
             uc_reg_write(Uc, DstUc, &WriteVal);
         } else if (Operands[0].type == ZYDIS_OPERAND_TYPE_MEMORY) {
             uint64_t Addr = ComputeAddr(Uc, Operands[0], Instr, Rip);
-            uc_mem_write(Uc, Addr, &ByteVal, 1);
+            UnicornMem::Write(Uc, Addr, &ByteVal, 1);
         } else return false;
         break;
     }
@@ -192,7 +192,7 @@ bool InsnEmulator::TryEmulate(uc_engine* Uc, uint64_t Rip) {
             uc_reg_write(Uc, DstUc, &WriteVal);
         } else if (Operands[0].type == ZYDIS_OPERAND_TYPE_MEMORY) {
             uint64_t Addr = ComputeAddr(Uc, Operands[0], Instr, Rip);
-            uc_mem_write(Uc, Addr, &WordVal, 2);
+            UnicornMem::Write(Uc, Addr, &WordVal, 2);
         } else return false;
         break;
     }
@@ -209,7 +209,7 @@ bool InsnEmulator::TryEmulate(uc_engine* Uc, uint64_t Rip) {
             uc_reg_write(Uc, DstUc, &WriteVal);
         } else if (Operands[0].type == ZYDIS_OPERAND_TYPE_MEMORY) {
             uint64_t Addr = ComputeAddr(Uc, Operands[0], Instr, Rip);
-            uc_mem_write(Uc, Addr, &DwordVal, 4);
+            UnicornMem::Write(Uc, Addr, &DwordVal, 4);
         } else return false;
         break;
     }
@@ -225,7 +225,7 @@ bool InsnEmulator::TryEmulate(uc_engine* Uc, uint64_t Rip) {
             uc_reg_write(Uc, DstUc, &QwordVal);
         } else if (Operands[0].type == ZYDIS_OPERAND_TYPE_MEMORY) {
             uint64_t Addr = ComputeAddr(Uc, Operands[0], Instr, Rip);
-            uc_mem_write(Uc, Addr, &QwordVal, 8);
+            UnicornMem::Write(Uc, Addr, &QwordVal, 8);
         } else return false;
         break;
     }
@@ -242,7 +242,7 @@ bool InsnEmulator::TryEmulate(uc_engine* Uc, uint64_t Rip) {
             uc_reg_write(Uc, DstUc, &WriteVal);
         } else if (Operands[0].type == ZYDIS_OPERAND_TYPE_MEMORY) {
             uint64_t Addr = ComputeAddr(Uc, Operands[0], Instr, Rip);
-            uc_mem_write(Uc, Addr, &ByteVal, 1);
+            UnicornMem::Write(Uc, Addr, &ByteVal, 1);
         } else return false;
         break;
     }
@@ -259,7 +259,7 @@ bool InsnEmulator::TryEmulate(uc_engine* Uc, uint64_t Rip) {
             uc_reg_write(Uc, DstUc, &WriteVal);
         } else if (Operands[0].type == ZYDIS_OPERAND_TYPE_MEMORY) {
             uint64_t Addr = ComputeAddr(Uc, Operands[0], Instr, Rip);
-            uc_mem_write(Uc, Addr, &WordVal, 2);
+            UnicornMem::Write(Uc, Addr, &WordVal, 2);
         } else return false;
         break;
     }
@@ -276,7 +276,7 @@ bool InsnEmulator::TryEmulate(uc_engine* Uc, uint64_t Rip) {
             uc_reg_write(Uc, DstUc, &WriteVal);
         } else if (Operands[0].type == ZYDIS_OPERAND_TYPE_MEMORY) {
             uint64_t Addr = ComputeAddr(Uc, Operands[0], Instr, Rip);
-            uc_mem_write(Uc, Addr, &DwordVal, 4);
+            UnicornMem::Write(Uc, Addr, &DwordVal, 4);
         } else return false;
         break;
     }
@@ -292,7 +292,7 @@ bool InsnEmulator::TryEmulate(uc_engine* Uc, uint64_t Rip) {
             uc_reg_write(Uc, DstUc, &QwordVal);
         } else if (Operands[0].type == ZYDIS_OPERAND_TYPE_MEMORY) {
             uint64_t Addr = ComputeAddr(Uc, Operands[0], Instr, Rip);
-            uc_mem_write(Uc, Addr, &QwordVal, 8);
+            UnicornMem::Write(Uc, Addr, &QwordVal, 8);
         } else return false;
         break;
     }

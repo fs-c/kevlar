@@ -25,6 +25,7 @@ struct ArmedTimer {
 };
 
 static void FireTimer(const ArmedTimer& Info) {
+    GuestClock::Working Working; // the DPC runs before a longer wait for it can expire
     if (auto HostTimer = (_KTIMER*)UnicornMem::UcToHost((uint64_t)Info.Timer)) HostTimer->Header.SignalState = 1;
     if (auto Handle = HandleManager::GetHandle((uintptr_t)Info.Timer)) SetEvent((HANDLE)Handle);
     auto HostDpc = (_KDPC*)UnicornMem::UcToHost((uint64_t)Info.Dpc);

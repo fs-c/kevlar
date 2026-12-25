@@ -39,6 +39,16 @@ int64_t Deadline(const LARGE_INTEGER* Timeout);
 bool WaitUntil(int64_t Deadline, const std::function<bool(DWORD Ms)>& Poll);
 void SleepUntil(int64_t Deadline);
 
+// While an instance exists, idle time is not skipped: KEVLAR prepares something for the guest, such
+// as the start of a thread that others wait for.
+class Working {
+public:
+    Working();
+    ~Working();
+    Working(const Working&) = delete;
+    Working& operator=(const Working&) = delete;
+};
+
 // Writes the times to KUSER_SHARED_DATA and the hypervisor's reference TSC page, and skips
 // idle time, every millisecond until Stop().
 void Start(uint8_t* SharedData, uint8_t* ReferenceTscPage);

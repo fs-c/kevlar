@@ -114,7 +114,7 @@ static bool ReadGuest(uc_engine* Uc, uint64_t Addr, void* Out, size_t Size) {
         memcpy(Out, (uint8_t*)Host + (Addr - Base), Size);
         return true;
     }
-    return uc_mem_read(Uc, Addr, Out, Size) == UC_ERR_OK;
+    return UnicornMem::Read(Uc, Addr, Out, Size);
 }
 
 static bool ReadGuest64(uc_engine* Uc, uint64_t Addr, uint64_t& Out) { return ReadGuest(Uc, Addr, &Out, sizeof(Out)); }

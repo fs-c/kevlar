@@ -1,3 +1,4 @@
+#include "engine/memory.h"
 #include "kernel/nt/nt_memory.h"
 #include "engine/gaps.h"
 #include "kernel/mm/physical_memory.h"
@@ -205,8 +206,8 @@ static NTSTATUS CopyGuestMemory(void* Target, void* Source, uint64_t Size, uint6
     constexpr NTSTATUS kPartialCopy = (NTSTATUS)0x8000000D;
     std::vector<uint8_t> Data(std::min<uint64_t>(Size, 0x10000000));
     auto Uc = CurrentEngine();
-    bool Ok = Data.size() == Size && uc_mem_read(Uc, (uint64_t)Source, Data.data(), Size) == UC_ERR_OK &&
-              uc_mem_write(Uc, (uint64_t)Target, Data.data(), Size) == UC_ERR_OK;
+    bool Ok = Data.size() == Size && UnicornMem::Read(Uc, (uint64_t)Source, Data.data(), Size) &&
+              UnicornMem::Write(Uc, (uint64_t)Target, Data.data(), Size);
     if (auto Host = UcPtr(Copied)) *Host = Ok ? Size : 0;
     return Ok ? STATUS_SUCCESS : kPartialCopy;
 }

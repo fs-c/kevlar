@@ -114,7 +114,7 @@ template <typename T> static T* UcPtrSafe(T* MaybeUcPtr, T& LocalBuf) {
     if (!MaybeUcPtr) return nullptr;
     auto Host = (T*)UnicornMem::UcToHost((uint64_t)MaybeUcPtr);
     if (Host) return Host;
-    if (uc_mem_read(CurrentEngine(), (uint64_t)MaybeUcPtr, &LocalBuf, sizeof(T)) == UC_ERR_OK) return &LocalBuf;
+    if (UnicornMem::Read(CurrentEngine(), (uint64_t)MaybeUcPtr, &LocalBuf, sizeof(T))) return &LocalBuf;
     return nullptr;
 }
 
@@ -147,6 +147,6 @@ inline uint64_t CallerRva() {
     uint64_t Rsp = 0, Ret = 0;
     auto Uc = CurrentEngine();
     if (!Uc || uc_reg_read(Uc, UC_X86_REG_RSP, &Rsp) != UC_ERR_OK || !Rsp) return 0;
-    if (uc_mem_read(Uc, Rsp, &Ret, sizeof(Ret)) != UC_ERR_OK) return 0;
+    if (!UnicornMem::Read(Uc, Rsp, &Ret, sizeof(Ret))) return 0;
     return UnicornEmu::IsDriverAddress(Ret) ? Ret - DRIVER_BASE_UC : Ret;
 }

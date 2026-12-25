@@ -9,7 +9,6 @@
 using User::Object;
 using User::Store;
 
-static std::atomic<uint32_t> OwnState = 0;
 static std::mutex ServiceLock;
 static auto& ServiceStates = *new std::map<std::string, uint32_t>; // SERVICE_* state by name in lower case
 
@@ -27,7 +26,7 @@ static int RunDispatcher(const uint64_t* Table, bool) {
     Store((void*)Arguments, Name);
     Logger::Log("{CYN}\tThe program is a service; ServiceMain is %s{RESET}\n", UnicornEmu::DescribeAddress(Main).c_str());
     if (!User::StartThread(Main, 1, Arguments)) return User::Fail(8, 0);
-    while (!User::IsEnding() && OwnState != 1) Sleep(5);
+    while (!User::IsEnding() && User::Current()->ServiceState != 1) Sleep(5);
     return 1;
 }
 
@@ -178,8 +177,9 @@ void User::RegisterServices() {
         { "RegisterServiceCtrlHandlerA", "RegisterServiceCtrlHandlerW", "RegisterServiceCtrlHandlerExA", "RegisterServiceCtrlHandlerExW" })
         AddHandler(Name, [](void*, uint64_t, uint64_t) { return AddObject({ .Type = Object::Kind::Other }); });
     AddHandler("SetServiceStatus", [](HANDLE, uint32_t* Status) {
-        OwnState = UcPtr(Status)[1];
-        Logger::Log("{CYN}\tThe service's state is %u{RESET}\n", OwnState.load());
+        uint32_t State = UcPtr(Status)[1];
+        Current()->ServiceState = State;
+        Logger::Log("{CYN}\tThe service's state is %u{RESET}\n", State);
         return 1;
     });
     AddHandler("OpenSCManagerA", [](void*, void*, uint32_t) { return AddObject({ .Type = Object::Kind::ServiceManager }); });

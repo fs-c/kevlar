@@ -20,4 +20,8 @@ EXPORTS
   GetCurrentThread
   GetFileAttributesA
   VirtualAlloc
+  VirtualFree
+  GetCommandLineA
+  LoadLibraryA
+  GetProcAddress
   __C_specific_handler

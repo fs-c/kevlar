@@ -1,3 +1,4 @@
+#include "engine/memory.h"
 #include "kernel/rtl/crt_string.h"
 #include "win32/format.h"
 
@@ -29,7 +30,7 @@ static int FormatWide(const char* Api, wchar_t* Buffer, size_t Capacity, const w
 // A Windows va_list is a pointer to consecutive 8-byte slots.
 static size_t ReadVaList(uint64_t GuestArgs, uint64_t (&Args)[16]) {
     size_t Count = 0;
-    while (GuestArgs && Count < std::size(Args) && uc_mem_read(CurrentEngine(), GuestArgs + Count * 8, &Args[Count], 8) == UC_ERR_OK) Count++;
+    while (GuestArgs && Count < std::size(Args) && UnicornMem::Read(CurrentEngine(), GuestArgs + Count * 8, &Args[Count], 8)) Count++;
     return Count;
 }
 

@@ -111,7 +111,7 @@ void UnicornEmu::Hooks::OnInterrupt(uc_engine* Uc, uint32_t IntNo, void*) {
         Logger::Log("{MAG}%s (interrupt 0x%x) at %s: %s{RESET}\n", Text, IntNo, DescribeAddress(Rip).c_str(), DisassembleAt(Uc, Rip).c_str());
 
     if (IntNo == 0x29) { // __fastfail cannot be handled
-        if (auto Thread = UnicornThread::GetCurrent(); Thread && Thread->User) return User::End(0xC0000409);
+        if (auto Thread = UnicornThread::GetCurrent(); Thread && Thread->User) return User::End(*User::Current(), 0xC0000409);
         WriteReg(Uc, UC_X86_REG_RIP, Rip + 2);
         return;
     }

@@ -31,6 +31,7 @@
 #define DRIVER_OBJ_BASE_UC 0xFFFFF80200040000ULL
 #define REGISTRY_PATH_BASE_UC 0xFFFFF80200050000ULL
 #define KUSD_BASE_UC 0xFFFFF78000000000ULL
+#define USER_KUSD_BASE_UC 0x7FFE0000ULL // where programs see it
 #define HYPERVISOR_SHARED_PAGE_BASE_UC 0xFFFFF78000001000ULL
 #define HYPERSPACE_BASE_UC 0xFFFFF70000000000ULL
 #define HYPERSPACE_SIZE_UC 0x200000ULL
@@ -100,8 +101,8 @@ uc_engine* CreateEngine(); // with all regions mapped and all hooks installed
 uint64_t MapRegionPtr(uc_engine* Uc, uint64_t UcAddr, uint64_t Size, uint32_t Perms, void* HostPtr, const char* Name);
 uint64_t MapDriverImage(PEFile* Driver, uint64_t DesiredBase);
 uint64_t MapSystemModule(PEFile* Module, const char* Name);
-// Maps an image of the program at a given address.
-uint64_t MapUserImage(PEFile* Module, uint64_t Base, const char* Name);
+// Changes a copy of an image as if it had been linked for NewBase.
+void RelocateImage(uint8_t* Image, uint64_t Size, uint64_t NewBase);
 uint64_t MapStubModule(const char* Name, uint32_t ClaimedImageSize);
 bool MapKernelStructs();
 bool MapKuserSharedData();

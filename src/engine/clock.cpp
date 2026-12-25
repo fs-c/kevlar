@@ -33,6 +33,8 @@ int64_t BootSystemTime = 0;
 std::mutex DeadlineLock;
 std::multiset<int64_t> Deadlines; // of waits and timers, as interrupt times
 
+std::atomic<int> WorkCount = 0;
+
 std::atomic<uint64_t> RandomState = 0x9E3779B97F4A7C15ULL;
 uint64_t NextRandom() { // xorshift: the same sequence in every run
     uint64_t X = RandomState.load(std::memory_order_relaxed), Next;
@@ -101,7 +103,7 @@ void RunTicker(uint8_t* SharedData) {
 
         auto RealNow = std::chrono::steady_clock::now();
         uint64_t Current = Cycles();
-        if (Current != LastCycles) {
+        if (Current != LastCycles || WorkCount) {
             LastCycles = Current;
             LastProgress = RealNow;
         } else if (RealNow - LastProgress >= kIdleGrace) {
@@ -112,6 +114,9 @@ void RunTicker(uint8_t* SharedData) {
 }
 
 } // namespace
+
+GuestClock::Working::Working() { WorkCount++; }
+GuestClock::Working::~Working() { WorkCount--; }
 
 void GuestClock::Initialize() {
     BootSystemTime = GetSystemTimeAsNtTime() - kInitialUptime;

@@ -187,7 +187,7 @@ NTSTATUS h_PsCreateSystemThread(PHANDLE ThreadHandle, ULONG DesiredAccess, OBJEC
     struct {
         uint64_t Process, Thread;
     } Id = { kSystemPid, Ctx->ThreadId };
-    if (ClientId) uc_mem_write(CurrentEngine(), (uint64_t)ClientId, &Id, sizeof(Id));
+    if (ClientId) UnicornMem::Write(CurrentEngine(), (uint64_t)ClientId, &Id, sizeof(Id));
     return STATUS_SUCCESS;
 }
 

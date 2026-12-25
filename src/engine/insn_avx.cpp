@@ -15,7 +15,7 @@ bool TryEmulateAvx(uc_engine* Uc, const ZydisDecodedInstruction& Instr, ZydisDec
             YMM256 Src;
             if (!ReadYmm(Uc, Operands[1].reg.value, Src)) return false;
             uint64_t Addr = ComputeAddr(Uc, Operands[0], Instr, Rip);
-            if (uc_mem_write(Uc, Addr, &Src, 32) != UC_ERR_OK) return false;
+            if (!UnicornMem::Write(Uc, Addr, &Src, 32)) return false;
         } else return false;
         break;
     }

@@ -151,7 +151,7 @@ std::string DescribeOperand(uc_engine* Uc, const ZydisDecodedInstruction& Instr,
     std::string Text = "[" + UnicornEmu::DescribeData(Address) + "]";
     if (Op.mem.type == ZYDIS_MEMOP_TYPE_AGEN) return Text + " (address)";
     uint8_t Data[64] = {};
-    if (!Bytes || Bytes > sizeof(Data) || uc_mem_read(Uc, Address, Data, Bytes) != UC_ERR_OK) return Text + " unreadable";
+    if (!Bytes || Bytes > sizeof(Data) || !UnicornMem::Read(Uc, Address, Data, Bytes)) return Text + " unreadable";
     if (Bytes <= 8) {
         uint64_t Value = 0;
         memcpy(&Value, Data, Bytes);
@@ -162,7 +162,7 @@ std::string DescribeOperand(uc_engine* Uc, const ZydisDecodedInstruction& Instr,
 
 void LogInstruction(uc_engine* Uc, const Group& At, const Probes::Probe& Probe, uint64_t Hit) {
     uint8_t Code[ZYDIS_MAX_INSTRUCTION_LENGTH] = {};
-    uc_mem_read(Uc, At.Address, Code, sizeof(Code));
+    UnicornMem::Read(Uc, At.Address, Code, sizeof(Code));
     ZydisDecodedInstruction Instr;
     ZydisDecodedOperand Operands[ZYDIS_MAX_OPERAND_COUNT];
     std::string Text = "<invalid>";
@@ -220,7 +220,7 @@ void OnProbe(uc_engine* Uc, uint64_t Address, uint32_t Size, void* UserData) {
         case Probes::Action::Jump: WriteReg(Uc, UC_X86_REG_RIP, DriverBase + Probe.Target.Offset); return;
         case Probes::Action::Return: {
             uint64_t Rsp = ReadReg(Uc, UC_X86_REG_RSP), Caller = 0;
-            uc_mem_read(Uc, Rsp, &Caller, sizeof(Caller));
+            UnicornMem::Read(Uc, Rsp, &Caller, sizeof(Caller));
             WriteReg(Uc, UC_X86_REG_RAX, Probe.Result);
             WriteReg(Uc, UC_X86_REG_RSP, Rsp + 8);
             WriteReg(Uc, UC_X86_REG_RIP, Caller);

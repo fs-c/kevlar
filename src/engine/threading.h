@@ -2,6 +2,7 @@
 // Guest threads: each runs in its own Unicorn engine on its own host thread.
 
 #include <unicorn/unicorn.h>
+#include "engine/memory.h"
 #include "win32/win32.h"
 #include <array>
 #include <atomic>
@@ -11,6 +12,9 @@
 #include <vector>
 
 struct _ETHREAD;
+namespace User {
+struct Process;
+}
 
 #define THREAD_STACK_SIZE_UC 0x40000ULL
 
@@ -34,7 +38,7 @@ struct ThreadContext {
     std::optional<uint32_t> ExitCode;           // from ExitThread
     std::atomic<bool> StopRequested = false;
     std::atomic<int> SuspendCount = 0; // it does not start before this is 0
-    bool User = false;                 // a thread of the program (--program): KpcrAddr is its TEB
+    bool User = false;                 // a thread of a program (--program): KpcrAddr is its TEB
     bool Borrowed = false;             // runs code for another thread, with its ETHREAD (see RunAsThread)
     int Origin = 0;                    // what led to the thread, see Coverage
 };
@@ -45,7 +49,8 @@ namespace UnicornThread {
 // address) is given, the thread id is stored there as the handle.
 ThreadContext* Create(uint64_t StartRoutine, const std::array<uint64_t, 4>& Args, PHANDLE OutHandle = nullptr);
 
-// Starts a thread of the program (--program), with a TEB and a user-mode stack.
+// Starts a thread of a program (--program), with a TEB and a user-mode stack, in the process of
+// the caller's AsProcess scope.
 struct UserStart {
     uint64_t Routine = 0, First = 0, Second = 0;
     uint64_t ThreadId = 0;        // 0: a free one
@@ -62,7 +67,7 @@ ThreadContext* CreateForCaller(uint64_t Routine, const std::array<uint64_t, 4>& 
 
 // While an instance exists, the threads that the calling host thread creates belong to the
 // given process instead of System, as the threads that run callbacks and requests from user
-// mode do on Windows.
+// mode do on Windows. The calling thread sees the user-mode memory of that process.
 class AsProcess {
 public:
     AsProcess(uint64_t Pid, uint64_t Eprocess);
@@ -72,6 +77,7 @@ public:
 
 private:
     uint64_t OuterPid_, OuterEprocess_;
+    UnicornMem::InSpace Space_;
 };
 
 // Runs a guest routine as CreateForCaller does, as the system does with callbacks, and waits

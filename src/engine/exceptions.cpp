@@ -79,7 +79,7 @@ static void ApplyContext(uc_engine* Uc, const CONTEXT& Context) {
 // ---- walking the stack ----
 
 static Unwind::Reader ReaderFor(uc_engine* Uc) {
-    return [Uc](uint64_t Address, void* Out, size_t Size) { return uc_mem_read(Uc, Address, Out, Size) == UC_ERR_OK; };
+    return [Uc](uint64_t Address, void* Out, size_t Size) { return UnicornMem::Read(Uc, Address, Out, Size); };
 }
 
 static bool FollowsCall(const Unwind::Reader& Read, uint64_t Address) {
@@ -154,7 +154,7 @@ static EXCEPTION_DISPOSITION CallHandler(uc_engine* Uc, const FrameWalker& Walke
         .LanguageHandler = (void*)Walker.Frame.Handler,
         .HandlerData = (void*)Walker.Frame.HandlerData,
         .Fill0 = Walker.IsCaller ? kControlPcIsUnwound : 0 };
-    uc_mem_write(Uc, Address, &Arguments, sizeof(Arguments));
+    UnicornMem::Write(Uc, Address, &Arguments, sizeof(Arguments));
     WriteReg(Uc, UC_X86_REG_RSP, Address);
     return (EXCEPTION_DISPOSITION)UnicornEmu::CallGuest(
         Walker.Frame.Handler, { Address + offsetof(HandlerArguments, Record), Walker.Frame.Establisher, Address + offsetof(HandlerArguments, Context),
@@ -245,7 +245,7 @@ bool Exceptions::Dispatch(uc_engine* Uc, const GuestException& Exception) {
         if (!Walker.Frame.Handler) continue;
         Target = {};
         auto Disposition = CallHandler(Uc, Walker, Arguments, Address);
-        uc_mem_read(Uc, Address, &Arguments.Context, sizeof(Arguments.Context)); // filters can change it
+        UnicornMem::Read(Uc, Address, &Arguments.Context, sizeof(Arguments.Context)); // filters can change it
         if (Target.Requested) {
             Logger::Log("{GRN}  handled by %s, continuing at %s{RESET}\n", UnicornEmu::DescribeAddress(Walker.Current.Rip).c_str(),
                 UnicornEmu::DescribeAddress(Target.Rip).c_str());
@@ -312,7 +312,7 @@ EXCEPTION_DISPOSITION Exceptions::CSpecificHandler(
         if (!Scope.Jump) continue;
         if (Scope.Handler != EXCEPTION_EXECUTE_HANDLER) {
             EXCEPTION_POINTERS HostPointers = { Record, Context };
-            uc_mem_write(Uc, Pointers, &HostPointers, sizeof(HostPointers));
+            UnicornMem::Write(Uc, Pointers, &HostPointers, sizeof(HostPointers));
             auto Result = (int32_t)UnicornEmu::CallGuest(Base + Scope.Handler, { Pointers, EstablisherFrame });
             Logger::Log("{GRY}  filter %s returned %d{RESET}\n", UnicornEmu::DescribeAddress(Base + Scope.Handler).c_str(), Result);
             if (Result < 0) return ExceptionContinueExecution;

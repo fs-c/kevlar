@@ -1,4 +1,4 @@
-// Accesses to addresses that the engine has not mapped: pages allocated by other threads are
+// Accesses to addresses that the engine has not mapped: memory that the thread's process has is
 // mapped now, anything else is an access violation for the guest, which its exception handlers
 // can catch. If nothing in the guest handles it, the faulting instruction runs once more with
 // a page of zeroes mapped only for that instruction: reads see zeroes and writes are dropped.
@@ -15,19 +15,6 @@
 
 static constexpr uint64_t kPageMask = ~0xFFFULL;
 static constexpr uint64_t kNullPages = 0x10000;
-
-// Memory that another engine mapped: an allocation or a device memory region. The whole
-// allocation is mapped, as every mapping makes the next ones slower; only the page if part of
-// it is mapped already.
-static bool MapTrackedPage(uc_engine* Uc, uint64_t Addr) {
-    uint64_t Base = 0, Size = 0;
-    void* Host = nullptr;
-    if (!UnicornMem::FindAllocation(Addr, Base, Host, Size)) return UnicornMem::MapMmioInto(Uc, Addr);
-    std::lock_guard Guard(UnicornEmu::UcMapLock);
-    if (Size > 0x1000 && uc_mem_map_ptr(Uc, Base, Size, UC_PROT_ALL, Host) == UC_ERR_OK) return true;
-    uint64_t Page = Addr & kPageMask;
-    return uc_mem_map_ptr(Uc, Page, 0x1000, UC_PROT_ALL, (uint8_t*)Host + (Page - Base)) == UC_ERR_OK;
-}
 
 // The zero pages of the instruction that runs once with them. It runs with the trap flag set,
 // so the single step trap after it unmaps them (see EndTransientStep()).
@@ -104,7 +91,7 @@ static void RecordUnmappedRead(uint64_t Rip, uint64_t Addr, int Size) {
 
 // Returns true if the access can be repeated, as the page is mapped now.
 static bool HandleDataAccess(uc_engine* Uc, GuestException::AccessType Type, uint64_t Addr, int Size) {
-    if (MapTrackedPage(Uc, Addr)) return true;
+    if (UnicornMem::MapInto(Uc, Addr)) return true;
 
     uint64_t Rip = ReadReg(Uc, UC_X86_REG_RIP);
     auto Kind = Type == GuestException::kWrite ? "Write" : "Read";
@@ -138,8 +125,15 @@ bool UnicornEmu::Hooks::OnMemWriteUnmapped(uc_engine* Uc, uc_mem_type, uint64_t 
     return HandleDataAccess(Uc, GuestException::kWrite, Addr, Size);
 }
 
+// For KUSER_SHARED_DATA where programs see it. Nothing else is read-only but its page in kernel
+// memory; a write there ends the thread, without this hook.
+bool UnicornEmu::Hooks::OnMemWriteProtected(uc_engine* Uc, uc_mem_type, uint64_t Addr, int, int64_t, void*) {
+    RaiseAfterHook(Uc, GuestException::AccessViolation(ReadReg(Uc, UC_X86_REG_RIP), Addr, GuestException::kWrite));
+    return false;
+}
+
 bool UnicornEmu::Hooks::OnMemFetchUnmapped(uc_engine* Uc, uc_mem_type, uint64_t Addr, int Size, int64_t, void*) {
-    if (MapTrackedPage(Uc, Addr)) return true;
+    if (UnicornMem::MapInto(Uc, Addr)) return true;
 
     Logger::Log("{RED}Jump to unmapped 0x%llx (RIP 0x%llx){RESET}\n", Addr, ReadReg(Uc, UC_X86_REG_RIP));
     RaiseAfterHook(Uc, GuestException::AccessViolation(Addr, Addr, GuestException::kExecute), [=] {
@@ -152,7 +146,7 @@ bool UnicornEmu::Hooks::OnMemFetchUnmapped(uc_engine* Uc, uc_mem_type, uint64_t 
             return false;
         }
         uint64_t Rsp = ReadReg(Uc, UC_X86_REG_RSP), Return = 0;
-        if (uc_mem_read(Uc, Rsp, &Return, sizeof(Return)) != UC_ERR_OK) return false;
+        if (!UnicornMem::Read(Uc, Rsp, &Return, sizeof(Return))) return false;
         Gaps::Report(Gaps::Kind::Invented, Gaps::Text("code at unmapped 0x%llx", Addr & kPageMask),
             Gaps::Text("a call of 0x%llx outside any exception handler returns at once", Addr), Return);
         WriteReg(Uc, UC_X86_REG_RIP, Return);

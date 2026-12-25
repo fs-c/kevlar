@@ -1,5 +1,7 @@
 #include "engine/unwind.h"
 
+#include "engine/memory.h"
+
 #include <algorithm>
 #include <mutex>
 #include <shared_mutex>
@@ -10,6 +12,7 @@ namespace {
 struct ImageInfo {
     uint64_t Base, Size;
     uint64_t Table, TableSize; // exception directory
+    uint64_t Pid;              // 0: every process
 };
 std::shared_mutex Lock;
 std::vector<ImageInfo> Images;
@@ -111,19 +114,24 @@ bool FinishEpilogue(const Unwind::Reader& Read, const Unwind::Function& Function
 
 } // namespace
 
-void Unwind::RegisterImage(const uint8_t* Image, uint64_t Size, uint64_t Base) {
+void Unwind::RegisterImage(const uint8_t* Image, uint64_t Size, uint64_t Base, uint64_t Pid) {
     auto Nt = (const IMAGE_NT_HEADERS*)(Image + ((const IMAGE_DOS_HEADER*)Image)->e_lfanew);
     auto& Directory = Nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION];
     bool Valid = Directory.VirtualAddress < Size && Directory.Size <= Size - Directory.VirtualAddress;
     std::unique_lock Guard(Lock);
-    std::erase_if(Images, [Base](auto& Known) { return Known.Base == Base; });
-    Images.push_back({ Base, Size, Base + Directory.VirtualAddress, Valid ? Directory.Size : 0 });
+    std::erase_if(Images, [=](auto& Known) { return Known.Base == Base && Known.Pid == Pid; });
+    Images.push_back({ Base, Size, Base + Directory.VirtualAddress, Valid ? Directory.Size : 0, Pid });
+}
+
+void Unwind::ForgetImages(uint64_t Pid) {
+    std::unique_lock Guard(Lock);
+    std::erase_if(Images, [=](auto& Known) { return Known.Pid == Pid; });
 }
 
 static std::optional<ImageInfo> FindImage(uint64_t Address) {
     std::shared_lock Guard(Lock);
     for (auto& Image : Images)
-        if (Address - Image.Base < Image.Size) return Image;
+        if (Address - Image.Base < Image.Size && (!Image.Pid || Image.Pid == UnicornMem::Space())) return Image;
     return std::nullopt;
 }
 

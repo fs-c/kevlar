@@ -192,13 +192,13 @@ uint64_t Allocate(uint64_t Size, const char* Name) {
 template <typename T> T Get(uint64_t Address) {
     T Value{};
     if (auto Host = UnicornMem::UcToHost(Address)) memcpy(&Value, Host, sizeof(T));
-    else uc_mem_read(CurrentEngine(), Address, &Value, sizeof(T));
+    else UnicornMem::Read(CurrentEngine(), Address, &Value, sizeof(T));
     return Value;
 }
 
 template <typename T> void Put(uint64_t Address, T Value) {
     if (auto Host = UnicornMem::UcToHost(Address)) memcpy(Host, &Value, sizeof(T));
-    else uc_mem_write(CurrentEngine(), Address, &Value, sizeof(T));
+    else UnicornMem::Write(CurrentEngine(), Address, &Value, sizeof(T));
 }
 
 bool CopyToGuest(uint64_t Address, const void* Data, size_t Size) {
@@ -208,7 +208,7 @@ bool CopyToGuest(uint64_t Address, const void* Data, size_t Size) {
         memcpy(Host, Data, Size);
         return true;
     }
-    return uc_mem_write(CurrentEngine(), Address, Data, Size) == UC_ERR_OK;
+    return UnicornMem::Write(CurrentEngine(), Address, Data, Size);
 }
 
 bool CopyFromGuest(uint64_t Address, void* Data, size_t Size) {
@@ -218,7 +218,7 @@ bool CopyFromGuest(uint64_t Address, void* Data, size_t Size) {
         memcpy(Data, Host, Size);
         return true;
     }
-    return uc_mem_read(CurrentEngine(), Address, Data, Size) == UC_ERR_OK;
+    return UnicornMem::Read(CurrentEngine(), Address, Data, Size);
 }
 
 // A UNICODE_STRING at the address, with its text at TextAddress.

@@ -8,6 +8,8 @@
 #include "engine/clock.h"
 #include "engine/coverage.h"
 #include "engine/probes.h"
+#include "user/library.h"
+#include "user/process.h"
 
 #include <unordered_set>
 
@@ -50,6 +52,8 @@ static void InstallHooks(uc_engine* Uc) {
     AddHook(Uc, "unmapped fetch", UC_HOOK_MEM_FETCH_UNMAPPED, (void*)Hooks::OnMemFetchUnmapped, kEverywhere, 0);
     AddHook(Uc, "unmapped read", UC_HOOK_MEM_READ_UNMAPPED, (void*)Hooks::OnMemReadUnmapped, kEverywhere, 0);
     AddHook(Uc, "unmapped write", UC_HOOK_MEM_WRITE_UNMAPPED, (void*)Hooks::OnMemWriteUnmapped, kEverywhere, 0);
+    // Only where it is needed: all writes to pages with such a hook are slow, also permitted ones.
+    AddHook(Uc, "protected write", UC_HOOK_MEM_WRITE_PROT, (void*)Hooks::OnMemWriteProtected, USER_KUSD_BASE_UC, USER_KUSD_BASE_UC + 0xFFF);
     AddHook(Uc, "interrupt", UC_HOOK_INTR, (void*)Hooks::OnInterrupt, kEverywhere, 0);
     AddHook(Uc, "SYSCALL", UC_HOOK_INSN, (void*)Hooks::OnSyscall, kEverywhere, 0, UC_X86_INS_SYSCALL);
     AddHook(Uc, "IN", UC_HOOK_INSN, (void*)Hooks::OnIn, kEverywhere, 0, UC_X86_INS_IN);
@@ -284,6 +288,10 @@ std::string UnicornEmu::DescribeAddress(uint64_t Addr) {
     for (auto& Module : MappedSysMods) {
         if (Addr - Module.UcBase >= Module.Size) continue;
         snprintf(Text, sizeof(Text), "%s+0x%llx", Module.Name.c_str(), (unsigned long long)(Addr - Module.UcBase));
+        return Text;
+    }
+    if (auto Library = UnicornMem::IsUserAddress(Addr) ? User::ModuleAt(Addr) : nullptr) {
+        snprintf(Text, sizeof(Text), "%s+0x%llx", Library->Name.c_str(), (unsigned long long)(Addr - Library->Base));
         return Text;
     }
     auto Sentinel = GetSentinelName(Addr);

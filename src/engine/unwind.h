@@ -19,7 +19,10 @@ struct Function {
 };
 
 // Makes an image known. Its exception directory is remembered, because drivers can wipe headers.
-void RegisterImage(const uint8_t* Image, uint64_t Size, uint64_t Base);
+// Pid: the only process that has a program's image; 0 for drivers, and for DLLs, which are at the
+// same address in every process.
+void RegisterImage(const uint8_t* Image, uint64_t Size, uint64_t Base, uint64_t Pid = 0);
+void ForgetImages(uint64_t Pid); // of a process that ended
 bool IsInImage(uint64_t Address);
 // The function that contains Pc. Nothing for leaf functions, which have no unwind data.
 std::optional<Function> FindFunction(const Reader& Read, uint64_t Pc);

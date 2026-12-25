@@ -13,10 +13,11 @@
 struct Options {
     std::string DriverPath;
     std::string ModuleDirectory = "modules";
-    std::string OutputDirectory; // empty: kevlar-out/<driver>
-    std::string ScenarioPath;    // empty: none
-    std::string ClientCommand;   // empty: none
-    User::Settings Program;      // --program ...
+    std::string OutputDirectory;          // empty: kevlar-out/<driver>
+    std::string ScenarioPath;             // empty: none
+    std::string ClientCommand;            // empty: none
+    std::vector<User::Settings> Programs; // --program ...
+    std::string DllDirectory = "dlls";
     std::vector<ProcessTable::Process> Processes;
     std::vector<uint32_t> OverriddenStatuses; // DriverEntry results that count as success
     std::vector<uint64_t> TracedRoutines;     // driver RVAs
@@ -36,7 +37,7 @@ struct Options {
     bool Seh = true;
     bool Help = false;
 
-    // OutputDirectory, or the default for the driver.
+    // OutputDirectory, or the default for the driver or the first program.
     std::string GetOutputDirectory() const;
 };
 

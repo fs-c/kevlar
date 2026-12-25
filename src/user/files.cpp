@@ -119,11 +119,11 @@ static int Write(HANDLE Handle, const void* Buffer, uint32_t Size, uint32_t* Wri
 }
 
 static HANDLE CreatePipe(const std::wstring& Name) {
-    static std::atomic<bool> First = true;
     Object Pipe{ Object::Kind::Pipe };
+    auto& P = *User::Current();
     Pipe.Name = Narrow(std::wstring_view(Name));
-    if (First.exchange(false))
-        for (auto& Text : User::PipeMessages()) {
+    if (!P.HasPipe.exchange(true))
+        for (auto& Text : P.Options.PipeMessages) {
             std::vector<uint8_t> Bytes;
             for (size_t I = 0; I + 1 < Text.size(); I += 2) Bytes.push_back((uint8_t)strtoul(Text.substr(I, 2).c_str(), nullptr, 16));
             Pipe.Messages.push_back(Bytes);

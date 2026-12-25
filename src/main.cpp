@@ -9,6 +9,7 @@
 #include "engine/engine.h"
 #include "engine/gaps.h"
 #include "engine/image_dump.h"
+#include "engine/memory.h"
 #include "engine/probes.h"
 #include "engine/stats.h"
 #include "engine/threading.h"
@@ -110,7 +111,10 @@ static bool PrepareGuest(const Options& Options, const std::string& OutputDirect
     UnicornEmu::PatchSystemModuleExports();
     UnicornEmu::BuildSysModFuncCache();
 
-    if (!Options.Program.Program.empty()) User::RegisterHandlers();
+    if (!Options.Programs.empty()) {
+        User::SetSystemDirectory(Options.DllDirectory);
+        User::RegisterHandlers();
+    }
     if (!HasDriver) {
         SetDriverIdentity(MakeDriverIdentity("none.sys"));
         return PopulateKernelStructs(nullptr) && UnicornEmu::MapKernelStructs() && UnicornEmu::MapKuserSharedData();
@@ -155,7 +159,6 @@ struct RunResult {
 };
 
 static std::atomic<int> StartingPrograms = 0; // that the drivers hear about
-static constexpr double kProgramEndSeconds = 10;
 
 // Guest time since the driver was loaded, in microseconds.
 static int64_t LoadTime = 0;
@@ -191,8 +194,7 @@ static void RunDriver(const Options& Options, PEFile* Driver, const std::shared_
         State->Done = true;
     });
 
-    bool Started = false, HasProgram = !Options.Program.Program.empty();
-    std::optional<Clock::time_point> Ending;
+    bool Started = false;
     for (int LastReport = 0;;) {
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
         if (State->Done && !Started) {
@@ -202,22 +204,18 @@ static void RunDriver(const Options& Options, PEFile* Driver, const std::shared_
                 Returned.Add("status", Json::Hex((uint32_t)State->Status.load())).Add("name", Json::String(NtStatusName(State->Status)));
             Scenario::Start(std::exchange(Scenario, {}), Options.ClientCommand, Returned.Str());
             // On a thread of its own, as it waits for the driver's callbacks.
-            if (HasProgram)
-                StartingPrograms = 1, std::thread([] {
-                    User::Start();
-                    StartingPrograms = 0;
+            if (!Options.Programs.empty()) {
+                StartingPrograms++;
+                std::thread([] {
+                    for (auto Program : User::Processes()) User::Start(*Program);
+                    StartingPrograms--;
                 }).detach();
+            }
             Started = true;
         }
-        if (HasProgram && User::IsEnding()) {
-            if (!Ending) Ending = Clock::now();
-            bool Stuck = SecondsSince(*Ending) > kProgramEndSeconds;
-            if (Stuck) Logger::Log("{YEL}The program's threads do not end{RESET}\n");
-            if (User::HasEnded() || Stuck) {
-                State->End = "exit";
-                break;
-            }
-            User::End(0); // again, for threads that did not notice
+        if (Started && !Options.Programs.empty() && !StartingPrograms && User::AllEnded()) {
+            State->End = "exit";
+            break;
         }
         auto Threads = UnicornThread::Count();
         bool Active =
@@ -269,6 +267,7 @@ static void WriteSummary(const Options& Options, const PEFile* Driver, const std
     std::vector<std::string> Threads;
     for (auto Thread : UnicornThread::List()) {
         Json::Object Object;
+        UnicornMem::InSpace Space(Thread->ProcessId);
         Object.Add("tid", Json::Number(Thread->ThreadId)).Add("start", Json::String(UnicornEmu::DescribeAddress(Thread->StartRoutine)));
         auto Outcome = Thread->Outcome.load();
         Object.Add("state", Json::String(Outcome ? Outcome : Thread->Running ? "running" : "stopped"));
@@ -287,11 +286,15 @@ static void WriteSummary(const Options& Options, const PEFile* Driver, const std
     std::vector<std::string> Missing;
     for (auto& M : ObjectDirectory::MissingModules())
         Missing.push_back(Json::Object().Add("driver", Json::String(Narrow(M.Driver))).Add("module", Json::String(Narrow(M.Module))).Str());
-    if (!Options.Program.Program.empty()) {
-        Json::Object Program;
-        Program.Add("path", Json::String(User::GuestPath())).Add("ended", Json::Bool(User::IsEnding()));
-        if (User::IsEnding()) Program.Add("exit_code", Json::Number((uint64_t)User::ExitCode()));
-        Run.Add("program", Program.Str());
+    if (!Options.Programs.empty()) {
+        std::vector<std::string> Programs;
+        for (auto P : User::Processes()) {
+            Json::Object Program;
+            Program.Add("path", Json::String(P->Options.GuestPath)).Add("pid", Json::Number(P->Pid)).Add("ended", Json::Bool(P->Ending));
+            if (P->Ending) Program.Add("exit_code", Json::Number((uint64_t)P->ExitCode));
+            Programs.push_back(Program.Str());
+        }
+        Run.Add("programs", Json::Array(Programs));
     }
     Json::Object Summary;
     Summary.Add("run", Run.Str())
@@ -349,8 +352,9 @@ static int Run(const Options& Options) {
         Scenario = std::move(*Steps);
     }
     PEFile* Driver = nullptr;
-    bool HasProgram = !Options.Program.Program.empty();
-    if (!PrepareGuest(Options, OutputDirectory, Driver) || (HasProgram && !User::Load(Options.Program))) return kExitSetupFailed;
+    if (!PrepareGuest(Options, OutputDirectory, Driver)) return kExitSetupFailed;
+    for (auto& Program : Options.Programs)
+        if (!User::Create(Program)) return kExitSetupFailed;
 
     LoadTime = GuestClock::InterruptTime();
     Events::SetClock(GuestMicroseconds);

@@ -149,34 +149,60 @@ set(Kernel32 "${CMAKE_CURRENT_BINARY_DIR}/kernel32.lib")
 add_custom_command(OUTPUT "${Kernel32}"
   COMMAND "${KEVLAR_LLD_LINK}" /lib /machine:x64 "/def:${CMAKE_CURRENT_SOURCE_DIR}/programs/kernel32.def" "/out:${Kernel32}"
   DEPENDS programs/kernel32.def VERBATIM)
+# kevlar_add_program(<file> SOURCE <name> [DLL] [DEFINE name] [LIBRARIES file...]); a DLL also gets a .lib
+function(kevlar_add_program file)
+  cmake_parse_arguments(PARSE_ARGV 1 Arg "DLL" "SOURCE;DEFINE" "LIBRARIES")
+  set(Output "${CMAKE_CURRENT_BINARY_DIR}/${file}")
+  set(Define $<$<BOOL:${Arg_DEFINE}>:-D${Arg_DEFINE}>)
+  set(ImportLibrary)
+  if(Arg_DLL)
+    string(REGEX REPLACE "\\.dll$" ".lib" ImportLibrary "${Output}")
+    set(Kind /dll "/implib:${ImportLibrary}")
+  else()
+    set(Kind /subsystem:console)
+  endif()
+  add_custom_command(OUTPUT "${Output}" ${ImportLibrary}
+    COMMAND "${CMAKE_CXX_COMPILER}" --target=x86_64-pc-windows-msvc -x c -std=c11 -O1 -Wall -Werror -Wno-unused-parameter -ffreestanding -fno-stack-protector
+      -fms-extensions ${Define} -c "${CMAKE_CURRENT_SOURCE_DIR}/programs/${Arg_SOURCE}.c" -o "${CMAKE_CURRENT_BINARY_DIR}/program_${file}.obj"
+    COMMAND "${KEVLAR_LLD_LINK}" /nologo ${Kind} /entry:start /nodefaultlib "/out:${Output}" "${CMAKE_CURRENT_BINARY_DIR}/program_${file}.obj" "${Kernel32}"
+      ${Arg_LIBRARIES}
+    DEPENDS programs/${Arg_SOURCE}.c programs/win32.h "${Kernel32}" ${Arg_LIBRARIES}
+    COMMAND_EXPAND_LISTS VERBATIM)
+  set(Programs ${Programs} "${Output}" PARENT_SCOPE)
+endfunction()
 foreach(Program threads device watched pointers)
-  set(Object "${CMAKE_CURRENT_BINARY_DIR}/program_${Program}.obj")
-  add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/${Program}.exe"
-    COMMAND "${CMAKE_CXX_COMPILER}" --target=x86_64-pc-windows-msvc -x c -std=c11 -O1 -Wall -Werror -ffreestanding -fno-stack-protector -fms-extensions
-      -c "${CMAKE_CURRENT_SOURCE_DIR}/programs/${Program}.c" -o "${Object}"
-    COMMAND "${KEVLAR_LLD_LINK}" /nologo /subsystem:console /entry:start /nodefaultlib "/out:${CMAKE_CURRENT_BINARY_DIR}/${Program}.exe" "${Object}" "${Kernel32}"
-    DEPENDS programs/${Program}.c programs/win32.h "${Kernel32}" VERBATIM)
-  list(APPEND Programs "${CMAKE_CURRENT_BINARY_DIR}/${Program}.exe")
+  kevlar_add_program(${Program}.exe SOURCE ${Program})
 endforeach()
+kevlar_add_program(shared.dll SOURCE shared DLL)
+kevlar_add_program(later.dll SOURCE shared DLL DEFINE LATER)
+kevlar_add_program(twins.exe SOURCE twins LIBRARIES "${CMAKE_CURRENT_BINARY_DIR}/shared.lib")
 add_custom_target(kevlar_test_programs ALL DEPENDS ${Programs})
 
-# kevlar_add_program_test(<test> <program> <driver or ""> <exit code of the program> [NOT_OUTPUT regex]
-#   [BEFORE regex] [OUTPUT regex]), the latter for the log before and after the program ends
+# kevlar_add_program_test(<test> <program> <driver or ""> <exit code of the program> [ARGS kevlar-args...]
+#   [NOT_OUTPUT regex] [BEFORE regex] [OUTPUT regex] [FILE file MATCHES regex...]): BEFORE and OUTPUT are for the
+#   log before and after the program ends, FILE is one of the output files
 function(kevlar_add_program_test test program driver code)
-  cmake_parse_arguments(PARSE_ARGV 4 Arg "" "BEFORE;OUTPUT;NOT_OUTPUT" "")
+  cmake_parse_arguments(PARSE_ARGV 4 Arg "" "BEFORE;OUTPUT;NOT_OUTPUT;FILE" "ARGS;MATCHES")
+  set(Args --program "${CMAKE_CURRENT_BINARY_DIR}/${program}.exe" ${Arg_ARGS})
+  string(REPLACE ";" "|" Args "${Args}")
+  string(REPLACE ";" "<and>" Matches "${Arg_MATCHES}")
   if(driver)
     set(driver "${CMAKE_CURRENT_BINARY_DIR}/${driver}.sys")
   endif()
   add_test(NAME program.${test}
     COMMAND "${CMAKE_COMMAND}" "-DKEVLAR=$<TARGET_FILE:kevlar>" "-DDRIVER=${driver}" "-DMODULES=${Modules}"
-      "-DOUT=${CMAKE_CURRENT_BINARY_DIR}/out/program_${test}" "-DARGS=--program|${CMAKE_CURRENT_BINARY_DIR}/${program}.exe"
-      -DEXIT_CODE=0 "-DOUTPUT=${Arg_BEFORE}.*The program ends with exit code ${code} .*${Arg_OUTPUT}" "-DNOT_OUTPUT=${Arg_NOT_OUTPUT}" -P "${CMAKE_CURRENT_SOURCE_DIR}/run_driver.cmake")
+      "-DOUT=${CMAKE_CURRENT_BINARY_DIR}/out/program_${test}" "-DARGS=${Args}" -DEXIT_CODE=0
+      "-DOUTPUT=${Arg_BEFORE}.*The program ${program}.exe ends with exit code ${code} .*${Arg_OUTPUT}" "-DNOT_OUTPUT=${Arg_NOT_OUTPUT}"
+      "-DFILE=${Arg_FILE}" "-DFILE_MATCHES=${Matches}" -P "${CMAKE_CURRENT_SOURCE_DIR}/run_driver.cmake")
   set_tests_properties(program.${test} PROPERTIES TIMEOUT 60)
 endfunction()
 kevlar_add_program_test(threads threads "" 1067)
 kevlar_add_program_test(device device system 42)
 # Bad pointers raise access violations in the caller; one that nothing handles ends the program.
 kevlar_add_program_test(pointers pointers "" 3221225477 BEFORE "GetFileAttributesA was called with a bad pointer")
+# Two processes have the same addresses, but not the same memory; DLLs are loaded at the start and later.
+kevlar_add_program_test(twins twins "" 11 ARGS --program-args 1 --program "${CMAKE_CURRENT_BINARY_DIR}/twins.exe" --program-args 2
+  FILE summary.json MATCHES "\"exit_code\":11}" "\"exit_code\":12}")
 # The driver sees the process, its threads, images and handles, and runs requests on the thread that sent them.
 kevlar_add_program_test(watched watched watch 42 OUTPUT "watch: the program ended after 3 of its 3 threads: ok"
   NOT_OUTPUT "FAILED|undelivered +(process|thread|object|image)")

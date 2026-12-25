@@ -1,3 +1,4 @@
+#include "engine/memory.h"
 #include "kernel/dbg/dbg_bugcheck.h"
 #include "kernel/callbacks.h"
 #include "kernel/dbg/dbg_bugcheck_table.h"
@@ -56,14 +57,14 @@ static void LogStack(uc_engine* Uc) {
     Logger::Log("\n{CYN}  Stack:{RESET}\n");
     for (int I = 0; I < 24; I++) {
         uint64_t Value = 0;
-        if (uc_mem_read(Uc, Rsp + I * 8, &Value, sizeof(Value)) != UC_ERR_OK) break;
+        if (!UnicornMem::Read(Uc, Rsp + I * 8, &Value, sizeof(Value))) break;
         Logger::Log("{GRY}    [RSP+0x%03X] {WHT}0x%016llX{RESET}\n", I * 8, Value);
     }
 
     Logger::Log("\n{CYN}  Frames (RBP chain):{RESET}\n");
     for (int Depth = 0; Depth < 32 && Frame; Depth++) {
         uint64_t Next = 0, Return = 0;
-        if (uc_mem_read(Uc, Frame, &Next, 8) != UC_ERR_OK || uc_mem_read(Uc, Frame + 8, &Return, 8) != UC_ERR_OK || !Return) break;
+        if (!UnicornMem::Read(Uc, Frame, &Next, 8) || !UnicornMem::Read(Uc, Frame + 8, &Return, 8) || !Return) break;
         Logger::Log("{GRY}    #%02d RBP={WHT}0x%016llX {GRY}Ret={WHT}0x%016llX{RESET}\n", Depth, Frame, Return);
         if (Next <= Frame) break;
         Frame = Next;

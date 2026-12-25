@@ -135,7 +135,7 @@ NTSTATUS h_ObReferenceObjectByHandle(
 // OB_CALLBACK_REGISTRATION: Version, OperationRegistrationCount, Altitude, RegistrationContext,
 // then an array of OB_OPERATION_REGISTRATION: ObjectType (POBJECT_TYPE*), Operations, Pre, Post.
 NTSTATUS h_ObRegisterCallbacks(PVOID CallbackRegistration, PVOID* RegistrationHandle) {
-    auto Read = [](uint64_t Address, auto& Out) { return uc_mem_read(CurrentEngine(), Address, &Out, sizeof(Out)) == UC_ERR_OK; };
+    auto Read = [](uint64_t Address, auto& Out) { return UnicornMem::Read(CurrentEngine(), Address, &Out, sizeof(Out)); };
     uint64_t Registration = (uint64_t)CallbackRegistration, Context = 0, Operations = 0;
     uint16_t Count = 0;
     if (!Read(Registration + 2, Count) || !Read(Registration + 0x18, Context) || !Read(Registration + 0x20, Operations) || !Count || Count > 16)

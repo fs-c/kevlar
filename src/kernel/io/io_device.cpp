@@ -87,7 +87,7 @@ NTSTATUS h_IoCreateDevice(_DRIVER_OBJECT* DriverObject, ULONG DeviceExtensionSiz
     if (HostDevObj) {
         *HostDevObj = (_DEVICE_OBJECT*)DevUcAddr;
     } else {
-        uc_mem_write(CurrentEngine(), (uint64_t)DeviceObject, &DevUcAddr, sizeof(DevUcAddr));
+        UnicornMem::Write(CurrentEngine(), (uint64_t)DeviceObject, &DevUcAddr, sizeof(DevUcAddr));
     }
 
     auto DevNameStr = ReadUnicodeString(DeviceName);

@@ -29,6 +29,7 @@ static uint64_t NextUserStackAddr = 0x0000000B00000000ULL;
 static constexpr uint64_t kUserStackSize = 0x100000;
 
 static thread_local ThreadContext* TlsContext = nullptr;
+static thread_local uint64_t CreatePid = 0, CreateEprocess = 0; // see AsProcess
 
 static constexpr uint64_t kKpcrSize = 0x10000;
 
@@ -37,6 +38,7 @@ struct ThreadStartInfo {
     uint64_t StartRoutine;
     std::vector<uint64_t> Args;
     std::function<void()> Before;
+    std::unique_ptr<GuestClock::Working> Setup; // until the thread is ready to run
 };
 static auto& BorrowingThreads = *new std::vector<ThreadContext*>; // kept, as their engines are read
 
@@ -49,6 +51,7 @@ struct SpareEngine {
     uint64_t KpcrAddr;
     uint8_t* KpcrHost;
     bool User;
+    uint64_t ProcessId; // engines of programs stay in their process, where the stack and the TEB are
 };
 static auto& SpareEngines = *new std::vector<SpareEngine>; // guarded by ThreadLock
 static void ReleaseEngine(ThreadContext* Ctx);
@@ -57,6 +60,7 @@ static DWORD WINAPI RunThread(LPVOID Param) {
     std::unique_ptr<ThreadStartInfo> Info((ThreadStartInfo*)Param);
     auto Ctx = Info->Context;
     TlsContext = Ctx;
+    UnicornMem::InSpace Space(Ctx->ProcessId);
     Coverage::SetCurrentOrigin(Ctx->Origin);
 
     char Reason[96];
@@ -75,6 +79,7 @@ static DWORD WINAPI RunThread(LPVOID Param) {
     for (size_t I = 4; I < Info->Args.size() && I < 0x18; I++) // after the return address and the home space
         uc_mem_write(Ctx->Engine, Rsp + 8 * (I + 1), &Info->Args[I], 8);
     uc_reg_write(Ctx->Engine, UC_X86_REG_RSP, &Rsp);
+    Info->Setup.reset();
 
     // What a program's thread starts belongs to its process.
     std::optional<UnicornThread::AsProcess> Process;
@@ -106,9 +111,8 @@ static DWORD WINAPI RunThread(LPVOID Param) {
 
 static void InitListHead(uint64_t Object, LIST_ENTRY& Head, size_t Offset) { Head.Flink = Head.Blink = (PLIST_ENTRY)(Object + Offset); }
 
-static thread_local uint64_t CreatePid = 0, CreateEprocess = 0;
-
-UnicornThread::AsProcess::AsProcess(uint64_t Pid, uint64_t Eprocess) : OuterPid_(CreatePid), OuterEprocess_(CreateEprocess) {
+UnicornThread::AsProcess::AsProcess(uint64_t Pid, uint64_t Eprocess)
+    : OuterPid_(CreatePid), OuterEprocess_(CreateEprocess), Space_(Pid && Eprocess ? Pid : UnicornMem::kSystemSpace) {
     CreatePid = Pid;
     CreateEprocess = Eprocess;
 }
@@ -127,8 +131,7 @@ static bool CreateEthread(uc_engine* Uc, ThreadContext* Ctx) {
     memset((void*)&Thread, 0, sizeof(_ETHREAD));
     Thread.Tcb.Header.Type = 6;                                         // ThreadObject
     Thread.Tcb.Header.Size = (UCHAR)(sizeof(_KTHREAD) / sizeof(ULONG)); // the low byte, as the field has one
-    bool System = !CreatePid || !CreateEprocess;
-    Ctx->ProcessId = System ? 4 : CreatePid;
+    bool System = Ctx->ProcessId == UnicornMem::kSystemSpace;
     Thread.Tcb.Process = (_KPROCESS*)(System ? EPROCESS_BASE_UC : CreateEprocess);
     Thread.Tcb.ApcState.Process = Thread.Tcb.Process;
     Thread.Cid.UniqueProcess = (void*)Ctx->ProcessId;
@@ -197,7 +200,8 @@ static void FillKpcr(ThreadContext* Ctx) {
 // An engine with a stack and a KPCR for the thread: a spare one, or a new one. Requires ThreadLock.
 static bool TakeEngine(ThreadContext* Ctx) {
     Ctx->StackSize = Ctx->User ? kUserStackSize : THREAD_STACK_SIZE_UC;
-    auto Found = std::find_if(SpareEngines.begin(), SpareEngines.end(), [&](auto& S) { return S.User == Ctx->User; });
+    auto Found = std::find_if(
+        SpareEngines.begin(), SpareEngines.end(), [&](auto& S) { return S.User == Ctx->User && (!S.User || S.ProcessId == Ctx->ProcessId); });
     if (Found != SpareEngines.end()) {
         auto Spare = *Found;
         SpareEngines.erase(Found);
@@ -208,6 +212,7 @@ static bool TakeEngine(ThreadContext* Ctx) {
         Ctx->KpcrHost = Spare.KpcrHost;
         // As in a new engine: the CPU state, no translated code (the guest may have changed
         // it through other engines), and a stack of zeroes.
+        UnicornMem::SetEngineSpace(Ctx->Engine, Ctx->ProcessId, Ctx->User);
         uc_context_restore(Ctx->Engine, Ctx->InitialState);
         uc_ctl_flush_tb(Ctx->Engine);
         uc_ctl_flush_tlb(Ctx->Engine);
@@ -222,6 +227,7 @@ static bool TakeEngine(ThreadContext* Ctx) {
     NextBlock += kKpcrSize;
     Ctx->Engine = UnicornEmu::CreateEngine();
     if (!Ctx->Engine) return false;
+    UnicornMem::SetEngineSpace(Ctx->Engine, Ctx->ProcessId, Ctx->User);
     if (uc_context_alloc(Ctx->Engine, &Ctx->InitialState) != UC_ERR_OK || uc_context_save(Ctx->Engine, Ctx->InitialState) != UC_ERR_OK) {
         Logger::Log("{RED}Thread %llu: cannot save the state of its engine{RESET}\n", Ctx->ThreadId);
         Ctx->InitialState = nullptr;
@@ -230,11 +236,11 @@ static bool TakeEngine(ThreadContext* Ctx) {
 }
 
 static SpareEngine SpareOf(const ThreadContext* Ctx) {
-    return { Ctx->Engine, Ctx->InitialState, Ctx->StackBase, Ctx->KpcrAddr, Ctx->KpcrHost, Ctx->User };
+    return { Ctx->Engine, Ctx->InitialState, Ctx->StackBase, Ctx->KpcrAddr, Ctx->KpcrHost, Ctx->User, Ctx->ProcessId };
 }
 
 static void ReleaseEngine(ThreadContext* Ctx) {
-    if (!Ctx->InitialState) return;
+    if (!Ctx->InitialState || (Ctx->User && User::HasEnded(Ctx->ProcessId))) return;
     std::lock_guard Guard(ThreadLock);
     SpareEngines.push_back(SpareOf(Ctx));
 }
@@ -243,12 +249,10 @@ static void ReleaseEngine(ThreadContext* Ctx) {
 // ETHREAD's stack fields at its own stack.
 static bool BorrowEthread(ThreadContext* Ctx, uint64_t Ethread) {
     Ctx->EthreadUcAddr = Ethread;
-    Ctx->EthreadHostPtr = (_ETHREAD*)UnicornMem::UcToHost(Ethread);
     if (!Ctx->EthreadHostPtr) return false;
     auto& Thread = *Ctx->EthreadHostPtr;
     Ctx->Borrowed = true;
     Ctx->ThreadId = (uint64_t)Thread.Cid.UniqueThread;
-    Ctx->ProcessId = (uint64_t)Thread.Cid.UniqueProcess;
     Thread.Tcb.InitialStack = Thread.Tcb.StackBase = (void*)(Ctx->StackBase + Ctx->StackSize);
     Thread.Tcb.StackLimit = (void*)Ctx->StackBase;
     Thread.Tcb.KernelStack = (void*)(Ctx->StackBase + Ctx->StackSize - 0x108);
@@ -258,6 +262,8 @@ static bool BorrowEthread(ThreadContext* Ctx, uint64_t Ethread) {
 static ThreadContext* Start(
     uint64_t StartRoutine, std::vector<uint64_t> Args, PHANDLE OutHandle, uint64_t BorrowedEthread, UnicornThread::UserStart* User = nullptr) {
     auto CallerEngine = UnicornThread::GetCurrentEngine();
+    auto HostOutHandle = (PHANDLE)UnicornMem::UcToHost((uint64_t)OutHandle); // in the caller's process
+    auto Setup = std::make_unique<GuestClock::Working>();
     std::lock_guard Guard(ThreadLock);
 
     auto Ctx = std::make_unique<ThreadContext>();
@@ -272,6 +278,10 @@ static ThreadContext* Start(
     Ctx->SuspendCount = User && User->Suspended;
     Ctx->StartRoutine = StartRoutine;
     Ctx->Origin = Coverage::CurrentOrigin();
+    if (BorrowedEthread) Ctx->EthreadHostPtr = (_ETHREAD*)UnicornMem::UcToHost(BorrowedEthread);
+    if (Ctx->EthreadHostPtr) Ctx->ProcessId = (uint64_t)Ctx->EthreadHostPtr->Cid.UniqueProcess;
+    else if (CreatePid && CreateEprocess) Ctx->ProcessId = CreatePid;
+    UnicornMem::InSpace Space(Ctx->ProcessId); // for the stack and the TEB
 
     bool Equipped = TakeEngine(Ctx.get());
     if (!Equipped || !(BorrowedEthread ? BorrowEthread(Ctx.get(), BorrowedEthread) : CreateEthread(CallerEngine, Ctx.get()))) {
@@ -283,15 +293,15 @@ static ThreadContext* Start(
 
     FillKpcr(Ctx.get());
 
-    if (auto HostOutHandle = (PHANDLE)UnicornMem::UcToHost((uint64_t)OutHandle)) *HostOutHandle = (HANDLE)(uintptr_t)Ctx->ThreadId;
+    if (HostOutHandle) *HostOutHandle = (HANDLE)(uintptr_t)Ctx->ThreadId;
     Args.resize(std::max<size_t>(Args.size(), 4));
     Logger::Log("{MAG}%s thread %llu: routine=0x%llx args=(0x%llx, 0x%llx, 0x%llx, 0x%llx%s) ethread=0x%llx{RESET}\n",
         BorrowedEthread ? "Running code as" : "Created", Ctx->ThreadId, StartRoutine, Args[0], Args[1], Args[2], Args[3],
         Args.size() > 4 ? ", ..." : "", Ctx->EthreadUcAddr);
 
     Ctx->Running = true;
-    Ctx->HostThread = CreateThread(
-        nullptr, 0, RunThread, new ThreadStartInfo{ Ctx.get(), StartRoutine, std::move(Args), User ? std::move(User->Before) : nullptr }, 0, nullptr);
+    auto Info = new ThreadStartInfo{ Ctx.get(), StartRoutine, std::move(Args), User ? std::move(User->Before) : nullptr, std::move(Setup) };
+    Ctx->HostThread = CreateThread(nullptr, 0, RunThread, Info, 0, nullptr);
     if (BorrowedEthread) {
         BorrowingThreads.push_back(Ctx.get()); // not listed: the thread they act for is not emulated
     } else {
