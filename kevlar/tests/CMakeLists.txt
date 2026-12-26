@@ -328,11 +328,18 @@ kevlar_add_program_test(ring ring bell 42 NOT_OUTPUT "FAILED|unimplemented|inven
 kevlar_add_program_test(hosted hosted "" 42 BEFORE "The service KevlarHosted starts.*The service's state is 1" NOT_OUTPUT "FAILED|undelivered")
 
 # kevlar_add_run_test(<function of runs.sh>...): runs that end in other ways
+# The same for recordings.py, which reads recordings as deobf does.
+find_package(Python3 COMPONENTS Interpreter)
 function(kevlar_add_run_test)
   foreach(Name IN LISTS ARGN)
-    add_test(NAME run.${Name} COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/runs.sh" ${Name})
+    if(Name STREQUAL "recordings")
+      add_test(NAME run.recordings COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/recordings.py")
+      set_tests_properties(run.recordings PROPERTIES SKIP_RETURN_CODE 77)
+    else()
+      add_test(NAME run.${Name} COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/runs.sh" ${Name})
+    endif()
     set_tests_properties(run.${Name} PROPERTIES TIMEOUT 60 ENVIRONMENT
-      "KEVLAR=$<TARGET_FILE:kevlar>;MODULES=${Modules};BIN=${CMAKE_CURRENT_BINARY_DIR};OUT=${CMAKE_CURRENT_BINARY_DIR}/out/run_${Name}")
+      "KEVLAR=$<TARGET_FILE:kevlar>;PROVENANCE=$<TARGET_FILE:kevlar-provenance>;MODULES=${Modules};BIN=${CMAKE_CURRENT_BINARY_DIR};OUT=${CMAKE_CURRENT_BINARY_DIR}/out/run_${Name}")
   endforeach()
 endfunction()
-kevlar_add_run_test(old_outputs interrupted interrupted_twice crashed timed_out incomplete problems)
+kevlar_add_run_test(old_outputs interrupted interrupted_twice crashed timed_out incomplete problems provenance)

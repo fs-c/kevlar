@@ -313,7 +313,7 @@ repeats is written twice and then counted: `(the last 10 lines repeated 94 more 
 - `--record "ROUTINE PLACE [COUNT] [limit=N] [jumps]"` (repeatable) records each guest thread
   that gets to `ROUTINE`, from there until `PLACE` is about to run for the `COUNT`th time after
   that (1 by default), or until it ran `N` instructions: each instruction of the driver it runs
-  and each memory access go to `record-<thread>.bin` (format in `src/engine/record.h`), with all
+  and each memory access go to `record-<thread>.bin` (format in `src/engine/record_format.h`), with all
   registers where it calls out of the driver and comes back. The thread of DriverEntry itself is
   not recorded. In a program, the places have its file name in front, as in
   `"service.exe+0x1234 service.exe+0x1234 2"` for two rounds of a loop; the DLLs of Windows count

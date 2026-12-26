@@ -1,10 +1,15 @@
 #include "engine/record.h"
 
+#include "base/files.h"
+#include "base/json.h"
 #include "base/logger.h"
 #include "base/numbers.h"
 #include "base/problems.h"
+#include "base/sha256.h"
+#include "engine/clock.h"
 #include "engine/engine.h"
 #include "engine/engine_internal.h"
+#include "engine/record_format.h"
 #include "engine/threading.h"
 #include "user/process.h"
 
@@ -12,6 +17,7 @@
 #include <array>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <map>
 #include <mutex>
 #include <sstream>
@@ -38,14 +44,23 @@ struct Range {
     bool Has(uint64_t Address) const { return Address - Start < Size; }
 };
 
+// A file, for summary.json.
+struct Output {
+    std::string Path;
+    RecordFormat::Header Header = {};
+    std::string From, Until;
+    uint64_t Instructions = 0;
+    const char* Ended = "run"; // what ended it: its "place", its "limit", the end of the "thread" or of the "run"
+    bool Complete = false;
+};
+
 struct State {
     ThreadContext* Thread;
     const Record::Request* Asked;
-    uint64_t Start = 0; // where it starts
-    uint64_t Place = 0; // and where it ends
+    Output* Out = nullptr; // once it began
+    uint64_t Start = 0;    // where it starts
+    uint64_t Place = 0;    // and where it ends
     FILE* File = nullptr;
-    std::string Path; // of the file, once it began
-    bool Complete = false;
     uc_hook Arrival = 0, Code = 0, Memory = 0;
     uint64_t Hits = 0, Instructions = 0;
     bool Outside = false;   // the thread runs code that is not recorded
@@ -58,6 +73,8 @@ struct State {
 std::mutex Lock;
 std::map<ThreadContext*, std::vector<State*>> Recordings;
 std::map<const Record::Request*, int> Started; // how many threads each request recorded
+std::deque<Output> Outputs;
+std::map<std::string, Sha256Digest> Digests; // of files, by path
 
 template <typename T> void Put(State* S, T Value) { fwrite(&Value, sizeof(Value), 1, S->File); }
 
@@ -84,19 +101,22 @@ void Stop(uc_engine* Uc, State* S, uint64_t Rip) {
     Snapshot(Uc, S, 3, Rip);
     {
         std::lock_guard Guard(Lock);
+        auto& Out = *S->Out;
+        Out.Instructions = S->Instructions;
+        Out.Ended = AtPlace ? "place" : AtLimit ? "limit" : S->Thread->StopRequested ? "run" : "thread";
         bool Failed = ferror(S->File);
-        S->Complete = fclose(S->File) == 0 && !Failed;
+        Out.Complete = fclose(S->File) == 0 && !Failed;
         S->File = nullptr;
-        if (!S->Complete) Problems::AddOutput(S->Path);
+        if (!Out.Complete) Problems::AddOutput(Out.Path);
     }
     uc_hook_del(Uc, S->Code);
     if (S->Memory) uc_hook_del(Uc, S->Memory);
-    Logger::Log("%s[record] %llu instructions of thread %llu to %s%s%s{RESET}\n", S->Complete ? "{GRY}" : "{RED}",
-        (unsigned long long)S->Instructions, (unsigned long long)S->Thread->ThreadId, S->Path.c_str(),
+    Logger::Log("%s[record] %llu instructions of thread %llu to %s%s%s{RESET}\n", S->Out->Complete ? "{GRY}" : "{RED}",
+        (unsigned long long)S->Instructions, (unsigned long long)S->Thread->ThreadId, S->Out->Path.c_str(),
         AtPlace   ? ""
         : AtLimit ? " (its limit, before its place)"
                   : " (it ended before its place)",
-        S->Complete ? "" : ", but not all of them could be written");
+        S->Out->Complete ? "" : ", but not all of them could be written");
 }
 
 // The same for a thread that goes on: the code that was translated with the hooks calls them otherwise.
@@ -186,38 +206,77 @@ void OnAccess(uc_engine* Uc, uc_mem_type Type, uint64_t Address, int Size, int64
     Put(S, Data);
 }
 
+Sha256Digest DigestOf(const std::string& File) {
+    GuestClock::Working Reading;
+    std::lock_guard Guard(Lock);
+    auto [It, New] = Digests.try_emplace(File);
+    if (auto Content = New ? ReadWholeFile(File) : std::nullopt) It->second = Sha256(Content->data(), Content->size());
+    return It->second;
+}
+
+RecordFormat::Header HeaderOf(const State& S) {
+    RecordFormat::Header Result = { .Version = RecordFormat::kVersion,
+        .HeaderSize = sizeof(Result),
+        .Flags = S.Asked->OnlyJumps ? RecordFormat::kOnlyJumps : 0U,
+        .ThreadId = S.Thread->ThreadId,
+        .ProcessId = S.Thread->ProcessId };
+    memcpy(Result.Magic, RecordFormat::kMagic, sizeof(Result.Magic));
+    std::string Name;
+    Sha256Digest Digest = {};
+    if (auto Module = S.Thread->User ? User::ModuleAt(S.Start) : nullptr) {
+        Name = Module->Name;
+        Digest = DigestOf(Module->HostPath);
+        Result.ImageBase = Module->Base;
+        Result.ImageSize = Module->Size;
+    } else if (auto Driver = Drivers::At(S.Start)) {
+        Name = Driver->Name;
+        Digest = Driver->Digest;
+        Result.ImageBase = Driver->Base;
+        Result.ImageSize = Driver->Size;
+    }
+    memcpy(Result.ImageSha256, Digest.data(), Digest.size());
+    memcpy(Result.ImageName, Name.data(), std::min(Name.size(), sizeof(Result.ImageName) - 1));
+    return Result;
+}
+
 // The engine must not run.
 void Begin(State* S) {
     auto Uc = S->Thread->Engine;
     uint64_t Tid = S->Thread->ThreadId;
+    auto Header = HeaderOf(*S);
     {
         std::lock_guard Guard(Lock);
         size_t Number = 0;
-        for (auto Other : Recordings[S->Thread]) Number += !Other->Path.empty();
+        for (auto Other : Recordings[S->Thread]) Number += Other->Out != nullptr;
         Started[S->Asked]++;
-        S->Path = Record::Directory + "/record-" + std::to_string(Tid) + (Number ? "-" + std::to_string(Number + 1) : "") + ".bin";
-        S->File = fopen(S->Path.c_str(), "wb");
+        S->Out = &Outputs.emplace_back();
+        S->Out->Path = Record::Directory + "/record-" + std::to_string(Tid) + (Number ? "-" + std::to_string(Number + 1) : "") + ".bin";
+        S->Out->Header = Header;
+        S->Out->From = S->Asked->RoutineText;
+        S->Out->Until = S->Asked->PlaceText;
+        S->File = fopen(S->Out->Path.c_str(), "wb");
         if (!S->File) {
-            Problems::AddOutput(S->Path);
-            Logger::Log("{RED}[record] cannot write %s{RESET}\n", S->Path.c_str());
+            Problems::AddOutput(S->Out->Path);
+            Logger::Log("{RED}[record] cannot write %s{RESET}\n", S->Out->Path.c_str());
             return;
         }
     }
     setvbuf(S->File, nullptr, _IOFBF, 1 << 22);
+    Put(S, Header);
     Snapshot(Uc, S, 0, S->Start);
     uc_hook_add(Uc, &S->Code, UC_HOOK_CODE, (void*)OnCode, S, 1, 0);
     if (!S->Asked->OnlyJumps) uc_hook_add(Uc, &S->Memory, UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, (void*)OnAccess, S, 1, 0);
     Logger::Log("{GRY}[record] thread %llu, from %s until %s runs %llu times{RESET}\n", (unsigned long long)Tid,
         UnicornEmu::DescribeAddress(S->Start).c_str(), S->Place ? UnicornEmu::DescribeAddress(S->Place).c_str() : S->Asked->PlaceText.c_str(),
         (unsigned long long)S->Asked->Count);
-    if (auto Module = S->Thread->User ? User::ModuleAt(S->Start) : nullptr)
-        Logger::Log("{GRY}[record] %s of process %llu is at 0x%llx (size 0x%llx){RESET}\n", Module->Name.c_str(),
-            (unsigned long long)S->Thread->ProcessId, (unsigned long long)Module->Base, (unsigned long long)Module->Size);
+    if (S->Thread->User)
+        Logger::Log("{GRY}[record] %s of process %llu is at 0x%llx (size 0x%llx){RESET}\n", Header.ImageName,
+            (unsigned long long)S->Thread->ProcessId, (unsigned long long)Header.ImageBase, (unsigned long long)Header.ImageSize);
 }
 
 void OnArrival(uc_engine* Uc, uint64_t, uint32_t, void* User) {
     auto S = (State*)User;
-    if (!S->Path.empty()) return;
+    if (S->Out) return;
     UnicornEmu::RestartAfterHook(Uc, [Uc, S] {
         uc_hook_del(Uc, S->Arrival);
         S->Arrival = 0;
@@ -295,7 +354,7 @@ bool Record::Finish(ThreadContext* Thread) {
     bool Any = false;
     for (auto S : Ended) {
         if (S->Arrival) uc_hook_del(Thread->Engine, S->Arrival);
-        Any |= !S->Path.empty();
+        Any |= S->Out != nullptr;
         uint64_t Rip = 0;
         uc_reg_read(Thread->Engine, UC_X86_REG_RIP, &Rip);
         if (S->File) Stop(Thread->Engine, S, Rip);
@@ -317,9 +376,36 @@ void Record::ReportUnfinished() {
     for (auto& [Thread, List] : Recordings)
         for (auto S : List) {
             if (!S->File) continue;
-            S->Complete = fflush(S->File) == 0 && !ferror(S->File);
-            if (!S->Complete) Problems::AddOutput(S->Path);
+            S->Out->Instructions = S->Instructions;
+            S->Out->Complete = fflush(S->File) == 0 && !ferror(S->File);
+            if (!S->Out->Complete) Problems::AddOutput(S->Out->Path);
             Logger::Log("{YEL}[record] thread %llu did not get to %s: %llu instructions of it are in %s{RESET}\n",
-                (unsigned long long)Thread->ThreadId, S->Asked->PlaceText.c_str(), (unsigned long long)S->Instructions, S->Path.c_str());
+                (unsigned long long)Thread->ThreadId, S->Asked->PlaceText.c_str(), (unsigned long long)S->Instructions, S->Out->Path.c_str());
         }
+}
+
+std::string Record::Json() {
+    std::lock_guard Guard(Lock);
+    std::vector<std::string> Items;
+    for (auto& Out : Outputs) {
+        auto& Header = Out.Header;
+        Sha256Digest Digest;
+        memcpy(Digest.data(), Header.ImageSha256, Digest.size());
+        Items.push_back(Json::Object()
+                .Add("file", Json::String(Out.Path.substr(Out.Path.find_last_of('/') + 1)))
+                .Add("thread", Json::Number(Header.ThreadId))
+                .Add("process", Json::Number(Header.ProcessId))
+                .Add("image", Json::String(Header.ImageName))
+                .Add("base", Json::Hex(Header.ImageBase))
+                .Add("size", Json::Hex(Header.ImageSize))
+                .Add("sha256", Json::String(ToHex(Digest)))
+                .Add("from", Json::String(Out.From))
+                .Add("until", Json::String(Out.Until))
+                .Add("jumps", Json::Bool(Header.Flags & RecordFormat::kOnlyJumps))
+                .Add("instructions", Json::Number(Out.Instructions))
+                .Add("ended", Json::String(Out.Ended))
+                .Add("complete", Json::Bool(Out.Complete))
+                .Str());
+    }
+    return Json::Array(Items);
 }

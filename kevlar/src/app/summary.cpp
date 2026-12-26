@@ -219,7 +219,7 @@ bool Summary::Write(const Result& Result) {
     Json::Object File;
     File.Add("made", Made).Add("run", Run.Str()).Add("problems", Problems::Json());
     if (Guest.Empty()) File.Add("drivers", DriversJson({}, {}));
-    else File.Append(Guest).Append(Rest);
+    else File.Append(Guest).Add("recordings", Record::Json()).Append(Rest);
     if (WriteWholeFile(Path, File.Str() + "\n")) return true;
     int Reason = errno;
     remove(Path.c_str()); // rather none than a part of it

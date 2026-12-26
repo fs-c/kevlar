@@ -15,10 +15,16 @@
 // what an instruction writes depends on all that it reads (xchg and xadd mix their operands),
 // apart from the stack pointer of push, pop, call and ret. Addresses are not followed: a value
 // read from memory comes from what was written there, not from the pointer.
+//
+// Addresses in the image that the recording is of are given as NAME+0x1234. Exits with 0, or 2 if a file cannot be read or
+// is no recording that this is possible for.
+#include "engine/record_format.h"
+
 #include <Zydis/Zydis.h>
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <cinttypes>
 #include <cstdint>
 #include <cstdio>
@@ -31,8 +37,12 @@
 
 namespace {
 
-constexpr uint64_t kDriverBase = 0xFFFFF80100000000ULL; // DRIVER_BASE_UC
-constexpr uint64_t kDriverSize = 0x10000000ULL;
+constexpr int kUnusable = 2; // exit code
+
+struct {
+    std::string Name;
+    uint64_t Base, Size;
+} Image = { "drv", 0xFFFFF80100000000ULL, 0x10000000ULL }; // of older files, which do not say it: the first driver
 
 // Locations: 0-15 general registers in encoding order (rax rcx rdx rbx rsp rbp rsi rdi r8-r15),
 // 16 flags, 17-32 xmm0-15. Memory is byte by byte, apart.
@@ -203,14 +213,45 @@ Decoded Decode(const ZydisDecoder& Decoder, const ZydisFormatter& Formatter, uin
     return D;
 }
 
+std::string Where(uint64_t Address) {
+    char Text[24];
+    bool InImage = Address - Image.Base < Image.Size;
+    snprintf(Text, sizeof(Text), "0x%" PRIx64, InImage ? Address - Image.Base : Address);
+    return (InImage ? Image.Name + "+" : "") + Text;
+}
+
 std::string Describe(uint64_t Address, uint64_t StartRsp) {
+    if (Address - (StartRsp - 0x100000) >= 0x100000 + 0x1000 || Address - Image.Base < Image.Size) return Where(Address);
     char Text[96];
-    if (Address - kDriverBase < kDriverSize) snprintf(Text, sizeof(Text), "drv+0x%" PRIx64, Address - kDriverBase);
-    else if (Address - (StartRsp - 0x100000) < 0x100000 + 0x1000)
-        snprintf(Text, sizeof(Text), "stack %s0x%" PRIx64 " from the start's rsp", Address >= StartRsp ? "+" : "-",
-            Address >= StartRsp ? Address - StartRsp : StartRsp - Address);
-    else snprintf(Text, sizeof(Text), "0x%" PRIx64, Address);
+    snprintf(Text, sizeof(Text), "stack %s0x%" PRIx64 " from the start's rsp", Address >= StartRsp ? "+" : "-",
+        Address >= StartRsp ? Address - StartRsp : StartRsp - Address);
     return Text;
+}
+
+// Reads the header, if there is one, and goes to the first record. False, with the reason on stderr, if the file is of no use here.
+bool ReadHeader(FILE* File, const char* Path) {
+    RecordFormat::Header Header;
+    size_t Read = fread(&Header, 1, sizeof(Header), File);
+    if (Read < sizeof(Header.Magic) || memcmp(Header.Magic, RecordFormat::kMagic, sizeof(Header.Magic)) != 0) {
+        rewind(File);
+        if (int First = fgetc(File); First != 'S') {
+            fprintf(stderr, "%s is no recording of KEVLAR\n", Path);
+            return false;
+        }
+        fprintf(stderr, "%s is of an older KEVLAR and does not say of what: taken to be of the first driver\n", Path);
+        rewind(File);
+        return true;
+    }
+    if (Read < sizeof(Header) || Header.Version != RecordFormat::kVersion) {
+        fprintf(stderr, "%s has no header that this version can read\n", Path);
+        return false;
+    }
+    if (Header.Flags & RecordFormat::kOnlyJumps) {
+        fprintf(stderr, "%s only has jumps: record without \"jumps\" to see where values come from\n", Path);
+        return false;
+    }
+    Image = { std::string(Header.ImageName, strnlen(Header.ImageName, sizeof(Header.ImageName))), Header.ImageBase, Header.ImageSize };
+    return fseek(File, Header.HeaderSize, SEEK_SET) == 0;
 }
 
 struct Root {
@@ -240,14 +281,14 @@ int main(int Argc, char** Argv) {
                 if (A == kNames[L]) Found = L;
             if (Found < 0) {
                 fprintf(stderr, "unknown target %s: rax ... r15, rsp, xmm0 ... xmm15, flags\n", A.c_str());
-                return 2;
+                return kUnusable;
             }
             Targets.push_back(Found);
         }
     }
     if (RecordPath.empty()) {
         fprintf(stderr, "usage: kevlar-provenance RECORD [--slice FILE] [--examples N] [TARGET...]\n");
-        return 2;
+        return kUnusable;
     }
     if (Targets.empty()) Targets = { 0, 1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 };
     if (Targets.size() > 64) Targets.resize(64);
@@ -260,10 +301,11 @@ int main(int Argc, char** Argv) {
     // Forward: the instructions as indices into their decodings, the accesses and the spans.
     FILE* File = fopen(RecordPath.c_str(), "rb");
     if (!File) {
-        fprintf(stderr, "cannot read %s\n", RecordPath.c_str());
-        return 1;
+        fprintf(stderr, "cannot read %s: %s\n", RecordPath.c_str(), strerror(errno));
+        return kUnusable;
     }
     setvbuf(File, nullptr, _IOFBF, 1 << 24);
+    if (!ReadHeader(File, RecordPath.c_str())) return kUnusable;
     std::vector<Decoded> Decodings;
     std::map<std::pair<uint64_t, std::string>, uint32_t> Known;
     std::unordered_map<uint64_t, uint32_t> Current;
@@ -271,47 +313,46 @@ int main(int Argc, char** Argv) {
     std::vector<Access> Accesses;
     std::vector<Span> Spans;
     Snapshot Start, End;
-    bool Outside = false;
+    bool Outside = false, Ended = false, Whole = true;
+    auto Get = [&](auto& Value) { return Whole = Whole && fread(&Value, sizeof(Value), 1, File) == 1; };
+    auto GetBytes = [&](void* Bytes, size_t Size) { return Whole = Whole && fread(Bytes, 1, Size, File) == Size; };
     auto ReadSnapshot = [&](Snapshot& S) {
-        fread(&S.Kind, 1, 1, File);
-        fread(&S.Rip, 8, 1, File);
-        for (int I = 0; I < 17; I++) fread(&S.Low[kSnapshotOrder[I]], 8, 1, File);
-        for (int I = 0; I < 16; I++) {
-            fread(&S.Low[kXmm + I], 8, 1, File);
-            fread(&S.High[kXmm + I], 8, 1, File);
-        }
+        Get(S.Kind), Get(S.Rip);
+        for (int L : kSnapshotOrder) Get(S.Low[L]);
+        for (int I = 0; I < 16; I++) Get(S.Low[kXmm + I]), Get(S.High[kXmm + I]);
         uint16_t Length = 0;
-        fread(&Length, 2, 1, File);
-        S.Name.resize(Length);
-        fread(S.Name.data(), 1, Length, File);
+        if (Get(Length)) S.Name.resize(Length);
+        return GetBytes(S.Name.data(), S.Name.size());
     };
-    for (int Type; (Type = fgetc(File)) != EOF;) {
+    // A run that was stopped can leave a part of a record at the end.
+    for (int Type; Whole && (Type = fgetc(File)) != EOF;) {
         if (Type == 'C') {
             uint64_t Address = 0;
-            uint8_t Size = 0, Bytes[16] = {};
-            fread(&Address, 8, 1, File);
-            fread(&Size, 1, 1, File);
-            fread(Bytes, 1, Size, File);
+            uint8_t Size = 0, Bytes[256] = {};
+            if (!Get(Address) || !Get(Size) || !GetBytes(Bytes, Size)) break;
             auto Key = std::make_pair(Address, std::string((char*)Bytes, Size));
             auto [It, New] = Known.try_emplace(Key, (uint32_t)Decodings.size());
             if (New) Decodings.push_back(Decode(Decoder, Formatter, Address, Bytes, Size));
             Current[Address] = It->second;
         } else if (Type == 'I') {
             uint64_t Address = 0;
-            fread(&Address, 8, 1, File);
-            Instructions.push_back(Current.at(Address));
+            if (!Get(Address)) break;
+            auto Code = Current.find(Address);
+            if (Code == Current.end()) {
+                fprintf(stderr, "%s does not have the code at 0x%" PRIx64 "\n", RecordPath.c_str(), Address);
+                return kUnusable;
+            }
+            Instructions.push_back(Code->second);
         } else if (Type == 'R' || Type == 'W') {
             Access A{};
-            fread(&A.Address, 8, 1, File);
-            fread(&A.Size, 1, 1, File);
-            fread(&A.Value, 8, 1, File);
+            if (!Get(A.Address) || !Get(A.Size) || !Get(A.Value)) break;
             A.Write = Type == 'W';
             A.Outside = Outside;
             A.Instruction = Outside ? (uint32_t)Spans.size() - 1 : (uint32_t)Instructions.size() - 1;
             if (Outside || !Instructions.empty()) Accesses.push_back(A);
         } else if (Type == 'S') {
             Snapshot S;
-            ReadSnapshot(S);
+            if (!ReadSnapshot(S)) break;
             if (S.Kind == 0) Start = S;
             else if (S.Kind == 1) {
                 Spans.push_back({ (uint32_t)Instructions.size(), S, {} });
@@ -319,15 +360,21 @@ int main(int Argc, char** Argv) {
             } else if (S.Kind == 2 || S.Kind == 3) {
                 if (Outside) Spans.back().After = S;
                 Outside = false;
-                if (S.Kind == 3) End = S;
+                Ended = S.Kind == 3;
+                End = S;
             }
         } else {
-            fprintf(stderr, "a record of unknown type %d at %ld\n", Type, ftell(File));
-            return 1;
+            fprintf(stderr, "%s has a record of unknown type %d at %ld\n", RecordPath.c_str(), Type, ftell(File));
+            return kUnusable;
         }
     }
     fclose(File);
     if (Outside) Spans.back().After = End;
+    if (!Ended) fprintf(stderr, "%s has no end, as the run was stopped: the values are not those of its last instruction\n", RecordPath.c_str());
+    if (Accesses.empty() && Instructions.size() > 1) {
+        fprintf(stderr, "%s has no memory accesses: it was made with \"jumps\", which is not enough here\n", RecordPath.c_str());
+        return kUnusable;
+    }
     fprintf(stderr, "%zu instructions (%zu distinct), %zu accesses, %zu calls out of the driver\n", Instructions.size(), Decodings.size(),
         Accesses.size(), Spans.size());
 
@@ -348,12 +395,6 @@ int main(int Argc, char** Argv) {
     auto HexValue = [&](uint64_t V) {
         snprintf(Hex, sizeof(Hex), "0x%" PRIx64, V);
         return std::string(Hex);
-    };
-    auto Where = [&](uint64_t Address) {
-        char Text[64];
-        if (Address - kDriverBase < kDriverSize) snprintf(Text, sizeof(Text), "drv+0x%" PRIx64, Address - kDriverBase);
-        else snprintf(Text, sizeof(Text), "0x%" PRIx64, Address);
-        return std::string(Text);
     };
     size_t NextAccess = Accesses.size(), NextSpan = Spans.size();
     std::vector<const Access*> Mine;
@@ -463,7 +504,7 @@ int main(int Argc, char** Argv) {
 
     for (size_t T = 0; T < Targets.size(); T++) {
         int L = Targets[T];
-        printf("%s = %s at the end, last written by %s\n", kNames[L], HexValue(End.Low[L]).c_str(),
+        printf("%s = %s at the end, last written by %s\n", kNames[L], Ended ? HexValue(End.Low[L]).c_str() : "?",
             LastWriter[T].empty() ? "nothing in the recording" : LastWriter[T].c_str());
         std::map<std::string, std::vector<std::pair<std::string, const Root*>>> ByKind;
         for (auto& [Key, R] : Roots)
@@ -484,7 +525,10 @@ int main(int Argc, char** Argv) {
     }
     if (!SlicePath.empty()) {
         FILE* Out = fopen(SlicePath.c_str(), "w");
-        if (!Out) return 1;
+        if (!Out) {
+            fprintf(stderr, "cannot write %s: %s\n", SlicePath.c_str(), strerror(errno));
+            return kUnusable;
+        }
         fprintf(Out, "address\truns\ttargets\tinstruction\n");
         std::vector<std::pair<uint64_t, uint32_t>> Order;
         for (auto& [Id, S] : Slice) Order.push_back({ Decodings[Id].Address, Id });
@@ -495,7 +539,11 @@ int main(int Argc, char** Argv) {
                 if (Slice[Id].second >> T & 1) Names += (Names.empty() ? "" : ",") + std::string(kNames[Targets[T]]);
             fprintf(Out, "%s\t%" PRIu64 "\t%s\t%s\n", Where(Address).c_str(), Slice[Id].first, Names.c_str(), Decodings[Id].Text.c_str());
         }
-        fclose(Out);
+        bool Failed = ferror(Out);
+        if (fclose(Out) != 0 || Failed) {
+            fprintf(stderr, "%s is not complete: %s\n", SlicePath.c_str(), strerror(errno));
+            return kUnusable;
+        }
     }
     return 0;
 }

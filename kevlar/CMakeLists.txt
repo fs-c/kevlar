@@ -81,6 +81,7 @@ target_link_libraries(kevlar PRIVATE kevlar_core kevlar_warnings)
 
 # Where the values in a recording (--record) come from.
 add_executable(kevlar-provenance tools/provenance/provenance.cpp)
+target_include_directories(kevlar-provenance PRIVATE src) # for the form of the files
 target_link_libraries(kevlar-provenance PRIVATE Zydis::Zydis kevlar_warnings)
 target_compile_options(kevlar-provenance PRIVATE -O2)
 

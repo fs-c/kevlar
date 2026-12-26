@@ -1,6 +1,6 @@
 #!/bin/sh
 # Runs of kevlar that end in other ways than by themselves, see kevlar_add_run_test() in CMakeLists.txt. The argument is one
-# of the functions below. From the environment: KEVLAR, MODULES, BIN with the test drivers and programs, and OUT, a
+# of the functions below. From the environment: KEVLAR, PROVENANCE, MODULES, BIN with the test drivers and programs, and OUT, a
 # directory for the outputs.
 
 fail() {
@@ -75,7 +75,7 @@ incomplete() {
     ulimit -f 16
     expect 5 --json --program "$BIN/locks.exe" --record "locks.exe+0x1000 0xffffff0"
     has "$OUT/summary.json" '"exit_code":5' '"kind":"output","text":"[^"]*record-4100.bin is missing or not complete' \
-        '"kind":"output","text":"[^"]*events.jsonl is missing'
+        '"kind":"output","text":"[^"]*events.jsonl is missing' '"file":"record-4100.bin",[^}]*"complete":false'
 }
 
 # What did not go as asked for: with --strict it has an exit code of its own.
@@ -86,6 +86,38 @@ problems() {
         '"kind":"request","text":"--at: these never ran: 0x10 log"' '"kind":"request","text":"--trace-routine: no thread started at 0x10"' \
         '"kind":"request","text":"--record: no thread got to 0x10"'
     has "$OUT.log" '^  client: it ended with exit code 7'
+}
+
+# trace STATUS ARGS...: runs kevlar-provenance with ARGS, its output goes to $OUT.trace.
+trace() {
+    wanted=$1
+    shift
+    "$PROVENANCE" "$@" >"$OUT.trace" 2>&1
+    status=$?
+    cat "$OUT.trace"
+    [ $status = "$wanted" ] || fail "kevlar-provenance $* exited with $status instead of $wanted"
+}
+
+# A recording says what it is of, and kevlar-provenance reads those that have what it needs.
+provenance() {
+    expect 0 --program "$BIN/rounds.exe" --record "rounds.exe!Round rounds.exe!Round 3" --record "rounds.exe!Round rounds.exe!Never jumps"
+    has "$OUT/summary.json" '"file":"record-4100.bin","thread":4100,"process":4096,"image":"rounds.exe","base":"0x140000000","size":"0x5000","sha256":"'"$(sha256sum <"$BIN/rounds.exe" | cut -d' ' -f1)"'"' \
+        '"file":"record-4100-2.bin",[^}]*"jumps":true,[^}]*"ended":"thread","complete":true'
+    trace 0 "$OUT/record-4100.bin" rcx
+    has "$OUT.trace" '^rcx = 0x3 at the end, last written by rounds.exe+0x1[0-9a-f]*  '
+    trace 2 "$OUT/record-4100-2.bin"
+    has "$OUT.trace" 'only has jumps'
+    trace 2 "$OUT/no_such_file.bin"
+    trace 2 "$OUT/kevlar.log"
+    tail -c +217 "$OUT/record-4100.bin" >"$OUT/old.bin"
+    trace 0 "$OUT/old.bin" rcx
+    has "$OUT.trace" 'is of an older KEVLAR' '^rcx = 0x3 at the end, last written by 0x140001'
+    tail -c +217 "$OUT/record-4100-2.bin" >"$OUT/old.bin"
+    trace 2 "$OUT/old.bin"
+    has "$OUT.trace" 'has no memory accesses'
+    head -c 900 "$OUT/record-4100.bin" >"$OUT/part.bin"
+    trace 0 "$OUT/part.bin"
+    has "$OUT.trace" 'has no end' '^rcx = ? at the end'
 }
 
 rm -rf "$OUT" "$OUT.log"
