@@ -377,3 +377,55 @@ two: mov eax, 3
     path.write_text(json.dumps(data), encoding="utf-8")
     feedback.main(["--read", "-o", str(out), str(p.path), str(path), hex(p.symbols["f"])])
     assert set(json.loads(out.read_text(encoding="utf-8"))["jumps"][hex(p.symbols["site"])]["targets"]) == {p.symbols["one"], p.symbols["two"]}
+
+
+COUNTED = function("f", """sub rsp, 0x28
+ call piece
+site: jmp rax
+one: mov eax, 5
+ add rsp, 0x28
+ ret
+two: lea rax, [rdx + 7]
+ add rsp, 0x28
+ ret""") + """
+.section .prot,"xr"
+piece: push rcx
+ push rdx
+ push r8
+ movzx eax, cx
+ lea r8, [rax + 1]
+ imul rax, r8
+ inc r8
+ imul rax, r8
+ xor edx, edx
+ mov r8d, 3
+ div r8
+ shl rdx, 12
+ lea rax, [rip + one]
+ lea r8, [rip + two]
+ test rcx, rcx
+ cmove rax, r8
+ add rax, rdx
+ {}
+ pop r8
+ pop rdx
+ pop rcx
+ ret
+"""
+
+
+@pytest.mark.parametrize("more, found", [("nop", True), ("add rax, r10", False), ("mov rax, [r10]", False)], ids=["a choice", "anything", "from memory"])
+def test_an_open_jump_is_tried(program, capsys, more, found):
+    """Whether rcx is 0 decides, and x * (x + 1) * (x + 2) % 3, which is always 0, and which the solver does not find out in time."""
+    p = program(COUNTED.format(more))
+    p.resolve("f")
+    path, out = p.directory / "f.json", p.directory / "out.json"
+    site, common = p.symbols["site"], ["--rounds", "0", "-o", str(out), str(p.path), str(path), hex(p.symbols["f"])]
+    assert feedback.still_open(p.image, path, p.symbols["f"]) == [site]
+    assert feedback.main(["--try", "40", "--stop-after", "2", *common]) == 1
+    data = json.loads(out.read_text())
+    if not found:
+        assert feedback.still_open(p.image, out, p.symbols["f"]) == [site] and "tried" not in capsys.readouterr().out
+        return
+    assert data["jumps"][hex(site)] == {"targets": sorted([p.symbols["one"], p.symbols["two"]]), "status": "partial"}  # it can still go elsewhere
+    assert {p.symbols["one"], p.symbols["two"]} <= {int(leader, 16) if isinstance(leader, str) else leader for leader in data["leaders"]}

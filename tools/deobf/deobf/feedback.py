@@ -23,6 +23,11 @@ came back to the function is taken as a call. Where a run contradicts what is pr
 not get through, this is mostly the fastest way to more of it; what no run went to stays unknown, and
 lift checks for it.
 
+--try N runs the code before each open jump, from the last call of a piece of the protector on, N times from made-up
+registers and what is known there, and adds the places that the jump went to: a piece computes
+where to go on from the few registers that it gets, out of the same places whatever these are. Some may be places that the function never
+goes to, as nothing says that the registers can be so.
+
 Without --read, no target rests on LLVM alone: lift compares the address of a "partial" jump with its targets, and
 where it is none of them calls @jump_unresolved, as before. Where LLVM proves that this cannot
 happen, the call is gone; where code found later adds a way into the jump with another target,
@@ -40,20 +45,25 @@ and 2 if a file cannot be read.
 import argparse
 import collections
 import json
+import random
 import re
 import sys
 import time
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import pefile
 
-from . import abi, analysis, check_jumps, conditions, lift, linear, locals, plugin, points, recorded
+from . import abi, analysis, check_jumps, conditions, lift, linear, locals, plugin, points, recorded, trace
 from . import read as reading
 from .image import Image
 from .resolver import Clock
-from .semantics import IMPORTS
+from .semantics import GENERAL, IMPORTS
 
 MOST = 16  # targets of one jump
+FEW = 4  # targets that a jump may show when what is before it is tried
+STARTS = 4  # places to try one from
+LONG = 20  # seconds of work for one jump
 CALL = 5  # bytes of a direct call, as that of a piece is
 NUMBER = re.compile(r"-?\d+$")
 OPERATIONS = {
@@ -267,6 +277,68 @@ def seen_in(run, size=None):
     return {**targets, **rets}, returned
 
 
+def tried(work):
+    """Where an open jump goes in runs from the blocks before it: {target: how often}, or {} if that is not a few places in the code."""
+    program, path, site, starts, runs = work
+    image, data = Image(program), json.loads(path.read_text(encoding="utf-8"))
+    resolver = analysis.load(image, path)
+    known, went, began = trace.Known(image, data), collections.Counter(), time.process_time()
+    for number in range(runs * len(starts)):
+        leader = starts[number % len(starts)]
+        facts = resolver.facts.get(leader)
+        while True:
+            rng = random.Random(f"{site} {number}")
+            state, seed = trace.start(rng)
+            if number % 4:  # what a piece decides by is often whether something is 0, or a status
+                state.update({r: rng.choice((0, 0, 1, 2, rng.randrange(256), rng.getrandbits(32), 2**31, 2**32 - 1, 2**64 - 1)) for r in GENERAL if rng.random() < 0.6})
+            memory = trace.RunMemory(image, seed)
+            if facts is not None:
+                state.update({r: v for r, v in facts.registers if r in state})
+                if facts.rsp is not None:
+                    memory.fixed.update({state["rsp"] + offset - facts.rsp: byte for offset, byte in facts.stack})
+            run = trace.Run(known, state, memory, number)
+            if run.go(leader).end != "again":
+                break
+        went.update(run.targets.get(site, {}))
+        if time.process_time() - began > LONG:
+            break
+    return dict(went) if len(went) <= FEW and all(isinstance(t, int) and image.is_code(t) for t in went) else {}
+
+
+def before(resolver, leader):
+    """The blocks with the last calls of pieces before a block, that it comes after or is in the piece of."""
+    back = collections.defaultdict(set)
+    for block in resolver.blocks:
+        for to in resolver.successors(block):
+            back[to].add(block)
+    for at, block in resolver.blocks.items():
+        if block.kind == "chunk":
+            back[block.site + CALL].add(at)
+    found, seen, todo = [], set(), collections.deque([leader])
+    while todo and len(found) < STARTS:
+        for at in sorted(back[todo.popleft()] - seen):
+            seen.add(at)
+            if resolver.blocks[at].kind == "chunk":
+                found.append(at)
+            else:
+                todo.append(at)
+    return found[:STARTS]
+
+
+def try_open(program, path, runs, jobs):
+    """{site: {target: how often}} of the open jumps of a file, where runs of what is before them come to a few places."""
+    data, resolver = json.loads(path.read_text(encoding="utf-8")), analysis.load(Image(program), path)
+    work = []
+    for leader, block in sorted(resolver.blocks.items()):
+        jump = data["jumps"].get(hex(block.site), {})
+        if block.kind == "jump" and not jump.get("targets") and jump.get("status") not in ("proven", "returns", "import", "pointer") and (starts := before(resolver, leader)):
+            work.append((program, path, block.site, starts, runs))
+    if jobs == 1 or len(work) < 2:
+        return {item[2]: found for item in work if (found := tried(item))}
+    with ProcessPoolExecutor(jobs) as pool:
+        return {item[2]: found for item, found in zip(work, pool.map(tried, work)) if found}
+
+
 def to_add(data, runs):
     """(targets of open jumps, jumps that are calls, what contradicts a proof) that runs show, for go_on()."""
     found, called, wrong = {}, {}, {}
@@ -301,6 +373,7 @@ def main(argv=None):
     parser.add_argument("--read", action="store_true", help="find them in what read makes of the function: good for reading only")
     parser.add_argument("--names", type=Path, action="append", default=[], metavar="FILE", help="names of functions and globals, as for read; repeatable")
     parser.add_argument("--ran", type=Path, action="append", default=[], metavar="RUN", help="also take the targets that a run went to: a file of trace, or the output of a KEVLAR run with --record; repeatable")
+    parser.add_argument("--try", dest="tries", type=int, metavar="N", help="also take the targets that open jumps go to in N runs of what is before them, from made-up registers: some may never be taken")
     parser.add_argument("--rounds", type=int, default=10, help="of lifting and going on, at most (10)")
     parser.add_argument("--stop-after", type=float, metavar="S", help="let resolve go on for S seconds at most each time")
     parser.add_argument("--callee-patience", type=float, metavar="S", help="as for resolve")
@@ -323,6 +396,14 @@ def main(argv=None):
                 print(f"{added} new blocks from the runs", flush=True)
             for site, targets in to_add(json.loads(args.output.read_text(encoding="utf-8")), runs)[2].items():
                 print(f"{site:#x} went to {' '.join(map(hex, sorted(targets)))}, but is proven not to, by the ways to it that are known (there can be others, and other functions can use the same code)")
+        new = None
+        while args.tries and new != 0:
+            if not (found := try_open(args.driver, args.output, args.tries, args.jobs)):
+                break
+            for site, went in sorted(found.items()):
+                print(f"tried: {site:#x} goes to {', '.join(f'{t:#x} ({n}x)' for t, n in sorted(went.items()))}")
+            new = go_on(image, args.output, {site: sorted(went) for site, went in found.items()}, args.output, args.jobs, None, args.stop_after, args.callee_patience, runs)
+            print(f"{new} new blocks from what was tried", flush=True)
         for number in range(1, args.rounds + 1):
             left, blocks, failed, called, tried = look_reading(image, args.output, args.rva, names) if args.read else (*look(image, args.output, args.rva), {}, set())
             data = json.loads(args.output.read_text(encoding="utf-8"))

@@ -536,6 +536,19 @@ kevlar --config scenario.conf --record "0x958c 0xffffff0" --out run driver.sys  
 mise exec -- python -m deobf feedback --ran run --stop-after 300 -o more.json driver.sys jumps.json 0x958c
 ```
 
+`--try N` makes such runs itself, short ones: of what is before each open jump, from the last call of a piece of the protector on,
+N times from made-up registers and what `resolve` knows there. A piece computes where the
+function goes on with arithmetic that no solver gets through in time, but out of the same one or two places
+whatever it gets. If the jump goes to up to four places in the code, these are its targets, and it goes
+on with the jumps behind. In the main loop of a service, that settled all 20 open jumps, and the six
+of them that recorded runs had come to went to the same places there; of 44 open jumps of 16 functions of `driver.sys`, it settled 6. No
+run may ever take one of the targets, as nothing says that the registers can be so, and one that needs a
+rare value can be missing. The jumps stay `partial`.
+
+```sh
+mise exec -- python -m deobf feedback --try 60 --rounds 0 --jobs 4 --stop-after 300 -o more.json driver.sys jumps.json 0x958c
+```
+
 A jump that is open in the file, but that nothing in the optimized lift leads to, is told apart from the
 others: what leads there is presumed not to happen, or is lost. `--stop-after` and `--callee-patience` are as for `resolve`.
 
