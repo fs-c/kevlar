@@ -57,16 +57,16 @@ def sample(name, entry):
     return path
 
 
-def run(code, limit, *arguments):
-    """(exit code or None after limit seconds, output, seconds) of a command of deobf."""
+def run(code, limit, *arguments, apart=False):
+    """(exit code or None after limit seconds, output, seconds) of a command of deobf. apart: to leave out what it says on stderr, if there is more."""
     environment = {**os.environ, "PYTHONPATH": str(code), "PYTHONDONTWRITEBYTECODE": "1"}
     started = time.time()
     try:
         done = subprocess.run([sys.executable, "-m", "deobf", *map(str, arguments)], env=environment, cwd=code,
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=limit)
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE if apart else subprocess.STDOUT, text=True, timeout=limit)
     except subprocess.TimeoutExpired:
         return None, "", limit
-    return done.returncode, done.stdout, time.time() - started
+    return done.returncode, done.stdout or done.stderr or "", time.time() - started
 
 
 def look_at(code, path, rva, limit, lift_jobs, reads=False):
@@ -99,8 +99,8 @@ def trace(code, path, jumps, rva, out):
     status, text, _ = run(code, 120, "trace", "--runs", "100", "--seconds", "20", "-o", out, path, jumps, rva)
     if status not in (0, 3):  # 3: no run returned, or the function is not in the file
         return {"wrong": [], "ran": 0, "failed": text.strip().splitlines()[-1:]}
-    status, text, _ = run(code, 60, "check-jumps", "compare", "--json", jumps, out)
-    if status not in (0, 1, 4):
+    status, text, _ = run(code, 60, "check-jumps", "compare", "--json", jumps, out, apart=True)
+    if status not in (0, 1, 3, 4):  # 3: some that ran are open. Where they were not, compare says that they are lost
         return {"wrong": [], "ran": 0, "failed": text.strip().splitlines()[-1:]}
     said = json.loads(text) if status != 4 else {"wrong_targets": [], "wrong_one_way": []}  # 4: nothing ran that could be compared
     return {"wrong": sorted(w["site"] for w in said["wrong_targets"] + said["wrong_one_way"]), "ran": len(json.loads(out.read_text(encoding="utf-8"))["targets"])}

@@ -2,6 +2,7 @@
 
 import json
 
+import baseline
 import pytest
 from support import function
 
@@ -114,3 +115,20 @@ def test_machine_status_word_is_that_of_windows(program):
     p = program(function("f", "smsw eax\n test eax, 0x80000000\nsite:\n je never\n xor eax, eax\n ret\nnever:\n ud2"))
     seen, _ = runs(p, "f", count=5)
     assert seen["ends"] == {"returned": 5} and len(seen["sides"][p.symbols["site"]]) == 1
+
+
+def test_the_baseline_takes_open_jumps_that_ran_as_a_result(program):
+    """check-jumps has an exit code of its own for them, and the baseline said that the function was lost. A jump that was proven and is open now is."""
+    p = program(function("f", "test ecx, ecx\n je 1f\n lea rax, [rip + 2f]\nsettled: jmp rax\n1: mov rax, [rdx]\nopen: jmp rax\n2: mov eax, 1\n ret"))
+    p.resolve("f")
+    traced = baseline.trace(baseline.ROOT, p.path, p.jumps, hex(p.symbols["f"]), p.directory / "run.json")
+    assert not traced["wrong"] and traced["ran"] and "failed" not in traced, traced
+    settled = hex(p.symbols["settled"])
+
+    def record(status, traced):
+        return {"functions": {"f": baseline.merge([{"finished": True, "seconds": 1, "sites": {settled: [status, []]}, "one_way": {}, "lift": {"exit": 0, "differ": []}, "trace": traced}])}}
+
+    before = record("proven", {"wrong": [], "ran": 2})
+    assert not baseline.compare(before, record("proven", traced))
+    for now in record("partial", traced), record("proven", {"wrong": [], "ran": 0, "failed": ["why"]}):
+        assert [what for what, *_ in baseline.compare(before, now)] == ["lost"]
