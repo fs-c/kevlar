@@ -5,6 +5,7 @@ Tests marked as thorough run with --thorough, or where a test is named (FILE::TE
 to nothing that the others do not. See test_obfuscated.py for how they were chosen."""
 
 import os
+import signal
 import sys
 from pathlib import Path
 
@@ -20,6 +21,7 @@ def pytest_addoption(parser):
 
 def pytest_configure(config):
     config.addinivalue_line("markers", "thorough: takes long, and reaches next to nothing that the others do not")
+    signal.signal(signal.SIGINT, signal.default_int_handler)  # what a script starts with & ignores it, and so would all that the tests start
 
 
 def pytest_sessionstart():
