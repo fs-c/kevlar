@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
-"""Compares the documents with KEVLAR and with the repository.
+"""Compares the documents with KEVLAR, deobf and the repository.
 
 An option that a document names has to be in the --help of its command, a link or a path has to lead to something, and a list
-of files, members, kinds or directories has to have what KEVLAR has. From the environment: KEVLAR and PROVENANCE, the programs;
+of files, members, kinds, modules or directories has to have what the tools have. From the environment: KEVLAR and PROVENANCE, the programs;
 BIN, the directory with the test drivers and programs; MODULES; ROOT, the repository; OUT, a directory for the outputs.
 
-A document says which command an option belongs to by writing both: `pytest --thorough`. An option alone is one of KEVLAR.
+A document says which command an option belongs to by writing both: `pytest --thorough`. An option alone is one of KEVLAR, or
+in the documents of deobf one that any of its commands has; there, `read --names` is short for `deobf read --names`.
+
+Of deobf, this only loads what needs no packages, and reads the options and tools of the other commands off their code.
 """
+import ast
 import json
 import os
 import re
@@ -19,9 +23,14 @@ from pathlib import Path
 
 KEVLAR, PROVENANCE = os.environ["KEVLAR"], os.environ["PROVENANCE"]
 ROOT, BIN, OUT = (Path(os.environ[name]).resolve() for name in ("ROOT", "BIN", "OUT"))
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(ROOT / "deobf"))
 
-# The documents, where * also stands for directories. To add those of deobf, name them here, and its command in COMMANDS.
-DOCUMENTS = ["[A-Z]*.md", "docs/*.md", "kevlar/*.md"]
+from deobf import __main__ as deobf  # noqa: E402
+from deobf import cli, jumps  # noqa: E402
+
+# The documents, where * also stands for directories.
+DOCUMENTS = ["[A-Z]*.md", "docs/*.md", "kevlar/*.md", "deobf/*.md"]
 # How to get the help of each command whose options are checked, by the name of its file.
 COMMANDS = {
     "kevlar": [KEVLAR, "--help"],
@@ -30,9 +39,9 @@ COMMANDS = {
 }
 # Commands that are not of this repository, and those that run the command after them.
 OTHERS = {"cmake", "ctest", "mise", "pytest", "clang-format", "clang-tidy"}
-RUNNERS = {"python", "python3", "sh"}
-# Directories in paths that are not of the repository: those of a run, of a build, and of Windows.
-ELSEWHERE = {"build", "kevlar-out", "vfs", "vreg", "image", "threads", "en-US", ""}
+RUNNERS = {"python", "python3", "sh", "uv", "run"}
+# Directories in paths that are not of the repository: those of a run, of a build, of Windows, and what is made in deobf/.
+ELSEWHERE = {"build", "kevlar-out", "vfs", "vreg", "image", "threads", "en-US", "lib", ".venv", "baselines", "speed", ""}
 # A name with one of these endings is a file of the repository, also without a directory.
 SOURCES = {".py", ".sh", ".c", ".h", ".cpp", ".cmake", ".def", ".md", ".patch", ".toml"}
 
@@ -47,8 +56,27 @@ def options_in(text):
     return set(re.findall(r"(?<![\w-])--[a-z][a-z0-9-]*", text))
 
 
+def options_of_code(path):
+    """The options that a Python program adds to its parser."""
+    calls = (node for node in ast.walk(ast.parse(path.read_text())) if isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "add_argument")
+    return {word.value for call in calls for word in call.args if isinstance(word, ast.Constant) and word.value.startswith("--")} | {"--help"}
+
+
+def module_of(command):
+    return ROOT / f"deobf/deobf/{deobf.COMMANDS[command]}.py"
+
+
 def help_of(command, known={}):
-    if command not in known:
+    """The options of a command: of one in COMMANDS, of a program of deobf by its path, or of `deobf` and `deobf COMMAND`."""
+    if command in known:
+        return known[command]
+    if isinstance(command, Path):
+        known[command] = options_of_code(command)
+    elif command == "deobf":
+        known[command] = {"--help", deobf.NO_CACHE}
+    elif command.startswith("deobf "):
+        known[command] = options_of_code(module_of(command.removeprefix("deobf "))) | {deobf.NO_CACHE}
+    else:
         result = subprocess.run(COMMANDS[command], capture_output=True, text=True, timeout=60)
         known[command] = options_in(result.stdout + result.stderr) | {"--help"}
     return known[command]
@@ -59,7 +87,8 @@ class Document:
 
     def __init__(self, path):
         self.path, self.name = path, path.relative_to(ROOT).as_posix()
-        self.blocks, self.spans, self.links, self.anchors, self.tables = [], [], [], set(), {}
+        self.of_deobf = self.name.startswith("deobf/")
+        self.blocks, self.spans, self.links, self.anchors, self.tables, self.rows = [], [], [], set(), {}, {}
         block, heading = None, ""
         for number, line in enumerate(path.read_text().splitlines(), 1):
             if line.startswith("```"):
@@ -73,7 +102,8 @@ class Document:
                     heading = line.lstrip("#").strip()
                     self.anchors.add(re.sub(r"[^\w\- ]", "", heading.lower()).replace(" ", "-"))
                 if line.startswith("|"):
-                    self.tables.setdefault(heading, []).append(re.split(r"(?<!\\)\|", line)[1])
+                    self.rows.setdefault(heading, []).append(re.split(r"(?<!\\)\|", line)[1:-1])
+                    self.tables.setdefault(heading, []).append(self.rows[heading][-1][0])
                 self.spans += [(number, span) for span in re.findall(r"`([^`]+)`", line)]
                 self.links += [(number, link) for link in re.findall(r"\]\(([^)]+)\)", line)]
 
@@ -82,7 +112,20 @@ class Document:
         return {span for cell in self.tables.get(heading, []) for span in re.findall(r"`([^`]+)`", cell)}
 
 
-def check_commands(where, text):
+def command_in(words, of_deobf):
+    """The command that the options among these words belong to: a key of COMMANDS, what help_of() takes for one of deobf, or its name."""
+    names = [word for word in words if not word.startswith("-") and Path(word).name not in RUNNERS]
+    if words[0].startswith("-"):
+        return None
+    name = Path(names[0]).name if names else ""
+    if name == "deobf" or of_deobf and name in deobf.COMMANDS:
+        command = next((word for word in names[name == "deobf":] if word in deobf.COMMANDS), None)
+        return f"deobf {command}" if command else "deobf"
+    program = next((path for place in (ROOT / "deobf", ROOT / "deobf/tests") if (path := place / name).suffix == ".py" and path.exists()), None)
+    return program or name
+
+
+def check_commands(where, text, of_deobf):
     """The options in a line of commands, or in a code span."""
     for part in re.split(r"&&|\|\||\||;", text):
         try:
@@ -92,19 +135,25 @@ def check_commands(where, text):
         options = [word.split("=")[0] for word in words if re.match(r"--[a-z]", word)]
         if not options:
             continue
-        command = "kevlar" if words[0] == options[0] else next(
-            (Path(word).name for word in words if not word.startswith("-") and Path(word).name not in RUNNERS), "")
-        if command in COMMANDS:
-            for option in options:
-                if option not in help_of(command):
-                    mistake(where, f"{command} has no option {option}")
-        elif command not in OTHERS:
+        command = command_in(words, of_deobf)
+        if command is None and of_deobf:
+            known, command = set().union(*(help_of(f"deobf {name}") for name in deobf.COMMANDS)), "deobf"
+        elif command in OTHERS:
+            continue
+        elif command is None or command in COMMANDS or isinstance(command, Path) or command.split()[:1] == ["deobf"]:
+            command = command or "kevlar"
+            known = help_of(command)
+        else:
             mistake(where, f"which command do the options belong to: {part.strip()}")
+            continue
+        for option in options:
+            if option not in known:
+                mistake(where, f"{command.name if isinstance(command, Path) else command} has no option {option}")
 
 
 def check_options(document):
     for number, text in document.spans:
-        check_commands(f"{document.name}:{number}", text)
+        check_commands(f"{document.name}:{number}", text, document.of_deobf)
     for start, language, lines in document.blocks:
         if language == "conf":
             for number, line in enumerate(lines, start + 1):
@@ -115,7 +164,7 @@ def check_options(document):
         until = None
         for number, line in enumerate(lines, start + 1):
             if until is None:
-                check_commands(f"{document.name}:{number}", line)
+                check_commands(f"{document.name}:{number}", line, document.of_deobf)
                 here = re.search(r"<<'?(\w+)'?", line)
                 until = here and here[1]
             elif line == until:
@@ -123,8 +172,8 @@ def check_options(document):
 
 
 def exists(document, path):
-    """Paths are relative to the document, to the repository, or to the sources of KEVLAR."""
-    places = [document.path.parent, ROOT, ROOT / "kevlar", ROOT / "kevlar/src"]
+    """Paths are relative to the document, to the repository, to the sources of KEVLAR, or to deobf."""
+    places = [document.path.parent, ROOT, ROOT / "kevlar", ROOT / "kevlar/src", ROOT / "deobf"]
     return any(any(place.glob(path)) if "*" in path else (place / path).exists() for place in places)
 
 
@@ -140,7 +189,7 @@ def check_paths(document, anchors, names):
         elif anchor and anchor not in anchors.get(target, {anchor}):
             mistake(where, f"there is no heading for the link {link}")
     spans = document.spans + [(number, word) for number, language, lines in document.blocks if language == "sh"
-                              for line in lines for word in line.split()]
+                              for line in lines for word in re.sub(r" -o \S+", "", line).split()]  # -o: a file that is made
     for number, span in spans:
         if not re.fullmatch(r"[\w.*/-]+", span) or span.startswith("-"):
             continue
@@ -209,8 +258,34 @@ def check_lists(documents):
             {path.relative_to(ROOT).as_posix() for path in (ROOT / "kevlar/src").iterdir() if path.is_dir()})
 
 
+def check_deobf(documents):
+    readme, design = documents["deobf/README.md"], documents["deobf/DESIGN.md"]
+    spans = {words[0] for _, span in readme.spans if (words := span.removeprefix("deobf ").split())}
+    compare(f"{readme.name}, commands", spans & set(deobf.COMMANDS), set(deobf.COMMANDS))
+    bases = re.findall(r"`(\w+)`", "".join(readme.tables.get("What can be relied on", [])))
+    if bases != list(jumps.BASES):
+        mistake(readme.name, f"the bases are {', '.join(jumps.BASES)}, in this order")
+    codes = lambda text, end: {code for found in re.findall(rf"^ *(\d+(?:, \d+)*){end}", text, re.MULTILINE) for code in found.split(", ")}
+    compare(f"{readme.name}, exit codes", codes("\n".join(readme.tables.get("Exit codes", [])), " *$"), codes(cli.EXIT_CODES, "  "))
+    compare(f"{design.name}, modules", {name for _, *cells in design.rows.get("The parts", []) for name in re.findall(r"`(\w+)`", "".join(cells))},
+            {path.stem for path in (ROOT / "deobf/deobf").glob("*.py") if not path.stem.startswith("__")})
+
+    # What each command needs, by its calls of plugin.need(). What only some of its work needs comes after an "also".
+    listed, needed = {}, {}
+    for commands, tools, a_pass in readme.rows.get("Setup", [])[2:]:
+        for command in re.findall(r"`([\w-]+)", commands):
+            listed.setdefault(command, set()).update(re.findall(r"`(\w[\w.-]*)`", re.sub(r"also `.*?`|but for `.*?`", "", tools)), {"a pass"} if a_pass.strip() else ())
+    every = re.search(r"^TOOLS = \((.*?)\)", module_of("check-lift").read_text(), re.MULTILINE)[1]
+    for command in deobf.COMMANDS:
+        for call in re.findall(r"plugin\.need\((.*)\)$", module_of(command).read_text(), re.MULTILINE):
+            needed.setdefault(command, set()).update(re.findall(r'"([\w.-]+)"', call.replace("TOOLS", every)), {"a pass"} if re.search(r"plugin\.(SINKS|ORIGINS)", call) else ())
+    compare(f"{readme.name}, what the commands need", {f"{command}: {tool}" for command, tools in listed.items() for tool in tools},
+            {f"{command}: {tool}" for command, tools in needed.items() for tool in tools})
+
+
 def source_files():
     """The files of the repository, without those that are built, private or hidden."""
+    yield ROOT / "deobf/samples/README.md"
     for top, directories, files in os.walk(ROOT):
         directories[:] = [name for name in directories if not name.startswith((".", "build", "samples"))]
         yield from (Path(top) / name for name in files)
@@ -226,6 +301,7 @@ def main():
         check_options(document)
         check_paths(document, anchors, names)
     check_lists(documents)
+    check_deobf(documents)
     for text in mistakes:
         print(text)
     print(f"{len(documents)} documents, {len(mistakes)} mistake(s)")
