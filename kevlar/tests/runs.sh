@@ -1,7 +1,7 @@
 #!/bin/sh
 # Runs of kevlar that end in other ways than by themselves, see kevlar_add_run_test() in CMakeLists.txt. The argument is one
 # of the functions below. From the environment: KEVLAR, PROVENANCE, MODULES, BIN with the test drivers and programs, ROOT with the
-# documents, and OUT, a directory for the outputs.
+# documents, CMAKE, and OUT, a directory for the outputs.
 
 fail() {
     echo "FAILED: $*" >&2
@@ -207,6 +207,28 @@ refused() {
     refuse '--record: rounds.exe does not export None' --record "rounds.exe!None 0x10" --program "$program"
     refuse '--record: rounds.exe does not export None' --record "rounds.exe!Round rounds.exe!None" --program "$program"
     refuse 'cannot load .*basic.sys: the driver does not export None (--at None log)' --at "None log" "$driver"
+}
+
+# A build says whether its sources are those of the commit, new files included.
+version() {
+    mkdir -p "$OUT/repository/kevlar"
+    script="$ROOT/kevlar/cmake/Version.cmake"
+    cd "$OUT/repository" || fail "there is no repository"
+    git init -q . 2>/dev/null || exit 77
+    make() { "$CMAKE" -DGIT=git "-DSOURCE_DIR=$PWD/kevlar" -DVERSION=1 "-DOUTPUT=$OUT/version.cpp" -P "$script"; }
+    echo a >kevlar/a.cpp
+    git add kevlar
+    git -c user.name=test -c user.email=test@localhost -c commit.gpgsign=false commit -q -m test || exit 77
+    echo b >elsewhere.cpp
+    make
+    has "$OUT/version.cpp" "$(git rev-parse HEAD)" 'kChangedSinceCommit = false'
+    echo b >kevlar/b.cpp
+    make
+    has "$OUT/version.cpp" 'kChangedSinceCommit = true'
+    rm kevlar/b.cpp
+    echo b >kevlar/a.cpp
+    make
+    has "$OUT/version.cpp" 'kChangedSinceCommit = true'
 }
 
 # Lines of --program-pointers that are of no use are told.

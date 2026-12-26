@@ -7,8 +7,10 @@ if(GIT)
   execute_process(COMMAND "${GIT}" rev-parse HEAD WORKING_DIRECTORY "${SOURCE_DIR}"
     OUTPUT_VARIABLE Commit RESULT_VARIABLE Result OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
   if(Result EQUAL 0)
-    execute_process(COMMAND "${GIT}" diff --quiet HEAD -- . WORKING_DIRECTORY "${SOURCE_DIR}" RESULT_VARIABLE Result ERROR_QUIET)
-    if(NOT Result EQUAL 0)
+    # New files count too: the build compiles all that are there.
+    execute_process(COMMAND "${GIT}" status --porcelain -- . WORKING_DIRECTORY "${SOURCE_DIR}"
+      OUTPUT_VARIABLE Changes RESULT_VARIABLE Result ERROR_QUIET)
+    if(Changes OR NOT Result EQUAL 0)
       set(Changed true)
     endif()
   else()
