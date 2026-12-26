@@ -144,7 +144,7 @@ class FrameMemory(trace.RunMemory):
 
 def fills(run, name, given):
     """Does what a callee does that fills memory; the others do nothing."""
-    if name not in ("memcpy", "memmove", "memset") or not 0 < given[2] <= LARGEST:
+    if name not in ("memcpy", "memmove", "memset") or len(given) < 3 or not 0 < given[2] <= LARGEST:
         return
     to, source, size = given[:3]
     data = bytes([source & 0xFF]) * size if name == "memset" else bytes(run.memory.read(run.uc, source + n) for n in range(size))

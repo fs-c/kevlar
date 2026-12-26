@@ -52,6 +52,7 @@ class Image:
         ]
         # Sections that are empty in the file are there to be filled when the program runs.
         self.helpers_found = None
+        self.led_found = None
         self.empty = [range(s.VirtualAddress, s.VirtualAddress + s.Misc_VirtualSize) for s in pe.sections if s.SizeOfRawData == 0]
         self.imports = self.find_imports(pe, Path(f"{path}.pointers.tsv"))
         self.cs = Cs(CS_ARCH_X86, CS_MODE_64)
@@ -138,6 +139,19 @@ class Image:
 
     def is_code(self, rva):
         return bool(self.flags(rva) & 0x20000000)
+
+    def led_to(self):
+        """The RVAs outside the first section of code that a direct call or jump in that leads to: where the
+        protector moved functions to, and what these call from there; not what only moved code calls."""
+        if self.led_found is None:
+            low, high = next(((low, high) for low, high, flags in self.sections if flags & 0x20000000), (0, 0))
+            code, found = self.data[low:high], set()
+            for m in re.finditer(rb"(?=[\xe8\xe9](.{4}))", code, re.S):
+                to = low + m.start() + 5 + struct.unpack("<i", m[1])[0]
+                if self.is_code(to) and not low <= to < high:
+                    found.add(to)
+            self.led_found = frozenset(found)
+        return self.led_found
 
     def helpers(self):
         """The functions in the first section of code that .pdata does not list, as they change neither

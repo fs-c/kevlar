@@ -675,7 +675,8 @@ def fetch(image, driver, resolver, directory, given=()):
             found = analysis.load(image, file)
             insns = [insn for leader in found.blocks for insn in found.block(leader).insns]
             if not any(insn.mnemonic == "pop" and insn.ops in set(GENERAL) - set(CALLEE_SAVED) or SAVED_VECTOR.fullmatch(f"{insn.mnemonic} {insn.ops}") for insn in insns):
-                continue  # a function: no compiler restores what callees may change
+                if rva in image.led_to():
+                    continue  # a function: no compiler restores what callees may change
             searched = directory / f"piece-{rva:x}.points.json"  # without, its opaque predicates would show in what calls it
             if not searched.exists():
                 with contextlib.redirect_stdout(io.StringIO()):

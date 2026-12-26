@@ -1867,3 +1867,32 @@ elsewhere:
 """
     assert "%is = icmp eq i64 %to, 5396589781" in junk.tests(ir, "f", {})[0]
     assert "%is = icmp eq i64 %to, 5396589781" not in junk.tests(ir.replace("(i64 %to, i64 4096", "(i64 %rcx, i64 4096"), "f", {})[0]
+
+
+def test_a_piece_that_sets_registers_for_what_calls_it(program, tmp_path):
+    """From 0x12b1c, 0x2721dee: it restores no register that callees may change, as a function, but only moved code calls it."""
+    p = program(function("f", "jmp moved") + function("g", "sub rsp, 0x28\n call body\n add rsp, 0x28\n ret") + """
+.section .prot,"xr"
+moved: push rbx
+ sub rsp, 0x20
+ call piece
+ mov rax, rbx
+ call body
+ add rax, rbx
+ add rsp, 0x20
+ pop rbx
+ ret
+piece: push rsi
+ mov rsi, rcx
+ lea rbx, [rsi + rsi * 2]
+ pop rsi
+ ret
+body: push rsi
+ mov rsi, rcx
+ lea rax, [rsi + 9]
+ pop rsi
+ ret
+""")
+    p.resolve("f")
+    files = read.fetch(p.image, p.path, analysis.load(p.image, p.jumps), tmp_path / "pieces")
+    assert [f.name for f in files] == [f"piece-{p.symbols['piece']:x}.points.json"]
