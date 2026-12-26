@@ -180,8 +180,10 @@ crashed() {
     expect 0 "$BIN/basic.sys"
 }
 
-# A timeout, with a client that still runs, is a problem too.
+# A timeout is a problem if something is not done that was asked for, but not if a program just goes on.
 timed_out() {
+    expect 0 --timeout 2 --strict --accept-gap "missing *" --program "$BIN/family.exe" --program-args waiting
+    has "$OUT/summary.json" '"end":"timeout","exit_code":0' '"problems":\[\]' '"ended":false'
     expect 0 --timeout 1 --client 'sleep 3' "$BIN/basic.sys"
     has "$OUT/summary.json" '"end":"timeout"' '"kind":"timeout","text":"after 1 s' '"client":{[^}]*"exit_code":null}'
 }

@@ -245,7 +245,9 @@ static Summary::Result RunGuest(const Options& Options, std::vector<Scenario::St
         double Elapsed = SecondsSince(Start);
         if (Options.TimeoutSeconds && Elapsed >= Options.TimeoutSeconds) {
             auto Text = "after " + std::to_string(Options.TimeoutSeconds) + " s" + Running;
-            Problems::Report("timeout", Text);
+            // The usual end of drivers and services that never end by themselves.
+            if (State->Returned && !StartingPrograms && Scenario::Finished()) Logger::Log("{CYN}The time is up: %s{RESET}\n", Text.c_str());
+            else Problems::Report("timeout", Text);
             Result.End = "timeout";
             break;
         }
