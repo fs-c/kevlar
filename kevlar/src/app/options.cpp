@@ -174,6 +174,8 @@ static const std::vector<OptionSpec>& Specs() {
             [](Options& O, const std::string&) { return O.DumpImage = true; } },
         { "--diag", nullptr, "log calls, reads of kernel structures, registers at exceptions and the last instructions before a failure (very slow)",
             [](Options& O, const std::string&) { return O.Diagnostics = true; } },
+        { "--strict", nullptr, "exit with 4 if there is anything in the list of problems that ends the log (\"problems\" in summary.json)",
+            [](Options& O, const std::string&) { return O.Strict = true; } },
         { "--help", nullptr, "show this text", [](Options& O, const std::string&) { return O.Help = true; } },
     };
     return kSpecs;

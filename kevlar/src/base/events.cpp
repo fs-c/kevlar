@@ -1,6 +1,9 @@
 #include "base/events.h"
 
+#include "base/problems.h"
+
 #include <atomic>
+#include <cerrno>
 #include <cstdio>
 #include <mutex>
 
@@ -8,6 +11,8 @@ namespace {
 
 std::mutex Lock;
 FILE* File = nullptr;
+std::string FilePath;
+int WriteError = 0; // errno of the first one
 std::atomic<bool> IsOpen = false;
 std::atomic<uint64_t> Sequence = 0;
 std::atomic<int64_t (*)()> Clock = nullptr;
@@ -25,6 +30,7 @@ bool Events::Open(const std::string& Path) {
     std::lock_guard Guard(Lock);
     if (File) fclose(File);
     File = fopen(Path.c_str(), "w");
+    FilePath = Path;
     IsOpen = File != nullptr;
     return IsOpen;
 }
@@ -34,8 +40,12 @@ bool Events::Enabled() { return IsOpen; }
 void Events::Close() {
     std::lock_guard Guard(Lock);
     IsOpen = false;
-    if (File) fclose(File);
+    if (!File) return;
+    bool Closed = fclose(File) == 0;
+    if (WriteError) errno = WriteError;
+    if (!Closed || WriteError) Problems::AddOutput(FilePath);
     File = nullptr;
+    WriteError = 0;
 }
 
 void Events::SetClock(int64_t (*Microseconds)()) { Clock = Microseconds; }
@@ -57,7 +67,7 @@ void Events::Emit(const char* Kind, const Json::Object& Members) {
     }
     Line += '\n';
     std::lock_guard Guard(Lock);
-    if (File) fwrite(Line.data(), 1, Line.size(), File);
+    if (File && fwrite(Line.data(), 1, Line.size(), File) != Line.size() && !WriteError) WriteError = errno;
 }
 
 Events::Capture::Capture() : Outer_(ActiveCapture) { ActiveCapture = this; }

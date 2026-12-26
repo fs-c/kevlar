@@ -1,7 +1,9 @@
 #include "engine/coverage.h"
 
+#include "base/files.h"
 #include "base/json.h"
 #include "base/logger.h"
+#include "base/problems.h"
 #include "engine/clock.h"
 #include "engine/engine.h"
 #include "engine/memory.h"
@@ -273,7 +275,8 @@ bool WriteDrcov(const std::string& Path, const Image& Of, const std::map<uint64_
         fwrite(&Size, 2, 1, File);
         fwrite(&Module, 2, 1, File);
     }
-    return fclose(File) == 0;
+    bool Failed = ferror(File);
+    return fclose(File) == 0 && !Failed;
 }
 
 // Whether code at Address ran: as the start of a block or inside one.
@@ -501,13 +504,8 @@ std::string Coverage::Write(
         .Add("frontier", Json::Array(FrontierItems))
         .Add("outside_images", Json::Array(Outside));
     std::string Path = Directory + "/" + Of.File, JsonPath = Path + ".json";
-    bool Written = false;
-    if (FILE* File = fopen(JsonPath.c_str(), "w")) {
-        auto Text = Details.Str() + "\n";
-        Written = fwrite(Text.data(), 1, Text.size(), File) == Text.size();
-        Written = fclose(File) == 0 && Written;
-    }
-    if (!Written || !WriteDrcov(Path + ".drcov", Of, Blocks)) Logger::Log("{RED}Cannot write the coverage files in %s{RESET}\n", Directory.c_str());
+    if (!WriteWholeFile(JsonPath, Details.Str() + "\n")) Problems::AddOutput(JsonPath);
+    if (!WriteDrcov(Path + ".drcov", Of, Blocks)) Problems::AddOutput(Path + ".drcov");
 
     Logger::Log("{CYN}Coverage: %llu of %zu functions, %llu blocks, 0x%llx bytes of %s code, %zu conditional jumps that went "
                 "one way only (%s.json; %s.drcov for Lighthouse){RESET}\n",

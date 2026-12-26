@@ -4,6 +4,7 @@
 #include "base/events.h"
 #include "base/json.h"
 #include "base/logger.h"
+#include "base/problems.h"
 #include "engine/clock.h"
 #include "engine/engine.h"
 #include "engine/memory.h"
@@ -22,6 +23,7 @@
 #include <cerrno>
 #include <cmath>
 #include <charconv>
+#include <chrono>
 #include <csignal>
 #include <fcntl.h>
 #include <fstream>
@@ -29,8 +31,10 @@
 #include <set>
 #include <spawn.h>
 #include <sstream>
+#include <sys/wait.h>
 #include <thread>
 #include <unistd.h>
+#include <utility>
 
 namespace {
 
@@ -167,10 +171,15 @@ std::string CheckStep(const Scenario::Step& Step) {
 std::mutex ResultLock;
 std::vector<std::string> Results;
 std::atomic<bool> Done = true, ClientDone = true;
-int64_t StartTime = 0; // when DriverEntry returned
-std::mutex StepLock;   // steps run one at a time
-std::mutex ClientLock; // for writing to the client
-int ToClient = -1;     // the client's standard input
+std::atomic<bool> Ending = false; // the run is over: no more steps
+std::atomic<size_t> StepsLeft = 0;
+int64_t StartTime = 0;           // when DriverEntry returned
+std::mutex StepLock;             // steps run one at a time
+std::mutex ClientLock;           // for all about the client
+int ToClient = -1;               // its standard input
+std::string Client;              // the command; empty: there is none
+pid_t ClientPid = 0;             // 0: it did not start, or its end is known
+std::optional<int> ClientStatus; // as waitpid gives it
 
 uint64_t Get(const Scenario::Step& Step, const char* Key, uint64_t Fallback) {
     auto It = Step.Named.find(Key);
@@ -230,18 +239,27 @@ std::vector<std::string> ListedNames(const std::vector<uint8_t>& Data, uint64_t 
     return Names;
 }
 
+// What a step did, in words and for summary.json.
+struct Outcome {
+    Json::Object Members;
+    std::string Summary;
+    std::string Problem; // why it could not do what was asked for; empty if it could
+
+    void Fail(const std::string& Why) {
+        Summary = Problem = Why;
+        Members.Add("error", Json::String(Why));
+    }
+};
+
 // A file operation of a process, through the file system filters.
-void RunFileStep(const Scenario::Step& Step, uint64_t By, Json::Object& Result, std::string& Summary) {
+void RunFileStep(const Scenario::Step& Step, uint64_t By, Outcome& Outcome) {
+    auto& Result = Outcome.Members;
     auto& Action = Step.Action;
     auto Path = Widen(Step.Values[0]);
     std::wstring Key = Path;
     for (auto& C : Key) C = (wchar_t)towlower(C);
     auto Opened = FileObjects.find({ Key, By });
-    if (Action != "file-open" && Opened == FileObjects.end()) {
-        Summary = "not open; use file-open first, with the same by=";
-        Result.Add("error", Json::String(Summary));
-        return;
-    }
+    if (Action != "file-open" && Opened == FileObjects.end()) return Outcome.Fail("not open; use file-open first, with the same by=");
     auto Requestor = FilterManager::Requestor::Process(By);
     FilterManager::Io Options;
     Options.Offset = Step.Named.contains("offset") ? (int64_t)Get(Step, "offset", 0) : -1;
@@ -252,11 +270,7 @@ void RunFileStep(const Scenario::Step& Step, uint64_t By, Json::Object& Result, 
     FilterManager::Result Io;
     std::string Detail;
     if (Action == "file-open") {
-        if (Opened != FileObjects.end()) {
-            Summary = "already open by this process";
-            Result.Add("error", Json::String(Summary));
-            return;
-        }
+        if (Opened != FileObjects.end()) return Outcome.Fail("already open by this process");
         uint64_t FileObject = 0;
         // FILE_GENERIC_READ, FILE_OPEN, FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE
         Io = FilterManager::Create({ .Path = Path,
@@ -308,19 +322,17 @@ void RunFileStep(const Scenario::Step& Step, uint64_t By, Json::Object& Result, 
     Result.Add("status", Json::String(StatusText(Io.Status)))
         .Add("information", Json::Number(Io.Information))
         .Add("callbacks", Json::Number(Io.Callbacks));
-    Summary = "status " + StatusText(Io.Status) + ", " + std::to_string(Io.Callbacks) + " filter callbacks" + Detail;
+    Outcome.Summary = "status " + StatusText(Io.Status) + ", " + std::to_string(Io.Callbacks) + " filter callbacks" + Detail;
 }
 
-// Runs one step; adds what happened to the result.
-void RunStep(const Scenario::Step& Step, Json::Object& Result, std::string& Summary) {
+// Runs one step; adds what happened to the outcome.
+void RunStep(const Scenario::Step& Step, Outcome& Outcome) {
+    auto& Result = Outcome.Members;
+    auto& Summary = Outcome.Summary;
     auto& Action = Step.Action;
     uint64_t By = Get(Step, "by", 4);
     uint64_t ByObject = By == 4 ? 0 : GetProcessObject(By);
-    if (By != 4 && !ByObject) {
-        Summary = "process " + std::to_string(By) + " (by=) does not exist";
-        Result.Add("error", Json::String(Summary));
-        return;
-    }
+    if (By != 4 && !ByObject) return Outcome.Fail("process " + std::to_string(By) + " (by=) does not exist");
     UnicornThread::AsProcess Context(ByObject ? By : 0, ByObject);
 
     if (Action == "process-start") {
@@ -334,11 +346,7 @@ void RunStep(const Scenario::Step& Step, Json::Object& Result, std::string& Summ
         Process.StartedAfterBoot = GuestClock::InterruptTime();
         std::string Error;
         std::vector<ProcessTable::Process> List;
-        if (!ProcessTable::Add({ Process }, Error, &List)) {
-            Summary = Error;
-            Result.Add("error", Json::String(Error));
-            return;
-        }
+        if (!ProcessTable::Add({ Process }, Error, &List)) return Outcome.Fail(Error);
         auto& Added = List[0];
         // As on Windows: the images are mapped, then the process and its first thread are announced.
         uint64_t ImageBase = 0x7FF600000000ULL + (Added.Pid << 20);
@@ -366,11 +374,7 @@ void RunStep(const Scenario::Step& Step, Json::Object& Result, std::string& Summ
     } else if (Action == "process-exit") {
         uint64_t Pid = Value(Step, 0);
         auto Process = ProcessTable::FindByPid(Pid);
-        if (!Process || Pid == 4) {
-            Summary = "no such process";
-            Result.Add("error", Json::String(Summary));
-            return;
-        }
+        if (!Process || Pid == 4) return Outcome.Fail("no such process");
         uint64_t Eprocess = GetProcessObject(Pid);
         int Calls = 0;
         std::vector<uint64_t> Threads = Process->OtherThreads;
@@ -389,22 +393,14 @@ void RunStep(const Scenario::Step& Step, Json::Object& Result, std::string& Summ
     } else if (Action == "thread-start") {
         uint64_t Pid = Value(Step, 0);
         uint64_t Tid = ProcessTable::AddThread(Pid, Get(Step, "tid", 0));
-        if (!Tid) {
-            Summary = "no such process, or the id is taken";
-            Result.Add("error", Json::String(Summary));
-            return;
-        }
+        if (!Tid) return Outcome.Fail("no such process, or the id is taken");
         int Calls = Callbacks::ThreadStarted(Pid, Tid, true);
         Result.Add("tid", Json::Number(Tid)).Add("callbacks", Json::Number(Calls));
         Summary = "tid " + std::to_string(Tid) + ", " + std::to_string(Calls) + " callbacks";
     } else if (Action == "thread-exit") {
         uint64_t Tid = Value(Step, 0);
         auto Process = ProcessTable::FindByTid(Tid);
-        if (!Process || Process->Tid == Tid) {
-            Summary = "no such thread (main threads end with their process)";
-            Result.Add("error", Json::String(Summary));
-            return;
-        }
+        if (!Process || Process->Tid == Tid) return Outcome.Fail("no such thread (main threads end with their process)");
         uint64_t Ethread = GetThreadObject(Tid);
         int Calls = Callbacks::ThreadStarted(Process->Pid, Tid, false);
         ProcessTable::RemoveThread(Tid);
@@ -421,11 +417,7 @@ void RunStep(const Scenario::Step& Step, Json::Object& Result, std::string& Summ
         Callbacks::HandleOpen Open;
         Open.Thread = Step.Named.contains("thread");
         Open.TargetObject = Open.Thread ? GetThreadObject(Get(Step, "thread", 0)) : GetProcessObject(Value(Step, 0));
-        if (!Open.TargetObject) {
-            Summary = "no such process or thread";
-            Result.Add("error", Json::String(Summary));
-            return;
-        }
+        if (!Open.TargetObject) return Outcome.Fail("no such process or thread");
         Open.DesiredAccess = (uint32_t)Get(Step, "access", 0x1FFFFF);
         Open.KernelHandle = Get(Step, "kernel", 0) != 0;
         int Calls = Callbacks::HandleOpened(Open);
@@ -434,15 +426,11 @@ void RunStep(const Scenario::Step& Step, Json::Object& Result, std::string& Summ
         Result.Add("desired", Json::Hex(Open.DesiredAccess)).Add("granted", Json::Hex(Open.GrantedAccess)).Add("callbacks", Json::Number(Calls));
         Summary = std::string(Text) + ", " + std::to_string(Calls) + " callbacks";
     } else if (Action.starts_with("file-")) {
-        RunFileStep(Step, By, Result, Summary);
+        RunFileStep(Step, By, Outcome);
     } else {
         std::wstring Name;
         uint64_t Device = FindDevice(Step.Values[0], Name);
-        if (!Device) {
-            Summary = "no device " + Step.Values[0];
-            Result.Add("error", Json::String(Summary));
-            return;
-        }
+        if (!Device) return Outcome.Fail("no device " + Step.Values[0]);
         auto Key = std::make_pair(Name, By);
         IoManager::Result Io;
         IoManager::Request Request{ .Device = Device, .LimitSeconds = 30 };
@@ -490,7 +478,10 @@ void RunStep(const Scenario::Step& Step, Json::Object& Result, std::string& Summ
             }
         }
         Result.Add("status", Json::String(StatusText(Io.Status))).Add("information", Json::Number((uint64_t)Io.Information));
-        if (Io.TimedOut) Result.Add("timed_out", Json::Bool(true));
+        if (Io.TimedOut) {
+            Result.Add("timed_out", Json::Bool(true));
+            Outcome.Problem = "the driver did not complete the request";
+        }
         Summary = "status " + StatusText(Io.Status) + (Io.TimedOut ? " (timed out)" : "");
     }
 }
@@ -520,23 +511,26 @@ std::string ClientEvent(const char* Name, const std::string& Object) {
 // Runs a step at its time and reports its outcome. Source is "scenario" or "client".
 void RunAt(const Scenario::Step& Step, int64_t Deadline, const char* Source) {
     GuestClock::SleepUntil(Deadline);
+    if (Ending) return;
     std::string Words = Step.Action;
     for (auto& Value : Step.Values) Words += " " + Value;
     for (auto& [Key, Value] : Step.Named) Words += " " + Key + "=" + Value;
     Logger::Log("{CYN}[%s %.3gs] %s{RESET}\n", Source, Step.Seconds, Words.c_str());
 
-    Json::Object Result;
+    Outcome Outcome;
+    auto& Result = Outcome.Members;
     Result.Add("source", Json::String(Source))
         .Add("line", Json::Number(Step.Line))
         .Add("seconds", Json::Number(Step.Seconds))
         .Add("step", Json::String(Words));
-    std::string Summary;
+    auto Name = "line " + std::to_string(Step.Line) + ": " + Words;
     {
         std::lock_guard Guard(StepLock);
-        Coverage::OriginScope Origin(Coverage::AddOrigin(std::string(Source) + " line " + std::to_string(Step.Line) + ": " + Words));
-        RunStep(Step, Result, Summary);
+        Coverage::OriginScope Origin(Coverage::AddOrigin(std::string(Source) + " " + Name));
+        RunStep(Step, Outcome);
     }
-    Logger::Log("{CYN}[%s %.3gs] %s: %s{RESET}\n", Source, Step.Seconds, Step.Action.c_str(), Summary.c_str());
+    Logger::Log("{CYN}[%s %.3gs] %s: %s{RESET}\n", Source, Step.Seconds, Step.Action.c_str(), Outcome.Summary.c_str());
+    if (!Outcome.Problem.empty()) Problems::Add(Source, Name + ": " + Outcome.Problem);
     Events::Emit("scenario", Result);
     Tell(ClientEvent("step", Result.Str()));
     std::lock_guard Guard(ResultLock);
@@ -545,10 +539,37 @@ void RunAt(const Scenario::Step& Step, int64_t Deadline, const char* Source) {
 
 void Run(const std::vector<Scenario::Step>& Steps) {
     Logger::MarkThreadStart("scenario");
-    for (auto& Step : Steps) RunAt(Step, StartTime + (int64_t)(Step.Seconds * 10'000'000), "scenario");
+    for (auto& Step : Steps) {
+        RunAt(Step, StartTime + (int64_t)(Step.Seconds * 10'000'000), "scenario");
+        if (Ending) return;
+        StepsLeft--;
+    }
     Logger::Log("{CYN}[scenario] done{RESET}\n");
     Logger::MarkThreadEnd("scenario");
     Done = true;
+}
+
+// Whether the client ended, or never ran. Requires ClientLock.
+bool ClientEnded() {
+    int Status = 0;
+    if (ClientPid && waitpid(ClientPid, &Status, WNOHANG) == ClientPid) {
+        ClientPid = 0;
+        ClientStatus = Status;
+    }
+    return !ClientPid;
+}
+
+// Its output ended, so it is about to end too, once its input does. Its exit code is worth a moment.
+void WaitForClient() {
+    while (!Done && !Ending) std::this_thread::sleep_for(std::chrono::milliseconds(20)); // it can still read outcomes
+    for (int Waited = 0; Waited < 2000; Waited += 10) {
+        {
+            std::lock_guard Guard(ClientLock);
+            if (ToClient >= 0) close(std::exchange(ToClient, -1));
+            if (ClientEnded()) return;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
 }
 
 // Reads the client's steps, one per line, until it closes its output. A step without a time
@@ -572,6 +593,7 @@ void RunClient(int FromClient) {
         if (!Steps || Steps->size() != 1) {
             Error = Error.empty() ? "one step per line" : Error.substr(Error.find(": ") + 2);
             Logger::Log("{RED}[client] line %d: %s{RESET}\n", Number, Error.c_str());
+            Problems::Add("client", "line " + std::to_string(Number) + ": " + Error);
             Tell(ClientEvent("error", Json::Object().Add("line", Json::Number(Number)).Add("error", Json::String(Error)).Str()));
             continue;
         }
@@ -584,6 +606,7 @@ void RunClient(int FromClient) {
     }
     free(Buffer);
     if (Input) fclose(Input);
+    WaitForClient();
     Logger::Log("{CYN}[client] done{RESET}\n");
     Logger::MarkThreadEnd("client");
     ClientDone = true;
@@ -611,9 +634,12 @@ bool SpawnClient(const std::string& Command, int& FromClient) {
     if (Error != 0) {
         close(In[1]);
         close(Out[0]);
+        errno = Error;
         return false;
     }
     signal(SIGPIPE, SIG_IGN); // a client that quits must not end the run
+    std::lock_guard Guard(ClientLock);
+    ClientPid = Pid;
     ToClient = In[1];
     FromClient = Out[0];
     return true;
@@ -678,8 +704,9 @@ std::string Scenario::Help() {
     return Text;
 }
 
-void Scenario::Start(std::vector<Step> Steps, const std::string& Client, const std::string& DriverEntry) {
+void Scenario::Start(std::vector<Step> Steps, const std::string& Command, const std::string& DriverEntry) {
     StartTime = GuestClock::InterruptTime();
+    Client = Command;
     if (!Client.empty()) {
         int FromClient = -1;
         if (SpawnClient(Client, FromClient)) {
@@ -688,15 +715,38 @@ void Scenario::Start(std::vector<Step> Steps, const std::string& Client, const s
             ClientDone = false;
             std::thread(RunClient, FromClient).detach();
         } else {
-            Logger::Log("{RED}[client] cannot start %s: %s{RESET}\n", Client.c_str(), strerror(errno));
+            std::string Why = strerror(errno);
+            Logger::Log("{RED}[client] cannot start %s: %s{RESET}\n", Client.c_str(), Why.c_str());
+            Problems::Add("client", "cannot start " + Client + ": " + Why);
         }
     }
     if (Steps.empty()) return;
+    StepsLeft = Steps.size();
     Done = false;
     std::thread(Run, std::move(Steps)).detach();
 }
 
 bool Scenario::Finished() { return Done && ClientDone; }
+
+void Scenario::Stop() {
+    Ending = true;
+    if (size_t Left = StepsLeft) Problems::Add("scenario", "the run ended before " + std::to_string(Left) + " of the steps");
+    std::lock_guard Guard(ClientLock);
+    if (!ClientEnded() || !ClientStatus) return;
+    int Status = *ClientStatus;
+    if (WIFSIGNALED(Status)) Problems::Add("client", "it was ended by signal " + std::to_string(WTERMSIG(Status)));
+    else if (WEXITSTATUS(Status)) Problems::Add("client", "it ended with exit code " + std::to_string(WEXITSTATUS(Status)));
+}
+
+std::string Scenario::ClientJson() {
+    std::lock_guard Guard(ClientLock);
+    if (Client.empty()) return "";
+    Json::Object Result;
+    Result.Add("command", Json::String(Client)).Add("started", Json::Bool(ClientPid || ClientStatus));
+    Result.Add("exit_code", ClientStatus && WIFEXITED(*ClientStatus) ? Json::Number(WEXITSTATUS(*ClientStatus)) : "null");
+    if (ClientStatus && WIFSIGNALED(*ClientStatus)) Result.Add("signal", Json::Number(WTERMSIG(*ClientStatus)));
+    return Result.Str();
+}
 
 std::string Scenario::Json() {
     std::lock_guard Guard(ResultLock);

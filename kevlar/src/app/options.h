@@ -37,6 +37,7 @@ struct Options {
     bool IntelCpu = false;
     bool MsrFallback = false;
     bool Seh = true;
+    bool Strict = false; // an exit code of its own if there are problems
     bool Help = false;
 
     // OutputDirectory, or the default for the first driver or program.

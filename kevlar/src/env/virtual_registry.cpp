@@ -1,6 +1,7 @@
 #include "env/virtual_registry.h"
 
 #include "base/logger.h"
+#include "base/problems.h"
 #include "env/host_path.h"
 #include "env/registry_hive.h"
 #include "nt/nt_define.h"
@@ -202,7 +203,7 @@ bool VirtualReg::AddHives(const std::string& Directory) {
             std::string Error;
             auto File = RegistryHive::Open(Path, Error);
             if (!File) {
-                Logger::Log("{RED}%s %s{RESET}\n", Path.c_str(), Error.c_str());
+                Problems::Add("start", "--registry: " + Path.string() + " " + Error);
                 return false;
             }
             if (!File->IsComplete()) Logger::Log("{YEL}%s: the last changes are only in its log and are not read{RESET}\n", Path.c_str());
@@ -213,7 +214,7 @@ bool VirtualReg::AddHives(const std::string& Directory) {
     KeyLists.clear();
     if (auto Current = ReadValue(L"\\Registry\\Machine\\SYSTEM\\Select", L"Current"); Current && Current->Data.size() == 4)
         CurrentControlSet = (Current->Data[0] < 10 ? L"ControlSet00" : L"ControlSet0") + std::to_wstring(Current->Data[0]);
-    if (Hives.size() == Before) Logger::Log("{RED}There are no registry files in %s{RESET}\n", Directory.c_str());
+    if (Hives.size() == Before) Problems::Add("start", "--registry: there are no registry files in " + Directory);
     return Hives.size() > Before;
 }
 

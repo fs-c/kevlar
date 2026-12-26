@@ -244,7 +244,8 @@ endfunction()
 kevlar_add_program_test(threads threads "" 1067)
 kevlar_add_program_test(device device system 42)
 # Bad pointers raise access violations in the caller; one that nothing handles ends the program.
-kevlar_add_program_test(pointers pointers "" 3221225477 BEFORE "GetFileAttributesA was called with a bad pointer")
+kevlar_add_program_test(pointers pointers "" 3221225477 BEFORE "GetFileAttributesA was called with a bad pointer"
+  FILE summary.json MATCHES "\"kind\":\"program\",\"text\":\"[^\"]*pointers.exe .process 4096. ended with 0xc0000005 .STATUS_ACCESS_VIOLATION.\"")
 kevlar_add_program_test(unknown unknown "" 42 FILE summary.json
   MATCHES "\"unimplemented\",\"key\":\"kernel32.dll!KevlarNoSuchFunction\",\"count\":1,[^}]*\"at\":\"unknown.exe.0x"
     "ignored[^}]*flags 0x400 of LCMapString")
@@ -321,3 +322,13 @@ kevlar_add_program_test(kept kept keeper 42 NOT_OUTPUT "FAILED|unimplemented|und
 kevlar_add_program_test(ring ring bell 42 NOT_OUTPUT "FAILED|unimplemented|invented")
 # A program installs itself as a service, talks to it through a named pipe, and stops it.
 kevlar_add_program_test(hosted hosted "" 42 BEFORE "The service KevlarHosted starts.*The service's state is 1" NOT_OUTPUT "FAILED|undelivered")
+
+# kevlar_add_run_test(<function of runs.sh>...): runs that end in other ways
+function(kevlar_add_run_test)
+  foreach(Name IN LISTS ARGN)
+    add_test(NAME run.${Name} COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/runs.sh" ${Name})
+    set_tests_properties(run.${Name} PROPERTIES TIMEOUT 60 ENVIRONMENT
+      "KEVLAR=$<TARGET_FILE:kevlar>;MODULES=${Modules};BIN=${CMAKE_CURRENT_BINARY_DIR};OUT=${CMAKE_CURRENT_BINARY_DIR}/out/run_${Name}")
+  endforeach()
+endfunction()
+kevlar_add_run_test(old_outputs interrupted interrupted_twice crashed timed_out incomplete problems)

@@ -17,5 +17,6 @@ constexpr int kMaxLines = 2000; // per thread
 
 bool IsTraced(uint64_t Routine);
 void Attach(ThreadContext* Thread);
+void ReportUnused(); // at the end of the run: routines where no thread started
 
 }

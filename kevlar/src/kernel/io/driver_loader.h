@@ -12,9 +12,8 @@ namespace DriverLoader {
 
 extern std::vector<uint32_t> SuccessStatuses; // DriverEntry results that count as success (--override-status)
 
-// Maps a driver and creates its objects. Null, with the reason in the log and in Status, if it
-// cannot be loaded.
-Drivers::Driver* Load(const std::string& File, const DriverIdentity& Identity, NTSTATUS& Status);
+// Maps a driver and creates its objects. Null if it cannot be loaded, and Status and Error say why.
+Drivers::Driver* Load(const std::string& File, const DriverIdentity& Identity, NTSTATUS& Status, std::string& Error);
 
 // Runs DriverEntry on the calling host thread, which must not run guest code, with the primary
 // engine.

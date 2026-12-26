@@ -57,7 +57,7 @@ void Attach(ThreadContext* Thread);
 // True if there were any.
 bool Finish(ThreadContext* Thread);
 
-// At the end of the run: recordings that did not start or end.
+// At the end of the run, once the guest's threads were stopped: recordings that did not start or end.
 void ReportUnfinished();
 
 }

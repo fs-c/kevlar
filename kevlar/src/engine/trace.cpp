@@ -3,12 +3,19 @@
 #include "base/events.h"
 #include "base/json.h"
 #include "base/logger.h"
+#include "base/problems.h"
 #include "engine/engine.h"
 #include "engine/threading.h"
+
+#include <mutex>
+#include <set>
 
 std::vector<Drivers::Place> Trace::Routines;
 
 namespace {
+
+std::mutex Lock;
+std::set<const Drivers::Place*> Used;
 
 struct State {
     ThreadContext* Thread;
@@ -53,9 +60,19 @@ void OnAccess(uc_engine* Uc, uc_mem_type Type, uint64_t Address, int Size, int64
 }
 
 bool Trace::IsTraced(uint64_t Routine) {
-    for (auto& Place : Routines)
-        if (Drivers::IsAt(Place, Routine)) return true;
+    for (auto& Place : Routines) {
+        if (!Drivers::IsAt(Place, Routine)) continue;
+        std::lock_guard Guard(Lock);
+        Used.insert(&Place);
+        return true;
+    }
     return false;
+}
+
+void Trace::ReportUnused() {
+    std::lock_guard Guard(Lock);
+    for (auto& Place : Routines)
+        if (!Used.contains(&Place)) Problems::Add("request", "--trace-routine: no thread started at " + Drivers::TextOf(Place));
 }
 
 void Trace::Attach(ThreadContext* Thread) {

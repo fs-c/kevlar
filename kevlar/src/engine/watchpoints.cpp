@@ -1,5 +1,6 @@
 // Logs what the driver reads from kernel structures, the system modules and its own image.
 #include "base/logger.h"
+#include "base/problems.h"
 #include "env/drivers.h"
 #include "engine/engine_internal.h"
 #include "engine/memory.h"
@@ -111,7 +112,7 @@ static void WriteModuleReadLog(const UnicornEmu::SysModInfo& Module, uint64_t Rv
     if (!File) {
         File = fopen(UnicornEmu::ModuleReadLogPath.c_str(), "w");
         if (!File) {
-            Logger::Log("{RED}Cannot write %s{RESET}\n", UnicornEmu::ModuleReadLogPath.c_str());
+            Problems::AddOutput(UnicornEmu::ModuleReadLogPath);
             UnicornEmu::ModuleReadLoggingEnabled = false;
             return;
         }
@@ -121,7 +122,8 @@ static void WriteModuleReadLog(const UnicornEmu::SysModInfo& Module, uint64_t Rv
     auto Caller = UnicornEmu::DescribeAddress(Rip);
     if (Caller.starts_with("drv+")) Caller = Caller.substr(4);
     if (Counts[&Module]++ < kMaxReadsPerModule)
-        fprintf(File, "%s\t0x%" PRIx64 "\t%d\t%s\n", Module.Name.c_str(), (uint64_t)Rva, Size, Caller.c_str());
+        if (fprintf(File, "%s\t0x%" PRIx64 "\t%d\t%s\n", Module.Name.c_str(), (uint64_t)Rva, Size, Caller.c_str()) < 0)
+            Problems::AddOutput(UnicornEmu::ModuleReadLogPath);
 }
 
 // The function whose address is read from the export table, which is how drivers look up

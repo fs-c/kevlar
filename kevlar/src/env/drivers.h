@@ -91,6 +91,7 @@ struct Place {
     uint64_t Offset = 0;
 };
 std::optional<Place> ParsePlace(std::string Text);
+std::string TextOf(const Place& Place); // in the same form
 bool IsIn(const Place& Place, const Driver& D);
 // The address of a place that is in the driver; nothing if it does not have the export.
 std::optional<uint64_t> AddressOf(const Place& Place, const Driver& D);

@@ -23,30 +23,30 @@ static constexpr NTSTATUS kAlreadyLoaded = 0xC000010E, kInvalidImage = 0xC000007
 
 static std::mutex LoadLock; // one driver is loaded at a time; DriverEntry runs without it, as it can load others
 
-Drivers::Driver* DriverLoader::Load(const std::string& File, const DriverIdentity& Identity, NTSTATUS& Status) {
+Drivers::Driver* DriverLoader::Load(const std::string& File, const DriverIdentity& Identity, NTSTATUS& Status, std::string& Error) {
     auto Content = ReadWholeFile(File);
-    std::string Error;
+    Error = "cannot open it";
     std::shared_ptr<PEFile> Pe = Content ? PEFile::Parse(*Content, Narrow(Identity.FileName), &Error) : nullptr;
     if (!Pe) {
-        Logger::Log("{RED}Cannot load %s: %s{RESET}\n", File.c_str(), Content ? Error.c_str() : "cannot open it");
         Status = Content ? kInvalidImage : STATUS_OBJECT_NAME_NOT_FOUND;
         return nullptr;
     }
     Status = kNoResources;
     auto New = Drivers::Prepare(File, Identity, Pe);
     if (!New) {
-        Logger::Log("{RED}Cannot load %s: there are %zu drivers already{RESET}\n", File.c_str(), Drivers::kMax);
+        Error = "there are " + std::to_string(Drivers::kMax) + " drivers already";
         return nullptr;
     }
+    Error = "no memory for its image";
     if (!UnicornEmu::MapDriverImage(Pe.get(), New->Base, New->Index ? "DriverImage of " + New->Label : "DriverImage")) return nullptr;
     auto D = Drivers::Add(std::move(New));
     Coverage::AddDriver(*D);
     if (!Probes::Add(*D, Error)) {
-        Logger::Log("{RED}%s{RESET}\n", Error.c_str());
         D->Unloaded = true;
         return nullptr;
     }
     UnicornEmu::BuildSentinelIat(*D);
+    Error = "cannot create its objects";
     if (!Drivers::CreateObjects(*D)) {
         D->Unloaded = true;
         return nullptr;
@@ -147,9 +147,13 @@ NTSTATUS DriverLoader::Start(const std::wstring& ServiceKey, const std::function
         return !Given->Done || Given->Succeeded ? STATUS_SUCCESS : Given->Returned ? Given->Status.load() : kFailed;
     }
     NTSTATUS Status = STATUS_SUCCESS;
-    auto D = Load(HostPath, Identity, Status);
+    std::string Error;
+    auto D = Load(HostPath, Identity, Status, Error);
     Guard.unlock();
-    if (!D) return Status;
+    if (!D) {
+        Logger::Log("{RED}Cannot load %ls, the driver of the service %ls: %s{RESET}\n", Identity.ImagePath.c_str(), Service.c_str(), Error.c_str());
+        return Status;
+    }
     Logger::Log("{CYN}Loading %ls, the driver of the service %ls, at 0x%llx{RESET}\n", Identity.ImagePath.c_str(), Service.c_str(), D->Base);
     Callbacks::ImageLoaded(0, Identity.ImagePath, D->Base, D->Size, true);
 

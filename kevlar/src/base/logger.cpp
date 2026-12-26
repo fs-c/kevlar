@@ -1,6 +1,7 @@
 #include "base/logger.h"
 
 #include "base/events.h"
+#include "base/problems.h"
 #include "base/repeat_folder.h"
 
 #include "win32/format.h"
@@ -81,8 +82,10 @@ std::string Timestamp() {
 }
 
 void Write(FILE* File, const std::string& Text) {
-    fwrite(Text.data(), 1, Text.size(), File);
-    fflush(File);
+    bool Written = fwrite(Text.data(), 1, Text.size(), File) == Text.size();
+    if (fflush(File) == 0 && Written) return;
+    clearerr(File);
+    if (File != stdout) Problems::AddOutput("the log");
 }
 
 // The current thread's log, opened on first use. The caller holds the lock.

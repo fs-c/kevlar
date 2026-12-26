@@ -275,6 +275,13 @@ std::optional<Drivers::Place> Drivers::ParsePlace(std::string Text) {
     return Result;
 }
 
+std::string Drivers::TextOf(const Place& Place) {
+    char Offset[24];
+    snprintf(Offset, sizeof(Offset), "0x%llx", (unsigned long long)Place.Offset);
+    if (Place.Export.empty()) return (Place.Driver.empty() ? "" : Place.Driver + "+") + Offset;
+    return (Place.Driver.empty() ? "" : Place.Driver + "!") + Place.Export + (Place.Offset ? std::string("+") + Offset : "");
+}
+
 bool Drivers::IsIn(const Place& Place, const Driver& D) {
     return Place.Driver.empty() ? D.Index == 0 : _stricmp(Place.Driver.c_str(), D.Name.c_str()) == 0;
 }

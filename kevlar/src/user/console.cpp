@@ -1,5 +1,6 @@
 // The console of programs. It takes text and has no input; for all else, output counts as redirected.
 #include "base/logger.h"
+#include "base/problems.h"
 #include "user/handlers.h"
 
 #include <algorithm>
@@ -11,19 +12,15 @@ static std::string FilePath;
 static FILE* File = nullptr;
 static std::atomic<uint32_t> InputPage = 437, OutputPage = 437; // code pages; what is printed does not depend on them
 
-void User::SetConsoleFile(const std::string& Path) {
-    FilePath = Path;
-    remove(Path.c_str()); // of an earlier run
-}
+void User::SetConsoleFile(const std::string& Path) { FilePath = Path; }
 
 static void PrintLine(const User::Process& P, std::string Line) {
     if (Line.ends_with('\r')) Line.pop_back();
     Logger::Log("{WHT}%s| %s{RESET}\n", P.Program->Name.c_str(), Line.c_str());
     std::lock_guard Guard(FileLock);
-    if (!File && !FilePath.empty()) File = fopen(FilePath.c_str(), "w");
-    if (!File) return;
-    fprintf(File, "%s\n", Line.c_str());
-    fflush(File);
+    if (FilePath.empty()) return;
+    if (!File) File = fopen(FilePath.c_str(), "w");
+    if (!File || fprintf(File, "%s\n", Line.c_str()) < 0 || fflush(File) != 0) Problems::AddOutput(FilePath);
 }
 
 void User::Print(const std::string& Text) {

@@ -2,6 +2,7 @@
 
 #include "base/logger.h"
 #include "base/numbers.h"
+#include "base/problems.h"
 #include "engine/engine.h"
 #include "engine/engine_internal.h"
 #include "engine/threading.h"
@@ -43,7 +44,8 @@ struct State {
     uint64_t Start = 0; // where it starts
     uint64_t Place = 0; // and where it ends
     FILE* File = nullptr;
-    std::string Path;
+    std::string Path; // of the file, once it began
+    bool Complete = false;
     uc_hook Arrival = 0, Code = 0, Memory = 0;
     uint64_t Hits = 0, Instructions = 0;
     bool Outside = false;   // the thread runs code that is not recorded
@@ -78,16 +80,23 @@ void Snapshot(uc_engine* Uc, State* S, uint8_t Kind, uint64_t Rip, const std::st
 }
 
 void Stop(uc_engine* Uc, State* S, uint64_t Rip) {
+    bool AtPlace = S->Hits >= S->Asked->Count, AtLimit = S->Asked->Limit && S->Instructions >= S->Asked->Limit;
     Snapshot(Uc, S, 3, Rip);
-    fclose(S->File);
-    S->File = nullptr;
+    {
+        std::lock_guard Guard(Lock);
+        bool Failed = ferror(S->File);
+        S->Complete = fclose(S->File) == 0 && !Failed;
+        S->File = nullptr;
+        if (!S->Complete) Problems::AddOutput(S->Path);
+    }
     uc_hook_del(Uc, S->Code);
     if (S->Memory) uc_hook_del(Uc, S->Memory);
-    const char* Early = S->Hits >= S->Asked->Count                              ? ""
-                        : S->Asked->Limit && S->Instructions >= S->Asked->Limit ? " (its limit, before its place)"
-                                                                                : " (it ended before its place)";
-    Logger::Log("{GRY}[record] %llu instructions of thread %llu to %s%s{RESET}\n", (unsigned long long)S->Instructions,
-        (unsigned long long)S->Thread->ThreadId, S->Path.c_str(), Early);
+    Logger::Log("%s[record] %llu instructions of thread %llu to %s%s%s{RESET}\n", S->Complete ? "{GRY}" : "{RED}",
+        (unsigned long long)S->Instructions, (unsigned long long)S->Thread->ThreadId, S->Path.c_str(),
+        AtPlace   ? ""
+        : AtLimit ? " (its limit, before its place)"
+                  : " (it ended before its place)",
+        S->Complete ? "" : ", but not all of them could be written");
 }
 
 // The same for a thread that goes on: the code that was translated with the hooks calls them otherwise.
@@ -162,6 +171,7 @@ void OnCode(uc_engine* Uc, uint64_t Address, uint32_t Size, void* User) {
     }
     Put<uint8_t>(S, 'I');
     Put(S, Address);
+    if (ferror_unlocked(S->File)) StopInHook(Uc, S, Address); // the disk is full, so the rest would be lost too
 }
 
 void OnAccess(uc_engine* Uc, uc_mem_type Type, uint64_t Address, int Size, int64_t Value, void* User) {
@@ -180,17 +190,18 @@ void OnAccess(uc_engine* Uc, uc_mem_type Type, uint64_t Address, int Size, int64
 void Begin(State* S) {
     auto Uc = S->Thread->Engine;
     uint64_t Tid = S->Thread->ThreadId;
-    size_t Number = 0;
     {
         std::lock_guard Guard(Lock);
+        size_t Number = 0;
         for (auto Other : Recordings[S->Thread]) Number += !Other->Path.empty();
         Started[S->Asked]++;
-    }
-    S->Path = Record::Directory + "/record-" + std::to_string(Tid) + (Number ? "-" + std::to_string(Number + 1) : "") + ".bin";
-    S->File = fopen(S->Path.c_str(), "wb");
-    if (!S->File) {
-        Logger::Log("{RED}[record] cannot write %s{RESET}\n", S->Path.c_str());
-        return;
+        S->Path = Record::Directory + "/record-" + std::to_string(Tid) + (Number ? "-" + std::to_string(Number + 1) : "") + ".bin";
+        S->File = fopen(S->Path.c_str(), "wb");
+        if (!S->File) {
+            Problems::AddOutput(S->Path);
+            Logger::Log("{RED}[record] cannot write %s{RESET}\n", S->Path.c_str());
+            return;
+        }
     }
     setvbuf(S->File, nullptr, _IOFBF, 1 << 22);
     Snapshot(Uc, S, 0, S->Start);
@@ -279,8 +290,7 @@ bool Record::Finish(ThreadContext* Thread) {
         std::lock_guard Guard(Lock);
         auto It = Recordings.find(Thread);
         if (It == Recordings.end()) return false;
-        Ended = std::move(It->second);
-        Recordings.erase(It);
+        Ended = It->second;
     }
     bool Any = false;
     for (auto S : Ended) {
@@ -289,18 +299,27 @@ bool Record::Finish(ThreadContext* Thread) {
         uint64_t Rip = 0;
         uc_reg_read(Thread->Engine, UC_X86_REG_RIP, &Rip);
         if (S->File) Stop(Thread->Engine, S, Rip);
-        delete S;
     }
+    std::lock_guard Guard(Lock);
+    Recordings.erase(Thread); // not before its files are closed, as the end of the run looks for those that are not
+    for (auto S : Ended) delete S;
     return Any;
 }
 
 void Record::ReportUnfinished() {
     std::lock_guard Guard(Lock);
-    for (auto& Asked : Requests)
-        if (!Started[&Asked]) Logger::Log("{YEL}[record] no thread got to %s{RESET}\n", Asked.RoutineText.c_str());
+    for (auto& Asked : Requests) {
+        if (Started[&Asked]) continue;
+        Logger::Log("{YEL}[record] no thread got to %s{RESET}\n", Asked.RoutineText.c_str());
+        Problems::Add("request", "--record: no thread got to " + Asked.RoutineText);
+    }
+    // Threads that did not stop, as a handler holds them: they write no more.
     for (auto& [Thread, List] : Recordings)
-        for (auto S : List)
-            if (!S->Path.empty() && S->File)
-                Logger::Log("{YEL}[record] thread %llu did not get to %s; the end of %s can be missing{RESET}\n",
-                    (unsigned long long)Thread->ThreadId, S->Asked->PlaceText.c_str(), S->Path.c_str());
+        for (auto S : List) {
+            if (!S->File) continue;
+            S->Complete = fflush(S->File) == 0 && !ferror(S->File);
+            if (!S->Complete) Problems::AddOutput(S->Path);
+            Logger::Log("{YEL}[record] thread %llu did not get to %s: %llu instructions of it are in %s{RESET}\n",
+                (unsigned long long)Thread->ThreadId, S->Asked->PlaceText.c_str(), (unsigned long long)S->Instructions, S->Path.c_str());
+        }
 }

@@ -4,6 +4,7 @@
 #include "base/json.h"
 #include "base/logger.h"
 #include "base/numbers.h"
+#include "base/problems.h"
 #include "engine/engine.h"
 #include "engine/engine_internal.h"
 #include "engine/insn_emulator_internal.h"
@@ -312,9 +313,11 @@ void Probes::Attach(uc_engine* Uc) {
 std::string Probes::Summarize() {
     std::lock_guard Guard(Lock);
     std::vector<std::string> Items;
+    std::string Idle;
     for (auto At : Groups)
         for (auto& Probe : At->List) {
             uint64_t Runs = At->Hits.load();
+            if (!Runs) Idle += (Idle.empty() ? "" : "; ") + Probe.Text;
             Logger::Log("{MAG}[at %s] ran %llu time%s{RESET}\n", Probe.Text.c_str(), (unsigned long long)Runs, Runs == 1 ? "" : "s");
             Items.push_back(Json::Object()
                     .Add("probe", Json::String(Probe.Text))
@@ -325,6 +328,8 @@ std::string Probes::Summarize() {
     for (auto& Probe : Waiting) {
         Logger::Log("{YEL}[at %s] no such driver was loaded{RESET}\n", Probe.Text.c_str());
         Items.push_back(Json::Object().Add("probe", Json::String(Probe.Text)).Add("rva", "null").Add("runs", Json::Number(0)).Str());
+        Idle += (Idle.empty() ? "" : "; ") + Probe.Text;
     }
+    if (!Idle.empty()) Problems::Add("request", "--at: these never ran: " + Idle);
     return Json::Array(Items);
 }

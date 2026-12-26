@@ -65,8 +65,14 @@ KEVLAR runs until `DriverEntry` returned, all threads ended and no timer is pend
 `vfs/` and `vreg/` are kept between runs, so files and registry values can be put there up front.
 
 The exit code is 0 if `DriverEntry` succeeded, of every driver on the command line, 1 if the run
-could not start, 2 if a `DriverEntry` failed or did not return, and 3 if KEVLAR itself crashed.
-Exit codes of programs are in `summary.json`.
+could not start, 2 if a `DriverEntry` failed or did not return, 3 if KEVLAR itself crashed, and 5 if
+an output is missing or incomplete, such as on a full disk. Exit codes of programs are in
+`summary.json`.
+
+The log ends with how the run ended and with its problems, which are also in `summary.json`
+(`"problems"`): what did not go as asked for, from scenario steps that failed to a program that ended
+with an exception. With `--strict`, the exit code is 4 if there are any. The first Ctrl-C (or
+`SIGTERM`) ends a run with all its outputs, the second one at once.
 
 ### Options
 
@@ -243,8 +249,8 @@ and `summary.json` lists them under `"missing_modules"`:
 
 ### Output for tools and agents
 
-`summary.json` is always written. It holds how the run ended, `DriverEntry`'s result, the
-threads, the gaps and the modules that would make made-up driver objects real, the callbacks the driver registered and how often they were called, its
+`summary.json` is written at the end of every run, also of one that could not start. It holds how the
+run ended, its problems, `DriverEntry`'s result, the threads, the gaps and the modules that would make made-up driver objects real, the callbacks the driver registered and how often they were called, its
 dispatch routines, the outcome of each scenario step, and every kernel function the driver
 called: how often, with which results, and from where. It also counts exceptions, accesses to unmapped memory, port I/O, MSR accesses, RDTSC
 and CPUID, by location. Start here to see what a driver spends its time on.

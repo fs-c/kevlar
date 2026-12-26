@@ -57,7 +57,10 @@ std::string Help();
 // {"event":"step", ...} with the outcome of each step, its own and the scenario's, and
 // {"event":"error","line":N,...} for a line that is not a step.
 void Start(std::vector<Step> Steps, const std::string& Client = "", const std::string& DriverEntry = "{}");
-bool Finished();    // true if there is no scenario and no client, or both are done
-std::string Json(); // the outcomes, for summary.json
+bool Finished(); // true if there is no scenario and no client, or both are done
+// At the end of the run: no further step begins. Reports steps that did not run, and a client that failed.
+void Stop();
+std::string Json();       // the outcomes, for summary.json
+std::string ClientJson(); // the client's command and exit code; empty if there is none
 
 }

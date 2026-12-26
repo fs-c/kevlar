@@ -78,6 +78,12 @@ public:
         Text_ += Json;
         return *this;
     }
+    // The members of another one.
+    Object& Append(const Object& Other) {
+        if (!Text_.empty() && !Other.Text_.empty()) Text_ += ',';
+        Text_ += Other.Text_;
+        return *this;
+    }
     bool Empty() const { return Text_.empty(); }
     std::string Str() const { return "{" + Text_ + "}"; }
 
