@@ -345,3 +345,13 @@ def test_a_presumption_says_with_what_it_was_searched(program):
     assert how["facts"] and file.searched_as_now(leader)
     file.facts[leader] = [[["rcx", 1]], None, [], [], []]
     assert not file.searched_as_now(leader)
+
+
+def test_what_is_presumed_is_not_proven_for_the_resolver(program):
+    """resolve --from counted a branch that points presumes to go one way as one that always does, and what follows from that as proven."""
+    p = program(function("f", AFTER))
+    path = presumed_of(p, {})
+    went = resolve.resolve(p.image, start=JumpsFile.load(path))
+    before = analysis.resolver_of(p.image, JumpsFile.load(path))
+    assert not went.resolver.one_way() and went.resolver.sites("jmp") == before.sites("jmp") and went.resolver.sides == before.sides
+    assert went.file.one_way() and went.file.presumed

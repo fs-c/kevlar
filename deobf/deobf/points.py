@@ -39,6 +39,7 @@ did not search, and why, is on stderr. Exits with 3 if the time ran out.
 """
 
 import collections
+import copy
 import itertools
 import math
 import random
@@ -565,8 +566,11 @@ def settle_presumed(resolver, file):
     not proven, and puts those that are now in file.settled.
 
     Sound for lift whether it checks the presumptions or trusts them: where one fails, the
-    lifted code has stopped before it gets there.
+    lifted code has stopped before it gets there. The resolver itself goes on without them.
     """
+    resolver = copy.copy(resolver)
+    for name in ("sides", "results", "facts", "partial", "basis", "presumed", "elsewhere"):  # not what is looked up by all that it depends on
+        setattr(resolver, name, dict(getattr(resolver, name)))
     presumed = {leader: how["keep"] for leader, how in file.presumed.items()}
     file.settled = {}
     for leader, keep in presumed.items():
