@@ -21,6 +21,7 @@ CASTS = ("zext", "sext", "trunc")
 VALUES = ("fshl", "fshr", "umin", "umax", "smin", "smax", "usub.sat", "uadd.sat")  # calls of @llvm. functions that are operations here
 KNOWN = {*BINARY, *CASTS, "icmp", "select", *VALUES}  # what node() knows
 ACTS = ("load", "store", "call", "invoke", "fence", "atomicrmw", "cmpxchg")
+ENDS = ("br", "switch", "ret", "unreachable")
 CONSTANTS = {"true": 1, "false": 0, "null": 0, "undef": 0, "poison": 0}  # the last two may be any number
 
 NAME = r"%[\w.$-]+"
@@ -69,6 +70,11 @@ class Instruction(NamedTuple):
     def plain(self):
         """Its text without flags, which are true of its own operands only."""
         return self.text.replace(f" {' '.join(self.flags)} ", " ", 1) if self.flags else self.text
+
+    def on(self, values):
+        """`plain`, of other values in place of its `uses`."""
+        left = iter(values)
+        return USED.sub(lambda m: next(left), self.plain)
 
     @property
     def acts(self):
@@ -290,6 +296,18 @@ def placed(lines):
     for line in lines:
         block = m[1] if (m := LABEL.match(line)) else block
         yield block, line
+
+
+def inserted(lines, starts, ends={}):
+    """The lines of a function with others at the start of blocks and before the end of them, both {block: lines}."""
+    out = []
+    for block, line in placed(lines):
+        if parse(line).op in ENDS:
+            out += ends.get(block, ())
+        out.append(line)
+        if LABEL.match(line):
+            out += starts.get(block, ())
+    return out
 
 
 class Blocks:
