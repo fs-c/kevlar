@@ -12,7 +12,7 @@ import pytest
 
 from support import function
 
-from deobf import analysis, cli, feedback, lift, plugin, points, predicates, read, resolve, stopping
+from deobf import analysis, cli, feedback, lift, plugin, points, predicates, read, resolve, resolver, stopping
 from deobf.jumps import JumpsFile
 from deobf.resolver import Clock
 
@@ -168,6 +168,21 @@ def test_a_search_that_is_ended_keeps_what_it_finished(monkeypatch):
 
 
 HASHED = "mov r11, 0x366FE42BDAD84CA7\n imul rax, r11\n mov r11, rax\n shr r11, 29\n xor rax, r11\n mov r11, 0x6A09E667F3BCC909\n imul rax, r11"
+
+
+def test_what_there_was_time_for_is_presumed(program, monkeypatch):
+    """Looking at the branches of a large function took all of the time, so nothing was searched, and the next call began with the same ones."""
+    names = [f"f{number}" for number in range(8)]
+    p, worked, examine = program("".join(function(name, f"mov rax, rcx\n {HASHED}\n mov r11, {hashed(ODD + number)}\n cmp rax, r11\n je 2f\n xor eax, eax\n ret\n2: mov eax, 1\n ret")
+                                         for number, name in enumerate(names))), resolver.worked, points.examine
+    file, seen = resolve.resolve(p.image, [p.symbols[name] for name in names]).file, []
+    monkeypatch.setattr(resolver, "worked", lambda: worked() + 20 * len(seen))
+    monkeypatch.setattr(points, "examine", lambda *given: seen.append(given) or examine(*given))
+    for least in 2, 4, 6, 8:
+        found = points.presume(p.image, file, bits=12, stop_after=100)
+        file = found.file
+        assert len(file.presumed) >= least and found.incomplete, found.why
+    assert "branches and jumps were not looked at" in found.why
 
 
 def hashed(x):

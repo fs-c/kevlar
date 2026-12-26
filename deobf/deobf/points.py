@@ -641,8 +641,10 @@ def presume(image, file, *, bits=24, multi_bits=24, multi=True, stop_after=None,
     new.made = analysis.made(image, "points", options, file)
     plugin.need("clang")
     tell, resolver = tell or (lambda text: None), analysis.resolver_of(image, file)
-    leaders = sorted(set(l for l, s in resolver.sides.items() if len(s) > 1) | set(resolver.two_way()))
-    resolver.clock, resolver.callee_patience = Clock(stop_after), callee_patience
+    leaders = sorted(set(l for l, s in resolver.sides.items() if len(s) > 1) | set(resolver.two_way()), key=lambda leader: (leader in file.presumed and file.searched_as_now(leader), leader))
+    clock, resolver.callee_patience = Clock(stop_after), callee_patience
+    # Half of the time for looking at them: without the searches, that shows nothing. Those that an earlier call decided come last, or it would never get to the others.
+    resolver.clock = clock if stop_after is None else Clock(stop_after / 2, clock)
     found_before = remembered.by(resolver)
     examined, late, missing = {}, collections.Counter(), set()  # missing: what there was no time for
     with progress.doing(f"looking at {len(leaders)} two-way branches and jumps"):
@@ -655,6 +657,7 @@ def presume(image, file, *, bits=24, multi_bits=24, multi=True, stop_after=None,
             found = None
             missing.add(leader)
         examined[leader] = found
+    resolver.clock = clock
     # Each distinct conjunct is searched once.
     distinct = {}
     for leader, found in examined.items():
