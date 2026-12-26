@@ -14,7 +14,7 @@ from test_obfuscated import SIMPLE
 from test_stopping import signalled
 
 from deobf import __main__ as entry
-from deobf import check_read, cli, feedback, folder, go, likely, plugin, points, read, resolve, status, stopping
+from deobf import check_read, cli, feedback, folder, go, likely, plugin, points, read, resolve, status, stopping, trace
 from deobf.jumps import JumpsFile
 
 OPEN, CLOSED = READ.removeprefix("f:\n "), "test ecx, ecx\n je 1f\n mov eax, 1\n ret\n1: mov eax, 2\n ret"
@@ -155,6 +155,18 @@ def test_the_budget_ends_it_with_a_text(program, monkeypatch, clock):
     assert code == cli.INCOMPLETE and one["state"] == "incomplete" and "the budget is used up" in " ".join(one["why"]) and (out / one["text"]).exists()
     assert one["checks"]["text"]["compared"]  # there is time left for that
     assert "--jobs" in one["next"][0]
+    # Where it ends the checks, too, after some runs, that is said once.
+    start, starts = trace.start, []
+
+    def late(rng):
+        starts.append(rng)
+        if len(starts) == 5:
+            clock.until_asked()
+        return start(rng)
+
+    monkeypatch.setattr(trace, "start", late)
+    one = goes(p)[1][hex(p.symbols["f"])]
+    assert one["checks"]["text"]["runs"] == 5 and one["why"] == ["the budget is used up"], one
 
 
 def test_a_text_that_cannot_be_checked(program, capsys):

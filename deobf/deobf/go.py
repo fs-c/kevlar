@@ -263,7 +263,7 @@ class Function:
             out.append(f"the text could not be checked: {self.checked.unchecked}")
         elif self.checked.why:
             out.append(self.checked.why)
-        return out
+        return [*dict.fromkeys(out)]  # the budget can end the steps and the checks, too
 
     def next(self, record):
         """What can be done for more, of what summary.json is to have of it."""
