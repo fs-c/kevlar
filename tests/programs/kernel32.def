@@ -83,3 +83,5 @@ EXPORTS
   FlsGetValue
   FlsSetValue
   ExitThread
+  MultiByteToWideChar
+  WideCharToMultiByte

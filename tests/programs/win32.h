@@ -17,6 +17,7 @@ typedef struct {
 } EXCEPTION_POINTERS;
 IMPORT HANDLE CreateEventA(void* security, int manual, int initial, const char* name);
 IMPORT int SetEvent(HANDLE event);
+IMPORT int ResetEvent(HANDLE event);
 IMPORT DWORD WaitForSingleObject(HANDLE handle, DWORD ms);
 IMPORT HANDLE CreateThread(void* security, SIZE_T stack, DWORD (*start)(void*), void* argument, DWORD flags, DWORD* id);
 IMPORT void Sleep(DWORD ms);
@@ -139,6 +140,19 @@ typedef struct __declspec(align(16)) {
 _Static_assert(sizeof(CONTEXT) == 0x4D0, "the size of a CONTEXT");
 IMPORT __attribute__((returns_twice)) void RtlCaptureContext(CONTEXT* context);
 IMPORT void RtlRestoreContext(CONTEXT* context, EXCEPTION_RECORD* record);
+IMPORT int MultiByteToWideChar(DWORD page, DWORD flags, const void* text, int count, unsigned short* out, int size);
+IMPORT int WideCharToMultiByte(DWORD page, DWORD flags, const unsigned short* text, int count, char* out, int size, const char* unknown, int* used);
+// The thread pool of ntdll.dll
+IMPORT int TpAllocTimer(void** timer, void (*callback)(void* instance, void* context, void* timer), void* context, void* environment);
+IMPORT void TpSetTimer(void* timer, const long long* due, DWORD period, DWORD window);
+IMPORT int TpSetTimerEx(void* timer, const long long* due, DWORD period, DWORD window);
+IMPORT void TpWaitForTimer(void* timer, int cancel);
+IMPORT void TpReleaseTimer(void* timer);
+IMPORT int TpAllocWait(void** wait, void (*callback)(void* instance, void* context, void* wait, DWORD result), void* context, void* environment);
+IMPORT void TpSetWait(void* wait, HANDLE object, const long long* timeout);
+IMPORT void TpWaitForWait(void* wait, int cancel);
+IMPORT void TpReleaseWait(void* wait);
+
 // ntdll.dll
 typedef struct {
     unsigned short Length, MaximumLength;
@@ -154,6 +168,7 @@ typedef struct {
 IMPORT int LdrDisableThreadCalloutsForDll(void* module);
 IMPORT int NtOpenProcessToken(HANDLE process, DWORD access, HANDLE* token);
 IMPORT int NtOpenThreadToken(HANDLE thread, DWORD access, char self, HANDLE* token);
+IMPORT int NtSetInformationThread(HANDLE thread, DWORD class, const void* data, DWORD size);
 IMPORT int NtDuplicateToken(HANDLE token, DWORD access, ATTRIBUTES* attributes, char effective, DWORD type, HANDLE* copy);
 IMPORT int NtQueryInformationToken(HANDLE token, DWORD class, void* data, DWORD size, DWORD* length);
 IMPORT int NtAdjustPrivilegesToken(HANDLE token, char disableAll, const void* state, DWORD size, void* previous, DWORD* length);
@@ -165,6 +180,8 @@ IMPORT int NtOpenFile(HANDLE* file, DWORD access, ATTRIBUTES* attributes, SIZE_T
 IMPORT int NtDeviceIoControlFile(
     HANDLE file, HANDLE event, void* apc, void* context, SIZE_T* status, DWORD code, const void* in, DWORD inSize, void* out, DWORD outSize);
 IMPORT int NtQueryInformationProcess(HANDLE process, DWORD class, void* data, DWORD size, DWORD* length);
+IMPORT int NtNotifyChangeKey(
+    HANDLE key, HANDLE event, void* apc, void* context, void* status, DWORD filter, int tree, void* buffer, DWORD size, int asynchronous);
 IMPORT int NtQueryKey(HANDLE key, DWORD class, void* data, DWORD size, DWORD* length);
 IMPORT int NtQueryMultipleValueKey(HANDLE key, void* entries, DWORD count, void* buffer, DWORD* size, DWORD* needed);
 IMPORT int NtQueryLicenseValue(UNICODE* name, DWORD* type, void* data, DWORD size, DWORD* length);
@@ -196,5 +213,7 @@ IMPORT HANDLE OpenServiceA(HANDLE manager, const char* name, DWORD access);
 IMPORT int StartServiceA(HANDLE service, DWORD count, const char** arguments);
 IMPORT int ControlService(HANDLE service, DWORD control, DWORD* status);
 IMPORT int QueryServiceStatus(HANDLE service, DWORD* status);
+IMPORT int QueryServiceConfigA(HANDLE service, void* config, DWORD size, DWORD* needed);
+IMPORT DWORD WaitServiceState(HANDLE service, DWORD states, DWORD timeout, HANDLE cancel);
 IMPORT int DeleteService(HANDLE service);
 IMPORT int CloseServiceHandle(HANDLE service);

@@ -379,6 +379,7 @@ void User::ThreadEnded(ThreadContext& Thread) {
     AbandonMutexes();
     ForgetApcs(Thread.ThreadId);
     IoManager::Cancel({ .Tid = Thread.ThreadId });
+    P.LastThreadCode = (uint32_t)Thread.Result;
     if (--P.LiveThreads) {
         ProcessTable::RemoveThread(Thread.ThreadId);
         return;

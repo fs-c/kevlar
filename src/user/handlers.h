@@ -126,6 +126,7 @@ void RegisterNtdll();
 void RegisterProcesses();
 void RegisterModules();
 void RegisterLoaderCalls();
+void RegisterThreadPool();
 void RegisterResources();
 void RegisterConsole();
 void RegisterExceptions();

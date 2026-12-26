@@ -17,3 +17,5 @@ EXPORTS
   RegQueryValueExA
   RegCloseKey
   LookupPrivilegeValueA
+  QueryServiceConfigA
+  WaitServiceState

@@ -8,6 +8,7 @@
 #include <atomic>
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <set>
 #include <shared_mutex>
@@ -39,6 +40,8 @@ struct Creation {
     uint16_t ShowWindow = 0;
     uint64_t Standard[3] = {}; // handles for input, output and errors; 0: the console
 };
+
+struct ThreadPool; // see thread_pool.cpp
 
 struct Process {
     Settings Options;
@@ -96,7 +99,8 @@ struct Process {
     std::atomic<uint64_t> FlsUsed = 0;
     std::array<uint64_t, 64> FlsCallbacks = {};
     std::map<uint64_t, std::array<uint64_t, 64>> FlsValues; // by thread
-    std::atomic<bool> HasPipe = false;                      // its first named pipe exists: the one for PipeMessages
+    std::shared_ptr<ThreadPool> Pool;
+    std::atomic<bool> HasPipe = false; // its first named pipe exists: the one for PipeMessages
 
     std::atomic<bool> Ending = false, Ended = false; // it ends: waits return early; all its threads did, and the drivers know
     std::atomic<uint64_t> LastThread = 0;            // the one that ends the process, and tells its DLLs
@@ -104,6 +108,7 @@ struct Process {
     std::atomic<uint32_t> ExitCode = 0;
     HANDLE EndEvent = nullptr; // of the host: set once it ended
     std::atomic<int> LiveThreads = 0;
+    std::atomic<uint32_t> LastThreadCode = 0; // the exit code of the thread that ended last
 };
 
 // Maps a program and the DLLs that it imports from. Null on failure. Requires an initialized

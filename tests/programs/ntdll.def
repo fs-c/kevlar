@@ -20,3 +20,14 @@ EXPORTS
   NtQueryKey
   NtQueryMultipleValueKey
   NtQueryLicenseValue
+  TpAllocTimer
+  TpSetTimer
+  TpSetTimerEx
+  TpWaitForTimer
+  TpReleaseTimer
+  TpAllocWait
+  TpSetWait
+  TpWaitForWait
+  TpReleaseWait
+  NtNotifyChangeKey
+  NtSetInformationThread

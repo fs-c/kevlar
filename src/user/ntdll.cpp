@@ -397,33 +397,6 @@ static void RegisterTracing() {
         AddService(Name, [] { return 0u; });
 }
 
-// The thread pool. DLLs of Windows create timers and waits as they start: to report what they used, and to notice settings
-// that change. Nothing is called here.
-static void RegisterThreadPool() {
-    static constexpr auto kCreate = [](uint64_t* Out, uint64_t Callback) {
-        uint64_t Item = User::HeapAllocate(0x168);
-        if (Item) memcpy(UcBuffer((void*)Item, 8), &Callback, 8);
-        Store(Out, Item);
-        return Item ? kSuccess : 0xC0000017;
-    };
-    static constexpr auto kReport = [](const char* What, const uint64_t* Item) {
-        Gaps::Report(Gaps::Kind::Undelivered, What, UnicornEmu::DescribeAddress(*UcPtr(Item)) + " is not called");
-    };
-    for (auto Name : { "TpAllocTimer", "TpAllocWait" })
-        AddService(Name, [](uint64_t* Out, uint64_t Callback, void*, void*) { return kCreate(Out, Callback); });
-    AddService("TpSetTimer", [](const uint64_t* Timer, const int64_t* When, uint32_t, uint32_t) {
-        if (When) kReport("timers of the thread pool", Timer); // null stops it
-    });
-    static constexpr auto kWait = [](const uint64_t* Wait, HANDLE Object) {
-        if (Object) kReport("waits of the thread pool", Wait);
-        return 0u; // whether there was one before
-    };
-    AddService("TpSetWait", [](const uint64_t* Wait, HANDLE Object, const int64_t*) { kWait(Wait, Object); });
-    AddService("TpSetWaitEx", [](const uint64_t* Wait, HANDLE Object, const int64_t*, void*) { return kWait(Wait, Object); });
-    for (auto Name : { "TpWaitForTimer", "TpWaitForWait" }) AddService(Name, [](void*, uint32_t) {});
-    for (auto Name : { "TpReleaseTimer", "TpReleaseWait" }) AddService(Name, [](uint64_t Item) { User::HeapRelease(Item); });
-}
-
 static void RegisterSettings() {
     // CSRSS: nothing in KEVLAR stands for it. What it shares with processes is in the PEB.
     AddService("CsrClientConnectToServer", [](const wchar_t*, uint32_t, void*, uint32_t, uint8_t* FromServer) {
@@ -501,6 +474,6 @@ void User::RegisterNtdll() {
     RegisterObjects();
     RegisterLanguages();
     RegisterTracing();
-    RegisterThreadPool();
+    User::RegisterThreadPool();
     RegisterSettings();
 }

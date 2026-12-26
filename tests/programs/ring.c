@@ -2,7 +2,6 @@
 #include "win32.h"
 
 IMPORT HANDLE OpenMutexA(DWORD access, int inherit, const char* name);
-IMPORT int ResetEvent(HANDLE event);
 
 #define EXPECT(condition)                                                                                                                            \
     do {                                                                                                                                             \
