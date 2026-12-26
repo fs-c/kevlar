@@ -2,9 +2,12 @@
 
 import ast
 import multiprocessing
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
+from support import function
 
 from deobf import store
 
@@ -189,3 +192,18 @@ def test_what_was_used_is_said(monkeypatch):
     store.begin()
     store.result("read", (1,), lambda: 1)
     assert store.summary() == "read: kept"
+
+
+def test_commands_say_what_they_used(program):
+    p = program(function("f", "sub rsp, 0x28\n call g\n lea rdx, [rip + 1f]\n jmp rdx\n1:\n add rsp, 0x28\n ret") + function("g", "test ecx, ecx\n je 1f\n mov eax, 1\n1: ret"))
+
+    def run(*options):
+        done = subprocess.run([sys.executable, "-m", "deobf", "resolve", *options, str(p.path), f"{p.symbols['f']:x}"], cwd=PACKAGE.parent, capture_output=True, text=True, timeout=60)
+        assert done.returncode == 0
+        return done.stdout, done.stderr
+
+    plain, said = run("--no-cache")
+    assert not said and not store.directory().exists()
+    first, again = run(), run()
+    assert first == (plain, "callees: proved in 0 s\n") and again == (plain, "callees: kept\n")
+    assert run("--all", "--jobs", "2")[1].splitlines()[-1] == "callees: kept"  # by each process

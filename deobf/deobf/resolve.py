@@ -56,7 +56,7 @@ import threading
 
 import pefile
 
-from . import analysis, cli, plugin
+from . import analysis, cli, plugin, progress, remembered
 from .conditions import proven
 from .image import Image
 from .resolver import DONE, LATE, Clock, Resolver, explore_all
@@ -135,9 +135,11 @@ def main(argv=None):
         resolver.presume = presume or resolver.presume
         resolver.limit, resolver.patience, resolver.callee_patience = args.limit, options.pop("patience"), options.pop("callee_patience")
         resolver.clock = Clock(args.stop_after)
-        with stopped_by_interrupt(resolver):
+        found_before = remembered.by(resolver, entries)
+        with stopped_by_interrupt(resolver), progress.doing(lambda: f"{len(resolver.blocks)} blocks"):
             resolver.go_on({}, args.jobs) if args.start else resolver.explore(entries)
             resolver.finish(**options, jobs=args.jobs)
+        found_before.save()
     if args.output:
         analysis.save(resolver, args.output)
     jumps, calls = resolver.sites("jmp"), resolver.sites("call")

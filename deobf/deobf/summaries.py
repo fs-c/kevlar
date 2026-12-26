@@ -55,7 +55,7 @@ OWN_FRAME = 0x100000  # how far below rsp at its entry a callee's frame may reac
 
 
 class Summaries:
-    def __init__(self, image, timeout=60, presume=None, given_up=None):
+    def __init__(self, image, timeout=500, presume=None, given_up=None):
         """given_up: callees that are not looked at, a set that those are added to which take too long."""
         self.image, self.timeout, self.presume = image, timeout, presume
         self.given_up = set() if given_up is None else given_up

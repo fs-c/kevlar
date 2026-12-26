@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 from support import function
 
-from deobf import analysis, check_jumps, cli, feedback, linear, recorded, remembered, resolver, store, trace
+from deobf import analysis, check_jumps, cli, feedback, linear, recorded, remembered, resolve, resolver, store, trace
 from deobf.resolver import MAX_CHAIN, MAX_ROUNDS, PATIENT_TIMEOUT, Clock, Resolver, parallel_map
 from deobf.semantics import Machine
 
@@ -636,6 +636,20 @@ def test_what_blocks_and_paths_do_is_kept_for_the_next_round(program, monkeypatc
         return len(asked)
 
     assert looked_at() and not looked_at() and looked_at(1000)
+
+
+def test_resolving_again_says_the_same(program, monkeypatch):
+    """Also how many instructions were not understood, on paths that are looked up."""
+    p = program(function("f", "vmcall\n test ecx, ecx\n je 1f\n mov eax, 1\n1:\n aesenc xmm0, xmm1\n lea rdx, [rip + 2f]\n jmp rdx\n2:\n ret"))
+    monkeypatch.setattr(store, "WORTH", 0)
+    out, afresh, asked = [], Resolver.run_afresh, []
+    monkeypatch.setattr(Resolver, "run_afresh", lambda self, *a, **k: asked.append(1) or afresh(self, *a, **k))
+    for _ in range(2):
+        asked.clear()
+        assert resolve.main(["--json", str(p.directory / "out.json"), str(p.path), f"{p.symbols['f']:x}"]) == 0
+        out.append((p.directory / "out.json").read_bytes())
+        assert bool(asked) == (len(out) == 1)
+    assert out[0] == out[1] and json.loads(out[0])["analysis"]["havocked"]
 
 
 def test_what_forks_find_of_paths_is_kept(program, monkeypatch):

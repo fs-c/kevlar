@@ -1799,6 +1799,8 @@ def parallel_map(function, resolver, items, jobs):
 
 def explore_one(arguments):
     """Explores the code from one entry, in a worker process."""
+    from . import remembered  # which imports this module
+
     path, timeout, limit, options, entry = arguments
     options = dict(options)
     stop_after = options.pop("stop_after", None)
@@ -1807,11 +1809,14 @@ def explore_one(arguments):
     resolver = Resolver(WORKER["image"], timeout, limit, presume=options.get("presume"))
     resolver.patience, resolver.callee_patience = options.get("patience"), options.get("callee_patience")
     resolver.clock = Clock(stop_after)
+    found_before = remembered.by(resolver, [entry])
     try:
         resolver.explore([entry])
         resolver.finish(**{k: v for k, v in options.items() if k not in ("presume", "patience", "callee_patience")})
     except Exception as error:  # a bug for one entry should not end the others
         return entry, None, f"{type(error).__name__}: {error}"
+    finally:
+        found_before.save()
     return entry, resolver.found(), OutOfTime if resolver.out_of_time else None
 
 

@@ -58,8 +58,8 @@ from triton import AST_NODE, MODE, SOLVER_STATE, Instruction, MemoryAccess
 
 from . import abi, analysis, cli, plugin, predicates
 from .image import Image, direct_target
+from .remembered import Remembered
 from .resolver import Resolver
-from .summaries import Summaries
 from .semantics import CALLEE_SAVED, FLAGS, GENERAL, IMPORTS, LEAVES, Machine, SELECTORS, UNKNOWN_RESULTS, XMM, repeats, special_move, test_node
 
 REGISTERS = GENERAL + ["rsp", "gs"] + XMM + FLAGS
@@ -698,7 +698,10 @@ class Function:
         self.frame = None  # a Frame while lift writes the whole function with a frame of its own
         self.frame_size = 0  # of the frame of its own that the last lift gave the function
         self.stops = set()  # leaders of blocks whose presumed branch or jump may go the other way
-        self.summaries = Summaries(image, presume=jumps.get("presume"), given_up=set(jumps.get("given_up", ())))  # as resolve made them
+        if resolver.summaries is None:  # as resolve made them
+            resolver.given_up.update(jumps.get("given_up", ()))
+            resolver.summaries = Remembered(image, resolver.timeout, jumps.get("presume"), resolver.given_up, resolver.callee_patience)
+        self.summaries = resolver.summaries
         self.equalities = True  # conditions whose hashes predicates.solve inverts compare their inputs
         self.unchecked = set()  # trusted: the calls whose callee is taken to keep what it is not proved to
         self.convention = False  # calls with evidence that they follow the calling convention (abi) are taken to

@@ -2,21 +2,25 @@
 
 import argparse
 import importlib
+import itertools
 import json
 import os
+import pickle
 import re
 import shutil
 import signal
 import subprocess
+import zlib
 
 import pytest
 from support import function
 from test_feedback import HIDDEN
 from test_imports import SLOTS
 from test_likely import presume
+from test_points import HASHED
 
 from deobf import __main__ as entry
-from deobf import check_frame, check_jumps, check_lift, check_read, cli, conditions, feedback, frame_claims, lift, likely, origins, plugin, points, read, resolve, resolver, trace, workers
+from deobf import check_frame, check_jumps, check_lift, check_read, cli, conditions, feedback, frame_claims, lift, likely, origins, plugin, points, read, resolve, resolver, store, trace, workers
 
 OPEN = "mov rax, [rcx]\n add rax, [rdx]\n jmp rax"
 CLOSED = "lea rax, [rip + one]\n jmp rax\none: mov eax, 1\n ret"
@@ -255,6 +259,48 @@ def test_a_process_that_is_killed(program, monkeypatch, capsys, command, module,
     if not command.startswith("check"):
         found = json.loads(out.read_text(encoding="utf-8"))
         assert command in ("trace", "resolve --calls") or len(found["leaders"]) >= 3
+
+
+@pytest.mark.parametrize("command, cut", [
+    ("resolve", 3), ("resolve", 12), ("resolve", 40), ("resolve --callee-patience 100", 12), ("points --bits 16 --stop-after 100", 1), ("points --bits 16 --stop-after 100", 9),
+    ("resolve --exact --jobs 2", (resolver.Resolver, "exact_sides")), ("resolve --conditions --jobs 2", (conditions, "condition")), ("points --bits 16 --jobs 2", (points, "examine")),
+], ids=str)
+def test_what_was_cut_off_is_not_kept(program, monkeypatch, command, cut):
+    """What is kept is what a run to the end keeps, and the next one finds as much as one without the cache. cut: how often the clock is asked before the time is up, or where a process is killed."""
+    never = f"mov eax, ecx\n {HASHED}\n mov r11, 0x123456789ABCDEF\n cmp rax, r11\n je 4f\n"  # which points presumes
+    p = program(TWO_WAY.replace("mov rax, rbx", never + " call h\n lea rdx, [rip + 4f]\n jmp rdx\n4: call h\n mov rax, rbx") + function("g", CHOICE) + function("h", "test ecx, ecx\n je 1f\n mov eax, 1\n1: ret"))
+    jumps, out, rva = p.directory / "jumps.json", p.directory / "out.json", hex(p.symbols["g" if "conditions" in command else "f"])
+    resolve.main(["--json", str(jumps), str(p.path), rva])
+    store.main(["clear"])
+    monkeypatch.setattr(store, "WORTH", 0)
+
+    def run(*options):
+        code = entry.main([*command.split(), *options, "-o", str(out), str(p.path), rva if command.startswith("resolve") else str(jumps)])
+        return code, json.loads(out.read_text(encoding="utf-8"))
+
+    def kept():
+        out = {}
+        for stage, key, value in store.database().execute("SELECT stage, key, value FROM entries WHERE stage != 'code'"):
+            value = pickle.loads(zlib.decompress(value))
+            out |= {(key, at): found for at, found in value.items()} if stage == "paths" else {(stage, key): value}
+        return out
+
+    whole = run("--no-cache")
+    with monkeypatch.context() as patched:
+        if isinstance(cut, int):
+            asked = itertools.count()
+            patched.setattr(resolver.Clock, "ran_out", lambda self: next(asked) >= cut)
+        else:
+            patched.setattr(*cut, killed_in_a_worker(getattr(*cut)))
+        code, part = run()
+        assert code == cli.INCOMPLETE and part != whole[1]
+    before = kept()
+    assert run() == whole == run()
+    store.main(["clear"])
+    points.SEARCHED.clear()  # as in another process
+    run()
+    after = kept()
+    assert not {at: found for at, found in before.items() if at in after and after[at] != found} and (before.keys() & after.keys() or command.startswith("points"))
 
 
 @pytest.fixture

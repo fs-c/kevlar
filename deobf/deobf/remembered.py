@@ -32,7 +32,7 @@ class Remembered(Summaries):
     """An answer about a callee rests on those that it calls: it is only used where the same ones of them are given up. While a callee
     is looked at, what those that it calls get for an answer can depend on it, where they call it: such an answer only counts until then."""
 
-    def __init__(self, image, timeout=60, presume=None, given_up=None, patience=None):
+    def __init__(self, image, timeout=500, presume=None, given_up=None, patience=None):
         super().__init__(image, timeout, presume, given_up)
         self.patience, self.of = patience, (image, timeout, said(presume))
         self.answers = {}  # {(question, callee): what was answered}

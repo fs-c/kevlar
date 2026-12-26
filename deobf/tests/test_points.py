@@ -118,6 +118,18 @@ def test_a_search_that_ends_early_says_what_it_did_not_finish(tmp_path):
     assert points.searched_afresh([quick], 2, tmp_path, clock) == [None]
 
 
+def test_only_what_was_searched_to_the_end_is_kept(monkeypatch):
+    quick, clock = conjunct([64], [7], 16), Clock(6)
+    clock.stop_at = 0
+    assert points.search([quick], 2, clock) == [None]
+    assert points.search([quick, quick], 2) == [[(7,)]] * 2
+    points.SEARCHED.clear()  # as in another process
+    monkeypatch.setattr(points, "searched_afresh", None)
+    assert points.search([quick], 2, clock) == [[(7,)]]
+    with pytest.raises(TypeError):
+        points.search([conjunct([64], [7], 17)], 2)
+
+
 HASHED = "mov r11, 0x366FE42BDAD84CA7\n imul rax, r11\n mov r11, rax\n shr r11, 29\n xor rax, r11\n mov r11, 0x6A09E667F3BCC909\n imul rax, r11"
 
 

@@ -24,7 +24,6 @@ from capstone import x86_const as cx
 
 from . import abi, adders, analysis, calls, cli, constants, guesses, junk, large, lifetimes, lift, linear, locals, loops, merged, mixed, parts, plugin, points, progress, prototypes, proved, resolve, searched, sets, show, store, structs, tables
 from .image import Image, direct_target, names_in
-from .remembered import Remembered
 from .resolver import Block
 from .semantics import CALLEE_SAVED, FLAGS, GENERAL, IMPORTS
 
@@ -89,11 +88,8 @@ class Reader(lift.Function):
 
     def __init__(self, image, resolver, jumps, entry, names, pieces=None):
         """pieces: {rva: the Reader of a piece of the protector}, for calls to show what these do."""
-        super().__init__(image, resolver, jumps, entry)
-        self.summaries = Remembered(image, presume=jumps.get("presume"), given_up=set(jumps.get("given_up", ())), patience=CALLEE_PATIENCE)
-        if resolver.summaries is None:
-            resolver.summaries = Remembered(image, resolver.timeout, resolver.presume, resolver.given_up, patience=CALLEE_PATIENCE)
         resolver.callee_patience = CALLEE_PATIENCE
+        super().__init__(image, resolver, jumps, entry)
         self.pieces, self.inside = pieces or {}, False  # inside: written as a piece, into what calls it
         self.large = {}  # {rva: large.Piece} of the pieces in its own blocks that are left as calls
         self.names = names if isinstance(names, Names) else Names(names, image)  # of functions and globals
