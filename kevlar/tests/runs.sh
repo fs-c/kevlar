@@ -1,7 +1,7 @@
 #!/bin/sh
 # Runs of kevlar that end in other ways than by themselves, see kevlar_add_run_test() in CMakeLists.txt. The argument is one
 # of the functions below. From the environment: KEVLAR, PROVENANCE, MODULES, BIN with the test drivers and programs, ROOT, the
-# repository, CMAKE, and OUT, a directory for the outputs.
+# repository, CMAKE, PYTHON, and OUT, a directory for the outputs.
 : "${OUT:?}"
 
 fail() {
@@ -561,6 +561,39 @@ END
     expect 0 --config "$OUT.conf"
     hasnt "$OUT.log" 'did not occur'
     expect 4 --strict --accept-gap "missing *" --at "0x10 log" "$BIN/example.sys" # problems still count
+}
+
+# compare STATUS ARGS...: runs compare_runs.py, its output goes to $OUT.differences.
+compare_runs() {
+    wanted=$1
+    shift
+    "$PYTHON" "$ROOT/kevlar/tools/compare_runs.py" "$@" >"$OUT.differences" 2>&1
+    status=$?
+    cat "$OUT.differences"
+    [ $status = "$wanted" ] || fail "compare_runs.py $* exited with $status instead of $wanted"
+}
+
+# compare_runs.py finds what differs in each part of the summary, for each driver.
+compare() {
+    out="$OUT"
+    OUT="$out/a"
+    mkdir -p "$out"
+    expect 0 --json --program "$BIN/asker.exe" "$BIN/lower.sys" "$BIN/upper.sys"
+    OUT="$out/b"
+    expect 0 --json --accept-gap "missing ntoskrnl.exe" --at "0x10 log" "$BIN/lower.sys" "$BIN/upper.sys" "$BIN/example.sys"
+    OUT="$out"
+    compare_runs 0 "$OUT/a" "$OUT/a"
+    has "$OUT.differences" '^No differences.$'
+    compare_runs 1 "$OUT/a" "$OUT/b"
+    has "$OUT.differences" '^  end: exit -> idle$' '^  only in A: program C:.Program.asker.exe$' '^  only in B: request: --at: these never ran: 0x10 log$' \
+        '^  only in B: example.sys$' '^  only in A: missing kernel32.dll (1x, ' '^  accepted only in B: missing ntoskrnl.exe$' \
+        '^  only in B: request .Device.Example$' '^  upper.sys: [0-9]* blocks ran only in A: ' '^  only in A: code of upper.sys first reached through unknown$' \
+        '^  thread 4100: calls only in A$'
+    hasnt "$OUT.differences" '^  upper.sys: DriverEntry' 'only in A: request .Device'
+    compare_runs 1 --json "$OUT/a" "$OUT/b"
+    "$PYTHON" -c 'import json, sys; sections = json.load(sys.stdin)["differences"]; assert {"problems", "drivers", "gaps", "not_reached"} <= set(sections), sections' \
+        <"$OUT.differences" || fail "the JSON lacks sections"
+    compare_runs 2 "$OUT/a" "$OUT/none"
 }
 
 # trace STATUS ARGS...: runs kevlar-provenance with ARGS, its output goes to $OUT.trace.

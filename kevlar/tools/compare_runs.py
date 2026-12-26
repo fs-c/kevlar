@@ -1,15 +1,13 @@
 #!/usr/bin/env python3
-"""Compares two KEVLAR runs: what the driver did differently, from their output directories.
-
-Note that this is potentially broken/incomplete.
+"""Compares two KEVLAR runs: what the drivers and programs did differently, from their output directories.
 
 Usage: compare_runs.py [--json] [--all] A B
 
-A and B are output directories (--out). Compares summary.json (how the runs ended, scenario
-steps, callbacks, dispatch routines, threads, APCs, gaps, kernel calls, port I/O, MSR and other
-counts), coverage.json and coverage.drcov (code that ran in only one run), and, if both runs
-were made with --json, events.jsonl: for each thread, the first kernel call where the runs
-part ways.
+A and B are output directories (--out). Compares summary.json (how the runs, their programs and
+clients ended, problems, drivers with their dispatch routines, scenario steps, callbacks, threads,
+APCs, gaps, what was never reached, kernel calls, port I/O, MSR and other counts), the coverage
+of each driver (code that ran in only one run), and, if both runs were made with --json,
+events.jsonl: for each thread, the first kernel call where the runs part ways.
 
 Counts depend on how long a run lasted. Kernel calls are compared as rates per guest second,
 and only changes by more than a factor of two are listed unless --all is given.
@@ -60,14 +58,30 @@ def load_calls(path):
     return threads
 
 
+class Driver:
+    """What a run says of one driver, and its coverage."""
+
+    def __init__(self, directory, index, summary):
+        self.summary, self.name = summary, Path(summary.get("path", "")).name
+        file = f"coverage-{summary.get('name')}" if index else "coverage"
+        self.coverage = load_json(directory / f"{file}.json")
+        self.blocks = load_drcov(directory / f"{file}.drcov")
+
+    def entry(self):
+        entry = self.summary.get("driver_entry", {})
+        return entry.get("name") or entry.get("status") if entry.get("returned") else "did not return"
+
+
 class Run:
     def __init__(self, directory):
         self.directory = Path(directory)
         self.summary = load_json(self.directory / "summary.json")
         if self.summary is None:
             raise ValueError(f"{self.directory}: no readable summary.json")
-        self.coverage = load_json(self.directory / "coverage.json")
-        self.blocks = load_drcov(self.directory / "coverage.drcov")
+        self.drivers = {}
+        for index, summary in enumerate(self.section("drivers", [])):
+            driver = Driver(self.directory, index, summary)
+            self.drivers[driver.name] = driver
         self.calls = load_calls(self.directory / "events.jsonl")
 
     def section(self, name, default=None):
@@ -97,6 +111,15 @@ def by_key(items, key):
     return {key(item): item for item in items or []}
 
 
+def counted(items, key):
+    """The items by key and how many there were of it before."""
+    result, seen = {}, {}
+    for item in items:
+        seen[key(item)] = seen.get(key(item), -1) + 1
+        result[key(item), seen[key(item)]] = item
+    return result
+
+
 def compare_mapping(report, section, a, b, describe, fields):
     """Reports keys only in one mapping and changes in the given fields of common keys."""
     for key in sorted(set(a) | set(b), key=str):
@@ -116,10 +139,42 @@ def compare_run(report, a, b):
     for field in ("driver", "end", "exit_code"):
         if run_a.get(field) != run_b.get(field):
             report.add("run", f"{field}: {run_a.get(field)} -> {run_b.get(field)}", field=field, a=run_a.get(field), b=run_b.get(field))
-    entry_a, entry_b = a.section("driver_entry", {}), b.section("driver_entry", {})
-    if entry_a != entry_b:
-        describe = lambda e: e.get("name") or e.get("status") if e.get("returned") else "did not return"
-        report.add("run", f"DriverEntry: {describe(entry_a)} -> {describe(entry_b)}", a=entry_a, b=entry_b)
+    programs_a, programs_b = (counted(run.get("programs", []), lambda p: p.get("path")) for run in (run_a, run_b))
+    compare_mapping(report, "run", programs_a, programs_b, lambda k: f"program {k[0]}" + (f" ({k[1] + 1})" if k[1] else ""), ("ended", "exit_code"))
+    client = lambda run: {"client": run["client"]} if run.get("client") else {}
+    compare_mapping(report, "run", client(run_a), client(run_b), lambda k: "the client", ("exit_code", "error"))
+
+
+def compare_problems(report, a, b):
+    problems = lambda run: by_key(run.section("problems", []), lambda p: (p.get("kind"), p.get("text")))
+    compare_mapping(report, "problems", problems(a), problems(b), ": ".join, ())
+
+
+def driver_pairs(a, b):
+    """The drivers that both runs have, by name, or those of two runs of one driver whatever their names are."""
+    if len(a.drivers) == len(b.drivers) == 1:
+        return [(*a.drivers.values(), *b.drivers.values())]
+    return [(driver, b.drivers[name]) for name, driver in a.drivers.items() if name in b.drivers]
+
+
+def compare_drivers(report, a, b):
+    pairs = driver_pairs(a, b)
+    for run, drivers, index in (("A", a.drivers, 0), ("B", b.drivers, 1)):
+        for name in drivers.keys() - {pair[index].name for pair in pairs}:
+            report.add("drivers", f"only in {run}: {name}", key=name, only=run)
+    for driver_a, driver_b in pairs:
+        name = driver_a.name
+        if driver_a.summary.get("sha256") != driver_b.summary.get("sha256"):
+            report.add("drivers", f"{name}: it is another file" + (f", {driver_b.name}" if driver_b.name != name else ""), key=name)
+        for field, value_a, value_b in (("DriverEntry", driver_a.entry(), driver_b.entry()),
+                                        ("unloaded", driver_a.summary.get("unloaded"), driver_b.summary.get("unloaded"))):
+            if value_a != value_b:
+                report.add("drivers", f"{name}: {field} {value_a} -> {value_b}", key=name, field=field, a=value_a, b=value_b)
+        dispatch_a, dispatch_b = driver_a.summary.get("dispatch", {}), driver_b.summary.get("dispatch", {})
+        for major in sorted(set(dispatch_a) | set(dispatch_b)):
+            if dispatch_a.get(major) != dispatch_b.get(major):
+                report.add("drivers", f"{name}: {major} {dispatch_a.get(major)} -> {dispatch_b.get(major)}", key=name, major=major,
+                           a=dispatch_a.get(major), b=dispatch_b.get(major))
 
 
 def compare_scenario(report, a, b):
@@ -141,10 +196,6 @@ def compare_registrations(report, a, b):
     key = lambda c: (c.get("type"), c.get("routine"), c.get("object_type"))
     describe = lambda k: f"{k[0]} callback {k[1]}" + (f" ({k[2]})" if k[2] else "")
     compare_mapping(report, "callbacks", by_key(a.section("callbacks", []), key), by_key(b.section("callbacks", []), key), describe, ("calls",))
-    dispatch_a, dispatch_b = a.section("dispatch", {}), b.section("dispatch", {})
-    for major in sorted(set(dispatch_a) | set(dispatch_b)):
-        if dispatch_a.get(major) != dispatch_b.get(major):
-            report.add("dispatch", f"{major}: {dispatch_a.get(major)} -> {dispatch_b.get(major)}", major=major, a=dispatch_a.get(major), b=dispatch_b.get(major))
     apcs = lambda run: by_key(run.section("apcs", []), lambda x: x.get("kernel_routine"))
     compare_mapping(report, "apcs", apcs(a), apcs(b), lambda k: f"APCs with kernel routine {k}", ("queued", "delivered", "removed", "run_down", "undelivered"))
 
@@ -170,7 +221,15 @@ def compare_gaps(report, a, b):
     for key in sorted(set(gaps_a) | set(gaps_b)):
         if key not in gaps_b or key not in gaps_a:
             run, gap = ("A", gaps_a[key]) if key in gaps_a else ("B", gaps_b[key])
-            report.add("gaps", f"only in {run}: {gap.get('kind')} {key} ({gap.get('count')}x, e.g. {gap.get('example')})", key=key, only=run)
+            accepted = "accepted, " if gap.get("accepted") else ""
+            report.add("gaps", f"only in {run}: {gap.get('kind')} {key} ({accepted}{gap.get('count')}x, e.g. {gap.get('example')})", key=key, only=run)
+        elif bool(gaps_a[key].get("accepted")) != bool(gaps_b[key].get("accepted")):
+            report.add("gaps", f"accepted only in {'A' if gaps_a[key].get('accepted') else 'B'}: {gaps_a[key].get('kind')} {key}", key=key, field="accepted")
+
+
+def compare_not_reached(report, a, b):
+    entries = lambda run: by_key(run.section("not_reached", []), lambda e: (e.get("kind"), e.get("key")))
+    compare_mapping(report, "not_reached", entries(a), entries(b), " ".join, ())
 
 
 def rate(count, seconds):
@@ -188,7 +247,7 @@ def compare_calls(report, a, b, everything):
             report.add("calls", f"only in {run}: {name} ({call.get('count')}x, from {callers})", fn=name, only=run)
             continue
         ca, cb = calls_a[name], calls_b[name]
-        results = lambda call: {r.get("status") or r.get("ret") for r in call.get("results", [])}
+        results = lambda call: {result_class(r) for r in call.get("results", [])}
         for result in sorted(results(ca) ^ results(cb), key=str):
             run = "A" if result in results(ca) else "B"
             report.add("calls", f"{name}: result {result} only in {run}", fn=name, result=result, only=run)
@@ -214,9 +273,10 @@ def compare_counts(report, a, b):
 
 
 def compare_coverage(report, a, b):
+    """Of one driver in two runs."""
     if not a.coverage or not b.coverage:
         if bool(a.coverage) != bool(b.coverage):
-            report.add("coverage", f"coverage was recorded only in {'A' if a.coverage else 'B'}")
+            report.add("coverage", f"{a.name}: coverage was recorded only in {'A' if a.coverage else 'B'}")
         return
     functions = lambda run: by_key(run.coverage.get("functions", []), lambda f: f.get("rva"))
     functions_a, functions_b = functions(a), functions(b)
@@ -224,7 +284,7 @@ def compare_coverage(report, a, b):
         run, function = ("A", functions_a[rva]) if rva in functions_a else ("B", functions_b[rva])
         role = f", {function['role']}" if function.get("role") else ""
         first = function.get("first", {})
-        report.add("coverage", f"function {rva} ran only in {run}{role} (first through {first.get('origin')}, thread {first.get('tid')})",
+        report.add("coverage", f"{a.name}: function {rva} ran only in {run}{role} (first through {first.get('origin')}, thread {first.get('tid')})",
                    rva=rva, only=run, origin=first.get("origin"))
     entries = lambda run: by_key(run.coverage.get("entry_points", []), lambda e: e.get("rva"))
     entries_a, entries_b = entries(a), entries(b)
@@ -232,16 +292,16 @@ def compare_coverage(report, a, b):
         ea, eb = entries_a.get(rva, {}), entries_b.get(rva, {})
         if bool(ea.get("executions")) != bool(eb.get("executions")):
             role = ea.get("role") or eb.get("role")
-            report.add("coverage", f"{role} {rva}: ran {ea.get('executions', 0)}x -> {eb.get('executions', 0)}x", rva=rva, a=ea.get("executions", 0), b=eb.get("executions", 0))
+            report.add("coverage", f"{a.name}: {role} {rva} ran {ea.get('executions', 0)}x -> {eb.get('executions', 0)}x", rva=rva, a=ea.get("executions", 0), b=eb.get("executions", 0))
     origins = lambda run: by_key(run.coverage.get("origins", []), lambda o: o.get("origin"))
-    compare_mapping(report, "coverage", origins(a), origins(b), lambda k: f"code first reached through {k}", ("new_functions", "new_blocks"))
+    compare_mapping(report, "coverage", origins(a), origins(b), lambda k: f"code of {a.name} first reached through {k}", ("new_functions", "new_blocks"))
     if a.blocks is not None and b.blocks is not None and a.blocks != b.blocks:
         only_a, only_b = sorted(a.blocks - b.blocks), sorted(b.blocks - a.blocks)
         sample = lambda blocks: ", ".join(hex(x) for x in blocks[:8]) + (", ..." if len(blocks) > 8 else "")
         if only_a:
-            report.add("coverage", f"{len(only_a)} blocks ran only in A: {sample(only_a)}", only="A", blocks=[hex(x) for x in only_a])
+            report.add("coverage", f"{a.name}: {len(only_a)} blocks ran only in A: {sample(only_a)}", only="A", blocks=[hex(x) for x in only_a])
         if only_b:
-            report.add("coverage", f"{len(only_b)} blocks ran only in B: {sample(only_b)}", only="B", blocks=[hex(x) for x in only_b])
+            report.add("coverage", f"{a.name}: {len(only_b)} blocks ran only in B: {sample(only_b)}", only="B", blocks=[hex(x) for x in only_b])
 
 
 def result_class(event):
@@ -286,7 +346,7 @@ def compare_events(report, a, b):
                    tid=tid, index=index, a=calls_a[index], b=calls_b[index])
 
 
-SECTIONS = ("run", "scenario", "callbacks", "dispatch", "apcs", "threads", "gaps", "calls", "counts", "coverage", "divergence")
+SECTIONS = ("run", "problems", "drivers", "scenario", "callbacks", "apcs", "threads", "gaps", "not_reached", "calls", "counts", "coverage", "divergence")
 
 
 def main(arguments):
@@ -304,13 +364,17 @@ def main(arguments):
 
     report = Report()
     compare_run(report, a, b)
+    compare_problems(report, a, b)
+    compare_drivers(report, a, b)
     compare_scenario(report, a, b)
     compare_registrations(report, a, b)
     compare_threads(report, a, b)
     compare_gaps(report, a, b)
+    compare_not_reached(report, a, b)
     compare_calls(report, a, b, everything)
     compare_counts(report, a, b)
-    compare_coverage(report, a, b)
+    for pair in driver_pairs(a, b):
+        compare_coverage(report, *pair)
     compare_events(report, a, b)
 
     if as_json:

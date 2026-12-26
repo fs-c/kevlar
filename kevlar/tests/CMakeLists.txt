@@ -349,12 +349,12 @@ function(kevlar_add_run_test)
       add_test(NAME run.${Name} COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/runs.sh" ${Name})
     endif()
     set_tests_properties(run.${Name} PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77 ENVIRONMENT
-      "KEVLAR=$<TARGET_FILE:kevlar>;PROVENANCE=$<TARGET_FILE:kevlar-provenance>;MODULES=${Modules};BIN=${CMAKE_CURRENT_BINARY_DIR};ROOT=${CMAKE_CURRENT_SOURCE_DIR}/../..;CMAKE=${CMAKE_COMMAND};OUT=${CMAKE_CURRENT_BINARY_DIR}/out/run_${Name}")
+      "KEVLAR=$<TARGET_FILE:kevlar>;PROVENANCE=$<TARGET_FILE:kevlar-provenance>;MODULES=${Modules};BIN=${CMAKE_CURRENT_BINARY_DIR};ROOT=${CMAKE_CURRENT_SOURCE_DIR}/../..;CMAKE=${CMAKE_COMMAND};PYTHON=${Python3_EXECUTABLE};OUT=${CMAKE_CURRENT_BINARY_DIR}/out/run_${Name}")
   endforeach()
 endfunction()
 kevlar_add_run_test(old_outputs others_files shared killed interrupted interrupted_early interrupted_late interrupted_twice unread crashed
   timed_out incomplete incomplete_end incomplete_summary problems state links own_inputs own_directory ids files refused config version pointers
   scenarios getting_started provenance needed gaps)
 if(Python3_EXECUTABLE)
-  kevlar_add_run_test(recordings docs)
+  kevlar_add_run_test(recordings docs compare)
 endif()
