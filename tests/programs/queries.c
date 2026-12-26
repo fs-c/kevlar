@@ -1,5 +1,5 @@
-// What Windows' DLLs ask the system for: itself, the registry in one go, licenses, texts in code pages, and the device of the
-// kernel's cryptography.
+// What Windows' DLLs ask the system for: itself, the registry in one go and its changes, licenses, texts in code pages, and the
+// device of the kernel's cryptography.
 #include "win32.h"
 
 #define EXPECT(condition)                                                                                                                            \
@@ -61,6 +61,7 @@ static void OfRegistry(void) {
     entries[0].Name = &other;
     EXPECT(NtQueryMultipleValueKey(key, entries, 2, &data, &room, &length) == (int)0xC0000034);
     EXPECT(NtQueryKey(key, 4, &data, sizeof(data), &length) == 0 && data.Parts[5] == 3 && data.Parts[7] == sizeof(policy)); // values, largest
+    EXPECT(NtQueryKey(key, 5, &data, 12, &length) == 0 && length == 12 && !data.Parts[1]);
     RegCloseKey(key);
 }
 
@@ -95,6 +96,23 @@ static void OfDevice(void) {
     EXPECT(NtOpenFile(&device, 0x100001, &attributes, status, 7, 0x20) < 0);
 }
 
+static void OfChanges(void) {
+    HANDLE key, writer, event = CreateEventA(0, 1, 1, 0);
+    SIZE_T status[2] = { 1, 1 };
+    DWORD value = 1;
+    EXPECT(!RegCreateKeyExA(MACHINE, KEY, 0, 0, 0, 0xF003F, 0, &key, 0) && !RegCreateKeyExA(MACHINE, KEY, 0, 0, 0, 0xF003F, 0, &writer, 0));
+    EXPECT(NtNotifyChangeKey(key, event, 0, 0, status, 4, 0, 0, 0, 1) == 0x103);
+    EXPECT(WaitForSingleObject(event, 10) == 0x102);
+    EXPECT(!RegSetValueExA(writer, "Number", 0, 4, &value, 4));
+    EXPECT(WaitForSingleObject(event, 0) == 0 && status[0] == 0x10C);
+    EXPECT(!RegSetValueExA(writer, "Number", 0, 4, &value, 4)); // nobody waits, but it is remembered
+    EXPECT(NtNotifyChangeKey(key, 0, 0, 0, status, 4, 0, 0, 0, 0) == 0x10C);
+    EXPECT(NtNotifyChangeKey(key, event, 0, 0, status, 4, 0, 0, 0, 1) == 0x103 && WaitForSingleObject(event, 0) == 0x102);
+    RegCloseKey(key);
+    EXPECT(WaitForSingleObject(event, 0) == 0 && status[0] == 0x10B);
+    RegCloseKey(writer);
+}
+
 static void OfText(void) {
     static const unsigned char bytes[] = { 0x80, 0xE4, 0 };
     unsigned short wide[4];
@@ -112,6 +130,7 @@ static void OfText(void) {
 void start(void) {
     OfProcess();
     OfRegistry();
+    OfChanges();
     OfText();
     OfDevice();
     ExitProcess(42);

@@ -7,6 +7,7 @@
 #include "win32/win32.h"
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -39,6 +40,12 @@ bool WriteDword(std::wstring_view Key, std::wstring_view Name, uint32_t Value);
 std::optional<Value> ReadValue(std::wstring_view Key, std::wstring_view Name);
 bool DeleteValue(std::wstring_view Key, std::wstring_view Name);
 std::vector<std::wstring> ListValues(std::wstring_view Key);
+
+// Calls Tell once, on any thread, when an open key changes, or its handle is closed. What is a
+// REG_NOTIFY_CHANGE_* mask; Below: also for the keys below it. Both are only heeded the first time
+// for a handle, from when on changes are remembered. False if there is no such handle.
+enum : uint32_t { kChangeOfKeys = 1, kChangeOfValues = 4 };
+bool Watch(HANDLE Key, uint32_t What, bool Below, std::function<void(bool Closed)> Tell);
 
 // Handles of opened keys.
 HANDLE OpenHandle(std::wstring_view Key);

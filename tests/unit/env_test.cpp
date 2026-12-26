@@ -284,3 +284,49 @@ TEST_F(VirtualRegistryTest, Handles) {
     EXPECT_FALSE(VirtualReg::IsHandle(Handle));
     EXPECT_TRUE(VirtualReg::GetPath(Handle).empty());
 }
+
+TEST_F(VirtualRegistryTest, WatchersAreToldOnce) {
+    VirtualReg::CreateKey(Key);
+    HANDLE Handle = VirtualReg::OpenHandle(Key);
+    int Told = 0, Closed = 0;
+    auto Tell = [&](bool IsClosed) { ++(IsClosed ? Closed : Told); };
+    ASSERT_TRUE(VirtualReg::Watch(Handle, VirtualReg::kChangeOfValues, false, Tell));
+    VirtualReg::CreateKey(std::wstring(Key) + L"\\Sub");
+    VirtualReg::WriteDword(std::wstring(Key) + L"\\Sub", L"Number", 1);
+    VirtualReg::WriteDword(std::wstring(Key) + L"2", L"Number", 1); // its name only starts like the key's
+    EXPECT_EQ(Told, 0);
+    VirtualReg::WriteDword(L"\\REGISTRY\\MACHINE\\Software\\EXAMPLE", L"Number", 1);
+    EXPECT_EQ(Told, 1);
+
+    // What changes while nobody waits is told as soon as somebody does.
+    VirtualReg::DeleteValue(Key, L"Number");
+    EXPECT_EQ(Told, 1);
+    ASSERT_TRUE(VirtualReg::Watch(Handle, VirtualReg::kChangeOfValues, false, Tell));
+    EXPECT_EQ(Told, 2);
+    ASSERT_TRUE(VirtualReg::Watch(Handle, VirtualReg::kChangeOfValues, false, Tell));
+    EXPECT_EQ(Told, 2);
+
+    VirtualReg::CloseKeyHandle(Handle);
+    EXPECT_EQ(Told, 2);
+    EXPECT_EQ(Closed, 1);
+    EXPECT_FALSE(VirtualReg::Watch(Handle, VirtualReg::kChangeOfValues, false, Tell));
+}
+
+TEST_F(VirtualRegistryTest, WatchersSeeKeysBelow) {
+    VirtualReg::CreateKey(Key);
+    HANDLE Handle = VirtualReg::OpenHandle(Key), Sub = nullptr;
+    int Told = 0;
+    auto Tell = [&](bool) { Told++; };
+    auto Name = std::wstring(Key) + L"\\Sub";
+    ASSERT_TRUE(VirtualReg::Watch(Handle, VirtualReg::kChangeOfKeys | VirtualReg::kChangeOfValues, true, Tell));
+    VirtualReg::CreateKey(Name);
+    EXPECT_EQ(Told, 1);
+    VirtualReg::Watch(Handle, 0, false, Tell); // still for all of it
+    VirtualReg::WriteDword(Name, L"Number", 1);
+    EXPECT_EQ(Told, 2);
+    Sub = VirtualReg::OpenHandle(Name);
+    VirtualReg::Watch(Sub, VirtualReg::kChangeOfValues, false, Tell);
+    VirtualReg::Watch(Handle, 0, false, Tell);
+    EXPECT_EQ(VirtualReg::DeleteKey(Name), STATUS_SUCCESS);
+    EXPECT_EQ(Told, 4); // the key itself, and the one above it
+}

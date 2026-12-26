@@ -2,6 +2,10 @@
 #include "engine/gaps.h"
 #include "engine/clock.h"
 #include "env/virtual_registry.h"
+#include "exports/static_export_provider.h"
+#include "kernel/ke/ke_event.h"
+#include "kernel/ob/ob_object.h"
+#include "user/handlers.h"
 
 // Full NT path of the key named by guest OBJECT_ATTRIBUTES.
 static std::wstring ReadKeyPath(OBJECT_ATTRIBUTES* ObjectAttributes) {
@@ -190,6 +194,11 @@ static NTSTATUS WriteKeyInformation(const std::wstring& Path, uint32_t InfoClass
         Out.EndOfFixedPart();
         return Out.Finish(Buffer, Length, ResultLength);
     }
+    if (InfoClass == 5) { // KeyFlagsInformation: of the 32-bit registry, whether it is volatile or a link, and of its virtualization
+        Out.Append(std::wstring(6, L'\0'));
+        Out.EndOfFixedPart();
+        return Out.Finish(Buffer, Length, ResultLength);
+    }
     if (InfoClass > 2 && InfoClass != 4) {
         Gaps::Report(Gaps::Kind::Unimplemented, Gaps::Text("ZwQueryKey class %u", InfoClass), "returning STATUS_INVALID_PARAMETER");
         return STATUS_INVALID_PARAMETER;
@@ -280,15 +289,27 @@ NTSTATUS h_ZwQueryMultipleValueKey(HANDLE KeyHandle, PVOID ValueEntries, ULONG E
     return Fits ? STATUS_SUCCESS : STATUS_BUFFER_OVERFLOW;
 }
 
-NTSTATUS h_ZwNotifyChangeKey(HANDLE KeyHandle, HANDLE /*Event*/, PVOID /*ApcRoutine*/, PVOID /*ApcContext*/, PVOID /*IoStatusBlock*/,
-    ULONG /*CompletionFilter*/, BOOLEAN /*WatchTree*/, PVOID /*Buffer*/, ULONG /*BufferSize*/, BOOLEAN Asynchronous) {
-    auto Path = VirtualReg::GetPath(KeyHandle);
-    if (Path.empty()) return STATUS_INVALID_HANDLE;
-    if (!Asynchronous) {
-        Gaps::Report(
-            Gaps::Kind::Unimplemented, "waiting for a change of a registry key", Gaps::Text("%ls: returning STATUS_NOT_SUPPORTED", Path.c_str()));
-        return STATUS_NOT_SUPPORTED;
-    }
-    Gaps::Report(Gaps::Kind::Undelivered, "changes of registry keys", Gaps::Text("%ls: nobody is told", Path.c_str()));
-    return STATUS_PENDING;
+NTSTATUS h_ZwNotifyChangeKey(HANDLE KeyHandle, HANDLE EventHandle, PVOID ApcRoutine, PVOID /*ApcContext*/, PVOID IoStatusBlock,
+    ULONG CompletionFilter, BOOLEAN WatchTree, PVOID /*Buffer*/, ULONG /*BufferSize*/, BOOLEAN Asynchronous) {
+    constexpr uint32_t kCleanup = 0x10B, kEnumerate = 0x10C; // STATUS_NOTIFY_CLEANUP, STATUS_NOTIFY_ENUM_DIR: it says not what changed
+    uint64_t Event = EventHandle ? ObjectFromHandle(EventHandle) : 0;
+    if (EventHandle && !Event) return STATUS_INVALID_HANDLE;
+    if (Event && ObjectTypeOf(Event) != ExEventObjectType) return (NTSTATUS)0xC0000024; // STATUS_OBJECT_TYPE_MISMATCH
+    if (ApcRoutine) Gaps::Report(Gaps::Kind::Undelivered, "APCs for changes of registry keys", UnicornEmu::DescribeAddress((uint64_t)ApcRoutine));
+    if (Event) h_KeClearEvent((_KEVENT*)Event);
+
+    // The change can be made by anyone: also by a driver, or another program.
+    std::shared_ptr<void> Done(CreateEventW(nullptr, TRUE, FALSE, nullptr), CloseHandle);
+    auto Tell = [Done, Event, IoStatusBlock, Pid = UnicornMem::Space()](bool Closed) {
+        UnicornMem::InSpace Space(Pid);
+        uint64_t Result[2] = { Closed ? kCleanup : kEnumerate, 0 };
+        if (IoStatusBlock) UnicornMem::Write(CurrentEngine(), (uint64_t)IoStatusBlock, Result, sizeof(Result));
+        if (Event) h_KeSetEvent((_KEVENT*)Event, 0, FALSE);
+        SetEvent(Done.get());
+    };
+    if (!VirtualReg::Watch(KeyHandle, CompletionFilter, WatchTree, Tell)) return STATUS_INVALID_HANDLE;
+    if (Asynchronous) return STATUS_PENDING;
+    GuestClock::WaitUntil(GuestClock::kForever,
+        [&](DWORD Ms) { return WaitForSingleObject(Done.get(), Ms) == WAIT_OBJECT_0 || (User::Current() && User::IsEnding()); });
+    return (NTSTATUS)kEnumerate;
 }

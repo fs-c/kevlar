@@ -11,6 +11,7 @@
 #include <fstream>
 #include <map>
 #include <mutex>
+#include <utility>
 #include <set>
 
 namespace fs = std::filesystem;
@@ -126,6 +127,40 @@ HiveKey FindInHives(const KeyPath& Path) {
     return {};
 }
 
+// ---- who wants to know of changes ----
+
+struct Watcher {
+    std::string Entry; // of the key
+    uint32_t What = 0;
+    bool Below = false;
+    std::vector<std::function<void(bool Closed)>> Tell;
+    bool Changed = false; // while nobody waited: the next one who does is told at once
+};
+std::map<uint64_t, Watcher> Watchers; // by the handles of the keys
+
+void Tell(Watcher& Each) {
+    Each.Changed = Each.Tell.empty();
+    for (auto& Tell : std::exchange(Each.Tell, {})) Tell(false);
+}
+
+// The key's values or the keys in it changed. Requires the lock.
+void KeyChanged(const KeyPath& Key, uint32_t What) {
+    if (Watchers.empty()) return;
+    auto Entry = EntryName(Key);
+    for (auto& [Handle, Each] : Watchers)
+        if ((Each.What & What) && (Each.Below ? Entry.starts_with(Each.Entry) : Entry == Each.Entry)) Tell(Each);
+}
+
+// Whoever watches the key itself hears of it, too.
+void KeyDeleted(const KeyPath& Key) {
+    auto Entry = EntryName(Key);
+    for (auto& [Handle, Each] : Watchers)
+        if (Entry == Each.Entry) Tell(Each);
+    auto Parent = Key;
+    Parent.pop_back();
+    KeyChanged(Parent, VirtualReg::kChangeOfKeys);
+}
+
 bool Contains(const std::vector<std::wstring>& Names, const std::wstring& Name) {
     return std::any_of(Names.begin(), Names.end(), [&](auto& Other) { return _wcsicmp(Other.c_str(), Name.c_str()) == 0; });
 }
@@ -200,7 +235,9 @@ bool VirtualReg::CreateKey(std::wstring_view Key) {
     std::lock_guard Guard(Lock);
     auto Path = PathOf(Key);
     std::error_code Ec;
+    bool IsNew = Path && !Watchers.empty() && !KeyExists(Key);
     if (Path && fs::create_directories(DirectoryOf(*Path), Ec)) KeyLists.clear();
+    if (IsNew && !Ec) KeyChanged({ Path->begin(), Path->end() - 1 }, kChangeOfKeys);
     return Path && !Ec;
 }
 
@@ -213,6 +250,7 @@ NTSTATUS VirtualReg::DeleteKey(std::wstring_view Key) {
     std::error_code Ec;
     fs::remove_all(DirectoryOf(Path), Ec);
     KeyLists.clear();
+    KeyDeleted(Path);
     return Ec ? STATUS_ACCESS_DENIED : STATUS_SUCCESS;
 }
 
@@ -264,6 +302,8 @@ bool VirtualReg::WriteValue(std::wstring_view Key, std::wstring_view Name, ULONG
     uint32_t Header[2] = { (uint32_t)Type, Data ? (uint32_t)Size : 0 };
     Out.write((const char*)Header, sizeof(Header));
     if (Header[1]) Out.write((const char*)Data, Header[1]);
+    Out.close(); // whoever is told reads it at once
+    KeyChanged(*PathOf(Key), kChangeOfValues);
     return Out.good();
 }
 
@@ -303,8 +343,9 @@ bool VirtualReg::DeleteValue(std::wstring_view Key, std::wstring_view Name) {
     auto Entry = EntryName(*Path, ValueFileName(Name));
     if (auto Found = FindInHives(*Path); Found.File && !Deleted.contains(Entry) && Found.File->ReadValue(Found.Key, Name)) {
         MarkDeleted(Entry);
-        return true;
+        Existed = true;
     }
+    if (Existed) KeyChanged(*Path, kChangeOfValues);
     return Existed;
 }
 
@@ -327,4 +368,17 @@ std::wstring VirtualReg::GetPath(HANDLE Handle) {
 void VirtualReg::CloseKeyHandle(HANDLE Handle) {
     std::lock_guard Guard(Lock);
     Handles.erase((uint64_t)Handle);
+    auto Watcher = Watchers.extract((uint64_t)Handle);
+    if (!Watcher) return;
+    for (auto& Tell : Watcher.mapped().Tell) Tell(true);
+}
+
+bool VirtualReg::Watch(HANDLE Key, uint32_t What, bool Below, std::function<void(bool Closed)> Tell) {
+    std::lock_guard Guard(Lock);
+    auto Path = PathOf(GetPath(Key));
+    if (!Path) return false;
+    auto& Watcher = Watchers.try_emplace((uint64_t)Key, EntryName(*Path), What, Below).first->second;
+    if (std::exchange(Watcher.Changed, false)) Tell(false);
+    else Watcher.Tell.push_back(std::move(Tell));
+    return true;
 }
