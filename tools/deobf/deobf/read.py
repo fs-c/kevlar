@@ -681,12 +681,27 @@ def fetch(image, driver, resolver, directory, given=()):
                     continue  # a function: no compiler restores what callees may change
             searched = directory / f"piece-{rva:x}.points.json"  # without, its opaque predicates would show in what calls it
             if not searched.exists():
-                with contextlib.redirect_stdout(io.StringIO()):
-                    points.main(["--multi", "--bits", "24", "--multi-bits", "24", "--jobs", str(os.cpu_count() or 1), "-o", str(searched), str(driver), str(file)])
+                search(image, driver, file, searched, rva)
             file = searched
             out.append(file)
             stack.append(found)
     return out
+
+
+def search(image, driver, file, out, rva):
+    """Writes the file of jumps of a piece with what `points` presumes. Where that shows a jump to go to code that
+    resolve has not seen, it goes on from there."""
+    from . import feedback  # which reads
+
+    with contextlib.redirect_stdout(io.StringIO()), tempfile.TemporaryDirectory() as directory:
+        made = Path(directory) / "points.json"
+        for _ in range(PIECE_ROUNDS):
+            points.main(["--multi", "--bits", "24", "--multi-bits", "24", "--jobs", str(len(os.sched_getaffinity(0))), "-o", str(made), str(driver), str(file)])
+            if not feedback.not_followed(analysis.load(image, made), json.loads(made.read_text(encoding="utf-8"))):
+                break
+            file = Path(directory) / "jumps.json"
+            feedback.main(["--read", "--callee-patience", str(PATIENCE), "--rounds", str(PIECE_ROUNDS), "-o", str(file), str(driver), str(made), f"{rva:x}"])
+        out.write_text(made.read_text(encoding="utf-8"), encoding="utf-8")
 
 
 def closed(driver, file, rva):

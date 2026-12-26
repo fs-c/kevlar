@@ -3,12 +3,13 @@
 import json
 import random
 import re
+from pathlib import Path
 
 import pytest
 from support import function
 from test_read import same
 
-from deobf import adders, analysis, check_read, constants, guesses, hashed, junk, lifetimes, linear, locals, loops, merged, mixed, named, parts, plugin, read, refuted, show, structs
+from deobf import adders, analysis, check_read, constants, guesses, hashed, junk, lifetimes, linear, locals, loops, merged, mixed, named, parts, plugin, points, read, refuted, show, structs
 
 
 def test_a_table_of_constants_is_in_place_of_its_loads(program):
@@ -1995,6 +1996,36 @@ piece: push r9
     assert not fetch()
     piece.with_suffix(".closed.json").write_text(done, encoding="utf-8")
     assert fetch()
+
+
+def test_a_piece_is_followed_where_points_shows_a_jump_to_go(program, tmp_path, monkeypatch):
+    """0x13738 calls 0x1048ef3, whose jump at 0x6f9b2 went to code of which it had nothing: all that came then was missing."""
+    p = program(function("f", "sub rsp, 0x28\n call piece\n add rsp, 0x28\n ret") + """
+.section .prot,"xr"
+piece: push r9
+ mov rax, [rip + slot]
+site: jmp rax
+behind: lea rcx, [rcx + rcx * 2]
+ pop r9
+ ret
+.data
+slot: .quad 0
+""")
+    p.resolve("f")
+    p.resolve("piece")
+    real = points.main
+
+    def shows(argv):  # as by what it presumes
+        out, code = Path(argv[argv.index("-o") + 1]), real(argv)
+        data = json.loads(out.read_text(encoding="utf-8"))
+        data["jumps"][hex(p.symbols["site"])].update(targets=[p.symbols["behind"]], status="proven", presumes=True)
+        out.write_text(json.dumps(data), encoding="utf-8")
+        return code
+
+    monkeypatch.setattr(points, "main", shows)
+    out = tmp_path / "points.json"
+    read.search(p.image, p.path, p.directory / "piece.json", out, p.symbols["piece"])
+    assert p.symbols["behind"] in json.loads(out.read_text(encoding="utf-8"))["leaders"]
 
 
 def test_status_codes_have_names_and_lfence_is_not_shown(program):
