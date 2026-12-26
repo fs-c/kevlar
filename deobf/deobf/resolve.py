@@ -80,6 +80,15 @@ def stopped_by_interrupt(resolver):
         signal.signal(signal.SIGINT, before)
 
 
+def not_looked_at(resolver):
+    """What a resolver that was stopped did not look at."""
+    late = sum(status == LATE for _, status in resolver.results.values())
+    missing = {t for leader in resolver.blocks for t in resolver.successors(leader)} - set(resolver.blocks)
+    if not late and not missing:
+        return "not all that was found was looked at again"
+    return f"{late} jumps and calls and {len(missing)} known blocks were not looked at"
+
+
 def main(argv=None):
     parser = cli.parser("resolve", __doc__)
     parser.add_argument("driver")
@@ -140,9 +149,7 @@ def main(argv=None):
     if resolver.limited:
         print(f"stopped at --limit {args.limit}: there are more blocks")
     if resolver.out_of_time:
-        late = sum(status == LATE for _, status in resolver.results.values())
-        missing = {t for leader in resolver.blocks for t in resolver.successors(leader)} - set(resolver.blocks)
-        print(f"stopped before the end: {late} jumps and calls and {len(missing)} known blocks were not looked at" + (f"; --from {args.json} goes on" if args.json else ""))
+        print(f"stopped before the end: {not_looked_at(resolver)}" + (f"; --from {args.json} goes on" if args.json else ""))
     print(f"{len(resolver.blocks)} blocks, they end with: {dict(kinds)}")
     print(f"{len(jumps)} computed jumps by number of targets: {count(jumps)}")
     print(f"{len(calls)} computed calls by number of targets: {count(calls)}")
@@ -155,10 +162,10 @@ def main(argv=None):
         presumed = resolver.presumptions()
         print(f"{len(presumed)} computed jumps whose target is presumed, checked by lift: "
               + ", ".join(f"{resolver.blocks[l].site:#x} to {p['target']:#x} ({'; '.join(p['inputs'])})" for l, p in presumed.items()))
-        if resolver.given_up:
-            print(f"{len(resolver.given_up)} callees took too long to look at, and are taken to follow the calling convention: " + " ".join(map(hex, sorted(resolver.given_up))))
         assumed = sorted(resolver.summaries.assumed) if resolver.summaries else []
         print(f"{len(assumed)} callees whose summary rests on an assumption, checked after calls: " + " ".join(map(hex, assumed)))
+    if resolver.given_up:
+        print(f"{len(resolver.given_up)} callees took too long to look at, and are taken to follow the calling convention: " + " ".join(map(hex, sorted(resolver.given_up))))
     bad = sorted(leader for leader, block in resolver.blocks.items() if block.kind == "bad code")
     if bad:
         print(f"{len(bad)} blocks run into bytes that are no code: " + " ".join(f"{leader:#x}" for leader in bad))

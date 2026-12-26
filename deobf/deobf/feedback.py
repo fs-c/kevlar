@@ -52,7 +52,7 @@ from pathlib import Path
 
 import pefile
 
-from . import abi, analysis, check_jumps, cli, conditions, kept, lift, linear, locals, plugin, points, recorded, trace, workers
+from . import abi, analysis, check_jumps, cli, conditions, kept, lift, linear, locals, plugin, points, recorded, resolve, trace, workers
 from . import read as reading
 from .image import Image
 from .remembered import Remembered
@@ -205,7 +205,7 @@ def open_returns(image, path, rva):
 def go_on(image, path, found, output, jobs, called=None, seconds=None, callee_patience=None, runs=()):
     """Adds {site: targets} to a file's analysis, lets resolve go on, and writes the result. runs: what seen_in()
     gives; what they show of jumps that are open is added until that is all, and only then are the Facts found,
-    which takes minutes for some thousand blocks."""
+    which takes minutes for some thousand blocks. Returns how many blocks are new, and whether it came to its end."""
     old = json.loads(path.read_text(encoding="utf-8"))
     resolver = analysis.load(image, path)
     resolver.clock, resolver.callee_patience = Clock(seconds), callee_patience
@@ -259,7 +259,9 @@ def go_on(image, path, found, output, jobs, called=None, seconds=None, callee_pa
         points.settle_presumed(resolver, data)
     found_before.save()  # along the ways that are presumed, nearly all blocks do something else
     output.write_text(json.dumps(data, indent=1), encoding="utf-8")
-    return len(resolver.blocks.keys() - before)
+    if resolver.out_of_time:
+        print(f"stopped before the end{f', after {seconds:g} s' if seconds else ''}: {resolve.not_looked_at(resolver)}", flush=True)
+    return len(resolver.blocks.keys() - before), not resolver.out_of_time
 
 
 def reopen(data):
@@ -415,6 +417,7 @@ def main(argv=None):
         print(error, file=sys.stderr)
         return cli.BAD_INPUT
     try:
+        ended = True  # whether resolve came to its end, the last time that it went on
         if args.read:  # look() does this each time; here the comparisons are in the way of what read makes of the rest
             reopen(data)
         args.output.write_text(json.dumps(data, indent=1), encoding="utf-8")
@@ -423,7 +426,7 @@ def main(argv=None):
             found, called, _ = to_add(data, runs)
             if found or called or not_followed(analysis.load(image, args.output), data):
                 print(f"the runs show targets of {len(found)} jumps, and {len(called)} that are calls", flush=True)
-                added = go_on(image, args.output, found, args.output, args.jobs, called, args.stop_after, args.callee_patience, runs)
+                added, ended = go_on(image, args.output, found, args.output, args.jobs, called, args.stop_after, args.callee_patience, runs)
                 print(f"{added} new blocks from the runs", flush=True)
             for site, targets in to_add(json.loads(args.output.read_text(encoding="utf-8")), runs)[2].items():
                 print(f"{site:#x} went to {' '.join(map(hex, sorted(targets)))}, but is proven not to, by the ways to it that are known (there can be others, and other functions can use the same code)")
@@ -433,7 +436,7 @@ def main(argv=None):
                 break
             for site, went in sorted(found.items()):
                 print(f"tried: {site:#x} goes to {', '.join(f'{t:#x} ({n}x)' for t, n in sorted(went.items()))}")
-            new = go_on(image, args.output, {site: sorted(went) for site, went in found.items()}, args.output, args.jobs, None, args.stop_after, args.callee_patience, runs)
+            new, ended = go_on(image, args.output, {site: sorted(went) for site, went in found.items()}, args.output, args.jobs, None, args.stop_after, args.callee_patience, runs)
             print(f"{new} new blocks from what was tried", flush=True)
         for number in range(1, args.rounds + 1):
             left, blocks, failed, called, tried = look_reading(image, args.output, args.rva, names) if args.read else (*look(image, args.output, args.rva), {}, set())
@@ -470,8 +473,12 @@ def main(argv=None):
                     print(f"not known where these return to: {' '.join(map(hex, sorted(unknown)))} (taken to be to the caller of the function)")
                 if hidden := sorted(set(still_open(image, args.output, args.rva)) - set(open_sites)):
                     print(f"also open, but {'what read makes' if args.read else 'the lift'} of the function has no way to them: {' '.join(map(hex, hidden))}")
-                return cli.INCOMPLETE if open_sites or hidden else cli.DONE
-            added = go_on(image, args.output, found, args.output, args.jobs, called, args.stop_after, args.callee_patience, runs)
+                if failed:
+                    print("not lifted: " + ", ".join(f"{leader:#x} ({why})" for leader, why in failed))
+                if not ended:
+                    print("there can be more, as resolve did not come to its end")
+                return cli.INCOMPLETE if open_sites or hidden or failed or not ended else cli.DONE
+            added, ended = go_on(image, args.output, found, args.output, args.jobs, called, args.stop_after, args.callee_patience, runs)
             print(f"round {number}: resolve went on: {added} new blocks", flush=True)
     except KeyboardInterrupt:
         print(f"stopped: {args.output} has what was found before this round", file=sys.stderr)
@@ -483,4 +490,4 @@ def main(argv=None):
         print(f"left open: {' '.join(map(hex, left))}")
     if partial := still_open(image, args.output, args.rva, partial=True):
         print(f"these may have more targets, which rounds would show: {' '.join(map(hex, partial))}")
-    return cli.INCOMPLETE if left or partial else cli.DONE
+    return cli.INCOMPLETE if left or partial or not ended else cli.DONE

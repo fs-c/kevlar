@@ -154,6 +154,14 @@ def test_a_comparison_of_two_values_is_not_presumed(program, tmp_path, compared,
     assert bool(json.loads(out.read_text(encoding="utf-8"))["presumed_blocks"]) == presumed
 
 
+def test_points_says_what_it_did_not_search(program, tmp_path, capsys):
+    """A branch without a line in the output looked as if points had found nothing wrong with it."""
+    p = program(function("f", "cmp rcx, rdx\n je 2f\n xor eax, eax\n ret\n2: movsxd rax, dword ptr [rip + number]\n lea rdx, [rip + f]\n add rax, rdx\n jmp rax") + ".data\nnumber: .long 0\n")
+    p.resolve("f")
+    assert points.main(["--multi-bits", "4", str(p.path), str(p.jumps)]) == cli.DONE
+    assert "not searched: 1 parts of conditions, with too many inputs for --multi-bits, 1 computed jumps, as they are open\n" in capsys.readouterr().err
+
+
 def test_what_there_is_no_time_for_stays_two_way(program, tmp_path, capsys):
     p = program(function("f", f"mov rax, rcx\n {HASHED}\n mov r11, {hashed(0x9EA0EA4650820D07)}\n cmp rax, r11\nsite:\n je 2f\n xor eax, eax\n ret\n2:\n mov eax, 1\n ret"))
     p.resolve("f")
@@ -165,7 +173,7 @@ def test_what_there_is_no_time_for_stays_two_way(program, tmp_path, capsys):
 
 
 @pytest.mark.parametrize("jobs", ["1", "2"])
-def test_points_gives_up_callees_that_take_too_long(program, tmp_path, jobs):
+def test_points_gives_up_callees_that_take_too_long(program, tmp_path, capsys, jobs):
     """And says so in its file, for lift to check that they follow the calling convention."""
     p = program(function("f", f"push rbx\n sub rsp, 0x20\n mov rbx, rcx\n call g\n mov rax, rbx\n {HASHED}\n mov r11, {hashed(0x9EA0EA4650820D07)}\n cmp rax, r11\nsite:\n je 2f\n xor eax, eax\n2: add rsp, 0x20\n pop rbx\n ret")
                 + function("g", "\n".join(f"imul rax, rcx\n cmp eax, {i}\n je .Lg{i}\n inc ecx\n.Lg{i}:" for i in range(60)) + "\n ret"))
@@ -173,5 +181,6 @@ def test_points_gives_up_callees_that_take_too_long(program, tmp_path, jobs):
     out = tmp_path / "points.json"
     for patience, given_up in ("0.001", [p.symbols["g"]]), ("100", []):
         assert points.main(["--bits", "20", "--callee-patience", patience, "--jobs", jobs, "-o", str(out), str(p.path), str(p.jumps)]) == 0
+        assert ("1 callees took too long to look at" in capsys.readouterr().err) == bool(given_up)
         data = json.loads(out.read_text(encoding="utf-8"))
         assert data.get("given_up", []) == given_up and data["presumed_blocks"]

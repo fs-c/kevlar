@@ -35,8 +35,8 @@ The search covers less of each input when there are several, so a presumption th
 conjuncts of several inputs is weaker: such branches stay two-way ("may never go to") unless
 --multi is given, and "presumed" lists the inputs of the conjunct each presumption rests on.
 
-Prints a line for each branch with a conjunct that was searched, and counts. Exits with 0, or 2 if a
-file cannot be read or the C does not build or does not compute what Expr does.
+Prints a line for each branch with a conjunct that was searched, and counts. What it
+did not search, and why, is on stderr. Exits with 3 if the time ran out.
 """
 
 import collections
@@ -706,6 +706,17 @@ def main(argv=None):
         print(f"not finished: {' and '.join(f'{n} {what}' for what, n in late.items() if n)} were not looked at, and stay as they are", file=sys.stderr)
     print(f"{len(examined)} two-way branches and jumps, {len(found_for)} distinct conjuncts searched, 2^{args.bits + 1} "
           f"values each, 2^{args.multi_bits + 1} for several inputs: {dict(counts)}", file=sys.stderr)
+    skipped = collections.Counter({"branches and jumps, as their condition is not known": sum(not found for found in examined.values()) - late["branches and jumps"]})
+    for c in (c for found in examined.values() if found for c in found["conjuncts"]):
+        if "c" not in c:
+            skipped[f"parts of conditions ({c['why']})"] += 1
+        elif c["domain"] is None:
+            skipped["parts of conditions, with too many inputs for --multi-bits"] += 1
+    skipped["computed jumps, as they are open"] = sum(status not in DONE and len(targets) != 2 for targets, status in resolver.jump_results().values())
+    if any(skipped.values()):
+        print(f"not searched: {', '.join(f'{n} {what}' for what, n in skipped.items() if n)}", file=sys.stderr)
+    if resolver.given_up:
+        print(f"{len(resolver.given_up)} callees took too long to look at, and are taken to follow the calling convention: {' '.join(map(hex, sorted(resolver.given_up)))}", file=sys.stderr)
     if args.output:
         out = dict(jumps)
         out["one_way"], out["jumps"] = dict(jumps["one_way"]), {k: dict(v) for k, v in jumps["jumps"].items()}

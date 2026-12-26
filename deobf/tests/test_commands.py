@@ -7,6 +7,7 @@ import signal
 
 import pytest
 from support import function
+from test_feedback import HIDDEN
 from test_imports import SLOTS
 from test_likely import presume
 
@@ -92,6 +93,24 @@ def test_a_jump_to_an_import_is_not_open(program, capsys):
     for more in [], ["--rounds", "0"]:
         assert feedback.main([*more, "-o", str(p.directory / "out.json"), str(p.path), str(p.jumps), hex(p.symbols["f"])]) == cli.DONE
         assert "open: 0x" not in capsys.readouterr().out
+
+
+def test_resolve_names_the_callees_that_it_gave_up(program, capsys):
+    """It did with --presume only."""
+    p = program(function("f", "push rbx\n sub rsp, 0x20\n call g\n lea rbx, [rip + there]\n add rsp, 0x20\n jmp rbx\nthere: pop rbx\n ret")
+                + function("g", "\n".join(f"imul rax, rcx\n cmp eax, {i}\n je .Lg{i}\n inc ecx\n.Lg{i}:" for i in range(60)) + "\n ret"))
+    resolve.main(["--callee-patience", "0.001", str(p.path), hex(p.symbols["f"])])
+    assert f"1 callees took too long to look at, and are taken to follow the calling convention: {p.symbols['g']:#x}\n" in capsys.readouterr().out
+
+
+def test_feedback_says_when_its_time_ran_out(program, capsys):
+    """The last line was "left open: none", as for a file with all that there is."""
+    p = program(function("f", HIDDEN.replace("add rax, 3", "test ecx, 1\n je 1f\n inc eax\n1: add rax, 3")) + ".data\nthere: .quad 0\n")
+    p.resolve("f")
+    for more, code in ([], cli.DONE), (["--stop-after", "1e-9"], cli.INCOMPLETE):
+        assert feedback.main(["--read", *more, "-o", str(p.directory / "out.json"), str(p.path), str(p.jumps), hex(p.symbols["f"])]) == code
+        said = capsys.readouterr().out
+        assert ("stopped before the end, after 1e-09 s: 0 jumps and calls and 2 known blocks were not looked at" in said) == ("there can be more" in said.splitlines()[-1]) == bool(more)
 
 
 @pytest.mark.parametrize("more", [[], ["--calls"]], ids=["one", "several"])
