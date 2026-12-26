@@ -672,7 +672,7 @@ def fetch(image, driver, resolver, directory, given=()):
                 continue
             if any(j["status"] not in ("proven", "returns", "import", "pointer") for j in jumps["jumps"].values()):
                 # Often its opaque predicates keep the way to such a jump from being taken.
-                if len(jumps["leaders"]) > LARGEST_OPEN or not (file := closed(driver, file, rva)):
+                if len(jumps["leaders"]) > LARGEST_OPEN and not file.with_suffix(".closed.json").exists() or not (file := closed(driver, file, rva)):
                     continue
             found = analysis.load(image, file)
             insns = [insn for leader in found.blocks for insn in found.block(leader).insns]

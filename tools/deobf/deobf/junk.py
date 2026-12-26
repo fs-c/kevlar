@@ -365,7 +365,10 @@ def undecided(ir, name):
     for line in lines:
         m = re.match(r"\s+(%[\w.$-]+) = icmp (eq|ne) i(\d+) (\S+), (\S+)$", line)
         if m and hashes.hashed(m[4], m[5]) and hashes.decide(m[4], m[5], int(m[3])) is None:
-            out |= {v[1:] for v in hashes.under(m[4], m[5])[1] if v in ("%rcx", "%rdx", "%r8", "%r9")}
+            registers = ("%rcx", "%rdx", "%r8", "%r9")
+            for every in map(hashes.sources, hashes.under(m[4], m[5])[1]):
+                if all(v in registers or any(o in hashes.definitions.get(v, "") for o in OPAQUE) for v in every):
+                    out |= {v[1:] for v in every if v in registers}
     return out
 
 

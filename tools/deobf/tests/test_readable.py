@@ -1,5 +1,6 @@
 """What makes the output of `read` easier to read: names, variables of their own, loops and conditions."""
 
+import json
 import random
 import re
 
@@ -1898,6 +1899,30 @@ body: push rsi
     assert [f.name for f in files] == [f"piece-{p.symbols['piece']:x}.points.json"]
 
 
+def test_a_large_piece_is_used_where_it_was_closed_before(program, tmp_path, monkeypatch):
+    """0x13c48 calls one of thousands of blocks: looking into its open jumps takes too long here, but may have been done."""
+    p = program(function("f", "sub rsp, 0x28\n call piece\n add rsp, 0x28\n ret") + """
+.section .prot,"xr"
+piece: push r9
+ lea rcx, [rcx + rcx * 2]
+ pop r9
+ ret
+""")
+    p.resolve("f")
+    fetch = lambda: read.fetch(p.image, p.path, analysis.load(p.image, p.jumps), tmp_path)
+    assert fetch()
+    piece = tmp_path / f"piece-{p.symbols['piece']:x}.json"
+    done = piece.read_text(encoding="utf-8")
+    data = json.loads(done)
+    data["jumps"]["0x1000"] = {"targets": [], "status": "solver gave up"}
+    piece.write_text(json.dumps(data), encoding="utf-8")
+    piece.with_suffix(".points.json").unlink()
+    monkeypatch.setattr(read, "LARGEST_OPEN", 0)
+    assert not fetch()
+    piece.with_suffix(".closed.json").write_text(done, encoding="utf-8")
+    assert fetch()
+
+
 def test_status_codes_have_names_and_lfence_is_not_shown(program):
     """0x103 has one next to a status only, and 0x80000005 none where it may be a leaf of cpuid."""
     body = "sub rsp, 0x28\n call [rip + slot]\n cmp eax, 0x103\n je 1f\n cmp eax, 0xc0000004\n lfence\n jne 2f\n mov eax, 0xc0000022\n jmp 3f\n1:\n mov eax, 0x103\n2:\n lfence\n3:\n add rsp, 0x28\n ret"
@@ -1984,3 +2009,16 @@ def test_a_number_of_two_is_no_index(program):
     body = "push rbx\n xor ebx, ebx\n test rcx, rcx\n je 1f\n call g\n mov ebx, 1\n1:\n mov eax, ebx\n pop rbx\n ret"
     text = program(function("f", body) + function("g", "mov [rdx], rcx\n ret")).shown("f")
     assert "index" not in text
+
+
+def test_what_is_left_over_on_every_way_into_a_merge():
+    """From 0x13c48: a hash of r9, or of what a call in the loop left there. An argument on one way may be one."""
+    lines = """  %left = call i64 @left_by_call.i64(i64 5, i64 3)
+  %v = phi i64 [ %r9, %entry ], [ %left, %b ], [ %v, %c ]
+  %w = phi i64 [ %rcx, %entry ], [ %left, %b ]
+  %a = mul i64 %v, 6700417670041767004
+  %b = mul i64 %a, 9145637289145637289
+  %c = mul i64 %w, 6700417670041767004
+  %d = mul i64 %c, 9145637289145637289""".splitlines()
+    tests = hashed.Tests(lines, {"r9"})
+    assert tests.meaningless("%b") == {"%v"} and not tests.meaningless("%d")

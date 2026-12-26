@@ -38,7 +38,7 @@ class Tests:
         self.shifted = {m[1] for e in self.definitions.values() if (m := re.match(r"lshr (?:exact )?i\d+ (%\S+), \d+$", e))}
 
         # What these gave: they are asked for the same values over and over.
-        for name in ("operands", "under", "factors", "from_elsewhere"):
+        for name in ("operands", "under", "factors", "from_elsewhere", "sources"):
             setattr(self, name, functools.cache(getattr(self, name)))
 
     def operands(self, v):
@@ -93,7 +93,25 @@ class Tests:
 
     def meaningless(self, *roots, deep=False):
         """The values without a meaning that a hash is of."""
-        return {v for v in self.under(*roots, deep=deep)[1] if any(o in self.definitions.get(v, "") for o in OPAQUE) or v in self.only_hashed()}
+        return {v for v in self.under(*roots, deep=deep)[1] if self.left_over(v)}
+
+    def left_over(self, v):
+        """Whether a value is what a register was left with: on every way, for one that comes from several."""
+        every = self.sources(v)
+        return bool(every) and all(any(o in self.definitions.get(w, "") for o in OPAQUE) or w in self.only_hashed() for w in every)
+
+    def sources(self, v):
+        """The values that a phi has on the ways to it, through others, or the value itself."""
+        out, seen, stack = set(), set(), [v]
+        while stack:
+            w = stack.pop()
+            if w not in seen:
+                seen.add(w)
+                if (e := self.definitions.get(w, "")).startswith("phi "):
+                    stack += re.findall(r"\[ (.+?), %", e)
+                else:
+                    out.add(w)
+        return out
 
     # Solving
 
