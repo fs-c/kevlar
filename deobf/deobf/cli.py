@@ -33,11 +33,12 @@ class Result:
         return self.why is not None
 
 
-def parser(command, documentation, **options):
-    """The parser of a command, from the docstring of its module."""
-    return argparse.ArgumentParser(prog=f"deobf {command}", description=documentation.split("\n")[0], **EPILOG, **options)
+def parser(command, documentation, more="", **options):
+    """The parser of a command, from the docstring of its module. more: what a user has to know."""
+    return argparse.ArgumentParser(prog=f"deobf {command}", description=documentation.split("\n")[0] + (more and f"\n\n{more}"), **EPILOG, **options)
 
 
+GENERATES = "compiles and runs small programs that it generates, in a temporary directory, and needs clang for that"  # what a user would not expect
 EPILOG = {"epilog": EXIT_CODES, "formatter_class": argparse.RawDescriptionHelpFormatter}
 
 

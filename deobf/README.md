@@ -34,7 +34,7 @@ be in `PATH`:
 | `lift --opt` | `opt` | yes |
 | `lift --trusted` | `opt` | |
 | `origins` | `opt` | yes |
-| `check-read`, `check-lift` | `opt`, `clang`, `ld.lld`, `llvm-nm` | |
+| `go`, `check-read`, `check-lift` | `opt`, `clang`, `ld.lld`, `llvm-nm` | |
 | `check-frame`, `frame-claims` | `opt`, `clang`, `ld.lld`, `llvm-nm` | yes |
 
 `points`, `read` and `resolve --presume` try billions of numbers on the hashes of a function, and compile these to a
@@ -46,11 +46,45 @@ the headers of the same LLVM, 22 or newer. It says so if not, and builds the res
 
 ## From a program to a text
 
-The input is any x64 PE file: a driver, a program or a DLL. Functions are given as RVAs, in hex.
+The input is any x64 PE file: a driver, a program or a DLL. A function is given by its RVA in hex, as KEVLAR writes it
+(`driver.sys+0x1400`), or by the name of an export.
+
+```sh
+deobf go --jobs 4 driver.sys 0x1400
+deobf status
+```
+
+`go` writes the function as C-like code, and compares runs of that with runs of the code. It takes the
+[steps below](#the-steps) by turns until they find nothing more, and prints a line on each. At the end it says whether
+the function is complete or what is missing, what it took for granted, and what can be done for more. `status` prints
+that later, as a table.
+
+- **It ends** after 10 minutes for each function, or what `--budget` says, if the steps are not through by then. That
+  time is by the clock on the wall, so it gets less far on a busy machine. After that, or after Ctrl-C, it still
+  writes a text of what it has, for which it takes up to half a minute. If that is too short, as it can be for a
+  function of hundreds of blocks, it says so: a longer budget helps.
+- **It goes on** from what is there with the same command, or one with another budget. It starts anew if the program
+  is another one.
+- **`--jobs`** works on that many functions at a time, or on parts of one.
+- **`--run DIR`** takes what KEVLAR recorded: see [below](#runs-of-kevlar).
+
+It writes into `deobf-out/PROGRAM`, or the directory of `--out`:
+
+| File | What it has |
+| --- | --- |
+| `0x1400.c` | the function. The first lines say what is missing, and what was taken for granted: read them first |
+| `0x1400.json` | its jumps, for the other commands |
+| `pieces/` | the same of pieces of the protector that the functions call |
+| `summary.json` | what `status` prints, for scripts. [`folder.py`](deobf/folder.py) describes it |
+| `record.conf` | the options for KEVLAR to record what shows where open jumps go |
+
+### The steps
+
+For a closer look, or for other options than those of `go`, its steps are commands, too:
 
 ```sh
 deobf resolve -o jumps.json driver.sys 0x1400
-deobf points --multi --bits 24 --multi-bits 24 --jobs 8 -o points.json driver.sys jumps.json
+deobf points --jobs 8 -o points.json driver.sys jumps.json
 deobf likely --jobs 8 -o likely.json driver.sys points.json
 deobf read -o 1400.c driver.sys likely.json 0x1400
 ```
@@ -70,8 +104,8 @@ Each step but the last writes a file of jumps, which the next one goes on from:
   branches that are never taken, and `feedback` takes long with all of these.
 - `likely` comes last, as `points` presumes again what it took back. Without it, a text can lack what the function
   does for one error code, and look right. It ends with 4 if there was nothing to try, and without `-o`, when it only
-  looks, with 1 if one fails. `points --bits 32`, the default, finds such codes itself where a condition is of one
-  value, but searches 256 times as long.
+  looks, with 1 if one fails. `points --bits 32` finds such codes itself where a condition is of one value, but
+  searches 256 times as long.
 - Some functions take hours. Ctrl-C ends `resolve`, `points` and `feedback` with what they have, as `--stop-after S`
   does, and `resolve --from FILE` goes on from there. Often one callee takes most of the time: `--callee-patience S`
   gives up on it after S seconds.
@@ -105,16 +139,18 @@ A run in KEVLAR knows where jumps went and what calls returned, and can write th
 
 ```sh
 kevlar --timeout 600 --record "0x1400 0xffffff0 jumps" --scenario events.txt --out run driver.sys
-deobf feedback --ran run --rounds 0 -o more.json driver.sys jumps.json 0x1400
-deobf check-jumps compare more.json run
+deobf go --run run driver.sys 0x1400
 ```
 
 `kevlar --record` starts when a thread gets to `0x1400`, and as nothing is at `0xffffff0`, goes on until the thread
-ends. `feedback --ran` follows the jumps that `resolve` left open to where the run went. For a function that `resolve`
-does not get into, that is the fastest way. What no run went to stays unknown.
+ends. If `go` leaves jumps open, it writes such options into `record.conf`, for `kevlar --config`.
 
-`check-read --recorded run` lets calls return what they returned in the run, which gets large functions much further
-than made-up values. `check-read --places driver.sys` prints the options for that run of KEVLAR.
+`go` follows the jumps that `resolve` left open to where the run went, and compares all others with it. For a function
+that `resolve` does not get into, that is the fastest way. What no run went to stays unknown. If the run was recorded
+without `jumps`, calls also return in the check of the text what they returned there, which gets large functions much
+further than made-up values. `check-read --places driver.sys` prints the options for that.
+
+The steps for the same are `feedback --ran run`, `check-jumps compare` and `check-read --recorded run`.
 
 ## What can be relied on
 
@@ -161,8 +197,9 @@ judge what `points` presumed, `origins` lists where the conditions of these bran
 | 70 | a mistake in deobf itself |
 | 130, 143 | ended by Ctrl-C or SIGTERM: what was found is written, if it is of use without the rest |
 
-A second Ctrl-C ends a command at once, and leaves the output file as it was. All limits are of processor time, so
-that results do not depend on what else the machine does; for a limit by the clock, use `timeout 600 deobf ...`.
+A second Ctrl-C ends a command at once, and leaves the output file as it was. All limits but the budget of `go` are of
+processor time, so that results do not depend on what else the machine does; for one by the clock, use
+`timeout 600 deobf ...`.
 
 ## Cache
 

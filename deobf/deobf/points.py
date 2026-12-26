@@ -743,7 +743,7 @@ def presume(image, file, *, bits=24, multi_bits=24, multi=True, stop_after=None,
 
 
 def main(argv=None):
-    parser = cli.parser("points", __doc__)
+    parser = cli.parser("points", __doc__, f"It {cli.GENERATES}.")
     parser.add_argument("driver", **cli.PROGRAM)
     parser.add_argument("jumps", **cli.JUMPS)
     parser.add_argument("--bits", type=int, default=24, metavar="N", help="search numbers of up to N bits, and down to -2^N, for a conjunct of one input (default: %(default)s)")

@@ -2050,7 +2050,7 @@ piece: push r9
         jumps = p.directory / "f.json"
         if not jumps.exists():
             p.resolve("f")
-        files, notes[:] = read.fetch(p.image, analysis.load(p.image, jumps), directory)
+        files, notes[:], _ = read.fetch(p.image, analysis.load(p.image, jumps), directory)
         assert [f.name for f in files] == [f"piece-{p.symbols['piece']:x}.points.json"]
         return made[:]
 

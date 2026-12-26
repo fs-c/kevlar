@@ -55,6 +55,7 @@ class Insn:
         return self.image.detail(self.rva)
 
 
+STUBS = 8  # jumps from one to the next that are followed
 # The instructions of __chkstk, with where in it a jump goes.
 STACK_PROBE = (
     ("sub", "rsp, 0x10"), ("mov", "qword ptr [rsp], r10"), ("mov", "qword ptr [rsp + 8], r11"), ("xor", "r11, r11"), ("lea", "r10, [rsp + 0x18]"),
@@ -186,6 +187,44 @@ class Image:
             return None
         parent = info + 4 + 2 * ((self.data[info + 2] + 1) & ~1)
         return struct.unpack_from("<I", self.data, parent)[0] if parent <= len(self.data) - 4 else None
+
+    @functools.cached_property
+    def exports(self):
+        """{name: RVA} of what the program exports itself."""
+        pe = pefile.PE(self.path, fast_load=True)
+        pe.parse_data_directories([pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_EXPORT"]])
+        found = pe.DIRECTORY_ENTRY_EXPORT.symbols if hasattr(pe, "DIRECTORY_ENTRY_EXPORT") else ()
+        return {entry.name.decode("latin1"): entry.address for entry in found if entry.name and not entry.forwarder}
+
+    def place(self, text):
+        """The RVA of a place as KEVLAR writes and takes it: 0x1234, drv+0x1234 or EXPORT[+0x12], or with the name of the program's file,
+        FILE+0x1234 or FILE!EXPORT[+0x12]. ValueError if it is none of this program."""
+        name = Path(self.path).name
+        file, mark, rest = text.partition("!")
+        if not mark:
+            file, mark, rest = text.partition("+")
+            if not mark or "." not in file and file != "drv":
+                file, rest = "", text
+        if file and file != "drv" and file.lower() != name.lower():
+            raise ValueError(f"{text} is a place in {file}, not in {name}: 0x1234 means one in {name}")
+        export, _, more = rest.partition("+")
+        if export in self.exports:
+            base, rest = self.exports[export], more or "0x0"
+        elif re.match("0[xX]", rest) or mark == "+" and file:
+            base = 0
+        else:
+            raise ValueError(f"{name} exports no {export}" + (f": 0x{rest} is the place with that number" if re.fullmatch("[0-9a-fA-F]+", rest) else ""))
+        if not re.fullmatch("0[xX][0-9a-fA-F]+", rest):
+            raise ValueError(f"{text} is no place: such are 0x1234, drv+0x1234, {name}+0x1234, EXPORT and EXPORT+0x12")
+        return base + int(rest, 16)
+
+    def leads_to(self, rva):
+        """The RVA of the code that is at one, or that the jump there goes to, as that of a function that a protector moved, or through further ones."""
+        for _ in range(STUBS):
+            if not self.is_code(rva) or (insn := self.insn(rva)) is None or insn.mnemonic != "jmp" or (to := direct_target(insn)) is None:
+                break
+            rva = to
+        return rva
 
     def flags(self, rva):
         return next((c for lo, hi, c in self.sections if lo <= rva < hi), 0)

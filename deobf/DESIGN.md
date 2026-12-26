@@ -27,10 +27,12 @@ never has a certain value is not true, only that code never has that value there
 ## The parts
 
 A command is a module with the same name. The steps from a program to a text are `resolve`, `feedback`, `points`,
-`likely` and `read`, or `lift`. They hand on a file of jumps, which says what each result rests on.
+`likely` and `read`, or `lift`. They hand on a file of jumps, which says what each result rests on. `go`
+[takes them by turns](#how-go-decides).
 
 | Part | Modules |
 | --- | --- |
+| All steps in one command, and what it writes | `go`, `turns`, `folder`, `status` |
 | The program: bytes, instructions, imports, unwind data | `image` |
 | What is known of Windows | `prototypes`, `structs`, `named`, `headers` |
 | Running instructions with unknown values | `solver`, `termination`, `semantics`, `predicates` |
@@ -118,9 +120,8 @@ way.
 What makes this less than a proof, and what is done about it:
 
 - **The range.** `--bits 32` covers each number of 32 bits, extended by zeros or the sign, and so all status codes. 24
-  bits do not, which is what `likely` is for.
-- **Several inputs** share the range, so each gets fewer bits. Such branches are only presumed with `--multi`, and the
-  file lists the inputs.
+  bits, the default, do not, which is what `likely` is for.
+- **Several inputs** share the range, so each gets fewer bits. The file lists the inputs of such branches.
 - **Comparisons of inputs** with each other, such as `a == b ^ 0x1234`, have no solution near 0, but many elsewhere.
   They are never presumed (`points.relates`).
 - **More ways to a block are found later.** A presumption is about a block and its condition, and stays. That a jump
@@ -220,10 +221,33 @@ The heading of the output lists what was presumed in this function. It does not 
 `check-read` tests all of this: it runs the function and what `read` made of it from the same values, half of them
 made to meet comparisons in the function (`wishes`). What `read` gets wrong shows if a run gets there.
 
+## How go decides
+
+`go` calls the functions that the commands are made of, and looks at the results that they return, never at what they
+print. The loop is in `turns.py`, and knows nothing of functions or files, so its tests take no time:
+
+- `resolve`, `points` and `feedback --read` take turns, each going on from the best file so far. `points` comes before
+  `feedback`, which reads the whole function, and so takes long with all that is behind conditions that never hold.
+  For the same reason, `feedback` is left out while no jump is open. `likely` is a part of `points` here, which would
+  presume again what `likely` took back.
+- A file only takes the place of the best one if more is known in it: more blocks, then fewer open jumps, then more
+  conditions that are decided, then what rests on more (`go.knows`). It is written at once, so a kill loses one step.
+- The loop ends when no step finds anything in the best file. A step that fails does not end it: the others go on.
+- Each step gets a quarter of the time that is left. One that ran out of it without finding anything gets twice as much
+  in its next turn. So a slow step does not take the time of the others, but gets it if nothing else is left to do.
+- A fifth of the budget is for the text and the checks. Looking at the pieces of the protector that it calls, or
+  searching hashes, can take hours in a large function: each gets a part of that time, and the rest shows in the text
+  as calls and tests. If the last text is not of the best file when the budget is used up, or after a signal, there is
+  half a minute more for one, without looking at pieces, and without checks.
+
+What a jump rests on decides nothing here but which file is better. `Function.why` and `Function.next` say what is
+missing and what can be done, from the results of the steps.
+
 ## Limits of time
 
 All limits are of processor time, and results that a limit cut off say so. By the clock, a busy machine would give up
-more, and as results are kept, one bad day would last. Triton gives its solver a callback that goes by the clock.
+more, and as results are kept, one bad day would last. Only the budget of `go` is by the clock, as somebody waits for
+it: what it cuts off is not kept. Triton gives its solver a callback that goes by the clock.
 `termination.c` is loaded before Triton, and takes the place of the function that sets it.
 
 `--stop-after`, Ctrl-C and SIGTERM are the same to the code: it asks between its steps whether to stop

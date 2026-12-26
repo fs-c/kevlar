@@ -1,0 +1,269 @@
+"""The commands go and status: of the order of the steps, see test_turns.py."""
+
+import json
+import re
+import signal
+import time
+
+import pytest
+from obfuscate import called_as_meant, obfuscate
+from support import function
+from test_feedback import READ, recording
+from test_imports import SLOTS
+from test_obfuscated import SIMPLE
+from test_stopping import signalled
+
+from deobf import __main__ as entry
+from deobf import check_read, cli, feedback, folder, go, likely, plugin, points, read, resolve, status, stopping
+from deobf.jumps import JumpsFile
+
+OPEN, CLOSED = READ.removeprefix("f:\n "), "test ecx, ecx\n je 1f\n mov eax, 1\n ret\n1: mov eax, 2\n ret"
+HASHED = "mov rax, 0x9E3779B97F4A7C15\n imul rcx, rax\n mov rax, 0x123456789ABCDEF\n cmp rcx, rax\n je 1f\n mov eax, 1\n ret\n1: mov eax, 2\n ret"
+
+
+@pytest.fixture(autouse=True)
+def quickly(monkeypatch):
+    monkeypatch.setattr(stopping, "AT_ONCE", 0)
+    monkeypatch.setattr(points, "SEARCHED", {})
+
+
+def goes(p, *arguments, names=("f",)):
+    """(the exit code, {function: what summary.json has of it}, the directory)"""
+    out = p.directory / "out"
+    code = entry.main(["go", "--out", str(out), *map(str, arguments), str(p.path), *(hex(p.symbols[name]) for name in names)])
+    return code, json.loads((out / folder.SUMMARY).read_text(encoding="utf-8"))["functions"] if (out / folder.SUMMARY).exists() else {}, out
+
+
+def test_an_obfuscated_function_is_read_and_checked(program, capsys):
+    p = program(obfuscate(302, SIMPLE)[0])
+    at = hex(p.symbols["choose"])
+    with called_as_meant():
+        code, found, out = goes(p, names=["choose"])
+    said, one = capsys.readouterr(), found[at]
+    assert code == cli.DONE and one["state"] == "complete" and not one["why"] and not one["open"] and not one["next"], said
+    assert one["checks"]["text"]["compared"] > 50 and not one["checks"]["text"]["differ"] and one["asked"] == at
+    text, file = (out / one["text"]).read_text(encoding="utf-8"), JumpsFile.load(out / one["jumps"], p.image)
+    assert f"sub_{p.symbols['choose']:x}(" in text and len(file.ways(p.symbols["choose"])) == one["blocks"] and not (out / folder.RECORD).exists()
+    steps = [match[1] for line in said.out.splitlines() if (match := re.match(rf"{at} ([\w-]+): .* \(\d:\d\d left\)$", line))]
+    assert steps == ["resolve", "points", "read", "check-read"], said.out  # with no jump open, there is nothing for feedback to do
+    assert f"\n{at} is complete\n" in said.out and str(out / one["text"]) in said.out
+    # The same command goes on from there, and finds nothing more.
+    before = (out / one["jumps"]).read_bytes()
+    with called_as_meant():
+        assert goes(p, names=["choose"])[0] == cli.DONE
+    said = capsys.readouterr().out
+    assert f"goes on from there" in said and " resolve:" not in said and (out / one["jumps"]).read_bytes() == before
+
+
+def test_a_jump_that_stays_open_is_what_kevlar_is_asked_for(program, capsys):
+    p = program(function("f", OPEN) + function("g", CLOSED))
+    code, found, out = goes(p, names=["f", "g"])
+    f, g = (found[hex(p.symbols[name])] for name in "fg")
+    site, = f["open"]
+    assert code == cli.INCOMPLETE and (f["state"], g["state"]) == ("incomplete", "complete")
+    said, record = capsys.readouterr(), out / folder.RECORD
+    assert "incomplete: 1 of 2 functions\n" in said.err and f"{record}" in said.out and "1 jumps are not resolved" in f["why"][0]
+    options = [line for line in record.read_text(encoding="utf-8").splitlines() if not line.startswith("#")]
+    assert options == [f'record "program.dll+{p.symbols["f"]:#x} program.dll+0x10 limit={folder.MOST} jumps"  # open: {site}']
+    # What such a run shows.
+    recording(p, p.directory / "run", ["f", "two"])
+    code, found, _ = goes(p, "--run", p.directory / "run")
+    f = found[hex(p.symbols["f"])]
+    assert code == cli.INCOMPLETE and f["blocks"] == 2 and f["rests_on"] == {"ran": 1} and f["open"] == {site: "partial"}  # it can go elsewhere, too
+    assert f["checks"]["runs"][str(p.directory / "run")]["differ"] == 0 and found.keys() == {hex(p.symbols[name]) for name in "fg"}
+
+
+def test_a_run_that_says_nothing_of_jumps_is_told(program, capsys):
+    p = program(function("f", CLOSED))
+    for made, code, why in (False, cli.BAD_INPUT, "is no output directory of KEVLAR"), (True, cli.DONE, "has no recordings"):
+        (p.directory / "run").mkdir(exist_ok=True)
+        if made:
+            (p.directory / "run/summary.json").write_text("{}")
+        assert goes(p, "--run", p.directory / "run")[0] == code
+        assert why in capsys.readouterr().err
+
+
+def test_a_text_that_does_something_else_is_found(program, monkeypatch, capsys):
+    p, real = program(function("f", CLOSED)), read.read
+    monkeypatch.setattr(check_read.reading, "read", lambda *a, **k: (lambda found: found._replace(ir=re.sub(r"i64 1\b", "i64 7", found.ir)))(real(*a, **k)))
+    code, found, _ = goes(p)
+    one = found[hex(p.symbols["f"])]
+    assert code == cli.DIFFERS and one["state"] == "differs" and one["checks"]["text"]["differ"] and "check-read --verbose" in one["next"][0]
+    assert f"{p.symbols['f']:#x} differs" in capsys.readouterr().out
+
+
+def test_a_step_that_fails_leaves_what_the_others_found(program, monkeypatch, capsys):
+    p = program(function("f", HASHED))
+
+    def fails(*_, **__):
+        raise KeyError("x")
+
+    monkeypatch.setattr(likely, "check", fails)
+    code, found, out = goes(p)
+    one, said = found[hex(p.symbols["f"])], capsys.readouterr()
+    assert code == cli.INTERNAL and one["state"] == "incomplete" and "points failed: KeyError: 'x'" in one["why"] and (out / one["text"]).exists()
+    assert said.err.count("Traceback") == 1 and " points: failed: KeyError: 'x'" in said.out
+
+
+@pytest.mark.parametrize("module, name", [(resolve, "resolve"), (feedback, "go_on"), (points, "presume"), (likely, "check"), (read, "written"), (check_read, "check")])
+def test_ctrl_c_in_each_step(program, monkeypatch, capfd, module, name):
+    """What there is is written, with a text, and the same command goes on from there."""
+    closed = module is not feedback  # which has nothing to do where no jump is open
+    p = program(function("f", HASHED if closed else OPEN))
+    with monkeypatch.context() as patched:
+        signalled(module, name, patched)
+        code, found, out = goes(p)
+    one = found[hex(p.symbols["f"])]
+    assert code == 128 + signal.SIGINT and one["state"] == "incomplete" and "Ctrl-C ended it" in " ".join(one["why"])
+    assert "the same command goes on from here" in one["next"][0] and (out / one["text"]).exists(), one
+    code, found, _ = goes(p)
+    assert (code, found[hex(p.symbols["f"])]["state"]) == ((cli.DONE, "complete") if closed else (cli.INCOMPLETE, "incomplete"))
+    assert found[hex(p.symbols["f"])]["rests_on"] == ({"presumed": 1} if closed else {}) and "Ctrl-C" not in str(found)
+
+
+def test_the_budget_ends_it_with_a_text(program, monkeypatch, capsys):
+    p, real = program(function("f", HASHED)), points.presume
+
+    def slow(*arguments, **options):
+        while not stopping.asked():
+            time.sleep(0.05)
+        return real(*arguments, **options)
+
+    monkeypatch.setattr(points, "presume", slow)
+    code, found, out = goes(p, "--budget", "6s")
+    one = found[hex(p.symbols["f"])]
+    assert code == cli.INCOMPLETE and one["state"] == "incomplete" and "the budget is used up" in " ".join(one["why"]) and (out / one["text"]).exists()
+    assert one["checks"]["text"]["compared"]  # there is time left for that
+    assert "--jobs" in one["next"][0]
+
+
+def test_a_text_that_cannot_be_checked(program, capsys):
+    """That none of the runs could be compared read as if none differed. And as the budget is not used up, another call would end the same way."""
+    p, why = program(function("f", "vmmcall\n mov eax, 1\n ret")), "it uses vmmcall"
+    for _ in range(2):
+        code, found, out = goes(p)
+        one, said = found[hex(p.symbols["f"])], capsys.readouterr().out
+        assert code == cli.INCOMPLETE and one["why"] == [f"the text could not be checked: {why}"] and one["next"] == ["no step finds more: this is all that deobf can do"], one
+        assert f" check-read: it could not be checked: {why} (9:" in said and f"  checks   none: {why}\n" in said and "differ" not in said
+        assert one["checks"]["text"] == {"runs": 100, "compared": 0, "differ": 0, "blocks": 0, "ran": 0, "unchecked": why}
+    assert entry.main(["status", str(out)]) == cli.DONE and f"  none: {why}  " in capsys.readouterr().out
+
+
+def test_a_call_that_found_no_more_says_so(program, monkeypatch, capsys):
+    """It said that the same command goes on, however often that did not find more."""
+    p, f = program(function("f", HASHED)), None
+
+    def slow(*arguments, **options):
+        while not stopping.asked():
+            time.sleep(0.05)
+        stopping.heed()
+
+    monkeypatch.setattr(points, "presume", slow)
+    for number in range(2):
+        _, found, _ = goes(p, "--budget", "3s")
+        before, f = f, found[hex(p.symbols["f"])]
+        assert f["state"] == "incomplete" and ("goes on from here" in f["next"][0], "a longer --budget" in f["next"][0]) == ((True, False), (False, True))[number], f
+    assert (before["why"], before["blocks"]) == (f["why"], f["blocks"]) and len(f["why"]) == len({*f["why"]}) and all(len(why) < 100 for why in f["why"])
+
+
+PIECE = '.section .prot,"xr"\npiece: push r9\n lea rcx, [rcx + rcx*2]\n pop r9\n ret\n'
+
+
+def test_there_is_a_text_before_all_pieces_are_there(program, monkeypatch, capsys):
+    """These took all of the time that was left for it."""
+    p, real = program(function("f", "sub rsp, 0x28\n call piece\n lea rax, [rcx + 1]\n add rsp, 0x28\n ret") + PIECE), resolve.resolve
+
+    def slow(image, entries, *arguments, **options):
+        while entries == [p.symbols["piece"]]:
+            stopping.heed()
+            time.sleep(0.05)
+        return real(image, entries, *arguments, **options)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(resolve, "resolve", slow)
+        code, found, out = goes(p, "--budget", "5s")
+    one, piece = found[hex(p.symbols["f"])], f"// What sub_{p.symbols['piece']:x} (at"
+    assert code == cli.INCOMPLETE and one["why"] == ["there was no time to look at all that it calls: some pieces of the protector show as calls"], one
+    assert "the same command goes on from here" in one["next"][0] and piece in (out / one["text"]).read_text(encoding="utf-8")
+    code, found, _ = goes(p)
+    assert code == cli.DONE and piece not in (out / one["text"]).read_text(encoding="utf-8")
+
+
+def test_state_of_another_program_is_not_used(program, monkeypatch, capsys, tmp_path):
+    """Nor is it lost: another file of that name gets a directory of its own."""
+    p = program(function("f", CLOSED))
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(folder, "OUT", tmp_path / "deobf-out")
+    f = hex(p.symbols["f"])
+    assert entry.main(["go", str(p.path), f]) == cli.DONE and (folder.OUT / "program.dll" / f"{f}.c").exists()
+    other = type(p)(tmp_path, function("f", "mov eax, 5\n ret"))
+    f = hex(other.symbols["f"])
+    assert entry.main(["go", str(other.path), f]) == cli.DONE and "return 5" in (folder.OUT / "program.dll-2" / f"{f}.c").read_text(encoding="utf-8")
+    assert "goes on" not in capsys.readouterr().out
+    assert entry.main(["go", "--out", str(folder.OUT / "program.dll"), str(other.path), f]) == cli.BAD_INPUT and "is for another program.dll" in capsys.readouterr().err
+    # A file of jumps from elsewhere.
+    (folder.OUT / "program.dll-2" / f"{f}.json").write_bytes((folder.OUT / "program.dll" / f"{f}.json").read_bytes())
+    assert entry.main(["go", str(other.path), f]) == cli.DONE
+    assert "starts anew, as " in (said := capsys.readouterr().out) and "is of another program" in said
+    assert entry.main(["status"]) == cli.DONE
+    assert [line.split()[0] for line in capsys.readouterr().out.splitlines() if "program.dll" in line] == [f"{folder.OUT}/program.dll,", f"{folder.OUT}/program.dll-2,"]
+
+
+def test_places(program, capsys):
+    """As KEVLAR writes them."""
+    code = function("f", "jmp g") + function("g", CLOSED) + function("h", "jmp qword ptr [rip + slot]") + function("add", "mov eax, 5\n ret")
+    p = program(code + SLOTS + ".globl value\n", flags=("/dll", "/noentry", "/export:f", "/export:g", "/export:add", "/export:value,DATA"))
+    (p.directory / "program.dll.pointers.tsv").write_text(f"{p.symbols['slot']:#x}\tNTDLL.DLL!NtClose\n")
+    image, g = type(p.image)(str(p.path)), p.symbols["g"]
+    assert image.exports == {name: p.symbols[name] for name in ("f", "g", "add", "value")}
+    for text in f"{g:#x}", f"drv+{g:#x}", f"PROGRAM.dll+{g:#X}", "g", "program.dll!g", "drv!g", "drv+g":
+        assert image.place(text) == g, text
+    assert image.place("g+0x2") == image.place("drv!g+0x2") == g + 2 and image.place("add") == p.symbols["add"]
+    assert go.start_of(image, "f") == g and f"f only jumps to {g:#x}, which is taken instead" in capsys.readouterr().out
+    for text, why in [("other.sys+0x1000", "is a place in other.sys"), ("other.sys!g", "is a place in other.sys"), ("1000", ": 0x1000 is the place with that number"), ("nothing", "exports no nothing"),
+                      ("g+2", "is no place"), ("0x10 00", "is no place"), ("value", "there is no code at value"), ("0x10", "there is no code at 0x10"),
+                      (hex(p.symbols["h"]), "only jumps to NTDLL.DLL!NtClose")]:
+        with pytest.raises(ValueError, match=re.escape(why)):
+            go.start_of(image, text)
+
+
+@pytest.mark.parametrize("text, seconds", [("90", 90), ("90s", 90), ("10m", 600), ("1h30m", 5400), ("0", None), ("x", ValueError), ("", ValueError), ("-5", ValueError), ("5 m", ValueError)])
+def test_a_budget(text, seconds):
+    if seconds is ValueError:
+        with pytest.raises(ValueError):
+            go.duration(text)
+    else:
+        assert go.duration(text) == seconds
+
+
+def test_status_says_what_there_is(program, capsys):
+    p = program(function("f", CLOSED))
+    _, _, out = goes(p)
+    path = out / folder.SUMMARY
+    data = json.loads(path.read_text(encoding="utf-8"))
+    one, = data["functions"].values()
+    data["functions"] |= {"0x5": {**one, "ended_at": one["ended_at"] - 2 * 3600 * 10**9, "open": {"0x7": "why"}, "rests_on": {"read": 3}}, "0x6": {"state": "running", "asked": "0x6", "process": 1 << 22}}
+    path.write_text(json.dumps(data), encoding="utf-8")
+    capsys.readouterr()
+    assert entry.main(["status", str(out)]) == cli.DONE
+    lines = [re.split(r"  +", line) for line in capsys.readouterr().out.splitlines()]
+    assert lines[1] == list(status.TITLES) and lines[2][:2] == [hex(p.symbols["f"]), "complete"]
+    assert lines[3] == ["0x5", "complete", "3", "1", "3 read", "100 runs, 0 differ", "2 h"] and lines[4][:2] == ["0x6", "killed"]
+    path.write_text("[]", encoding="utf-8")
+    for where in out, p.directory:
+        assert entry.main(["status", str(where)]) == cli.BAD_INPUT and folder.SUMMARY in capsys.readouterr().err
+
+
+def test_several_functions_at_a_time(program, capsys):
+    p = program("".join(function(name, f"mov eax, {n}\n ret") for n, name in enumerate("fgh")))
+    code, found, out = goes(p, "--jobs", "3", names="fgh")
+    assert code == cli.DONE and len(found) == 3 and all(one["state"] == "complete" for one in found.values())
+    ends = re.findall(r"^(0x\w+) is complete$", capsys.readouterr().out, re.M)
+    assert ends == [hex(p.symbols[name]) for name in "fgh"]
+
+
+def test_it_needs_its_tools_before_it_begins(program, monkeypatch, capsys):
+    p = program(function("f", CLOSED))
+    monkeypatch.setattr(plugin, "tool", lambda name: (_ for _ in ()).throw(cli.Unusable(f"{name} is not there")))
+    code, found, out = goes(p)
+    assert code == cli.BAD_INPUT and not found and "is not there" in capsys.readouterr().err

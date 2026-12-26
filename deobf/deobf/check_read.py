@@ -728,10 +728,10 @@ def check(image, jumps, entry, runs=100, seed=1, directory=None, **options):
             return Checked(collections.Counter({f"{DECLINED}{error}": runs}), [], [], 0, None)
 
 
-def compared(image, jumps, entry, runs, seed, directory, printed=False, names=None, pieces=(), largest=None, replays=(), jobs=1):
+def compared(image, jumps, entry, runs, seed, directory, printed=False, names=None, pieces=(), largest=None, replays=(), jobs=1, read=None):
     """replays: a Replay for each recorded thread, which the runs follow. printed: of the code that read prints, else of its IR;
-    pieces: the files of jumps that read had for pieces of the protector; jobs: threads that search, for read."""
-    reader, ir, presumed = reading.read(image, jumps, entry, {**{rva: name for rva, name in image.imports.items() if name}, **(names or {})}, pieces, largest=largest, jobs=jobs)
+    pieces: the files of jumps that read had for pieces of the protector; jobs: threads that search, for read; read: what it gave for the same, if that is there."""
+    reader, ir, presumed = read or reading.read(image, jumps, entry, {**{rva: name for rva, name in image.imports.items() if name}, **(names or {})}, pieces, largest=largest, jobs=jobs)
     bits, whole = 8 if junk.RESULT in presumed else 64, ir
     if printed:
         try:
@@ -852,7 +852,7 @@ def main(argv=None):
     plugin.need(*check_lift.TOOLS)
     entries, pieces = args.rvas or jumps.entries, ()
     if args.pieces:
-        pieces, notes = reading.fetch(image, analysis.resolver_of(image, jumps), args.pieces, jobs=args.jobs)
+        pieces, notes, _ = reading.fetch(image, analysis.resolver_of(image, jumps), args.pieces, jobs=args.jobs)
         for note in notes:
             print(note, file=sys.stderr)
     if args.places:

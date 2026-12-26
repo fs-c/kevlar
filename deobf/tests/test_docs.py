@@ -5,6 +5,7 @@ import shlex
 import shutil
 from pathlib import Path
 
+import pytest
 from support import function
 from test_points import HASHED, MASK, hashed
 
@@ -21,15 +22,29 @@ def mixed(x):
     return x * (x << 32 | x >> 32) & MASK
 
 
-def test_from_a_program_to_a_text(program, tmp_path, monkeypatch):
+@pytest.fixture
+def driver(program, tmp_path, monkeypatch):
+    """The RVA of a function of a driver.sys in the current directory, instead of 0x1400."""
     p = program(function("f", f"mov rax, rcx\n {MIXED}\n mov r11, {mixed(CODE)}\n cmp rax, r11\n je 2f\n lea rax, [rcx + 3]\n ret\n2:\n mov eax, 7\n ret"))
     shutil.copy(p.path, tmp_path / "driver.sys")
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(searched, "BITS", 31)  # more than the tests have, or it does not find that either
-    steps = re.search(r"\n## From a program to a text\n.*?\n```sh\n(.*?)```", README.read_text(encoding="utf-8"), re.DOTALL)[1]
-    ended = {}
-    for line in steps.splitlines():
-        command, *arguments = shlex.split(line)[1:]
-        ended[command] = entry.main([command, *(hex(p.symbols["f"]) if argument == "0x1400" else argument for argument in arguments)])
-    assert ended == {"resolve": cli.DONE, "points": cli.DONE, "likely": cli.DONE, "read": cli.DONE}
+    return hex(p.symbols["f"])
+
+
+def commands_below(heading, rva):
+    """Runs the first commands below a heading. {command: exit code}"""
+    lines = re.search(rf"\n##+ {heading}\n.*?\n```sh\n(.*?)```", README.read_text(encoding="utf-8"), re.DOTALL)[1]
+    commands = [shlex.split(line)[1:] for line in lines.splitlines()]
+    return {command: entry.main([command, *(rva if argument == "0x1400" else argument for argument in arguments)]) for command, *arguments in commands}
+
+
+def test_from_a_program_to_a_text(driver, capsys):
+    assert commands_below("From a program to a text", driver) == {"go": cli.DONE, "status": cli.DONE}
+    assert "return rcx == 0x40000000 ? 7 : rcx + 3;" in Path(f"deobf-out/driver.sys/{driver}.c").read_text(encoding="utf-8")
+    assert re.search(rf"^{driver} +complete ", capsys.readouterr().out, re.MULTILINE)
+
+
+def test_the_steps(driver):
+    assert commands_below("The steps", driver) == {"resolve": cli.DONE, "points": cli.DONE, "likely": cli.DONE, "read": cli.DONE}
     assert "return rcx == 0x40000000 ? 7 : rcx + 3;" in Path("1400.c").read_text(encoding="utf-8")

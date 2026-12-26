@@ -19,7 +19,7 @@ from pathlib import Path
 import pefile
 from capstone import x86_const as cx
 
-from . import abi, adders, analysis, calls, cli, constants, guesses, junk, large, lifetimes, lift, linear, locals, loops, merged, mixed, parts, plugin, points, progress, prototypes, proved, resolve, searched, sets, show, store, structs, tables
+from . import abi, adders, analysis, calls, cli, constants, guesses, junk, large, lifetimes, lift, linear, locals, loops, merged, mixed, parts, plugin, points, progress, prototypes, proved, resolve, searched, sets, show, stopping, store, structs, tables
 from .image import Image, direct_target, names_in
 from .jumps import BASES, CHECKED, DONE, JumpsFile, write
 from .resolver import Block, Clock
@@ -732,14 +732,28 @@ def named(ir, reader):
     return "".join(out)
 
 
-Fetched = collections.namedtuple("Fetched", "files notes")
+Fetched = collections.namedtuple("Fetched", "files notes all", defaults=(True,))
 
 
-def fetch(image, resolver, directory, given=(), jobs=1):
+def fetch(image, resolver, directory, given=(), jobs=1, patience=None):
     """The files of jumps in a directory of the pieces of the protector that a function calls, and of those
-    that these call; made there where it has none; and what is to be said of them, as sentences. given: files that are there without it."""
+    that these call; made there where it has none; what is to be said of them, as sentences; and whether that is all. given: files that are there
+    without it. patience: seconds by the clock on the wall, after which those that are not there yet are left out."""
+    out, files = [], analysis.Files(directory, image)
+    try:
+        with stopping.within(patience):
+            for path in fetching(image, resolver, files, given, jobs):
+                out.append(path)
+    except stopping.OutOfTime:
+        stopping.heed()  # if not only this is over
+        return Fetched(out, files.notes(), all=False)
+    return Fetched(out, files.notes())
+
+
+def fetching(image, resolver, files, given, jobs):
+    """The path of each, once it is there."""
     given = {entry for file in given for entry in JumpsFile.load(file, image).entries}
-    out, seen, stack, files = [], set(given), [resolver], analysis.Files(directory, image)
+    seen, stack = set(given), [resolver]
     while stack:
         resolver = stack.pop()
         called = {direct_target(insn) for leader in list(resolver.blocks) for insn in resolver.block(leader).insns if insn.mnemonic == "call"} - {None}
@@ -765,9 +779,8 @@ def fetch(image, resolver, directory, given=(), jobs=1):
                                  lambda **options: search(image, jumps, rva, jobs=jobs, **options), of=jumps)
             if searched is None:
                 continue
-            out.append(searched.path)
+            yield searched.path
             stack.append(found)
-    return Fetched(out, files.notes())
 
 
 def search(image, file, rva, jobs, **options):

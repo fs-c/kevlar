@@ -28,7 +28,7 @@ from deobf.jumps import JumpsFile
 
 OPEN = "mov rax, [rcx]\n add rax, [rdx]\n jmp rax"
 CLOSED = "lea rax, [rip + one]\n jmp rax\none: mov eax, 1\n ret"
-COMMANDS = [*(name for name in entry.COMMANDS if name not in ("check-jumps", "cache")), "check-jumps compare"]  # those that look at a program
+COMMANDS = [*(name for name in entry.COMMANDS if name not in ("status", "check-jumps", "cache")), "check-jumps compare"]  # those that look at a program
 
 
 @pytest.mark.parametrize("error, code, said", [
@@ -57,7 +57,7 @@ def test_a_command_that_fails(monkeypatch, tmp_path, error, code, said):
 def test_the_codes_are_in_every_help(capsys):
     assert entry.main(["--help"]) == cli.DONE and cli.EXIT_CODES in capsys.readouterr().out
     assert entry.main([]) == entry.main(["nothing"]) == cli.BAD_INPUT and cli.EXIT_CODES in capsys.readouterr().err
-    for command in [*COMMANDS, "cache"]:
+    for command in [*COMMANDS, "status", "cache"]:
         with pytest.raises(SystemExit) as ended:
             entry.main([*command.split(), "--help"])
         assert ended.value.code == 0 and cli.EXIT_CODES in capsys.readouterr().out
@@ -476,7 +476,7 @@ def arguments_of(name, monkeypatch):
     parsers, parse = [], argparse.ArgumentParser.parse_args
     with monkeypatch.context() as patched, pytest.raises(SystemExit):
         patched.setattr(argparse.ArgumentParser, "parse_args", lambda parser, *given: parsers.append(parser) or parse(parser, ["--help"]))
-        importlib.import_module(f"deobf.{entry.COMMANDS[name]}").main([])
+        importlib.import_module(f"deobf.{entry.module_of(name)}").main([])
     for parser in parsers:
         for action in parser._actions:
             if isinstance(action, argparse._SubParsersAction):

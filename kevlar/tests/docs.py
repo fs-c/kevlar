@@ -40,9 +40,9 @@ COMMANDS = {
 # Commands that are not of this repository, and those that run the command after them.
 OTHERS = {"cmake", "ctest", "mise", "pytest", "clang-format", "clang-tidy"}
 RUNNERS = {"python", "python3", "sh", "uv", "run"}
-# Directories in paths that are not of the repository: those of a run, of a build, of Windows, and what is made in deobf/.
-ELSEWHERE = {"build", "kevlar-out", "vfs", "vreg", "image", "threads", "en-US", "lib", ".venv", "baselines", "speed", ""}
-# A name with one of these endings is a file of the repository, also without a directory.
+# Directories in paths that are not of the repository: those of a run, of `deobf go`, of a build, of Windows, and what is made in deobf/.
+ELSEWHERE = {"build", "kevlar-out", "vfs", "vreg", "image", "threads", "deobf-out", "pieces", "en-US", "lib", ".venv", "baselines", "speed", ""}
+# A name with one of these endings is a file of the repository, also without a directory, but for what deobf calls by an address.
 SOURCES = {".py", ".sh", ".c", ".h", ".cpp", ".cmake", ".def", ".md", ".patch", ".toml"}
 
 mistakes = []
@@ -63,7 +63,7 @@ def options_of_code(path):
 
 
 def module_of(command):
-    return ROOT / f"deobf/deobf/{deobf.COMMANDS[command]}.py"
+    return ROOT / f"deobf/deobf/{deobf.module_of(command)}.py"
 
 
 def help_of(command, known={}):
@@ -200,7 +200,7 @@ def check_paths(document, anchors, names):
         elif "/" in span and not first.endswith("*"):
             if first not in ELSEWHERE and not exists(document, span):
                 mistake(where, f"there is no {span}")
-        elif Path(span).suffix in SOURCES and span not in names:
+        elif Path(span).suffix in SOURCES and span not in names and not span.startswith("0x"):
             mistake(where, f"there is no file {span}")
 
 

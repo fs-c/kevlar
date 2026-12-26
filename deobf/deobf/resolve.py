@@ -138,8 +138,8 @@ def main(argv=None):
     parser.add_argument("--from", dest="start", metavar="FILE", help="go on from a file of -o that is not complete")
     parser.add_argument("--patience", **cli.limit("follow no more targets that only some ways into a jump prove (partial) after S seconds of processor time from an entry"))
     parser.add_argument("--callee-patience", **cli.CALLEE_PATIENCE)
-    parser.add_argument("--presume", action="store_true", help="presume targets that resolve cannot prove (points.presume_jump)")
-    parser.add_argument("--presume-multi", action="store_true", help="also where the target depends on several inputs")
+    parser.add_argument("--presume", action="store_true", help=f"presume targets that resolve cannot prove, for which no value is found that leads elsewhere. It {cli.GENERATES}")
+    parser.add_argument("--presume-multi", action="store_true", help="the same, also where the target depends on several inputs")
     args = parser.parse_args(argv)
     try:
         image = Image(args.driver)
