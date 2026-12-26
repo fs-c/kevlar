@@ -303,13 +303,15 @@ class Resolver:
 
         machine, node = run("all")
         targets, status = machine.targets(node)
+        if status == "solver gave up":
+            self.open_for.add("gave up")
         settled, abstract = ("proven", "import", "not code"), "all"
         if status not in settled:
             first = targets, status
             exact, node = run("none")
             tried = exact.targets(node)
-            if tried[1] == "solver gave up" and tried[0]:
-                self.open_for.add("time")
+            if tried[1] == "solver gave up":
+                self.open_for.update({"gave up"} | ({"time"} if tried[0] else set()))
             if exact.from_elements(node):
                 self.open_for.add("table")
             if tried[1] == "depends on unknown values":
@@ -321,6 +323,8 @@ class Resolver:
                 for abstract in ("none", "hashes", "bits") if machine.hidden else ("none", "hashes"):
                     machine, node = run(abstract)
                     targets, status = tried if abstract == "none" else machine.targets(node)
+                    if status == "solver gave up":
+                        self.open_for.add("gave up")
                     if status in settled:
                         break
                 else:

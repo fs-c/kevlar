@@ -54,9 +54,10 @@ from pathlib import Path
 
 import pefile
 
-from . import abi, analysis, check_jumps, conditions, lift, linear, locals, plugin, points, recorded, trace
+from . import abi, analysis, check_jumps, conditions, kept, lift, linear, locals, plugin, points, recorded, trace
 from . import read as reading
 from .image import Image
+from .remembered import Remembered
 from .resolver import Clock
 from .semantics import GENERAL, IMPORTS
 
@@ -209,6 +210,8 @@ def go_on(image, path, found, output, jobs, called=None, seconds=None, callee_pa
     old = json.loads(path.read_text(encoding="utf-8"))
     resolver = analysis.load(image, path)
     resolver.clock, resolver.callee_patience = Clock(seconds), callee_patience
+    Remembered.by(resolver)
+    found_before = kept.Found(resolver)
     before = set(resolver.blocks)
     more, called, changed, first = not_followed(resolver, old), called or {}, set(), True
     while (found or called or first) and not resolver.out_of_time:
@@ -228,6 +231,7 @@ def go_on(image, path, found, output, jobs, called=None, seconds=None, callee_pa
         with resolver.in_time():
             conditions.find(resolver, jobs, changed)
     analysis.save(resolver, output)
+    found_before.save()
     data = points.carry(old, json.loads(output.read_text(encoding="utf-8")))
     with resolver.in_time():
         resolver.clock.check()  # what is not done here the next time does

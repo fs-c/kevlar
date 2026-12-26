@@ -14,6 +14,7 @@ This is a guess, as `points` is one. What was searched is kept in .build/searche
 """
 
 import hashlib
+import itertools
 import json
 import os
 import random
@@ -24,7 +25,10 @@ from pathlib import Path
 from . import hashed, plugin, points, predicates, sets
 from .linear import CAST, ICMP, INTRINSIC, OPERATION, SELECT
 
-BITS, SEVERAL = 32, 26  # as points --bits and --multi-bits
+# As points --bits and --multi-bits. With several inputs, 2^26 gave the same for all 212 conjuncts compared, of 23
+# functions. Most have no solution, and are searched to the end: 1,100 of one function took five hours of processor time.
+BITS, SEVERAL = 32, 22
+AT_ONCE = 100  # conjuncts, after which what was found is kept
 MOST = points.MAX_HITS - 1  # values that are written out: the search stops at one more, so that there may be others
 TRIES = 16  # values for what a conjunct changes with
 LEAST_WIDTH = 48  # of what is compared: shorter ones are satisfied by chance
@@ -254,9 +258,9 @@ def search(conjuncts):
             out[k] = [tuple(int(x) for x in xs) for xs in json.loads(place.read_text())]
         else:
             todo[k] = c
-    if todo:
+    for some in itertools.batched(todo.items(), AT_ONCE):
         with tempfile.TemporaryDirectory() as directory:
-            for k, hits in zip(todo, points.search(list(todo.values()), max(1, len(os.sched_getaffinity(0)) - 2), Path(directory))):
+            for (k, _), hits in zip(some, points.search([c for _, c in some], max(1, len(os.sched_getaffinity(0)) - 2), Path(directory))):
                 out[k], place = hits, CACHE / k[:2] / k
                 place.parent.mkdir(parents=True, exist_ok=True)
                 part = place.with_suffix(f".{os.getpid()}")

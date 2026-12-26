@@ -6,7 +6,7 @@ import struct
 import pytest
 from support import function
 
-from deobf import analysis, check_jumps, feedback, linear, trace
+from deobf import analysis, check_jumps, feedback, kept, linear, trace
 
 HIDDEN = """sub rsp, 0x28
  lea rax, [rip + back]
@@ -429,3 +429,26 @@ def test_an_open_jump_is_tried(program, capsys, more, found):
         return
     assert data["jumps"][hex(site)] == {"targets": sorted([p.symbols["one"], p.symbols["two"]]), "status": "partial"}  # it can still go elsewhere
     assert {p.symbols["one"], p.symbols["two"]} <= {int(leader, 16) if isinstance(leader, str) else leader for leader in data["leaders"]}
+
+
+def test_what_blocks_and_paths_do_is_kept_for_the_next_round(program, tmp_path, monkeypatch):
+    """But for what the solver gave up, which it does sooner on a busy machine."""
+
+    p = program(function("f", "xor eax, eax\n test rcx, rcx\n je 1f\n mov eax, 1\n1:\n lea rdx, [rip + 2f]\n jmp rdx\n2:\n ret"))
+    p.resolve("f")
+    path = next(f for f in p.directory.glob("*.json") if "analysis" in f.read_text(encoding="utf-8"))
+    monkeypatch.setattr(kept, "KEPT_IN", tmp_path)
+    monkeypatch.setattr(kept, "WORTH", 0)
+
+    def looked_at(spoil=False):
+        resolver, asked = analysis.load(p.image, path), []
+        found, afresh = kept.Found(resolver), resolver.run_afresh
+        resolver.run_afresh = lambda *a, **k: asked.append(a) or (resolver.open_for.add("gave up") if spoil else None) or afresh(*a, **k)
+        resolver.facts, resolver.stale = {}, {*resolver.results, *resolver.sides}
+        resolver.explore(resolver.entries)
+        for key in resolver.results:
+            resolver.run([key[0]])
+        found.save()
+        return len(asked)
+
+    assert looked_at(spoil=True) and looked_at() and not looked_at()

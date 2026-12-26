@@ -1,5 +1,5 @@
-"""What summaries.py proves of callees, kept in .build/ from one run to the next, for read.py: that
-takes most of the time, and depends on nothing but the program and the code that proves it.
+"""What summaries.py proves of callees, kept in .build/ from one run to the next, for read.py,
+feedback.py and points.py: that takes most of the time, and depends on nothing but the program and the code that proves it.
 """
 
 import hashlib
@@ -49,6 +49,11 @@ class Remembered(Summaries):
                 if assumed:
                     self.assumed.add(rva)
         self.patience = patience
+
+    @classmethod
+    def by(cls, resolver):
+        """For a resolver that goes on with a file, with its own limits: each round would else prove the same again."""
+        resolver.summaries = cls(resolver.image, resolver.timeout, resolver.presume, resolver.given_up, patience=resolver.callee_patience)
 
     def ask(self, question, rva, prove):
         """What is known of a callee. Only what is asked from outside is kept: while a callee is looked at,
