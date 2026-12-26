@@ -28,21 +28,10 @@ HANDLE AddDriverHandle(uint64_t Object) {
     return (HANDLE)H;
 }
 
-// Objects are never freed, so references are not counted.
+// Objects are never freed, so references are not counted: there is one after a reference, and none after it is gone.
 uint64_t h_ObfDereferenceObject(PVOID /*Obj*/) { return 0; }
 
-LONG_PTR h_ObfReferenceObject(PVOID Object) {
-    if (!Object) return -1;
-    if (Object == (PVOID)EPROCESS_BASE_UC) {
-        Logger::Log("{GRY}\tIncreasing ref by 1{RESET}\n");
-        return (LONG_PTR)EPROCESS_BASE_UC;
-    } else {
-        Logger::Log("{RED}\tFailed - {RESET}");
-        Logger::Log("{RED}%llx{RESET}\n", Object);
-    }
-
-    return 0;
-}
+LONG_PTR h_ObfReferenceObject(PVOID /*Object*/) { return 1; }
 
 uint64_t ObjectTypeOf(uint64_t Object) {
     // DISPATCHER_HEADER: the type in the first byte, 0 in the second, the size in the third. The objects
