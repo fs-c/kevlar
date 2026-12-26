@@ -261,7 +261,14 @@ class Callees:
     """What read takes the callees of a function to be."""
 
     def __init__(self, reader):
-        self.reader, self.known = reader, {}
+        self.reader, self.known, self.begun = reader, {}, {}
+
+    def begins(self, reader, rva):
+        """What reader.begins() says, which a run asks at every block. reader: that of the function or of a piece."""
+        key = reader, rva
+        if key not in self.begun:
+            self.begun[key] = reader.begins(rva)
+        return self.begun[key]
 
     def keeps(self, insn, target):
         """The registers that a callee gives back, besides those of the calling convention, or None
@@ -324,8 +331,10 @@ class Original(trace.Run):
     def in_piece(self, insn, rva):
         """Whether control went into a piece of the protector that read puts in place of its call, came
         back from one, or went on in a function that read shows a call of."""
-        rsp = self.uc.reg_read(trace.REGISTER["rsp"])
         reader = self.pieces[-1][0] if self.pieces else self.callees.reader
+        if insn.mnemonic != "call" and not self.pieces and self.callees.begins(reader, rva) is None:
+            return False  # as most blocks do
+        rsp = self.uc.reg_read(trace.REGISTER["rsp"])
         if insn.mnemonic == "call" and rva in self.callees.reader.pieces and direct_target(insn) == rva:
             self.pieces.append((self.callees.reader.pieces[rva], insn.rva + insn.size, rsp + 8))
             return True
@@ -343,7 +352,7 @@ class Original(trace.Run):
             self.uc.emu_stop()
             return True
         callee, target = None, self.image.base + rva
-        if insn.mnemonic != "call" and (callee := reader.begins(rva)) is not None and reader.returns_to(rva) is not None:
+        if insn.mnemonic != "call" and (callee := self.callees.begins(reader, rva)) is not None and reader.returns_to(rva) is not None:
             target, name = self.image.base + callee, reader.names[callee].split("!")[-1]
         elif self.pieces and insn.mnemonic == "jmp" and insn.rva in reader.tails:
             name = reader.names.get(reader.pointers.get(insn.rva), "").split("!")[-1]

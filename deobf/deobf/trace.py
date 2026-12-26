@@ -149,8 +149,8 @@ class Known:
 class Run:
     """One run of a function: how it ended, and what its jumps did."""
 
-    def __init__(self, known, state, memory, seed, steps=STEPS):
-        self.known, self.image, self.steps, self.rng = known, known.image, steps, random.Random(seed)
+    def __init__(self, known, state, memory, seed):
+        self.known, self.image, self.steps, self.rng = known, known.image, STEPS, random.Random(seed)
         self.targets, self.sides = collections.defaultdict(collections.Counter), collections.defaultdict(collections.Counter)
         self.came = set()  # (address, size) of the blocks that ran
         self.end, self.until = None, time.process_time() + LONGEST  # why it ended, and when it has to
@@ -255,14 +255,13 @@ class Run:
             if known.one_way.get(site, rva) != rva:
                 self.stop("took a side that was ruled out")
                 return
-        rsp = self.uc.reg_read(REGISTER["rsp"])
         if insn.mnemonic == "call" and site not in known.chunks:
             jump = known.jumps.get(site)
             # What resolve takes a callee to keep that it does not know.
             sure = jump is None or jump["status"] == "proven" and len(jump["targets"]) == 1
-            self.inside = behind, rsp + 8, None if sure else self.saved()
+            self.inside = behind, self.uc.reg_read(REGISTER["rsp"]) + 8, None if sure else self.saved()
         elif site in known.tailcalls:
-            self.inside = known.tailcalls[site], rsp + 8, None
+            self.inside = known.tailcalls[site], self.uc.reg_read(REGISTER["rsp"]) + 8, None
         elif site in known.jumps and inside and rva not in known.jumps[site]["targets"]:
             self.stop("went where resolve does not know of")
         elif name == "back":
