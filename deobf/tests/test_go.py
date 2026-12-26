@@ -1,6 +1,7 @@
 """The commands go and status: of the order of the steps, see test_turns.py."""
 
 import json
+import os
 import re
 import signal
 import time
@@ -14,7 +15,7 @@ from test_obfuscated import SIMPLE
 from test_stopping import signalled
 
 from deobf import __main__ as entry
-from deobf import check_read, cli, feedback, folder, go, likely, plugin, points, read, resolve, status, stopping, trace
+from deobf import check_read, cli, feedback, folder, go, likely, plugin, points, read, resolve, status, stopping, trace, workers
 from deobf.jumps import JumpsFile
 
 OPEN, CLOSED = READ.removeprefix("f:\n "), "test ecx, ecx\n je 1f\n mov eax, 1\n ret\n1: mov eax, 2\n ret"
@@ -291,6 +292,24 @@ def test_several_functions_at_a_time(program, capsys):
     assert code == cli.DONE and len(found) == 3 and all(one["state"] == "complete" for one in found.values())
     ends = re.findall(r"^(0x\w+) is complete$", capsys.readouterr().out, re.M)
     assert ends == [hex(p.symbols[name]) for name in "fgh"]
+
+
+def test_a_process_that_is_killed_loses_one_function(program, monkeypatch, capsys):
+    """It ended none of them in time, and said that all had failed."""
+    p, real, here = program("".join(function(name, f"mov eax, {n}\n ret") for n, name in enumerate("fgh"))), points.presume, os.getpid()
+
+    def killed(image, file, **options):
+        if p.symbols["f"] in file.blocks:
+            assert os.getpid() != here
+            os.kill(os.getpid(), signal.SIGKILL)
+        return real(image, file, **options)
+
+    monkeypatch.setattr(points, "presume", killed)
+    code, found, out = goes(p, "--jobs", "2", names="fgh")
+    said, f = capsys.readouterr(), found[hex(p.symbols["f"])]
+    assert code == cli.INCOMPLETE and [one["state"] for one in found.values()] == ["failed", "complete", "complete"]
+    assert f["why"] == [workers.KILLED] and f["blocks"] == 1 and "incomplete: 1 of 3 functions\n" in said.err and said.err.count(workers.KILLED) == 1
+    assert f"\n{p.symbols['f']:#x} failed\n  {workers.KILLED}\n" in said.out and f"\n{p.symbols['h']:#x} is complete\n" in said.out
 
 
 def test_it_needs_its_tools_before_it_begins(program, monkeypatch, capsys):

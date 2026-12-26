@@ -1,48 +1,129 @@
-"""Work in several processes, which are forks of this one. Where one of them is killed, as Linux does when memory
-runs out, the work ends and says so: multiprocessing.Pool waits for its result for ever. They end with this one.
+"""Work in several processes, which are forks of this one, and end with it. Where one of them is killed, as Linux does when memory runs out, what
+it was at is lost, which is said, and another one goes on with the rest: concurrent.futures gives up all, and then waits for the others for ever.
 """
 
+import collections
 import multiprocessing
 import sys
-from concurrent.futures import Future, ProcessPoolExecutor
-from concurrent.futures.process import BrokenProcessPool
+import traceback
+from multiprocessing.connection import wait
 
 from . import stopping
 from .stopping import OutOfTime
 
 KILLED = "a process was killed, most likely because memory ran out"
-WORK = {}  # in a process of each(): the function, and what all calls of it share
 
 
 class Killed:
     """The result of what was not done, as a process was killed."""
 
 
-def pool(jobs, **work):
-    return ProcessPoolExecutor(jobs, multiprocessing.get_context("fork"), begin, (work,))
+class There(Exception):
+    """Where an exception comes from that a process raised: its traceback there."""
+
+    def __str__(self):
+        return f"\n{self.args[0]}"
 
 
-def begin(work):
+Raised = collections.namedtuple("Raised", "error where")  # in place of a result
+
+
+def result(found):
+    """What the function returned, or Killed. Raises what it raised."""
+    if isinstance(found, Raised):
+        raise found.error from There(found.where)
+    return found
+
+
+class Pool:
+    """Processes that do one item after the other. They begin when there is something for them to do."""
+
+    def __init__(self, jobs, function, shared):
+        """They have function and shared from the fork: only items and results are sent."""
+        self.jobs, self.function, self.shared = jobs, function, shared
+        self.waiting, self.busy, self.idle = collections.deque(), {}, {}  # of (key, item); {the connection to a process: (it, the key of what it does)}; {the same: it}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        """Waits for what is under way, but begins nothing more."""
+        processes = [*(process for process, _ in self.busy.values()), *self.idle.values()]
+        for connection in (*self.busy, *self.idle):
+            connection.close()
+        for process in processes:
+            process.join()
+
+    def start(self, key, item):
+        """Has function(*shared, item) done, now or once one of the processes is free."""
+        self.waiting.append((key, item))
+        self.go_on()
+
+    def go_on(self):
+        while self.waiting and (self.idle or len(self.busy) < self.jobs):
+            connection, process = self.idle.popitem() if self.idle else self.another()
+            try:
+                connection.send(self.waiting[0][1])
+            except OSError:  # it was killed while there was nothing to do
+                connection.close()
+                process.join()
+                continue
+            self.busy[connection] = process, self.waiting.popleft()[0]
+
+    def another(self):
+        fork = multiprocessing.get_context("fork")
+        here, there = fork.Pipe()
+        process = fork.Process(target=serve, args=(there, [here, *self.busy, *self.idle], self.function, self.shared))
+        process.start()
+        there.close()
+        return here, process
+
+    def done(self):
+        """[(key, what result() takes)] of what was done since the last time, once there is something."""
+        out = []
+        for connection in wait(self.busy):
+            process, key = self.busy.pop(connection)
+            try:
+                found = connection.recv()
+            except (EOFError, OSError):
+                found = Killed
+                connection.close()
+                process.join()
+            else:
+                self.idle[connection] = process
+            out.append((key, found))
+        self.go_on()
+        return out
+
+
+def pool(jobs, function, shared):
+    return Pool(jobs, function, shared)
+
+
+def serve(connection, others, function, shared):
+    """In a process: does what it gets, until there is no more. others: connections that it only has from the fork, and that would stay open with it."""
     stopping.with_parent()
-    WORK.update(work)
+    for other in others:
+        other.close()
+    while True:
+        try:
+            item = connection.recv()
+        except EOFError:
+            return
+        try:
+            found = unless_stopped(function, shared, item)
+        except BaseException as error:
+            found = raised(error)
+        try:
+            connection.send(found)
+        except OSError:  # nobody waits for it any more
+            return
+        except Exception as error:  # it cannot be sent
+            connection.send(raised(error))
 
 
-def submit(processes, function, item):
-    """A future of a pool, for result(), also where one of its processes was killed already."""
-    try:
-        return processes.submit(function, item)
-    except BrokenProcessPool as error:
-        future = Future()
-        future.set_exception(error)
-        return future
-
-
-def result(future):
-    """What the function returned, or Killed."""
-    try:
-        return future.result()
-    except BrokenProcessPool:
-        return Killed
+def raised(error):
+    return Raised(error, traceback.format_exc())
 
 
 def tell(lost, total, what):
@@ -67,27 +148,23 @@ def unless_stopped(function, shared, item):
         return OutOfTime
 
 
-def here(item):
-    return unless_stopped(WORK["function"], WORK["shared"], item)
-
-
 def each(function, items, jobs, what, *shared):
     """function(*shared, item) for each item, in their order, as it comes; or Killed; or OutOfTime for what was not done when the user
     asked for the end. With one job, in this process. what: the items are, for the message. shared: the forks have it, nothing is sent."""
-    items, told = list(items), False
+    items = list(items)
     if jobs <= 1 or not items:
         for item in items:
             yield unless_stopped(function, shared, item)
         return
     with pool(min(jobs, len(items)), function=function, shared=shared) as processes:
-        futures = [submit(processes, here, item) for item in items]
-        try:
-            for future in futures:
-                found = result(future)
-                if found is Killed and not told:  # what was not done by then never is
-                    told = True
-                    tell(sum(result(other) is Killed for other in futures), len(items), what)
-                yield found
-        finally:
-            for future in futures:
-                future.cancel()
+        for number, item in enumerate(items):
+            processes.start(number, item)
+        found, lost = {}, 0
+        for number in range(len(items)):
+            while number not in found:
+                found.update(processes.done())
+            one = result(found.pop(number))
+            lost += one is Killed
+            if lost and number == len(items) - 1:
+                tell(lost, len(items), what)
+            yield one

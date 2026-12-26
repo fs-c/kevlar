@@ -327,6 +327,15 @@ def one(work, asked):
     return record, bool(mistakes)
 
 
+def not_done(work, rva, killed):
+    """What came out of a function whose process was killed, or that was not begun as the end was asked for."""
+    if not killed:
+        return {"state": "not begun", "why": [stopping.why()], "next": []}
+    with work.folder.functions() as functions:  # what there was is still there
+        record = functions[f"{rva:#x}"] = {**functions.get(f"{rva:#x}", {}), "state": "failed", "why": [workers.KILLED], "next": ["the same command goes on from here"]}
+    return record
+
+
 # The command.
 
 
@@ -363,13 +372,13 @@ def start_of(image, text):
 
 def said(rva, record, where):
     """The lines at the end of a function."""
-    lines = [f"\n{rva:#x} is {record['state']}" if record["state"] in ("complete", "incomplete") else f"\n{rva:#x} {record['state']}"]
+    lines = [f"\n{rva:#x} {record['state']}" if record["state"] in ("differs", "failed") else f"\n{rva:#x} is {record['state']}"]
     lines += [f"  {why}" for why in record["why"]]
     if "blocks" in record:
         lines.append(f"  code     {record['blocks']} blocks in use, {len(record['open'])} jumps open" + "".join(f"\n           {site}: {how}" for site, how in record["open"].items()))
         lines += [f"  assumed  where {n} jumps and branches go, {folder.RESTS_ON[basis]}" for basis, n in record["rests_on"].items()]
         lines += [f"  checks   {status.checked(record)}"]
-        lines += [f"  text     {where / record['text']}"] if record["text"] else []
+        lines += [f"  text     {where / record['text']}"] if record.get("text") else []
     return "\n".join([*lines, *(f"  next     {what}" for what in record["next"])])
 
 
@@ -396,7 +405,7 @@ def main(argv=None):
     options = analysis.chosen(parser, args, "program", "places", "out", "budget", "jobs")
     work, results = Work(image, names, types, runs, where, args.budget, max(args.jobs // len(asked), 1), options), []
     for (_, rva), result in zip(asked, workers.each(one, asked, min(args.jobs, len(asked)), "functions", work)):
-        record, mistake = result if isinstance(result, tuple) else ({"state": "failed", "why": [workers.KILLED if result is workers.Killed else stopping.why()], "next": []}, False)
+        record, mistake = result if isinstance(result, tuple) else (not_done(work, rva, killed=result is workers.Killed), False)
         results.append((record["state"], mistake))
         print(said(rva, record, where.path), flush=True)
     states = collections.Counter(state for state, _ in results)

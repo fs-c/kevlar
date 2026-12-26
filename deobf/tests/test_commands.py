@@ -11,6 +11,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 import zlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -226,15 +227,27 @@ CHOICE = "test ecx, 1\n lea rax, [rip + one]\n lea rdx, [rip + two]\n cmove rax,
 TWO_WAY = function("f", "push rbx\n mov rbx, rcx\n test ecx, 1\n je 1f\n inc rbx\n1: test ecx, 2\n je 2f\n inc rbx\n2: test ecx, 4\n je 3f\n inc rbx\n3: mov rax, rbx\n pop rbx\n ret")
 
 
-def test_a_process_that_is_killed_ends_the_pool():
-    done = list(workers.each(killed_at_5, range(40), 2, "numbers"))
-    assert len(done) == 40 and workers.Killed in done and all(one in (n, workers.Killed) for n, one in enumerate(done))
+def test_a_process_that_is_killed_loses_what_it_was_at(capsys):
+    """And no more: all that was not done by then was given up, and what the others were at."""
+    assert list(workers.each(killed_at_5, range(40), 2, "numbers")) == [workers.Killed if n == 5 else n for n in range(40)]
+    assert capsys.readouterr().err == f"{workers.KILLED}: 1 of 40 numbers were not looked at. Fewer --jobs need less memory.\n"
     assert list(workers.each(abs, range(-9, 0), 3, "numbers")) == [*range(9, 0, -1)] and not list(workers.each(abs, [], 3, "numbers"))
+
+
+def test_what_a_process_raises_is_raised():
+    """With where that was, and once the results before it are there. What cannot be sent is a mistake, too."""
+    for function, error, where in (lambda n: 6 // (3 - n), ZeroDivisionError, "6 // (3 - n)"), (lambda n: n if n < 3 else lambda: n, Exception, "connection.send(found)"):
+        done = workers.each(function, range(9), 2, "numbers")
+        assert len([next(done) for _ in range(3)]) == 3
+        with pytest.raises(error) as raised:
+            next(done)
+        assert where in str(raised.value.__cause__)
 
 
 def killed_at_5(number):
     if number == 5:
         os.kill(os.getpid(), signal.SIGKILL)
+    time.sleep(0.01)
     return number
 
 

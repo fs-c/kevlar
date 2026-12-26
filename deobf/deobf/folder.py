@@ -3,7 +3,7 @@
 "made" has the program, and the options of the last command that wrote it. "functions" has for each, by its RVA:
 
     state     "complete": nothing is open, and the runs of the text did what the code does; "incomplete"; "differs": they did not; "failed": there is no
-              code; "running": deobf is at it, or was when it was killed
+              code, or the process was killed; "running": deobf is at it, or was when it was killed
     why       what is missing, as sentences
     asked     the place as it was given
     blocks    how many the function has, as far as is known

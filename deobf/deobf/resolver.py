@@ -5,7 +5,6 @@ import contextlib
 import heapq
 import os
 import time
-from concurrent.futures import FIRST_COMPLETED, wait
 
 from capstone import CS_AC_WRITE
 from capstone import x86_const as cx
@@ -1882,17 +1881,18 @@ def explore_all(image, entries, timeout, limit, jobs, follow_calls, options, clo
     Code that several entries reach is looked at once for each of them. tell: called with a line of text for each that is done.
     """
     resolver = Resolver(image, timeout, limit, presume=options["presume"])
-    begun, todo, running, started = set(), list(entries), {}, time.time()
+    begun, todo, running, started = set(), list(entries), 0, time.time()
     lost = late = cut = 0  # entries whose process was killed, that there was no time for, and whose time ran out
     with workers.pool(jobs, function=explore_one, shared=(image, timeout, limit, options, clock)) as pool:
         while running or todo:
-            while todo and len(running) < jobs * 4:
+            while todo and running < jobs * 4:
                 entry = todo.pop(0)  # in the order given
                 if entry not in begun:
                     begun.add(entry)
-                    running[workers.submit(pool, workers.here, entry)] = entry
-            for future in wait(running, return_when=FIRST_COMPLETED)[0]:
-                entry, result = running.pop(future), workers.result(future)
+                    pool.start(entry, entry)
+                    running += 1
+            for entry, result in pool.done():
+                running, result = running - 1, workers.result(result)
                 if result is workers.Killed:
                     resolver.failed[entry] = workers.KILLED
                     lost += 1
@@ -1911,7 +1911,7 @@ def explore_all(image, entries, timeout, limit, jobs, follow_calls, options, clo
                 resolver.merge(found)
                 if follow_calls:
                     todo += [c for c in found["calls"] if c not in begun and image.is_code(c)]
-                tell(f"{len(begun) - len(running)} of {len(begun) + len(todo)} entries, {len(resolver.blocks)} blocks, {time.time() - started:.0f}s")
+                tell(f"{len(begun) - running} of {len(begun) + len(todo)} entries, {len(resolver.blocks)} blocks, {time.time() - started:.0f}s")
     if lost:
         workers.tell(lost, len(begun), "entries")
     if late or cut:
