@@ -2,6 +2,7 @@
 #include "base/logger.h"
 #include "engine/cpuid.h"
 #include "engine/engine.h"
+#include "engine/gaps.h"
 #include "engine/kernel_image.h"
 #include "engine/memory.h"
 #include "engine/insn_emulator_internal.h"
@@ -15,6 +16,8 @@
 #include "win32/win32.h"
 
 #include <cstring>
+#include <new>
+#include <stdexcept>
 
 // ---- CPUID ----
 
@@ -387,6 +390,34 @@ TEST_F(MemoryTest, AllocationsDoNotTouch) {
     UnicornMem::FreePool(Uc, First);
     EXPECT_TRUE(UnicornMem::IsTracked(Second));
     UnicornMem::FreePool(Uc, Second);
+}
+
+// ---- calls ----
+
+struct CallTest : MemoryTest {
+    // Calls a kernel function as a driver does. The value of RAX.
+    static uint64_t Call(uint64_t Function) {
+        auto Uc = UnicornEmu::PrimaryEngine;
+        uint64_t Rsp = STACK_BASE_UC + STACK_SIZE_UC - 0x108, Return = SENTINEL_RET_ADDR, Result = ~0ULL;
+        EXPECT_EQ(uc_mem_write(Uc, Rsp, &Return, sizeof(Return)), UC_ERR_OK);
+        uc_reg_write(Uc, UC_X86_REG_RSP, &Rsp);
+        EXPECT_TRUE(UnicornEmu::RunUntilReturn(Uc, Function));
+        uc_reg_read(Uc, UC_X86_REG_RAX, &Result);
+        return Result;
+    }
+};
+
+TEST_F(CallTest, HandlersThatThrowAreGaps) {
+    Provider::AddFuncImpl("KevlarThrows", +[]() -> NTSTATUS { throw std::runtime_error("no luck"); });
+    Provider::AddFuncImpl("KevlarThrowsPointer", +[]() -> void* { throw std::bad_alloc(); });
+    auto AddressOf = [](const char* Name) { return UnicornEmu::AllocateSentinel(Name, Provider::FindFunction(Name)); };
+    EXPECT_EQ(Call(AddressOf("KevlarThrows")), 0xC00000E5u); // STATUS_INTERNAL_ERROR
+    EXPECT_EQ(Call(AddressOf("KevlarThrowsPointer")), 0u);
+    auto Json = Gaps::Json();
+    EXPECT_NE(Json.find(R"("kind":"failed","key":"handler of KevlarThrows","count":1,"example":"()"), std::string::npos) << Json;
+    EXPECT_NE(Json.find("no luck; returns 0xc00000e5\""), std::string::npos) << Json;
+    EXPECT_NE(Json.find("handler of KevlarThrowsPointer"), std::string::npos) << Json;
+    EXPECT_NE(Json.find(R"("callers":[{"at":"0xdeadc0de00000000","count":1}])"), std::string::npos) << Json;
 }
 
 // ---- the patched Unicorn ----

@@ -53,6 +53,7 @@ const char* Gaps::KindName(Kind Kind) {
     case Kind::Ignored: return "ignored";
     case Kind::Undelivered: return "undelivered";
     case Kind::Missing: return "missing";
+    case Kind::Failed: return "failed";
     }
     return "?";
 }

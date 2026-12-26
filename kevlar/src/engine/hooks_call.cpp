@@ -190,6 +190,8 @@ static void EmitCall(const char* Name, const Provider::Signature& Info, const ui
     Events::Emit("call", Call);
 }
 
+static bool IsSystemService(std::string_view Name) { return Name.starts_with("Nt") || Name.starts_with("Zw"); }
+
 // A handler was given a pointer to memory that does not exist. System services tell a program
 // so; any other function raises the exception that the real one would have run into.
 static uint64_t HandleBadPointer(const char* Name, const GuestFault& Fault) {
@@ -197,7 +199,7 @@ static uint64_t HandleBadPointer(const char* Name, const GuestFault& Fault) {
     auto Exception = GuestException::AccessViolation(0, Address, Fault.Write ? GuestException::kWrite : GuestException::kRead);
     if (UnicornMem::TakeGuard(Address)) Exception.Code = (uint32_t)STATUS_GUARD_PAGE_VIOLATION;
     auto Thread = UnicornThread::GetCurrent();
-    if (Thread && Thread->User && (std::string_view(Name).starts_with("Nt") || std::string_view(Name).starts_with("Zw"))) return Exception.Code;
+    if (Thread && Thread->User && IsSystemService(Name)) return Exception.Code;
     auto Problem = UnicornMem::IsTracked(Address) ? "protected" : "not mapped";
     Logger::Log("{RED}%s was called with a bad pointer: 0x%llx is %s{RESET}\n", Name, Address, Problem);
     UnicornEmu::RaiseFromHandler(
@@ -221,7 +223,8 @@ static uint64_t Extend(uint64_t Value, Provider::Signature::Narrow Type) {
     return Value;
 }
 
-static uint64_t CallHandler(uint64_t Address, const char* Name, PVOID HostFunc, const uint64_t* Args, uint64_t Caller) {
+static uint64_t CallHandler(
+    uint64_t Address, const char* Name, PVOID HostFunc, const Provider::Signature& Info, const uint64_t* Args, uint64_t Caller) {
     auto OuterHandler = HandlerName;
     auto OuterCaller = HandlerCaller;
     HandlerName = Name;
@@ -237,7 +240,10 @@ static uint64_t CallHandler(uint64_t Address, const char* Name, PVOID HostFunc, 
     } catch (const GuestFault& Fault) {
         Result = HandleBadPointer(Name, Fault);
     } catch (const std::exception& Error) {
-        Logger::Log("{RED}The handler of %s(%llx, %llx, %llx, %llx) failed: %s{RESET}\n", Name, Args[0], Args[1], Args[2], Args[3], Error.what());
+        bool HasStatus = Info.Returns == Provider::Signature::Result::Status || IsSystemService(Name);
+        Result = HasStatus ? (uint32_t)STATUS_INTERNAL_ERROR : 0;
+        Gaps::Report(Gaps::Kind::Failed, std::string("handler of ") + Name,
+            Gaps::Text("(%llx, %llx, %llx, %llx): %s; returns 0x%llx", Args[0], Args[1], Args[2], Args[3], Error.what(), Result));
     }
     HandlerName = OuterHandler;
     HandlerCaller = OuterCaller;
@@ -270,7 +276,7 @@ static void RunHandler(
             UnicornEmu::DescribeAddress(Caller).c_str());
 
     uint64_t Result = 0;
-    if (HostFunc) Result = CallHandler(Address, Name, HostFunc, Args, Caller);
+    if (HostFunc) Result = CallHandler(Address, Name, HostFunc, Info, Args, Caller);
     else
         Gaps::Report(Gaps::Kind::Unimplemented, Module.empty() ? Name : Module + "!" + Name,
             Gaps::Text("(%llx, %llx, %llx, %llx): no handler, returns 0", Args[0], Args[1], Args[2], Args[3]), Caller);
