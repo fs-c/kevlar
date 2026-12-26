@@ -173,7 +173,20 @@ TEST(Options, PathsInConfigFilesAreRelativeToThem) {
     EXPECT_EQ(Options->Seeds[0], Dir / "e");
     EXPECT_EQ(Options->Files[0].Host, Dir / "f");
     EXPECT_EQ(Options->Files[1].Host, "/f");
-    EXPECT_EQ(Options->ClientCommand, "./c.sh");
+    EXPECT_EQ(Options->ClientCommand, "'" + Dir / "./c.sh'");
+}
+
+TEST(Options, OnlyTheCommandOfAClientIsRelative) {
+    TempDir Dir;
+    auto Client = [&](const std::string& Command) {
+        WriteTextFile(Dir / "it's/a.conf", "client " + Command + "\n");
+        auto Options = Parse({ "--config", Dir / "it's/a.conf", "x.sys" });
+        return Options ? Options->ClientCommand : "";
+    };
+    auto Beside = "'" + Dir.Path + "/it'\\''s/";
+    EXPECT_EQ(Client("./c.sh ./a \"b c\""), Beside + "./c.sh' ./a \"b c\"");
+    EXPECT_EQ(Client("tools/c.py"), Beside + "tools/c.py'");
+    for (auto Command : { "/bin/c.sh ./a", "python3 ./c.py", "A=b/c ./c.sh", "$HOME/c.sh", "~/c.sh", "c.sh" }) EXPECT_EQ(Client(Command), Command);
 }
 
 TEST(Options, ConfigErrorsNameTheLine) {

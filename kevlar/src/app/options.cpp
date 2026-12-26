@@ -1,10 +1,11 @@
 #include "app/options.h"
 #include "app/scenario.h"
+#include "base/files.h"
 #include "base/numbers.h"
 
 #include <filesystem>
-#include <fstream>
 #include <functional>
+#include <regex>
 #include <sstream>
 #include <string_view>
 
@@ -270,7 +271,8 @@ static std::string UsageText() {
                        0);
     Text += "\n" + Wrap("A file for --config has one option per line, with or without the dashes: driver a.sys. A # at the start of a word, "
                         "outside of \"quotes\", starts a comment. Quotes around a whole value are not part of it. Relative paths are relative to "
-                        "the directory of the file, not to the current one.",
+                        "the directory of the file, not to the current one, and so is the command of a client that has a slash, such as "
+                        "./client.py; its arguments are not looked at.",
                        0);
     return Text;
 }
@@ -308,12 +310,20 @@ static std::optional<std::string> WithoutComment(const std::string& Line) {
 
 static bool Parse(const std::vector<std::string>& Args, Options& Options, std::string& Error, bool FromFile);
 
+// A client that a file names as ./client.py or tools/client.sh is one next to the file, as the paths are.
+static std::string ClientOf(const std::string& Command, const fs::path& Directory) {
+    static const std::regex kRelative(R"(([\w.+@%-][\w.+@%/-]*/[\w.+@%/-]*)(\s.*)?)");
+    std::smatch Match;
+    if (Directory.empty() || !std::regex_match(Command, Match, kRelative)) return Command;
+    std::string Quoted; // for sh
+    for (char C : (Directory / Match[1].str()).string()) Quoted += C == '\'' ? "'\\''" : std::string(1, C);
+    return "'" + Quoted + "'" + Match[2].str();
+}
+
 static bool ParseFile(const std::string& Path, Options& Options, std::string& Error) {
-    std::ifstream File(Path);
-    if (!File) {
-        Error = "cannot read " + Path;
-        return false;
-    }
+    auto Text = ReadTextFile(Path, Error);
+    if (!Text) return false;
+    std::istringstream File(*Text);
     std::string Line;
     for (int Number = 1; std::getline(File, Line); Number++) {
         auto Prefix = Path + ":" + std::to_string(Number) + ": ";
@@ -332,6 +342,7 @@ static bool ParseFile(const std::string& Path, Options& Options, std::string& Er
         if (Value.size() > 1 && Value[0] == '"' && Value.find('"', 1) == Value.size() - 1) Value = Value.substr(1, Value.size() - 2);
         auto Spec = FindSpec(Args[0]);
         if (Spec && Spec->IsPath && !Value.empty() && Value[0] != '/') Value = (fs::path(Path).parent_path() / Value).string();
+        if (Args[0] == "--client") Value = ClientOf(Value, fs::path(Path).parent_path());
         if (End < Line.size()) Args.push_back(Value);
         if (Parse(Args, Options, Error, true)) continue;
         Error = Prefix + Error;

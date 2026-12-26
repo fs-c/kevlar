@@ -209,6 +209,20 @@ refused() {
     refuse 'cannot load .*basic.sys: the driver does not export None (--at None log)' --at "None log" "$driver"
 }
 
+# What a configuration file names, and files that are none.
+config() {
+    mkdir -p "$OUT/conf"
+    printf 'client ./client.sh "$PWD" # next to this file\ndriver %s\n' "$BIN/basic.sys" >"$OUT/conf/run.conf"
+    printf '#!/bin/sh\necho "in $1" >&2\n' >"$OUT/conf/client.sh"
+    chmod +x "$OUT/conf/client.sh"
+    expect 1 --config "$OUT/conf"
+    has "$OUT.log" 'cannot read .*/conf: Is a directory'
+    expect 1 --scenario "$OUT/conf" "$BIN/basic.sys"
+    has "$OUT.log" 'start: cannot read .*/conf: Is a directory'
+    expect 0 --strict --config "$OUT/conf/run.conf"
+    has "$OUT.log" "^in $PWD\$"
+}
+
 # A build says whether its sources are those of the commit, new files included.
 version() {
     mkdir -p "$OUT/repository/kevlar"

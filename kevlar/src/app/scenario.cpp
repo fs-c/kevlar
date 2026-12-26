@@ -1,4 +1,5 @@
 #include "app/scenario.h"
+#include "base/files.h"
 #include "engine/coverage.h"
 
 #include "base/events.h"
@@ -26,7 +27,6 @@
 #include <chrono>
 #include <csignal>
 #include <fcntl.h>
-#include <fstream>
 #include <mutex>
 #include <set>
 #include <spawn.h>
@@ -686,14 +686,9 @@ std::optional<std::vector<Scenario::Step>> Scenario::Parse(const std::string& Te
 }
 
 std::optional<std::vector<Scenario::Step>> Scenario::ParseFile(const std::string& Path, std::string& Error) {
-    std::ifstream File(Path);
-    if (!File) {
-        Error = "cannot read " + Path;
-        return std::nullopt;
-    }
-    std::stringstream Text;
-    Text << File.rdbuf();
-    auto Steps = Parse(Text.str(), Error);
+    auto Text = ReadTextFile(Path, Error);
+    if (!Text) return std::nullopt;
+    auto Steps = Parse(*Text, Error);
     if (!Steps) Error = Path + ": " + Error;
     return Steps;
 }
