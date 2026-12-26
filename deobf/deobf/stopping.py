@@ -1,5 +1,7 @@
 """How a command ends before its work is done: as its time ran out, or as the user asks for it by SIGINT (Ctrl-C) or SIGTERM.
 
+within() ends what runs in it like a signal, once it took so long by the clock on the wall. once_more() is for what is to be done after either.
+
 The first signal does what --stop-after does: what was found until then is written, as far as a command has something that is of use
 without the rest, and the exit code is 128 and the number of the signal. The second one ends the process where it is. A file that
 was to be written then stays as it was (jumps.write).
@@ -25,6 +27,11 @@ AT_ONCE = 0.2  # seconds in which a second signal is taken for the first one: `t
 ASK_EVERY = 0.2  # seconds, while another program runs
 DIES_WITH_PARENT = 1  # PR_SET_PDEATHSIG
 ASKED = mmap.mmap(-1, 1)  # the number of the signal, in memory that forks share
+OVER = -1  # in place of that, for a time of within()
+
+# Of this process, and of forks that it starts from then on.
+until, over = None, None  # when a time of within() is over, by time.monotonic(), and what why() says then
+heeded = 0  # the signal that once_more() goes on after
 
 
 class OutOfTime(BaseException):  # not for those that take any Exception for "not proved"
@@ -32,8 +39,39 @@ class OutOfTime(BaseException):  # not for those that take any Exception for "no
 
 
 def asked():
-    """The number of the signal by which the user asked for the end, or 0."""
-    return ASKED[0]
+    """The number of the signal by which the user asked for the end, or OVER, or 0."""
+    return ASKED[0] if ASKED[0] != heeded else OVER if until is not None and time.monotonic() >= until else 0
+
+
+def left():
+    """How many seconds there are until the time of within() is over, or None where it has no end."""
+    return None if until is None else max(until - time.monotonic(), 0)
+
+
+@contextlib.contextmanager
+def within(seconds, says="the budget is used up"):
+    """Ends what runs in it after so many seconds, or never for None, but not later than one that it runs in does. says: why() then does."""
+    global until, over
+    before = until, over
+    if seconds is not None and (until is None or time.monotonic() + seconds < until):
+        until, over = time.monotonic() + seconds, says
+    try:
+        yield
+    finally:
+        until, over = before
+
+
+@contextlib.contextmanager
+def once_more(seconds):
+    """For what is to be done although the end was asked for, or the time is over, such as writing down what there is. Takes so many seconds at most;
+    another signal ends it at once."""
+    global until, over, heeded
+    before = until, over, heeded
+    until, over, heeded = time.monotonic() + seconds, "the time ran out", ASKED[0]
+    try:
+        yield
+    finally:
+        until, over, heeded = before
 
 
 def heed():
@@ -44,7 +82,7 @@ def heed():
 
 def why():
     """Why there is no more time."""
-    return f"{SIGNALS[asked()]} ended it" if asked() else "the time ran out"
+    return f"{SIGNALS[number]} ended it" if (number := asked()) in SIGNALS else over if number else "the time ran out"
 
 
 @contextlib.contextmanager

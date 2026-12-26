@@ -41,6 +41,53 @@ def signalled(module, name, monkeypatch, number=signal.SIGINT, calls=1):
     monkeypatch.setattr(module, name, wrapped)
 
 
+def ran_out():
+    """Why the end is asked for, or None."""
+    try:
+        stopping.heed()
+    except stopping.OutOfTime:
+        return stopping.why()
+
+
+def test_a_budget_ends_what_runs_in_it_by_the_clock_on_the_wall():
+    """Also what looks at no Clock, and other programs, and one that is inside of another one ends no later than that."""
+    assert stopping.left() is None and not ran_out()
+    with stopping.within(3600):
+        with stopping.within(0.3):
+            began = time.monotonic()
+            assert 0 < stopping.left() <= 0.3 and not ran_out() and not resolver.Clock(3600).ran_out()
+            with pytest.raises(stopping.OutOfTime):
+                stopping.run(["sleep", "60"])
+            assert 0.2 < time.monotonic() - began < 5 and stopping.left() == 0 and ran_out() == "the budget is used up" and resolver.Clock(3600).ran_out()
+            with stopping.within(3600), stopping.within(None):
+                assert ran_out() == "the budget is used up"
+            results = list(workers.each(lambda item: item, [1, 2], 2, "items"))  # its forks go by it, too
+            assert results == [stopping.OutOfTime] * 2 and workers.missing(results, "items") == "the budget is used up: 2 of 2 items were not looked at"
+        assert not ran_out() and 3500 < stopping.left() < 3600
+    with stopping.within(None):
+        assert stopping.left() is None and not ran_out()
+
+
+def test_what_is_to_be_done_after_the_end_has_a_time_of_its_own(monkeypatch):
+    """And another signal ends that, too."""
+    with stopping.heard():
+        with stopping.within(0):
+            assert ran_out() == "the budget is used up"
+            with stopping.once_more(3600):
+                assert not ran_out() and stopping.left() > 3500
+                os.kill(os.getpid(), signal.SIGINT)
+                assert ran_out() == "Ctrl-C ended it"
+            assert ran_out() == "Ctrl-C ended it"
+        with stopping.once_more(3600):
+            assert not ran_out() and list(workers.each(lambda item: item, [1, 2], 2, "items")) == [1, 2]
+            with stopping.within(0):
+                assert ran_out() == "the budget is used up"
+        with stopping.once_more(0):
+            assert ran_out() == "the time ran out"
+        assert stopping.asked() == signal.SIGINT  # which the exit code says
+    assert not stopping.asked()
+
+
 FRAME = "sub rsp, 0x28\n mov [rsp + 0x20], rcx\n mov rax, [rsp + 0x20]\n add rsp, 0x28\n ret"
 NONE = "there is nothing yet that is of use, and nothing was written"
 
