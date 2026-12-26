@@ -26,8 +26,14 @@ struct Gap {
     std::map<UnicornEmu::Location, uint64_t> Callers;
 };
 
+struct Unreached {
+    std::string Kind, Key, Detail;
+    uint64_t At = 0, Count = 1;
+};
+
 std::mutex Lock;
 std::map<std::string, Gap> All; // by key
+std::vector<Unreached> NeverReached;
 
 std::vector<std::pair<std::string, Gap>> Sorted() {
     std::lock_guard Guard(Lock);
@@ -111,4 +117,33 @@ void Gaps::LogTable() {
     Logger::Log("{CYN}%zu gaps, most frequent first (details in summary.json):{RESET}\n", Ranked.size());
     for (auto& [Key, Gap] : Ranked)
         Logger::Log("{YEL}  %8llu  %-13s %s{RESET}\n", (unsigned long long)Gap.Count, Gaps::KindName(Gap.Kind), Key.c_str());
+}
+
+void Gaps::NotReached(const std::string& Kind, const std::string& Key, const std::string& Detail, uint64_t At) {
+    std::lock_guard Guard(Lock);
+    auto Known = std::find_if(NeverReached.begin(), NeverReached.end(), [&](auto& Entry) { return Entry.Kind == Kind && Entry.Key == Key; });
+    if (Known != NeverReached.end()) Known->Count++;
+    else NeverReached.push_back({ Kind, Key, Detail, At });
+}
+
+std::string Gaps::NotReachedJson() {
+    std::lock_guard Guard(Lock);
+    std::vector<std::string> Items;
+    for (auto& Entry : NeverReached) {
+        Json::Object Object;
+        Object.Add("kind", Json::String(Entry.Kind)).Add("key", Json::String(Entry.Key)).Add("count", Json::Number(Entry.Count));
+        Object.Add("example", Json::String(Entry.Detail));
+        if (Entry.At != kNoCode) Object.Add("at", Json::String(UnicornEmu::DescribeAddress(Entry.At)));
+        Items.push_back(Object.Str());
+    }
+    return Json::Array(Items);
+}
+
+void Gaps::LogNotReached() {
+    std::lock_guard Guard(Lock);
+    if (NeverReached.empty()) return;
+    std::map<std::string, std::string> Lines; // by kind
+    for (auto& Entry : NeverReached) Lines[Entry.Kind] += (Lines[Entry.Kind].empty() ? "" : ", ") + Entry.Key;
+    Logger::Log("{CYN}Never caused (a scenario or a program can):{RESET}\n");
+    for (auto& [Kind, Keys] : Lines) Logger::Log("{GRY}  %ss: %s{RESET}\n", Kind.c_str(), Keys.c_str());
 }

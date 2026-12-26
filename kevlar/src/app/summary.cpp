@@ -181,6 +181,7 @@ void Summary::Collect(const Options& Options, int64_t LoadTime) {
     }
     Guest.Add("drivers", DriversJson(Dispatch, Covered)).Add("driver_entry", DriverEntryJson(Drivers::First())).Add("threads", ThreadsJson());
     Rest.Add("gaps", Gaps::Json())
+        .Add("not_reached", Gaps::NotReachedJson())
         .Add("missing_modules", MissingModulesJson())
         .Add("dispatch", Dispatch[0])
         .Add("callbacks", Callbacks::Json())
@@ -223,6 +224,7 @@ void Summary::Log(const Result& Result) {
     Problems::Log();
     if (!Guest.Empty()) {
         Gaps::LogTable();
+        Gaps::LogNotReached();
         LogMissingModules();
     }
     Logger::Log("{CYN}Output is in %s{RESET}\n", Directory.c_str());

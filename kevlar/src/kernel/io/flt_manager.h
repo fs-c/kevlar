@@ -12,7 +12,8 @@
 // synchronous: a filter that pends one has to complete it within the timeout of a callback,
 // unless a program asked for it, which waits.
 // Operations that the emulation never sends (lock control, file system control, MDL and most
-// fast I/O, ...) are reported as undelivered when a filter registers for them.
+// fast I/O, ...) are a gap when a filter registers for them. Others that did not happen in the run
+// are listed at its end.
 #include "win32/win32.h" // NTSTATUS, HANDLE, ACCESS_MASK
 
 #include <cstdint>
@@ -29,6 +30,8 @@ uint64_t Register(uint64_t Driver, uint64_t Registration, NTSTATUS& Status);
 // callback declines.
 NTSTATUS StartFiltering(uint64_t Object);
 void Unregister(uint64_t Object);
+// At the end of the run: the operations that filters registered for and that never happened.
+void ReportUncaused();
 
 bool IsFilter(uint64_t Object);
 bool Active();                                // a filter has an instance: file I/O on C: goes through filters

@@ -47,6 +47,7 @@ run that KEVLAR did not survive has only the first five members, one that could 
 | `calls` | each function that was called: how often, from where, and with which results |
 | `counts` | exceptions, unmapped accesses, port I/O, MSRs, `rdtsc`, `cpuid` and the like, by place |
 | `gaps` | where KEVLAR differs from Windows: [below](#gaps) |
+| `not_reached` | what drivers registered for and nothing in the run caused: callbacks, file operations, requests to devices |
 | `missing_modules` | files for `--modules` that would make driver objects real which KEVLAR made up |
 | `probes` | how often each `--at` ran |
 | `recordings` | the files of `--record`, of what they are, and whether they are complete |
@@ -71,7 +72,7 @@ first few times of each, and a list of all at its end, the most frequent first.
 | `unimplemented` | there is no implementation: the driver gets an error, zeroes or nothing |
 | `invented` | made-up data, such as a driver object without its module, or unmapped memory that reads as zeroes |
 | `ignored` | a request that succeeds without an effect |
-| `undelivered` | something that Windows would do and that never happens: a callback, an APC, a request to a device |
+| `undelivered` | something that Windows would do and KEVLAR never does: an interrupt, some APCs, a registry callback |
 | `missing` | a file or module that the run lacks, with an empty stand-in for it |
 | `failed` | a mistake in KEVLAR: a handler threw an exception. It is a problem, too |
 

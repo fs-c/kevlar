@@ -35,8 +35,8 @@ build/kevlar --timeout 120 --json --dump-image --modules /path/to/modules driver
 
 ## 3. Make something happen
 
-Most drivers wait for requests and for processes. The log of step 1 says so for this one: no request was sent to
-`\Device\Example`. A scenario sends some:
+Most drivers wait for requests and for processes. The end of the log of step 1 lists what never came: for this one,
+requests to `\Device\Example`. A scenario sends some:
 
 ```sh
 cat >events.txt <<'END'

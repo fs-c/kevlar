@@ -499,7 +499,7 @@ getting_started() {
     cat log
     has log '^Output is in kevlar-out/example.sys$' '^Output is in kevlar-out/example.sys-2$'
     [ -s kevlar-out/example.sys/image/example.sys ] || fail "there is no image"
-    has kevlar-out/example.sys/kevlar.log 'undelivered *requests to .Device.Example'
+    has kevlar-out/example.sys/kevlar.log '^  requests: .Device.Example$'
     has kevlar-out/example.sys-2/summary.json '"step":"ioctl [^}]*"out":"33221100"'
     has kevlar-out/probes.sys/kevlar.log '^.at ProbeCompare. cmp ecx, 0x5A5A: ecx = 0x1 ' 'probes: compare 1'
     has kevlar-out/system.sys/summary.json '"end":"exit".*"programs":\[{[^}]*"exit_code":42'

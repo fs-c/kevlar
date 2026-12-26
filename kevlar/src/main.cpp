@@ -27,6 +27,7 @@
 #include "kernel/callback_lists.h"
 #include "kernel/callbacks.h"
 #include "kernel/io/driver_loader.h"
+#include "kernel/io/flt_manager.h"
 #include "kernel/io/io_device.h"
 #include "kernel/ke/ke_apc.h"
 #include "kernel/ke/ke_timer.h"
@@ -318,6 +319,7 @@ static int ExitCodeOf(const Options& Options, const Summary::Result& Result) {
     if (Options.DumpImage) DumpImages(OutputDirectory + "/image");
     Callbacks::ReportUncalled();
     DeviceTracker::ReportUnused();
+    FilterManager::ReportUncaused();
     Trace::ReportUnused();
     Summary::Collect(Options, LoadTime); // while threads still exist
     UnicornThread::TerminateAll();

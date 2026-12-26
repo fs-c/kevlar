@@ -150,17 +150,18 @@ kevlar_add_driver_test(objects objects OUTPUT "objects: all checks passed.*inven
   NOT_OUTPUT "driver object of another driver|KevlarNoSuchDriver at"
   FILE summary.json MATCHES "\"missing_modules\":\\[[^]]*\\{\"driver\":\"\\\\\\\\Driver\\\\\\\\disk\",\"module\":\"disk.sys\"\\}")
 # File activity of a scenario and the driver's own file I/O reach a minifilter's callbacks, which
-# can complete or refuse it; without any (minifilter_quiet, without a scenario), the callbacks
-# stay undelivered. Operations that are never sent are reported when the filter registers.
+# can complete or refuse it. Operations that nothing caused (minifilter_quiet, without a scenario) are listed, and
+# those that are never sent are gaps.
 string(CONCAT MinifilterOutput "own file I/O passed.*file-write: status 0x00000000.*file-write: status 0xc0000022"
   ".*file-read: status 0x00000000, 3 filter callbacks.*file-map: status 0xc0000022, 1 filter.*file-map: status 0x00000000, 2 filter"
   ".*file-rename: status 0x00000000.*file-delete: status 0xc0000022.*file-list: status 0x00000000, 2 filter callbacks, 1 names"
   ".*minifilter: all checks passed.*undelivered +filter operation IRP_MJ_FILE_SYSTEM_CONTROL")
 kevlar_add_driver_test(minifilter minifilter ARGS --scenario ${CMAKE_CURRENT_SOURCE_DIR}/drivers/minifilter.scenario
   OUTPUT "${MinifilterOutput}"
-  NOT_OUTPUT "undelivered +file system filter|FAILED"
+  NOT_OUTPUT "filter operations: |undelivered +file system filter|FAILED"
   FILE summary.json MATCHES "\"data\":\"68656c6c6f\"" "\"names\":\\[\"kevlar.bak\"\\]")
-kevlar_add_driver_test(minifilter_idle minifilter_quiet OUTPUT "undelivered +file system filter callbacks")
+kevlar_add_driver_test(minifilter_idle minifilter_quiet OUTPUT "Never caused.*  filter operations: IRP_MJ_CREATE, IRP_MJ_READ, "
+  NOT_OUTPUT "undelivered +file system filter|filter operations: [^\n]*FILE_SYSTEM_CONTROL")
 kevlar_add_driver_test(no_coverage basic ARGS --no-coverage OUTPUT "hello from the guest")
 # Conditional jumps that went one way only are listed with the comparison before them; probes
 # log an instruction's operands, change registers and flags, jump and return.
@@ -279,7 +280,7 @@ kevlar_add_driver_test(processes processes
   FILE summary.json MATCHES "\"exit_code\":21}" "\"exit_code\":22}")
 # The driver sees the process, its threads, images and handles, and runs requests on the thread that sent them.
 kevlar_add_program_test(watched watched watch 42 OUTPUT "watch: the program ended after 3 of its 3 threads: ok"
-  NOT_OUTPUT "FAILED|undelivered +(process|thread|object|image)")
+  NOT_OUTPUT "FAILED|Never caused")
 # Two drivers have ranges, objects and devices of their own, and use each other.
 kevlar_add_driver_test(pair upper ARGS "${CMAKE_CURRENT_BINARY_DIR}/lower.sys"
   OUTPUT "lower: .Driver.lower at 0xfffff80100000000.*upper: all checks passed, .Driver.upper at 0xfffff80110000000.*coverage-upper.sys.json"
@@ -330,7 +331,7 @@ kevlar_add_program_test(direct direct "" 42 ARGS --dlls "${CMAKE_CURRENT_BINARY_
 kevlar_add_program_test(gated gated gate 42 NOT_OUTPUT "FAILED|unimplemented|did not (return|complete)")
 # A driver takes rights from handles to a process, by callbacks and in a handle table, and finds the objects behind handles.
 # Its callbacks also see the handles that it opens itself.
-kevlar_add_program_test(kept kept keeper 42 NOT_OUTPUT "FAILED|unimplemented|undelivered +(object|process|thread|image)|did not return")
+kevlar_add_program_test(kept kept keeper 42 NOT_OUTPUT "FAILED|unimplemented|  callbacks: |did not return")
 # A driver and a program share events by name, whoever made them.
 kevlar_add_program_test(ring ring bell 42 NOT_OUTPUT "FAILED|unimplemented|invented")
 # A program installs itself as a service, talks to it through a named pipe, and stops it.

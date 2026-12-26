@@ -101,6 +101,12 @@ std::optional<uint64_t> Call(
 
 }
 
+// Whether something in a run can make KEVLAR call the callbacks.
+static bool CanBeCaused(Callbacks::Kind Kind) {
+    using enum Callbacks::Kind;
+    return Kind == ProcessNotify || Kind == ProcessNotifyEx || Kind == ThreadNotify || Kind == ImageNotify || Kind == Object;
+}
+
 const char* Callbacks::KindName(Kind Kind) {
     switch (Kind) {
     case Kind::ProcessNotify: return "process";
@@ -338,10 +344,10 @@ void Callbacks::ReportUncalled() {
         std::lock_guard Guard(Lock);
         All.insert(All.end(), Uncalled.begin(), Uncalled.end());
     }
-    for (auto& R : All)
-        if (!R.Calls)
-            Gaps::Report(Gaps::Kind::Undelivered, std::string(KindName(R.Type)) + " callbacks",
-                "registered with " + R.Via + " but never called" +
-                    (R.Type == Kind::Registry ? ": KEVLAR does not call them" : " (a scenario can cause the events)"),
-                R.Routine);
+    for (auto& R : All) {
+        if (R.Calls || R.Type == Kind::Filter) continue; // of filters, each operation counts: see FilterManager::ReportUncaused()
+        auto Detail = "registered with " + R.Via + " but never called";
+        if (CanBeCaused(R.Type)) Gaps::NotReached("callback", KindName(R.Type), Detail, R.Routine);
+        else Gaps::Report(Gaps::Kind::Undelivered, std::string(KindName(R.Type)) + " callbacks", Detail + ": KEVLAR does not call them", R.Routine);
+    }
 }

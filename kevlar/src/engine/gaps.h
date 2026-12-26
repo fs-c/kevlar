@@ -5,6 +5,8 @@
 //
 // A gap is logged as "[gap] <kind> <key>: <detail> (at <caller>)" the first few times, and is
 // counted in summary.json ("gaps") and listed at the end of kevlar.log, most frequent first.
+//
+// What a run only did not get to is no gap: see NotReached().
 #include <cstdint>
 #include <string>
 
@@ -33,5 +35,12 @@ std::string Text(const char* Format, ...);
 
 std::string Json(); // for summary.json
 void LogTable();    // writes the table of gaps to the log
+
+// What a driver is there for and the run never caused: an event that it registered for, or a request to its device. A scenario
+// or a program can cause it, so this says something about the run and nothing about KEVLAR. What KEVLAR can never cause
+// is a gap instead (Undelivered). Kind is "callback", "filter operation" or "request". The same Key again is only counted.
+void NotReached(const std::string& Kind, const std::string& Key, const std::string& Detail, uint64_t At = kNoCode);
+std::string NotReachedJson();
+void LogNotReached();
 
 }

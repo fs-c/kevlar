@@ -81,3 +81,13 @@ TEST(Gaps, CountsByKeyAndCaller) {
     EXPECT_NE(Json.find("\"key\":\"test gap B\""), std::string::npos);
     EXPECT_EQ(Gaps::Text("%d %s", 5, "x"), "5 x");
 }
+
+TEST(Gaps, WhatWasNotReachedIsNone) {
+    auto Before = Gaps::Json();
+    for (int I = 0; I < 2; I++) Gaps::NotReached("callback", "test", "registered with X but never called", 0x1000);
+    EXPECT_EQ(Gaps::Json(), Before);
+    EXPECT_NE(
+        Gaps::NotReachedJson().find(R"({"kind":"callback","key":"test","count":2,"example":"registered with X but never called","at":"0x1000"})"),
+        std::string::npos)
+        << Gaps::NotReachedJson();
+}

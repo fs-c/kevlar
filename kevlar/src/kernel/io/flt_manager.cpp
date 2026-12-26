@@ -119,6 +119,7 @@ struct OperationRegistration {
     uint8_t Major = 0;
     uint32_t Flags = 0;
     uint64_t Pre = 0, Post = 0;
+    bool Happened = false; // while the filter was attached
 };
 
 struct ContextRegistration {
@@ -505,8 +506,11 @@ public:
                     Started = F.Instance == Below_;
                     continue;
                 }
-                for (auto& Op : F.Operations)
-                    if (F.Instance && Op.Major == Major_ && !Skips(Op)) Targets.push_back({ F, Op });
+                for (auto& Op : F.Operations) {
+                    if (!F.Instance || Op.Major != Major_ || Skips(Op)) continue;
+                    Op.Happened = true;
+                    Targets.push_back({ F, Op });
+                }
             }
         }
 
@@ -819,6 +823,17 @@ FilterManager::Requestor FilterManager::Requestor::Caller() {
     return R;
 }
 
+static void ReportUncausedOf(const Filter& F) {
+    for (auto& Op : F.Operations)
+        if (auto Info = FindMajor(Op.Major); Info && Info->Sent && (Op.Pre || Op.Post) && !Op.Happened)
+            Gaps::NotReached("filter operation", Info->Name, "a filter registered for it, but no file on C: had one", Op.Pre ? Op.Pre : Op.Post);
+}
+
+void FilterManager::ReportUncaused() {
+    std::lock_guard Guard(Lock);
+    for (auto& F : Filters) ReportUncausedOf(F);
+}
+
 uint64_t FilterManager::Register(uint64_t Driver, uint64_t Registration, NTSTATUS& Status) {
     Filter F;
     F.Driver = Driver;
@@ -921,6 +936,7 @@ void FilterManager::Unregister(uint64_t Object) {
     }
     ReleaseAll(Released);
     std::lock_guard Guard(Lock);
+    if (auto Found = FindFilter(Object)) ReportUncausedOf(*Found);
     std::erase_if(Filters, [&](const Filter& Entry) { return Entry.Object == Object; });
 }
 

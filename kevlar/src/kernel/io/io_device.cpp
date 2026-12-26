@@ -93,10 +93,8 @@ void ReportUnused() {
     std::lock_guard<std::mutex> Guard(DeviceLock);
     for (auto& Dev : Devices)
         if (!Dev.Requests)
-            Gaps::Report(Gaps::Kind::Undelivered, Gaps::Text("requests to %ls", Dev.DeviceName.c_str()),
-                Dev.SymLinkName.empty() ? std::string("no request was sent (a scenario can send them)")
-                                        : Gaps::Text("no request was sent, also not through %ls (a scenario can send them)", Dev.SymLinkName.c_str()),
-                Gaps::kNoCode);
+            Gaps::NotReached("request", Dev.DeviceName.empty() ? "a device without a name" : Gaps::Text("%ls", Dev.DeviceName.c_str()),
+                "no request was sent" + (Dev.SymLinkName.empty() ? "" : Gaps::Text(", also not through %ls", Dev.SymLinkName.c_str())));
 }
 
 }
