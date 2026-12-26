@@ -23,6 +23,8 @@ struct DriverIdentity {
 
 // Of a driver that is started like the drivers of the system.
 DriverIdentity MakeDriverIdentity(const std::string& FileName);
+// Whether Windows starts a driver when it boots, as the key of its service says.
+bool StartsAtBoot(const std::wstring& ServiceKey);
 // Creates the registry key of the driver's service.
 bool CreateServiceKey(const DriverIdentity& Driver);
 

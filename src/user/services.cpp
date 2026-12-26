@@ -3,10 +3,11 @@
 // line can do that too.
 #include "engine/clock.h"
 #include "engine/engine.h"
+#include "engine/gaps.h"
 #include "env/drivers.h"
 #include "env/virtual_registry.h"
 #include "kernel/io/driver_loader.h"
-#include "user/handlers.h"
+#include "user/system_calls.h"
 
 #include <deque>
 #include <map>
@@ -62,7 +63,7 @@ uint32_t StateOf(const std::wstring& Name) {
     if (Drivers::FindService(Name)) return kRunning;
     for (auto D : Drivers::All()) // it ran, and was stopped
         if (_wcsicmp(D->Identity.ServiceName.c_str(), Name.c_str()) == 0) return kStopped;
-    return Dword(Name, L"Start", 3) <= 1 ? kRunning : kStopped;
+    return StartsAtBoot(KeyOf(Name)) ? kRunning : kStopped;
 }
 
 std::shared_ptr<Object> Find(HANDLE Handle) {
@@ -124,7 +125,10 @@ int StartProgram(const std::wstring& Name) {
         if (_wcsnicmp(Line.c_str(), Variable.c_str(), Variable.size()) == 0) Line = L"C:\\Windows" + Line.substr(Variable.size());
     auto Path = User::ProgramOf(Line);
     auto File = Path.empty() ? "" : User::ProgramFile(Path);
-    if (File.empty()) return User::Fail(2, 0);
+    if (File.empty()) {
+        Gaps::Report(Gaps::Kind::Missing, "program of the service " + Narrow(std::wstring_view(Name)), Narrow(std::wstring_view(Line)));
+        return User::Fail(2, 0);
+    }
     Logger::Log("{CYN}\tThe service %ls starts: %ls{RESET}\n", Name.c_str(), Line.c_str());
     User::Process* New;
     {
@@ -304,6 +308,57 @@ int SetStatus(HANDLE Handle, const uint32_t* Status) {
     return 1;
 }
 
+// Waits until the service is in one of the states, of which SERVICE_STOPPED is bit 0. Returns the state; 0, with the last error
+// set, if that takes too long.
+uint32_t WaitForState(HANDLE Handle, uint32_t States, uint32_t Milliseconds, HANDLE Cancel) {
+    auto Service = Find(Handle);
+    if (!Service) return 0;
+    auto Name = NameOf(*Service);
+    uint32_t State = 0;
+    bool Cancelled = false;
+    GuestClock::WaitUntil(Milliseconds == INFINITE ? GuestClock::kForever : GuestClock::InterruptTime() + Milliseconds * 10000LL, [&](DWORD Ms) {
+        State = StateOf(Name);
+        if (States >> (State - 1) & 1) return true;
+        State = 0;
+        Cancelled = Cancel && User::WaitFor(1, &Cancel, false, 0) == WAIT_OBJECT_0;
+        if (Ms) Sleep(Ms);
+        return Cancelled || !KeepWaiting();
+    });
+    return State ? State : User::Fail(Cancelled ? 1223 : 1460, 0u);
+}
+
+// QUERY_SERVICE_CONFIG, from the registry: numbers and pointers to texts, which follow it.
+template <typename Char> int QueryConfig(HANDLE Handle, void* Out, uint32_t Size, uint32_t* Needed) {
+    auto Service = Find(Handle);
+    if (!Service) return 0;
+    auto Name = NameOf(*Service);
+    auto DisplayName = Text(Name, L"DisplayName");
+    if (DisplayName.starts_with(L'@')) Gaps::Report(Gaps::Kind::Ignored, "names of services in resources", Narrow(std::wstring_view(DisplayName)));
+
+    std::wstring Dependencies; // services, then groups with a plus sign, each with a terminator
+    for (auto Value : { L"DependOnService", L"DependOnGroup" }) {
+        auto Found = VirtualReg::ReadValue(KeyOf(Name), Value).value_or(VirtualReg::Value{});
+        std::wstring All((const wchar_t*)Found.Data.data(), Found.Data.size() / 2);
+        for (size_t At = 0, End; At < All.size() && (End = std::min(All.find(L'\0', At), All.size())) > At; At = End + 1)
+            Dependencies += (Value[8] == L'G' ? L"+" : L"") + All.substr(At, End - At) + L'\0';
+    }
+    const std::wstring Texts[] = { Text(Name, L"ImagePath"), Text(Name, L"Group"), Dependencies, Text(Name, L"ObjectName"),
+        DisplayName.empty() ? Name : DisplayName };
+    std::basic_string<Char> All;
+    uint64_t Addresses[std::size(Texts)];
+    for (size_t I = 0; I < std::size(Texts); I++) {
+        Addresses[I] = (uint64_t)Out + 0x40 + All.size() * sizeof(Char);
+        if constexpr (sizeof(Char) == 1) All += User::AnsiOf(Texts[I]);
+        else All += Texts[I];
+        All += Char(0);
+    }
+    SystemCalls::Answer Result(Out);
+    Result.Add(Dword(Name, L"Type", kKernelDriver)).Add(Dword(Name, L"Start", 3)).Add((uint64_t)Dword(Name, L"ErrorControl", 0));
+    Result.Add(Addresses[0]).Add(Addresses[1]).Add((uint64_t)Dword(Name, L"Tag", 0));
+    Result.Add(Addresses[2]).Add(Addresses[3]).Add(Addresses[4]).Add(All.data(), All.size() * sizeof(Char));
+    return Result.Finish(Size, Needed, 1) ? User::Fail(122, 0) : 1;
+}
+
 template <typename Char> void AddFunctions(const std::string& Suffix) {
     AddHandler(("StartServiceCtrlDispatcher" + Suffix).c_str(), RunDispatcher<Char>);
     AddHandler(("RegisterServiceCtrlHandler" + Suffix).c_str(),
@@ -316,12 +371,14 @@ template <typename Char> void AddFunctions(const std::string& Suffix) {
         [](HANDLE, const Char* Name, const Char* DisplayName, uint32_t, uint32_t Type, uint32_t Start, uint32_t ErrorControl, const Char* Path) {
             return Create({ User::TextOf(Name), User::TextOf(DisplayName), User::TextOf(Path), Type, Start, ErrorControl });
         });
+    AddHandler(("QueryServiceConfig" + Suffix).c_str(), QueryConfig<Char>);
     AddHandler(("StartService" + Suffix).c_str(), [](HANDLE Service, uint32_t, void*) { return Start(Service); });
 }
 
 }
 
 void User::RegisterServices() {
+    AddHandler("WaitServiceState", WaitForState);
     AddFunctions<char>("A");
     AddFunctions<wchar_t>("W");
     AddHandler("CloseServiceHandle", [](HANDLE Handle) { return CloseObject(Handle) ? 1 : Fail(6, 0); });

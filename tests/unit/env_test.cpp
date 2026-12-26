@@ -1,4 +1,5 @@
 // The process table, file system and registry of the guest.
+#include "env/drivers.h"
 #include "env/host_path.h"
 #include "env/process_table.h"
 #include "env/virtual_fs.h"
@@ -329,4 +330,16 @@ TEST_F(VirtualRegistryTest, WatchersSeeKeysBelow) {
     VirtualReg::Watch(Handle, 0, false, Tell);
     EXPECT_EQ(VirtualReg::DeleteKey(Name), STATUS_SUCCESS);
     EXPECT_EQ(Told, 4); // the key itself, and the one above it
+}
+
+TEST_F(VirtualRegistryTest, DriversThatStartAtBoot) {
+    std::wstring Service = L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Services\\Example";
+    EXPECT_FALSE(StartsAtBoot(Service));
+    VirtualReg::WriteDword(Service, L"Start", 0);
+    EXPECT_TRUE(StartsAtBoot(Service));
+    VirtualReg::WriteDword(Service + L"\\StartOverride", L"0", 3); // for hardware that is not there
+    EXPECT_FALSE(StartsAtBoot(Service));
+    VirtualReg::WriteDword(Service + L"\\StartOverride", L"0", 0);
+    VirtualReg::WriteDword(Service, L"Start", 3);
+    EXPECT_TRUE(StartsAtBoot(Service));
 }

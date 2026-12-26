@@ -105,10 +105,10 @@ void AddConfiguredDrivers() {
     constexpr auto kServices = L"\\Registry\\Machine\\System\\CurrentControlSet\\Services";
     for (auto& Service : VirtualReg::ListKeys(kServices)) {
         auto Key = std::wstring(kServices) + L"\\" + Service;
-        auto Type = VirtualReg::ReadValue(Key, L"Type"), Start = VirtualReg::ReadValue(Key, L"Start");
-        if (!Type || !Start || Type->Data.size() < 4 || Start->Data.size() < 4) continue;
-        uint32_t TypeValue = *(uint32_t*)Type->Data.data(), StartValue = *(uint32_t*)Start->Data.data();
-        if ((TypeValue != 1 && TypeValue != 2) || StartValue > 1) continue;
+        auto Type = VirtualReg::ReadValue(Key, L"Type");
+        if (!Type || Type->Data.size() < 4) continue;
+        uint32_t TypeValue = *(uint32_t*)Type->Data.data();
+        if ((TypeValue != 1 && TypeValue != 2) || !StartsAtBoot(Key)) continue;
         std::wstring Directory = TypeValue == 2 ? L"\\FileSystem" : L"\\Driver";
         if (Find(Directory, Service) || Drivers::FindService(Service)) continue;
         // ImagePath is "System32\drivers\x.sys" or "\SystemRoot\...": the module is its last component.

@@ -1,5 +1,5 @@
-// What Windows' DLLs ask the system for: itself, the registry in one go and its changes, licenses, texts in code pages, and the
-// device of the kernel's cryptography.
+// What Windows' DLLs ask the system for: itself, the registry in one go and its changes, licenses, services, texts in code pages,
+// and the device of the kernel's cryptography.
 #include "win32.h"
 
 #define EXPECT(condition)                                                                                                                            \
@@ -113,6 +113,29 @@ static void OfChanges(void) {
     RegCloseKey(writer);
 }
 
+static void OfService(void) {
+    static union {
+        struct {
+            DWORD Type, Start, ErrorControl;
+            const char *Path, *Group;
+            DWORD Tag;
+            const char *Dependencies, *Account, *DisplayName;
+        };
+        char Room[512];
+    } config;
+    HANDLE manager = OpenSCManagerA(0, 0, 0xF003F);
+    HANDLE service = CreateServiceA(manager, "Queried", "Queried service", 0xF01FF, 0x10, 3, 1, "C:\\queried.exe /x", 0, 0, 0, 0, 0);
+    EXPECT(service && !QueryServiceConfigA(service, &config, 0x40, &length) && GetLastError() == 122 && length > 0x40);
+    EXPECT(QueryServiceConfigA(service, &config, sizeof(config), &length));
+    EXPECT(config.Type == 0x10 && config.Start == 3 && config.ErrorControl == 1 && !*config.Group && !*config.Dependencies);
+    EXPECT(config.Path[3] == 'q' && config.Account[0] == 'L' && config.DisplayName[8] == 's');
+    DWORD before = GetTickCount();
+    EXPECT(WaitServiceState(service, 0x49, 1000, 0) == 1); // it is stopped
+    EXPECT(WaitServiceState(service, 8, 200, 0) == 0 && GetLastError() == 1460 && GetTickCount() - before >= 200);
+    EXPECT(!StartServiceA(service, 0, 0) && GetLastError() == 2);
+    EXPECT(DeleteService(service));
+}
+
 static void OfText(void) {
     static const unsigned char bytes[] = { 0x80, 0xE4, 0 };
     unsigned short wide[4];
@@ -131,6 +154,7 @@ void start(void) {
     OfProcess();
     OfRegistry();
     OfChanges();
+    OfService();
     OfText();
     OfDevice();
     ExitProcess(42);

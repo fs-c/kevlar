@@ -30,6 +30,17 @@ DriverIdentity MakeDriverIdentity(const std::string& FileName) {
     return Result;
 }
 
+bool StartsAtBoot(const std::wstring& ServiceKey) {
+    auto Read = [&](const wchar_t* Key, const wchar_t* Value) {
+        auto Found = VirtualReg::ReadValue(ServiceKey + Key, Value);
+        return Found && Found->Data.size() >= 4 ? *(const uint32_t*)Found->Data.data() : 3; // SERVICE_DEMAND_START
+    };
+    // Of drivers for hardware that is not there, Windows notes that they start only when it is. The value is one for all
+    // hardware profiles.
+    bool Overridden = VirtualReg::ReadValue(ServiceKey + L"\\StartOverride", L"0").has_value();
+    return (Overridden ? Read(L"\\StartOverride", L"0") : Read(L"", L"Start")) <= 1; // _BOOT_START, _SYSTEM_START
+}
+
 bool CreateServiceKey(const DriverIdentity& Driver) {
     const auto& Key = Driver.RegistryPath;
     return VirtualReg::CreateKey(Key) && VirtualReg::WriteString(Key, L"ImagePath", 2 /* REG_EXPAND_SZ */, Driver.ImagePath) &&
