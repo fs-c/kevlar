@@ -4,6 +4,8 @@ import json
 import os
 import re
 import signal
+import subprocess
+import sys
 import time
 
 import pytest
@@ -357,6 +359,25 @@ def test_a_process_that_is_killed_loses_one_function(program, monkeypatch, capsy
     assert code == cli.INCOMPLETE and [one["state"] for one in found.values()] == ["failed", "complete", "complete"]
     assert f["why"] == [workers.KILLED] and f["blocks"] == 1 and "incomplete: 1 of 3 functions\n" in said.err and said.err.count(workers.KILLED) == 1
     assert f"\n{p.symbols['f']:#x} failed\n  {workers.KILLED}\n" in said.out and f"\n{p.symbols['h']:#x} is complete\n" in said.out
+
+
+def test_two_calls_at_a_time_do_not_mix_their_files(program, monkeypatch, capsys):
+    """Each wrote a file of jumps, a text and a line of summary.json that did not belong together. The other functions are done."""
+    p, real, met = program(function("f", CLOSED) + function("g", CLOSED)), points.presume, []
+    f, g = (hex(p.symbols[name]) for name in "fg")
+
+    def meets(image, file, **options):
+        if not met:  # another call, while this one is at f
+            met.append(True)
+            met.append(subprocess.run([sys.executable, "-m", "deobf", "go", "--out", str(p.directory / "out"), str(p.path), f, g], env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}, capture_output=True, text=True))
+        return real(image, file, **options)
+
+    monkeypatch.setattr(points, "presume", meets)
+    code, found, out = goes(p)
+    _, other = met
+    assert other.returncode == cli.INCOMPLETE and f"\n{f} is left out\n  process {os.getpid()} works on it, and writes the same files\n" in other.stdout, (other.stdout, other.stderr)
+    assert f"\n{g} is complete\n" in other.stdout and f"{f} resolve" not in other.stdout and "incomplete: 1 of 2 functions" in other.stderr
+    assert code == cli.DONE and {rva: one["state"] for rva, one in found.items()} == {f: "complete", g: "complete"} and goes(p)[0] == cli.DONE
 
 
 def test_it_needs_its_tools_before_it_begins(program, monkeypatch, capsys):

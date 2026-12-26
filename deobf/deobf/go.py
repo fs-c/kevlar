@@ -324,8 +324,11 @@ def is_mistake(error):
 
 def one(work, asked):
     """(what came out of a function, whether deobf has a mistake)"""
-    function = Function(work, *asked)
-    record = function.go()
+    with work.folder.only_one_at(asked[1]) as other:
+        if other:
+            return {"state": "left out", "why": [f"{other} works on it, and writes the same files"], "next": []}, False
+        function = Function(work, *asked)
+        record = function.go()
     mistakes = list(filter(is_mistake, function.failed.values()))
     for error in mistakes:
         print("".join(traceback.format_exception(error)), file=sys.stderr, end="", flush=True)

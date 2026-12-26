@@ -14,6 +14,8 @@
     text, jumps    the files, by their names. text: null where there is none of what is known now, though there can be an older one
     next      what can be done for more, as sentences
     ended_at, seconds    in nanoseconds since 1970, and how long it took
+
+.0x1234.lock has the id of the process that works on a function, or that did last.
 """
 
 import contextlib
@@ -81,6 +83,21 @@ class Folder:
             yield found["functions"]
             functions = dict(sorted(found["functions"].items(), key=lambda item: int(item[0], 16)))
             write(self.path / SUMMARY, json.dumps({"made": self.made, "functions": functions}, indent=1) + "\n")
+
+    @contextlib.contextmanager
+    def only_one_at(self, rva):
+        """Lets nobody else work on a function: None, or which process does so already, as text. The lock ends with its process, however that ends."""
+        with open(self.path / f".{rva:#x}.lock", "a+", encoding="ascii") as file:  # which stays: another one could have opened it
+            try:
+                fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                file.seek(0)
+                yield f"process {number}" if (number := file.read()) else "another process"
+                return
+            file.truncate(0)
+            file.write(str(os.getpid()))
+            file.flush()
+            yield None
 
     def ask_for(self, functions, name):
         """Writes what KEVLAR is to record for the jumps that are open. name: that of the program's file there."""
