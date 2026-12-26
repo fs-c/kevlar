@@ -4,6 +4,7 @@
 
 - **Nothing about samples goes into git**: no names of drivers, vendors or products, no RVAs, hashes or measurements
   of them, neither in code and tests nor in commit messages. The samples and what is derived from them stay outside.
+  Only `deobf/samples/samples.json` has RVAs: of the functions that the baseline and the benchmark are made of.
 - **KEVLAR stays generic.** A driver that needs something gets it because Windows has it, not because that driver
   asks. There is no scenario data, process id or address of a certain driver in `kevlar/src` or in the tests.
 - **Nothing fails silently.** Where KEVLAR differs from Windows, it reports a gap (`Gaps::Report`). What did not go as
