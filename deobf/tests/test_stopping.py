@@ -261,6 +261,13 @@ def test_a_program_that_a_command_waits_for_ends_with_it(tmp_path, monkeypatch, 
     assert ran.communicate(timeout=20)[0] in ("ended\nsome\n\n", "ended\n\n") and gone(pid)
 
 
+def test_what_a_program_runs_ends_with_it(tmp_path):
+    """clang runs itself again for each file, and that went on for as long as it took."""
+    with stopping.within(0.5), pytest.raises(stopping.OutOfTime):
+        stopping.run(["sh", "-c", 'sleep 60 & echo $! > "$0"; wait', str(tmp_path / "pid")])
+    assert gone(int((tmp_path / "pid").read_text()))
+
+
 def test_a_program_gets_all_of_its_input():
     """What it had not read when it was asked for the first time whether the user wants the end was lost."""
     text = "ä" * 300000

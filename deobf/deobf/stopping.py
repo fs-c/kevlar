@@ -119,6 +119,12 @@ def with_parent():
         ctypes.CDLL(None).prctl(DIES_WITH_PARENT, signal.SIGKILL)
 
 
+def end(process):
+    """Ends a program with those that it runs, as clang does."""
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(process.pid, signal.SIGKILL)
+
+
 def run(command, *, input=None, capture_output=False, check=False, partly=False, **options):
     """subprocess.run() of a program, with text as its input, that ends when the user asks for it. partly: to give what it wrote until then,
     where OutOfTime is raised else."""
@@ -140,9 +146,9 @@ def run(command, *, input=None, capture_output=False, check=False, partly=False,
                         break
                     except subprocess.TimeoutExpired:
                         if asked():
-                            process.kill()
+                            end(process)
             except BaseException:
-                process.kill()
+                end(process)
                 raise
     if asked() and process.returncode and not partly:
         raise OutOfTime
