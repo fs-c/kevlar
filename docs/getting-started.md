@@ -80,5 +80,25 @@ Windows, sockets and the ports of minifilters do not work: see [limitations](../
 
 ## 5. Read an obfuscated function
 
-If `dispatch` or `callbacks` lead to code that no disassembler makes sense of, let [deobf](../deobf/README.md) read
-it.
+In a protected driver, `dispatch` and `callbacks` lead to code that no disassembler makes sense of.
+[deobf](../deobf/README.md) writes such functions as C. It has a [setup](../deobf/README.md#setup) of its own. Then, with
+the output of step 1:
+
+```sh
+deobf/bin/deobf survey --run kevlar-out/driver.sys /path/to/driver.sys
+deobf/bin/deobf go --run kevlar-out/driver.sys /path/to/driver.sys 0x1400
+```
+
+1. `survey` lists the functions. What Windows calls is at the top, such as the dispatch routines, and `protected` says
+   that a function needs deobf.
+2. `go` writes one of them, here the one at `0x1400`, and compares that with the code. It takes up to 10 minutes, and
+   the same command goes on from there. The last lines say where the C is, what is missing in it, and what to do next.
+   Read the comment at the top of the C first: it says what was taken for granted.
+
+If jumps stay open, a run in which the function is called can show where they go. `go` writes the options for that:
+
+```sh
+build/kevlar --timeout 600 --modules /path/to/modules --config deobf-out/driver.sys/record.conf --scenario events.txt driver.sys
+```
+
+Then use `deobf go --run` again, with the output of this run.
