@@ -1128,12 +1128,12 @@ class Resolver:
                 if leader in self.blocks:
                     continue
                 block = self.block(leader)
-                for target in self.branch(leader, block):
-                    self.add(leader, target)
                 for insn in block.insns[:-1] if block.kind == "chunk" else block.insns:
                     if insn.mnemonic == "call" and (target := direct_target(insn)) is not None:
                         if self.inline(target) is None:
                             self.calls.add(target)
+                for target in self.branch(leader, block):
+                    self.add(leader, target)
                 for point in self.points(leader):
                     self.settle(point, pending, longest=1)
             before = len(self.blocks), len(pending)
@@ -1210,6 +1210,9 @@ class Resolver:
         for leader, by in (basis or {}).items():
             self.basis[leader] = weakest((by, self.basis.get(leader, "proven")))
         facts = dict(self.facts)
+        with self.in_time():  # where the time ran out
+            for leader in [leader for leader, block in self.blocks.items() if block.kind == "branch" and leader not in self.sides]:
+                self.branch(leader, self.block(leader))
         for leader in list(self.blocks):  # where a limit stopped it
             for target in self.successors(leader):
                 self.add(leader, target)

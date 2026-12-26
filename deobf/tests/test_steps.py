@@ -1,6 +1,8 @@
 """What resolve, points and feedback give to code that calls them, instead of what they print."""
 
+import itertools
 import json
+import signal
 
 import pytest
 from support import function
@@ -8,7 +10,7 @@ from test_likely import BOTH, presume
 from test_read import HASH
 
 from deobf import __main__ as entry
-from deobf import analysis, cli, feedback, guesses, likely, points, read, resolve, searched, trace, workers
+from deobf import analysis, cli, feedback, guesses, likely, points, read, resolve, searched, stopping, trace, workers
 from deobf.jumps import JumpsFile
 
 HASHED = "mov rax, 0x9E3779B97F4A7C15\n imul rcx, rax\n mov rax, 0x123456789ABCDEF\n cmp rcx, rax\n je 1f\n mov eax, 1\n ret\n1: mov eax, 2\n ret"
@@ -47,6 +49,45 @@ def test_conditions_are_presumed_in_another_file(program, capsys):
     assert found.file.made["command"] == "points" and found.file.made["options"] == {"bits": 12} and found.file.made["from"][0]["command"] == "resolve"
     late = points.presume(p.image, file, bits=12, stop_after=1e-9)
     assert not late.file.presumed and late.incomplete and late.why in late.file.stopped["points"] and capsys.readouterr() == ("", "")
+
+
+STOPPED = """sub rsp, 0x28
+ test ecx, ecx
+ je 1f
+ lea rax, [rip + 2f]
+ jmp rax
+1: call g
+ xor eax, eax
+ test eax, eax
+ jne 3f
+ lea rax, [rip + 2f]
+ lea rcx, [rip + 4f]
+ test edx, edx
+ cmove rax, rcx
+ jmp rax
+2: mov ecx, 5
+ call g
+ add rsp, 0x28
+ ret
+3: mov eax, 9
+4: add rsp, 0x28
+ ret"""
+
+
+def test_a_resolve_that_was_stopped_goes_on_to_the_same(program, monkeypatch):
+    """Wherever that was: of a branch at which the time ran out, it never asked again which sides it can take, so points did not look at it."""
+    p = program(function("f", STOPPED) + function("g", "mov eax, 1\n test ecx, ecx\n je 1f\n inc eax\n1: ret"))
+    f = p.symbols["f"]
+    known = lambda file: {**json.loads(file.text())["analysis"], "sides": {leader: sorted(sides) for leader, sides in file.sides.items()}, "calls": file.calls}
+    whole = known(resolve.resolve(p.image, [f]).file)
+    for number in itertools.count():
+        with monkeypatch.context() as patched:
+            patched.setattr(stopping, "asked", lambda asked=itertools.count(): next(asked) >= number and signal.SIGINT)
+            found = resolve.resolve(p.image, [f]).file
+        assert known(resolve.resolve(p.image, start=found).file) == whole, number
+        if not found.lacks():
+            break
+    assert number > 20 and len(whole["blocks"]) == 6
 
 
 HIDDEN_CALL = """sub rsp, 0x28
