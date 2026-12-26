@@ -332,7 +332,7 @@ NTSTATUS SetFileInformation(HANDLE Handle, int FileInformationClass, const std::
         auto Keep = [](int64_t Time) { return Time == -1 || Time == -2 ? 0 : Time; };
         if ((Field(0x10) > 0 || Field(0x18) > 0) && !VirtualFs::SetTimes(Handle, Keep(Field(0x10)), Keep(Field(0x18))))
             Gaps::Report(Gaps::Kind::Ignored, "file times of files outside the root", Narrow(VirtualFs::GetPath(Handle)));
-        uint32_t Attributes = (uint32_t)Field(0x20);
+        uint32_t Attributes = (uint32_t)Field(0x20) & ~FILE_ATTRIBUTE_NOT_CONTENT_INDEXED; // only for the search of Windows
         auto Info = VirtualFs::Query(Handle);
         if (Attributes && Info && Attributes != Info->Attributes && Attributes != FILE_ATTRIBUTE_NORMAL)
             Gaps::Report(Gaps::Kind::Ignored, "file attributes",

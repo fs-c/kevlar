@@ -287,7 +287,8 @@ void User::RegisterFiles() {
     AddHandler("GetFileAttributesA", [](const char* Path) { return Attributes(TextOf(Path)); });
     AddHandler("SetFileAttributesW", [](const wchar_t* Path, uint32_t New) {
         uint32_t Now = Attributes(TextOf(Path));
-        if (Now != 0xFFFFFFFF && New != Now && New != FILE_ATTRIBUTE_NORMAL)
+        New &= ~FILE_ATTRIBUTE_NOT_CONTENT_INDEXED; // only for the search of Windows
+        if (Now != 0xFFFFFFFF && New && New != Now && New != FILE_ATTRIBUTE_NORMAL)
             Gaps::Report(Gaps::Kind::Ignored, "file attributes", Gaps::Text("0x%x for %ls: the file system keeps none", New, TextOf(Path).c_str()));
         return Now == 0xFFFFFFFF ? 0 : 1;
     });

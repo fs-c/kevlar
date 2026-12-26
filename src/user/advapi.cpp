@@ -55,6 +55,25 @@ static int32_t GetValue(uint64_t Key, const std::wstring& Name, uint32_t* Type, 
     return 0;
 }
 
+// A CERT_CONTEXT whose CERT_INFO only has the names of who it is for and who issued it.
+static uint64_t InventCertificate() {
+    static constexpr char kSubject[] = "\x30\x12\x31\x10\x30\x0E\x06\x03\x55\x04\x03\x13\x07Unknown"; // CN=Unknown
+    static constexpr char kIssuer[] = "\x30\x15\x31\x13\x30\x11\x06\x03\x55\x04\x03\x13\x0AUnknown CA";
+    constexpr size_t kInfo = 0x40, kNames = kInfo + 0xD0, kSize = kNames + sizeof(kSubject) + sizeof(kIssuer);
+    uint64_t Address = User::HeapAllocate(kSize), Issuer = Address + kNames + sizeof(kSubject);
+    if (!Address) return 0;
+    auto Host = UcBuffer((uint8_t*)Address, kSize);
+    auto Put = [&](size_t At, uint64_t Value) { memcpy(Host + At, &Value, sizeof(Value)); };
+    memset(Host, 0, kSize);
+    Put(0, 1); // X509_ASN_ENCODING
+    Put(0x18, Address + kInfo);
+    Put(kInfo + 0x30, sizeof(kIssuer) - 1), Put(kInfo + 0x38, Issuer);
+    Put(kInfo + 0x50, sizeof(kSubject) - 1), Put(kInfo + 0x58, Address + kNames);
+    memcpy(Host + kNames, kSubject, sizeof(kSubject));
+    memcpy(Host + kNames + sizeof(kSubject), kIssuer, sizeof(kIssuer));
+    return Address;
+}
+
 static void RegisterSignatures() {
     // The signature is not looked at: every file counts as signed, by nobody in particular.
     AddStandIn("WinVerifyTrust", [](HANDLE, void*, void*) {
@@ -77,8 +96,17 @@ static void RegisterSignatures() {
     AddStandIn("CryptMsgClose", [](HANDLE Handle) { return User::CloseObject(Handle), 1; });
     AddStandIn("CertCloseStore", [](HANDLE Handle, uint32_t) { return User::CloseObject(Handle), 1; });
     AddStandIn("CertFindCertificateInStore",
-        [](HANDLE, uint32_t, uint32_t, uint32_t, void*, uint64_t Previous) { return Previous ? 0ULL : User::HeapAllocate(0x40); });
+        [](HANDLE, uint32_t, uint32_t, uint32_t, void*, uint64_t Previous) { return Previous ? 0ULL : InventCertificate(); });
     AddStandIn("CertFreeCertificateContext", [](uint64_t) { return 1; });
+    // Names are the same if their bytes are, in CERT_NAME_BLOBs: a size, and a pointer.
+    AddStandIn("CertCompareCertificateName", [](uint32_t, const uint64_t* First, const uint64_t* Second) {
+        auto Read = [](const uint64_t* Blob) {
+            auto Fields = UcBuffer(Blob, 16);
+            auto Size = (uint32_t)Fields[0];
+            return Size ? std::string(UcBuffer((const char*)Fields[1], Size), Size) : std::string();
+        };
+        return Read(First) == Read(Second) ? 1 : 0;
+    });
     AddStandIn("CertGetNameStringA", [](void*, uint32_t, uint32_t, void*, char* Out, uint32_t Size) {
         static const char kName[] = "Unknown";
         if (Out && Size >= sizeof(kName)) memcpy(UcBuffer(Out, sizeof(kName)), kName, sizeof(kName));
@@ -130,13 +158,29 @@ static void RegisterNetwork() {
         return User::Fail(10035, -1);
     });
     AddHandler("WSAGetLastError", [] { return User::GetLastError(); });
+
+    AddHandler("GetIfTable2", [](uint64_t* Table) {
+        Gaps::Report(Gaps::Kind::Invented, "network interfaces", "there are none");
+        Store(Table, User::HeapAllocate(8)); // only their number
+        return 0;
+    });
+    AddHandler("FreeMibTable", [](uint64_t Table) { User::HeapRelease(Table); });
+    // They never change. The callback can be called once to begin with.
+    AddHandler("NotifyIpInterfaceChange", [](uint16_t, uint64_t Callback, uint64_t Context, uint8_t AtOnce, HANDLE* Out) {
+        constexpr uint64_t kInitial = 3; // MibInitialNotification
+        Store(Out, User::AddObject({ .Type = Object::Kind::Other }));
+        if (AtOnce) UnicornEmu::CallGuest(Callback, { Context, 0, kInitial, 0 });
+        return 0;
+    });
+    AddHandler("CancelMibChangeNotify2", [](HANDLE Handle) { return User::CloseObject(Handle) ? 0 : 87; });
 }
 
 // ---- calls to services of Windows (RPC) ----
 
+constexpr uint32_t kServerUnavailable = 1722;
+
 // None of them runs. Callers know that from an exception, which most turn into an error code.
 static uint64_t CallService(const uint64_t* StubDescription, const std::string& What) {
-    constexpr uint32_t kServerUnavailable = 1722;
     uint32_t Interface[5] = {}; // after the size of the structure: a GUID, and the version
     if (auto Client = *UcPtr(StubDescription)) memcpy(Interface, UcBuffer((const uint8_t*)Client + 4, sizeof(Interface)), sizeof(Interface));
     GUID Id;
@@ -160,6 +204,16 @@ static void RegisterRpc() {
         auto Own = { 0xC0000005u, 0x80000002u, 0x80000003u, 0xC0000006u, 0xC0000096u, 0xC000001Du, 0xC0000194u, 0xC00000FDu, 0x80000001u,
             0xC00000AAu };
         return std::find(Own.begin(), Own.end(), Code) == Own.end() ? 1 : 0; // EXCEPTION_EXECUTE_HANDLER, _CONTINUE_SEARCH
+    });
+    // The status for an error of a call; other numbers stay as they are.
+    AddHandler("rpcrt4.dll!I_RpcMapWin32Status", [](uint32_t Error) {
+        switch (Error) {
+        case 5: return 0xC0000022u;                  // STATUS_ACCESS_DENIED
+        case 14: return 0xC0000017u;                 // STATUS_NO_MEMORY
+        case 87: return 0xC000000Du;                 // STATUS_INVALID_PARAMETER
+        case kServerUnavailable: return 0xC0020017u; // RPC_NT_SERVER_UNAVAILABLE
+        default: return Error;
+        }
     });
     for (auto Name : { "rpcrt4.dll!RpcBindingFree", "rpcrt4.dll!RpcStringFreeW" })
         AddHandler(Name, [](uint64_t* What) { return Store(What, 0ULL), 0; });

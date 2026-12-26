@@ -195,7 +195,8 @@ static bool RunsOwnCode(const std::string& Module) {
     static const std::set<std::string> kNames = { "ntdll.dll", "kernelbase.dll", "kernel32.dll", "ucrtbase.dll", "msvcrt.dll", "advapi32.dll",
         "sechost.dll", "ntmarta.dll", "cryptbase.dll", "bcrypt.dll", "bcryptprimitives.dll" };
     // The registry says which functions they use, and has the certificates that are trusted.
-    static const std::set<std::string> kNeedRegistry = { "crypt32.dll", "wintrust.dll", "msasn1.dll", "cryptsp.dll", "rsaenh.dll", "imagehlp.dll" };
+    static const std::set<std::string> kNeedRegistry = { "crypt32.dll", "wintrust.dll", "msasn1.dll", "cryptsp.dll", "rsaenh.dll", "imagehlp.dll",
+        "cryptnet.dll" };
     return kNames.contains(Module) || (kNeedRegistry.contains(Module) && VirtualReg::IsOfWindows()) || Module.starts_with("vcruntime") ||
            Module.starts_with("msvcp");
 }

@@ -92,7 +92,9 @@ void User::RegisterModules() {
     AddHandler("LoadLibraryA", [](const char* Name) { return LoadByName(User::TextOf(Name)); });
     AddHandler("LoadLibraryW", [](const wchar_t* Name) { return LoadByName(User::TextOf(Name)); });
     static constexpr auto kLoadEx = [](const std::wstring& Name, uint32_t Flags) {
-        if (Flags & (1 | 2 | 0x20 | 0x40)) // DONT_RESOLVE_DLL_REFERENCES, LOAD_LIBRARY_AS_DATAFILE, ..._AS_IMAGE_RESOURCE, ..._AS_DATAFILE_EXCLUSIVE
+        if ((Flags & (1 | 2 | 0x20 | 0x40)) &&
+            !FindModule(ResolveName(Narrow(
+                std::wstring_view(Name))))) // DONT_RESOLVE_DLL_REFERENCES, LOAD_LIBRARY_AS_DATAFILE, ..._AS_IMAGE_RESOURCE, ..._AS_DATAFILE_EXCLUSIVE
             Gaps::Report(
                 Gaps::Kind::Ignored, "DLLs that are loaded only to be read", Gaps::Text("%ls, flags 0x%x: it runs, too", Name.c_str(), Flags));
         return LoadByName(Name);
