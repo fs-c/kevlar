@@ -144,7 +144,7 @@ def record(args):
             if sys.stderr.isatty() or number % 50 == 0:
                 print(f"{number} of {len(futures)}", end="\r" if sys.stderr.isatty() else "\n", file=sys.stderr, flush=True)
     git = lambda *a: subprocess.run(["git", *a], cwd=code, capture_output=True, text=True).stdout.strip()
-    version = git("rev-parse", "--short", "HEAD") + ("-dirty" if git("status", "--porcelain", "deobf", "passes") else "")
+    version = git("rev-parse", "--short", "HEAD") + ("-dirty" if git("status", "--porcelain", "deobf", "native") else "")
     data = {"set": args.set, "version": version, "date": datetime.date.today().isoformat(), "functions": {key: merge(runs[key]) for key in sorted(runs)}}
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(data, indent=1) + "\n", encoding="utf-8")

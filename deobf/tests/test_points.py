@@ -150,7 +150,7 @@ def hashed(x):
     ("mov rax, [rip + word]", int.from_bytes(b"TMSetup\\", "little"), False),
 ], ids=["low", "high", "last byte", "random", "text"])
 def test_which_branches_are_presumed(program, tmp_path, load, value, presumed):
-    """What the driver asks for in 0x2984 (the major version of Windows, which is at 4 in its word) and 0x1a9e4."""
+    """What drivers ask for: the major version of Windows, which is at 4 in its word, and the last byte of a signature."""
     p = program(".p2align 3\n" + function("f", f"{load}\n {HASHED}\n mov r11, {hashed(value)}\n cmp rax, r11\nsite:\n je 2f\n xor eax, eax\n ret\n2:\n mov eax, 1\n ret") + ".data\n.p2align 3\nword: .quad 0\n")
     p.resolve("f")
     out = tmp_path / "points.json"

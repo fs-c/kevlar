@@ -69,7 +69,7 @@ FIND = function("find", ".rept 30\n add rdx, rcx\n .endr\n mov rax, [rdx]\n ret"
 
 @pytest.mark.parametrize("decode", ["", "mov rcx, 0x2955d78e38dd028a\n sub rax, rcx\n rol rax, 54\n xor rax, rcx"], ids=["as it is", "decoded"])
 def test_a_jump_to_what_a_call_gave_is_a_call(program, decode):
-    """From 0x58000 of the service, which gets pointers to functions of Windows from a function that finds them by name."""
+    """Of a function that gets pointers to functions of Windows from a function that finds them by name."""
     p = program(function("f", GIVEN.format(decode)) + FIND)
     p.resolve("f")
     left, _, failed, called, _ = looked(p, "f", {})
@@ -152,7 +152,7 @@ def test_all_that_a_value_comes_to():  # x < 2 ? 5000 + x * (x - 1) * y : 6000
 
 
 def test_all_that_a_value_comes_to_where_it_is_small():
-    """From 0x16dd: of an index that a branch keeps below 10."""
+    """Of an index that a branch keeps below 10."""
     lines = """entry:
   %x = load i32, ptr %p
   %big = icmp ugt i32 %x, 9
@@ -507,7 +507,7 @@ kept: .quad 0
 
 
 def test_a_return_of_a_piece_is_to_after_its_call(program, capsys):
-    """From 0x2e95ea3 of the service: resolve does not know the stack pointer there, and what follows was missing."""
+    """resolve does not know the stack pointer there, and what follows was missing."""
     p = program(PIECE)
     p.resolve("f")
     path, out = p.directory / "f.json", p.directory / "out.json"

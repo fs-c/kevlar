@@ -540,7 +540,7 @@ class Frame:
                 result = ident in self.loads
         else:
             # Any operation: obfuscated code rebuilds an address as 0 - (0 - a), from 16-bit
-            # pieces, through xor with a constant twice, and so on (0x929a7 in 0x13e5: neg, then sub).
+            # pieces, through xor with a constant twice, and so on.
             result = any(self.is_derived(machine, k, memo) for k in kids)
         memo[key] = result
         return result
@@ -984,8 +984,8 @@ class Function:
     def in_frame(self, v, address):
         """Sets V.in to whether an address is in the frame, and V.o to where. The stack is never
         in the driver's image: said here, so that LLVM drops the test where it finds the address
-        to be a global (0x2a1c0 in 0x13e5, a constant only over several blocks). Else that one
-        load keeps every store to the frame."""
+        to be a global, also one that is a constant only over several blocks. Else that one load
+        keeps every store to the frame."""
         self.emit(f"{v}.o = sub i64 {address}, %frame.base")
         self.emit(f"{v}.i = icmp ult i64 {v}.o, {self.frame.size}")
         self.emit(f"{v}.m = sub i64 {address}, {self.image.base}")

@@ -679,7 +679,7 @@ def test_a_comparison_that_is_more_than_it_seems():
 
 
 def test_a_limit_that_is_off_by_one():
-    """As in 0x2ce8, where it came out as < 63: no value that was tried is 63."""
+    """It came out as < 63: no value that was tried is 63."""
     lines = """  %last = phi i64 [ -1, %a ], [ %n, %b ]
   %p = phi i64 [ %q, %a ], [ %r, %b ]
   %n = add i64 %last, 1
@@ -1039,7 +1039,7 @@ def test_a_piece_that_goes_on_in_a_known_function_calls_it(program, tmp_path):
 
 @pytest.mark.parametrize("kind", ["i64", "[8 x i8]", "ptr"])
 def test_a_slot_that_llvm_left_alone_is_a_local(kind):
-    """From 0xb6f5 of the service: it has a type, not a number of bytes, and its address is one of two."""
+    """It has a type, not a number of bytes, and its address is one of two."""
     ir = f"""@ram = external global [0 x i8]
 define i64 @f(i64 %rcx, i64 %rdx, i64 %r8, i64 %r9) {{
 entry:
@@ -1216,7 +1216,7 @@ def test_a_shift_to_the_left_is_one_of_64_bits(program, tmp_path, what):
 
 
 def test_loops_that_copy_32_bits_are_values(program):
-    """As in 0xaac4: a loop over the bits of a value that is kept in 64."""
+    """A loop over the bits of a value that is kept in 64."""
     body = "mov edx, ecx\n not edx\n xor r8d, r8d\n mov eax, 1\n.Lf.1:\n mov r9, rax\n and r9, rdx\n or r8, r9\n test eax, 0x7fffffff\n lea eax, [rax + rax]\n jne .Lf.1\n mov rax, r8\n ret"
     text = program(function("f", body)).shown("f")
     assert "for (" not in text and "while" not in text and "~(u32)rcx" in text, text
@@ -1296,7 +1296,7 @@ b_3:
 
 
 def test_a_range_of_16_bits_that_is_hidden(program):
-    """The build numbers that 0x12941 knows: 7600 to 18962."""
+    """Build numbers from 7600 to 18962."""
     body = "mov eax, 0x1daf\n sub ax, cx\n lea edx, [rcx - 0x4a13]\n and ax, dx\n shr ax, 15\n movzx eax, ax\n test eax, eax\n je 1f\n mov eax, 7\n ret\n1: mov eax, 9\n ret"
     text = program(function("f", body)).shown("f")
     assert re.search(r"v1 < 0x1db0 \|\| v1 > 0x4a12", text), text
@@ -1396,7 +1396,7 @@ entry:
 
 
 def test_sums_of_bitwise_expressions():
-    """From 0x16dd: with a value that makes no difference."""
+    """With a value that makes no difference."""
     ir = """define i8 @f(i64 %rcx, i64 %rdx, i64 %r8) {
 entry:
   %x = trunc i64 %rcx to i8
@@ -1435,7 +1435,7 @@ def test_rep_with_any_count(program):
 
 
 def test_sums_with_the_complement_of_an_address():
-    """From 0x16dd: x + y, by way of rsp - 0x68 and 0x67 - rsp."""
+    """x + y, by way of rsp - 0x68 and 0x67 - rsp."""
     ir = """define i64 @f(i64 %x, i64 %y, i64 %z) {
 entry:
   %a = add i64 %z, -104
@@ -1459,7 +1459,7 @@ entry:
 
 
 def test_a_hash_of_a_few_bits_is_not_taken_to_be_all_ones():
-    """From 0x16dd: the end of a loop that adds with carries was taken to come at once."""
+    """The end of a loop that adds with carries was taken to come at once."""
     ir = """define i64 @f(i64 %x) {
 entry:
   %h1 = mul i64 %x, -1587073923963460909
@@ -1517,7 +1517,7 @@ def test_expressions_compile_to_what_they_are():
 
 
 def test_a_bit_that_is_cleared_stays_cleared():
-    """From 0x1d9c8: random numbers of 32 bits hardly ever are the number of a bit, and the text had x for this."""
+    """Random numbers of 32 bits hardly ever are the number of a bit, and the text had x for this."""
     lines = """  %k = phi i32 [ 0, %a ], [ %next, %b ]
   %next = and i32 %n, 7
   %x = load i8, ptr %p
@@ -1545,7 +1545,7 @@ def test_a_bit_by_its_number(program):
 
 @pytest.mark.parametrize("what", ["or", "xor"])
 def test_words_that_are_made_in_lanes(what):
-    """From 0x17ac and 0xace8: x | y == 0 and x ^ y == 0, as paddw and psubw do them."""
+    """x | y == 0 and x ^ y == 0, as paddw and psubw do them."""
     if what == "or":
         words = "  %w = add i64 %x, 77\n  %no = sub i64 -78, %x\n  %u = and i64 %no, %y\n"
     else:
@@ -1567,7 +1567,7 @@ def test_words_that_are_made_in_lanes(what):
 
 
 def test_a_loop_of_two_blocks_that_is_a_formula():
-    """From 0x16dd: x & 0x7f, bit by bit, with a test before each."""
+    """x & 0x7f, bit by bit, with a test before each."""
     ir = """define i64 @f(i64 %x, i64 %from) {
 entry:
   %c = icmp eq i64 %from, 0
@@ -1596,7 +1596,7 @@ done:
 
 
 def test_a_choice_that_makes_no_difference():
-    """From 0x16dd: `(a & b) * 4 == 0 ? 0 : (b - (b & ~a)) * 4`."""
+    """`(a & b) * 4 == 0 ? 0 : (b - (b & ~a)) * 4`."""
     ir = """define i8 @f(i8 %a, i8 %b) {
   %x1 = and i8 %a, %b
   %x = mul i8 %x1, 4
@@ -1614,7 +1614,7 @@ def test_a_choice_that_makes_no_difference():
 
 
 def test_sums_of_low_bits_are_done_in_those():
-    """From 0x16dd: LLVM leaves the constant as it is where the sum has several uses."""
+    """LLVM leaves the constant as it is where the sum has several uses."""
     ir = """define i8 @f(i8 %a, i64 %b, i64 %c) {
   %one = add i8 %a, -25
   %wide = zext i8 %one to i64
@@ -1687,7 +1687,7 @@ def test_steps_that_llvm_takes_back_do_not_go_on():
 
 
 def test_a_local_or_an_argument_for_a_call():
-    """From 0x16174: `name = is_wow64 ? L"ntdll.dll" : name`, a string that was dropped."""
+    """`name = is_wow64 ? L"ntdll.dll" : name`, a string that was dropped."""
     size = locals.FRAME + locals.ABOVE
     ir = f"""@ram = external global [0 x i8]
 declare i64 @use(...)
@@ -1713,7 +1713,7 @@ two:
 
 
 def test_an_address_of_a_local_after_the_frame_is_split():
-    """From 0x17dc0: a sum of an address that a way chose was written with %frame, which was not there any more."""
+    """A sum of an address that a way chose was written with %frame, which was not there any more."""
     ir = f"""@ram = external global [0 x i8]
 define void @f(i64 %x) {{
 entry:
@@ -1745,7 +1745,7 @@ def test_steps_that_take_back_what_is_proved_end(monkeypatch):
 
 
 def test_the_check_of_the_cookie_by_a_computed_address(program):
-    """From 0x16dd: it was shown as a call whose result the function gives."""
+    """It was shown as a call whose result the function gives."""
     body = "sub rsp, 0x28\n lea rax, [rip + check]\n mov r10, r8\n not r10\n add rax, r10\n lea rax, [rax + r8 + 1]\n mov rbx, rax\n mov eax, 7\n call rbx\n add rsp, 0x28\n ret"
     p = program(function("f", body) + function("check", "ret"))
     text = p.shown("f", {"check": "__security_check_cookie"})
@@ -1754,7 +1754,7 @@ def test_the_check_of_the_cookie_by_a_computed_address(program):
 
 
 def test_a_sum_with_what_a_loop_goes_on_with():
-    """From 0x67a0: in place of the phi, a value is computed from itself, and what computes it had no order."""
+    """In place of the phi, a value is computed from itself, and what computes it had no order."""
     lines = ["entry:", "  br label %loop", "loop:", "  %x = phi i64 [ %a, %entry ], [ %z, %loop ]", "  %y = or i64 %x, 3", "  %z = add i64 %y, 5"]
     expressions = linear.Expressions(lines, lambda v: True)
     assert not expressions.circular("%z")
@@ -1785,7 +1785,7 @@ TAKES = "".join(function(name, f".rept 30\n add rdx, [rcx]\n .endr\n jmp {name}_
 
 
 def test_a_record_of_which_a_call_gets_a_part(program):
-    """From 0x11c80 and 0x13e5: the first byte was a local of its own, or one that overlaps the rest, and what is written to it was lost."""
+    """The first byte was a local of its own, or one that overlaps the rest, and what is written to it was lost."""
     p = program(function("f", RECORD) + TAKES)
     text = p.shown("f")
     assert len(re.findall(r"^ +u8 local_\w+\[", text, re.M)) == 1 and "[0] = 0x16;" in text and "[1], 8)" in text, text
@@ -1813,7 +1813,7 @@ entry:
 
 
 def test_a_number_between_two_locals_is_no_size():
-    """From 0x384c: which device, where in its registers, where to put it, how many bytes."""
+    """Which device, where in its registers, where to put it, how many bytes."""
     ir = f"""declare i64 @sub_10(...)
 define void @f() {{
 entry:
@@ -1829,7 +1829,7 @@ entry:
 
 
 def test_a_question_next_to_what_is_left_over():
-    """From 0x17480: whether a size is 4 or 8 was taken to be never, as no value was found for which it is, and with it went all that is checked
+    """Whether a size is 4 or 8 was taken to be never, as no value was found for which it is, and with it went all that is checked
     of these. What a register is left with is in it, but cancels out once the phi is what it comes from."""
     ir = """declare i64 @left_by_call.i64(i64, i64)
 define i64 @f(i64 %p, i64 %q) {
@@ -1871,7 +1871,7 @@ no:
 
 
 def test_a_first_block_that_is_not_called_entry():
-    """From 0x67a0: LLVM made one of the first block and the next, and all that was printed was `unreachable`."""
+    """LLVM made one of the first block and the next, and all that was printed was `unreachable`."""
     ir = """define i64 @f(i64 %rcx) {
 b_10.preheader:
   %c = icmp eq i64 %rcx, 5
@@ -1895,7 +1895,7 @@ b_20:
 
 
 def test_a_mask_that_a_loop_makes_bit_by_bit_from_a_condition():
-    """From 0x67a0, 0x20b6c1b: the jump goes to one of two addresses, by a mask that 63 rounds make."""
+    """The jump goes to one of two addresses, by a mask that 63 rounds make."""
     ir = """define i64 @f(i64 %rcx) {
 entry:
   %c = icmp slt i64 %rcx, 5
@@ -1927,7 +1927,7 @@ after:
 
 
 def test_what_a_condition_that_seldom_holds_changes_is_not_dropped():
-    """From 0x10e4: values tried hit `x == N` three times in 200, and the one bit that this adds was not seen in them."""
+    """Values tried hit `x == N` three times in 200, and the one bit that this adds was not seen in them."""
     for number in range(2, 16):
         ir = f"""define i64 @f(i64 %rcx, i64 %rdx, i64 %r8, i64 %r9) {{
 entry:
@@ -1947,7 +1947,7 @@ entry:
 
 
 def test_a_comparison_with_where_an_open_jump_goes_is_no_junk():
-    """From 0x10e4, 0x1acd991: it was taken to fail, as one of a hash of what a call leaves, and what is behind it was gone."""
+    """It was taken to fail, as one of a hash of what a call leaves, and what is behind it was gone."""
     ir = """declare i64 @left_by_call.i64(i64, i64)
 declare void @jump_unresolved(i64, i64, i64)
 define i64 @f(i64 %rcx) {
@@ -1973,7 +1973,7 @@ elsewhere:
 
 
 def test_a_piece_that_sets_registers_for_what_calls_it(program, tmp_path):
-    """From 0x12b1c, 0x2721dee: it restores no register that callees may change, as a function, but only moved code calls it."""
+    """It restores no register that callees may change, as a function, but only moved code calls it."""
     p = program(function("f", "jmp moved") + function("g", "sub rsp, 0x28\n call body\n add rsp, 0x28\n ret") + """
 .section .prot,"xr"
 moved: push rbx
@@ -2146,7 +2146,7 @@ b:
 
 
 def test_a_round_of_an_addition_that_is_hidden(tmp_path):
-    """From 0x12b1c: b goes on by its lowest bit's number, and has only those of its bits that it had. LLVM leaves
+    """b goes on by its lowest bit's number, and has only those of its bits that it had. LLVM leaves
     out bit 0, as what is carried is even."""
     ir = """define i64 @f(i64 %x, i64 %y) {
 entry:
@@ -2181,7 +2181,7 @@ out:
 
 
 def test_a_test_that_the_next_one_makes_of_no_use(program):
-    """From 0x12b1c. The first is needed if it is of something else as well."""
+    """The first is needed if it is of something else as well."""
     body = "mov rax, rcx\n and rax, 0x11905\n cmp rax, {}\n je 1f\n test rcx, rcx\n je 2f\n1:\n mov [rdx], rcx\n mov eax, 7\n ret\n2:\n mov eax, 3\n ret"
     text = program(function("f", body.format("0x11905"))).shown("f")
     assert "0x11905" not in text and re.search(r"if \(rcx [!=]= 0\)", text), text
@@ -2195,7 +2195,7 @@ def test_a_number_of_two_is_no_index(program):
 
 
 def test_what_is_left_over_on_every_way_into_a_merge():
-    """From 0x13c48: a hash of r9, or of what a call in the loop left there. An argument on one way may be one."""
+    """A hash of r9, or of what a call in the loop left there. An argument on one way may be one."""
     lines = """  %left = call i64 @left_by_call.i64(i64 5, i64 3)
   %v = phi i64 [ %r9, %entry ], [ %left, %b ], [ %v, %c ]
   %w = phi i64 [ %rcx, %entry ], [ %left, %b ]
