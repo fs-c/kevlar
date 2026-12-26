@@ -65,7 +65,7 @@ from .workers import KILLED, Killed
 
 SAMPLES = 8  # random inputs on which the C has to compute what Expr does
 MAX_HITS = 4  # inputs found per conjunct and thread
-AT_ONCE = 100  # conjuncts, after which what was found is kept
+AT_ONCE, VALUES = 100, 1 << 34  # conjuncts, and values tried of them, after which what was found is kept: some 20 seconds of processor time
 MAX_INPUTS = 8
 RELATED = 6  # values of the other inputs for which relates() looks for one that fits
 MIN_BITS = 6  # of each input wider than a byte, below which a conjunct is not searched
@@ -402,6 +402,20 @@ class BuildError(Exception):
 SEARCHED = {}  # {key: what was found}, for each process
 
 
+def batches(conjuncts):
+    """[(key, conjunct), ...] of some at a time."""
+    some, values = [], 0
+    for key, c in conjuncts.items():
+        more = math.prod(n for _, n in c["domain"])
+        if some and (len(some) == AT_ONCE or values + more > VALUES):
+            yield some
+            some, values = [], 0
+        some.append((key, c))
+        values += more
+    if some:
+        yield some
+
+
 def search(conjuncts, threads, clock=None):
     """The inputs found for each conjunct (dicts from examine, with "domain"), as tuples: looked up, if it was searched before.
     With a clock, None for each that was not searched to the end when it ran out."""
@@ -410,7 +424,7 @@ def search(conjuncts, threads, clock=None):
     store.note("searches", kept=len(known))
     SEARCHED.update(known)
     todo = {key: c for key, c in zip(keys, conjuncts) if key not in SEARCHED}
-    for some in itertools.batched(todo.items(), AT_ONCE):
+    for some in batches(todo):
         began = time.time()
         with tempfile.TemporaryDirectory() as directory, progress.doing(f"searching the inputs of {len(some)} of {len(todo)} conditions"):
             try:

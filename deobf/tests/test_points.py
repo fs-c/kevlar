@@ -12,7 +12,7 @@ import pytest
 
 from support import function
 
-from deobf import analysis, cli, feedback, lift, plugin, points, predicates, read, resolve
+from deobf import analysis, cli, feedback, lift, plugin, points, predicates, read, resolve, stopping
 from deobf.jumps import JumpsFile
 from deobf.resolver import Clock
 
@@ -147,6 +147,24 @@ def test_only_what_was_searched_to_the_end_is_kept(monkeypatch):
     assert points.search([quick], 2, clock) == [[(7,)]]
     with pytest.raises(TypeError):
         points.search([conjunct([64], [7], 17)], 2)
+
+
+def test_a_search_that_is_ended_keeps_what_it_finished(monkeypatch):
+    """With 32 bits for each, a hundred conditions take a quarter of an hour, and none was kept before all were."""
+    conjuncts, real, asked = [conjunct([64], [value], 16) for value in range(501, 506)], points.searched_afresh, []
+
+    def ended(some, *arguments):
+        asked.append(len(some))
+        if len(asked) == 3:
+            raise stopping.OutOfTime
+        return real(some, *arguments)
+
+    monkeypatch.setattr(points, "searched_afresh", ended)
+    monkeypatch.setattr(points, "VALUES", 2 << 17)
+    with pytest.raises(stopping.OutOfTime):
+        points.search(conjuncts, 2)
+    points.SEARCHED.clear()
+    assert points.search(conjuncts, 2) == [[(value,)] for value in range(501, 506)] and asked == [2, 2, 1, 1]
 
 
 HASHED = "mov r11, 0x366FE42BDAD84CA7\n imul rax, r11\n mov r11, rax\n shr r11, 29\n xor rax, r11\n mov r11, 0x6A09E667F3BCC909\n imul rax, r11"
