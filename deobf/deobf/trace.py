@@ -16,7 +16,7 @@ to allow:
     where resolve does not know of, and not past a call to an unknown place that did not keep
     CALLEE_SAVED, as resolve takes it to.
   - It ends where the function returns, faults, or takes more than STEPS blocks or LONGEST
-    seconds. What it did before that counts.
+    seconds. What it did before that counts, but if no run of any function returns, that is said, and the exit code is 3.
 
 Half of the runs change a few registers of an earlier run that saw something new, to get further.
 Random values seldom meet a condition on a hash, so that a run did not take a side says little.
@@ -392,7 +392,10 @@ def main(argv=None):
     for one in found:
         ends.update(one["ends"])
     print(f"{sum(ends.values())} runs of {len(found)} functions: " + ", ".join(f"{n} {why}" for why, n in ends.most_common()))
-    return cli.finished(why)
+    silent = [one["entry"] for one in found if not one["ends"].get("returned")]
+    if silent:
+        print(f"no run returned of {len(silent)} functions: {' '.join(map(hex, silent))}", file=sys.stderr)
+    return cli.finished(why or (f"none of the {sum(ends.values())} runs returned" if len(silent) == len(found) else None))
 
 
 def of_entry(image, jumps, runs, seconds, seed, entry):

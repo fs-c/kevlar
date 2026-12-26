@@ -666,7 +666,7 @@ def test_a_run_of_trace_shows_targets(program):
     p = program(function("f", "mov rax, [rip + where]\n add rax, [rip + by]\n jmp rax\none:\n mov eax, 1\n ret") + ".data\nwhere: .quad one\nby: .quad 0\n")
     p.resolve("f")
     path, run, out = p.directory / "f.json", p.directory / "run.json", p.directory / "out.json"
-    assert trace.main(["--runs", "3", "-o", str(run), str(p.path), str(path)]) == 0
+    assert trace.main(["--runs", "3", "-o", str(run), str(p.path), str(path)]) == cli.INCOMPLETE  # none returns
     feedback.main(["--ran", str(run), "-o", str(out), str(p.path), str(path), hex(p.symbols["f"])])
     assert p.symbols["one"] in json.loads(out.read_text())["leaders"]
 

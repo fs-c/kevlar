@@ -141,3 +141,12 @@ def test_a_run_that_differs_from_a_call_that_feedback_found():
 
     assert not compared("call", [], "outside the driver: 0x7ff0") and not compared("call", [7], 7)
     assert compared("call", [], 7) and compared("call", [7], 9)
+
+
+def test_a_run_of_trace_that_never_returns(program, tmp_path, capsys):
+    p = program(function("f", SOME) + function("ever", "1: jmp 1b"))
+    out, ever = str(tmp_path / "run.json"), hex(p.symbols["ever"])
+    resolve.main([str(p.path), hex(p.symbols["f"]), ever, "--quiet", "--json", str(path := tmp_path / "both.json")])
+    capsys.readouterr()
+    assert trace.main(["--runs", "2", "-o", out, str(p.path), str(path)]) == 0 and f"no run returned of 1 functions: {ever}" in capsys.readouterr().err
+    assert trace.main(["--runs", "2", "-o", out, str(p.path), str(path), ever]) == 3 and "incomplete: none of the 2 runs returned" in capsys.readouterr().err

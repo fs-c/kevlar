@@ -97,7 +97,7 @@ def trace(code, path, jumps, rva, out):
     """What runs of the function say of what resolve found: {"wrong": sites that went where it
     rules out, "ran": how many of the computed jumps and calls ran}."""
     status, text, _ = run(code, 120, "trace", "--runs", "100", "--seconds", "20", "-o", out, path, jumps, rva)
-    if status:
+    if status not in (0, 3):  # 3: no run returned, or the function is not in the file
         return {"wrong": [], "ran": 0, "failed": text.strip().splitlines()[-1:]}
     status, text, _ = run(code, 60, "check-jumps", "compare", "--json", jumps, out)
     if status not in (0, 1, 4):
