@@ -1,14 +1,20 @@
 """What deobf makes of single instructions, also of those that Triton does not know or gets wrong."""
 
 import itertools
+import random
 
 import pytest
+import unicorn
 from capstone import CS_ARCH_X86, CS_MODE_64, Cs
 from support import function
+from unicorn import x86_const as ux
 
 from deobf import __main__ as entry
 from deobf import analysis, cli, lift
-from deobf.semantics import Machine
+from deobf.semantics import FLAGS, GENERAL, XMM, Machine
+
+BITS = {"cf": 0, "pf": 2, "af": 4, "zf": 6, "sf": 7, "of": 11}
+CODE, DATA, TOP = 0x10000, 0x100000, 0x7F0000010000
 
 
 def every_kind():
@@ -72,3 +78,50 @@ def test_prefixes_of_jumps_and_rets_change_nothing(program, line):
     assert all(p.targets(found, name) in (None, ({"there"}, "proven")) for name in p.symbols)
     assert "ud2" not in {insn.mnemonic for leader in p.file("f").blocks for insn in analysis.resolver_of(p.image, p.file("f")).block(leader).insns}
     assert "i64 7" in p.lifted("f") and "@lift_failed(ptr %state" not in p.lifted("f")
+
+
+@pytest.mark.parametrize("line", [
+    "lar eax, ecx", "lsl eax, ecx", "verw cx", "pcmpistrm xmm1, xmm2, 0", "pcmpestrm xmm1, xmm2, 0", "enter 0x10, 0", "leave", "xlatb", "fxrstor [rdx]", "fcomi st(1)", "fnstsw ax",
+    ".byte 0x66\n push 2", "push fs", "popfw", "lock bts [rdx], rax", "xacquire xchg [rdx], eax", ".byte 0x66\n bsr rax, [rdx]", ".byte 0x66\n movbe rax, [rdx]", "sal ah, cl", ".byte 0xd2, 0xf4", "lock and [rdx], eax", ".byte 0x66, 0xf2\n xadd [rdx], eax", ".byte 0x66, 0xf2\n cmpxchg [rdx], ecx",
+    "vcvtpd2ps xmm0, xmmword ptr [rdx]", ".byte 0x48, 0x8b, 0x44, 0x22, 8",  # mov rax, [rdx + 8] as [rdx + riz + 8]
+])
+def test_what_an_instruction_writes_is_not_taken_to_be_as_before(program, line):
+    """What a Machine has as a number is that of the processor, here of an emulator; the rest is unknown."""
+    p = program(function("f", f"{line}\nend: ret"))
+    at, image = p.symbols["f"], p.image
+    insn, rng, ran = image.insn(at), random.Random(1), 0
+    assert at + insn.size == p.symbols["end"]
+    for _ in range(12):
+        uc, machine = unicorn.Uc(unicorn.UC_ARCH_X86, unicorn.UC_MODE_64), Machine(image, 1000, "none")
+        for start, size in (CODE, 0x1000), (DATA, 0x100000), (TOP - 0x10000, 0x20000):
+            uc.mem_map(start, size)
+            uc.mem_write(start, rng.randbytes(size))
+        uc.mem_write(CODE, insn.bytes)
+        ctx, registers, flags = machine.ctx, machine.ctx.registers, rng.getrandbits(12) & 0x8D5 | 0x202
+        values = {**{name: DATA + rng.randrange(0x800, 0x8000) * 16 for name in GENERAL}, "rcx": rng.randrange(64), **{name: rng.getrandbits(128) for name in XMM}, **{name: flags >> bit & 1 for name, bit in BITS.items()}}
+        for name, value in values.items():
+            if name not in FLAGS:
+                uc.reg_write(getattr(ux, f"UC_X86_REG_{name.upper()}"), value)
+            ctx.setConcreteRegisterValue(getattr(registers, name), value)
+            ctx.concretizeRegister(getattr(registers, name))
+        uc.reg_write(ux.UC_X86_REG_EFLAGS, flags)
+        uc.reg_write(ux.UC_X86_REG_RSP, TOP)
+        try:
+            uc.emu_start(CODE, CODE + insn.size, count=1)
+        except unicorn.UcError:
+            continue
+        ran += 1
+        machine.step(insn)
+        flags = uc.reg_read(ux.UC_X86_REG_EFLAGS)
+        for name in values:
+            if not ctx.isRegisterSymbolized(getattr(registers, name)):
+                assert ctx.getConcreteRegisterValue(getattr(registers, name)) == (flags >> BITS[name] & 1 if name in BITS else uc.reg_read(getattr(ux, f"UC_X86_REG_{name.upper()}"))), name
+        assert machine.stack_offset(ctx.getRegisterAst(registers.rsp)) in (None, uc.reg_read(ux.UC_X86_REG_RSP) - TOP)
+    assert ran
+
+
+@pytest.mark.parametrize("line", ["lock bts [rdx], rax", "bts [rdx], rax", "push fs", ".byte 0x66\n push 2", ".byte 0x66\n bsr rax, [rdx]", ".byte 0x66\n movbe rax, [rdx]", "xacquire xchg [rdx], eax", "verw cx"])
+def test_what_triton_gets_wrong_is_not_lifted(program, line):
+    p = program(f"i: {line}")
+    with pytest.raises(lift.LiftError):
+        lift.Segment(p.image).step(p.image.insn(p.symbols["i"]))

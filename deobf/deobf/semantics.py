@@ -22,10 +22,23 @@ FLAGS = ["cf", "pf", "af", "zf", "sf", "of"]
 XMM = [f"xmm{i}" for i in range(16)]
 FRAME = range(-0x100000, 0x10000)  # stack offsets from the entry that facts keep
 # Triton gives these fixed results, but they depend on the processor or the time.
-UNKNOWN_RESULTS = {"cpuid", "rdtsc", "rdtscp", "rdrand", "rdseed", "rdpid", "xgetbv", "rdmsr", "rdpmc", "stmxcsr"}
+UNKNOWN_RESULTS = {"cpuid", "rdtsc", "rdtscp", "rdrand", "rdseed", "rdpid", "xgetbv", "rdmsr", "rdpmc", "stmxcsr", "verr", "verw"}
 PACKED_SHIFTS = {f"ps{d}{w}" for d in ("ll", "rl", "ra") for w in "wdq"}
 STRING_OPS = ("movs", "stos", "lods", "scas", "cmps", "ins", "outs")
 MAX_REPEAT = 4096
+# What an instruction writes that Capstone does not say. With "memory", it writes some that is no operand, or more of it.
+WRITES_TOO = {
+    **dict.fromkeys(("lar", "lsl", "verr", "verw"), FLAGS),
+    **dict.fromkeys(("pcmpestrm", "pcmpistrm", "vpcmpestrm", "vpcmpistrm"), ["xmm0", *FLAGS]),
+    **dict.fromkeys(("fxrstor", "fxrstor64", "xrstor", "xrstor64", "xrstors", "xrstors64"), XMM),
+    **dict.fromkeys(("xlatb", "xabort", "xbegin"), ["rax"]),
+    **dict.fromkeys(("maskmovq", "maskmovdqu", "vmaskmovdqu", "movdir64b", "enqcmd", "enqcmds", "fnsave"), ["memory"]),
+    **dict.fromkeys([f"xsave{kind}{bits}" for kind in ("", "c", "opt", "s") for bits in ("", "64")], ["memory"]),
+    "cmpxchg": ["rax", *FLAGS],
+    "xadd": FLAGS,
+    **dict.fromkeys(("push", "pushf"), ["rsp", "memory"]),
+    "enter": ["rbp", "rsp", "memory"],
+}
 SIZES = (0, 1, 2, 4, 8, 10, 16, 32, 64)  # bytes of an access that Triton can have
 ROTATES = {"rol", "ror", "rcl", "rcr"}
 # Instructions that run code of the kernel or hypervisor, which gives results in registers and
@@ -430,9 +443,13 @@ class Machine:
         self.ctx.setConcreteRegisterValue(self.ctx.registers.rip, self.image.base + insn.rva)
         if insn.mnemonic in ("pop", "popfq", "ret"):
             self.prepare_read(self.ctx.getConcreteRegisterValue(self.ctx.registers.rsp), 8, False)
+        elif insn.mnemonic == "leave":
+            frame = self.ctx.getRegisterAst(self.ctx.registers.rbp)
+            self.prepare_read(frame.evaluate(), 8, frame.isSymbolized() and self.stack_offset(frame) is None)
         elif insn.mnemonic in ("push", "pushfq", "call"):
-            top = self.ctx.getConcreteRegisterValue(self.ctx.registers.rsp) - 8
-            self.known.update(range(top, top + 8))
+            size = raw.operands[0].size if insn.mnemonic == "push" else 8
+            top = self.ctx.getConcreteRegisterValue(self.ctx.registers.rsp) - size
+            self.known.update(range(top, top + size))
         stores = []
         for op in raw.operands:
             if op.type != cx.X86_OP_MEM or insn.mnemonic in ("lea", "nop") or not has_address(insn, op.mem):
@@ -575,13 +592,18 @@ class Machine:
         ops = insn.raw.operands
         if any(op.type == cx.X86_OP_MEM and not (has_address(insn, op.mem) and op.size in SIZES) for op in ops):
             return False
-        if insn.mnemonic in ("bt", "bts", "btr", "btc"):
+        if insn.mnemonic.removeprefix("lock ") in ("bt", "bts", "btr", "btc"):
             return not (ops[0].type == cx.X86_OP_MEM and ops[1].type == cx.X86_OP_REG)
         if insn.mnemonic in PACKED_SHIFTS:
             return ops[1].type != cx.X86_OP_MEM
         if insn.mnemonic in ("smsw", "psadbw"):
             return all(op.type == cx.X86_OP_REG for op in ops)
-        return True
+        if insn.mnemonic == "push" and ops[0].size == 2:  # Triton moves rsp by 8 for a number, and leaves what is above a selector as it was
+            return ops[0].type == cx.X86_OP_MEM or ops[0].type == cx.X86_OP_REG and insn.raw.reg_name(ops[0].reg) not in SELECTORS
+        if insn.mnemonic in ("bsr", "movbe", "shld", "shrd"):  # with two prefixes for the size, Capstone goes by the wrong one
+            return ops[0].size == ops[1].size
+        # popf is the one of 16 bits. xchg with a prefix for transactions counts rcx down in Triton, as if that were rep.
+        return insn.mnemonic not in ("popf", "fxrstor", "fxrstor64", "xacquire xchg", "xrelease xchg")
 
     def model(self, insn):
         """Runs an instruction with a model of this file, where Triton's is wrong: True if so."""
@@ -663,7 +685,7 @@ class Machine:
 
     def undefined_flags(self, insn):
         """Forgets flags that the architecture leaves undefined."""
-        name, ops = insn.mnemonic, insn.raw.operands
+        name, ops = insn.mnemonic.removeprefix("lock "), insn.raw.operands
         if name in ("shl", "shr", "sar", "rol", "ror", "rcl", "rcr", "shld", "shrd"):
             one = len(ops) == 1 or ops[-1].type == cx.X86_OP_IMM and ops[-1].imm == 1
             flags = [] if one else ["of"]
@@ -771,7 +793,7 @@ class Machine:
         """Forgets everything that an instruction writes."""
         self.havocked[insn.mnemonic] += 1
         _, written = insn.raw.regs_access()
-        for reg in written:
+        for reg in [*written, *(op.reg for op in insn.raw.operands if op.type == cx.X86_OP_REG and not op.access)]:  # Capstone does not know of those
             name = insn.raw.reg_name(reg)
             if name in ("rflags", "eflags"):
                 for flag in FLAGS:
@@ -779,6 +801,8 @@ class Machine:
             elif name != "rip" and (register := getattr(self.ctx.registers, name, None)) is not None:  # Triton has no fpsw, nor k0 and bnd0
                 parent = self.ctx.getParentRegister(register)
                 self.forget(parent.getName().replace("zmm", "xmm").replace("ymm", "xmm"))
+        for name in WRITES_TOO.get(insn.mnemonic, ()):
+            self.forget_memory() if name == "memory" else self.forget(name)
         for address, size in stores:
             for a in byte_range(address, size):
                 self.ctx.symbolizeMemory(MemoryAccess(a, CPUSIZE.BYTE))

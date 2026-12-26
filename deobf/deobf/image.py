@@ -14,6 +14,7 @@ from capstone import x86_const as cx
 
 
 IGNORED = re.compile("^(bnd |notrack |repz (?=ret))+")  # prefixes of jumps, calls and rets that do not change where these go
+ALSO = {"sal": "shl"}  # another name, for another encoding
 
 
 def byte_range(address, size):
@@ -142,7 +143,11 @@ class Image:
         return self.imports.get(insn.rva + insn.size + op.mem.disp)
 
     def decode_detail(self, rva):
-        return next(self.detailed.disasm(self.data[rva : rva + 16], rva, 1))
+        out = next(self.detailed.disasm(self.data[rva : rva + 16], rva, 1))
+        for op in out.operands:
+            if op.type == cx.X86_OP_MEM and op.mem.index in (cx.X86_REG_RIZ, cx.X86_REG_EIZ):  # how it is printed that there is none
+                op.mem.index = 0
+        return out
 
     def functions(self):
         """The functions in the exception directory (.pdata) that lie in code: start, size. A
@@ -236,7 +241,7 @@ class Image:
     def insn(self, rva):
         if rva not in self.cache:
             raw = next(self.cs.disasm_lite(self.data[rva : rva + 16], rva, 1), None) if rva >= 0 else None
-            self.cache[rva] = raw and Insn(rva, raw[1], self.data[rva : rva + raw[1]], sys.intern(IGNORED.sub("", raw[2])), raw[3], self)
+            self.cache[rva] = raw and Insn(rva, raw[1], self.data[rva : rva + raw[1]], sys.intern(ALSO.get(raw[2]) or IGNORED.sub("", raw[2])), raw[3], self)
         return self.cache[rva]
 
     def can_end(self, rva, kind):
