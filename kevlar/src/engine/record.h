@@ -3,7 +3,7 @@
 // first is about to run ROUTINE until it is about to run PLACE for the COUNTth time after that (see
 // Drivers::Place; the file name can also be that of a program or one of its DLLs), each instruction
 // it runs and each memory access it makes go to record-<thread>.bin in the output folder, for tools
-// that follow where values come from (tools/provenance) or where jumps went (tools/deobf).
+// that follow where values come from (tools/provenance) or where jumps went (deobf).
 // A second recording of the same thread is record-<thread>-2.bin.
 //
 // With limit=N it ends after N instructions at the latest. With jumps, the file only has the

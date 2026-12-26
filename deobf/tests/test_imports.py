@@ -1,4 +1,4 @@
-"""Imports: which slots deobf takes for them, and what tools/unpack.py finds for a program that
+"""Imports: which slots deobf takes for them, and what unpack.py finds for a program that
 resolves its own."""
 
 import subprocess
@@ -9,7 +9,7 @@ from support import function
 
 from deobf.image import Image
 
-UNPACK = Path(__file__).resolve().parents[2] / "unpack.py"
+UNPACK = Path(__file__).resolve().parents[1] / "unpack.py"
 # A slot as a linker leaves it, with nothing in the headers that says so.
 SLOTS = '.section .rdata,"dr"\nname: .asciz "xxencrypted"\n.p2align 3\nend: .quad 0\nslot: .long name@IMGREL\n.long 0\nother: .long name@IMGREL\n.long 0\n.quad 0\nvalue: .quad 7\n'
 
@@ -36,9 +36,9 @@ def test_names_of_imports_are_read(program):
     image = Image(str(p.path))
     assert image.imports == {p.symbols["slot"]: "KERNEL32.DLL!Sleep", p.symbols["other"]: None}
     p.resolve("f")
-    out = subprocess.run([sys.executable, "-m", "deobf", "resolve", p.path, hex(p.symbols["f"])], cwd=UNPACK.parent / "deobf", capture_output=True, text=True).stdout
+    out = subprocess.run([sys.executable, "-m", "deobf", "resolve", p.path, hex(p.symbols["f"])], cwd=UNPACK.parent, capture_output=True, text=True).stdout
     assert "KERNEL32.DLL!Sleep (import)" in out
-    out = subprocess.run([sys.executable, "-m", "deobf", "lift", p.path, p.jumps, hex(p.symbols["f"])], cwd=UNPACK.parent / "deobf", capture_output=True, text=True).stdout
+    out = subprocess.run([sys.executable, "-m", "deobf", "lift", p.path, p.jumps, hex(p.symbols["f"])], cwd=UNPACK.parent, capture_output=True, text=True).stdout
     assert any("@call_indirect(" in line and line.endswith("; KERNEL32.DLL!Sleep") for line in out.splitlines()), out
 
 

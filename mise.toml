@@ -1,2 +1,22 @@
 [tools]
 cmake = "latest"
+
+[env]
+KEVLAR_BUILD = "{{ env.KEVLAR_BUILD | default(value='build') }}"
+
+[tasks.test]
+description = "Run the tests of both tools (deobf's need no samples)"
+depends = ["test:kevlar", "test:deobf"]
+
+[tasks."test:kevlar"]
+description = "Build KEVLAR in $KEVLAR_BUILD (build by default) and run its tests"
+run = [
+  "test -f $KEVLAR_BUILD/CMakeCache.txt || cmake -S kevlar -B $KEVLAR_BUILD -G Ninja",
+  "cmake --build $KEVLAR_BUILD",
+  "ctest --test-dir $KEVLAR_BUILD --output-on-failure -j 8",
+]
+
+[tasks."test:deobf"]
+description = "Run deobf's tests"
+dir = "deobf"
+run = "mise exec -- python -m pytest -q -n 9 tests"

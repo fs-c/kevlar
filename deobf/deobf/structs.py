@@ -1,7 +1,7 @@
 """Reads C structures with the offsets of their fields, to name what a function accesses (show.py).
 
 This takes the form that dumps of the kernel's symbols have, one field a line with `//0x38` after
-it, as in src/nt/ntoskrnl_struct.h. A field without an offset follows the one before it, so there the
+it, as in kevlar/src/nt/ntoskrnl_struct.h. A field without an offset follows the one before it, so there the
 types of those before it have to be known: from the same text, in any order, or from SIZES.
 """
 

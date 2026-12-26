@@ -848,7 +848,7 @@ def main(argv=None):
     parser.add_argument("jumps", type=Path)
     parser.add_argument("rva", type=lambda v: int(v, 16))
     parser.add_argument("--names", type=Path, action="append", default=[], metavar="FILE", help="names of functions and globals, `0xRVA<TAB>NAME[<TAB>TYPE]` a line, as KEVLAR's --dump-image writes them; repeatable")
-    parser.add_argument("--structs", type=Path, action="append", default=[], metavar="FILE", help="C structures with the offsets of their fields, like src/nt/ntoskrnl_struct.h; repeatable")
+    parser.add_argument("--structs", type=Path, action="append", default=[], metavar="FILE", help="C structures with the offsets of their fields, like kevlar/src/nt/ntoskrnl_struct.h; repeatable")
     parser.add_argument("--piece", type=Path, action="append", default=[], metavar="FILE", help="jumps, as JUMPS, of a piece of the protector that the function calls, to show what it does in place of the call; repeatable")
     parser.add_argument("--pieces", type=Path, metavar="DIR", help="the same for every such piece, with files that are made in DIR where it has none")
     parser.add_argument("--largest", type=int, metavar="N", help="leave the pieces of the protector with more than N blocks, that resolve followed as part of the function, as calls")

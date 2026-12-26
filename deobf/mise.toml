@@ -1,4 +1,4 @@
-# Dependencies of the tools in this directory, kept apart from the project's own mise.toml
+# Dependencies of deobf, kept apart from the mise.toml of the repository
 # because building and running KEVLAR does not need them. See README.md.
 
 [tools]
@@ -9,7 +9,7 @@ uv = "latest"
 _.python.venv = { path = ".venv", create = true }
 
 [tasks.setup]
-description = "Install the Python packages of the deobf tools into tools/deobf/.venv"
+description = "Install the Python packages of the deobf tools into deobf/.venv"
 run = "uv pip install triton-library==1.0.0rc4 capstone==5.0.9 pefile==2024.8.26 unicorn==2.1.4 pytest==9.2.0 pytest-xdist==3.9.0"
 
 [tasks.test]

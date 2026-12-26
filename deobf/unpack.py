@@ -5,7 +5,7 @@
 # ///
 """Unpacks an x64 Windows program by emulating the stub that its packer put in front of it.
 
-Usage: uv run tools/unpack.py [--stop RVA] [--until RVA] [--exports DIR] [--timeout S] [--verbose]
+Usage: uv run unpack.py [--stop RVA] [--until RVA] [--exports DIR] [--timeout S] [--verbose]
                                -o FILE PROGRAM
 
 A packed program has its code and data compressed or encrypted in one section, and a stub at

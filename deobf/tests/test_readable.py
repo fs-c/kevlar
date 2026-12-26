@@ -1178,7 +1178,7 @@ struct _OTHER {
 
 
 def test_the_structures_of_the_repository_have_sizes():
-    fields = structs.load((read.STRUCTS[0].parents[3] / "src/nt/ntoskrnl_struct.h").read_text(encoding="utf-8"))
+    fields = structs.load((read.STRUCTS[0].parents[2] / "kevlar/src/nt/ntoskrnl_struct.h").read_text(encoding="utf-8"))
     assert not structs.unknown(fields)
     at = {name: {f.name: f.offset for f in fields[name]} for name in ("LDR_DATA_TABLE_ENTRY", "SYSTEM_MODULE_EX", "OBJECT_ATTRIBUTES")}
     assert at["LDR_DATA_TABLE_ENTRY"]["DllBase"] == 0x30 and at["SYSTEM_MODULE_EX"]["FullDllName"] == 0x30 and at["OBJECT_ATTRIBUTES"]["Attributes"] == 0x18

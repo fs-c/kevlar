@@ -64,7 +64,7 @@ class Image:
     def find_imports(self, pe, pointers):
         """{slot: "MODULE!NAME", or None where that is not known} of the read-only pointers that
         are filled in when the program is loaded or starts: the import address table that the
-        headers name, what tools/unpack.py found (FILE.pointers.tsv), and slots that still hold
+        headers name, what unpack.py found (FILE.pointers.tsv), and slots that still hold
         what a linker puts there, though no header says so (a protector that resolves its
         imports itself): code calls or jumps through one, and it holds the RVA of something
         read-only, where the name was (in a driver often INIT, which is code), rather than an

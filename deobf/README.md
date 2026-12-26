@@ -13,9 +13,9 @@ LLVM's `opt`, `clang` and `ld.lld`, and `lift --opt` builds an LLVM pass with `c
 `llvm-config` (LLVM's headers):
 
 ```sh
-cd tools/deobf
+cd deobf
 mise trust && mise install && mise run setup
-mise exec -- python -m deobf resolve ../../build/driver.sys 0x7e940
+mise exec -- python -m deobf resolve ../build/driver.sys 0x7e940
 ```
 
 `python -m deobf COMMAND --help` gives a command's options, and its module's docstring its full
@@ -130,7 +130,7 @@ enough, it adds the blocks that lead there. Conditional jumps get the same check
 can never be taken.
 
 ```sh
-mise exec -- python -m deobf resolve --json jumps.json ../../build/driver.sys 0x7e940
+mise exec -- python -m deobf resolve --json jumps.json ../build/driver.sys 0x7e940
 ```
 
 prints one line per jump and call, and counts at the end:
@@ -402,7 +402,7 @@ that is. The shortest conjuncts are searched first. `--callee-patience S` is for
 long to look at, as for `resolve`; one can keep `points` busy for hours before it searches anything.
 
 ```sh
-mise exec -- python -m deobf points --jobs 16 -o points.json ../../build/driver.sys jumps.json
+mise exec -- python -m deobf points --jobs 16 -o points.json ../build/driver.sys jumps.json
 ```
 
 ```
@@ -482,7 +482,7 @@ then writes a function without what it does for that error: it looks right, and 
 show it. `likely` tries such numbers on what `points` presumed, in a few seconds:
 
 ```sh
-mise exec -- python -m deobf likely --jobs 16 --values ../../src/nt/nt_status.cpp -o likely.json ../../build/driver.sys points.json
+mise exec -- python -m deobf likely --jobs 16 --values ../kevlar/src/nt/nt_status.cpp -o likely.json ../build/driver.sys points.json
 ```
 
 ```
@@ -506,7 +506,7 @@ address that an open jump passes to `@jump_unresolved` can be a choice of a few 
 `resolve` go on from there, and starts over until a round finds nothing new:
 
 ```sh
-mise exec -- python -m deobf feedback --jobs 8 -o more.json ../../build/driver.sys points.json 0x13e5
+mise exec -- python -m deobf feedback --jobs 8 -o more.json ../build/driver.sys points.json 0x13e5
 ```
 
 ```
@@ -580,8 +580,8 @@ pointer is not known: it was taken to be that of the function. With `--read`, `f
 call of the piece. `--ran` does where a run showed it. Those that are left are printed.
 
 ```sh
-mise exec -- python -m deobf resolve --json jumps.json ../../build/driver.sys 0xaced
-mise exec -- python -m deobf feedback --read --names names.tsv -o more.json ../../build/driver.sys jumps.json 0xaced
+mise exec -- python -m deobf resolve --json jumps.json ../build/driver.sys 0xaced
+mise exec -- python -m deobf feedback --read --names names.tsv -o more.json ../build/driver.sys jumps.json 0xaced
 ```
 
 ```
@@ -607,9 +607,9 @@ will do, and `read`. Where a jump is still open, `feedback --read --rounds 1` fo
 at the new conditions:
 
 ```sh
-mise exec -- python -m deobf points --multi --bits 24 --multi-bits 24 -o points.json ../../build/driver.sys jumps.json
-mise exec -- python -m deobf feedback --read --rounds 1 --names names.tsv -o more.json ../../build/driver.sys points.json 0x6688
-mise exec -- python -m deobf points --multi --bits 24 --multi-bits 24 -o points.json ../../build/driver.sys more.json
+mise exec -- python -m deobf points --multi --bits 24 --multi-bits 24 -o points.json ../build/driver.sys jumps.json
+mise exec -- python -m deobf feedback --read --rounds 1 --names names.tsv -o more.json ../build/driver.sys points.json 0x6688
+mise exec -- python -m deobf points --multi --bits 24 --multi-bits 24 -o points.json ../build/driver.sys more.json
 ```
 
 It goes on until a round ends without a new jump or `points` closes all that are left. For a function
@@ -624,7 +624,7 @@ through values, phis and memory (with MemorySSA and alias analysis: a load reads
 that may write there and what was there before) to what the function does not compute itself.
 
 ```sh
-mise exec -- python -m deobf origins ../../build/driver.sys points.json 0x7e940
+mise exec -- python -m deobf origins ../build/driver.sys points.json 0x7e940
 ```
 
 For 0x7e940 with `--multi`, 82 of 147 presumed branches come from one or two registers at the
@@ -677,7 +677,7 @@ and with `--opt` runs LLVM's `-O2` on it, without its vectorizers (they turn 64-
 SSE code that is much harder to read):
 
 ```sh
-mise exec -- python -m deobf lift --opt -o 7e940.ll ../../build/driver.sys jumps.json 0x7e940
+mise exec -- python -m deobf lift --opt -o 7e940.ll ../build/driver.sys jumps.json 0x7e940
 ```
 
 Each block is run with Triton from unknown registers, and its loads, stores, registers and where
@@ -844,9 +844,9 @@ computes, or stops where an assumption fails; `read` instead drops and presumes 
 the result to be short. It is not to be run, nor a proof of anything.
 
 ```sh
-mise exec -- python -m deobf resolve --json jumps.json ../../build/driver.sys 0x13e5
-mise exec -- python -m deobf points --multi -o points.json ../../build/driver.sys jumps.json
-mise exec -- python -m deobf read --names names.tsv --structs ../../src/nt/ntoskrnl_struct.h ../../build/driver.sys points.json 0x13e5
+mise exec -- python -m deobf resolve --json jumps.json ../build/driver.sys 0x13e5
+mise exec -- python -m deobf points --multi -o points.json ../build/driver.sys jumps.json
+mise exec -- python -m deobf read --names names.tsv --structs ../kevlar/src/nt/ntoskrnl_struct.h ../build/driver.sys points.json 0x13e5
 ```
 
 ```c
@@ -1039,7 +1039,7 @@ write the home space, the volatile registers and what rcx points to. The runs ha
 the registers, the calls with their arguments and every byte written outside the frame.
 
 ```sh
-mise exec -- python -m deobf check-frame ../../build/driver.sys points.json 0x7e940
+mise exec -- python -m deobf check-frame ../build/driver.sys points.json 0x7e940
 ```
 
 It only tests the frame against the ABI's assumption, not the assumption: a callee that reads more
@@ -1058,8 +1058,8 @@ claims so far until they stay the same. This is evidence from runs, not a proof,
 `lift` checks each claim.
 
 ```sh
-mise exec -- python -m deobf frame-claims ../../build/driver.sys points.json 0x7e940 -o claims.json
-mise exec -- python -m deobf lift ../../build/driver.sys points.json 0x7e940 --own-frame --frame-claims claims.json
+mise exec -- python -m deobf frame-claims ../build/driver.sys points.json 0x7e940 -o claims.json
+mise exec -- python -m deobf lift ../build/driver.sys points.json 0x7e940 --own-frame --frame-claims claims.json
 ```
 
 For 0x7e940 as a function of its own, 10 of the 18 accesses `lift` cannot place ran, all outside
@@ -1079,7 +1079,7 @@ with a condition is a second unit, `c_LEADER`, that goes where its condition say
 the condition and that `lift` takes its value from the right place:
 
 ```sh
-mise exec -- python -m deobf check-lift ../../build/driver.sys jumps.json 0x7e940
+mise exec -- python -m deobf check-lift ../build/driver.sys jumps.json 0x7e940
 ```
 
 The instructions that become calls with exact inputs and results do not end a unit: both sides
