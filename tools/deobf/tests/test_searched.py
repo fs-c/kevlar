@@ -163,3 +163,22 @@ join:
 """
     out, _ = decided(body, "ret i64 %r")
     assert "mul" not in out and "icmp eq i64 %rcx, 5" in out
+
+
+def test_a_value_that_another_can_always_fit():
+    """From a program where a state goes on by whether `(a & 7) == 3`: the sum of the state was not known yet, and no value found for it."""
+    lines = """entry:
+  %low = and i64 %a, 7
+  %h1 = mul i64 %low, -2632320973932422621
+  %h2 = lshr i64 %h1, 35
+  %h3 = xor i64 %h2, %h1
+  %h4 = mul i64 %h3, -7510621757687004651
+  %is = icmp eq i64 %h4, 1547414729745630054
+  %by = select i1 %is, i64 -75, i64 0
+  %next = add i64 %state, %by
+  %left = tail call i64 @left_by_call.i64(i64 1, i64 8)
+  %junk = add i64 %left, %by""".splitlines()
+    for value, never in (("%next", False), ("%junk", True)):
+        question = searched.Question(junk.hashed.Tests(lines, ()), value, "6442457132", 64)
+        searched.answer([question])
+        assert (question.never is not None) == never, (value, question.never)

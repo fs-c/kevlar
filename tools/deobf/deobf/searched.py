@@ -199,11 +199,20 @@ class Question:
             self.open.pop(0)
         return None
 
+    def fits(self, node, value, inputs):
+        """Whether one of several inputs can always make up for the others, as in `state + (hash of x == c ? 5 : 0) == n`:
+        that no value was found says nothing then. Not what a register is left with, which is no number that is asked for."""
+        expr, rng = self.expression.expr, random.Random(1)
+        tries = [{i: rng.getrandbits(expr.width(i)) for i in inputs} for _ in range(points.RELATED)]
+        name = lambda i: self.expression.names[i][0] if i in self.expression.names else ""
+        some = [i for i in inputs if not any(o in self.expression.definitions.get(name(i), "") for o in hashed.OPAQUE)]
+        return len(inputs) > 1 and any(all(points.solution(expr, node, value, i, given) is not None for given in tries) for i in some)
+
     def told(self, hits):
         node, value, inputs = self.open.pop(0)
         if hits and self.of_upper_bits(node) is not None:
             self.found.append(None)  # the bits below are not compared: it is no one number
-        elif not hits and points.relates(self.expression.expr, *self.asked):
+        elif not hits and (points.relates(self.expression.expr, *self.asked) or self.fits(*self.asked)):
             self.found.append(None)
         elif not hits:
             self.never = " and ".join(self.expression.names[i][0] for i in inputs)
