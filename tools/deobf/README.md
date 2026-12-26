@@ -492,7 +492,9 @@ mise exec -- python -m deobf likely --jobs 16 --values ../../src/nt/nt_status.cp
 It runs each block with a presumed branch by itself, with its inputs set to NTSTATUS codes, the ends of
 ranges, pointers and the like, and to the numbers in the files that `--values` names. `-o` writes the
 file without the presumptions that fail. `points` makes them again, so `likely` comes after it. In the
-driver looked at, 24 of 80 functions had at least one.
+driver looked at, a third of the functions had some, but nearly all of these compare what the stack or a
+register was left with, which `read` finds itself. One was real: 0x6688 asks again while its buffer is
+too small.
 
 ## feedback
 
