@@ -108,6 +108,20 @@ state() {
     expect 0 "$BIN/basic.sys"
 }
 
+# Processes and threads without ids do not take those that later steps name.
+ids() {
+    mkdir -p "$OUT"
+    cat >"$OUT/ids.scenario" <<'END'
+0  process-start first.exe
++0 process-start second.exe pid=0x1000 tid=0x1004
++0 thread-start 0x1000
++0 process-start third.exe pid=0x2000 tid=0x2004
++0 thread-start 0x2000 tid=0x3000
+END
+    expect 0 --strict --process watcher.exe --process game.exe:0x3004 --scenario "$OUT/ids.scenario" "$BIN/basic.sys"
+    has "$OUT.log" 'process-start: pid 4096' 'process watcher.exe, id 65536'
+}
+
 # Copies of the host's files, and of a prepared or earlier state.
 files() {
     seed="$OUT.seed"

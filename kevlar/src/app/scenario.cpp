@@ -346,7 +346,7 @@ void RunStep(const Scenario::Step& Step, Outcome& Outcome) {
         Process.StartedAfterBoot = GuestClock::InterruptTime();
         std::string Error;
         std::vector<ProcessTable::Process> List;
-        if (!ProcessTable::Add({ Process }, Error, &List)) return Outcome.Fail(Error);
+        if (!ProcessTable::Add({ Process }, Error, &List, ProcessTable::kUnnamedIds)) return Outcome.Fail(Error);
         auto& Added = List[0];
         // As on Windows: the images are mapped, then the process and its first thread are announced.
         uint64_t ImageBase = 0x7FF600000000ULL + (Added.Pid << 20);
@@ -392,7 +392,7 @@ void RunStep(const Scenario::Step& Step, Outcome& Outcome) {
         Summary = std::to_string(Calls) + " callbacks";
     } else if (Action == "thread-start") {
         uint64_t Pid = Value(Step, 0);
-        uint64_t Tid = ProcessTable::AddThread(Pid, Get(Step, "tid", 0));
+        uint64_t Tid = ProcessTable::AddThread(Pid, Get(Step, "tid", 0), ProcessTable::kUnnamedIds);
         if (!Tid) return Outcome.Fail("no such process, or the id is taken");
         int Calls = Callbacks::ThreadStarted(Pid, Tid, true);
         Result.Add("tid", Json::Number(Tid)).Add("callbacks", Json::Number(Calls));

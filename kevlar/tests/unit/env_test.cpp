@@ -55,6 +55,7 @@ TEST_F(ProcessTableTest, ChangesWhileRunning) {
     EXPECT_EQ(Assigned % 4, 0u);
     EXPECT_EQ(ProcessTable::FindByTid(0x1010)->Pid, 0x1000u);
     EXPECT_NE(ProcessTable::FreeId(), Assigned);
+    EXPECT_EQ(ProcessTable::AddThread(0x1000, 0, ProcessTable::kUnnamedIds), ProcessTable::kUnnamedIds);
 
     EXPECT_TRUE(ProcessTable::RemoveThread(0x1010));
     EXPECT_FALSE(ProcessTable::FindByTid(0x1010));

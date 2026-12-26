@@ -23,17 +23,20 @@ struct Process {
 // Parses "NAME[:PID[:TID]]" (decimal or 0x...). Missing ids are 0.
 std::optional<Process> Parse(std::string_view Text);
 
-// Ids that are 0 are assigned. Fails and adds nothing if an id is taken or not a multiple of 4.
+// Where ids for --process and steps of scenarios begin that do not say one, far from those that they do say.
+constexpr uint64_t kUnnamedIds = 0x10000;
+
+// Ids that are 0 are assigned, from First on. Fails and adds nothing if an id is taken or not a multiple of 4.
 // added receives the processes with their ids.
-bool Add(std::vector<Process> NewProcesses, std::string& Error, std::vector<Process>* Added = nullptr);
+bool Add(std::vector<Process> NewProcesses, std::string& Error, std::vector<Process>* Added = nullptr, uint64_t First = 0x1000);
 
 std::vector<Process> List(); // System first
 bool IsIdUsed(uint64_t Id);  // as a process or thread id
 uint64_t FreeId();           // a multiple of 4 that is not used
 
-// Changes while the driver runs. AddThread returns the thread id (tid, or a free one if 0),
-// or 0 if the process does not exist or the id is taken.
-uint64_t AddThread(uint64_t Pid, uint64_t Tid);
+// Changes while the driver runs. AddThread returns the thread id (tid, or if 0 a free one
+// from First on), or 0 if the process does not exist or the id is taken.
+uint64_t AddThread(uint64_t Pid, uint64_t Tid, uint64_t First = 0x2000);
 bool RemoveThread(uint64_t Tid);
 bool Remove(uint64_t Pid);
 std::optional<Process> FindByPid(uint64_t Pid);

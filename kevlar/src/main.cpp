@@ -115,7 +115,7 @@ static bool PrepareGuest(const Options& Options, const std::string& OutputDirect
     if (!OutputFolder::CopyFiles(Options, OutputDirectory)) return false;
     if (!Options.RegistryDirectory.empty() && !VirtualReg::AddHives(Options.RegistryDirectory)) return false;
     std::string Error;
-    if (!ProcessTable::Add(Options.Processes, Error)) return Refuse("--process: " + Error);
+    if (!ProcessTable::Add(Options.Processes, Error, nullptr, ProcessTable::kUnnamedIds)) return Refuse("--process: " + Error);
     if (!Requests::CheckFiles(Options)) return false;
     if (!UnicornEmu::Initialize()) return Refuse("the emulator cannot start, see the log");
 

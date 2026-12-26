@@ -48,7 +48,7 @@ std::optional<ProcessTable::Process> ProcessTable::Parse(std::string_view Text) 
     return Process;
 }
 
-bool ProcessTable::Add(std::vector<Process> NewProcesses, std::string& Error, std::vector<Process>* Added) {
+bool ProcessTable::Add(std::vector<Process> NewProcesses, std::string& Error, std::vector<Process>* Added, uint64_t First) {
     std::lock_guard Guard(Lock);
     std::set<uint64_t> Used; // process and thread ids share one number space
     for (auto& Process : Processes) {
@@ -64,7 +64,7 @@ bool ProcessTable::Add(std::vector<Process> NewProcesses, std::string& Error, st
             return false;
         }
     }
-    uint64_t Next = 0x1000;
+    uint64_t Next = First;
     for (auto& Process : NewProcesses) {
         for (uint64_t* Id : { &Process.Pid, &Process.Tid }) {
             if (*Id) continue;
@@ -92,12 +92,12 @@ uint64_t ProcessTable::FreeId() {
     return Id;
 }
 
-uint64_t ProcessTable::AddThread(uint64_t Pid, uint64_t Tid) {
+uint64_t ProcessTable::AddThread(uint64_t Pid, uint64_t Tid, uint64_t First) {
     std::lock_guard Guard(Lock);
     auto It = std::find_if(Processes.begin(), Processes.end(), [&](auto& P) { return P.Pid == Pid; });
     if (It == Processes.end() || Tid % 4) return 0;
     if (!Tid) {
-        Tid = 0x2000;
+        Tid = First;
         while (Retired.contains(Tid) || IsUsed(Tid)) Tid += 4;
     } else if (IsUsed(Tid)) {
         return 0;
