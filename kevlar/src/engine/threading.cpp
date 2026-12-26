@@ -107,7 +107,7 @@ static void TakeStartContext(ThreadContext* Ctx, uint64_t& StartRoutine) {
 static DWORD WINAPI RunThread(LPVOID Param) {
     std::unique_ptr<ThreadStartInfo> Info((ThreadStartInfo*)Param);
     auto Ctx = Info->Context;
-    GuestClock::Join(std::move(Info->Work));
+    GuestClock::Join(std::move(Info->Work), &Ctx->Waits);
     TlsContext = Ctx;
     UnicornMem::InSpace Space(Ctx->ProcessId);
     Coverage::SetCurrentOrigin(Ctx->Origin);
@@ -416,10 +416,13 @@ void UnicornThread::ParkIfSuspended() {
 // notice, so it is asked again. A thread in a handler stands still too, as long as the handler waits.
 static bool StandsStill(ThreadContext* Ctx) {
     Ctx->WasSuspended = true;
-    for (int Tries = 0; Tries < 20 && !Ctx->Parked && Ctx->Running; Tries++) {
+    GuestClock::WaitUntil(GuestClock::kForever, [Ctx](DWORD Ms) {
+        if (Ms) Sleep(Ms);
+        if (Ctx->Parked || !Ctx->Running) return true;
+        bool Waited = Ctx->Waits; // if it still does after the next line, it stops before it goes on
         uc_emu_stop(Ctx->Engine);
-        Sleep(1);
-    }
+        return Waited && Ctx->Waits;
+    });
     return Ctx->SuspendCount > 0;
 }
 

@@ -21,6 +21,7 @@
 struct GuestClock::Party {
     std::string Who;
     const std::atomic<const char*>* Handler = nullptr; // that it runs
+    std::atomic<bool>* IsWaiting = nullptr;            // set while it does
     bool Reported = false;                             // that it blocks, since it last waited
 };
 
@@ -136,6 +137,7 @@ public:
         if (Self) {
             Busy.erase(Self);
             Self->Reported = false;
+            if (Self->IsWaiting) *Self->IsWaiting = true;
         }
         BeginEpoch();
         It_ = Waits.emplace(Deadline, Wait{ Self });
@@ -144,7 +146,10 @@ public:
         std::lock_guard Guard(Lock);
         if (It_->second.PolledAt == Epoch) Settled--;
         Waits.erase(It_);
-        if (Self) Busy.insert(Self);
+        if (Self) {
+            Busy.insert(Self);
+            if (Self->IsWaiting) *Self->IsWaiting = false;
+        }
         Show(InterruptTime());
     }
     Waiter(const Waiter&) = delete;
@@ -219,8 +224,9 @@ GuestClock::Working::~Working() {
     BeginEpoch();
 }
 
-void GuestClock::Join(Working Token) {
+void GuestClock::Join(Working Token, std::atomic<bool>* IsWaiting) {
     Self = Token.Party_.get();
+    Self->IsWaiting = IsWaiting;
     Self->Handler = HandlerName;
     Mine.emplace(std::move(Token));
 }

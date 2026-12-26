@@ -43,6 +43,7 @@ struct ThreadContext {
     std::atomic<int> SuspendCount = 0;      // it does not run before this is 0
     std::atomic<bool> WasSuspended = false; // while it ran: its engine can have stopped for that
     std::atomic<bool> Parked = false;       // it stands still for that, with its registers in the engine
+    std::atomic<bool> Waits = false;        // in a handler, see GuestClock::WaitUntil
     std::atomic<bool> Started = false;      // its start routine runs, or did
     std::unique_ptr<CONTEXT> StartContext;  // from SetContext before that
     uint64_t StartArgument = 0;

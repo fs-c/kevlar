@@ -86,12 +86,12 @@ public:
     Working& operator=(Working&&) = delete;
 
 private:
-    friend void Join(Working Token);
+    friend void Join(Working Token, std::atomic<bool>* IsWaiting);
     std::unique_ptr<struct Party> Party_;
 };
 
-// The calling thread does this work from now on, until it ends.
-void Join(Working Token);
+// The calling thread does this work from now on, until it ends. IsWaiting is set while it is in WaitUntil.
+void Join(Working Token, std::atomic<bool>* IsWaiting = nullptr);
 // Runs Main on a new thread that does.
 void StartThread(std::string Who, std::function<void()> Main);
 // Where the name of the handler that the calling thread runs is found, for the same report.
