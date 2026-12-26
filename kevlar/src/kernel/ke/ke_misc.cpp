@@ -6,8 +6,13 @@
 
 PVOID h_KeGetCurrentThread() { return (PVOID)UnicornThread::GetCurrentEthreadAddress(); }
 
-static BOOLEAN h_KeAreAllApcsDisabled() { return UnicornThread::GetCurrentEthread()->Tcb.SpecialApcDisable != 0; } // in a guarded region
-static BOOLEAN h_KeAreApcsDisabled() { return UnicornThread::GetCurrentEthread()->Tcb.CombinedApcDisable != 0; }   // or a critical one
+thread_local uint8_t CurrentIrql = 0;
+static uint64_t h_KeGetCurrentIrql() { return CurrentIrql; }
+
+// In a guarded region, or at APC_LEVEL.
+static BOOLEAN h_KeAreAllApcsDisabled() { return UnicornThread::GetCurrentEthread()->Tcb.SpecialApcDisable != 0 || CurrentIrql; }
+// In a guarded region or a critical one.
+static BOOLEAN h_KeAreApcsDisabled() { return UnicornThread::GetCurrentEthread()->Tcb.CombinedApcDisable != 0; }
 
 static ULONG h_KeQueryTimeIncrement() { return GuestClock::kTimeIncrement; }
 
@@ -26,9 +31,8 @@ static ULONG_PTR h_KeIpiGenericCall(PVOID BroadcastFunction, ULONG_PTR Context) 
     return (ULONG_PTR)Result;
 }
 
-static uint64_t h_KeGetCurrentIrql() { return 0; }
 static void RaiseIrql(UCHAR Irql) {
-    Gaps::Report(Gaps::Kind::Ignored, "raised IRQLs", Gaps::Text("not to %u: it stays PASSIVE_LEVEL, and others go on", Irql));
+    Gaps::Report(Gaps::Kind::Ignored, "raised IRQLs", Gaps::Text("not to %u: it stays as it is, and others go on", Irql));
 }
 static uint64_t h_KeRaiseIrqlToDpcLevel() {
     RaiseIrql(2);

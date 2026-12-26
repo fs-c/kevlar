@@ -53,12 +53,22 @@ EXPORTS
     KeSetEvent
     KeWaitForSingleObject
     KeWaitForMultipleObjects
+    KeInitializeSemaphore
+    KeReleaseSemaphore
+    KeInitializeMutex
+    KeReleaseMutex
+    KeInitializeGuardedMutex
+    KeAcquireGuardedMutex
+    KeReleaseGuardedMutex
+    ExAcquireFastMutex
+    ExReleaseFastMutex
     KeEnterCriticalRegion
     KeLeaveCriticalRegion
     KeEnterGuardedRegion
     KeLeaveGuardedRegion
     KeAreApcsDisabled
     KeAreAllApcsDisabled
+    KeGetCurrentIrql
     KeInitializeTimer
     KeSetTimer
     KeCancelTimer

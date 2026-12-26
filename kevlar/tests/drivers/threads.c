@@ -12,6 +12,12 @@ __declspec(dllimport) void KeEnterGuardedRegion(void);
 __declspec(dllimport) void KeLeaveGuardedRegion(void);
 __declspec(dllimport) BOOLEAN KeAreApcsDisabled(void);
 __declspec(dllimport) BOOLEAN KeAreAllApcsDisabled(void);
+__declspec(dllimport) UCHAR KeGetCurrentIrql(void);
+__declspec(dllimport) void KeInitializeGuardedMutex(KMUTEX*);
+__declspec(dllimport) void KeAcquireGuardedMutex(KMUTEX*);
+__declspec(dllimport) void KeReleaseGuardedMutex(KMUTEX*);
+__declspec(dllimport) void ExAcquireFastMutex(KMUTEX*);
+__declspec(dllimport) void ExReleaseFastMutex(KMUTEX*);
 
 static KEVENT Started, Finish, DpcRan;
 static volatile ULONG64 Result;
@@ -168,5 +174,20 @@ NTSTATUS DriverEntry(PVOID driver, UNICODE_STRING* registryPath) {
     CHECK(KeAreApcsDisabled() && KeAreAllApcsDisabled());
     KeLeaveGuardedRegion();
     CHECK(!KeAreApcsDisabled() && !KeAreAllApcsDisabled());
+
+    // A guarded mutex is taken in a guarded region, and a fast one at APC_LEVEL, which does the same.
+    static KMUTEX guarded, fast, inner;
+    KeInitializeGuardedMutex(&guarded);
+    KeAcquireGuardedMutex(&guarded);
+    CHECK(KeAreApcsDisabled() && KeAreAllApcsDisabled() && KeGetCurrentIrql() == 0);
+    KeReleaseGuardedMutex(&guarded);
+    CHECK(!KeAreApcsDisabled() && !KeAreAllApcsDisabled());
+    ExAcquireFastMutex(&fast);
+    ExAcquireFastMutex(&inner);
+    CHECK(!KeAreApcsDisabled() && KeAreAllApcsDisabled() && KeGetCurrentIrql() == 1);
+    ExReleaseFastMutex(&inner);
+    CHECK(KeAreAllApcsDisabled() && KeGetCurrentIrql() == 1);
+    ExReleaseFastMutex(&fast);
+    CHECK(!KeAreAllApcsDisabled() && KeGetCurrentIrql() == 0);
     return STATUS_SUCCESS;
 }

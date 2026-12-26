@@ -1,6 +1,7 @@
 #include "kernel/handlers.h"
 #include "engine/clock.h"
 #include "engine/gaps.h"
+#include "kernel/ex/ex_sync.h"
 #include "kernel/ke/ke_sync.h"
 
 static UCHAR h_KeAcquireSpinLockRaiseToDpc(PKSPIN_LOCK SpinLock) {
@@ -74,6 +75,16 @@ void h_KeLeaveCriticalRegion() { UnicornThread::GetCurrentEthread()->Tcb.KernelA
 static void h_KeEnterGuardedRegion() { UnicornThread::GetCurrentEthread()->Tcb.SpecialApcDisable--; }
 static void h_KeLeaveGuardedRegion() { UnicornThread::GetCurrentEthread()->Tcb.SpecialApcDisable++; }
 
+// A guarded mutex is a fast one that is taken in a guarded region.
+static void h_KeAcquireGuardedMutex(PFAST_MUTEX Mutex) {
+    h_KeEnterGuardedRegion();
+    h_ExAcquireFastMutexUnsafe(Mutex);
+}
+static void h_KeReleaseGuardedMutex(PFAST_MUTEX Mutex) {
+    h_ExReleaseFastMutexUnsafe(Mutex);
+    h_KeLeaveGuardedRegion();
+}
+
 static void h_KeInitializeSemaphore(PVOID Semaphore, LONG Count, LONG Limit) {
     Logger::Log("{MAG}\tKeInitializeSemaphore: sem=%p count=%d limit=%d{RESET}\n", Semaphore, Count, Limit);
 
@@ -111,6 +122,8 @@ static void h_KeLeaveCriticalRegionThread(_KTHREAD* Thread) {
 
 void Kernel::RegisterKeSync() {
     AddHandler("KeInitializeGuardedMutex", h_KeInitializeGuardedMutex);
+    AddHandler("KeAcquireGuardedMutex", h_KeAcquireGuardedMutex);
+    AddHandler("KeReleaseGuardedMutex", h_KeReleaseGuardedMutex);
     AddHandler("KeAcquireSpinLockRaiseToDpc", h_KeAcquireSpinLockRaiseToDpc);
     AddHandler("KeReleaseSpinLock", h_KeReleaseSpinLock);
     AddHandler("KeInitializeMutex", h_KeInitializeMutex);

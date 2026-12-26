@@ -429,8 +429,9 @@ are (`.clang-format-ignore`). Compiler warnings (`-Wall -Wextra`) are errors unl
 ## Limitations
 
 - Kernel structures and version numbers are those of Windows 11 24H2 (build 26100).
-- There are no interrupts and no IRQLs. APCs to threads that a driver created stay queued, and so do
-  user-mode APCs to threads that run no program.
+- There are no interrupts and no IRQLs, except that a thread with a fast mutex is at `APC_LEVEL`.
+  APCs to threads that a driver created stay queued, and so do user-mode APCs to threads that run no
+  program.
 - Only programs and scenarios send requests to the driver and trigger its process and image
   callbacks; thread and object callbacks also see the threads and handles of drivers, and
   minifilter callbacks their file I/O. Registry and other callbacks are recorded but never called.

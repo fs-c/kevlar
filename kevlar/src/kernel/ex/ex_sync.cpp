@@ -2,11 +2,13 @@
 #include "kernel/handlers.h"
 #include "engine/clock.h"
 #include "engine/gaps.h"
+#include "kernel/ex/ex_sync.h"
 #include "kernel/ke/ke_misc.h"
 
 #include <atomic>
 #include <immintrin.h>
 #include <optional>
+#include <utility>
 
 #define EX_SPIN_LOCK volatile LONG
 
@@ -15,7 +17,7 @@ static HANDLE FastMutexHandle(PFAST_MUTEX FastMutex) {
     return HandleManager::GetOrCreate((uintptr_t)FastMutex, [] { return CreateMutexW(nullptr, FALSE, nullptr); });
 }
 
-static void h_ExAcquireFastMutexUnsafe(PFAST_MUTEX FastMutex) {
+void h_ExAcquireFastMutexUnsafe(PFAST_MUTEX FastMutex) {
     using Clock = std::chrono::steady_clock;
     constexpr auto kReportInterval = std::chrono::seconds(30);
     auto NextReport = Clock::now() + kReportInterval;
@@ -32,7 +34,7 @@ static void h_ExAcquireFastMutexUnsafe(PFAST_MUTEX FastMutex) {
     }
 }
 
-static void h_ExReleaseFastMutexUnsafe(PFAST_MUTEX FastMutex) {
+void h_ExReleaseFastMutexUnsafe(PFAST_MUTEX FastMutex) {
     if (auto Host = UcPtr(FastMutex)) {
         Host->Owner = nullptr;
         Host->Count++;
@@ -42,10 +44,13 @@ static void h_ExReleaseFastMutexUnsafe(PFAST_MUTEX FastMutex) {
 
 static void h_ExAcquireFastMutex(PFAST_MUTEX FastMutex) {
     h_ExAcquireFastMutexUnsafe(FastMutex);
-    if (auto Host = UcPtr(FastMutex)) Host->OldIrql = 0;
+    if (auto Host = UcPtr(FastMutex)) Host->OldIrql = std::exchange(CurrentIrql, 1);
 }
 
-static void h_ExReleaseFastMutex(PFAST_MUTEX FastMutex) { h_ExReleaseFastMutexUnsafe(FastMutex); }
+static void h_ExReleaseFastMutex(PFAST_MUTEX FastMutex) {
+    if (auto Host = UcPtr(FastMutex)) CurrentIrql = (uint8_t)Host->OldIrql;
+    h_ExReleaseFastMutexUnsafe(FastMutex);
+}
 
 static _SLIST_ENTRY* h_ExpInterlockedPopEntrySList(PSLIST_HEADER SListHead) {
     if (auto Head = (const uint64_t*)UcPtr(SListHead); Head && (Head[1] & ~0xFULL)) // Next
