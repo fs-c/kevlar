@@ -276,8 +276,10 @@ class Resolver:
         the solver takes most of the time, and jumps that stay open are looked at in each round."""
         key = self.depends_on(path, index, free)
         if key not in self.ran:
-            self.open_for = set()
+            self.open_for, began, worked = set(), time.monotonic(), time.process_time()
             self.ran[key] = self.run_afresh(path, index, free)
+            if time.process_time() - worked < (time.monotonic() - began) / 2:
+                self.open_for.add("busy")  # the machine was: the solver, whose time is that of a clock, got less than it should
             self.hints[key] = self.open_for
         targets, status = self.ran[key]
         return list(targets), status

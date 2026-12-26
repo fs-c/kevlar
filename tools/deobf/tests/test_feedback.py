@@ -2,6 +2,7 @@
 
 import json
 import struct
+import time
 
 import pytest
 from support import function
@@ -432,18 +433,19 @@ def test_an_open_jump_is_tried(program, capsys, more, found):
 
 
 def test_what_blocks_and_paths_do_is_kept_for_the_next_round(program, tmp_path, monkeypatch):
-    """But for what the solver gave up, which it does sooner on a busy machine."""
+    """What the solver gave up is looked at in one more, as it does so sooner on a busy machine."""
 
     p = program(function("f", "xor eax, eax\n test rcx, rcx\n je 1f\n mov eax, 1\n1:\n lea rdx, [rip + 2f]\n jmp rdx\n2:\n ret"))
     p.resolve("f")
     path = next(f for f in p.directory.glob("*.json") if "analysis" in f.read_text(encoding="utf-8"))
     monkeypatch.setattr(kept, "KEPT_IN", tmp_path)
     monkeypatch.setattr(kept, "WORTH", 0)
+    monkeypatch.setattr(time, "monotonic", time.process_time)  # so that this machine is not busy
 
-    def looked_at(spoil=False):
+    def looked_at(*spoil):
         resolver, asked = analysis.load(p.image, path), []
         found, afresh = kept.Found(resolver), resolver.run_afresh
-        resolver.run_afresh = lambda *a, **k: asked.append(a) or (resolver.open_for.add("gave up") if spoil else None) or afresh(*a, **k)
+        resolver.run_afresh = lambda *a, **k: asked.append(a) or resolver.open_for.update(spoil) or afresh(*a, **k)
         resolver.facts, resolver.stale = {}, {*resolver.results, *resolver.sides}
         resolver.explore(resolver.entries)
         for key in resolver.results:
@@ -451,4 +453,7 @@ def test_what_blocks_and_paths_do_is_kept_for_the_next_round(program, tmp_path, 
         found.save()
         return len(asked)
 
-    assert looked_at(spoil=True) and looked_at() and not looked_at()
+    assert looked_at("gave up") and looked_at() and not looked_at()
+    for file in tmp_path.glob("found-*"):
+        file.unlink()
+    assert looked_at("gave up", "busy") and looked_at("gave up") and looked_at("gave up") and not looked_at()
