@@ -128,6 +128,11 @@ def parse(line):
     return e._replace(flags=tuple((flags or "").split()), text=text, name=name or "", bits=bits(e.type), wide=bits(e.of or e.type))
 
 
+def calls(ir, *names):
+    """The calls of some functions in a text."""
+    return [e for line in ir.splitlines() if " call " in line and (e := parse(line)).how in names]
+
+
 def instruction(text, name=""):
     """The Instruction that a text without a name is."""
     return parse(f"  {name} = {text}" if name else f"  {text}")

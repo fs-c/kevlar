@@ -22,6 +22,7 @@ from capstone import x86_const as cx
 
 from . import abi, adders, analysis, calls, cli, constants, guesses, junk, large, lifetimes, lift, linear, locals, loops, merged, mixed, parts, plugin, points, progress, prototypes, proved, resolve, searched, sets, show, stopping, store, structs, tables
 from .image import Image, direct_target, names_in
+from .ir import calls as calls_of, definitions as definitions_of
 from .jumps import BASES, CHECKED, DONE, JumpsFile, write
 from .resolver import Block, Clock
 from .semantics import CALLEE_SAVED, FLAGS, GENERAL, IMPORTS
@@ -732,11 +733,11 @@ class Read(cli.Result, collections.namedtuple("Read", "reader ir presumed")):
 
     def unresolved(self):
         """The jumps that are not resolved in the text, in their order, also those of pieces, and returns that go on in the function."""
-        return sorted({int(site) for site in re.findall(r"call void @jump_unresolved\(i64 \S+, i64 (\d+)", self.ir)})
+        return sorted({int(e.args[1]) for e in calls_of(self.ir, "jump_unresolved")})
 
     def reasons(self, lacks=None):
         """What is missing, as sentences. lacks: those about the jumps, if others than in the heading."""
-        left, failed = len(re.findall(r"call void @jump_unresolved\(", self.ir)), len(self.reader.failed)
+        left, failed = len(calls_of(self.ir, "jump_unresolved")), len(self.reader.failed)
         parts = [f"{left} jumps are not resolved"] * bool(left) + [f"{failed} blocks are not lifted"] * bool(failed)
         return [*[f"{' and '.join(parts)}: what comes after them is missing"] * bool(parts), *more_targets(self.ir), *(incomplete(self.reader.jumps) if lacks is None else lacks), *self.reader.not_tried()]
 
@@ -937,7 +938,7 @@ def incomplete(jumps):
 
 def more_targets(ir):
     """What is to be said of the jumps in the output that are partial, as a sentence, if there are any."""
-    sites = sorted({int(site) for site in re.findall(rf"call void @{MORE}\(i64 (\d+)\)", ir)})
+    sites = sorted({int(e.args[0]) for e in calls_of(ir, MORE)})
     where = ", ".join(map(hex, sites[:6])) + ", ..." * (len(sites) > 6)
     return [f"{len(sites)} jumps can go elsewhere, too, and that code is missing ({where})"] if sites else []
 
@@ -980,7 +981,7 @@ def assumptions(entry, reader, ir, presumed):
             out.append((f"{len(cases)} {says}", cases))
     if junk.RESULT in presumed:
         out.append(("the result is one byte, and what is above it is what a register is left with", []))
-    if re.search(r"call i64 \(\.\.\.\) @", ir):
+    if "call i64 (...) @" in ir:
         out.append(("callees follow the calling convention, and touch no locals but those that they are given", []))
     if reader.large:
         out.append((f"{len(reader.large)} large pieces of the protector, shown as calls, read only the registers and touch only the locals that they are given, as far as runs show the latter", [
@@ -992,7 +993,7 @@ def assumptions(entry, reader, ir, presumed):
     if reader.returns:
         sites = sorted({hex(site) for site in reader.returns})
         out.append((f"{', '.join(sites)} {'returns' if len(sites) == 1 else 'return'}, though the stack pointer is not known there", []))
-    if n := len(re.findall(r"call void @touches_locals\(", ir)):
+    if n := len(calls_of(ir, "touches_locals")):
         out.append((f"{n} addresses that are not understood may be of local variables", []))
     return out
 
@@ -1043,7 +1044,7 @@ def heading(entry, reader, ir, presumed, text=""):
         out.append("// What is added to pointers here is in bytes.")
     if reader.failed:
         out.append(f"// Not lifted: {', '.join(f'{site:#x} ({why})' for site, why in reader.failed)}.")
-    if n := len(re.findall(r"call void @jump_unresolved\(", ir)):
+    if n := len(calls_of(ir, "jump_unresolved")):
         out.append(f"// {n} jumps are not resolved.")
     out += [f"// {what[0].upper()}{what[1:]}." for what in [*more_targets(ir), *reader.not_tried()]]
     return "\n".join(out) + "\n"
@@ -1136,19 +1137,19 @@ def goes_through(image, rva):
 
 def pointers(image, ir):
     """{site: the RVA of the global, or import table slot, that the target of a computed call is loaded from}"""
-    definitions, out = dict(abi.DEFINITION.findall(ir)), {}
+    definitions, out = definitions_of(ir.splitlines()), {}
 
     def sites(v, seen=()):  # LLVM joins calls that differ in nothing else
         if v.isdecimal():
             return {int(v)}
-        e = "" if v in seen else definitions.get(v, "")
-        ways = re.findall(r"i64 ([^\s,]+)", e) if e.startswith("select ") else re.findall(r"\[ (.+?), %", e) if e.startswith("phi ") else ()
+        e = definitions[v]
+        ways = e.args[e.op == "select" :] if v not in seen and e.op in ("phi", "select") else ()
         return set().union(*(sites(w, (*seen, v)) for w in ways))
 
-    for value, at in re.findall(r'@(?:call_pointer|jump_unresolved)\(i64 (\S+), i64 ([^\s,)]+)', ir):
-        load = abi.LOAD.match(definitions.get(value, ""))
-        slot = int(value) - IMPORTS if value.isdecimal() else None  # what an import table slot holds, in the lift
-        found = (int(load.group(1)) - image.base if load else slot if slot in image.imports else None)
+    for value, at, *_ in (e.args for e in calls_of(ir, "call_pointer", "jump_unresolved")):
+        found = abi.loaded_from(image, definitions[value])
+        if value.isdecimal() and int(value) - IMPORTS in image.imports:  # what an import table slot holds, in the lift
+            found = int(value) - IMPORTS
         for site in sites(at):
             out.setdefault(site, set()).add(found)
     return {site: where.pop() for site, where in out.items() if len(where) == 1 and None not in where}
@@ -1157,7 +1158,7 @@ def pointers(image, ir):
 def constant_calls(image, ir):
     """{site: the RVA of the function of the driver's own code} for computed calls that always go to one."""
     out, starts = {}, None
-    for value, site in re.findall(r"@call_pointer\(i64 (\S+), i64 ([^\s,)]+)", ir):
+    for value, site, *_ in (e.args for e in calls_of(ir, "call_pointer")):
         if value.isdecimal() and site.isdecimal() and image.is_first_code(int(value) - image.base):
             starts = set(image.functions()) | image.helpers() if starts is None else starts
             out.setdefault(int(site), set()).add(int(value) - image.base)
@@ -1169,8 +1170,8 @@ def constant_calls(image, ir):
 def left_to(image, ir):
     """{site: the RVA of the function, None for one whose address is in a global or the import table, or comes from a call} of
     the jumps that resolve left open and that leave for another function, with rsp as it was at the entry."""
-    definitions, out, starts = dict(abi.DEFINITION.findall(ir)), {}, None
-    for value, site, moved in re.findall(r"@jump_unresolved\(i64 (\S+), i64 (\d+), i64 (\S+)\)", ir):
+    definitions, out, starts = definitions_of(ir.splitlines()), {}, None
+    for value, site, moved in (e.args for e in calls_of(ir, "jump_unresolved")):
         to = None
         if value.isdecimal():
             starts = set(image.functions()) | image.helpers() if starts is None else starts
@@ -1178,7 +1179,7 @@ def left_to(image, ir):
             known = to in starts and image.is_first_code(to) or int(value) - IMPORTS in image.imports
             to = to if to in starts else None
         else:
-            known = abi.LOAD.match(definitions.get(value, "")) or re.match(r"(?:tail )?call i64 ", definitions.get(value, ""))
+            known = abi.loaded_from(image, definitions[value]) is not None or definitions[value].op == "call"
         out.setdefault(int(site), set()).add((to, bool(known) and moved == "0"))
     return {site: next(iter(found))[0] for site, found in out.items() if len(found) == 1 and next(iter(found))[1]}
 

@@ -52,6 +52,7 @@ from . import analysis, check_lift, cli, compiled, junk, lift, locals, plugin, p
 from . import read as reading
 from .check_lift import EFLAGS, PAGE, SPECIAL, load_elf
 from .image import Image, byte_range, direct_target
+from .ir import calls as calls_of, parse, split_call
 from .jumps import JumpsFile
 from .semantics import CALLEE_SAVED, GENERAL, IMPORTS, XMM
 
@@ -524,16 +525,6 @@ class Original(trace.Run):
         return [self.uc.reg_read(trace.REGISTER[r]) for r in ARGUMENTS] + list(struct.unpack(f"<{MOST}Q", bytes(words)))
 
 
-def split_arguments(text):
-    out, depth, start = [], 0, 0
-    for at, c in enumerate(text):
-        depth += (c in "([{<") - (c in ")]}>")
-        if c == "," and not depth:
-            out.append(text[start:at].strip())
-            start = at + 1
-    return out + [text[start:].strip()] * bool(text[start:].strip())
-
-
 def build(ir, entry, directory):
     """({"segments", "symbols"} of the compiled IR, [(name, how many arguments, bits of the result)] of
     the functions that it calls, by the number that is in their address)."""
@@ -544,14 +535,12 @@ def build(ir, entry, directory):
     for line in ir.splitlines():
         if (m := re.match(r'declare .*?@("[^"]+"|[\w.$-]+)\(', line)) and m[1].strip('"') in outside | helpers:
             continue
-        if m := re.match(r'(.*\bcall\b.*?)\b(void|i\d+|ptr)( \(.*?\.\.\.\))? @("[^"]+"|[\w.$-]+)\((.*)\)(.*)$', line):
-            name = m[4].strip('"')
-            if name in outside:
-                types = [re.match(r"(i\d+|ptr)\b", a)[1] for a in split_arguments(m[5])]
-                number = called.setdefault((name, m[2], tuple(types)), len(called))
-                line = f"{m[1]}{m[2]} @external.{number}({m[5]}){m[6]}"
+        e = parse(line)
+        if e.op == "call" and e.how in outside:
+            number = called.setdefault((e.how, e.type, e.types), len(called))
+            line = f"  {f'{e.name} = ' * bool(e.name)}call {e.type} @external.{number}({', '.join(split_call(line)[1])})"
         lines.append(line)
-    if odd := {name[4:] for name in outside if name.startswith("x86_") and name not in (*TRAPS, *QUIET) and name[9:] not in SPECIAL and re.search(rf"call .*@{re.escape(name)}\(", ir)}:
+    if odd := {name[4:] for name in outside if name.startswith("x86_") and name not in (*TRAPS, *QUIET) and name[9:] not in SPECIAL and calls_of(ir, name)}:
         raise Unchecked(f"it uses {', '.join(sorted(odd))}")
     text = "\n".join(line for line in lines if not line.startswith("@uninitialized"))
     text += "\n" + reached(lines, entry) + "".join(defined(name) for name in sorted(helpers))

@@ -44,16 +44,16 @@ is left open, or if it ended before all was looked at.
 
 import collections
 import random
-import re
 import sys
 import time
 from pathlib import Path
 
 import pefile
 
-from . import abi, analysis, check_jumps, cli, conditions, lift, linear, locals, plugin, points, progress, recorded, remembered, resolve, stopping, trace, workers
+from . import abi, analysis, check_jumps, cli, conditions, lift, linear, plugin, points, progress, recorded, remembered, resolve, stopping, trace, workers
 from . import read as reading
 from .image import Image
+from .ir import Blocks, calls, definitions as definitions_of, folded, is_number, split_function
 from .jumps import CHECKED, Jump, JumpsFile
 from .resolver import Clock, parallel_map
 from .semantics import GENERAL, IMPORTS
@@ -64,7 +64,6 @@ FEW = 4  # targets that a jump may show when what is before it is tried
 STARTS = 4  # places to try one from
 LONG = 20  # seconds of work for one jump
 CALL = 5  # bytes of a direct call, as that of a piece is
-NUMBER = re.compile(r"-?\d+$")
 OPERATIONS = {
     "add": lambda a, b: a + b, "sub": lambda a, b: a - b, "xor": lambda a, b: a ^ b,
     "or": lambda a, b: a | b, "and": lambda a, b: a & b,
@@ -74,26 +73,21 @@ OPERATIONS = {
 def constants(definitions, value, above=(), computed=False):
     """All that an i64 of LLVM IR can be, where that is a choice of a few constants, else None.
     above has the values that this one is an operand of, computed whether arithmetic is between."""
-    if NUMBER.match(value):
+    if is_number(value):
         return {int(value) % 2**64}
     if value in above:
         # Round a loop of phis and selects nothing new comes in; through arithmetic it does.
         return None if computed else set()
-    text = definitions.get(value, "")
-    above = (*above, value)
-    if m := re.match(r"select i1 [^,]+, i64 (\S+), i64 (\S+?)(?:,|$)", text):
-        parts = m.groups()
-    elif text.startswith("phi i64 "):
-        parts = re.findall(r"\[ (.+?), %", text)
-    elif (m := re.match(r"(\w+) (?:(?:nuw|nsw|disjoint) )*i64 (\S+), (\S+?)(?:,|$)", text)) and m.group(1) in OPERATIONS:
-        a, b = (constants(definitions, part, above, True) for part in m.groups()[1:])
+    e, above = definitions[value], (*above, value)
+    if e.type == "i64" and e.op in OPERATIONS:
+        a, b = (constants(definitions, part, above, True) for part in e.args)
         if a is None or b is None or len(a) * len(b) > MOST:
             return None
-        return {OPERATIONS[m.group(1)](x, y) % 2**64 for x in a for y in b}
-    else:
+        return {OPERATIONS[e.op](x, y) % 2**64 for x in a for y in b}
+    if e.type != "i64" or e.op not in ("select", "phi"):
         return None
     out = set()
-    for part in parts:
+    for part in e.args[e.op == "select" :]:
         found = constants(definitions, part, above, computed)
         if found is None:
             return None
@@ -104,11 +98,9 @@ def constants(definitions, value, above=(), computed=False):
 def open_jumps(ir):
     """{site: all values that a jump left open can go to, or None where they are not known} for
     the calls of @jump_unresolved in an optimized lift."""
-    body = re.search(r"^define void @sub_\w+\(.*?^}", ir, re.S | re.M).group(0)
-    definitions = dict(re.findall(r"^\s+(%[\w.$-]+) = (.*)$", body, re.M))
-    out = {}
-    for value, site in re.findall(r"call void @jump_unresolved\(ptr[^,]*, i64 (\S+), i64 (\d+)\)", body):
-        found, site = constants(definitions, value), int(site)
+    definitions, out = definitions_of(split_function(ir, r"sub_\w+")[1]), {}
+    for e in calls(ir, "jump_unresolved"):
+        found, site = constants(definitions, e.args[1]), int(e.args[2])
         known = out.get(site, set())
         out[site] = None if found is None or known is None else known | found
     return out
@@ -131,13 +123,13 @@ def from_outside(image, definitions, value):
         if (v := stack.pop()) in seen:
             continue
         seen.add(v)
-        e = definitions.get(v)
-        if e is None or abi.LOAD.match(e) or re.search(r"\bcall\b", e) and "@llvm." not in e:
+        e = definitions[v]
+        if not e or abi.loaded_from(image, e) is not None or e.op == "call" and not e.how.startswith("llvm."):
             given |= v.startswith("%")
             continue
-        if any(0 <= int(c) - image.base < len(image.data) for c in re.findall(r"(?<![\w%.@-])\d+\b", e)):
+        if any(0 <= int(a if a.isdigit() else at[1]) - image.base < len(image.data) for a in e.args if a.isdigit() or (at := folded(a))):
             return False
-        stack += [a for a in re.findall(r"(?<!label )%[\w.$-]+", re.sub(r", %[\w.$-]+ \]", " ]", e))]
+        stack += e.uses
     return given
 
 
@@ -146,20 +138,17 @@ def look_reading(image, file, rva, names, jobs=1, patience=None, callee_patience
     where it returns to)} of the jumps that are calls; and what there was no time for, as sentences. The others: as for read()."""
     tried = set()
     reader, ir, _ = reading.read(image, file, rva, names, looking=True, jobs=jobs, patience=patience, callee_patience=callee_patience)
-    definitions = dict(abi.DEFINITION.findall(ir))
-    lines = locals.split_function(ir, f"sub_{rva:x}")[1]
-    expressions, homes, jumps_from, at = linear.Expressions(lines, lambda v: True), {}, {}, "entry"
-    expressions.bounds = linear.bounded(lines)
-    for line in lines:
-        at = m[1] if (m := re.match(r"([\w.$-]+):", line)) else at
-        if m := re.match(r"\s+(%[\w.$-]+) = phi ", line):
-            homes[m[1]] = at
-        if m := re.search(r"@jump_unresolved\(i64 \S+, i64 (\d+),", line):
-            jumps_from.setdefault(int(m[1]), set()).add(at)
+    lines = split_function(ir, f"sub_{rva:x}")[1]
+    expressions, blocks, jumps_from = linear.Expressions(lines, lambda v: True), Blocks(lines), {}
+    expressions.bounds, definitions = linear.bounded(lines), expressions.definitions
+    for block, code in blocks.code.items():
+        for e in code:
+            if e.how == "jump_unresolved":
+                jumps_from.setdefault(int(e.args[1]), set()).add(block)
     top, left, called, starts = collections.defaultdict(set), {}, {}, set(image.functions()) | image.helpers()
-    for value, site in re.findall(r"@top_of_stack\(i64 (\S+), i64 (\d+)\)", ir):
-        top[int(site)].add(value)
-    for value, site in re.findall(r"@jump_unresolved\(i64 (\S+), i64 (\d+), i64 \S+\)", ir):
+    for e in calls(ir, "top_of_stack"):
+        top[int(e.args[1])].add(e.args[0])
+    for value, site, _ in (e.args for e in calls(ir, "jump_unresolved")):
         site, back = int(site), {int(v) - image.base for v in top[int(site)] if v.isdecimal()}
         found = constants(definitions, value)
         callees = {None if v - IMPORTS in image.imports else v - image.base for v in found} if found is not None else {None} if from_outside(image, definitions, value) else {0}
@@ -169,7 +158,7 @@ def look_reading(image, file, rva, names, jobs=1, patience=None, callee_patience
             continue
         if found is None and value in expressions.definitions and expressions.parse(value):
             expressions.at = next(iter(jumps_from[site])) if len(jumps_from.get(site, ())) == 1 else None
-            found = linear.outcomes(expressions, value, lambda v: image.is_code(v - image.base), homes)
+            found = linear.outcomes(expressions, value, lambda v: image.is_code(v - image.base), blocks.phis)
             tried |= {site} if found else set()
         known = left.get(site, set())
         left[site] = None if found is None or known is None else known | found

@@ -30,7 +30,6 @@ from . import prototypes
 from .ir import FOLDED, LABEL, SERIAL, Blocks, definitions as definitions_of, folded, is_number, merge, parse, renamed, size as size_of, split_call, split_function
 from .semantics import CALLEE_SAVED, GENERAL, XMM
 
-DEFINITION = re.compile(r"^\s+(%[\w.$-]+) = (.*)$")
 FRAME = 0x10000  # bytes below rsp at the entry: what is further down is not taken to be of the stack
 MOST_BEHIND = 0x1000  # bytes that a number after the address of a local is taken to be the size of
 ABOVE = 0x28  # and above it: the return address, and where a function may save its arguments

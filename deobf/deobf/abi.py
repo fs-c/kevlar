@@ -17,12 +17,12 @@ This is evidence, not a proof: only lift --trusted goes by it, and lists the cal
 on_stack() tells how many arguments a function takes, if it reads some from the stack, for read.
 """
 
-import re
 import struct
 
 from capstone import CS_AC_READ, CS_AC_WRITE, x86_const as cx
 
 from .image import direct_target
+from .ir import calls, definitions as definitions_of, folded, split_function
 from .semantics import CALLEE_SAVED, GENERAL
 
 ARGUMENTS = frozenset(("rcx", "rdx", "r8", "r9", "xmm0", "xmm1", "xmm2", "xmm3"))
@@ -37,8 +37,6 @@ PUSH, ALLOC_LARGE, ALLOC_SMALL, SET_FRAME, SAVE, SAVE_FAR, SAVE_XMM, SAVE_XMM_FA
 SLOTS = {PUSH: 1, ALLOC_SMALL: 1, SET_FRAME: 1, SAVE: 2, SAVE_FAR: 3, SAVE_XMM: 2, SAVE_XMM_FAR: 3, MACHINE_FRAME: 1}
 CHAINED = 4
 PROLOGUE = 40  # instructions
-DEFINITION = re.compile(r"^\s+(%[\w.$-]+) = (.*)$", re.M)
-LOAD = re.compile(r"load i64, ptr getelementptr (?:inbounds )?\(i8, ptr @ram, i64 (\d+)\)")
 assert set(GENERAL) <= set(NUMBERS)
 
 
@@ -193,14 +191,19 @@ def passed(resolver, site):
     return count
 
 
+def loaded_from(image, e):
+    """The RVA of the global, or import table slot, that an Instruction loads an address from, or None."""
+    at = folded(e.args[0]) if e.op == "load" and e.type == "i64" else None
+    return at[1] - image.base if at and at[0] == "@ram" else None
+
+
 def pointer_calls(image, ir):
     """{site: the RVA of the pointer} for the computed calls of an optimized lift whose target
     every copy of the call loads from the same writable global, or from the import table."""
-    body = re.search(r"^define void @sub_\w+\(.*?^}", ir, re.S | re.M).group(0)
-    definitions, out = dict(DEFINITION.findall(body)), {}
-    for value, site in re.findall(r"call void @call_indirect\(ptr[^,]*, i64 (\S+), i64 (\d+)\)", body):
-        load = LOAD.match(definitions.get(value, ""))
-        where = int(load.group(1)) - image.base if load else None
+    definitions, out = definitions_of(split_function(ir, r"sub_\w+")[1]), {}
+    for e in calls(ir, "call_indirect"):
+        _, value, site = e.args
+        where = loaded_from(image, definitions[value])
         if where is not None and (not image.flags(where) or image.is_constant(where) and where not in image.imports):
             where = None
         site = int(site)
