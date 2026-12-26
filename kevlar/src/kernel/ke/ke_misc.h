@@ -5,5 +5,6 @@
 
 PVOID h_KeGetCurrentThread(); // also PsGetCurrentThread
 
-// Of the calling thread: APC_LEVEL (1) while it has a fast mutex. Nothing else raises it, and CR8 stays 0.
-extern thread_local uint8_t CurrentIrql;
+// The IRQL at which a thread runs: APC_LEVEL (1) while it has a fast mutex. Nothing else raises it, and CR8 stays 0.
+uint8_t IrqlOf(uint64_t Ethread);
+uint8_t ChangeIrql(uint8_t Irql); // of the calling thread, returns the one before

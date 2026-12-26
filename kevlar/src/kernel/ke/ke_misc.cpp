@@ -4,13 +4,33 @@
 #include "kernel/ke/ke_event.h"
 #include "engine/clock.h"
 
+#include <mutex>
+#include <unordered_map>
+
 PVOID h_KeGetCurrentThread() { return (PVOID)UnicornThread::GetCurrentEthreadAddress(); }
 
-thread_local uint8_t CurrentIrql = 0;
-static uint64_t h_KeGetCurrentIrql() { return CurrentIrql; }
+static std::mutex IrqlLock;
+static auto& RaisedIrqls = *new std::unordered_map<uint64_t, uint8_t>; // by ETHREAD
+
+uint8_t IrqlOf(uint64_t Ethread) {
+    std::lock_guard Guard(IrqlLock);
+    auto It = RaisedIrqls.find(Ethread);
+    return It == RaisedIrqls.end() ? 0 : It->second;
+}
+
+uint8_t ChangeIrql(uint8_t Irql) {
+    uint64_t Ethread = UnicornThread::GetCurrentEthreadAddress();
+    uint8_t Before = IrqlOf(Ethread);
+    std::lock_guard Guard(IrqlLock);
+    if (Irql) RaisedIrqls[Ethread] = Irql;
+    else RaisedIrqls.erase(Ethread);
+    return Before;
+}
+
+static uint64_t h_KeGetCurrentIrql() { return IrqlOf(UnicornThread::GetCurrentEthreadAddress()); }
 
 // In a guarded region, or at APC_LEVEL.
-static BOOLEAN h_KeAreAllApcsDisabled() { return UnicornThread::GetCurrentEthread()->Tcb.SpecialApcDisable != 0 || CurrentIrql; }
+static BOOLEAN h_KeAreAllApcsDisabled() { return UnicornThread::GetCurrentEthread()->Tcb.SpecialApcDisable != 0 || h_KeGetCurrentIrql(); }
 // In a guarded region or a critical one.
 static BOOLEAN h_KeAreApcsDisabled() { return UnicornThread::GetCurrentEthread()->Tcb.CombinedApcDisable != 0; }
 

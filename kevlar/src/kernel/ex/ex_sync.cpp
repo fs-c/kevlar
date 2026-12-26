@@ -8,7 +8,6 @@
 #include <atomic>
 #include <immintrin.h>
 #include <optional>
-#include <utility>
 
 #define EX_SPIN_LOCK volatile LONG
 
@@ -44,11 +43,11 @@ void h_ExReleaseFastMutexUnsafe(PFAST_MUTEX FastMutex) {
 
 static void h_ExAcquireFastMutex(PFAST_MUTEX FastMutex) {
     h_ExAcquireFastMutexUnsafe(FastMutex);
-    if (auto Host = UcPtr(FastMutex)) Host->OldIrql = std::exchange(CurrentIrql, 1);
+    if (auto Host = UcPtr(FastMutex)) Host->OldIrql = ChangeIrql(1);
 }
 
 static void h_ExReleaseFastMutex(PFAST_MUTEX FastMutex) {
-    if (auto Host = UcPtr(FastMutex)) CurrentIrql = (uint8_t)Host->OldIrql;
+    if (auto Host = UcPtr(FastMutex)) ChangeIrql((uint8_t)Host->OldIrql);
     h_ExReleaseFastMutexUnsafe(FastMutex);
 }
 

@@ -44,6 +44,9 @@ static void Worker(PVOID context) {
     Result = 0; // never reached
 }
 
+static KEVENT ApcRan;
+static void OnApc(PVOID apc, PVOID* normalRoutine, PVOID* normalContext, PVOID* argument1, PVOID* argument2) { KeSetEvent(&ApcRan, 0, 0); }
+
 static void Dpc(KDPC* dpc, PVOID context, PVOID argument1, PVOID argument2) { KeSetEvent(context, 0, 0); }
 
 static ULONG64 Callback(ULONG64 argument) { return argument * 2; }
@@ -189,5 +192,15 @@ NTSTATUS DriverEntry(PVOID driver, UNICODE_STRING* registryPath) {
     CHECK(KeAreAllApcsDisabled() && KeGetCurrentIrql() == 1);
     ExReleaseFastMutex(&fast);
     CHECK(!KeAreAllApcsDisabled() && KeGetCurrentIrql() == 0);
+
+    // An APC would wait until this thread gives back the fast mutex, but KEVLAR delivers it and says so.
+    static __declspec(align(16)) UCHAR apc[0x58]; // KAPC
+    KeInitializeEvent(&ApcRan, 1, 0);
+    for (int i = 0; i < 2; i++) {
+        if (i) ExAcquireFastMutex(&fast);
+        KeInitializeApc(apc, systemThread, 0, OnApc, 0, 0, 0, 0);
+        CHECK(KeInsertQueueApc(apc, 0, 0, 0) && KeWaitForSingleObject(&ApcRan, 0, 0, 0, &seconds) == STATUS_SUCCESS);
+        if (i) ExReleaseFastMutex(&fast);
+    }
     return STATUS_SUCCESS;
 }

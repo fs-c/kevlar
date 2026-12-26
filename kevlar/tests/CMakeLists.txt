@@ -91,7 +91,8 @@ kevlar_add_driver_test(diag exceptions ARGS --diag
 kevlar_add_driver_test(diag_failure status ARGS --diag EXIT_CODE 2 OUTPUT "Last of 2 driver instructions:\n    drv.0x1000 ")
 kevlar_add_driver_test(basic_modreads basic ARGS --modreads --msr-fallback --intel)
 kevlar_add_driver_test(process basic ARGS --process game.exe:4096:4100 OUTPUT "game.exe")
-kevlar_add_driver_test(threads threads OUTPUT "idle, 3 threads finished.*unimplemented +ZwClose of an unknown handle")
+kevlar_add_driver_test(threads threads OUTPUT "idle, 3 threads finished.*unimplemented +ZwClose of an unknown handle"
+  FILE summary.json MATCHES "ignored[^}]*critical and guarded regions\",\"count\":1,[^}]*has a fast mutex")
 # Locks of threads that run in parallel.
 kevlar_add_driver_test(locks locks OUTPUT "locks: all checks passed")
 # Several threads wait for one object.
