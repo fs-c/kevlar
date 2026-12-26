@@ -358,13 +358,17 @@ def test_what_was_found_until_the_time_ran_out_is_kept(program, monkeypatch, cap
     assert "1 jumps went to one place in all runs, and were not looked at for others" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("followed", [False, True])
 @pytest.mark.parametrize("holds", [False, True], ids=["one of an older file", "one that holds"])
-def test_a_proof_that_a_run_contradicts_is_looked_at_again(program, capsys, holds):
+def test_a_proof_that_a_run_contradicts_is_looked_at_again(program, capsys, holds, followed):
     """A file of a resolve that was stopped can have a proof that nothing shows any more. One that
     holds stays: the run was of another function that uses the same code."""
     p = program(function("f", ("lea rax, [rip + one]\n" if holds else "mov rax, [rcx]\n add rax, [rdx]\n") + "site: " + READ.partition("add rax, [rdx]\n")[2]))
     p.resolve("f")
     path, out, site, one, two = p.directory / "f.json", p.directory / "out.json", hex(p.symbols["site"]), p.symbols["one"], p.symbols["two"]
+    if followed:  # so that the run shows nothing else that is new
+        feedback.main(["--ran", str(ran(p, {"site": ["one"]})), "--rounds", "0", "-o", str(path), str(p.path), str(path), hex(p.symbols["f"])])
+        capsys.readouterr()
     data = json.loads(path.read_text())
     data["jumps"][site] = {"targets": [one], "status": "proven"}
     data["analysis"]["results"] = [[point, [[one], "proven"]] for point, _ in data["analysis"]["results"]]

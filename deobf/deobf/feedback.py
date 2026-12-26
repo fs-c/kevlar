@@ -420,8 +420,8 @@ def go_on(image, file, rva, *, read=False, names=None, runs=(), tries=0, rounds=
         reopen(new)  # to look again at what an earlier run closed, by what it knew and took for granted
     save(new)
     if runs:
-        found, called, _ = to_add(known(new), new.blocks.values(), runs)
-        if found or called or not_followed(new):
+        found, called, doubted = to_add(known(new), new.blocks.values(), runs)
+        if found or called or doubted or not_followed(new):
             tell(f"the runs show targets of {len(found)} jumps, and {len(called)} that are calls")
             tell(f"{step(found, called, dict.fromkeys([*found, *called], 'ran'))} new blocks from the runs")
         for site, targets in to_add(known(new), new.blocks.values(), runs)[2].items():
