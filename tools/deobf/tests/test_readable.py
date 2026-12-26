@@ -1789,3 +1789,35 @@ b_20:
     assert "unreachable" not in text and "rcx == 5" in text and re.search(r"\+=? 3;", text), text
     lines = locals.split_function(ir, "f")[1]
     assert lines[1] == "entry:" and "b_10.preheader" not in "\n".join(lines) and "b_10:" in lines, lines
+
+
+def test_a_mask_that_a_loop_makes_bit_by_bit_from_a_condition():
+    """From 0x67a0, 0x20b6c1b: the jump goes to one of two addresses, by a mask that 63 rounds make."""
+    ir = """define i64 @f(i64 %rcx) {
+entry:
+  %c = icmp slt i64 %rcx, 5
+  br label %loop
+
+loop:
+  %bit = phi i64 [ 1, %entry ], [ %twice, %loop ]
+  %mask = phi i64 [ 0, %entry ], [ %more, %loop ]
+  %rest = and i64 %bit, 9223372036854775807
+  %last = icmp eq i64 %rest, 0
+  %one = select i1 %c, i64 0, i64 %bit
+  %more = or i64 %mask, %one
+  %twice = shl i64 %bit, 1
+  br i1 %last, label %after, label %loop
+
+after:
+  %low = and i64 %mask, 33760648
+  %other = select i1 %c, i64 34449978, i64 0
+  %to = or i64 %low, %other
+  ret i64 %to
+}
+"""
+    out, changed = adders.ran(ir, "f")
+    assert changed == 1 and re.search(r"select i1 %c, i64 0, i64 9223372036854775807", out), out
+    text = show.Printer(plugin.optimize(out, outline=False), "f", None, {}, {}, None).show()
+    assert "for (" not in text and "while" not in text and "0x2032588" in text and "0x20daa3a" in text, text
+    # Another number from outside takes part, too: nothing is known.
+    assert adders.ran(ir.replace("i64 0, i64 %bit", "i64 0, i64 %rcx"), "f")[1] == 0

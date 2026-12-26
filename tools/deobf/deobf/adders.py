@@ -291,7 +291,8 @@ def counted(ir, name):
 
 def ran(ir, name):
     """(the IR without the loops that only compute numbers from numbers, how many): what is used of
-    such a loop after it is what it has come to in its last round."""
+    such a loop after it is what it has come to in its last round. One condition from before the loop
+    may take part, as in a mask that is made bit by bit: then it is one of two numbers."""
     before, lines, after = split_function(ir, name)
     expressions, changed = Expressions(lines, lambda v: True), 0
     definitions, blocks = expressions.definitions, blocks_of(lines)
@@ -300,37 +301,60 @@ def ran(ir, name):
         if not edge or edge[2] == edge[3] or block not in (edge[2], edge[3]) or any(re.search(r"\b(store|call|load)\b", lines[n]) for n in numbers):
             continue
         inside = [m[1] for n in numbers if (m := re.match(rf"\s+({NAME}) = ", lines[n]))]
-        state, nexts = {}, {}
-        for v in inside:
-            if definitions[v].startswith("phi i"):
-                ways = re.findall(r"\[ (.+?), %([\w.$-]+) \]", definitions[v])
-                starts = {w for w, p in ways if p != block}
-                if len(starts) == 1 and re.fullmatch(r"-?\d+", start := starts.pop()):
-                    state[v], nexts[v] = int(start) % 2 ** expressions.width_of(v), next(w for w, p in ways if p == block)
-        # Without those that are computed from anything else.
-        while gone := [v for v, w in nexts.items() if w.startswith("%") and w not in nexts and not (expressions.parse(w) and set(expressions.order(w, nexts)[1]) <= set(nexts))]:
-            for v in gone:
-                del state[v], nexts[v]
-        if not state or not expressions.parse(edge[1]) or not set(expressions.order(edge[1], state)[1]) <= set(state):
-            continue
-        used = {v for other, those in blocks.items() if other != block for n in those for v in re.findall(NAME, lines[n])} & set(inside)
-        if any(v not in state and not (expressions.parse(v) and set(expressions.order(v, state)[1]) <= set(state)) for v in used):
-            continue
-        at = lambda w: int(w) if not w.startswith("%") else state[w] if w in state else expressions.value(expressions.order(w, state)[0], w, state)
-        for _ in range(ROUNDS):
-            if bool(at(edge[1])) != (edge[2] == block):
+        outside = [n for other, those in blocks.items() if other != block for n in those]
+        used = sorted({v for n in outside for v in re.findall(NAME, lines[n])} & set(inside))
+        taking_part = dict.fromkeys(v for n in numbers if " = phi " not in lines[n] for v in re.findall(NAME, lines[n]))
+        conditions = [v for v in taking_part if v not in inside and v in definitions and expressions.width_of(v) == 1]
+        for given in (None, *conditions):
+            ends = [last_round(expressions, block, edge, inside, used, {given: value} if given else {}) for value in ((0, 1) if given else (0,))]
+            if None not in ends:
                 break
-            state = {v: at(w) % 2 ** expressions.width_of(v) for v, w in nexts.items()}
         else:
             continue
-        outside = [n for other, those in blocks.items() if other != block for n in those]
+        chosen = ""
         for v in used:
-            value = at(v) % 2 ** expressions.width_of(v)
-            replace(lines, outside, v, str(value) if expressions.width_of(v) > 1 else ("false", "true")[value])
+            width = expressions.width_of(v)
+            values = [str(end[v]) if width > 1 else ("false", "true")[end[v]] for end in ends]
+            new = values[0]
+            if values[-1] != new:
+                new = f"%ran{next(SERIAL)}"
+                chosen += f"  {new} = select i1 {given}, i{width} {values[1]}, i{width} {values[0]}\n"
+            replace(lines, outside, v, new)
         last = next(n for n in numbers if EDGE.match(lines[n]))
-        lines[last] = f"  br i1 true, label %{edge[3] if edge[2] == block else edge[2]}, label %{block}"
+        lines[last] = f"{chosen}  br i1 true, label %{edge[3] if edge[2] == block else edge[2]}, label %{block}"
         changed += 1
     return before + "\n".join(lines) + "\n" + after, changed
+
+
+def last_round(expressions, block, edge, inside, used, given):
+    """{each value that is used after a loop of one block: the number that it comes to}, or None if
+    they, or the end of the loop, take more than numbers and what is given."""
+    state, nexts = {}, {}
+    for v in inside:
+        if expressions.definitions[v].startswith("phi i"):
+            ways = re.findall(r"\[ (.+?), %([\w.$-]+) \]", expressions.definitions[v])
+            starts = {w for w, p in ways if p != block}
+            if len(starts) == 1 and re.fullmatch(r"-?\d+", start := starts.pop()):
+                state[v], nexts[v] = int(start) % 2 ** expressions.width_of(v), next(w for w, p in ways if p == block)
+    known = lambda w: not w.startswith("%") or w in state or w in given or expressions.parse(w) and set(expressions.order(w, (*state, *given))[1]) <= {*state, *given}
+    # Without those that are computed from anything else.
+    while gone := [v for v, w in nexts.items() if not known(w)]:
+        for v in gone:
+            del state[v], nexts[v]
+    if not state or not expressions.parse(edge[1]) or not all(map(known, (edge[1], *used))):
+        return None
+
+    def at(w):
+        if not w.startswith("%"):
+            return int({"true": 1, "false": 0}.get(w, w))
+        values = {**state, **given}
+        return values[w] if w in values else expressions.value(expressions.order(w, values)[0], w, values)
+
+    for _ in range(ROUNDS):
+        if bool(at(edge[1])) != (edge[2] == block):
+            return {v: at(v) % 2 ** expressions.width_of(v) for v in used}
+        state = {v: at(w) % 2 ** expressions.width_of(v) for v, w in nexts.items()}
+    return None
 
 
 def unused(ir, name):
