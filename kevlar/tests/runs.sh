@@ -88,6 +88,41 @@ problems() {
     has "$OUT.log" '^  client: it ended with exit code 7'
 }
 
+# Options that cannot do what they ask for end the start, and say why.
+refused() {
+    refuse() {
+        reason=$1
+        shift
+        rm -rf "$OUT"
+        expect 1 "$@"
+        has "$OUT.log" "^  start: $reason"
+        has "$OUT/summary.json" '"end":"failed"' '"kind":"start"'
+    }
+    driver="$BIN/basic.sys" program="$BIN/rounds.exe"
+    refuse '--modules: there is no directory .*/none' --modules "$BIN/none" "$driver"
+    refuse '--dlls: there is no directory .*/none' --dlls "$BIN/none" --program "$program"
+    refuse '--registry: there are no registry files in .*' --registry "$MODULES" "$driver"
+    refuse '--program: cannot read .*/none.exe: No such file' --program "$BIN/none.exe"
+    refuse '--program-pointers: cannot read .*/none.tsv: No such file' --program "$program" --program-pointers "$BIN/none.tsv"
+    refuse '--program-entry: that is not in rounds.exe' --program "$program" --program-entry 90000
+    refuse '--trace-routine: basic.sys does not export None' --trace-routine None "$driver"
+    refuse '--trace-routine: 0x90000 is not in basic.sys, which has 0x8000 bytes' --trace-routine 0x90000 "$driver"
+    refuse '--trace-routine: 0x10 is a place in the first driver, and there is none' --trace-routine 0x10 --program "$program"
+    refuse '--record: 0x90000 is not in basic.sys' --record "0x90000 0x10" "$driver"
+    refuse '--record: rounds.exe does not export None' --record "rounds.exe!None 0x10" --program "$program"
+    refuse '--record: rounds.exe does not export None' --record "rounds.exe!Round rounds.exe!None" --program "$program"
+    refuse 'cannot load .*basic.sys: the driver does not export None (--at None log)' --at "None log" "$driver"
+}
+
+# Lines of --program-pointers that are of no use are told.
+pointers() {
+    mkdir -p "$OUT"
+    printf '0x3000\tkernel32.dll!Sleep\n0x3008\tSleep\n0x90000\tkernel32.dll!Sleep\nSleep\n' >"$OUT/pointers.tsv"
+    expect 0 --program "$BIN/rounds.exe" --program-pointers "$OUT/pointers.tsv"
+    has "$OUT.log" 'Filling 1 slots from' '--program-pointers: 3 lines of .* are no RVA in the program, tab and DLL!Function: 0x3008.Sleep'
+    has "$OUT/summary.json" '"kind":"request","text":"--program-pointers: 3 lines'
+}
+
 # trace STATUS ARGS...: runs kevlar-provenance with ARGS, its output goes to $OUT.trace.
 trace() {
     wanted=$1

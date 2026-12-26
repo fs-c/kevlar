@@ -35,7 +35,7 @@ static bool ParseCount(const std::string& Text, int& Out) {
 
 static const std::vector<OptionSpec>& Specs() {
     static const std::vector<OptionSpec> kSpecs = {
-        { "--modules", "DIR", "Windows system modules to map (default: modules)",
+        { "--modules", "DIR", "Windows system modules to map (default: modules, if it is there)",
             [](Options& O, const std::string& V) {
                 O.ModuleDirectory = V;
                 return !V.empty();
@@ -72,8 +72,10 @@ static const std::vector<OptionSpec>& Specs() {
         { "--program-entry", "RVA", "start the program there instead of at its entry point",
             [](Options& O, const std::string& V) {
                 auto Program = LastProgram(O);
-                if (Program) Program->EntryRva = V;
-                return Program && V.find_first_not_of("0123456789abcdefABCDEFx") == std::string::npos && !V.empty();
+                auto Rva = ParseNumber(V.starts_with("0x") || V.starts_with("0X") ? V : "0x" + V);
+                if (!Rva || !*Rva) Problem = "a hexadecimal number";
+                if (Program && Rva) Program->EntryRva = *Rva;
+                return Program && Rva && *Rva;
             } },
         { "--program-pointers", "FILE", "fill these slots of the program with functions; lines of RVA, tab, DLL!Function",
             [](Options& O, const std::string& V) {
@@ -84,10 +86,12 @@ static const std::vector<OptionSpec>& Specs() {
         { "--pipe-message", "HEX", "a client connects to the program's first named pipe and sends this; repeatable",
             [](Options& O, const std::string& V) {
                 auto Program = LastProgram(O);
+                bool IsHex = !V.empty() && V.size() % 2 == 0 && V.find_first_not_of("0123456789abcdefABCDEF") == std::string::npos;
+                if (!IsHex) Problem = "two hexadecimal digits for each byte";
                 if (Program) Program->PipeMessages.push_back(V);
-                return Program && !V.empty() && V.size() % 2 == 0;
+                return Program && IsHex;
             } },
-        { "--dlls", "DIR", "the DLLs of the programs, from System32 (default: dlls)",
+        { "--dlls", "DIR", "the DLLs of the programs, from System32 (default: dlls, if it is there)",
             [](Options& O, const std::string& V) {
                 O.DllDirectory = V;
                 return !V.empty();

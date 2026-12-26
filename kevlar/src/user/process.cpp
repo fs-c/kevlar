@@ -1,5 +1,7 @@
 #include "user/process.h"
 #include "base/logger.h"
+#include "base/numbers.h"
+#include "base/problems.h"
 #include "engine/clock.h"
 #include "engine/engine.h"
 #include "engine/engine_internal.h"
@@ -205,15 +207,28 @@ static bool MapProgram(Process& P) {
 }
 
 // More slots of the program to fill, from a file.
-static std::vector<User::Import> ReadPointerFile(const std::string& Path) {
+static std::vector<User::Import> ReadPointerFile(const std::string& Path, uint64_t Size) {
     std::vector<User::Import> Result;
     if (Path.empty()) return Result;
     std::ifstream File(Path);
-    std::string Line;
+    std::string Line, Unusable;
+    int Count = 0;
     while (std::getline(File, Line)) {
+        if (Line.ends_with('\r')) Line.pop_back();
+        if (Line.empty()) continue;
         auto Tab = Line.find('\t'), Mark = Line.find('!');
-        if (Tab == std::string::npos || Mark == std::string::npos) continue;
-        Result.push_back({ Line.substr(Tab + 1, Mark - Tab - 1), Line.substr(Mark + 1), (uint32_t)strtoul(Line.c_str(), nullptr, 16) });
+        auto Slot = Tab == std::string::npos ? std::nullopt : ParseNumber((Line.starts_with("0x") ? "" : "0x") + Line.substr(0, Tab));
+        if (Slot && *Slot + 8 <= Size && Mark != std::string::npos && Mark > Tab + 1 && Mark + 1 < Line.size()) {
+            Result.push_back({ Line.substr(Tab + 1, Mark - Tab - 1), Line.substr(Mark + 1), (uint32_t)*Slot });
+        } else if (!Count++) {
+            Unusable = Line;
+        }
+    }
+    if (Count) {
+        auto Text =
+            "--program-pointers: " + std::to_string(Count) + " lines of " + Path + " are no RVA in the program, tab and DLL!Function: " + Unusable;
+        Logger::Log("{YEL}%s{RESET}\n", Text.c_str());
+        Problems::Add("request", Text);
     }
     Logger::Log("{CYN}Filling %zu slots from %s{RESET}\n", Result.size(), Path.c_str());
     return Result;
@@ -225,7 +240,7 @@ static void BindProgram(Process& P) {
         if (auto L = User::LoadLibraryFile(Name, P.Program)) Map(P, L);
     auto Image = (uint8_t*)UnicornMem::UcToHost(P.Program->Base);
     auto Imports = User::ImportsOf(Image, P.Program->Size);
-    auto More = ReadPointerFile(P.Options.PointerFile);
+    auto More = ReadPointerFile(P.Options.PointerFile, P.Program->Size);
     Imports.insert(Imports.end(), More.begin(), More.end());
     std::string Dll;
     for (auto& Import : Imports) {
@@ -295,7 +310,7 @@ Process* User::Create(const Settings& Settings, const Creation& From) {
 
 ThreadContext* User::Start(Process& P, bool Suspended) {
     UnicornThread::AsProcess Context(P.Pid, GetProcessObject(P.Pid));
-    uint64_t Entry = P.Options.EntryRva.empty() ? P.Program->Pe->GetEP() : std::stoull(P.Options.EntryRva, nullptr, 16);
+    uint64_t Entry = P.Options.EntryRva ? P.Options.EntryRva : P.Program->Pe->GetEP();
     P.LiveThreads++;
     // Runs on the first thread before the program does.
     auto Prepare = [&P] {

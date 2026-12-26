@@ -11,15 +11,18 @@
 #include <string>
 #include <vector>
 
+constexpr const char* kDefaultModules = "modules";
+constexpr const char* kDefaultDlls = "dlls";
+
 struct Options {
-    std::vector<std::string> Drivers; // files, in load order
-    std::string ModuleDirectory = "modules";
+    std::vector<std::string> Drivers;     // files, in load order
+    std::string ModuleDirectory;          // empty: kDefaultModules, if it is there
     std::string OutputDirectory;          // empty: kevlar-out/<first driver or program>
     std::string ScenarioPath;             // empty: none
     std::string ClientCommand;            // empty: none
     std::vector<User::Settings> Programs; // --program ...
-    std::string DllDirectory = "dlls";
-    std::string RegistryDirectory; // with registry files of a Windows; empty: none
+    std::string DllDirectory;             // empty: kDefaultDlls, if it is there
+    std::string RegistryDirectory;        // with registry files of a Windows; empty: none
     std::vector<ProcessTable::Process> Processes;
     std::vector<uint32_t> OverriddenStatuses; // DriverEntry results that count as success
     std::vector<Drivers::Place> TracedRoutines;

@@ -1,6 +1,7 @@
 // Runs Windows kernel drivers and programs, and the threads they start, in an emulator.
 #include "app/options.h"
 #include "app/output_folder.h"
+#include "app/requests.h"
 #include "app/scenario.h"
 #include "app/summary.h"
 #include "base/events.h"
@@ -114,9 +115,10 @@ static bool PrepareGuest(const Options& Options, const std::string& OutputDirect
     if (!Options.RegistryDirectory.empty() && !VirtualReg::AddHives(Options.RegistryDirectory)) return false;
     std::string Error;
     if (!ProcessTable::Add(Options.Processes, Error)) return Refuse("--process: " + Error);
+    if (!Requests::CheckFiles(Options)) return false;
     if (!UnicornEmu::Initialize()) return Refuse("the emulator cannot start, see the log");
 
-    Environment::InitializeSystemModules(Options.ModuleDirectory);
+    Environment::InitializeSystemModules(Options.ModuleDirectory.empty() ? kDefaultModules : Options.ModuleDirectory);
     Kernel::RegisterHandlers();
     NtoskrnlExport::Initialize();
     UnicornEmu::PatchSystemModuleExports();
@@ -124,7 +126,7 @@ static bool PrepareGuest(const Options& Options, const std::string& OutputDirect
     CallbackLists::Initialize();
 
     if (!Options.Programs.empty()) {
-        User::SetSystemDirectory(Options.DllDirectory);
+        User::SetSystemDirectory(Options.DllDirectory.empty() ? kDefaultDlls : Options.DllDirectory);
         User::RegisterHandlers();
         User::AddRegistryDefaults();
     }
@@ -147,7 +149,7 @@ static bool PrepareGuest(const Options& Options, const std::string& OutputDirect
     }
     for (auto& Program : Options.Programs)
         if (!User::Create(Program)) return Refuse("cannot run " + Program.Program + ", see the log");
-    return true;
+    return Requests::CheckPlaces(Options);
 }
 
 static bool ReadScenario(const std::string& Path, std::vector<Scenario::Step>& Out) {

@@ -25,7 +25,7 @@ struct Settings {
     std::string GuestPath;                 // "C:\..."; empty: C:\Program\<file name>
     std::string Arguments;                 // after the path on the command line
     std::string PointerFile;               // "RVA<tab>DLL!Function" lines: more slots to fill (deobf/unpack.py)
-    std::string EntryRva;                  // hex; empty: the entry point of the image
+    uint64_t EntryRva = 0;                 // 0: the entry point of the image
     std::vector<std::string> PipeMessages; // hex; a client sends them to the program's first pipe
 };
 

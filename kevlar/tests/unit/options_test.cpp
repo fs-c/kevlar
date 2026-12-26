@@ -13,7 +13,7 @@ TEST(Options, Defaults) {
     auto Options = Parse({ "dir/example.sys" });
     ASSERT_TRUE(Options);
     EXPECT_EQ(Options->Drivers, std::vector<std::string>{ "dir/example.sys" });
-    EXPECT_EQ(Options->ModuleDirectory, "modules");
+    EXPECT_TRUE(Options->ModuleDirectory.empty());
     EXPECT_EQ(Options->GetOutputDirectory(), "kevlar-out/example");
     EXPECT_TRUE(Options->Seh);
     EXPECT_FALSE(Options->Diagnostics || Options->IntelCpu || Options->ModuleReads || Options->MsrFallback);
@@ -43,7 +43,10 @@ TEST(Options, RepeatableOptionsAddUp) {
 TEST(Options, RejectsInvalidArguments) {
     for (auto& Args : std::vector<std::vector<std::string>>{ {}, { "--nope", "x.sys" }, { "x.sys", "--driver=" }, { "x.sys", "--timeout" },
              { "x.sys", "--timeout", "soon" }, { "x.sys", "--timeout", "-1" }, { "x.sys", "--process", ":4" }, { "x.sys", "--diag=1" },
-             { "x.sys", "--override-status", "0x1FFFFFFFF" }, { "x.sys", "--config", "/does/not/exist" } }) {
+             { "x.sys", "--override-status", "0x1FFFFFFFF" }, { "x.sys", "--config", "/does/not/exist" },
+             { "--program", "p.exe", "--pipe-message", "123" }, { "--program", "p.exe", "--pipe-message", "0x12" },
+             { "--program", "p.exe", "--program-entry", "main" }, { "--program", "p.exe", "--program-entry", "1x2" },
+             { "--program-entry", "0x10", "--program", "p.exe" } }) {
         std::string Error;
         EXPECT_FALSE(Parse(Args, &Error)) << testing::PrintToString(Args);
     }
@@ -65,6 +68,15 @@ TEST(Options, TakesSeveralDriversAndPrograms) {
         EXPECT_EQ(Options->Programs[1].Arguments, "2");
         EXPECT_EQ(Options->GetOutputDirectory(), "kevlar-out/a");
     }
+}
+
+TEST(Options, EntriesOfProgramsAreHexadecimal) {
+    auto Options =
+        Parse({ "--program", "p.exe", "--program-entry", "16bfc", "--program", "q.exe", "--program-entry", "0x20", "--pipe-message", "0aFF" });
+    ASSERT_TRUE(Options);
+    EXPECT_EQ(Options->Programs[0].EntryRva, 0x16bfcu);
+    EXPECT_EQ(Options->Programs[1].EntryRva, 0x20u);
+    EXPECT_EQ(Options->Programs[1].PipeMessages, std::vector<std::string>{ "0aFF" });
 }
 
 TEST(Options, PlacesNameADriver) {
