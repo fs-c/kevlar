@@ -539,7 +539,7 @@ def read_with_points(p, name, seed):
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
         points.main(["--multi", "--bits", "20", "--multi-bits", "20", "-o", str(path), str(p.path), str(p.directory / f"{name}.json")])
     jumps, at = JumpsFile.load(path), p.symbols[name]
-    pieces = read.fetch(p.image, p.path, analysis.load(p.image, path), p.directory / "pieces")
+    pieces = read.fetch(p.image, analysis.load(p.image, path), p.directory / "pieces")
     with called_as_meant():
         return check_read.check(p.image, jumps, at, 40, seed, p.directory, printed=True, pieces=pieces)
 

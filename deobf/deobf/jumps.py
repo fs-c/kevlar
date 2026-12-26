@@ -27,7 +27,7 @@ goes by all, and says so above its output. A basis is for the ways to the jump t
 "made" says what the file comes from: the program, by the SHA-256 of its file, as recordings of KEVLAR have it, and by Image.identity, which
 goes by the names of its imports, too, and with how many of its import slots have one; the command
 with its options, and a hash of its code; what stopped before the end, and why ("stopped", by command, empty if nothing did);
-and the same of the files that it goes on from ("from"), null for one that did not say so. "stale" has what was proven with facts that
+and the same of the files that it goes on from ("from"), with a hash of what they had, null for one that did not say so. "stale" has what was proven with facts that
 changed since. A file from before has neither: it is used, with a warning.
 """
 
@@ -78,6 +78,22 @@ def joined(jumps, call=False):
         return None
     # Known from some of the blocks that end there, or along some ways into one.
     return Jump(sorted(targets), "partial" if targets and not call and status not in (*DONE, "returns") else status)
+
+
+def write(path, text):
+    """Writes a file, or leaves what is there: at once, when all is written."""
+    path = Path(path)
+    if path.exists() and not path.is_file():  # as /dev/stdout
+        path.write_text(text, encoding="utf-8")
+        return
+    path = path.resolve()  # not in place of a link
+    part = path.with_name(f".{path.name}.{os.getpid()}")
+    try:
+        part.write_text(text, encoding="utf-8")
+        part.replace(path)
+    finally:
+        with contextlib.suppress(OSError):
+            part.unlink()
 
 
 class JumpsFile:
@@ -175,20 +191,11 @@ class JumpsFile:
             WARNED.update({str(path), str(among or path)})
         return out
 
+    def copy(self):
+        return JumpsFile(json.loads(json.dumps(self.data())), self.path)
+
     def save(self, path):
-        """Writes the file, or leaves what is there: at once, when all is written."""
-        text, path = json.dumps(self.data(), indent=1), Path(path)
-        if path.exists() and not path.is_file():  # as /dev/stdout
-            path.write_text(text, encoding="utf-8")
-            return
-        path = path.resolve()  # not in place of a link
-        part = path.with_name(f".{path.name}.{os.getpid()}")
-        try:
-            part.write_text(text, encoding="utf-8")
-            part.replace(path)
-        finally:
-            with contextlib.suppress(OSError):
-                part.unlink()
+        write(path, json.dumps(self.data(), indent=1))
 
     def need(self, *rvas):
         """Refuses the file for code that it does not have."""
@@ -225,6 +232,9 @@ class JumpsFile:
     def text(self):
         """All that is found in the file, for keys of what depends on it."""
         return json.dumps({key: value for key, value in self.data().items() if key != "made"}, sort_keys=True)
+
+    def hash(self):
+        return hashlib.sha256(self.text().encode()).hexdigest()[:16]
 
     def data(self):
         """As it is in the file."""

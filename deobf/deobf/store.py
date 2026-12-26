@@ -21,7 +21,6 @@ import ast
 import functools
 import hashlib
 import importlib.metadata
-import json
 import multiprocessing
 import os
 import pickle
@@ -266,53 +265,6 @@ def summary():
         elif made + kept:
             out.append(f"{name}: " + ", ".join([f"{kept:.0f} kept"] * bool(kept) + [f"{made:.0f} {stage.does} in {seconds:.0f} s"] * bool(made)))
     return "; ".join(out)
-
-
-# Files of the user's.
-
-
-class Files:
-    """The files of jumps in a directory that take long to make. Each says under "made_from" which program it is of, and
-    what made it of what: one of something else is made again."""
-
-    def __init__(self, directory, image):
-        directory.mkdir(parents=True, exist_ok=True)
-        self.directory, self.image, self.old, self.again = directory, image, 0, 0
-
-    def get(self, name, stage, options, make, of=None, once=False):
-        """(a file, what is in it), or None if make(the path to write, options) fails. of: the file that it is made of. once: that it takes
-        too long to make it here, so that one that is there is used if it is of the same program."""
-        file, there = self.directory / name, None
-        want = {"program": self.image.identity[:16], "code": version(stage), "with": " ".join(options), "of": of and hashlib.sha256(of.read_bytes()).hexdigest()[:16]}
-        try:
-            there = json.loads(file.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            pass
-        if there is not None:
-            if (known := there.get("made_from")) == want:
-                return file, there
-            if known is None or once and known["program"] == want["program"]:
-                self.old += 1
-                return file, there
-            self.again += 1
-        if once:
-            return None
-        part = file.with_suffix(f".{os.getpid()}")
-        try:
-            if not make(part, options):
-                return None
-            there = {**json.loads(part.read_text(encoding="utf-8")), "made_from": want}
-            part.write_text(json.dumps(there, indent=1), encoding="utf-8")
-            part.replace(file)  # at once: one that is not complete would be taken for one that is
-        finally:
-            part.unlink(missing_ok=True)
-        return file, there
-
-    def report(self):
-        if self.old:
-            print(f"{self.directory}: {self.old} files are of an earlier version of deobf, or do not say what they are of, and are used as they are: delete them to have them made again", file=sys.stderr)
-        if self.again:
-            print(f"{self.directory}: {self.again} files were of another program or version of deobf, and are made again", file=sys.stderr)
 
 
 # The command.

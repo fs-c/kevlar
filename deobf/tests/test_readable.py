@@ -3,13 +3,12 @@
 import random
 import json
 import re
-from pathlib import Path
 
 import pytest
 from support import Program, function
 from test_read import same
 
-from deobf import adders, analysis, check_read, cli, constants, guesses, hashed, junk, lifetimes, linear, locals, loops, merged, mixed, named, parts, plugin, points, read, refuted, resolve, show, store, structs
+from deobf import adders, analysis, check_read, constants, feedback, guesses, hashed, junk, lifetimes, linear, locals, loops, merged, mixed, named, parts, plugin, points, read, refuted, resolve, show, store, structs
 from deobf.jumps import Jump, JumpsFile, Settled
 
 
@@ -1022,7 +1021,7 @@ def test_a_piece_that_goes_on_in_a_known_function_calls_it(program, tmp_path):
     p = program(COPIES)
     jumps = p.file("f")
     names = {p.symbols["memmove"]: "memmove"}
-    files = read.fetch(p.image, p.path, analysis.load(p.image, p.jumps), tmp_path / "pieces")
+    files = read.fetch(p.image, analysis.load(p.image, p.jumps), tmp_path / "pieces")
     assert [f.name for f in files] == [f"piece-{p.symbols['piece']:x}.points.json"]
     _, ir, _ = read.read(p.image, jumps, p.symbols["f"], names, files)
     text = show.Printer(ir, f"sub_{p.symbols['f']:x}", p.image, names, {}, None).show()
@@ -1997,7 +1996,7 @@ body: push rsi
  ret
 """)
     p.resolve("f")
-    files = read.fetch(p.image, p.path, analysis.load(p.image, p.jumps), tmp_path / "pieces")
+    files = read.fetch(p.image, analysis.load(p.image, p.jumps), tmp_path / "pieces")
     assert [f.name for f in files] == [f"piece-{p.symbols['piece']:x}.points.json"]
 
 
@@ -2011,7 +2010,7 @@ piece: push r9
  ret
 """)
     p.resolve("f")
-    fetch = lambda: read.fetch(p.image, p.path, analysis.load(p.image, p.jumps), tmp_path)
+    fetch = lambda: read.fetch(p.image, analysis.load(p.image, p.jumps), tmp_path)
     assert fetch()
     piece = tmp_path / f"piece-{p.symbols['piece']:x}.json"
     done = piece.read_text(encoding="utf-8")
@@ -2022,10 +2021,14 @@ piece: push r9
     piece.with_suffix(".points.json").unlink()
     monkeypatch.setattr(read, "LARGEST_OPEN", 0)
     assert not fetch()
-    closed, of = piece.with_suffix(".closed.json"), json.loads(done)["made_from"]
-    closed.write_text(done, encoding="utf-8")  # by other code
+    closed, made = piece.with_suffix(".closed.json"), json.loads(done)["made"]
+    closed.write_text(done, encoding="utf-8")  # by another command
     assert fetch()
-    closed.write_text(json.dumps({**json.loads(done), "made_from": {**of, "program": "another"}}), encoding="utf-8")
+    closed.write_text("null", encoding="utf-8")
+    assert not fetch()
+    closed.write_text('{"open": true}', encoding="utf-8")
+    assert not fetch()
+    closed.write_text(json.dumps({**json.loads(done), "made": {**made, "program": {**made["program"], "identity": "another"}}}), encoding="utf-8")
     assert not fetch()
 
 
@@ -2038,15 +2041,15 @@ piece: push r9
  ret
 """
     made, directory = [], tmp_path / "pieces"
-    for command in (resolve, points):
-        monkeypatch.setattr(command, "main", lambda arguments, command=command, whole=command.main: made.append(command) or whole(arguments))
+    for command, name in ((resolve, "resolve"), (points, "presume")):
+        monkeypatch.setattr(command, name, lambda *given, command=command, whole=getattr(command, name), **options: made.append(command) or whole(*given, **options))
 
     def fetch(p):
         made.clear()
         jumps = p.directory / "f.json"
         if not jumps.exists():
             p.resolve("f")
-        files = read.fetch(p.image, p.path, analysis.load(p.image, jumps), directory)
+        files = read.fetch(p.image, analysis.load(p.image, jumps), directory)
         assert [f.name for f in files] == [f"piece-{p.symbols['piece']:x}.points.json"]
         return made[:]
 
@@ -2061,16 +2064,15 @@ piece: push r9
         assert fetch(other) == [resolve, points] and not fetch(other)
     # Those of a version that did not say what they are of are used.
     for file in directory.glob("*.json"):
-        file.write_text(json.dumps({key: value for key, value in json.loads(file.read_text()).items() if key != "made_from"}))
+        file.write_text(json.dumps({key: value for key, value in json.loads(file.read_text()).items() if key != "made"}))
     capsys.readouterr()
-    assert not fetch(other) and "used as they are" in capsys.readouterr().err
-    # One that fails is not there, and neither is one that was only begun, as where a process was killed.
-    for code in (cli.BAD_INPUT, cli.INCOMPLETE):
-        for file in directory.glob("*.json"):
-            file.unlink()
-        monkeypatch.setattr(points, "main", lambda arguments, code=code: Path(arguments[arguments.index("-o") + 1]).write_text('{"beg') and code)
-        assert not read.fetch(other.image, other.path, analysis.load(other.image, other.directory / "f.json"), directory)
-        assert [file.name for file in directory.iterdir()] == [f"piece-{other.symbols['piece']:x}.json"]
+    assert not fetch(other) and capsys.readouterr().err.count("does not say what it was made from") == 1
+    # One that is not whole is not there, as where a process was killed.
+    for file in directory.glob("*.json"):
+        file.unlink()
+    monkeypatch.setattr(points, "presume", lambda *given, whole=points.presume, **options: whole(*given, **options)._replace(unfinished="1 conjuncts were not looked at"))
+    assert not read.fetch(other.image, analysis.load(other.image, other.directory / "f.json"), directory)
+    assert [file.name for file in directory.iterdir()] == [f"piece-{other.symbols['piece']:x}.json"]
 
 
 def test_a_piece_is_followed_where_points_shows_a_jump_to_go(program, tmp_path, monkeypatch):
@@ -2078,29 +2080,30 @@ def test_a_piece_is_followed_where_points_shows_a_jump_to_go(program, tmp_path, 
     p = program(function("f", "sub rsp, 0x28\n call piece\n add rsp, 0x28\n ret") + """
 .section .prot,"xr"
 piece: push r9
- mov rax, [rip + slot]
-site: jmp rax
+ test ecx, ecx
+ je out
+hidden: mov rax, [rip + slot]
+ jmp rax
 behind: lea rcx, [rcx + rcx * 2]
- pop r9
+out: pop r9
  ret
 .data
 slot: .quad 0
 """)
     p.resolve("f")
-    p.resolve("piece")
-    real = points.main
+    monkeypatch.setattr(points, "presume", lambda *given, whole=points.presume, **options: shown(whole(*given, **options)))
+    asked = []
 
-    def shows(argv):  # as by what it presumes
-        out, code = Path(argv[argv.index("-o") + 1]), real(argv)
-        file = JumpsFile.load(out)
-        file.settled[p.symbols["piece"]] = Settled([p.symbols["behind"]], "presumed")
-        file.save(out)
-        return code
+    def shown(found):  # as by what it presumes
+        asked.append(found)
+        found.file.settled[p.symbols["hidden"]] = Settled([p.symbols["behind"]], "presumed")
+        return found
 
-    monkeypatch.setattr(points, "main", shows)
-    out = tmp_path / "points.json"
-    assert read.search(p.image, p.path, p.directory / "piece.json", p.symbols["piece"], out, ["--multi"])
-    assert p.symbols["behind"] in json.loads(out.read_text(encoding="utf-8"))["leaders"]
+    monkeypatch.setattr(read, "closed", lambda *given, **options: feedback.go_on(*given, **options).file)  # as if it was
+    fetch = lambda: read.fetch(p.image, analysis.load(p.image, p.directory / "f.json"), tmp_path / "pieces")
+    file = JumpsFile.load(fetch()[0])
+    assert p.symbols["behind"] in file.blocks and [made["command"] for made in file.made["from"]] == ["feedback"] and len(asked) == 2
+    assert fetch() and len(asked) == 2  # which is still the one that is made of the piece
 
 
 def test_status_codes_have_names_and_lfence_is_not_shown(program):

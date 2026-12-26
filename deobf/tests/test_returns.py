@@ -221,7 +221,7 @@ def test_a_callee_that_takes_too_long_is_taken_as_unknown(program, monkeypatch):
     assert resolver.sites("jmp") == {p.symbols["site"]: ([p.symbols["there"]], "proven")}  # rbx is taken to be kept
     # Lift and read take the callee for the same, and lift checks after the call what that rests on.
     file = p.directory / "f.json"
-    analysis.save(resolver, file)
+    analysis.found_by(resolver).save(file)
     data, loaded = JumpsFile.load(file), analysis.load(p.image, file)
     assert data.given_up == {p.symbols["g"]} and loaded.given_up == resolver.given_up
     written = lift.Function(p.image, loaded, data, p.symbols["f"])
@@ -364,7 +364,7 @@ def test_what_was_found_is_written_whenever_the_time_runs_out(program):
         resolver.explore([p.symbols["f"]])
         late.add(resolver.out_of_time)
         resolver.found(), resolver.sites("jmp"), resolver.sites("ret"), resolver.one_way()
-        analysis.save(resolver, file)
+        analysis.found_by(resolver).save(file)
         analysis.load(p.image, file)
     assert late == {True, False}
 

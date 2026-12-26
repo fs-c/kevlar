@@ -785,7 +785,7 @@ def checked(work):
         directory.mkdir(parents=True, exist_ok=True)
         missed = []
         try:
-            return entry, *check(image, jumps, entry, runs, seed, directory, printed, names, reading.fetch(image, program, analysis.resolver_of(image, jumps), pieces) if pieces else (), missed, largest, replays_of(image, entry, recorded_runs)), missed
+            return entry, *check(image, jumps, entry, runs, seed, directory, printed, names, reading.fetch(image, analysis.resolver_of(image, jumps), pieces) if pieces else (), missed, largest, replays_of(image, entry, recorded_runs)), missed
         except Unchecked as error:
             return entry, {f"not checked: {error}": runs}, [], []
 
@@ -820,7 +820,7 @@ def main(argv=None):
     plugin.need(*check_lift.TOOLS)
     work = [(args.program, args.jumps, entry, args.runs, args.seed, args.keep, args.printed, names, args.pieces, args.largest, args.recorded) for entry in args.rvas or jumps.entries]
     if args.places:
-        pieces = reading.fetch(image, args.program, analysis.resolver_of(image, jumps), args.pieces) if args.pieces else ()
+        pieces = reading.fetch(image, analysis.resolver_of(image, jumps), args.pieces) if args.pieces else ()
         for at in sorted({at for entry in args.rvas or jumps.entries for at in places(image, jumps, entry, names, pieces, args.largest)}):
             print(f'--record "{args.places}+{at:#x} {args.places}+0x10 limit={SHORT}"')
         return cli.DONE

@@ -185,5 +185,5 @@ def main(argv=None):
         jumps.made = analysis.made(image, "likely", analysis.chosen(parser, args, "driver", "jumps", "output", "jobs"), jumps)
         jumps.save(args.output)
         if wrong:
-            feedback.go_on(image, args.output, {}, args.output, args.jobs)
+            feedback.add(image, jumps, {}, jobs=args.jobs)[0].save(args.output)
     return cli.checked(wrong, tried, Killed in results)

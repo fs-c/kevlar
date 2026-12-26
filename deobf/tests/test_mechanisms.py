@@ -617,7 +617,7 @@ def test_a_search_that_is_stopped_can_go_on(tmp_path, monkeypatch, checks):
     first = Resolver(p.image, 500)
     first.explore([p.symbols["choose"]])
     assert first.out_of_time
-    analysis.save(first, tmp_path / "part.json")
+    analysis.found_by(first).save(tmp_path / "part.json")
     second = analysis.load(p.image, tmp_path / "part.json")
     second.go_on({})
     assert second.blocks.keys() == whole.blocks.keys()
@@ -667,8 +667,8 @@ one:
         first.go_on({leader: [p.symbols["way"]]})
         stopped += first.out_of_time
         checks[0] = -2
-        analysis.save(first, p.directory / "part.json")
-        analysis.save(analysis.load(p.image, p.directory / "part.json"), p.directory / "part.json")
+        analysis.found_by(first).save(p.directory / "part.json")
+        analysis.found_by(analysis.load(p.image, p.directory / "part.json")).save(p.directory / "part.json")
         second = analysis.load(p.image, p.directory / "part.json")
         second.go_on({})
         kept += result(second)[1] == "proven"

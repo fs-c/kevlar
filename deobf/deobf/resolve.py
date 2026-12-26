@@ -89,6 +89,49 @@ def not_looked_at(file):
     return f"{late} jumps and calls and {missing} known blocks were not looked at"
 
 
+Resolved = collections.namedtuple("Resolved", "file resolver")
+
+
+def resolve(image, entries=(), start=None, *, calls=False, apart=False, exact=False, conditions=False, presume=False, presume_multi=False, timeout=500,
+            limit=0, stop_after=None, patience=None, callee_patience=None, jobs=1, interrupt=False, tell=None, options=None):
+    """Follows the code from some entries, or goes on from start, a JumpsFile: (the JumpsFile of all that is known then, the Resolver).
+
+    The options are those of the command. apart: to look at each entry on its own, as with calls or several jobs. interrupt: whether
+    Ctrl-C ends the search, with what was found until then. tell: called with a line of text where an entry is done, or something was found.
+    options: what the file is to say that it was made with, if not these."""
+    made = analysis.made(image, "resolve", analysis.given(resolve, vars()) if options is None else options, *[start] * bool(start))
+    tell = tell or (lambda text: None)
+    if presume := presume or presume_multi:
+        plugin.need("clang")
+        presume = {"bits": 32, "multi_bits": 26, "multi": presume_multi, "threads": max(1, (os.cpu_count() or 1) // jobs)}
+    if not start and (apart or calls or jobs > 1 and len(entries) > 1):
+        sizes = image.functions()  # the largest first, so that the last ones to finish are small
+        more = {"presume": presume or None, "exact": exact, "conditions": conditions, "patience": patience, "callee_patience": callee_patience, "stop_after": stop_after}
+        resolver = explore_all(image, sorted(entries, key=lambda e: -sizes.get(e, 0)), timeout, limit, jobs, calls, more, tell)
+    else:
+        resolver = analysis.resolver_of(image, start, timeout) if start else Resolver(image, timeout)
+        resolver.presume = presume or resolver.presume
+        resolver.limit, resolver.patience, resolver.callee_patience, resolver.clock = limit, patience, callee_patience, Clock(stop_after)
+        if start and start.stale is None:
+            resolver.stale = resolver.results.keys() | resolver.sides.keys()
+            conditions |= bool(start.conditions)
+        found_before = remembered.by(resolver, entries)
+        with stopped_by_interrupt(resolver) if interrupt else contextlib.nullcontext(), progress.doing(lambda: f"{len(resolver.blocks)} blocks"):
+            resolver.go_on({}, jobs) if start else resolver.explore(entries)
+            resolver.finish(exact, conditions, jobs)
+        found_before.save()
+    file = analysis.found_by(resolver)
+    if start:
+        points.carry(start, file)
+        with resolver.in_time():
+            resolver.clock.check()
+            points.settle_presumed(resolver, file)
+        found_before.save()  # along the ways that are presumed, nearly all blocks do something else
+    file.made = made
+    file.stops("resolve", resolver.why_stopped())
+    return Resolved(file, resolver)
+
+
 def main(argv=None):
     parser = cli.parser("resolve", __doc__)
     parser.add_argument("driver", **cli.PROGRAM)
@@ -114,46 +157,18 @@ def main(argv=None):
     except (OSError, ValueError, pefile.PEFormatError) as error:
         print(f"cannot read {args.driver}: {error}", file=sys.stderr)
         return cli.BAD_INPUT
-    # The largest first, so that the last ones to finish are small.
-    sizes = image.functions()
-    entries = sorted(set(args.rva) | (set(sizes) if args.all else set()), key=lambda e: -sizes.get(e, 0))
+    entries = sorted({*args.rva, *(image.functions() if args.all else ())})
     if bool(entries) == bool(args.start):
         parser.error("give RVAs or --all, or --from alone")
-    options = {"exact": args.exact, "conditions": args.conditions, "patience": args.patience, "callee_patience": args.callee_patience}
-    if args.presume or args.presume_multi:
-        plugin.need("clang")
-        options["presume"] = {"bits": 32, "multi_bits": 26, "multi": args.presume_multi, "threads": max(1, (os.cpu_count() or 1) // args.jobs)}
-    start = None
-    if args.jobs > 1 and len(entries) > 1 or args.all or args.calls:
-        resolver = explore_all(args.driver, image, entries, args.timeout, args.limit, args.jobs, args.calls, {**options, "stop_after": args.stop_after})
-    else:
-        presume = options.pop("presume", None)
-        try:
-            start = JumpsFile.load(args.start, args.driver) if args.start else None
-            resolver = analysis.resolver_of(image, start, args.timeout) if start else Resolver(image, args.timeout, args.limit)
-        except (OSError, ValueError) as error:
-            print(error, file=sys.stderr)
-            return cli.BAD_INPUT
-        resolver.presume = presume or resolver.presume
-        resolver.limit, resolver.patience, resolver.callee_patience = args.limit, options.pop("patience"), options.pop("callee_patience")
-        resolver.clock = Clock(args.stop_after)
-        if start and start.stale is None:
-            resolver.stale = resolver.results.keys() | resolver.sides.keys()
-            options["conditions"] |= bool(start.conditions)
-        found_before = remembered.by(resolver, entries)
-        with stopped_by_interrupt(resolver), progress.doing(lambda: f"{len(resolver.blocks)} blocks"):
-            resolver.go_on({}, args.jobs) if start else resolver.explore(entries)
-            resolver.finish(**options, jobs=args.jobs)
-        found_before.save()
-    file = analysis.found_by(resolver)
-    if start:
-        points.carry(start, file)
-        with resolver.in_time():
-            resolver.clock.check()
-            points.settle_presumed(resolver, file)
-        found_before.save()  # along the ways that are presumed, nearly all blocks do something else
-    file.made = analysis.made(image, "resolve", analysis.chosen(parser, args, "driver", "rva", "output", "start", "quiet", "jobs"), *[start] * bool(start))
-    file.stops("resolve", resolver.why_stopped())
+    try:
+        start = JumpsFile.load(args.start, args.driver) if args.start else None
+    except (OSError, ValueError) as error:
+        print(error, file=sys.stderr)
+        return cli.BAD_INPUT
+    file, resolver = resolve(
+        image, entries, start, calls=args.calls, apart=args.all, exact=args.exact, conditions=args.conditions, presume=args.presume, presume_multi=args.presume_multi, timeout=args.timeout,
+        limit=args.limit, stop_after=args.stop_after, patience=args.patience, callee_patience=args.callee_patience, jobs=args.jobs, interrupt=True,
+        tell=lambda text: print(text, file=sys.stderr, flush=True), options=analysis.chosen(parser, args, "driver", "rva", "output", "start", "quiet", "jobs"))
     if args.output:
         file.save(args.output)
     jumps, calls = resolver.sites("jmp"), resolver.sites("call")

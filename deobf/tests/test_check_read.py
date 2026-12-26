@@ -80,7 +80,7 @@ piece: push r9
 """
     p = program(function("f", "push rbx\n sub rsp, 0x20\n mov rbx, rcx\n call piece\n mov [rbx], rax\n mov rcx, rax\n call g\n add rax, 3\n add rsp, 0x20\n pop rbx\n ret") + G + piece)
     jumps = p.file("f")
-    files = read.fetch(p.image, p.path, analysis.load(p.image, p.jumps), tmp_path / "pieces")
+    files = read.fetch(p.image, analysis.load(p.image, p.jumps), tmp_path / "pieces")
     assert files
     ends, bad = check_read.check(p.image, jumps, p.symbols["f"], 10, 1, tmp_path, pieces=files)
     assert not bad and ends["same"], (ends, bad)

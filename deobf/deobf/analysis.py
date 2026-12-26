@@ -1,9 +1,13 @@
 """What a Resolver found as a JumpsFile, and a Resolver that goes on from one without exploring again."""
 
+import contextlib
+import inspect
+import json
+import sys
 from pathlib import Path
 
 from . import store
-from .jumps import VERSION, JumpsFile, sha256
+from .jumps import VERSION, JumpsFile, sha256, write
 from .resolver import Block, Resolver
 from .semantics import Facts
 
@@ -14,13 +18,20 @@ def chosen(parser, args, *but):
     return {name: plain(value) for name, value in vars(args).items() if name not in but and value != parser.get_default(name)}
 
 
+def given(function, values):
+    """The options that a function was called with that are not as they are by default, for made(). values: its vars(), before others are
+    added. Those that say only how it is done, or that are no plain values, are not among them."""
+    options = [p for p in inspect.signature(function).parameters.values() if p.kind is p.KEYWORD_ONLY and p.name not in ("jobs", "interrupt")]
+    return {p.name: values[p.name] for p in options if values[p.name] != p.default and isinstance(values[p.name], (bool, int, float, str))}
+
+
 def made(image, command, options, *files):
     """What a file says of where it is from. files: those that it goes on from."""
     slots = image.imports.values()
     return {
         "program": {"name": Path(image.path).name, "sha256": sha256(image.path), "identity": image.identity, "import slots": len(slots), "with a name": sum(map(bool, slots))},
         "command": command, "options": options, "code": store.version(command), "stopped": {what: why for file in files for what, why in file.stopped.items()},
-        "from": [file.made and {key: file.made[key] for key in ("command", "options", "code", "stopped", "from")} for file in files],
+        "from": [file.made and {"hash": file.hash(), **{key: file.made[key] for key in ("command", "options", "code", "stopped", "from")}} for file in files],
     }
 
 
@@ -39,10 +50,6 @@ def found_by(resolver):
         "settled": {},
         "analysis": found,
     })
-
-
-def save(resolver, path):
-    found_by(resolver).save(path)
 
 
 def facts_from(value):
@@ -81,3 +88,51 @@ def resolver_of(image, file, timeout=500):
     resolver.partial = {point[0]: targets for point, (targets, status) in resolver.results.items() if status == "partial"}
     resolver.queue.clear()
     return resolver
+
+
+def comes_from(made, files):
+    """Whether a file was made of these, as "from" has them, by the code that there is now, also where there were others on the way."""
+    while made["from"] != files:
+        if len(made["from"]) != 1 or (made := made["from"][0]) is None or made["code"] != store.version(made["command"]):
+            return False
+    return True
+
+
+class Files:
+    """The JumpsFiles in a directory that take long to make. Each says what made it, of what: one of something else is made again."""
+
+    def __init__(self, directory, image):
+        directory.mkdir(parents=True, exist_ok=True)
+        self.directory, self.image, self.old, self.again = directory, image, 0, 0
+
+    def get(self, name, command, options, make, of=None, once=False):
+        """The JumpsFile of that name, or None if there is none. make: gives it, with these options of a command, or why there is none, which
+        is kept, too, or None for one that is not whole. of: the JumpsFile that it is made of. once: that it takes too long to make it here, so
+        that one that is there is used if it is of the same program."""
+        path, want, there = self.directory / name, made(self.image, command, options, *[of] * bool(of)), None
+        with contextlib.suppress(OSError, ValueError):
+            there = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(there, dict) or not there.keys() & {"analysis", "none"}:  # earlier versions wrote null for none
+            there = None
+        if there is not None and (known := there.get("made")) is not None:
+            same = known["program"]["identity"] == self.image.identity
+            whole = same and all(known[key] == want[key] for key in ("command", "options", "code")) and comes_from(known, want["from"])
+            if not whole and once and same:
+                self.old += 1
+            elif not whole:
+                self.again += 1
+                there = None
+        if there is None:
+            if once or (found := make(options=options, **options)) is None:
+                return None
+            if isinstance(found, str):
+                write(path, json.dumps({"none": found, "made": want}, indent=1))
+                return None
+            found.save(path)
+        return None if there and "none" in there else JumpsFile.load(path, self.image.path, self.directory)
+
+    def report(self):
+        if self.old:
+            print(f"{self.directory}: {self.old} files are of an earlier version of deobf, and are used as they are, as they take long to make: delete them to have them made again", file=sys.stderr)
+        if self.again:
+            print(f"{self.directory}: {self.again} files were of another program or version of deobf, and are made again", file=sys.stderr)

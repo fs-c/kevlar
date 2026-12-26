@@ -4,7 +4,6 @@ import collections
 import contextlib
 import heapq
 import os
-import sys
 import time
 from concurrent.futures import FIRST_COMPLETED, wait
 
@@ -49,7 +48,7 @@ class Clock:
 
     def __init__(self, seconds=None, outer=None):
         """outer: another Clock, which stops this one too."""
-        self.seconds, self.outer = seconds or None, outer
+        self.seconds, self.outer = seconds, outer
         self.began, self.process, self.before, self.used = worked(), os.getpid(), 0, 0
 
     def left(self):
@@ -1834,10 +1833,10 @@ def explore_one(arguments):
     return entry, resolver.found(), OutOfTime if resolver.out_of_time else None
 
 
-def explore_all(path, image, entries, timeout, limit, jobs, follow_calls, options):
+def explore_all(image, entries, timeout, limit, jobs, follow_calls, options, tell):
     """Explores from each entry on its own, in jobs processes, and merges what was found.
 
-    Code that several entries reach is looked at once for each of them.
+    Code that several entries reach is looked at once for each of them. tell: called with a line of text for each that is done.
     """
     resolver = Resolver(image, timeout, limit, presume=options.get("presume"))
     done, todo, started, lost = set(), list(entries), time.time(), 0
@@ -1848,7 +1847,7 @@ def explore_all(path, image, entries, timeout, limit, jobs, follow_calls, option
                 entry = todo.pop(0)  # in the order given
                 if entry not in done:
                     done.add(entry)
-                    future = workers.submit(pool, explore_one, (path, timeout, limit, options, entry))
+                    future = workers.submit(pool, explore_one, (image.path, timeout, limit, options, entry))
                     running.add(future)
                     entry_of_future[future] = entry
             finished, running = wait(running, return_when=FIRST_COMPLETED)
@@ -1860,16 +1859,15 @@ def explore_all(path, image, entries, timeout, limit, jobs, follow_calls, option
                 entry, found, error = result
                 if error is OutOfTime:
                     resolver.stopped["time"] = "the time ran out"
-                    print(f"{entry:#x} stopped after {options['stop_after']:.0f} s", file=sys.stderr, flush=True)
+                    tell(f"{entry:#x} stopped after {options['stop_after']:.0f} s")
                 elif error:
                     resolver.failed[entry] = error
-                    print(f"{entry:#x} failed: {error}", file=sys.stderr, flush=True)
+                    tell(f"{entry:#x} failed: {error}")
                     continue
                 resolver.merge(found)
                 if follow_calls:
                     todo += [c for c in found["calls"] if c not in done and image.is_code(c)]
-                print(f"{len(done) - len(running)} of {len(done) + len(todo)} entries, "
-                      f"{len(resolver.blocks)} blocks, {time.time() - started:.0f}s", file=sys.stderr, flush=True)
+                tell(f"{len(done) - len(running)} of {len(done) + len(todo)} entries, {len(resolver.blocks)} blocks, {time.time() - started:.0f}s")
     if lost:
         workers.tell(lost, len(done), "entries")
     return resolver

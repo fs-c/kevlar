@@ -597,31 +597,25 @@ def settle_presumed(resolver, file):
             file.settled[point[0]] = Settled(targets, "presumed")
 
 
-def main(argv=None):
-    parser = cli.parser("points", __doc__)
-    parser.add_argument("driver", **cli.PROGRAM)
-    parser.add_argument("jumps", **cli.JUMPS)
-    parser.add_argument("--bits", type=int, default=32, metavar="N", help="search numbers of up to N bits, and down to -2^N, for a conjunct of one input (default: %(default)s)")
-    parser.add_argument("--multi-bits", type=int, default=26, metavar="N", help="as --bits, for all inputs of a conjunct of several together (default: %(default)s)")
-    parser.add_argument("--multi", action="store_true", help="also presume through conjuncts of several inputs")
-    parser.add_argument("--stop-after", type=float, metavar="S", help="look at branches and search for S seconds of processor time at most, of all threads together; what is not done then stays two-way")
-    parser.add_argument("--callee-patience", type=float, metavar="S", help="as for resolve")
-    parser.add_argument("--jobs", **cli.JOBS)
-    parser.add_argument("-o", "--output", **cli.out("where to write JUMPS with what it presumes"))
-    args = parser.parse_args(argv)
-    try:
-        image, jumps = Image(args.driver), JumpsFile.load(args.jumps, args.driver)
-        resolver = analysis.resolver_of(image, jumps)
-    except (OSError, ValueError, pefile.PEFormatError) as error:
-        print(error, file=sys.stderr)
-        return cli.BAD_INPUT
+Presumed = collections.namedtuple("Presumed", "file lines counts looked_at searched skipped unfinished")
+
+
+def presume(image, file, *, bits=32, multi_bits=26, multi=False, stop_after=None, callee_patience=None, jobs=1, tell=None, options=None):
+    """Searches for the inputs of the conditions in a JumpsFile. The options are those of the command, tell and options as for resolve().
+
+    Gives a JumpsFile with what it presumes; {leader: a line on what was found of its condition}; a Counter of these; how many branches and
+    jumps it looked at, and for how many distinct conjuncts it searched; a Counter of what it did not search, by why; and
+    what was not finished, as a sentence, or None."""
+    new = file.copy()
+    new.made = analysis.made(image, "points", analysis.given(presume, vars()) if options is None else options, file)
     plugin.need("clang")
+    tell, resolver = tell or (lambda text: None), analysis.resolver_of(image, file)
     leaders = sorted(set(l for l, s in resolver.sides.items() if len(s) > 1) | set(resolver.two_way()))
-    resolver.clock, resolver.callee_patience = Clock(args.stop_after), args.callee_patience
+    resolver.clock, resolver.callee_patience = Clock(stop_after), callee_patience
     found_before = remembered.by(resolver)
     examined, late = {}, collections.Counter()
     with progress.doing(f"looking at {len(leaders)} two-way branches and jumps"):
-        looked_at = parallel_map(examine_in_time, resolver, leaders, args.jobs)
+        looked_at = parallel_map(examine_in_time, resolver, leaders, jobs)
     for leader, result in zip(leaders, looked_at):
         found, given_up = (Killed, ()) if result is Killed else result
         resolver.given_up.update(given_up)
@@ -632,16 +626,13 @@ def main(argv=None):
     for leader, found in examined.items():
         for c in (found or {}).get("conjuncts", []):
             if "c" in c:
-                c["domain"] = domains(c["widths"], args.bits if len(c["widths"]) == 1 else args.multi_bits)
+                c["domain"] = domains(c["widths"], bits if len(c["widths"]) == 1 else multi_bits)
                 c["key"] = (c["c"], c["target"], c["result_width"])
                 if c["domain"] is not None:
                     distinct.setdefault(c["key"], c)
-    keys = sorted(distinct, key=lambda k: len(k[0])) if args.stop_after else list(distinct)  # the quick ones first
-    try:
-        hits = search([distinct[k] for k in keys], max(args.jobs, 1), resolver.clock)
-    except BuildError as error:
-        print(error, file=sys.stderr)
-        return cli.INTERNAL
+    keys = sorted(distinct, key=lambda k: len(k[0])) if stop_after else list(distinct)  # the quick ones first
+    tell(f"looked at {len(leaders)} branches and jumps: {len(keys)} distinct parts of conditions to search")
+    hits = search([distinct[k] for k in keys], max(jobs, 1), resolver.clock)
     found_for = {k: found for k, found in zip(keys, hits) if found is not None}
     late["conjuncts"] = len(keys) - len(found_for)
     lines, never_goes, counts = {}, {}, collections.Counter()  # never_goes: leader: (found, conjunct)
@@ -658,7 +649,7 @@ def main(argv=None):
             xs = found_for[c["key"]]
             show = (lambda t: hex(t[0])) if len(c["inputs"]) == 1 else (lambda t: "(" + ", ".join(hex(x) for x in t) + ")")
             text = " ".join(show(t) for t in xs[:6]) + (" ..." if len(xs) > 6 else "") if xs else "one for each value of the others" if c["relates"] else "none" if c["meant"] is None else f"{c['meant']:#x}, which is no random number"
-            if xs and c["hash"] and c["free_bits"] <= args.bits + 8:
+            if xs and c["hash"] and c["free_bits"] <= bits + 8:
                 # A hash of so few bits matches some values in the domain by chance.
                 text += f" (compares {c['free_bits']} bits: may be chance)"
             described.append(f"{', '.join(c['inputs'])}: {text}")
@@ -670,7 +661,7 @@ def main(argv=None):
         # The evidence is weaker when every conjunct without values has several inputs: the
         # values searched are a smaller part of each. Only --multi presumes through those.
         never.sort(key=lambda c: len(c["inputs"]))
-        if never and len(never[0]["inputs"]) > 1 and not args.multi:
+        if never and len(never[0]["inputs"]) > 1 and not multi:
             lines[leader] = f"may never go to {found['goes']:#x} (several inputs; --multi presumes it): {'; '.join(described)}"
             counts["left two-way: only conjuncts of several inputs have no values"] += 1
         elif never:
@@ -691,15 +682,8 @@ def main(argv=None):
         if any(other not in never_goes or never_goes[other][0]["other"] != found["other"] for other in sharing):
             lines[leader] += f" (only this block: {len(sharing) - 1} others end with the same jump)"
             counts["of them in blocks that share their jump"] += 1
-        jumps.presumed[leader] = {"kind": found["kind"], "never": found["goes"], "keep": found["other"], "inputs": c["inputs"],
-                                  "target": hex(c["target"]), "searched": describe(c["domain"], c["widths"])}
-    for leader, line in sorted(lines.items()):
-        print(f"{leader:#x}: {line}")
-    unfinished = f"{' and '.join(f'{n} {what}' for what, n in late.items() if n)} were not looked at" if any(late.values()) else None
-    if unfinished:
-        print(f"not finished: {unfinished}, and stay as they are", file=sys.stderr)
-    print(f"{len(examined)} two-way branches and jumps, {len(found_for)} distinct conjuncts searched, 2^{args.bits + 1} "
-          f"values each, 2^{args.multi_bits + 1} for several inputs: {dict(counts)}", file=sys.stderr)
+        new.presumed[leader] = {"kind": found["kind"], "never": found["goes"], "keep": found["other"], "inputs": c["inputs"],
+                                "target": hex(c["target"]), "searched": describe(c["domain"], c["widths"])}
     skipped = collections.Counter({"branches and jumps, as their condition is not known": sum(not found for found in examined.values()) - late["branches and jumps"]})
     for c in (c for found in examined.values() if found for c in found["conjuncts"]):
         if "c" not in c:
@@ -707,16 +691,49 @@ def main(argv=None):
         elif c["domain"] is None:
             skipped["parts of conditions, with too many inputs for --multi-bits"] += 1
     skipped["computed jumps, as they are open"] = sum(status not in DONE and len(targets) != 2 for targets, status in resolver.jump_results().values())
-    if any(skipped.values()):
-        print(f"not searched: {', '.join(f'{n} {what}' for what, n in skipped.items() if n)}", file=sys.stderr)
-    if resolver.given_up:
-        print(f"{len(resolver.given_up)} callees took too long to look at, and are taken to follow the calling convention: {' '.join(map(hex, sorted(resolver.given_up)))}", file=sys.stderr)
+    unfinished = " and ".join(f"{n} {what}" for what, n in late.items() if n)
+    unfinished = f"{unfinished} were not looked at" if unfinished else None
+    resolver.clock = Clock()
+    settle_presumed(resolver, new)
+    found_before.save()
+    new.given_up = set(resolver.given_up)
+    new.stops("points", unfinished)
+    return Presumed(new, lines, counts, len(examined), len(found_for), skipped, unfinished)
+
+
+def main(argv=None):
+    parser = cli.parser("points", __doc__)
+    parser.add_argument("driver", **cli.PROGRAM)
+    parser.add_argument("jumps", **cli.JUMPS)
+    parser.add_argument("--bits", type=int, default=32, metavar="N", help="search numbers of up to N bits, and down to -2^N, for a conjunct of one input (default: %(default)s)")
+    parser.add_argument("--multi-bits", type=int, default=26, metavar="N", help="as --bits, for all inputs of a conjunct of several together (default: %(default)s)")
+    parser.add_argument("--multi", action="store_true", help="also presume through conjuncts of several inputs")
+    parser.add_argument("--stop-after", type=float, metavar="S", help="look at branches and search for S seconds of processor time at most, of all threads together; what is not done then stays two-way")
+    parser.add_argument("--callee-patience", type=float, metavar="S", help="as for resolve")
+    parser.add_argument("--jobs", **cli.JOBS)
+    parser.add_argument("-o", "--output", **cli.out("where to write JUMPS with what it presumes"))
+    args = parser.parse_args(argv)
+    try:
+        image, jumps = Image(args.driver), JumpsFile.load(args.jumps, args.driver)
+    except (OSError, ValueError, pefile.PEFormatError) as error:
+        print(error, file=sys.stderr)
+        return cli.BAD_INPUT
+    options = analysis.chosen(parser, args, "driver", "jumps", "output", "jobs")
+    try:
+        found = presume(image, jumps, bits=args.bits, multi_bits=args.multi_bits, multi=args.multi, stop_after=args.stop_after, callee_patience=args.callee_patience, jobs=args.jobs, options=options)
+    except BuildError as error:
+        print(error, file=sys.stderr)
+        return cli.INTERNAL
+    for leader, line in sorted(found.lines.items()):
+        print(f"{leader:#x}: {line}")
+    if found.unfinished:
+        print(f"not finished: {found.unfinished}, and stay as they are", file=sys.stderr)
+    print(f"{found.looked_at} two-way branches and jumps, {found.searched} distinct conjuncts searched, 2^{args.bits + 1} "
+          f"values each, 2^{args.multi_bits + 1} for several inputs: {dict(found.counts)}", file=sys.stderr)
+    if any(found.skipped.values()):
+        print(f"not searched: {', '.join(f'{n} {what}' for what, n in found.skipped.items() if n)}", file=sys.stderr)
+    if found.file.given_up:
+        print(f"{len(found.file.given_up)} callees took too long to look at, and are taken to follow the calling convention: {' '.join(map(hex, sorted(found.file.given_up)))}", file=sys.stderr)
     if args.output:
-        resolver.clock = Clock()
-        settle_presumed(resolver, jumps)
-        found_before.save()
-        jumps.given_up = set(resolver.given_up)
-        jumps.made = analysis.made(image, "points", analysis.chosen(parser, args, "driver", "jumps", "output", "jobs"), jumps)
-        jumps.stops("points", unfinished)
-        jumps.save(args.output)
-    return cli.INCOMPLETE if any(late.values()) else cli.DONE
+        found.file.save(args.output)
+    return cli.INCOMPLETE if found.unfinished else cli.DONE

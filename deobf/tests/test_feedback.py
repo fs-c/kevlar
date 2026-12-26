@@ -38,8 +38,13 @@ def to_add(path, *runs):
     return feedback.to_add(file.jumps(), file.blocks.values(), runs)
 
 
+def add(p, path, found, called=None, basis=None):
+    """Writes the file with more that feedback found."""
+    feedback.add(p.image, JumpsFile.load(path), found, called, basis)[0].save(path)
+
+
 def looked(p, name, names):
-    return feedback.look_reading(p.image, p.directory / f"{name}.json", p.symbols[name], {p.symbols[at]: text for at, text in names.items()})
+    return feedback.look_reading(p.image, p.file(name), p.symbols[name], {p.symbols[at]: text for at, text in names.items()})
 
 
 def test_a_jump_that_is_a_call(program):
@@ -47,7 +52,7 @@ def test_a_jump_that_is_a_call(program):
     p.resolve("f")
     left, _, failed, called, _ = looked(p, "f", {"there": "Report"})
     assert not failed and called == {p.symbols["site"]: (None, p.symbols["back"])}
-    feedback.go_on(p.image, p.directory / "f.json", {}, p.directory / "f.json", 1, called)
+    add(p, p.directory / "f.json", {}, called)
     resolver = analysis.load(p.image, p.directory / "f.json")
     assert p.symbols["back"] in resolver.blocks
     text = p.shown("f", {"there": "Report"})
@@ -68,7 +73,7 @@ def test_a_jump_to_what_a_call_gave_is_a_call(program, decode):
     p.resolve("f")
     left, _, failed, called, _ = looked(p, "f", {})
     assert not failed and called == {p.symbols["site"]: (None, p.symbols["back"])} and left == {p.symbols["site"]: set()}
-    feedback.go_on(p.image, p.directory / "f.json", {}, p.directory / "f.json", 1, called)
+    add(p, p.directory / "f.json", {}, called)
     assert "+ 3;" in p.shown("f")
 
 
@@ -126,7 +131,7 @@ def test_what_was_found_is_kept_in_the_file(program):
     p = program(function("f", HIDDEN) + ".data\nthere: .quad 0\n")
     p.resolve("f")
     path = p.directory / "f.json"
-    feedback.go_on(p.image, path, {}, path, 1, {p.symbols["site"]: (None, p.symbols["back"])})
+    add(p, path, {}, {p.symbols["site"]: (None, p.symbols["back"])})
     assert [None, p.symbols["back"]] in [call for _, call in json.loads(path.read_text(encoding="utf-8"))["analysis"]["tailcalls"]]
 
 
@@ -483,7 +488,7 @@ def test_a_call_that_a_run_showed_in_a_piece_of_the_function(program):
     assert to_add(path, feedback.seen_in(p.directory / "run")) == ({}, {p.symbols["site"]: (None, p.symbols["after"])}, {})
     feedback.main(["--ran", str(p.directory / "run"), "--rounds", "0", "-o", str(out), str(p.path), str(path), hex(p.symbols["f"])])
     data = json.loads(out.read_text())
-    assert p.symbols["back"] in data["leaders"] and not feedback.still_open(p.image, out, p.symbols["f"])
+    assert p.symbols["back"] in data["leaders"] and not feedback.still_open(p.image, JumpsFile.load(out), p.symbols["f"])
 
 
 PIECE = function("f", "push rbx\n sub rsp, 0x20\n call piece\nafter: jmp r8\n int3\nlast: add rsp, 0x20\n pop rbx\n ret") + function("piece", "lea r8, [rip + last]\n mov rsp, [rip + kept]\n test ecx, ecx\n je leave\n mov eax, 1\nleave: ret") + """
@@ -562,7 +567,7 @@ def test_a_call_that_is_not_proven_is_checked(program, basis):
     p = program(CALLED)
     p.resolve("f")
     path, site = p.directory / "f.json", p.symbols["site"]
-    feedback.go_on(p.image, path, {}, path, 1, {site: (p.symbols["g"], p.symbols["back"])}, basis={site: basis})
+    add(p, path, {}, {site: (p.symbols["g"], p.symbols["back"])}, basis={site: basis})
     assert json.loads(path.read_text())["jumps"][hex(site)] == {"targets": [p.symbols["g"]], "status": "call", "basis": basis}
     goes = lambda callee, back: p.runs_as_lifted("f", arguments=lambda rng: {"r8": p.image.base + p.symbols[callee], "r9": p.image.base + p.symbols[back]})
     assert goes("g", "back") == ([], 6)
@@ -577,7 +582,7 @@ def test_a_call_of_a_function_outside_is_checked(program):
     p = program(CALLED)
     p.resolve("f")
     path, site = p.directory / "f.json", p.symbols["site"]
-    feedback.go_on(p.image, path, {}, path, 1, {site: (None, p.symbols["back"])}, basis={site: "ran"})
+    add(p, path, {}, {site: (None, p.symbols["back"])}, basis={site: "ran"})
     for r8, end in (p.symbols["g"], "assumption_failed"), (len(p.image.data), "call_indirect"):
         differs, _ = p.runs_as_lifted("f", arguments=lambda rng: {"r8": p.image.base + r8, "r9": p.image.base + p.symbols["back"]})
         assert all(text.endswith(f"in {end}") for text in differs), differs
@@ -605,7 +610,7 @@ def test_a_call_of_a_file_from_before_is_checked(program):
     p = program(CALLED)
     p.resolve("f")
     path, site = p.directory / "f.json", p.symbols["site"]
-    feedback.go_on(p.image, path, {}, path, 1, {site: (None, p.symbols["back"])}, basis={site: "ran"})
+    add(p, path, {}, {site: (None, p.symbols["back"])}, basis={site: "ran"})
 
     def change(data):
         data["analysis"]["results"] = [[point, [targets, "proven" if status == "call" else status]] for point, (targets, status) in data["analysis"]["results"]]
@@ -623,7 +628,7 @@ def test_a_jump_that_leaves_the_function_is_not_open(program, capsys):
     file = JumpsFile.load(path)
     leader, = (leader for leader in file.blocks if file.blocks[leader].kind == "jump")
     assert file.end(leader) == ([], "pointer") and not file.is_open(leader)
-    assert feedback.still_open(p.image, path, p.symbols["f"]) == []
+    assert feedback.still_open(p.image, JumpsFile.load(path), p.symbols["f"]) == []
 
 
 def test_all_blocks_that_end_with_a_jump_get_its_targets(program):
@@ -631,7 +636,7 @@ def test_all_blocks_that_end_with_a_jump_get_its_targets(program):
     p = program(function("f", "test r9d, r9d\n je 1f\n mov r8d, 1\n mov rax, [rcx]\n add rax, [rdx]\n jmp site\n1: mov r8d, 2\n mov rax, [rdx]\n add rax, [rcx]\nsite: jmp rax\none: mov eax, r8d\n ret"))
     p.resolve("f")
     path = p.directory / "f.json"
-    feedback.go_on(p.image, path, {p.symbols["site"]: [p.symbols["one"]]}, path, 1)
+    add(p, path, {p.symbols["site"]: [p.symbols["one"]]})
     file = JumpsFile.load(path)
     assert [file.results[file.ends[leader]] for leader in file.at[p.symbols["site"]]] == [Jump([p.symbols["one"]], "partial")] * 2
 
@@ -642,7 +647,7 @@ def test_only_jumps_of_the_function_that_was_looked_at_are_closed(program):
     p = program(function("f", "mov eax, 1\n ret") + function("g", some.format("there")))
     found, path = resolver.Resolver(p.image, 500), p.directory / "f.json"
     found.explore([p.symbols["f"], p.symbols["g"]])
-    analysis.save(found, path)
+    analysis.found_by(found).save(path)
     assert feedback.main(["--rounds", "1", "-o", str(path), str(p.path), str(path), hex(p.symbols["f"])]) == 0
     assert JumpsFile.load(path).jumps()[p.symbols["at_there"]] == Jump([p.symbols["there"]], "partial")
 
@@ -721,11 +726,11 @@ def test_an_open_jump_is_tried(program, monkeypatch, capsys, more, found):
     p.resolve("f", timeout=50)
     path, out = p.directory / "f.json", p.directory / "out.json"
     site, common = p.symbols["site"], ["--rounds", "0", "-o", str(out), str(p.path), str(path), hex(p.symbols["f"])]
-    assert feedback.still_open(p.image, path, p.symbols["f"]) == [site]
+    assert feedback.still_open(p.image, JumpsFile.load(path), p.symbols["f"]) == [site]
     assert feedback.main(["--try", "40", "--stop-after", "2", *common]) == cli.INCOMPLETE
     data = json.loads(out.read_text())
     if not found:
-        assert feedback.still_open(p.image, out, p.symbols["f"]) == [site] and "tried" not in capsys.readouterr().out
+        assert feedback.still_open(p.image, JumpsFile.load(out), p.symbols["f"]) == [site] and "tried" not in capsys.readouterr().out
         return
     assert data["jumps"][hex(site)] == {"targets": sorted([p.symbols["one"], p.symbols["two"]]), "status": "partial", "basis": "tried"}  # it can still go elsewhere
     assert {p.symbols["one"], p.symbols["two"]} <= {int(leader, 16) if isinstance(leader, str) else leader for leader in data["leaders"]}
