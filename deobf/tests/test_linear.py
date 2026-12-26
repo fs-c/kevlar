@@ -74,6 +74,16 @@ def test_a_definition_that_changes_is_looked_at_again():
     assert expressions.order("%new") == (("%new",), ("%a",))
 
 
+def test_an_input_has_the_bits_of_its_type():
+    """Of a flag that a call left, and what is read from a clock, numbers of 64 bits were tried."""
+    lines = ["  %flag = tail call i1 @left_by_call.i1(i64 1, i64 2)", "  %byte = freeze i8 %x", "  %tick = load volatile i32, ptr %p, align 4", "  %few = call i64 @llvm.umin.i64(i64 %a, i64 9)",
+             "  %m = phi i64 [ %few, %one ], [ 3, %two ]", "  %wide = zext i8 %byte to i64", "  %always = icmp ult i64 %wide, 256", "  %either = select i1 %flag, i64 5, i64 7"]
+    expressions = linear.Expressions(lines, lambda v: True)
+    assert [expressions.width(v) for v in ("%flag", "%byte", "%tick", "%m")] == [1, 8, 32, 4]
+    assert expressions.outcomes("%always") == {1}
+    assert tables.Conditions(lines).atoms["%either"] == {"%flag"}
+
+
 def test_the_smallest_tree_gives_the_table():
     def at(node, values):
         return node if not isinstance(node, tuple) else at(node[1] if values[node[0]] else node[2], values)

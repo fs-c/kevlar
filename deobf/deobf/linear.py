@@ -224,12 +224,12 @@ class Expressions:
             return min(e.bits, e.wide)
         if e.op == "phi" and e.bits:
             return max(self.width_of_way(w, e.bits) for w in e.args)
-        return e.bits if e.op == "icmp" or e.op == "load" and not e.flags and e.bits else 64
+        return e.bits or 64
 
     def width_of_way(self, w, n):
         """The bits that what comes into a phi of n bits may have set."""
         e, most = self.definitions[w], w
-        if e.op == "and" or e.op == "umin" and e.text.startswith("tail "):
+        if e.op in ("and", "umin"):
             most = e.args[1]
         return max(int(most).bit_length(), 1) if most.isdigit() else e.wide if e.op == "zext" else n
 

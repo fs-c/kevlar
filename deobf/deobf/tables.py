@@ -46,7 +46,7 @@ class Conditions:
     def of(self, v, parsed, operands):
         if parsed is None:
             e = self.definitions[v]
-            if e.bits != 1 or e.op not in ("phi", "freeze", "load", "call") or e.flags or e.text.startswith("tail "):
+            if e.bits != 1 or e.op not in ("phi", "freeze", "load", "call"):
                 return None
             self.simple[v] = 0, 1
             return frozenset({v})
