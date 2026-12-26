@@ -450,9 +450,12 @@ bool User::AllEnded() {
         bool TooLong = false;
     };
     static auto& Waits = *new std::map<Process*, Wait>; // called by the main thread only
+    std::set<uint64_t> Running;                         // the processes that threads run in; the last one still does once it ended
+    for (auto Thread : UnicornThread::List())
+        if (Thread->User && Thread->Running) Running.insert(Thread->ProcessId);
     bool Result = true;
     for (auto P : Processes()) {
-        if (P->Ended) continue;
+        if (P->Ended && !Running.contains(P->Pid)) continue;
         if (!P->Ending) {
             Result = false;
             continue;
@@ -461,7 +464,7 @@ bool User::AllEnded() {
         if (W.TooLong) continue;
         W.TooLong = Clock::now() - W.Since > std::chrono::seconds(10);
         if (W.TooLong) Logger::Log("{YEL}The threads of %s do not end{RESET}\n", P->Program->Name.c_str());
-        else End(*P, P->ExitCode);
+        else if (!P->Ended) End(*P, P->ExitCode);
         Result &= W.TooLong;
     }
     return Result;

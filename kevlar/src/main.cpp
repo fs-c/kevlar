@@ -204,12 +204,13 @@ static Summary::Result RunGuest(const Options& Options, std::vector<Scenario::St
             }
             Started = true;
         }
+        auto Threads = UnicornThread::Count();
+        bool Active = !*Entered || StartingPrograms || Threads.Running || TimerManager::PendingDpcs() || !Scenario::Finished() || Apcs::Delivering();
+        // After that, as a program that ends in between was active.
         if (Started && !Options.Programs.empty() && !StartingPrograms && User::AllEnded()) {
             Result.End = "exit";
             break;
         }
-        auto Threads = UnicornThread::Count();
-        bool Active = !*Entered || StartingPrograms || Threads.Running || TimerManager::PendingDpcs() || !Scenario::Finished() || Apcs::Delivering();
         if (Active) LastActive = Clock::now();
         if (!Active && SecondsSince(LastActive) >= Options.LingerSeconds) {
             const char* Who = Options.Drivers.size() > 1 ? "The drivers are" : "The driver is";
