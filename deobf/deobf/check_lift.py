@@ -31,7 +31,6 @@ with 4 if there are no units, or if the original code of all of them faulted eve
 """
 
 import collections
-import json
 import random
 import re
 import struct
@@ -47,7 +46,7 @@ from unicorn import x86_const as ux
 
 from . import analysis, cli, lift, plugin, semantics, workers
 from .image import Image, byte_range
-from .resolver import Resolver
+from .jumps import JumpsFile
 from .semantics import FLAGS, GENERAL, IMPORTS, UNDEFINED_FLAGS, XMM
 
 TOOLS = ("opt", "clang", "ld.lld", "llvm-nm")  # what this and the other checks of lifted code run
@@ -598,11 +597,8 @@ def main(argv=None):
     parser.add_argument("--keep", type=Path, help="write the units and builds to this directory")
     args = parser.parse_args(argv)
     try:
-        image = Image(args.driver)
-        jumps = json.loads(args.jumps.read_text(encoding="utf-8"))
-        # The facts at the start of each block, which conditions need, are only in files that
-        # resolve wrote since they have a version.
-        resolver = analysis.load(image, args.jumps) if "version" in jumps else Resolver(image, 500, propagate=False)
+        image, jumps = Image(args.driver), JumpsFile.load(args.jumps)
+        resolver = analysis.resolver_of(image, jumps)
     except (OSError, ValueError, pefile.PEFormatError) as error:
         print(error, file=sys.stderr)
         return cli.BAD_INPUT
@@ -610,7 +606,7 @@ def main(argv=None):
     function = lift.Function(image, resolver, jumps, args.rva)
     units, skipped = {}, collections.Counter()  # symbol: leader, IR, instructions, declarations
     for leader in function.blocks():
-        for decided in (False, True) if hex(leader) in jumps.get("conditions", {}) else (False,):
+        for decided in (False, True) if leader in jumps.conditions else (False,):
             try:
                 ir, ran, declared = function.unit(leader, decided)
             except lift.LiftError as error:

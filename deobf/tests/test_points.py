@@ -3,12 +3,14 @@
 import json
 import math
 import random
+import re
 
 import pytest
 
 from support import function
 
-from deobf import cli, points, predicates
+from deobf import analysis, cli, feedback, lift, points, predicates, read
+from deobf.jumps import JumpsFile
 from deobf.resolver import Clock
 
 MASK = predicates.mask(64)
@@ -203,3 +205,72 @@ def test_points_gives_up_callees_that_take_too_long(program, tmp_path, capsys, j
         assert ("1 callees took too long to look at" in capsys.readouterr().err) == bool(given_up)
         data = json.loads(out.read_text(encoding="utf-8"))
         assert data.get("given_up", []) == given_up and data["presumed_blocks"]
+
+
+NEVER = hashed(0x9EA0EA4650820D07)  # a number of code that is presumed to never fit
+
+
+def presumed(p, name="f"):
+    """The file that points writes of a function."""
+    p.resolve(name)
+    out = p.directory / "points.json"
+    assert points.main(["--bits", "20", "-o", str(out), str(p.path), str(p.jumps)]) == 0
+    return out
+
+
+def went(p, path, **sites):
+    """What feedback makes of a file and a run that went from labels to others."""
+    run, out = p.directory / "run.json", p.directory / "went.json"
+    run.write_text(json.dumps({"kind": "deobf trace", "targets": {hex(p.symbols[at]): {hex(p.symbols[to]): 1} for at, to in sites.items()}, "returned": {}, "functions": {}, "sides": {}}))
+    feedback.main(["--ran", str(run), "--rounds", "0", "-o", str(out), str(p.path), str(path), hex(p.symbols["f"])])
+    return out
+
+
+def as_before(path, site, keep):
+    """The file as it was written before results were kept by block: what is presumed of one is the jump's."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    del data["settled"]
+    data["presumed"] = {site: {"leaders": [leader], **how, "never": 0} for leader, how in data["presumed"].items()}
+    if site in data["jumps"]:
+        data["jumps"][site]["targets"] = [keep]
+    else:
+        data["one_way"][site] = keep
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
+def ends(p, path, *labels):
+    """{label: the last lines of the block that begins there} in the checked lift of f."""
+    file = JumpsFile.load(path)
+    ir = lift.Function(p.image, analysis.resolver_of(p.image, file), file, p.symbols["f"]).lift()
+    return {label: re.search(rf"^b_{p.symbols[label]:x}:$(.*?)(?=^\w|^}})", ir, re.M | re.S)[1] for label in labels}
+
+
+BRANCH = "site: je 2f\n xor eax, eax\n ret\n2: mov eax, 1\n ret"
+COMPUTED = "lea rax, [rip + 1f]\n lea r10, [rip + 2f]\n cmove rax, r10\nsite: jmp rax\n1: xor eax, eax\n ret\n2: mov eax, 1\n ret"
+
+
+@pytest.mark.parametrize("end", [BRANCH, COMPUTED], ids=["branch", "computed"])
+@pytest.mark.parametrize("before", [False, True], ids=["now", "before"])
+def test_a_presumption_is_of_one_block(program, capsys, end, before):
+    """A block can end with the same branch as one that points presumed to go one way. feedback found such a block
+    later, and it was lifted as if this was proven of it."""
+    p = program(function("f", f"test r9d, r9d\n je 1f\n mov rax, [rcx]\n add rax, [rdx]\nopen: jmp rax\n1:\nfirst: mov rax, r8\n {HASHED}\n mov r11, {NEVER}\nmid: cmp rax, r11\n {end}"))
+    path = went(p, presumed(p), open="mid")
+    if before:
+        as_before(path, hex(p.symbols["site"]), JumpsFile.load(path).presumed[p.symbols["first"]]["keep"])
+    file = JumpsFile.load(path)
+    assert file.presumed.keys() == {p.symbols["first"]} and p.symbols["mid"] in file.blocks
+    assert p.symbols["site"] not in file.one_way() and len(file.jumps().get(p.symbols["site"], ([1, 2],))[0]) == 2
+    lifted = ends(p, path, "first", "mid")
+    assert "presumed_" in lifted["first"] and lifted["mid"].count("label %b_") == 2 and "presumed_" not in lifted["mid"]
+    assert read.read(p.image, file, p.symbols["f"], {})[1].count("ret i64") == 1
+
+
+def test_a_block_that_goes_the_way_that_another_is_presumed_not_to(program):
+    """It was lifted to go where the other one does."""
+    p = program(function("f", f"mov r11, {NEVER}\n mov rax, r11\n test r9d, r9d\n je mid\nfirst: mov rax, r8\n {HASHED}\n mov r11, {NEVER}\nmid: cmp rax, r11\n {BRANCH}"))
+    path = presumed(p)
+    assert JumpsFile.load(path).presumed.keys() == {p.symbols["first"]}
+    p.file = lambda name: JumpsFile.load(path)
+    differs, ran = p.runs_as_lifted("f", arguments=lambda rng: {"r9": 0})
+    assert ran and not differs

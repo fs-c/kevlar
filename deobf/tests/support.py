@@ -15,6 +15,7 @@ from unicorn import x86_const as ux
 
 from deobf import analysis, check_lift, lift, locals, read, searched, show
 from deobf.image import Image
+from deobf.jumps import JumpsFile
 from deobf.resolver import Resolver, is_chunk_call
 
 searched.BITS, searched.SEVERAL = 20, 18  # the values that the functions here compare with are small
@@ -63,6 +64,13 @@ class Program:
         analysis.save(resolver, self.jumps)
         return json.loads(self.jumps.read_text(encoding="utf-8"))
 
+    def file(self, name):
+        """The JumpsFile of a function, from what resolve() found for it, or finds now."""
+        path = self.directory / f"{name}.json"
+        if not path.exists():
+            self.resolve(name)
+        return JumpsFile.load(path)
+
     def label(self, rva):
         return next((name for name, at in self.symbols.items() if at == rva), hex(rva))
 
@@ -80,24 +88,17 @@ class Program:
         return code, out.getvalue()
 
     def lifted(self, name, own_frame=False):
-        """The IR of a function, from what resolve() found for it, or finds now."""
-        path = self.directory / f"{name}.json"
-        if not path.exists():
-            self.resolve(name)
-        jumps = json.loads(path.read_text(encoding="utf-8"))
-        function = lift.Function(self.image, analysis.load(self.image, path), jumps, self.symbols[name])
+        """The IR of a function."""
+        jumps = self.file(name)
+        function = lift.Function(self.image, analysis.resolver_of(self.image, jumps), jumps, self.symbols[name])
         ir = function.lift(own_frame=own_frame)
         assert not function.failed, f"blocks that were not lifted: {function.failed}"
         return ir
 
     def read(self, name, names=None):
-        """The IR of a function for reading, from what resolve() found for it, or finds now."""
-        path = self.directory / f"{name}.json"
-        if not path.exists():
-            self.resolve(name)
-        jumps = json.loads(path.read_text(encoding="utf-8"))
+        """The IR of a function for reading."""
         names = {self.symbols[label]: text for label, text in (names or {}).items()}
-        reader, ir, presumed = read.read(self.image, path, jumps, self.symbols[name], names)
+        reader, ir, presumed = read.read(self.image, self.file(name), self.symbols[name], names)
         assert not reader.failed, f"blocks that were not lifted: {reader.failed}"
         self.results[self.symbols[name]] = reader.results or ["rax"]
         return ir, presumed

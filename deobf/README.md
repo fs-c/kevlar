@@ -446,12 +446,10 @@ capability before that. One with a multiplication is taken for a hash as before.
 A file that `points` wrote keeps its presumptions when `points` or `feedback` reads it. To have them
 looked at again, as after a fix of `points`, start from the file that `resolve` wrote.
 
-`-o` writes the jumps file with those branches one-way, for `lift` and
-`check-jumps`, and lists them under `"presumed"`, so that a run tests them: `check-jumps`
-reports a branch that went the way it was taken to never go. A presumption is about the block
-whose condition it is; where blocks from several leaders end with the same jump, the jump is
-one-way only if all of them are, and `"presumed_blocks"` has where each block goes, which `lift`
-follows. `lift` keeps the condition of a presumed branch: its other side calls
+`-o` writes the jumps file with where each block goes that ends with such a branch, under `"presumed"`.
+A presumption is about the block whose condition it is; where blocks from several leaders end with the
+same jump, `lift` takes nothing for granted of the others, and `check-jumps`, which reports a branch
+that went the way it was taken to never go, tests it only if all of them go one way. `lift` keeps the condition of a presumed branch: its other side calls
 `@presumption_failed(LEADER)` and returns, so that the lifted code says where it stops being
 the driver's.
 
@@ -534,7 +532,7 @@ A third of 0x13e5 was missing before this, and every size given here for it befo
 there. Nothing rests on LLVM alone: `lift` compares the address with the targets, and calls
 `@jump_unresolved` where it is none of them; a target that only code found later gives turns up
 there in the next round. In the last round LLVM shows that nothing gets there, and the jump is
-written as `proven`, with `"lifted": true`. (0xb158b is the `ret` of the chunk, which `lift`
+written as `proven`, and is under `"settled"`. (0xb158b is the `ret` of the chunk, which `lift`
 compares with where the calls of chunks return.) `resolve` only looks again at what the new ways
 change; for 0x13e5 a round takes 4 minutes. The presumptions of the input stay; blocks that are
 new have none until `points` runs again.

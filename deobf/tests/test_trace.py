@@ -6,11 +6,14 @@ import pytest
 from support import function
 
 from deobf import check_jumps, trace
+from deobf.jumps import Jump
 
 
 def runs(p, name, count=60, **changed):
     """(what trace saw of a function, what check-jumps says of it). changed: of what resolve found."""
-    jumps = {**p.resolve(name), **changed}
+    jumps = p.file(name)
+    for what, found in changed.items():
+        setattr(jumps, what, found if what == "indirect_calls" else lambda found=found: found)
     seen = trace.trace(p.image, jumps, p.symbols[name], count, 20)
     path = p.directory / "run.json"
     path.write_text(json.dumps(trace.merge([seen])), encoding="utf-8")
@@ -37,27 +40,27 @@ b:
 
 def test_both_targets_are_seen_and_a_missing_one_is_a_mistake(program):
     p = program(function("f", COMPUTED))
-    jumps, site = p.resolve("f")["jumps"], hex(p.symbols["jump"])
+    site = p.symbols["jump"]
     seen, result = runs(p, "f")
     assert set(seen["targets"][p.symbols["jump"]]) == {p.symbols["a"], p.symbols["b"]} and not wrong(result)
-    less = {site: {**jumps[site], "targets": [p.symbols["a"]]}}
+    less = {site: Jump([p.symbols["a"]], "proven")}
     seen, result = runs(p, "f", jumps=less)
-    assert [w["site"] for w in result["wrong_targets"]] == [site]
+    assert [w["site"] for w in result["wrong_targets"]] == [hex(site)]
     assert seen["ends"]["went where resolve does not know of"]  # and it is not followed from there
     # Where resolve does not say that these are all, it is news, and no mistake.
-    _, result = runs(p, "f", jumps={site: {"status": "partial", "targets": [p.symbols["a"]]}})
+    _, result = runs(p, "f", jumps={site: Jump([p.symbols["a"]], "partial")})
     assert not wrong(result) and result["unresolved_seen"][0]["seen"].keys() == {hex(p.symbols["a"]), hex(p.symbols["b"])}
 
 
 def test_no_run_starts_once_the_time_is_over(program):
     p = program(function("f", COMPUTED))
-    assert trace.trace(p.image, p.resolve("f"), p.symbols["f"], 5, seconds=-1)["ends"] == {}
+    assert trace.trace(p.image, p.file("f"), p.symbols["f"], 5, seconds=-1)["ends"] == {}
 
 
 @pytest.mark.parametrize("side, mistake", [("next", False), ("off", True)])
 def test_one_way_jumps(program, side, mistake):
     p = program(function("f", "mov eax, ecx\n or eax, 1\nsite:\n je off\nnext:\n ret\noff:\n mov eax, 5\n ret"))
-    _, result = runs(p, "f", one_way={hex(p.symbols["site"]): p.symbols[side]})
+    _, result = runs(p, "f", one_way={p.symbols["site"]: p.symbols[side]})
     assert bool(result["wrong_one_way"]) == mistake
 
 
@@ -80,9 +83,8 @@ def test_a_callee_that_keeps_no_registers_ends_the_run(program):
     """resolve takes a call to an unknown place to keep rbx: after one that does not, it says nothing."""
     p = program(function("f", "push rbx\n sub rsp, 0x20\n mov ebx, 1\n lea rax, [rip + g]\n mov [rip + slot], rax\n call [rip + slot]\nbehind:\n test ebx, ebx\nsite:\n je never\n add rsp, 0x20\n pop rbx\n ret\nnever:\n ud2")
                 + function("g", "xor ebx, ebx\n ret") + ".data\nslot: .quad 0\n")
-    jumps = p.resolve("f")
-    call = next(iter(jumps["indirect_calls"]))
-    seen, result = runs(p, "f", indirect_calls={call: {"targets": [], "status": "depends on unknown values"}})
+    call = next(iter(p.file("f").indirect_calls))
+    seen, result = runs(p, "f", indirect_calls={call: Jump([], "depends on unknown values")})
     assert set(seen["ends"]) == {"a callee did not keep the registers of the calling convention"}
     assert not seen["sides"] and not wrong(result)
 

@@ -1,12 +1,11 @@
 """Large pieces of the protector that `read` leaves as calls, and the results that it keeps."""
 
-import json
 import re
 
 import pytest
 from support import function
 
-from deobf import analysis, check_read, large, read, recorded, show, store
+from deobf import check_read, large, read, recorded, show, store
 
 
 LARGE = function("f", """push r14
@@ -55,10 +54,10 @@ piece: push r10
 
 def test_a_large_piece_is_left_as_a_call(program, tmp_path):
     p = program(LARGE)
-    jumps = p.resolve("f")
+    jumps = p.file("f")
     entry, piece, sub = p.symbols["f"], p.symbols["piece"], f"sub_{p.symbols['piece']:x}"
-    assert p.targets(jumps, "site")[0] == {"one", "two"}
-    reader, ir, presumed = read.read(p.image, p.jumps, jumps, entry, {}, largest=2)
+    assert set(jumps.jumps()[p.symbols["site"]].targets) == {p.symbols["one"], p.symbols["two"]}
+    reader, ir, presumed = read.read(p.image, jumps, entry, {}, largest=2)
     found = reader.large[piece]
     assert (len(found.blocks), found.changes, found.touches, found.unsure) == (3, ["rdx", "r14"], [(0x28, 4)], 0)
     assert set(found.reads) == {"r8", "r9"}  # what it saves and puts back is not read
@@ -66,16 +65,16 @@ def test_a_large_piece_is_left_as_a_call(program, tmp_path):
     assert len(re.findall(rf"\b{sub}\(rcx, 0x77, local_\w+\)", text)) == 1 and f"{sub}_rdx(" in text, text
     assert "large pieces" in read.heading(entry, reader, ir, presumed)
     for printed in (False, True):
-        ends, bad = check_read.check(p.image, p.jumps, jumps, entry, 12, 1, tmp_path, printed=printed, largest=2)
+        ends, bad = check_read.check(p.image, jumps, entry, 12, 1, tmp_path, printed=printed, largest=2)
         assert ends == {"same": 12}, (ends, bad)
 
 
 def test_a_large_piece_may_go_on_by_a_push_and_a_ret(program, tmp_path):
     p = program(LARGE.replace(" movq xmm1, rdx\n", " lea r10, [rip + further]\n push r10\n ret\nfurther: mov rbx, r9\n movq xmm1, rdx\n"))
-    jumps = p.resolve("f")
-    found = read.read(p.image, p.jumps, jumps, p.symbols["f"], {}, largest=2)[0].large[p.symbols["piece"]]
+    jumps = p.file("f")
+    found = read.read(p.image, jumps, p.symbols["f"], {}, largest=2)[0].large[p.symbols["piece"]]
     assert p.symbols["further"] in found.blocks and (found.changes, found.touches) == (["rdx", "r14"], [(0x28, 4)])
-    ends, bad = check_read.check(p.image, p.jumps, jumps, p.symbols["f"], 12, 1, tmp_path, largest=2)
+    ends, bad = check_read.check(p.image, jumps, p.symbols["f"], 12, 1, tmp_path, largest=2)
     assert ends == {"same": 12}, (ends, bad)
 
 
@@ -86,17 +85,17 @@ def test_a_large_piece_may_go_on_by_a_push_and_a_ret(program, tmp_path):
 ])
 def test_a_piece_that_is_a_part_of_the_body_is_not(program, change, why):
     p = program(LARGE.replace(" mov rbx, r9\n", f" {change}\n mov rbx, r9\n") if "r14" not in change else LARGE.replace(" cmove r14, rcx\n", " cmove r14, rcx\n mov [rsp + 0x38], rcx\n"))
-    jumps = p.resolve("f")
-    reader, ir, _ = read.read(p.image, p.jumps, jumps, p.symbols["f"], {}, largest=2)
+    jumps = p.file("f")
+    reader, ir, _ = read.read(p.image, jumps, p.symbols["f"], {}, largest=2)
     assert not reader.large and "@sub_" not in ir.replace(f"@sub_{p.symbols['f']:x}", ""), why
-    assert read.read(p.image, p.jumps, jumps, p.symbols["f"], {}, largest=3)[0].large == {}
+    assert read.read(p.image, jumps, p.symbols["f"], {}, largest=3)[0].large == {}
 
 
 def test_what_took_long_is_kept_for_the_same_only(program, tmp_path, monkeypatch):
     p = program(LARGE)
     p.shown("f")
-    jumps = json.loads(p.jumps.read_text())
-    ask = lambda entry="f", names=None, **options: read.read(p.image, p.jumps, jumps, p.symbols[entry], names or {}, largest=2, **options)
+    jumps = p.file("f")
+    ask = lambda entry="f", names=None, **options: read.read(p.image, jumps, p.symbols[entry], names or {}, largest=2, **options)
     stages = lambda: {stage for stage, in store.database().execute("SELECT stage FROM entries")} & {"large", "read"}
     ask()
     assert not stages()  # which was quick
@@ -111,7 +110,7 @@ def test_what_took_long_is_kept_for_the_same_only(program, tmp_path, monkeypatch
     assert not finds and not steps and again[1:] == (ir, presumed) and again[0].large == reader.large
     state = lambda r: (r.pointers, r.tails, r.constant, r.names, r.returns)
     assert state(again[0]) == state(reader)
-    jumps["given_up"] = [p.symbols["piece"]]
+    jumps.given_up = {p.symbols["piece"]}
     ask()
     assert finds and steps
     steps.clear()
@@ -124,18 +123,18 @@ def test_another_name_costs_only_the_printing(program, monkeypatch):
     """But for one that says what a function does, or that of a pointer."""
     p = program(function("f", "sub rsp, 0x28\n call g\n mov ecx, eax\n call qword ptr [rip + pointer]\n add rsp, 0x28\n ret") + function("g", "mov eax, [rcx]\n test eax, eax\n je 1f\n xor eax, 5\n1: ret")
                 + ".data\n.globl pointer\npointer: .quad 0\n.text\n")
-    jumps, g, pointer, steps, simplify = p.resolve("f"), p.symbols["g"], p.symbols["pointer"], [], read.simplify
+    jumps, g, pointer, steps, simplify = p.file("f"), p.symbols["g"], p.symbols["pointer"], [], read.simplify
     monkeypatch.setattr(store, "WORTH", 0)
     monkeypatch.setattr(read, "simplify", lambda *given: steps.append(1) or simplify(*given))
 
     def ask(**names):
         """Whether the IR was made, and it."""
         steps.clear()
-        ir = read.read(p.image, p.jumps, jumps, p.symbols["f"], {p.symbols[at]: name for at, name in names.items()})[1]
+        ir = read.read(p.image, jumps, p.symbols["f"], {p.symbols[at]: name for at, name in names.items()})[1]
         again = bool(steps)
         store.use(False)
         try:
-            assert read.read(p.image, p.jumps, jumps, p.symbols["f"], {p.symbols[at]: name for at, name in names.items()})[1] == ir
+            assert read.read(p.image, jumps, p.symbols["f"], {p.symbols[at]: name for at, name in names.items()})[1] == ir
         finally:
             store.use(True)
         return again, ir
@@ -154,13 +153,13 @@ def test_a_recording_says_what_large_pieces_leave(program, tmp_path):
     loop = LARGE.replace("sub rsp, 0x30\n mov dword", "push rbx\n sub rsp, 0x30\n xor ebx, ebx\nagain: mov dword", 1).replace("add rsp, 0x30\n", "add rsp, 0x30\n pop rbx\n")
     loop = loop.replace("one: mov eax", "one: mov rcx, rdx\n call g\n mov rcx, rax\n inc ebx\n cmp ebx, 2\n jb again\n mov eax", 1)
     p = program(loop + function("g", "lea rax, [rcx + 1]\n jmp h\nh: ret"))
-    jumps, entry, results = p.resolve("f"), p.symbols["f"], []
+    jumps, entry, results = p.file("f"), p.symbols["f"], []
     state = lambda rdx: recorded.State({**dict.fromkeys(recorded.REGISTERS, 0), "r14": p.image.base + p.symbols["one"], "rdx": rdx, "rsp": 0x7FF800001000}, {})
     replay = check_read.Replay(p.image, entry, {entry: [state(1)], p.symbols["site"]: [state(5), state(41)]})
     differences = check_read.differences
     check_read.differences = lambda image, names, want, *rest: results.extend(call[2][0] for call in want.calls if call[1] == image.base + p.symbols["g"]) or differences(image, names, want, *rest)
     try:
-        ends, bad = check_read.check(p.image, p.jumps, jumps, entry, 1, 1, tmp_path, largest=2, replays=[replay])
+        ends, bad = check_read.check(p.image, jumps, entry, 1, 1, tmp_path, largest=2, replays=[replay])
     finally:
         check_read.differences = differences
     assert ends == {"same": 1} and not bad and results == [5, 5], (ends, bad, results)
@@ -170,7 +169,7 @@ def test_a_run_that_begins_again_goes_the_same_way(program, tmp_path, monkeypatc
     """It did not: the target of a jump was chosen by the address that the run before had chosen, which hardly
     left a choice: these are even, or all the same but for a multiple of 16."""
     p = program(LARGE.replace("one: mov", "one: wbinvd\n mov", 1).replace("two: lea", "two: wbinvd\n lea", 1))
-    jumps, went, real = p.resolve("f"), {}, check_read.Original.go
+    jumps, went, real = p.file("f"), {}, check_read.Original.go
 
     def go(self, entry):
         out = real(self, entry)
@@ -178,6 +177,6 @@ def test_a_run_that_begins_again_goes_the_same_way(program, tmp_path, monkeypatc
         return out
 
     monkeypatch.setattr(check_read.Original, "go", go)
-    check_read.check(p.image, p.jumps, jumps, p.symbols["f"], 12, 1, tmp_path, largest=2)
+    check_read.check(p.image, jumps, p.symbols["f"], 12, 1, tmp_path, largest=2)
     assert any(len(ways) > 1 and ways[0] for ways in went.values())
     assert all(way.items() <= ways[-1].items() for ways in went.values() for way in ways)

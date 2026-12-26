@@ -14,10 +14,10 @@ from triton import AST_NODE, SOLVER_STATE, MemoryAccess
 
 from . import workers
 from .image import Image, direct_target, is_branch, is_chunk_call
+from .jumps import DONE
 from .semantics import CALLEE_SAVED, ENTRY, FLAGS, GENERAL, LEAVES, STACK, XMM, Facts, Machine, entry_of
 from .store import worked
 
-DONE = ("proven", "import", "pointer")
 MAX_BLOCK = 20000  # instructions, but for direct jumps: the entry of a program can be a chain of 65536. Hashes in a row take some thousand
 MAX_INLINE = 60
 MAX_CHAIN = 6
@@ -1257,9 +1257,9 @@ class Resolver:
             self.went, self.partial, self.presuming, self.patient_timeout = was
 
     def doubt(self, sites):
-        """Looks again at jumps that are proven, but went elsewhere in a run. True if one is open now.
+        """Looks again at jumps that are proven, but went elsewhere in a run. The sites of those that are open now.
         Not at those of exact products, which this would not find: the run can be of another function."""
-        found = False
+        found = set()
         for leader, block in self.blocks.items():
             point = leader, len(self.block(leader).insns) - 1
             if block.site in sites and block.kind == "jump" and leader not in self.tailcalls and leader not in self.exactly and self.results.get(point, (None, None))[1] == "proven":
@@ -1267,7 +1267,7 @@ class Resolver:
                 if now[1] not in DONE:
                     self.partial[leader] = sorted({*known[0], *now[0]})
                     self.results[point] = self.partial[leader], "partial"
-                    found = True
+                    found.add(block.site)
         return found
 
     def not_looked_at(self):

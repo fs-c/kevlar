@@ -472,7 +472,7 @@ def test_gs(program):
 def test_avx_move_is_lifted_or_refused(program):
     p = program(function("f", "vmovdqu ymm0, ymmword ptr [rcx]\n vmovdqu ymmword ptr [rdx], ymm0\n ret"))
     p.resolve("f")
-    jumps = json.loads(p.jumps.read_text(encoding="utf-8"))
+    jumps = p.file("f")
     function_ = lift.Function(p.image, analysis.load(p.image, p.jumps), jumps, p.symbols["f"])
     ir = function_.lift()
     assert function_.failed or "x86_vmovdqu" not in ir
@@ -481,7 +481,7 @@ def test_avx_move_is_lifted_or_refused(program):
 def test_ymm_across_blocks_is_refused(program):
     p = program(function("f", "vpxor ymm0, ymm0, ymmword ptr [rcx]\n test r8, r8\n je .La\n inc r8\n.La: vextracti128 xmm1, ymm0, 1\n movq rax, xmm1\n ret"))
     p.resolve("f")
-    function_ = lift.Function(p.image, analysis.load(p.image, p.jumps), json.loads(p.jumps.read_text(encoding="utf-8")), p.symbols["f"])
+    function_ = lift.Function(p.image, analysis.load(p.image, p.jumps), p.file("f"), p.symbols["f"])
     function_.lift()
     assert function_.failed
 
@@ -715,7 +715,7 @@ data: .byte 0x06, 0x06, 0x06, 0x06"""))
     found = p.resolve("f")
     assert found["jumps"], found
     assert "@unexpected_end(" in p.lifted("f")
-    read.read(p.image, p.jumps, found, p.symbols["f"], {})
+    read.read(p.image, p.file("f"), p.symbols["f"], {})
     assert p.runs_as_lifted("f", arguments=lambda rng: {"rcx": 2}) == ([], 6)
 
 

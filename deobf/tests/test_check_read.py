@@ -12,9 +12,8 @@ from deobf import analysis, check_read, read, recorded, show, structs
 
 def checked(p, name, runs=30, printed=False):
     """(how the runs ended, what differs)"""
-    path = p.directory / f"{name}.json"
-    jumps = p.resolve(name)
-    return check_read.check(p.image, path, jumps, p.symbols[name], runs, 1, p.directory, printed)
+    p.resolve(name)
+    return check_read.check(p.image, p.file(name), p.symbols[name], runs, 1, p.directory, printed)
 
 
 CALLS = """push rbx
@@ -80,10 +79,10 @@ piece: push r9
  {last}
 """
     p = program(function("f", "push rbx\n sub rsp, 0x20\n mov rbx, rcx\n call piece\n mov [rbx], rax\n mov rcx, rax\n call g\n add rax, 3\n add rsp, 0x20\n pop rbx\n ret") + G + piece)
-    jumps = p.resolve("f")
+    jumps = p.file("f")
     files = read.fetch(p.image, p.path, analysis.load(p.image, p.jumps), tmp_path / "pieces")
     assert files
-    ends, bad = check_read.check(p.image, p.jumps, jumps, p.symbols["f"], 10, 1, tmp_path, pieces=files)
+    ends, bad = check_read.check(p.image, jumps, p.symbols["f"], 10, 1, tmp_path, pieces=files)
     assert not bad and ends["same"], (ends, bad)
 
 
@@ -168,9 +167,8 @@ def test_what_only_rare_values_reach_is_checked(program, monkeypatch, line):
         return reader, ir.replace(line, "; " + line) if line else ir, presumed
 
     monkeypatch.setattr(read, "read", mistaken)
-    path = p.directory / "f.json"
     p.resolve("f")
-    ends, bad = check_read.check(p.image, path, p.resolve("f"), p.symbols["f"], 100, 1, p.directory, missed=missed)
+    ends, bad = check_read.check(p.image, p.file("f"), p.symbols["f"], 100, 1, p.directory, missed=missed)
     assert bool(bad) == bool(line) and ends["same"] > 10
     assert missed[1] > 4 and not missed[0], missed
 
@@ -296,9 +294,9 @@ def test_a_ret_that_is_taken_to_return(program, tmp_path):
     """The end of a function that is in a piece of the protector: it gives rsp in r11, and the rest pops from there."""
     p = program(function("f", "push rbx\n sub rsp, 0x20\n mov [rcx], rdx\n call far\n mov rsp, r11\n pop rbx\nend: ret") + function("far", "lea r11, [rsp + 0x28]\n jmp r8"))
     p.shown("f")
-    reader, *_ = read.read(p.image, p.jumps, json.loads(p.jumps.read_text()), p.symbols["f"], {})
+    reader, *_ = read.read(p.image, p.file("f"), p.symbols["f"], {})
     assert reader.returns == [p.symbols["end"]]
-    ends, bad = check_read.check(p.image, p.jumps, json.loads(p.jumps.read_text()), p.symbols["f"], 30, 1, tmp_path)
+    ends, bad = check_read.check(p.image, p.file("f"), p.symbols["f"], 30, 1, tmp_path)
     assert ends["same"] > 10 and not bad, (ends, bad)
 
 
@@ -360,11 +358,11 @@ FACTORS = 127, 0x123465D // 127  # of what is compared
 
 def replayed(p, states, runs=8, change=None, monkeypatch=None):
     """(how the runs ended, what differs, the blocks that did not run)"""
-    jumps, missed, run = p.resolve("f"), [], recording(p.directory / "run", p, states)
+    jumps, missed, run = p.file("f"), [], recording(p.directory / "run", p, states)
     if change:
         real = read.read
         monkeypatch.setattr(read, "read", lambda *a, **k: (lambda reader, ir, presumed: (reader, change(ir), presumed))(*real(*a, **k)))
-    ends, bad = check_read.check(p.image, p.jumps, jumps, p.symbols["f"], runs, 1, p.directory, missed=missed, replays=check_read.replays_of(p.image, p.symbols["f"], [run] if states else []))
+    ends, bad = check_read.check(p.image, jumps, p.symbols["f"], runs, 1, p.directory, missed=missed, replays=check_read.replays_of(p.image, p.symbols["f"], [run] if states else []))
     return ends, bad, missed[0]
 
 

@@ -25,11 +25,10 @@ asks for a number that code does have, such as 8 characters of a name.
 
 That is an assumption, not a proof: the point exists, or may, and the code could have it.
 Running the driver tests it: check-jumps reports a branch that went the way it was taken to
-never go. -o writes JUMPS with those branches as one-way, for lift and check-jumps, and lists
-them under "presumed" with the conjunct and the range searched. Blocks from different leaders
-can end with the same jump; the file has one entry for each jump, which is one-way only where
-all of them are presumed to go one way, and "presumed_blocks" has where each block goes, which
-lift uses: it keeps the condition, and stops where the presumption fails.
+never go. -o writes JUMPS with "presumed", which has for each block that ends with such a branch where
+that goes, the conjunct and the range searched. lift keeps the condition, and stops where the presumption
+fails. Blocks from different leaders can end with the same jump: nothing is presumed of the others, and what
+check-jumps goes by, "one_way", has the jump only where all of them go one way.
 
 The search covers less of each input when there are several, so a presumption that rests only on
 conjuncts of several inputs is weaker: such branches stay two-way ("may never go to") unless
@@ -41,7 +40,6 @@ did not search, and why, is on stderr. Exits with 3 if the time ran out.
 
 import collections
 import itertools
-import json
 import math
 import random
 import resource
@@ -57,6 +55,7 @@ from triton import AST_NODE, SYMBOLIC
 
 from . import analysis, cli, hashed, plugin, predicates, progress, remembered, store
 from .image import Image
+from .jumps import JumpsFile, Settled
 from .resolver import DONE, Clock, OutOfTime, parallel_map
 from .semantics import STACK, test_node
 from .workers import Killed
@@ -555,34 +554,21 @@ def examine_target(resolver, leader, path, options):
     }
 
 
-def carry(old, data):
-    """The presumptions of a file that points -o wrote, in data, a newer file of the same code
-    from resolve: of the blocks that it has, as main writes them."""
-    if old.get("tried"):  # sites whose targets feedback --read found by trying values
-        data["tried"] = old["tried"]
-    if not old.get("presumed_blocks"):
-        return data
-    leaders = {hex(leader) for leader in data["leaders"]}
-    data["presumed"], data["presumed_blocks"] = {}, {k: v for k, v in old["presumed_blocks"].items() if k in leaders}
-    for site, p in old.get("presumed", {}).items():
-        if not leaders.issuperset(p["leaders"]):
-            continue
-        data["presumed"][site] = p
-        if p["kind"] == "branch":
-            data["one_way"][site] = p["keep"]
-        elif site in data["jumps"]:
-            data["jumps"][site]["targets"] = [p["keep"]]
-    return data
+def carry(old, new):
+    """Takes what points presumed over from a file into a newer one of the same code, for the blocks that this has."""
+    new.tried |= old.tried  # sites whose targets feedback --read found by trying values
+    new.presumed |= {leader: how for leader, how in old.presumed.items() if leader in new.blocks and leader not in old.by_resolve}
 
 
-def settle_presumed(resolver, out):
-    """Settles again, along the ways that the presumptions leave, the computed jumps that were
-    not proven, and puts those that are now in out["jumps"] with "presumes": true.
+def settle_presumed(resolver, file):
+    """Settles again, along the ways that the presumptions of a file leave, the computed jumps that were
+    not proven, and puts those that are now in file.settled.
 
     Sound for lift whether it checks the presumptions or trusts them: where one fails, the
-    lifted code has stopped before it gets there. Returns the sites it settled.
+    lifted code has stopped before it gets there.
     """
-    presumed = {int(leader, 16): keep for leader, keep in out.get("presumed_blocks", {}).items()}
+    presumed = {leader: how["keep"] for leader, how in file.presumed.items()}
+    file.settled = {leader: jump for leader, jump in file.settled.items() if jump.basis != "presumed"}
     for leader, keep in presumed.items():
         block = resolver.blocks.get(leader)
         if block is None:
@@ -599,21 +585,17 @@ def settle_presumed(resolver, out):
             stack += [t for t in resolver.successors(leader) if t in resolver.blocks]
     open_points = [p for p, (_, status) in resolver.results.items() if status not in DONE and p[0] in reached and p[0] not in presumed]
     if not open_points:
-        return []
+        return
     # The ways into each block that the presumptions leave, for the paths that resolve() runs.
     resolver.edges = collections.defaultdict(set)
     for leader in reached:
         for target in resolver.successors(leader):
             resolver.edges[target].add(leader)
     resolver.find_facts()
-    settled = []
     for point in open_points:
         targets, status = resolver.resolve(point)
-        rva, mnemonic = resolver.point_insn(point)
-        if status == "proven" and mnemonic != "call":
-            out["jumps"][hex(rva)] = {"targets": targets, "status": status, "presumes": True}
-            settled.append(rva)
-    return settled
+        if status == "proven" and resolver.point_insn(point)[1] != "call":
+            file.settled[point[0]] = Settled(targets, "presumed")
 
 
 def main(argv=None):
@@ -629,9 +611,8 @@ def main(argv=None):
     parser.add_argument("-o", "--output", **cli.out("where to write JUMPS with what it presumes"))
     args = parser.parse_args(argv)
     try:
-        image = Image(args.driver)
-        jumps = json.loads(args.jumps.read_text(encoding="utf-8"))
-        resolver = analysis.load(image, args.jumps)
+        image, jumps = Image(args.driver), JumpsFile.load(args.jumps)
+        resolver = analysis.resolver_of(image, jumps)
     except (OSError, ValueError, pefile.PEFormatError) as error:
         print(error, file=sys.stderr)
         return cli.BAD_INPUT
@@ -701,24 +682,18 @@ def main(argv=None):
         else:
             lines[leader] = f"goes to {found['goes']:#x} for: {'; '.join(described)}"
             counts["every conjunct searched has values"] += 1
-    # The jumps file has one entry for each jump instruction, and blocks from different
-    # leaders can end with the same one: it goes one way only if all of them are presumed to.
+    # Blocks from different leaders can end with the same jump. What is presumed of one says nothing of the others.
     by_site = collections.defaultdict(list)
     for leader in leaders:
         by_site[resolver.blocks[leader].site].append(leader)
-    presumed = {}
     counts["presumed one-way"] = len(never_goes)
     for leader, (found, c) in never_goes.items():
         sharing = by_site[found["site"]]
         if any(other not in never_goes or never_goes[other][0]["other"] != found["other"] for other in sharing):
             lines[leader] += f" (only this block: {len(sharing) - 1} others end with the same jump)"
             counts["of them in blocks that share their jump"] += 1
-            continue
-        presumed[hex(found["site"])] = {
-            "leaders": [hex(l) for l in sharing], "kind": found["kind"], "never": found["goes"],
-            "keep": found["other"], "inputs": c["inputs"], "target": hex(c["target"]),
-            "searched": describe(c["domain"], c["widths"]),
-        }
+        jumps.presumed[leader] = {"kind": found["kind"], "never": found["goes"], "keep": found["other"], "inputs": c["inputs"],
+                                  "target": hex(c["target"]), "searched": describe(c["domain"], c["widths"])}
     for leader, line in sorted(lines.items()):
         print(f"{leader:#x}: {line}")
     if any(late.values()):
@@ -737,22 +712,9 @@ def main(argv=None):
     if resolver.given_up:
         print(f"{len(resolver.given_up)} callees took too long to look at, and are taken to follow the calling convention: {' '.join(map(hex, sorted(resolver.given_up)))}", file=sys.stderr)
     if args.output:
-        out = dict(jumps)
-        out["one_way"], out["jumps"] = dict(jumps["one_way"]), {k: dict(v) for k, v in jumps["jumps"].items()}
-        out["conditions"] = dict(jumps.get("conditions", {}))
-        for site, p in presumed.items():
-            if p["kind"] == "branch":
-                out["one_way"][site] = p["keep"]
-            else:
-                out["jumps"][site]["targets"] = [p["keep"]]
-        out["presumed"] = {**jumps.get("presumed", {}), **presumed}  # resolve --presume's too
-        # By block, for lift: a block's condition is presumed for the paths through it.
-        out["presumed_blocks"] = {**jumps.get("presumed_blocks", {}),
-                                  **{hex(leader): found["other"] for leader, (found, _) in sorted(never_goes.items())}}
         resolver.clock = Clock()
-        settle_presumed(resolver, out)
+        settle_presumed(resolver, jumps)
         found_before.save()
-        if resolver.given_up:
-            out["given_up"] = sorted(resolver.given_up)
-        args.output.write_text(json.dumps(out, indent=1), encoding="utf-8")
+        jumps.given_up = set(resolver.given_up)
+        jumps.save(args.output)
     return cli.INCOMPLETE if any(late.values()) else cli.DONE

@@ -21,6 +21,7 @@ def presume(p, name, inputs, target, leaders):
     block = next(b for b in data["analysis"]["blocks"] if b[2] == p.symbols["site"])
     never, keep = (max(block[3]), min(block[3]))
     data["presumed"] = {hex(block[2]): {"leaders": [hex(l) for l in leaders or [block[0]]], "kind": "branch", "never": never, "keep": keep, "inputs": inputs, "target": hex(target), "searched": "|v| < 2^24"}}
+    del data["settled"]  # as before it was kept by block
     data["presumed_blocks"], data["one_way"][hex(block[2])] = {hex(l): keep for l in leaders or [block[0]]}, keep
     path = p.directory / "presumed.json"
     path.write_text(json.dumps(data), encoding="utf-8")

@@ -1,7 +1,7 @@
 """What makes the output of `read` easier to read: names, variables of their own, loops and conditions."""
 
-import json
 import random
+import json
 import re
 from pathlib import Path
 
@@ -10,6 +10,7 @@ from support import Program, function
 from test_read import same
 
 from deobf import adders, analysis, check_read, cli, constants, guesses, hashed, junk, lifetimes, linear, locals, loops, merged, mixed, named, parts, plugin, points, read, refuted, resolve, show, store, structs
+from deobf.jumps import Jump, JumpsFile, Settled
 
 
 def test_a_table_of_constants_is_in_place_of_its_loads(program):
@@ -998,20 +999,20 @@ room: .space 64
 
 def test_a_piece_that_goes_on_in_a_known_function_calls_it(program, tmp_path):
     p = program(COPIES)
-    jumps = p.resolve("f")
+    jumps = p.file("f")
     names = {p.symbols["memmove"]: "memmove"}
     files = read.fetch(p.image, p.path, analysis.load(p.image, p.jumps), tmp_path / "pieces")
     assert [f.name for f in files] == [f"piece-{p.symbols['piece']:x}.points.json"]
-    _, ir, _ = read.read(p.image, p.jumps, jumps, p.symbols["f"], names, files)
+    _, ir, _ = read.read(p.image, jumps, p.symbols["f"], names, files)
     text = show.Printer(ir, f"sub_{p.symbols['f']:x}", p.image, names, {}, None).show()
     assert re.search(r"memmove\(\S*room\S*|memmove\(\S*g_[0-9a-f]+, rcx, rdx\)", text) and "for (" not in text and "while" not in text, text
     assert "return 7;" in text
     # Without the piece, the heading says that what it does is missing.
     for given in ((), files):
-        reader, ir, presumed = read.read(p.image, p.jumps, jumps, p.symbols["f"], names, given)
+        reader, ir, presumed = read.read(p.image, jumps, p.symbols["f"], names, given)
         assert ("--pieces" in read.heading(p.symbols["f"], reader, ir, presumed)) == (not given)
     names = {p.symbols["memmove"]: "memmove"}
-    ends, bad = check_read.check(p.image, p.jumps, jumps, p.symbols["f"], 10, 1, tmp_path, printed=True, names=names, pieces=files)
+    ends, bad = check_read.check(p.image, jumps, p.symbols["f"], 10, 1, tmp_path, printed=True, names=names, pieces=files)
     assert ends == {"same": 10}, (ends, bad)
 
 
@@ -1127,8 +1128,7 @@ def test_a_call_whose_result_only_one_way_uses(program):
  pop rbx
  ret"""
     p = program(function("f", body) + function("g", ".rept 30\n add rdx, rcx\n .endr\n jmp h\nh:\n mov rax, rdx\n ret") + ".data\nslot: .quad 0\n")
-    path = p.directory / "f.json"
-    ends, bad = check_read.check(p.image, path, p.resolve("f"), p.symbols["f"], 60, 1, p.directory, True)
+    ends, bad = check_read.check(p.image, p.file("f"), p.symbols["f"], 60, 1, p.directory, True)
     assert not bad and ends["same"] > 10
 
 
@@ -1188,9 +1188,9 @@ def test_the_structures_of_the_repository_have_sizes():
 def test_a_shift_to_the_left_is_one_of_64_bits(program, tmp_path, what):
     """`1 << n` is a shift of 32 bits in C: the bits above were lost."""
     p = program(function("f", f"{what}\n shl rax, cl\n ret"))
-    jumps = p.resolve("f")
+    jumps = p.file("f")
     for printed in (False, True):
-        ends, bad = check_read.check(p.image, p.jumps, jumps, p.symbols["f"], 60, 1, tmp_path, printed=printed)
+        ends, bad = check_read.check(p.image, jumps, p.symbols["f"], 60, 1, tmp_path, printed=printed)
         assert not bad and ends
 
 
@@ -1993,9 +1993,10 @@ piece: push r9
     assert fetch()
     piece = tmp_path / f"piece-{p.symbols['piece']:x}.json"
     done = piece.read_text(encoding="utf-8")
-    data = json.loads(done)
-    data["jumps"]["0x1000"] = {"targets": [], "status": "solver gave up"}
-    piece.write_text(json.dumps(data), encoding="utf-8")
+    file = JumpsFile.load(piece)
+    end = p.symbols["piece"], 3
+    file.ends[end[0]], file.points[end], file.results[end] = end, (file.blocks[end[0]].site, "ret"), Jump([], "solver gave up")
+    file.save(piece)
     piece.with_suffix(".points.json").unlink()
     monkeypatch.setattr(read, "LARGEST_OPEN", 0)
     assert not fetch()
@@ -2069,9 +2070,9 @@ slot: .quad 0
 
     def shows(argv):  # as by what it presumes
         out, code = Path(argv[argv.index("-o") + 1]), real(argv)
-        data = json.loads(out.read_text(encoding="utf-8"))
-        data["jumps"][hex(p.symbols["site"])].update(targets=[p.symbols["behind"]], status="proven", presumes=True)
-        out.write_text(json.dumps(data), encoding="utf-8")
+        file = JumpsFile.load(out)
+        file.settled[p.symbols["piece"]] = Settled([p.symbols["behind"]], "presumed")
+        file.save(out)
         return code
 
     monkeypatch.setattr(points, "main", shows)

@@ -16,7 +16,6 @@ them again, so this comes last. A branch that stays may still go the other way, 
 Exits with 1 if a presumption failed, and with 4 if there is none, or if no run came to any of the branches.
 """
 
-import json
 import random
 import re
 import struct
@@ -29,6 +28,7 @@ from unicorn import x86_const as ux
 
 from . import cli, trace
 from .image import Image
+from .jumps import JumpsFile
 from .resolver import parallel_map
 from .semantics import GENERAL
 from .workers import Killed
@@ -133,32 +133,22 @@ def choices(presumed, values, rng):
 
 
 def fails(work, item):
-    """(site, block, inputs) with which a presumed jump goes where it is taken never to, (site, block, None) if no run came to the jump, or None."""
+    """(address of the jump, block, inputs) with which a presumed jump goes where it is taken never to, (address, block, None) if no run came to the jump, or None."""
     image, jumps, values = work
     if not hasattr(fails, "blocks") or fails.of is not jumps:
         fails.blocks, fails.of = Blocks(image, jumps), jumps  # once in each process
-    (site, presumed), came = item, False
+    (leader, presumed), came = item, False
+    site = jumps.blocks[leader].site
     rng = random.Random(site)
-    for leader in presumed["leaders"]:
-        # The inputs are those of one of the blocks: another that ends with the same jump can have the value elsewhere.
-        elsewhere = len(presumed["leaders"]) > 1 and len(presumed["inputs"]) == 1
-        for inputs in choices(presumed, values, rng):
-            for others in (None, *inputs.values()) if elsewhere else (None,):
-                to = fails.blocks.goes(int(leader, 16), int(site, 16), inputs, rng, others)
-                if to == presumed["never"]:
-                    return site, int(leader, 16), inputs
-                came |= to is not None
-    return None if came else (site, int(presumed["leaders"][0], 16), None)
-
-
-def drop(jumps, sites):
-    """Takes presumptions out of what points wrote. The jumps are as before after feedback.go_on()."""
-    for site in sites:
-        presumed = jumps["presumed"].pop(site)
-        for leader in presumed["leaders"]:
-            jumps["presumed_blocks"].pop(leader, None)
-        if presumed["kind"] == "branch":
-            jumps["one_way"].pop(site, None)
+    # In a file from before, the inputs can be those of another block that ends with the same jump, and this one have the value elsewhere.
+    elsewhere = "shared" in presumed and len(presumed["inputs"]) == 1
+    for inputs in choices(presumed, values, rng):
+        for others in (None, *inputs.values()) if elsewhere else (None,):
+            to = fails.blocks.goes(leader, site, inputs, rng, others)
+            if to == presumed["never"]:
+                return site, leader, inputs
+            came |= to is not None
+    return None if came else (site, leader, None)
 
 
 def main(argv=None):
@@ -172,26 +162,27 @@ def main(argv=None):
     parser.add_argument("-o", "--output", **cli.out("where to write JUMPS without the presumptions that a run does not follow"))
     args = parser.parse_args(argv)
     try:
-        image, jumps = Image(args.driver), json.loads(args.jumps.read_text(encoding="utf-8"))
+        image, jumps = Image(args.driver), JumpsFile.load(args.jumps)
         more = [int(n, 16) for file in args.values for n in re.findall(r"\b0[xX][0-9a-fA-F]{8}(?![0-9a-fA-F])", file.read_text(encoding="utf-8", errors="replace"))]
     except (OSError, ValueError, pefile.PEFormatError) as error:
         print(error, file=sys.stderr)
         return cli.BAD_INPUT
-    presumed, values = jumps.get("presumed", {}), list(dict.fromkeys([*ENDS, *wide(CODES), *wide(more)]))
+    presumed, values = {leader: how for leader, how in jumps.presumed.items() if "never" in how}, list(dict.fromkeys([*ENDS, *wide(CODES), *wide(more)]))
     results = parallel_map(fails, (image, jumps, values), sorted(presumed.items()), args.jobs)
     found = [one for one in results if one and one is not Killed]
     wrong, untried = [one for one in found if one[2] is not None], [one for one in found if one[2] is None]
     for site, leader, inputs in wrong:
-        print(f"{site}, in block {leader:#x}: goes to {presumed[site]['never']:#x} for {', '.join(f'{name} = {value:#x}' for name, value in inputs.items())}")
+        print(f"{site:#x}, in block {leader:#x}: goes to {presumed[leader]['never']:#x} for {', '.join(f'{name} = {value:#x}' for name, value in inputs.items())}")
     print(f"{len(presumed)} presumptions, {len(wrong)} fail", file=sys.stderr)
     if untried:
-        print(f"not tried, as no run came from the block to the jump: {' '.join(site for site, _, _ in untried)}", file=sys.stderr)
+        print(f"not tried, as no run came from the block to the jump: {' '.join(f'{site:#x} (in {leader:#x})' for site, leader, _ in untried)}", file=sys.stderr)
     tried = len(presumed) - len(untried) - results.count(Killed)
     if not tried:
         print("nothing was checked" + ("" if presumed else f": {args.jumps} has no presumptions, as points writes them"), file=sys.stderr)
     if args.output:
-        drop(jumps, [site for site, _, _ in wrong])
-        args.output.write_text(json.dumps(jumps, indent=1), encoding="utf-8")
+        for _, leader, _ in wrong:
+            del jumps.presumed[leader]
+        jumps.save(args.output)
         if wrong:
             feedback.go_on(image, args.output, {}, args.output, args.jobs)
     return cli.checked(wrong, tried, Killed in results)

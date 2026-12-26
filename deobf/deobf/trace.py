@@ -38,6 +38,7 @@ from unicorn import x86_const as ux
 from . import cli, lift, semantics, workers
 from .check_lift import CR0, EFLAGS, FS, FS_BASE, GS_BASE, PAGE, Memory, random_state, run_helper
 from .image import Image, direct_target, is_branch
+from .jumps import Jump, JumpsFile
 from .semantics import CALLEE_SAVED, GENERAL, LEAVES, XMM
 
 BACK = 0x5A5A5A5A0000  # where a function returns to
@@ -118,13 +119,10 @@ class Known:
 
     def __init__(self, image, jumps):
         self.image = image
-        self.jumps = {int(s, 16): j for s, j in {**jumps["jumps"], **jumps["indirect_calls"]}.items()}
-        self.one_way = {int(s, 16): t for s, t in jumps["one_way"].items()}
-        blocks = jumps["analysis"]["blocks"]
-        self.chunks = {site for _, kind, site, _ in blocks if kind == "chunk"}  # calls that are followed as part of the function
-        self.sites = {site for _, _, site, _ in blocks}
-        site = {leader: at for leader, _, at, _ in blocks}
-        self.tailcalls = {site[leader]: back for leader, (_, back) in jumps["analysis"]["tailcalls"]}
+        self.jumps, self.one_way = {**jumps.jumps(), **jumps.indirect_calls}, jumps.one_way()
+        self.chunks = {block.site for block in jumps.blocks.values() if block.kind == "chunk"}  # calls that are followed as part of the function
+        self.sites = {block.site for block in jumps.blocks.values()}
+        self.tailcalls = {jumps.blocks[leader].site: back for leader, (_, back) in jumps.tailcalls.items()}
         self.special = {}  # address: instruction to stop at, as Run.at_special needs it
         self.ends = {}  # (address, size) of a block of Unicorn: its last instruction
 
@@ -146,7 +144,7 @@ class Known:
                     self.special[self.image.base + at] = insn
                 at += insn.size
             if insn and insn.mnemonic.startswith(("j", "loop")):
-                to = [direct_target(insn)] if direct_target(insn) is not None else self.jumps.get(insn.rva, {"targets": ()})["targets"]
+                to = [direct_target(insn)] if direct_target(insn) is not None else self.jumps.get(insn.rva, Jump((), None)).targets
                 if any(block[0] <= target < end for target in to):
                     self.special[self.image.base + insn.rva] = insn
             self.ends[block] = insn
@@ -265,11 +263,11 @@ class Run:
         if insn.mnemonic == "call" and site not in known.chunks:
             jump = known.jumps.get(site)
             # What resolve takes a callee to keep that it does not know.
-            sure = jump is None or jump["status"] == "proven" and len(jump["targets"]) == 1
+            sure = jump is None or jump.status == "proven" and len(jump.targets) == 1
             self.inside = behind, self.uc.reg_read(REGISTER["rsp"]) + 8, None if sure else self.saved()
         elif site in known.tailcalls:
             self.inside = known.tailcalls[site], self.uc.reg_read(REGISTER["rsp"]) + 8, None
-        elif site in known.jumps and inside and rva not in known.jumps[site]["targets"]:
+        elif site in known.jumps and inside and rva not in known.jumps[site].targets:
             self.stop("went where resolve does not know of")
         elif name == "back":
             self.stop("returned")
@@ -381,14 +379,11 @@ def main(argv=None):
     parser.add_argument("-o", "--output", **cli.out("where to write where the runs went", required=True))
     args = parser.parse_args(argv)
     try:
-        image = Image(args.program)
-        jumps = json.loads(args.jumps.read_text(encoding="utf-8"))
-        if "analysis" not in jumps:
-            raise ValueError(f"{args.jumps} is not from this version of resolve: run it again")
+        image, jumps = Image(args.program), JumpsFile.load(args.jumps)
     except (OSError, ValueError, pefile.PEFormatError) as error:
         print(error, file=sys.stderr)
         return cli.BAD_INPUT
-    entries = args.rvas or jumps["entries"]
+    entries = args.rvas or jumps.entries
     work = [(args.program, args.jumps, entry, args.runs, args.seconds, args.seed) for entry in entries]
     if args.jobs > 1 and len(work) > 1:
         found = list(workers.each(in_process, work, args.jobs, "functions"))
@@ -406,4 +401,4 @@ def main(argv=None):
 
 def in_process(work):
     program, path, *rest = work
-    return trace(Image(program), json.loads(path.read_text(encoding="utf-8")), *rest)
+    return trace(Image(program), JumpsFile.load(path), *rest)

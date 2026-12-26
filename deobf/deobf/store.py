@@ -44,7 +44,7 @@ RECENT = 24 * 3600  # seconds: an entry says that it was used if that was not sa
 # number: a version by hand, instead of or in addition to these. does: what is said of one that is not there yet.
 Stage = namedtuple("Stage", "modules apart files number does", defaults=((), (), (), 0, "made"))
 KEEPING = ("cli", "progress", "store", "workers")
-PATHS = ("remembered", "resolver", "semantics", "solver", "termination", "image", "predicates", "lift")  # lift: how loops are run
+PATHS = ("remembered", "resolver", "jumps", "semantics", "solver", "termination", "image", "predicates", "lift")  # lift: how loops are run
 SOLVER = ("termination.c",)  # when it gives up
 CALLEES = (*PATHS, "summaries", "abi", "points", "hashed")  # points and hashed: what is presumed in them
 LARGE = (*CALLEES, "analysis", "large", "trace", "check_lift")

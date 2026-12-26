@@ -49,7 +49,6 @@ import argparse
 import concurrent.futures
 import contextlib
 import io
-import json
 import os
 import random
 import re
@@ -513,9 +512,9 @@ def check(seed, name, directory, transforms=TRANSFORMS, trials=40):
         if not seen <= allowed:
             mistakes.append(f"{p.label(site)} went to {[p.label(t) for t in seen - allowed]}, which resolve ruled out")
     with called_as_meant():
-        seen = trace.trace(p.image, found, p.symbols[name], 60, 20, seed)
+        seen = trace.trace(p.image, p.file(name), p.symbols[name], 60, 20, seed)
     counts["traced"] = seen["ends"].get("returned", 0)
-    result = check_jumps.compare(found, seen["targets"], seen["sides"])
+    result = check_jumps.compare(p.file(name), seen["targets"], seen["sides"])
     mistakes += [f"trace: {wrong}" for wrong in result["wrong_targets"] + result["wrong_one_way"]][:3]
     differs, _ = p.runs_as_lifted(name, trials=8, arguments=arguments, seed=seed)
     left_open = [d for d in differs if d.endswith("in jump_unresolved")]
@@ -534,14 +533,15 @@ def read_with_points(p, name, seed):
     """({how runs ended: count}, [what differs]) in what read prints of a function from what points gives, with the pieces of the protector:
     as someone reads the driver. Points presumes that a hash that no value has is that of none."""
     from deobf import analysis, check_read, points, read
+    from deobf.jumps import JumpsFile
 
     path = p.directory / f"{name}.points.json"
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
         points.main(["--multi", "--bits", "20", "--multi-bits", "20", "-o", str(path), str(p.path), str(p.directory / f"{name}.json")])
-    jumps, at = json.loads(path.read_text(encoding="utf-8")), p.symbols[name]
+    jumps, at = JumpsFile.load(path), p.symbols[name]
     pieces = read.fetch(p.image, p.path, analysis.load(p.image, path), p.directory / "pieces")
     with called_as_meant():
-        return check_read.check(p.image, path, jumps, at, 40, seed, p.directory, printed=True, pieces=pieces)
+        return check_read.check(p.image, jumps, at, 40, seed, p.directory, printed=True, pieces=pieces)
 
 
 def reduce(seed, name, transforms):

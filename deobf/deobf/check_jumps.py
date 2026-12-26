@@ -31,15 +31,16 @@ import sys
 from pathlib import Path
 
 from . import cli, recorded
+from .jumps import JumpsFile
 
 TRANSFER = re.compile(r"(?:jmp|call) (r\w+)$")
 
 
 def write_probes(jumps, out):
-    sites = list(jumps["jumps"]) + list(jumps.get("indirect_calls", {})) + list(jumps["one_way"])
+    sites = [*jumps.jumps(), *jumps.indirect_calls, *jumps.one_way()]
     out.write("# from check-jumps probes: log every jump that resolve found\n")
     for site in sites:
-        out.write(f"at {site} log\n")
+        out.write(f"at {site:#x} log\n")
     return len(sites)
 
 
@@ -51,12 +52,11 @@ def observe(run, jumps, program=None):
     if recordings := recorded.find(run, program):
         recorded_targets, sides, rets, _ = recorded.merged(recordings)
         targets.update(recorded_targets)
+        found, one_way = jumps.jumps(), jumps.one_way()
         # Of a return, resolve only has where it goes if that is no caller.
-        targets.update({site: seen for site, seen in rets.items() if jumps["jumps"].get(hex(site), {}).get("status") == "proven"})
-        jumped = {int(site, 16): to for site, to in jumps["one_way"].items()}
-        sides = collections.defaultdict(collections.Counter, {site: seen for site, seen in sides.items() if site in jumped})
-        known = {hex(site) for site in targets} & {*jumps["jumps"], *jumps.get("indirect_calls", {})}
-        targets = collections.defaultdict(collections.Counter, {int(site, 16): targets[int(site, 16)] for site in known})
+        targets.update({site: seen for site, seen in rets.items() if site in found and found[site].status == "proven"})
+        sides = collections.defaultdict(collections.Counter, {site: seen for site, seen in sides.items() if site in one_way})
+        targets = collections.defaultdict(collections.Counter, {site: targets[site] for site in targets.keys() & {*found, *jumps.indirect_calls}})
         if not (run / "events.jsonl").exists():
             return targets, sides
     place = recorded.places_of(run, program)[0]
@@ -90,16 +90,15 @@ def read_trace(path):
 
 def compare(jumps, targets, sides):
     result = {"counts": collections.Counter(), "wrong_targets": [], "wrong_one_way": [], "one_target_seen": [], "unresolved_seen": []}
-    counts = result["counts"]
+    counts, calls, computed, one_way = result["counts"], jumps.indirect_calls, jumps.jumps(), jumps.one_way()
     for site, seen in sorted(targets.items()):
-        calls = jumps.get("indirect_calls", {})
-        jump, kind = (calls[hex(site)], "calls") if hex(site) in calls else (jumps["jumps"].get(hex(site)), "jumps")
+        jump, kind = (calls[site], "calls") if site in calls else (computed.get(site), "jumps")
         observed = {hex(t) if isinstance(t, int) else t: n for t, n in seen.items()}
         if jump is None:
             if set(seen) - {"back"}:  # a ret of trace, which resolve takes to return to the caller
                 result["wrong_targets"].append({"site": hex(site), "found": "the function's caller", "seen": observed})
             continue
-        found, status = set(jump["targets"]), jump["status"]
+        found, status = set(jump.targets), jump.status
         if status == "import":
             outside = all(isinstance(t, str) for t in seen)
             counts["imports that left the driver" if outside else "imports that went into the driver"] += 1
@@ -123,14 +122,14 @@ def compare(jumps, targets, sides):
             counts[f"{kind}: targets seen that were not found"] += 1
             result["wrong_targets"].append({"site": hex(site), "found": sorted(map(hex, found)), "seen": observed})
     for site, seen in sorted(sides.items()):
-        if hex(site) not in jumps["one_way"]:
+        if site not in one_way:
             continue
         # KEVLAR says whether it jumped, trace where to.
-        if len(seen) == 1 and all(isinstance(side, bool) or side == jumps["one_way"][hex(site)] for side in seen):
+        if len(seen) == 1 and all(isinstance(side, bool) or side == one_way[site] for side in seen):
             counts["one-way jumps that went one way"] += 1
         else:
             counts["one-way jumps that went another way"] += 1
-            result["wrong_one_way"].append({"site": hex(site), "found": hex(jumps["one_way"][hex(site)]), "seen": {str(k).lower() if isinstance(k, bool) else hex(k): v for k, v in seen.items()}})
+            result["wrong_one_way"].append({"site": hex(site), "found": hex(one_way[site]), "seen": {str(k).lower() if isinstance(k, bool) else hex(k): v for k, v in seen.items()}})
     result["one_target_seen"].sort(key=lambda item: -sum(item["seen"].values()))
     return result
 
@@ -162,7 +161,7 @@ def main(argv=None):
     check.add_argument("run", type=Path, help="the output directory of a KEVLAR run with these probes or with --record, or what trace wrote")
     args = parser.parse_args(argv)
     try:
-        jumps = json.loads(args.jumps.read_text(encoding="utf-8"))
+        jumps = JumpsFile.load(args.jumps)
         if args.command == "probes":
             if args.output:
                 with open(args.output, "w", encoding="utf-8") as out:

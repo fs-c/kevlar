@@ -10,6 +10,7 @@ import pytest
 from support import function
 
 from deobf import analysis, check_jumps, cli, feedback, linear, recorded, remembered, resolve, resolver, store, trace
+from deobf.jumps import Block, Jump, JumpsFile, Settled
 from deobf.resolver import MAX_CHAIN, MAX_ROUNDS, PATIENT_TIMEOUT, Clock, Resolver, parallel_map
 from deobf.semantics import Machine
 
@@ -22,6 +23,19 @@ back:
  add rax, 3
  add rsp, 0x28
  ret"""
+
+
+def written_before(path, change):
+    """Changes a file, to one from when files had what is presumed, or shown by the lift, at the address of the jump only."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    del data["settled"]
+    change(data)
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
+def to_add(path, *runs):
+    file = JumpsFile.load(path)
+    return feedback.to_add(file.jumps(), file.blocks.values(), runs)
 
 
 def looked(p, name, names):
@@ -215,10 +229,11 @@ def test_targets_that_a_run_showed(program, capsys):
     assert jump == {"targets": [p.symbols["two"]], "status": "partial"} and p.symbols["two"] in data["leaders"]
     assert "the runs show targets of 1 jumps" in capsys.readouterr().out
     # The same run rules out a proof that the jump goes to the other place.
-    data["jumps"][site] = {"targets": [p.symbols["one"]], "status": "proven"}
-    path.write_text(json.dumps(data))
+    file = JumpsFile.load(path)
+    file.settled[p.symbols["f"]] = Settled([p.symbols["one"]], "presumed")
+    file.save(path)
     assert check_jumps.main(["compare", str(path), str(p.directory / "run")]) == 1
-    assert feedback.to_add(data, [feedback.seen_in(p.directory / "run")])[2] == {int(site, 16): {p.symbols["two"]}}
+    assert to_add(path, feedback.seen_in(p.directory / "run"))[2] == {int(site, 16): {p.symbols["two"]}}
 
 
 def test_a_proof_holds_for_the_ways_in_that_were_known(program, capsys):
@@ -435,8 +450,7 @@ def test_a_call_that_a_run_showed(program):
     p = program(function("f", HIDDEN) + ".data\nthere: .quad 0\n")
     p.resolve("f")
     recording(p, p.directory / "run", ["f", ("kernel", "back")])
-    data = json.loads((p.directory / "f.json").read_text())
-    found, called, wrong = feedback.to_add(data, [feedback.seen_in(p.directory / "run")])
+    found, called, wrong = to_add(p.directory / "f.json", feedback.seen_in(p.directory / "run"))
     assert (found, called, wrong) == ({}, {p.symbols["site"]: (None, p.symbols["back"])}, {})
 
 
@@ -454,7 +468,7 @@ def test_a_tail_call_that_a_run_showed_is_none(program):
     seen = feedback.seen_in(p.directory / "run")
     assert seen[1] == {p.symbols["site"]: {(p.symbols["after"], p.symbols["after"] - 5)}} and ends
     p.resolve("f")
-    assert feedback.to_add(json.loads((p.directory / "f.json").read_text()), [seen]) == ({}, {}, {})
+    assert to_add(p.directory / "f.json", seen) == ({}, {}, {})
 
 
 def test_a_call_that_a_run_showed_in_a_piece_of_the_function(program):
@@ -466,7 +480,7 @@ def test_a_call_that_a_run_showed_in_a_piece_of_the_function(program):
     recording(p, p.directory / "run", ["f", "piece", ("kernel", "after"), "back"], enters=["enter"])
     data = json.loads(path.read_text())
     assert p.symbols["back"] not in data["leaders"]
-    assert feedback.to_add(data, [feedback.seen_in(p.directory / "run")]) == ({}, {p.symbols["site"]: (None, p.symbols["after"])}, {})
+    assert to_add(path, feedback.seen_in(p.directory / "run")) == ({}, {p.symbols["site"]: (None, p.symbols["after"])}, {})
     feedback.main(["--ran", str(p.directory / "run"), "--rounds", "0", "-o", str(out), str(p.path), str(path), hex(p.symbols["f"])])
     data = json.loads(out.read_text())
     assert p.symbols["back"] in data["leaders"] and not feedback.still_open(p.image, out, p.symbols["f"])
@@ -513,10 +527,7 @@ def test_what_points_settled_is_followed_where_runs_add_nothing(program):
     p = program(function("f", READ.removeprefix("f:\n ")))
     p.resolve("f")
     path, out = p.directory / "f.json", p.directory / "out.json"
-    data = json.loads(path.read_text())
-    (site, jump), = data["jumps"].items()
-    jump.update(targets=[p.symbols["two"]], status="proven", presumes=True)
-    path.write_text(json.dumps(data))
+    written_before(path, lambda data: next(iter(data["jumps"].values())).update(targets=[p.symbols["two"]], status="proven", presumes=True))
     recording(p, p.directory / "run", ["one"])
     feedback.main(["--ran", str(p.directory / "run"), "--rounds", "0", "-o", str(out), str(p.path), str(path), hex(p.symbols["f"])])
     assert p.symbols["two"] in json.loads(out.read_text())["leaders"]
@@ -524,9 +535,30 @@ def test_what_points_settled_is_followed_where_runs_add_nothing(program):
 
 def test_a_return_to_the_caller_is_no_target(program):
     """Also where resolve does not know that a ret is one, as where the stack pointer is not known."""
-    data = {"jumps": {"0x1010": {"targets": [], "status": "depends on unknown values"}}, "analysis": {"blocks": [[0x1000, "chunk", 0x1005, [0x3000]], [0x100A, "ret", 0x1010, []]]}}
-    assert feedback.to_add(data, [({0x1010: {0x2005}}, {})]) == ({}, {}, {})
-    assert feedback.to_add(data, [({0x1010: {0x100A, 0x2005}}, {})])[0] == {0x1010: [0x100A]}
+    data = {0x1010: Jump([], "depends on unknown values")}, [Block("chunk", 0x1005, (0x3000,)), Block("ret", 0x1010, ())]
+    assert feedback.to_add(*data, [({0x1010: {0x2005}}, {})]) == ({}, {}, {})
+    assert feedback.to_add(*data, [({0x1010: {0x100A, 0x2005}}, {})])[0] == {0x1010: [0x100A]}
+
+
+def test_all_blocks_that_end_with_a_jump_get_its_targets(program):
+    """Only one of them went on to where feedback found that they go, so facts there were proven without the ways from the others."""
+    p = program(function("f", "test r9d, r9d\n je 1f\n mov r8d, 1\n mov rax, [rcx]\n add rax, [rdx]\n jmp site\n1: mov r8d, 2\n mov rax, [rdx]\n add rax, [rcx]\nsite: jmp rax\none: mov eax, r8d\n ret"))
+    p.resolve("f")
+    path = p.directory / "f.json"
+    feedback.go_on(p.image, path, {p.symbols["site"]: [p.symbols["one"]]}, path, 1)
+    file = JumpsFile.load(path)
+    assert [file.results[file.ends[leader]] for leader in file.at[p.symbols["site"]]] == [Jump([p.symbols["one"]], "partial")] * 2
+
+
+def test_only_jumps_of_the_function_that_was_looked_at_are_closed(program):
+    """What is not in the lift of a function was taken for what the lift shows to never happen."""
+    some = "test ecx, ecx\n je 1f\n lea r8, [rip + {0}]\n jmp at_{0}\n1: mov r8, rdx\nat_{0}: jmp r8\n{0}: mov eax, 1\n ret"
+    p = program(function("f", "mov eax, 1\n ret") + function("g", some.format("there")))
+    found, path = resolver.Resolver(p.image, 500), p.directory / "f.json"
+    found.explore([p.symbols["f"], p.symbols["g"]])
+    analysis.save(found, path)
+    assert feedback.main(["--rounds", "1", "-o", str(path), str(p.path), str(path), hex(p.symbols["f"])]) == 0
+    assert JumpsFile.load(path).jumps()[p.symbols["at_there"]] == Jump([p.symbols["there"]], "partial")
 
 
 def test_a_run_of_trace_shows_targets(program):
@@ -555,9 +587,7 @@ two: mov eax, 3
  ret"""))
     p.resolve("f")
     path, out = p.directory / "f.json", p.directory / "out.json"
-    data = json.loads(path.read_text(encoding="utf-8"))
-    data["jumps"][hex(p.symbols["site"])] = {"targets": [p.symbols["one"]], "status": "proven", "lifted": True}
-    path.write_text(json.dumps(data), encoding="utf-8")
+    written_before(path, lambda data: data["jumps"].update({hex(p.symbols["site"]): {"targets": [p.symbols["one"]], "status": "proven", "lifted": True}}))
     feedback.main(["--read", "-o", str(out), str(p.path), str(path), hex(p.symbols["f"])])
     assert set(json.loads(out.read_text(encoding="utf-8"))["jumps"][hex(p.symbols["site"])]["targets"]) == {p.symbols["one"], p.symbols["two"]}
 

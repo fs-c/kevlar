@@ -20,7 +20,6 @@ trials that differ, and counts. Exits with 1 if some do, and with 4 if the funct
 its own, or if all trials faulted.
 """
 
-import json
 import random
 import re
 import struct
@@ -35,7 +34,7 @@ import pefile
 from . import abi, analysis, cli, lift, plugin
 from .check_lift import HARNESS, PAGE, RUNTIME, TOOLS, Memory, load_elf, random_state, run_lifted
 from .image import Image
-from .resolver import Resolver
+from .jumps import JumpsFile
 
 STUBS = r"""
 typedef unsigned long long u64;
@@ -151,9 +150,8 @@ def main(argv=None):
     parser.add_argument("--trusted", action="store_true", help="check the calling convention that lift --trusted goes by instead: the trusted lift with it against the one without")
     args = parser.parse_args(argv)
     try:
-        image = Image(args.driver)
-        jumps = json.loads(args.jumps.read_text(encoding="utf-8"))
-        resolver = analysis.load(image, args.jumps) if "version" in jumps else Resolver(image, 500, propagate=False)
+        image, jumps = Image(args.driver), JumpsFile.load(args.jumps)
+        resolver = analysis.resolver_of(image, jumps)
         claims = args.frame_claims and lift.load_claims(args.frame_claims)
     except (OSError, ValueError, pefile.PEFormatError) as error:
         print(error, file=sys.stderr)

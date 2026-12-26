@@ -12,7 +12,6 @@ not lifted: what comes after those is missing.
 
 import contextlib
 import io
-import json
 import os
 import re
 import tempfile
@@ -24,6 +23,7 @@ from capstone import x86_const as cx
 
 from . import abi, adders, analysis, calls, cli, constants, guesses, junk, large, lifetimes, lift, linear, locals, loops, merged, mixed, parts, plugin, points, progress, prototypes, proved, resolve, searched, sets, show, store, structs, tables
 from .image import Image, direct_target, names_in
+from .jumps import JumpsFile
 from .resolver import Block
 from .semantics import CALLEE_SAVED, FLAGS, GENERAL, IMPORTS
 
@@ -216,7 +216,7 @@ class Reader(lift.Function):
             if (leader := stack.pop()) not in graph:
                 graph[leader] = tuple(self.successors(leader))
                 stack += graph[leader]
-        depends = self.image, said(self.jumps), self.entry, most, sorted(graph.items()), self.resolver.timeout, CALLEE_PATIENCE
+        depends = self.image, self.jumps.text(), self.entry, most, sorted(graph.items()), self.resolver.timeout, CALLEE_PATIENCE
         self.large = {piece.start: piece for piece in store.result("large", depends, lambda: large.find(self.resolver, self.successors, most, self.entry, self.jumps),
                                                                    sure=lambda: not self.summaries.failed)}
         self.results = self.own_results()  # not by what these put back
@@ -475,11 +475,11 @@ class Reader(lift.Function):
             seen.add(at)
             block = self.resolver.block(at)
             if block.kind == "ret":
-                jump = self.jumps["jumps"].get(hex(block.site)) if self.resolver.has_result(at) else None
+                jump = self.jumps.end(at)
                 if jump is None:
                     own = True
-                elif jump["status"] in ("proven", "returns") and jump["targets"]:
-                    out |= set(jump["targets"])
+                elif jump.status in ("proven", "returns") and jump.targets:
+                    out |= set(jump.targets)
                 else:
                     return None
             elif block.next:
@@ -490,12 +490,12 @@ class Reader(lift.Function):
                 return None
         return sorted(out) if not (own and out) else None
 
-    def compare_targets(self, target, targets, site):
+    def compare_targets(self, target, targets, site, status):
         """Goes to the known targets of a jump that is partial, as to all: that it could go elsewhere is
         said in the heading. The comparison would be taken for one of a hash of what is left over, that
         never holds, and all code behind it be dropped."""
-        if self.looking or self.jumps["jumps"].get(hex(site), {}).get("status") != "partial":
-            super().compare_targets(target, targets, site)
+        if self.looking or status != "partial":
+            super().compare_targets(target, targets, site, status)
             return
         self.partly[site] = len(targets)
         if len(targets) == 1:
@@ -507,8 +507,8 @@ class Reader(lift.Function):
         if (piece := self.large_call(block)) is not None:
             return self.call_large(piece, block, machine)
         self.site_of_jump = block.site
-        known = self.jumps["jumps"].get(hex(block.site)) if block.kind != "ret" or self.resolver.has_result(leader) else None
-        if block.kind == "ret" and not (known and known["targets"]):
+        known = self.jumps.end(leader)
+        if block.kind == "ret" and not (known and known.targets):
             if known:  # by a stack pointer that is not known: from a chunk they are, as it pushes the address
                 self.returns.append(block.site)
             machine.step(last)
@@ -647,20 +647,15 @@ def shape(ir):
     return re.sub(r"( = (?:add|mul|and|or|xor) .*?i\d+) (%\d+), (%\d+)$", lambda m: " ".join((m[1], *sorted(m.groups()[1:]))), ir, flags=re.M)
 
 
-def said(jumps):
-    """What a file of jumps says, without what made it."""
-    return json.dumps({key: value for key, value in jumps.items() if key not in ("made", "made_from")}, sort_keys=True)
-
-
-def read(image, path, jumps, entry, names, pieces=(), looking=False, largest=None):
+def read(image, jumps, entry, names, pieces=(), looking=False, largest=None):
     """(the Reader, the IR for reading, the tests presumed). pieces: files of jumps, from resolve or
     points, of pieces of the protector that the function calls. largest: blocks of a piece that resolve
     followed, of which those with more are left as calls."""
-    names, found, files = Names(names, image), {}, [json.loads(Path(file).read_text(encoding="utf-8")) for file in (path, *pieces)]
-    for file, data in zip(pieces, files[1:]):
-        for rva in data["entries"]:
-            found[rva] = Reader(image, analysis.load(image, file), data, rva, names, found)
-    reader = Reader(image, analysis.load(image, path), jumps, entry, names, found)
+    names, found, files = Names(names, image), {}, [jumps, *map(JumpsFile.load, pieces)]
+    for piece in files[1:]:
+        for rva in piece.entries:
+            found[rva] = Reader(image, analysis.resolver_of(image, piece), piece, rva, names, found)
+    reader = Reader(image, analysis.resolver_of(image, jumps), jumps, entry, names, found)
     reader.looking = looking
     if largest is not None:
         reader.leave_large(largest)
@@ -677,7 +672,7 @@ def read(image, path, jumps, entry, names, pieces=(), looking=False, largest=Non
         return {"ir": ir, "presumed": presumed, "names": dict(names.asked), "thunks": reader.names.thunks, "given up": sorted(reader.summaries.given_up),
                 **{what: getattr(reader, what) for what in ("pointers", "tails", "constant", "returns", "partly", "failed")}}
 
-    depends = image, plugin.version(), [said(data) for data in files], said(jumps), entry, looking, largest, CALLEE_PATIENCE, searched.BITS, searched.SEVERAL
+    depends = image, plugin.version(), [file.text() for file in files], entry, looking, largest, CALLEE_PATIENCE, searched.BITS, searched.SEVERAL
     with progress.doing(f"reading {entry:#x}"):
         made = store.result("read", depends, make, lambda made: all(names.matters(rva) == name for rva, name in made["names"].items()), lambda: not reader.summaries.failed)
     for what in ("pointers", "tails", "constant", "returns", "partly", "failed"):
@@ -710,7 +705,7 @@ def named(ir, reader):
 def fetch(image, driver, resolver, directory, given=()):
     """The files of jumps in a directory of the pieces of the protector that a function calls, and of those
     that these call; made there where it has none. given: files that are there without it."""
-    given = {int(e, 16) if isinstance(e, str) else e for file in given for e in json.loads(Path(file).read_text(encoding="utf-8"))["entries"]}
+    given = {entry for file in given for entry in JumpsFile.load(file).entries}
     out, seen, stack, files = [], set(given), [resolver], store.Files(directory, image)
     while stack:
         resolver = stack.pop()
@@ -723,14 +718,14 @@ def fetch(image, driver, resolver, directory, given=()):
                              lambda path, options: silently(resolve, [*options, "--json", str(path), str(driver), f"{rva:x}"]))
             if made is None or made[1]["failed"]:
                 continue
-            file, jumps = made
-            if any(j["status"] not in ("proven", "returns", "import", "pointer") for j in jumps["jumps"].values()):
+            file, jumps = made[0], JumpsFile.load(made[0])
+            if any(jump.status not in ("proven", "returns", "import", "pointer") for jump in jumps.jumps().values()):
                 # Often its opaque predicates keep the way to such a jump from being taken.
                 made = files.get(f"piece-{rva:x}.closed.json", "feedback", ["--read", "--callee-patience", str(PATIENCE), "--rounds", str(PIECE_ROUNDS)],
-                                 lambda path, options: closed(driver, file, rva, path, options), of=file, once=len(jumps["leaders"]) > LARGEST_OPEN)
+                                 lambda path, options: closed(driver, file, rva, path, options), of=file, once=len(jumps.blocks) > LARGEST_OPEN)
                 if made is None or "analysis" not in made[1]:
                     continue
-                file, jumps = made
+                file = made[0]
             found = analysis.load(image, file)
             insns = [insn for leader in found.blocks for insn in found.block(leader).insns]
             if not any(insn.mnemonic == "pop" and insn.ops in set(GENERAL) - set(CALLEE_SAVED) or SAVED_VECTOR.fullmatch(f"{insn.mnemonic} {insn.ops}") for insn in insns):
@@ -761,7 +756,7 @@ def search(image, driver, file, rva, out, options):
         for _ in range(PIECE_ROUNDS):
             if silently(points, [*options, "--jobs", str(len(os.sched_getaffinity(0))), "-o", str(out), str(driver), str(file)], [cli.DONE]) is None:
                 return False  # a process was killed
-            if not feedback.not_followed(analysis.load(image, out), json.loads(out.read_text(encoding="utf-8"))):
+            if not feedback.not_followed(JumpsFile.load(out)):
                 break
             file = Path(directory) / "jumps.json"
             if silently(feedback, ["--read", "--callee-patience", str(PATIENCE), "--rounds", str(PIECE_ROUNDS), "-o", str(file), str(driver), str(out), f"{rva:x}"]) is None:
@@ -796,12 +791,13 @@ def load_names(paths):
 def tried(jumps):
     """[(block, the number of its presumed inputs, a line that says what was tried)] of the branches
     that `points` takes to go one way."""
-    found = {}
-    for site, how in jumps.get("presumed", {}).items():
-        for leader in how["leaders"]:
-            line = f"at {site}, in block {leader}: goes to {how['keep']:#x}, never to {how['never']:#x}; tried {', '.join(how['inputs'])} with {how['searched']}"
-            found[leader] = max(found.get(leader, (0, "")), (len(how["inputs"]), line))
-    return [(leader, *found.get(leader, (0, f"in block {leader}: goes to {to:#x}"))) for leader, to in jumps.get("presumed_blocks", {}).items()]
+    out = []
+    for leader, how in sorted(jumps.presumed.items()):
+        line = f"at {jumps.blocks[leader].site:#x}, in block {leader:#x}: goes to {how['keep']:#x}"
+        if "inputs" in how:
+            line += (f", never to {how['never']:#x}" if "never" in how else "") + f"; tried {', '.join(how['inputs'])} with {how['searched']}"
+        out.append((leader, len(how.get("inputs", ())), line))
+    return out
 
 
 def called(reader, blocks):
@@ -812,7 +808,7 @@ def called(reader, blocks):
         block = reader.resolver.blocks.get(leader)
         for insn in (block.insns or ()) if block else ():
             if insn.mnemonic == "call":
-                found = reader.jumps["indirect_calls"].get(hex(insn.rva), {}).get("targets") or [direct_target(insn)]
+                found = (call.targets if (call := reader.jumps.indirect_calls.get(insn.rva)) else ()) or [direct_target(insn)]
                 for to in found:
                     if to is not None and (reader.names.get(to) or to in own_code(reader.image)):
                         out.setdefault(to, leader)
@@ -836,7 +832,7 @@ def assumptions(entry, reader, ir, presumed):
         out.append((f"{len(several)} branches always go one way: the same with several inputs, for which far fewer values were tried", several))
     if blocks := [b.replace("b_", "0x") for b in presumed if b != junk.RESULT]:
         out.append((f"tests in {len(blocks)} blocks fail: they are of a hash of what a register or the stack is left with (a rule of thumb)", blocks))
-    if sites := [hex(site) for site in reader.jumps.get("tried", ()) if site in {reader.resolver.blocks[leader].site for leader in reader.jumps_here()}]:
+    if sites := [hex(site) for site in reader.jumps.tried if site in {reader.resolver.blocks[leader].site for leader in reader.jumps_here()}]:
         out.append((f"{len(sites)} jumps go only where they went for the values tried of what the address is computed from", sites))
     if reader.partly:
         out.append((f"{len(reader.partly)} jumps go only where they are known to: along some ways, or in the runs that `feedback --ran` got", [hex(site) for site in sorted(reader.partly)]))
@@ -883,14 +879,14 @@ def heading(entry, reader, ir, presumed, text=""):
         if any(cases for _, cases in assumed):
             out.append("// --assumed FILE lists each case.")
     here = called(reader, blocks)
-    if gone := {to: at for to, at in called(reader, set(reader.resolver.blocks) - set(blocks)).items() if to not in here} if reader.jumps.get("presumed_blocks") else {}:
+    if gone := {to: at for to, at in called(reader, set(reader.resolver.blocks) - set(blocks)).items() if to not in here} if reader.jumps.presumed else {}:
         shown = [f"{reader.names.get(to) or f'sub_{to:x}'} (at {at:#x})" for to, at in gone.items()]
         out.append(f"// Ways that are taken to be dead call {len(gone)} functions that this does not: {', '.join(shown[:6])}{', ...' if len(shown) > 6 else ''}.")
     calls = {direct_target(insn): insn.rva for leader in blocks if (block := reader.resolver.blocks.get(leader)) for insn in block.insns or () if insn.mnemonic == "call"}
     if unknown := {to: at for to, at in calls.items() if to is not None and to not in reader.pieces and saves_volatile(reader.image, to)}:
         shown = [f"sub_{to:x} (at {at:#x})" for to, at in unknown.items()]
         out.append(f"// What {', '.join(shown[:6])}{', ...' if len(shown) > 6 else ''} compute is not known here, and conditions on it may be missing: pieces of the protector, which --pieces DIR looks into.")
-    if not reader.jumps.get("presumed_blocks") and len(blocks) > 100:
+    if not reader.jumps.presumed and len(blocks) > 100:
         out.append("// `points` did not look at the conditions of these jumps: hashes that decide nothing are likely left.")
     if reader.results:
         out.append(f"// It has a convention of its own: it keeps all registers but {', '.join(reader.results)}, and returns {reader.results[0]}.")
@@ -920,8 +916,7 @@ def main(argv=None):
     parser.add_argument("-o", "--output", **cli.out("where to write the C (stdout)"))
     args = parser.parse_args(argv)
     try:
-        image = Image(args.driver)
-        jumps = json.loads(args.jumps.read_text(encoding="utf-8"))
+        image, jumps = Image(args.driver), JumpsFile.load(args.jumps)
         names, types = load_names(args.names)
         names = {**image.imports, **names}
         guessed = [guess for path in args.guesses for guess in guesses.load(path.read_text(encoding="utf-8"))]
@@ -933,8 +928,8 @@ def main(argv=None):
         return cli.BAD_INPUT
     plugin.need("opt")
     if args.pieces:
-        args.piece += fetch(image, args.driver, analysis.load(image, args.jumps), args.pieces, args.piece)
-    reader, ir, presumed = read(image, args.jumps, jumps, args.rva, names, args.piece, largest=args.largest)
+        args.piece += fetch(image, args.driver, analysis.resolver_of(image, jumps), args.pieces, args.piece)
+    reader, ir, presumed = read(image, jumps, args.rva, names, args.piece, largest=args.largest)
     text = ir
     if not args.ir:
         text = show.Printer(ir, f"sub_{args.rva:x}", image, names, types, fields, dict(v.split("=", 1) for v in args.views)).show()

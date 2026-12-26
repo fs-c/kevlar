@@ -1,12 +1,12 @@
 """Where the chunks of a function return to, the targets that only some ways into a jump prove,
 and what follows for the callers of a function that may go to a place that is not known."""
 
-import json
 import pytest
 from support import function
 
 from deobf import abi, analysis, lift, read, store
 from deobf.image import Image
+from deobf.jumps import JumpsFile
 from deobf.remembered import Remembered
 from deobf.resolver import Clock, Resolver
 from deobf.semantics import CALLEE_SAVED
@@ -70,11 +70,11 @@ def test_the_way_that_proves_a_target_is_kept(program):
 def test_read_goes_on_where_a_jump_is_known_to_go(program):
     """And says so. What feedback finds is the same, but it also has to see where else the jump could go."""
     p = program(function("f", "test ecx, ecx\n je .Lother\n lea r8, [rip + there]\n jmp site\n.Lother: mov r8, rdx\nsite: jmp r8\nthere: mov eax, 77\n ret"))
-    jumps, f = p.resolve("f"), p.symbols["f"]
-    reader, ir, presumed = read.read(p.image, p.jumps, jumps, f, {})
+    jumps, f = p.file("f"), p.symbols["f"]
+    reader, ir, presumed = read.read(p.image, jumps, f, {})
     assert "@jump_unresolved(" not in ir and "77" in ir
     assert "1 jumps go only where they are known to: along some ways, or in the runs that `feedback --ran` got" in read.heading(f, reader, ir, presumed)
-    assert "@jump_unresolved(" in read.read(p.image, p.jumps, jumps, f, {}, looking=True)[1]
+    assert "@jump_unresolved(" in read.read(p.image, jumps, f, {}, looking=True)[1]
 
 
 def test_nothing_is_proved_past_a_jump_that_is_not_known(program):
@@ -212,8 +212,8 @@ def test_a_callee_that_takes_too_long_is_taken_as_unknown(program, monkeypatch):
     # Lift and read take the callee for the same, and lift checks after the call what that rests on.
     file = p.directory / "f.json"
     analysis.save(resolver, file)
-    data, loaded = json.loads(file.read_text()), analysis.load(p.image, file)
-    assert data["given_up"] == [p.symbols["g"]] and loaded.given_up == resolver.given_up
+    data, loaded = JumpsFile.load(file), analysis.load(p.image, file)
+    assert data.given_up == {p.symbols["g"]} and loaded.given_up == resolver.given_up
     written = lift.Function(p.image, loaded, data, p.symbols["f"])
     assert written.summaries.preserved(p.symbols["g"]) == resolver.summaries.preserved(p.symbols["g"])
     assert p.symbols["g"] in written.summaries.assumed and written.summaries.reads(p.symbols["g"]) is None
@@ -269,7 +269,7 @@ def test_a_long_block_is_no_bad_code(program, monkeypatch):
     resolver = Resolver(p.image, 500)
     resolver.explore([p.symbols["f"]])
     long = next(leader for leader, block in resolver.blocks.items() if block.kind == "too long")
-    written = lift.Function(p.image, resolver, {"jumps": {}, "indirect_calls": {}}, p.symbols["f"])
+    written = lift.Function(p.image, resolver, analysis.found_by(resolver), p.symbols["f"])
     with pytest.raises(lift.LiftError):
         written.block(long)
 

@@ -14,7 +14,6 @@ where many ways meet, a condition comes from much that it does not depend on on 
 """
 
 import collections
-import json
 import re
 import sys
 import tempfile
@@ -24,6 +23,7 @@ import pefile
 
 from . import analysis, cli, lift, plugin
 from .image import Image
+from .jumps import JumpsFile
 
 
 def register(offset):
@@ -69,9 +69,8 @@ def main(argv=None):
     parser.add_argument("--all", action="store_true", help="print each branch's origins too")
     args = parser.parse_args(argv)
     try:
-        image = Image(args.driver)
-        jumps = json.loads(args.jumps.read_text(encoding="utf-8"))
-        resolver = analysis.load(image, args.jumps) if "version" in jumps else None
+        image, jumps = Image(args.driver), JumpsFile.load(args.jumps)
+        resolver = analysis.resolver_of(image, jumps)
     except (OSError, ValueError, pefile.PEFormatError) as error:
         print(error, file=sys.stderr)
         return cli.BAD_INPUT

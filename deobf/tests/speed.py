@@ -106,17 +106,18 @@ def compare(args):
 def prepare(args):
     from deobf import read
     from deobf.image import Image
+    from deobf.jumps import JumpsFile
 
     image, read.CALLEE_PATIENCE, given_up = Image(str(args.sample)), QUICK, None
     while True:  # without some callees, it looks at others
-        jumps = json.loads(args.file.read_text(encoding="utf-8"))
-        if given_up is not None and given_up <= set(jumps.get("given_up", ())):
+        jumps = JumpsFile.load(args.file)
+        if given_up is not None and given_up <= jumps.given_up:
             return 0
-        reader, *_ = read.read(image, args.file, jumps, args.rva, image.imports)
+        reader, *_ = read.read(image, jumps, args.rva, image.imports)
         given_up = reader.summaries.given_up | reader.resolver.given_up
-        jumps["given_up"] = sorted({*jumps.get("given_up", ()), *given_up})
-        args.file.write_text(json.dumps(jumps), encoding="utf-8")
-        print(f"{args.file.name}: {len(jumps['given_up'])} callees given up", flush=True)
+        jumps.given_up |= given_up
+        jumps.save(args.file)
+        print(f"{args.file.name}: {len(jumps.given_up)} callees given up", flush=True)
 
 
 def main():

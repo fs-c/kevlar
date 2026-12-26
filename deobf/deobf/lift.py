@@ -48,7 +48,6 @@ Writes the IR to FILE or to standard output. Exits with 3 if some blocks were no
 import collections
 import json
 import re
-import subprocess
 import sys
 from pathlib import Path
 
@@ -58,8 +57,8 @@ from triton import AST_NODE, MODE, SOLVER_STATE, Instruction, MemoryAccess
 
 from . import abi, analysis, cli, plugin, predicates
 from .image import Image, direct_target
+from .jumps import JumpsFile
 from .remembered import Remembered
-from .resolver import Resolver
 from .semantics import CALLEE_SAVED, FLAGS, GENERAL, IMPORTS, LEAVES, Machine, SELECTORS, UNKNOWN_RESULTS, XMM, repeats, special_move, test_node
 
 REGISTERS = GENERAL + ["rsp", "gs"] + XMM + FLAGS
@@ -687,6 +686,7 @@ class Function:
     """LLVM IR for one function, built block by block."""
 
     def __init__(self, image, resolver, jumps, entry):
+        """jumps: the JumpsFile that the resolver is of."""
         self.image, self.resolver, self.jumps, self.entry = image, resolver, jumps, entry
         self.frame_claims = None  # with a frame of its own: Frame's claims, from frame_claims
         self.probe = False  # with a frame of its own: probes in place of claims, for frame_claims
@@ -699,8 +699,8 @@ class Function:
         self.frame_size = 0  # of the frame of its own that the last lift gave the function
         self.stops = set()  # leaders of blocks whose presumed branch or jump may go the other way
         if resolver.summaries is None:  # as resolve made them
-            resolver.given_up.update(jumps.get("given_up", ()))
-            resolver.summaries = Remembered(image, resolver.timeout, jumps.get("presume"), resolver.given_up, resolver.callee_patience)
+            resolver.given_up.update(jumps.given_up)
+            resolver.summaries = Remembered(image, resolver.timeout, jumps.presume, resolver.given_up, resolver.callee_patience)
         self.summaries = resolver.summaries
         self.equalities = True  # conditions whose hashes predicates.solve inverts compare their inputs
         self.unchecked = set()  # trusted: the calls whose callee is taken to keep what it is not proved to
@@ -723,20 +723,25 @@ class Function:
 
     def presumed(self, leader):
         """Where the branch or computed jump of a block goes, if points presumed it goes one way."""
-        return self.jumps.get("presumed_blocks", {}).get(hex(leader))
+        return self.jumps.presumed[leader]["keep"] if leader in self.jumps.presumed else None
+
+    def one_way(self, leader):
+        """Where the branch of a block goes, if that is known to be one place."""
+        sides = self.jumps.goes(leader) if leader in self.jumps.blocks else ()
+        return sides[0] if len(sides) == 1 else None
 
     def successors(self, leader):
         block = self.resolver.block(leader)
         if self.presumed(leader) is not None and block.kind in ("branch", "jump"):
             return [self.presumed(leader)]
         if block.kind == "branch":
-            one = self.jumps["one_way"].get(hex(block.site))
+            one = self.one_way(leader)
             return [one] if one is not None else list(block.next)
         if block.kind == "jump" and leader in self.resolver.tailcalls:
             return [self.resolver.tailcalls[leader][1]]
         if block.kind == "jump" or block.kind == "ret" and self.resolver.has_result(leader):
-            jump = self.jumps["jumps"].get(hex(block.site), {})
-            return jump.get("targets", []) if jump.get("status") in ("proven", "returns", "partial") else []
+            jump = self.jumps.end(leader)
+            return jump.targets if jump is not None and jump.status in ("proven", "returns", "partial") else []
         if block.kind == "chunk":
             return list(block.next)
         return []
@@ -1311,13 +1316,8 @@ class Function:
         return keep, site if checked else None, sync
 
     def condition_for(self, leader):
-        """The condition that resolve --conditions proved for a block's computed jump, or None:
-        from JUMPS, or from the resolver, as points -o leaves it out for the jumps it presumes."""
-        condition = self.jumps.get("conditions", {}).get(hex(leader)) or getattr(self.resolver, "conditions", {}).get(leader)
-        if condition is None:
-            return None
-        after = condition["after"]
-        return {**condition, "after": int(after, 16) if isinstance(after, str) else after}
+        """The condition that resolve --conditions proved for a block's computed jump, or None."""
+        return self.jumps.conditions.get(leader)
 
     def stop(self, leader):
         """The label of the block where a presumption of points fails; with trusted, the
@@ -1330,10 +1330,8 @@ class Function:
         target = direct_target(insn)
         if target is not None:
             return target
-        site = self.jumps.get("indirect_calls", {}).get(hex(insn.rva), {})
-        if site.get("status") == "proven" and len(site["targets"]) == 1:
-            return site["targets"][0]
-        return None
+        call = self.jumps.indirect_calls.get(insn.rva)
+        return call.targets[0] if call is not None and call.status == "proven" and len(call.targets) == 1 else None
 
     def terminate(self, leader, block, machine, last):
         if self.cut:
@@ -1346,7 +1344,7 @@ class Function:
         if block.kind == "branch":
             machine.step(last)
             rip = machine.ctx.getRegisterAst(machine.ctx.registers.rip)
-            one = self.jumps["one_way"].get(hex(block.site)) if keep is None else None
+            one = self.one_way(leader) if keep is None else None
             if one is not None:
                 self.segment(machine)
                 self.emit(f"br label %b_{one:x}")
@@ -1380,8 +1378,7 @@ class Function:
             self.emit(f"br label %b_{back:x}")
         elif block.kind == "jump":
             node = machine.target(last)
-            jump = self.jumps["jumps"].get(hex(block.site), {})
-            targets, status = jump.get("targets", []), jump.get("status")
+            targets, status = self.jumps.end(leader) or ([], None)
             condition = self.condition_for(leader)
             if (status == "proven" or keep is not None) and condition and machine.decides is not None:
                 # The address is computed from what decides it, which is all that matters now.
@@ -1399,7 +1396,7 @@ class Function:
                 cases = " ".join(f"i64 {self.image.base + t}, label %b_{t:x}" for t in targets)
                 self.emit(f"switch i64 {target}, label %unknown [ {cases} ]")
             elif status == "partial":
-                self.compare_targets(target, targets, last.rva)
+                self.compare_targets(target, targets, last.rva, status)
             else:
                 if status in ("import", "pointer"):
                     if self.convention:
@@ -1408,10 +1405,9 @@ class Function:
                 else:
                     self.call("jump_unresolved", target, last.rva)
                 self.emit("ret void")
-        elif block.kind == "ret" and hex(block.site) in self.jumps["jumps"] and self.resolver.has_result(leader):
+        elif block.kind == "ret" and self.resolver.has_result(leader):
             # A chunk returns within the function: to where the call that entered it pushed.
-            jump = self.jumps["jumps"][hex(block.site)]
-            targets, status = jump.get("targets", []), jump.get("status")
+            targets, status = self.jumps.end(leader)
             machine.step(last)
             target = self.segment(machine, machine.ctx.getRegisterAst(machine.ctx.registers.rip))
             if status == "proven" and len(targets) == 1:
@@ -1420,7 +1416,7 @@ class Function:
                 cases = " ".join(f"i64 {self.image.base + t}, label %b_{t:x}" for t in targets)
                 self.emit(f"switch i64 {target}, label %unknown [ {cases} ]")
             elif status in ("returns", "partial"):
-                self.compare_targets(target, targets, last.rva)
+                self.compare_targets(target, targets, last.rva, status)
             else:
                 self.call("jump_unresolved", target, last.rva)
                 self.emit("ret void")
@@ -1444,7 +1440,7 @@ class Function:
             self.call("unexpected_end")
             self.emit("unreachable")
 
-    def compare_targets(self, target, targets, site):
+    def compare_targets(self, target, targets, site, status):
         """Goes to the one of the targets that an address is, and where it is none of them, there,
         as the processor does: for targets that are likely but not proven to be all."""
         other = self.value()[1:] + ".elsewhere"
@@ -1481,7 +1477,7 @@ class Function:
                 ran.append(insn)
                 node = machine.ctx.getRegisterAst(machine.ctx.registers.rip)
                 if decided:
-                    condition = self.jumps["conditions"][hex(leader)]
+                    condition = self.condition_for(leader)
                     if machine.decides is None:
                         raise LiftError("the value of the condition does not reach the jump")
                     choice = (machine.decides, condition["then"], condition["else"])
@@ -1643,10 +1639,8 @@ def main(argv=None):
     parser.add_argument("--no-outline", action="store_true", help="with --opt, leave what only feeds the state and branches in the function")
     args = parser.parse_args(argv)
     try:
-        image = Image(args.driver)
-        jumps = json.loads(args.jumps.read_text(encoding="utf-8"))
-        # resolve's facts, which say where rsp is, are only in files that it wrote since they have a version.
-        resolver = analysis.load(image, args.jumps) if "version" in jumps else Resolver(image, 500, propagate=False)
+        image, jumps = Image(args.driver), JumpsFile.load(args.jumps)
+        resolver = analysis.resolver_of(image, jumps)
         claims = args.frame_claims and load_claims(args.frame_claims)
     except (OSError, ValueError, pefile.PEFormatError) as error:
         print(error, file=sys.stderr)

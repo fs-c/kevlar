@@ -31,7 +31,6 @@ runs came to a jump that is open, or if nothing of one of the functions was comp
 import bisect
 import collections
 import itertools
-import json
 import random
 import re
 import struct
@@ -48,6 +47,7 @@ from . import analysis, check_lift, cli, compiled, junk, lift, locals, plugin, r
 from . import read as reading
 from .check_lift import EFLAGS, PAGE, SPECIAL, load_elf
 from .image import Image, byte_range, direct_target
+from .jumps import JumpsFile
 from .semantics import GENERAL, IMPORTS, XMM
 
 # Where the compiled code, its stack and the functions that the IR calls are (16 bytes apart: nothing is
@@ -344,8 +344,8 @@ class Original(trace.Run):
         if insn.mnemonic == "call" and direct_target(insn) == rva and not self.pieces and (piece := reader.large.get(rva)):
             given = [self.uc.reg_read(trace.REGISTER[r]) for r in piece.reads if r in GENERAL]
             self.calls.append((insn.rva, self.image.base + rva, given + [rsp + offset for offset, _ in piece.touches]))
-            jump = self.known.jumps.get(reader.resolver.block(insn.rva + insn.size).site, {})
-            if targets := jump.get("targets"):  # its result is where to go on
+            jump = self.known.jumps.get(reader.resolver.block(insn.rva + insn.size).site)
+            if targets := jump.targets if jump else ():  # its result is where to go on
                 self.world.results[len(self.calls)] = self.image.base + targets[self.world.result(len(self.calls)) % len(targets)]
             self.left_by = piece, reader.result_of(piece, reader.resolver.block(insn.rva + insn.size))
             self.resume = self.image.base + insn.rva + insn.size, rsp + 8
@@ -689,10 +689,10 @@ def points_to_frames(want, got, address, frame, local):
     return word(want) in frame and local(word(got))
 
 
-def check(image, path, jumps, entry, runs, seed, directory, printed=False, names=None, pieces=(), missed=None, largest=None, replays=()):
+def check(image, jumps, entry, runs, seed, directory, printed=False, names=None, pieces=(), missed=None, largest=None, replays=()):
     """({how runs ended: count}, [what differs]). replays: a Replay for each recorded thread, which the runs follow. missed, a list, gets the blocks that did not run, and how many there are. printed: of the code that read prints, else of its IR;
     pieces: the files of jumps that read had for pieces of the protector."""
-    reader, ir, presumed = reading.read(image, path, jumps, entry, {**{rva: name for rva, name in image.imports.items() if name}, **(names or {})}, pieces, largest=largest)
+    reader, ir, presumed = reading.read(image, jumps, entry, {**{rva: name for rva, name in image.imports.items() if name}, **(names or {})}, pieces, largest=largest)
     bits, whole = 8 if junk.RESULT in presumed else 64, ir
     if printed:
         try:
@@ -770,22 +770,22 @@ def replays_of(image, entry, runs):
     return [Replay(image, entry, states) for run in runs for states in recorded.states(recordings(image, run), image.base) if states]
 
 
-def places(image, path, jumps, entry, names, pieces, largest):
+def places(image, jumps, entry, names, pieces, largest):
     """The function's entry, and where the calls in it come back to: where the recordings for --recorded begin."""
-    reader = reading.read(image, path, jumps, entry, {**{rva: name for rva, name in image.imports.items() if name}, **(names or {})}, pieces, largest=largest)[0]
+    reader = reading.read(image, jumps, entry, {**{rva: name for rva, name in image.imports.items() if name}, **(names or {})}, pieces, largest=largest)[0]
     calls = {insn.rva + insn.size for of in (reader, *reader.pieces.values()) for leader in of.blocks() for insn in of.resolver.block(leader).insns if insn.mnemonic == "call"}
     return [entry, *sorted(calls - {entry})]
 
 
 def checked(work):
     program, path, entry, runs, seed, keep, printed, names, pieces, largest, recorded_runs = work
-    image, jumps = Image(program), json.loads(path.read_text(encoding="utf-8"))
+    image, jumps = Image(program), JumpsFile.load(path)
     with tempfile.TemporaryDirectory() as temporary:
         directory = keep or Path(temporary)
         directory.mkdir(parents=True, exist_ok=True)
         missed = []
         try:
-            return entry, *check(image, path, jumps, entry, runs, seed, directory, printed, names, reading.fetch(image, program, analysis.load(image, path), pieces) if pieces else (), missed, largest, replays_of(image, entry, recorded_runs)), missed
+            return entry, *check(image, jumps, entry, runs, seed, directory, printed, names, reading.fetch(image, program, analysis.resolver_of(image, jumps), pieces) if pieces else (), missed, largest, replays_of(image, entry, recorded_runs)), missed
         except Unchecked as error:
             return entry, {f"not checked: {error}": runs}, [], []
 
@@ -811,18 +811,16 @@ def main(argv=None):
         image = Image(args.program)
         for run in args.recorded:
             recordings(image, run)
-        jumps = json.loads(args.jumps.read_text(encoding="utf-8"))
+        jumps = JumpsFile.load(args.jumps)
         names, _ = reading.load_names(args.names)
-        if "analysis" not in jumps:
-            raise ValueError(f"{args.jumps} is not from this version of resolve: run it again")
     except (OSError, ValueError, pefile.PEFormatError) as error:
         print(error, file=sys.stderr)
         return cli.BAD_INPUT
     plugin.need(*check_lift.TOOLS)
-    work = [(args.program, args.jumps, entry, args.runs, args.seed, args.keep, args.printed, names, args.pieces, args.largest, args.recorded) for entry in args.rvas or jumps["entries"]]
+    work = [(args.program, args.jumps, entry, args.runs, args.seed, args.keep, args.printed, names, args.pieces, args.largest, args.recorded) for entry in args.rvas or jumps.entries]
     if args.places:
-        pieces = reading.fetch(image, args.program, analysis.load(image, args.jumps), args.pieces) if args.pieces else ()
-        for at in sorted({at for entry in args.rvas or jumps["entries"] for at in places(image, args.jumps, jumps, entry, names, pieces, args.largest)}):
+        pieces = reading.fetch(image, args.program, analysis.resolver_of(image, jumps), args.pieces) if args.pieces else ()
+        for at in sorted({at for entry in args.rvas or jumps.entries for at in places(image, jumps, entry, names, pieces, args.largest)}):
             print(f'--record "{args.places}+{at:#x} {args.places}+0x10 limit={SHORT}"')
         return cli.DONE
     total, unseen, blocks, nothing, killed = collections.Counter(), 0, 0, [], 0

@@ -83,15 +83,3 @@ def find(resolver, jobs=1, changed=None):
     # None for the other computed jumps too, so that merge() sees where this found none.
     resolver.conditions = {leader: found.get(leader) for leader in sorted(resolver.jump_results())}
 
-
-def proven(resolver):
-    """The conditions found for blocks whose jump has the two targets they decide between.
-
-    After merge(), a block can have more targets or none of its condition.
-    """
-    jumps, out = resolver.jump_results(), {}
-    for leader, condition in sorted(resolver.conditions.items()):
-        targets, status = jumps.get(leader, ([], None))
-        if condition and status == "proven" and sorted(targets) == sorted((condition["then"], condition["else"])):
-            out[leader] = condition
-    return out

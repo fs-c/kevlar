@@ -57,7 +57,6 @@ import threading
 import pefile
 
 from . import analysis, cli, plugin, progress, remembered
-from .conditions import proven
 from .image import Image
 from .resolver import DONE, LATE, Clock, Resolver, explore_all
 
@@ -140,8 +139,9 @@ def main(argv=None):
             resolver.go_on({}, args.jobs) if args.start else resolver.explore(entries)
             resolver.finish(**options, jobs=args.jobs)
         found_before.save()
+    file = analysis.found_by(resolver)
     if args.output:
-        analysis.save(resolver, args.output)
+        file.save(args.output)
     jumps, calls = resolver.sites("jmp"), resolver.sites("call")
     if not args.quiet:
         for site, (targets, status) in [*jumps.items(), *calls.items()]:
@@ -160,7 +160,7 @@ def main(argv=None):
     if args.exact:
         print(f"{len(resolver.exactly)} branches and jumps looked at again with exact products")
     if args.conditions:
-        print(f"{len(proven(resolver))} of {len(resolver.two_way())} blocks with a two-way computed jump have a proven condition")
+        print(f"{len(file.conditions)} of {len(resolver.two_way())} blocks with a two-way computed jump have a proven condition")
     if resolver.presume is not None:
         presumed = resolver.presumptions()
         print(f"{len(presumed)} computed jumps whose target is presumed, checked by lift: "

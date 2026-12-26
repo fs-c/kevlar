@@ -21,6 +21,7 @@ from test_points import HASHED
 
 from deobf import __main__ as entry
 from deobf import check_frame, check_jumps, check_lift, check_read, cli, conditions, feedback, frame_claims, lift, likely, origins, plugin, points, read, resolve, resolver, store, trace, workers
+from deobf.jumps import JumpsFile
 
 OPEN = "mov rax, [rcx]\n add rax, [rdx]\n jmp rax"
 CLOSED = "lea rax, [rip + one]\n jmp rax\none: mov eax, 1\n ret"
@@ -175,7 +176,7 @@ def test_a_comparison_with_a_run_that_has_none_of_the_jumps(program, capsys):
     probe["registers"]["rax"] = hex(p.image.base)
     events(probe)
     assert compare() == cli.DIFFERS
-    p.jumps.write_text(json.dumps({"jumps": {}, "indirect_calls": {}, "one_way": {}}), encoding="utf-8")
+    p.resolve("one")
     assert check_jumps.main(["probes", str(p.jumps)]) == cli.NOTHING and "no jumps to probe" in capsys.readouterr().err
 
 
@@ -203,7 +204,7 @@ def test_presumptions_that_are_not_tried(program, capsys):
     assert likely.main([str(p.path), str(p.jumps)]) == cli.NOTHING and "has no presumptions" in capsys.readouterr().err
     path = presume(p, "f", ["rcx"], 0x99999999999, None)
     assert likely.main([str(p.path), str(path)]) == cli.NOTHING
-    assert f"to the jump: {p.symbols['site']:#x}\nnothing was checked\n" in capsys.readouterr().err
+    assert f"to the jump: {p.symbols['site']:#x} (in {p.symbols['f']:#x})\nnothing was checked\n" in capsys.readouterr().err
 
 
 def killed_in_a_worker(function):
@@ -245,9 +246,9 @@ def test_a_process_that_is_killed(program, monkeypatch, capsys, command, module,
     jumps, out, rvas = p.directory / "jumps.json", p.directory / "out.json", [hex(p.symbols[label]) for label in ("f", "g")]
     resolve.main(["--json", str(jumps), str(p.path), *rvas])
     if command == "likely":
-        data = json.loads(jumps.read_text(encoding="utf-8"))
-        data["presumed"] = {hex(block[2]): {"leaders": [hex(block[0])], "kind": "branch", "never": 0, "keep": block[3][0], "inputs": ["rcx"], "target": "0x5"} for block in data["analysis"]["blocks"] if block[1] == "branch"}
-        jumps.write_text(json.dumps(data), encoding="utf-8")
+        file = JumpsFile.load(jumps)
+        file.presumed = {leader: {"kind": "branch", "never": 0, "keep": block.next[0], "inputs": ["rcx"], "target": "0x5"} for leader, block in file.blocks.items() if block.kind == "branch"}
+        file.save(jumps)
     capsys.readouterr()
     monkeypatch.setattr(module, name, killed_in_a_worker(getattr(module, name)))
     if command.startswith("resolve"):
