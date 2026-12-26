@@ -13,7 +13,7 @@ other target whatever came before. If one block does not suffice, the paths of b
 there are included, up to 6 blocks and 16 paths. Conditional jumps are checked the same way,
 for sides that can never be taken.
 
-The targets can include ones that never occur (see README.md), never fewer than occur, given
+The targets can include ones that never occur (see DESIGN.md), never fewer than occur, given
 these assumptions: the code does not change itself, stores through unknown pointers do not hit
 the current stack frame, CR0 has paging and protection enabled, as in any 64-bit kernel, and
 Triton's semantics are right for the instructions involved.
