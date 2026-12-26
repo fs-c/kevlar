@@ -1122,6 +1122,13 @@ def test_a_struct_where_glue_pushed_registers(program):
     p = program(filled(glue="\n ".join([*(f"push {r}" for r in registers), *(f"pop {r}" for r in reversed(registers))])))
     text = p.shown("f")
     assert re.search(r"if \(local_48\[0x30\] [!=]= 0\)", text) and "local_48[0x2c])" in text, text
+    assert "at_entry" not in text and "= rdx" not in text, text
+
+
+def test_what_was_popped_can_be_used_again(program):
+    p = program(function("f", "push rcx\n pop rdx\n mov rax, [rsp - 8]\n sub rsp, 0x28\n add rsp, 0x28\n ret"))
+    assert "return rcx;" in p.shown("f")
+    same(p, "f")
 
 
 @pytest.mark.parametrize("register, size", [("xmm2", 0x58), ("xmm8", 0x20)])

@@ -12,6 +12,7 @@ not lifted: what comes after those is missing.
 
 import collections
 import copy
+import functools
 import re
 import sys
 from pathlib import Path
@@ -416,6 +417,45 @@ class Reader(lift.Function):
         parameters = ", ".join(f"ptr {self.slot(r)[0]}" for r in lift.REGISTERS)
         return [f"define internal void @piece_{self.entry:x}({parameters}) alwaysinline {{", "entry:", "  %rsp.entry = load i64, ptr %slot.rsp", "  %state = alloca [4096 x i8]",
                 f"  br label %b_{self.entry:x}", *self.body(), "returned:", "  ret void", "unknown:", "  unreachable", "}"]
+
+    @functools.cached_property
+    def popped(self):
+        """{an instruction that makes room on the stack: how many bytes there are left over} from what the function pushed and
+        popped before its first call and its first branch. Glue saves registers so, and has them where the function has its variables later."""
+        out, leader, seen, deep, low = {}, self.entry, set(), 0, 0
+        while leader not in seen:
+            seen.add(leader)
+            for insn in self.resolver.block(leader).insns:
+                ops, by = insn.raw.operands, 0
+                rsp = lambda op: op.type == cx.X86_OP_REG and insn.raw.reg_name(op.reg) == "rsp"
+                if insn.mnemonic in ("push", "pop") and not rsp(ops[0]):
+                    by = ops[0].size if insn.mnemonic == "pop" else -8 if ops[0].type == cx.X86_OP_IMM else -ops[0].size
+                elif insn.mnemonic in ("pushfq", "popfq"):
+                    by = 8 if insn.mnemonic == "popfq" else -8
+                elif insn.mnemonic in ("add", "sub") and rsp(ops[0]) and ops[1].type == cx.X86_OP_IMM:
+                    by = ops[1].imm if insn.mnemonic == "add" else -ops[1].imm
+                elif insn.mnemonic == "lea" and rsp(ops[0]) and insn.raw.reg_name(ops[1].mem.base) == "rsp" and not ops[1].mem.index:
+                    by = ops[1].mem.disp
+                elif insn.mnemonic == "call" or "rsp" in map(insn.raw.reg_name, insn.raw.regs_access()[1]):
+                    return out
+                if any(op.type == cx.X86_OP_MEM and op.mem.base and insn.raw.reg_name(op.mem.base) == "rsp" and op.mem.disp < 0 for op in ops) and insn.mnemonic != "lea":
+                    return {}  # it goes on to use what it popped
+                if by < 0 and low < deep:
+                    out[insn.rva], low = deep - low, deep
+                deep += by
+                low = min(low, deep)
+            if len(to := list(self.successors(leader))) != 1:
+                return out
+            leader = to[0]
+        return out
+
+    def forget(self, size):
+        """Has nothing in as many bytes below rsp."""
+        v = self.value()
+        self.emit(f"{v}.s = load i64, ptr %slot.rsp")
+        self.emit(f"{v}.a = sub i64 {v}.s, {size}")
+        self.emit(f"{v} = getelementptr i8, ptr @ram, i64 {v}.a")
+        self.emit(f"call void @llvm.memcpy.p0.p0.i64(ptr {v}, ptr @uninitialized, i64 {size}, i1 false)")
 
     def for_reading(self):
         """The IR."""

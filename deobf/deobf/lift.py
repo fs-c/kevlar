@@ -688,6 +688,8 @@ def load_claims(path):
 class Function:
     """LLVM IR for one function, built block by block."""
 
+    popped = {}  # {an instruction: how many bytes below rsp are of no use from there on}, for forget() to write
+
     def __init__(self, image, resolver, jumps, entry):
         """jumps: the JumpsFile that the resolver is of."""
         self.image, self.resolver, self.jumps, self.entry = image, resolver, jumps, entry
@@ -1291,8 +1293,12 @@ class Function:
                 self.system(insn)
                 machine = Segment(self.image)
             else:
-                machine.step(insn)
                 condition = self.condition_for(leader)
+                if insn.rva in self.popped and not condition:
+                    self.segment(machine)
+                    self.forget(self.popped[insn.rva])
+                    machine = Segment(self.image)
+                machine.step(insn)
                 if condition and condition["after"] == insn.rva:
                     machine.decides = test_node(machine.ctx, condition["value"], condition["test"])
         self.terminate(leader, block, machine, last)
