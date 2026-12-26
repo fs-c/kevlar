@@ -73,6 +73,7 @@ usage. The other modules are what the commands share:
 | `wishes`       | values that a function compares with, for the runs of `check-read`            |
 | `large`        | large pieces of the protector that `read` leaves as calls (`--largest`)       |
 | `kept`         | results that take long, kept in `.build/` from one run to the next            |
+| `progress`     | a line now and then on what a command does, on a terminal                     |
 | `check_read`   | running what `read` wrote next to the function                                |
 | `compiled`     | `check-read --printed`: the C that `read` prints as something that compiles   |
 

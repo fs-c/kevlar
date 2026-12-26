@@ -24,7 +24,7 @@ import sys
 import traceback
 from pathlib import Path
 
-from . import cli
+from . import cli, progress
 
 COMMANDS = {"resolve": "resolve", "lift": "lift", "read": "read", "check-lift": "check_lift", "check-frame": "check_frame", "frame-claims": "frame_claims", "check-jumps": "check_jumps", "points": "points", "likely": "likely", "feedback": "feedback", "origins": "origins", "trace": "trace", "check-read": "check_read"}
 
@@ -36,6 +36,7 @@ def main(arguments):
         if arguments and not asked:
             print(f"\n{arguments[0]} is none of the commands", file=sys.stderr)
         return cli.DONE if asked else cli.BAD_INPUT
+    progress.begin()
     try:
         # Imported here: check-jumps has to work without the other commands' packages.
         code = importlib.import_module(f".{COMMANDS[arguments[0]]}", __package__).main(arguments[1:])
