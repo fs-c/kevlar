@@ -2,6 +2,7 @@
 
 import itertools
 import json
+import multiprocessing
 import os
 import signal
 import subprocess
@@ -28,12 +29,16 @@ def quickly(monkeypatch):
 
 
 def signalled(module, name, monkeypatch, number=signal.SIGINT, calls=1):
-    """Has the process that the test runs in get a signal where a function is called, also in a fork, as often as calls says."""
-    here, real, sent, called = os.getpid(), getattr(module, name), [], itertools.count(1)
+    """Has the process that the test runs in get one signal where a function is called, also in a fork, as often as calls says."""
+    here, real, called = os.getpid(), getattr(module, name), itertools.count(1)
+    sent = multiprocessing.get_context("fork").Value("i", 0)  # one for all forks: a second signal ends deobf at once
 
     def wrapped(*arguments, **options):
-        if next(called) >= calls and not sent and not stopping.asked():
-            sent.append(os.kill(here, number))
+        if next(called) >= calls and not stopping.asked():
+            with sent.get_lock():
+                if not sent.value:
+                    sent.value = 1
+                    os.kill(here, number)
             until = time.time() + 5
             while not stopping.asked() and time.time() < until:
                 time.sleep(0.01)
