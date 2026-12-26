@@ -1342,6 +1342,11 @@ def test_loops_that_are_formulas(program, body):
     same(p, "f")
 
 
+def test_what_is_asked_only_otherwise_is_an_else_if(program):
+    p = program(function("f", "test ecx, ecx\n je 1f\n cmp r9d, 5\n je 2f\n mov [rdx], ecx\n jmp 3f\n1: mov [rdx + 8], rdx\n jmp 3f\n2: mov [rdx + 16], rdx\n3: mov [r8], ecx\n ret"))
+    assert "} else if (" in p.shown("f"), p.shown("f")
+
+
 def test_a_loop_that_is_no_formula_stays(program):
     body = "xor eax, eax\n1: lea eax, [rax + rcx + 1]\n imul eax, eax\n shr ecx, 1\n jne 1b\n ret"
     assert "for (" in program(function("f", body)).shown("f")

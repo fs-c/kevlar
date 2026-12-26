@@ -593,6 +593,34 @@ no:
     assert "ret i64 2" not in text and "load i64" in text, text
 
 
+@pytest.mark.parametrize("last", ["br label %last\nlast:\n  %further = phi i64 [ %h, %second ]\n", "br i1 %d, label %last, label %other\nother:\n  br label %last\nlast:\n  %further = phi i64 [ %h, %second ], [ 5, %other ]\n"], ids=["one way", "one of two ways"])
+def test_a_hash_with_parts_of_two_merges(last):
+    """Which ways go together is not known, so the comparison stays. It asks for the hash further on."""
+    body = """  %l = call i64 @left_by_call.i64(i64 1, i64 7)
+  %h0 = mul i64 %l, 3935559000370003845
+  %h1 = lshr i64 %h0, 29
+  %h2 = xor i64 %h1, %h0
+  %junk = mul i64 %h2, -7046029254386353131
+  %c = icmp eq i64 %rcx, 0
+  %d = icmp eq i64 %rdx, 0
+  br i1 %c, label %one, label %first
+one:
+  br label %first
+first:
+  %a = phi i64 [ %junk, %entry ], [ 77, %one ]
+  br i1 %d, label %two, label %second
+two:
+  br label %second
+second:
+  %b = phi i64 [ %junk, %first ], [ 99, %two ]
+  %b1 = mul i64 %b, 3935559000370003845
+  %h = add i64 %a, %b1
+  """ + last + """  %is = icmp eq i64 %further, 5396589781
+  %out = select i1 %is, i64 1, i64 2"""
+    ir = "declare i64 @left_by_call.i64(i64, i64)\n" + FUNCTION.format(body)
+    assert "%is = icmp eq i64 " in junk.tests(ir, "sub_1000", {})[0]
+
+
 @pytest.mark.parametrize("flags", [True, False])  # of the comparison, as lahf gives them, or that itself
 def test_comparison_of_a_field_with_what_a_hash_selects(flags):
     """The junk is only in the number: `field == (test of junk ? junk : N)` asks whether the field is N."""
@@ -942,6 +970,13 @@ def test_arguments_on_the_stack_of_a_callee(program, callee, takes):
     p.resolve("f")
     ends, bad = check_read.check(p.image, p.directory / "f.json", p.resolve("f"), p.symbols["f"], 20, 1, p.directory)
     assert ends["same"] > 10 and not bad
+
+
+@pytest.mark.parametrize("one_way, takes", [("mov r11, rdx", 5), ("push rdx", None)], ids=["another register", "rsp"])
+def test_the_stack_where_ways_meet_that_differ(program, one_way, takes):
+    """Where rsp is not the same on both, no offset from it says which argument it is."""
+    p = program(function("g", f"mov r11, rsp\n test ecx, ecx\n je 1f\n {one_way}\n1:\n test r8d, r8d\n je 2f\n xor r8d, r8d\n2:\n mov [r11 + 0x30], rdx\n mov rax, [rsp + 0x28]\n ret"))
+    assert abi.on_stack(summaries.Summaries(p.image).explore(p.symbols["g"])[0], p.symbols["g"]) == takes
 
 
 def test_what_a_copy_of_a_call_shows_is_known_of_the_call():

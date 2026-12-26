@@ -56,6 +56,7 @@ def test_two_targets_and_their_condition(program):
 def test_unknown_target_stays_open(program):
     p = program(function("f", "mov rcx, qword ptr [rcx]\nsite: jmp rcx"))
     assert p.targets(p.resolve("f"), "site") == (set(), "depends on unknown values")
+    assert analysis.load(p.image, p.jumps).prove_paths([p.symbols["f"]], 6) is None  # no longer way leads there
 
 
 def test_opaque_branch_goes_one_way(program):  # x * (x + 1) is even
@@ -117,6 +118,13 @@ def test_carry_of_an_unknown_value(program):  # the target is rcx + there - rcx,
     p = program(function("f", "lea r8, [rip + there]\n sub r8, rcx\n mov r9, rcx\n" + adds.format("one") + "site: jmp r8\nthere: mov eax, 3\n ret"))
     assert p.targets(p.resolve("f"), "site") == ({"there"}, "proven")
     agrees(p, "f")
+
+
+def test_what_a_loop_changes_together(program):
+    """Nothing is known of r8 or r9 after the loop, only that leaving it one iteration later goes to the same place."""
+    p = program(function("f", "lea r8, [rip + there]\n mov r9, rdx\n xor r8, r9\nloop: xor r8, rcx\n xor r9, rcx\n sub rcx, 3\n cmp rcx, 3\n jae loop\n xor r8, r9\nsite: jmp r8\nthere: mov eax, 3\n ret"))
+    assert p.targets(p.resolve("f"), "site") == ({"there"}, "proven")
+    agrees(p, "f", arguments=lambda rng: {"rcx": rng.randrange(40)})
 
 
 # Chunks and thunks.
@@ -286,9 +294,10 @@ def test_trying_values_changes_nothing(program):
     for offset, size in ((0, 8), (16, 8)):
         ctx.setConcreteMemoryValue(at(offset, size), 5)
         ctx.concretizeMemory(at(offset, size))
+    # The variable that was made for rcx is still there, as rsi has it, where rcx is known.
+    ctx.assignSymbolicExpressionToRegister(ctx.newSymbolicExpression(ctx.getAstContext().bvadd(ctx.getRegisterAst(r.rdx), ctx.getRegisterAst(r.rcx))), r.rsi)
     ctx.setConcreteRegisterValue(r.rcx, 7)
     ctx.concretizeRegister(r.rcx)
-    ctx.assignSymbolicExpressionToRegister(ctx.newSymbolicExpression(ctx.getAstContext().bvadd(ctx.getRegisterAst(r.rdx), ctx.getAstContext().bv(1, 64))), r.rsi)
     ctx.assignSymbolicExpressionToMemory(ctx.newSymbolicExpression(ctx.getRegisterAst(r.rdx)), at(8, 8))
     names = [*GENERAL, *XMM, *FLAGS, "rsp"]
 

@@ -59,6 +59,11 @@ def test_both_targets_are_seen_and_a_missing_one_is_a_mistake(program):
     assert not wrong(result) and result["unresolved_seen"][0]["seen"].keys() == {hex(p.symbols["a"]), hex(p.symbols["b"])}
 
 
+def test_no_run_starts_once_the_time_is_over(program):
+    p = program(function("f", COMPUTED))
+    assert trace.trace(p.image, p.resolve("f"), p.symbols["f"], 5, seconds=-1)["ends"] == {}
+
+
 @pytest.mark.parametrize("side, mistake", [("next", False), ("off", True)])
 def test_one_way_jumps(program, side, mistake):
     p = program(function("f", "mov eax, ecx\n or eax, 1\nsite:\n je off\nnext:\n ret\noff:\n mov eax, 5\n ret"))

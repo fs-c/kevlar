@@ -249,6 +249,7 @@ def test_a_push_and_a_jump_are_a_call(program):
     assert sorted(back for _, (_, back) in found["analysis"]["tailcalls"]) == [at["first"], at["second"]]
     assert all(jump["status"] == "proven" for jump in found["jumps"].values()), found["jumps"]
     assert not any(at["g"] <= leader < at["f"] for leader, *_ in found["analysis"]["blocks"])  # it was followed at first
+    assert Summaries(p.image).writes_only_own_frame(at["f"]) == (True, None)  # what calls f asks that of g, too
     arguments = lambda rng: {"rcx": rng.choice([0, 9]), "rdx": rng.choice([0, 5, 2**64 - 5])}
     assert p.runs_as_lifted("f", arguments=arguments) == ([], 6)
     assert p.runs_as_read("f", arguments=arguments, trials=12) == ([], 12)
