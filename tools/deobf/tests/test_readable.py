@@ -1305,7 +1305,7 @@ entry:
 }
 """
     out, changed = linear.simplify(ir, "f")
-    assert changed and "-108" in out and "77" not in out.split("%h = ")[1], out
+    assert changed and "-108" in out and "i64 77" not in out.split("%h = ")[1], out
 
 
 @pytest.mark.parametrize("flag, shown", [("", "(u8)((u8)rcx - 0x44)"), ("nuw ", "(u8)rcx - 0x44")])

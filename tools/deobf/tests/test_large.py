@@ -6,7 +6,7 @@ import re
 import pytest
 from support import function
 
-from deobf import analysis, check_read, kept, large, read, show
+from deobf import analysis, check_read, kept, large, read, recorded, show
 
 
 LARGE = function("f", """push r14
@@ -122,3 +122,38 @@ def test_what_took_long_is_kept_for_the_same_only(program, tmp_path, monkeypatch
     for file in tmp_path.glob("kept/*"):
         file.write_bytes(file.read_bytes()[:9])
     assert ask(again=True)[1]  # one that is broken is made again
+
+
+def test_a_recording_says_what_large_pieces_leave(program, tmp_path):
+    """Two calls of a piece give the same result, and something else in another register: who reads the code cannot
+    tell these apart, so that the first one says it for both."""
+    loop = LARGE.replace("sub rsp, 0x30\n mov dword", "push rbx\n sub rsp, 0x30\n xor ebx, ebx\nagain: mov dword", 1).replace("add rsp, 0x30\n", "add rsp, 0x30\n pop rbx\n")
+    loop = loop.replace("one: mov eax", "one: mov rcx, rdx\n call g\n mov rcx, rax\n inc ebx\n cmp ebx, 2\n jb again\n mov eax", 1)
+    p = program(loop + function("g", "lea rax, [rcx + 1]\n jmp h\nh: ret"))
+    jumps, entry, results = p.resolve("f"), p.symbols["f"], []
+    state = lambda rdx: recorded.State({**dict.fromkeys(recorded.REGISTERS, 0), "r14": p.image.base + p.symbols["one"], "rdx": rdx, "rsp": 0x7FF800001000}, {})
+    replay = check_read.Replay(p.image, entry, {entry: [state(1)], p.symbols["site"]: [state(5), state(41)]})
+    differences = check_read.differences
+    check_read.differences = lambda image, names, want, *rest: results.extend(call[2][0] for call in want.calls if call[1] == image.base + p.symbols["g"]) or differences(image, names, want, *rest)
+    try:
+        ends, bad = check_read.check(p.image, p.jumps, jumps, entry, 1, 1, tmp_path, largest=2, replays=[replay])
+    finally:
+        check_read.differences = differences
+    assert ends == {"same": 1} and not bad and results == [5, 5], (ends, bad, results)
+
+
+def test_a_run_that_begins_again_goes_the_same_way(program, tmp_path, monkeypatch):
+    """It did not: the target of a jump was chosen by the address that the run before had chosen, which hardly
+    left a choice: these are even, or all the same but for a multiple of 16."""
+    p = program(LARGE.replace("one: mov", "one: wbinvd\n mov", 1).replace("two: lea", "two: wbinvd\n lea", 1))
+    jumps, went, real = p.resolve("f"), {}, check_read.Original.go
+
+    def go(self, entry):
+        out = real(self, entry)
+        went.setdefault(self.world, []).append(dict(self.world.results))
+        return out
+
+    monkeypatch.setattr(check_read.Original, "go", go)
+    check_read.check(p.image, p.jumps, jumps, p.symbols["f"], 12, 1, tmp_path, largest=2)
+    assert any(len(ways) > 1 and ways[0] for ways in went.values())
+    assert all(way.items() <= ways[-1].items() for ways in went.values() for way in ways)

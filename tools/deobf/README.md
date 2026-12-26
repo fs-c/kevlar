@@ -57,7 +57,7 @@ usage. The other modules are what the commands share:
 | `lifetimes`    | a local for each of the variables that share a slot of the stack, for `read`  |
 | `guesses`      | names that were made up from reading the output, for `read`                   |
 | `trace`        | running functions in Unicorn, and where their jumps went                      |
-| `recorded`     | where the jumps of a thread went that KEVLAR recorded, for `check-jumps` and `feedback` |
+| `recorded`     | what KEVLAR recorded of a thread: where its jumps went, for `check-jumps` and `feedback`, and what calls gave it, for `check-read` |
 | `wishes`       | values that a function compares with, for the runs of `check-read`            |
 | `large`        | large pieces of the protector that `read` leaves as calls (`--largest`)       |
 | `kept`         | results that take long, kept in `.build/` from one run to the next            |
@@ -961,8 +961,8 @@ function that uses a structure of the kernel by its fields does not compile this
 
 Callees do not run: both sides get the same made-up values from them, and only `memcpy`, `memmove`
 and `memset`, where they have their names, fill anything. What a function reads of a buffer that its
-callee should have filled can therefore differ with no mistake behind it. Instructions like `cpuid` and `rdtsc` give made-up values, too, the same on both sides. A run that faults, or goes past
-a jump that `resolve` left open, says nothing, and random values do not meet the hash tests that
+callee should have filled can therefore differ with no mistake behind it. Instructions like `cpuid` and `rdtsc` give made-up values, too, the same on both sides. A run that faults says nothing, of one
+that goes past a jump that `resolve` left open only the calls before it are compared, and random values do not meet the hash tests that
 `read` presumes to fail, so it does not check those. `tests/baseline.py` does this for each function of the quick set.
 
 Random values are hardly ever what a function compares with, and what is behind such a comparison
@@ -978,6 +978,37 @@ of `--largest` again.
 
 Where the heading of `read` says that a `ret` returns "though the stack pointer is not known there",
 `check-read` takes it to return, too: a callee gave rsp, and here gives any number. So it does not check that.
+
+#### With a recording
+
+A large function leaves as soon as a call fails, and with `--largest`, where it goes on after each piece of the
+protector is a result, too: with random ones, the main loop of a service was left after 20 to 80 calls, of 370 in a
+real run. `--recorded RUN` gives the calls the results that they had in a run in KEVLAR. `--places NAME` prints
+the options for that run, one for the function's entry and one for each place where a call comes back to, NAME being the
+file's name in the run:
+
+```sh
+F="driver.sys jumps.json 0x4590"
+mise exec -- python -m deobf check-read $F --places driver.sys > places
+eval "kevlar --config scenario.conf --out run $(tr '\n' ' ' < places) driver.sys"
+mise exec -- python -m deobf check-read $F --recorded run --runs 300
+```
+
+These recordings end after 300 instructions, so they are small and hardly slow the run down: 878 places took 34 seconds and 5 MB. The first run
+for each recorded thread does what the thread did. In the others, some calls give something made up instead, and what
+came to new code is repeated up to some call and goes another way from there. For the main loop, 1,800 runs with
+recordings of two runs came to 331 of its 395 blocks, and as many without came to 216.
+
+- Both sides get the same: the registers and the memory that the thread read at the entry, and for each call its result, and
+  what it read outside its frame in the 300 instructions after it. Pointers into the image are moved to where it is here.
+- KEVLAR records a place only when a thread gets there first. In a loop, the calls of later rounds give what
+  the first gave, or something made up, by chance.
+- What a callee writes to locals is not replayed, as the locals of what `read` wrote are at other places. What depends on that
+  goes on with made-up values, like a length, and may take too long.
+- Where a piece gives the same result twice, but something else in other registers, both get what came with the first: the text
+  does not say which call it means.
+
+#### Arguments
 
 For a function that does nothing without proper arguments, like device control, random ones check
 little. It takes scenarios made for it: a caller that is let in, a request, what the kernel functions

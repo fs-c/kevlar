@@ -2,11 +2,12 @@
 
 import json
 import re
+import struct
 
 import pytest
 from support import function
 
-from deobf import analysis, check_read, read, show, structs
+from deobf import analysis, check_read, read, recorded, show, structs
 
 
 def checked(p, name, runs=30, printed=False):
@@ -321,3 +322,114 @@ def test_the_address_of_a_function_with_a_name(program):
     text = "u64 sub_10(u64 rcx)\n{\n    return rcx == DispatchRead ? 1 : g_Pointer;\n}\n"
     code, _ = compiled.source(text, 0x10, 0x140000000, names={0x1ECA: "DispatchRead", 0x2A000: "g_Pointer"}, code={0x1ECA})
     assert "== 0x140001ecaul" in code and "*(u64 *)0x14002a000ul" in code, code
+
+
+def recording(run, p, states, base=0xFFFFF80100000000, thread=4):
+    """Writes what KEVLAR records of a thread at some places: [(label, {register: value}, [(address, 8 bytes that it reads there)])]."""
+    run.mkdir(exist_ok=True)
+    for number, (label, registers, reads) in enumerate(states, 1):
+        there = base + p.symbols[label]
+        out = b"S" + struct.pack("<BQ16Q", 0, there, *(registers.get(r, 0) for r in recorded.REGISTERS)) + bytes(8 + 16 * 16) + struct.pack("<H", 0)
+        out += b"C" + struct.pack("<QB", there, 1) + b"\x90" + b"I" + struct.pack("<Q", there)
+        out += b"".join(b"R" + struct.pack("<QBQ", at, 8, value) for at, value in reads)
+        (run / f"record-{thread}{f'-{number}' if number > 1 else ''}.bin").write_bytes(out)
+    (run / "kevlar.log").write_text(f"Mapped 'DriverImage' at {base:#x} (size {len(p.image.data):#x})\n")
+    return run
+
+
+MULTIPLIED = """push rbx
+ push rsi
+ sub rsp, 0x28
+ mov rbx, rcx
+ call g
+first: mov esi, eax
+ call g
+after: {}
+ imul eax, esi
+ cmp eax, 0x123465D
+ jne 1f
+ mov ecx, 77
+ call g
+last: mov [rbx], rax
+1: add rsp, 0x28
+ pop rsi
+ pop rbx
+ ret"""
+FACTORS = 127, 0x123465D // 127  # of what is compared
+
+
+def replayed(p, states, runs=8, change=None, monkeypatch=None):
+    """(how the runs ended, what differs, the blocks that did not run)"""
+    jumps, missed, run = p.resolve("f"), [], recording(p.directory / "run", p, states)
+    if change:
+        real = read.read
+        monkeypatch.setattr(read, "read", lambda *a, **k: (lambda reader, ir, presumed: (reader, change(ir), presumed))(*real(*a, **k)))
+    ends, bad = check_read.check(p.image, p.jumps, jumps, p.symbols["f"], runs, 1, p.directory, missed=missed, replays=check_read.replays_of(p.image, p.symbols["f"], [run] if states else []))
+    return ends, bad, missed[0]
+
+
+@pytest.mark.parametrize("line, after", [
+    ("nop", [("after", {"rax": FACTORS[1]}, [])]),
+    ("mov rax, [rip + there]", [("after", {"rax": 1}, [("there", FACTORS[1])])]),
+    ("mov rax, [rbx + 0x18]", [("after", {"rax": 1}, [(0x7FF812340018, FACTORS[1])])]),
+], ids=["result", "global", "memory"])
+def test_a_recording_leads_to_what_no_random_value_does(program, monkeypatch, line, after):
+    """What a call gave, or what was in memory after it, times what another one gave has to be some number."""
+    p = program(function("f", MULTIPLIED.format(line)) + G + "there: .quad 0\n")
+    base = 0xFFFFF80100000000
+    after = [(label, registers, [(base + p.symbols[at] if isinstance(at, str) else at, value) for at, value in reads]) for label, registers, reads in after]
+    states = [("f", {"rcx": 0x7FF812340000, "rsp": 0xFFFFA70000100000}, []), ("first", {"rax": FACTORS[0]}, []), *after]
+    ends, bad, missed = replayed(p, [], 30)
+    assert not bad and missed  # nothing random gets there
+    ends, bad, missed = replayed(p, states)
+    assert not bad and not missed and ends["same"] == 8, (ends, bad, missed)
+    ends, bad, _ = replayed(p, states, change=lambda ir: ir.replace("i64 77", "i64 78"), monkeypatch=monkeypatch)
+    assert "argument 1 of call 3" in bad[0], (ends, bad)
+
+
+def test_the_state_at_the_entry_is_replayed(program):
+    """rcx leads to a pointer into the image, which was somewhere else in the run."""
+    p = program(function("f", "sub rsp, 0x28\n mov rax, [rcx]\n lea r8, [rip + there]\n cmp rax, r8\n jne 1f\n mov ecx, 7\n call g\n mov [r8], rax\n1: add rsp, 0x28\n ret") + G + "there: .quad 0\n")
+    assert replayed(p, [], 1)[2]
+    ends, bad, missed = replayed(p, [("f", {"rcx": 0x7FF812340000, "rsp": 0xFFFFA70000100000}, [(0x7FF812340000, 0xFFFFF80100000000 + p.symbols["there"])])], 1)
+    assert ends == {"same": 1} and not bad and not missed, (ends, bad, missed)
+
+
+def test_an_address_of_the_frame_is_not_replayed(program):
+    """The frame of what read wrote is somewhere else: what a call gave of it is made up, as without a recording."""
+    code = "push rbx\n sub rsp, 0x30\n lea rcx, [rsp + 0x28]\n call g\nafter: mov rbx, rax\n mov rcx, [rax]\n call g\n mov [rbx], rax\n add rsp, 0x30\n pop rbx\n ret"
+    p = program(function("f", code) + G)
+    rsp = 0xFFFFA70000100000
+    ends, bad, _ = replayed(p, [("f", {"rsp": rsp}, []), ("after", {"rax": rsp - 0x10}, [(rsp - 0x10, 5)])])
+    assert not bad and ends["same"] == 8, (ends, bad)
+
+
+def test_a_loop_goes_on_after_what_was_recorded(program):
+    """KEVLAR records a place when the thread is there first. Then the loop goes on for some of the runs, and ends."""
+    code = "push rbx\n sub rsp, 0x20\n xor ebx, ebx\nagain: mov ecx, ebx\n call g\nafter: inc ebx\n cmp eax, 0x259\n je again\n cmp ebx, 4\n jb 1f\n mov ecx, 9\n call g\n1: add rsp, 0x20\n pop rbx\n ret"
+    p = program(function("f", code) + G)
+    ends, bad, missed = replayed(p, [("after", {"rax": 0x259}, [])], 30)
+    assert not bad and not missed and ends["same"] >= 25, (ends, bad, missed)
+
+
+def test_the_command_follows_a_recording(program, capsys):
+    p = program(function("f", MULTIPLIED.format("nop")) + G)
+    p.resolve("f")
+    assert check_read.main([str(p.path), str(p.jumps), "--places", "file.sys"]) == 0
+    assert capsys.readouterr().out.splitlines() == [f'--record "file.sys+{p.symbols[at]:#x} file.sys+0x10 limit=300"' for at in ("f", "first", "after", "last")]
+    run = recording(p.directory / "run", p, [("f", {"rcx": 0x7FF812340000, "rsp": 0xFFFFA70000100000}, []), ("first", {"rax": FACTORS[0]}, []), ("after", {"rax": FACTORS[1]}, [])])
+    blocks = lambda *more: (check_read.main([str(p.path), str(p.jumps), "--runs", "4", *more]), re.search(r"(\d+) of its (\d+) blocks", capsys.readouterr().out).groups())
+    assert blocks() == (0, ("2", "3")) and blocks("--recorded", str(run)) == (0, ("3", "3"))
+    for file in run.glob("record-*.bin"):
+        file.unlink()
+    assert check_read.main([str(p.path), str(p.jumps), "--recorded", str(run)]) == 2 and "no record-*.bin" in capsys.readouterr().err
+
+
+def test_the_calls_before_an_open_jump_are_checked(program, monkeypatch):
+    """What comes after it is not known, but that before it was not compared either, though it counted as run."""
+    p = program(function("f", "push rbx\n sub rsp, 0x20\n mov rbx, rcx\n mov ecx, 77\n call g\n mov rax, [rbx]\n add rax, [rbx + 8]\n add rsp, 0x20\n pop rbx\n jmp rax") + G)
+    states = [("f", {"rcx": 0x7FF812340000, "rsp": 0xFFFFA70000100000}, [])]
+    ends, bad, _ = replayed(p, states)
+    assert not bad and ends["left open"] == 8, (ends, bad)
+    ends, bad, _ = replayed(p, states, change=lambda ir: ir.replace("i64 77", "i64 78"), monkeypatch=monkeypatch)
+    assert "argument 1 of call 1" in bad[0], (ends, bad)

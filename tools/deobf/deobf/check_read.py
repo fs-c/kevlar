@@ -1,6 +1,7 @@
 """Checks what `read` makes of a function against the function itself.
 
-Usage: python -m deobf check-read [--runs N] [--seed N] [--printed] [--verbose] [--keep DIR] PROGRAM JUMPS [RVA...]
+Usage: python -m deobf check-read [--runs N] [--seed N] [--printed] [--verbose] [--keep DIR] [--recorded RUN] PROGRAM JUMPS [RVA...]
+       python -m deobf check-read --places NAME PROGRAM JUMPS [RVA...]
 
 read drops and presumes what is likely, so that what it writes is no proof. This compiles it (as the
 IR that --ir gives), runs it and the function's own code in Unicorn from the same random registers
@@ -17,8 +18,12 @@ Half of the runs start with values that the function compares something with (wi
 these from an earlier run that came to new code: hardly any random one meets a comparison. What did not run at all was not checked, so it says how many of the
 blocks that read wrote did, and with --verbose which did not.
 
-A run says nothing where the function's own code faults or takes too long, or where it goes on past
-a jump that resolve left open. Tests of hashes that read presumes to fail do fail for random values,
+With --recorded, calls give what they gave in a run of the program in KEVLAR, as far as that was recorded where
+they come back to, and the function starts as it did there. Random results make a large function leave after a
+few calls. --places prints the options for such a run.
+
+A run says nothing where the function's own code faults or takes too long, and only what the calls get
+that come before it where it goes on past a jump that resolve left open. Tests of hashes that read presumes to fail do fail for random values,
 so this does not check them. Prints what differs. Exits with 0 if nothing does, 1 if something does,
 and 2 if a file cannot be read.
 """
@@ -41,9 +46,9 @@ import pefile
 from unicorn import UC_ARCH_X86, UC_MODE_64, UC_HOOK_BLOCK, UC_HOOK_MEM_WRITE, UC_PROT_ALL, UC_PROT_READ, UC_PROT_WRITE, Uc, UcError
 from unicorn import x86_const as ux
 
-from . import analysis, check_lift, compiled, junk, lift, locals, show, trace, wishes
+from . import analysis, check_jumps, check_lift, compiled, junk, lift, locals, recorded, show, trace, wishes
 from . import read as reading
-from .check_lift import PAGE, SPECIAL, load_elf
+from .check_lift import EFLAGS, PAGE, SPECIAL, load_elf
 from .image import Image, byte_range, direct_target
 from .semantics import GENERAL, IMPORTS, XMM
 
@@ -53,9 +58,13 @@ EXTERNAL, CODE, STACK = 0x5B2D0000, 0x5B6D0000, 0x5DAD0000
 RETURN = EXTERNAL - 16
 MOST = 40  # arguments on the stack that are looked at
 LARGEST = 0x100000  # bytes that a callee copies here
+SHORT = 300  # instructions of a recording after a call: enough for what the function looks at before it calls again
+ODD = (0, 0.01, 0.03, 0.1, 0.3)  # of the calls, how many do not give what was recorded
+AGAIN = (0.3, 0.7, 0.9, 0.97)  # how often one that comes after the recorded ones gives what the last of these did
 FILLED = locals.FRAME + PAGE  # bytes of an unwritten frame that are the same in both: more than read copies
 PASSED = tuple(getattr(ux, f"UC_X86_REG_{r}") for r in ("RDI", "RSI", "RDX", "RCX", "R8", "R9"))
 ARGUMENTS = ("rcx", "rdx", "r8", "r9")
+UNKNOWN = "went where resolve does not know of"  # how the function's own run ends at a jump that is open
 STOPS = ("jump_unresolved", "unexpected_target", "lift_failed")  # it is not known what comes then
 TRAPS = {"__debugbreak": "int3", "__fastfail": "int", **{f"x86_{name}": name for name in ("int", "int1", "ud2")}}  # a run ends there
 QUIET = ("touches_locals", "x86_df", *(f"x86_{name}" for name in trace.SKIPPED))  # nothing to see in a run
@@ -84,26 +93,88 @@ class Unchecked(Exception):
 
 
 class World:
-    """What callees give back, the same for both: by the number of the call, and by the register."""
+    """What callees give back, the same for both: by the number of the call, and by the register. replay: a Replay,
+    whose results it gives where there are some, but at some of the calls, which odd is the share of. again: how often it gives
+    the last one once more where the function comes more often than was recorded, as it does in loops."""
 
-    def __init__(self, seed, likely=()):
+    def __init__(self, seed, likely=(), replay=None, odd=0, again=0):
         self.seed, self.likely = seed, sorted(likely)  # likely: results that the function looks for
+        self.replay, self.odd, self.again = replay, odd, again
+        self.turns = []  # [(number of a call, the seed from there on)]
+        self.begin()
+
+    def begin(self):
+        """Forgets a run that has to begin again."""
         self.results = {}  # {number of a call: its result}, where not any will do
+        self.memory = {}  # {number of a call: {address: byte}}, what a recording shows to be there after it
+        self.others = {}  # {(large piece, its result, another register): what it leaves there}
+        self.came = collections.Counter()  # {where calls came back to: how often}
+
+    def turned(self, number, seed):
+        """The same until a call, and another one from there on."""
+        out = World(self.seed, self.likely, self.replay, self.odd, self.again)
+        out.turns = [*(turn for turn in self.turns if turn[0] < number), (number, seed)]
+        return out
+
+    def chance(self, number, *what):
+        """The random numbers of a call."""
+        return random.Random(" ".join(map(str, (next((seed for first, seed in reversed(self.turns) if first <= number), self.seed), number, *what))))
+
+    def recorded(self, number, back):
+        """The recorded State after a call, given how often the function came there, or None."""
+        states = self.replay.states.get(back, ()) if self.replay else ()
+        self.came[back] += 1
+        rng = self.chance(number, "odd")
+        if not states or rng.random() < self.odd:
+            return None
+        if self.came[back] > len(states):  # what is in memory by now is not known
+            return states[-1] if rng.random() < self.again else None
+        state = states[self.came[back] - 1]
+        self.memory[number] = state.memory
+        return state
+
+    def flags(self):
+        """The register with the flags that any call leaves."""
+        return 2 | sum(self.left(name) << bit for name, bit in EFLAGS.items())
+
+    def left_by(self, piece, result, register):
+        """What a large piece leaves in a register besides its result. The code for reading only says which result it gave."""
+        return self.others.get((piece, result, register), self.left(register))  # none: in a run that went another way
 
     def result(self, number):
         if number in self.results:
             return self.results[number]
-        rng = random.Random(f"{self.seed} {number}")
+        rng = self.chance(number)
         if self.likely and rng.random() < 0.4:
             return rng.choice(self.likely) % 2**64
         return trace.pointer(rng) if rng.random() < 0.6 else trace.number(rng)
 
     def left(self, register):
         """What any call leaves in a register: read does not say which call it was."""
-        if register in lift.FLAGS:
-            return 0
         rng = random.Random(f"{self.seed} {register}")
+        if register in lift.FLAGS:
+            return int(register in EFLAGS and rng.random() < 0.2)
         return rng.getrandbits(128) if register.startswith("xmm") else rng.getrandbits(64)
+
+
+class Replay:
+    """What a thread had when a recording of KEVLAR began at a function, and after its calls."""
+
+    def __init__(self, image, entry, states):
+        first = next(iter(states.get(entry, ())), None)
+        self.registers = first and first.registers
+        rsp = self.registers["rsp"] if first else None
+        # What is in the frame is at another place in what read wrote, which has its own.
+        self.frame = range(rsp - FILLED, rsp + 0x28) if first else range(0)
+        outside = FrameMemory(image, 0, rsp or 0)
+        kept = lambda memory: {at: byte for at, byte in memory.items() if at not in self.frame and not EXTERNAL <= at < STACK + 0x100000 and outside.may_change(at)}
+        self.memory = kept(first.memory) if first else {}
+        self.states = {back: [state._replace(memory=kept(state.memory)) for state in there] for back, there in states.items()}
+
+    def start(self, rng):
+        """(registers, seed of the memory) of a run, as trace.start() gives them."""
+        state, seed = trace.start(rng)
+        return {**state, **(self.registers or {})}, seed
 
 
 class FrameMemory(trace.RunMemory):
@@ -142,6 +213,25 @@ class FrameMemory(trace.RunMemory):
         return data
 
 
+def put(run, data):
+    """Writes {address: byte} that is not the function's doing."""
+    for page in {at & ~(PAGE - 1) for at in data}:
+        mapped(run, page)
+    for at, byte in data.items():
+        run.uc.mem_write(at & (1 << 52) - 1, bytes([byte]))
+
+
+def mapped(run, page):
+    """Has a page of the memory of a run in it, as if it had been read."""
+    at = page & (1 << 52) - 1  # as Unicorn has an address of the kernel
+    try:
+        run.uc.mem_read(at, 1)
+    except UcError:
+        inside = 0 <= page - run.memory.image.base < len(run.memory.image.data)
+        run.uc.mem_map(at, PAGE, UC_PROT_ALL if inside else UC_PROT_READ | UC_PROT_WRITE)
+        run.uc.mem_write(at, run.memory.page(page))
+
+
 def fills(run, name, given):
     """Does what a callee does that fills memory; the others do nothing."""
     if name not in ("memcpy", "memmove", "memset") or len(given) < 3 or not 0 < given[2] <= LARGEST:
@@ -151,11 +241,7 @@ def fills(run, name, given):
     if not all(0 <= a < 1 << 47 or 0xFFFF800000000000 <= a < 2**64 for a in (to, to + size)):
         return
     for page in range(to & ~(PAGE - 1), to + size, PAGE):
-        try:
-            run.uc.mem_read(page, 1)
-        except UcError:
-            run.uc.mem_map(page, PAGE, UC_PROT_READ | UC_PROT_WRITE)
-            run.uc.mem_write(page, run.memory.page(page))
+        mapped(run, page)
     run.uc.mem_write(to, data)
     run.written.update(byte_range(to, size))
 
@@ -198,12 +284,13 @@ class Original(trace.Run):
 
     def __init__(self, known, state, memory, world, callees):
         super().__init__(known, state, memory, 0)
+        world.begin()
         self.callees, self.keeps = callees, ()
         self.world, self.calls, self.written, self.resume = world, [], set(), None
         self.own, self.passed = range(state["rsp"] - FILLED, state["rsp"]), {}  # its frame, and {number of a call: what is behind its arguments}
         self.left_by = None  # (the large.Piece that it is to come back from, the register with its result)
         self.pieces = []  # those of the protector that it is in: (the Reader, where it returns to, rsp after that)
-        self.uc.hook_add(UC_HOOK_MEM_WRITE, lambda uc, access, address, size, value, data: self.written.update(byte_range(address, size)))
+        self.uc.hook_add(UC_HOOK_MEM_WRITE, lambda uc, access, address, size, value, data: self.written.update(byte_range(trace.whole(address), size)))
 
     def go(self, entry):
         address = self.image.base + entry
@@ -324,22 +411,37 @@ class Original(trace.Run):
         while self.pieces and (address - self.image.base, rsp) == self.pieces[-1][1:]:
             self.pieces.pop()
         if self.left_by is not None:
-            (piece, result), self.left_by = self.left_by, None
+            (piece, result), self.left_by, number = self.left_by, None, len(self.calls)
+            state = self.world.recorded(number, address - self.image.base)
+            if state is not None and result is not None and self.usable(state, result):
+                self.world.results[number] = state.registers[result]
+            for name in piece.changes:  # the first call with a result says what comes with it: the others look the same to who reads the code
+                known = state is not None and name in GENERAL and self.usable(state, name)
+                self.world.others.setdefault((piece.start, self.world.result(number), name), state.registers[name] if known else self.world.left(name))
             for name in piece.changes:
-                self.uc.reg_write(trace.REGISTER[name], self.world.result(len(self.calls)) if name == result else self.world.left(name))
+                self.uc.reg_write(trace.REGISTER[name], self.world.result(number) if name == result else self.world.left_by(piece.start, self.world.result(number), name))
+            put(self, self.world.memory.get(number, {}))
             self.uc.reg_write(trace.REGISTER["rsp"], rsp)
-            self.uc.reg_write(ux.UC_X86_REG_EFLAGS, 2)
+            self.uc.reg_write(ux.UC_X86_REG_EFLAGS, self.world.flags())
             return address
         for name in lift.REGISTERS:
             if (name in trace.VOLATILE or name in XMM[:6]) and name not in self.keeps:
                 self.uc.reg_write(trace.REGISTER[name], self.world.left(name))
         if "rax" not in self.keeps:
-            self.uc.reg_write(trace.REGISTER["rax"], self.world.result(len(self.calls)))
+            number = len(self.calls)
+            if (state := self.world.recorded(number, address - self.image.base)) is not None and self.usable(state, "rax"):
+                self.world.results[number] = state.registers["rax"]
+            self.uc.reg_write(trace.REGISTER["rax"], self.world.result(number))
+            put(self, self.world.memory.get(number, {}))
         self.uc.reg_write(trace.REGISTER["rsp"], rsp)
-        self.uc.reg_write(ux.UC_X86_REG_EFLAGS, 2)
+        self.uc.reg_write(ux.UC_X86_REG_EFLAGS, self.world.flags())
         if address == trace.BACK:
             self.end = "returned"
         return address
+
+    def usable(self, state, register):
+        """Whether a register of a recorded State means the same in what read wrote: not an address of the frame."""
+        return state.registers[register] not in self.world.replay.frame
 
     def given(self, rsp):
         """What a call gets, with the return address at rsp: rcx, rdx, r8, r9, then what is on the stack,
@@ -443,7 +545,7 @@ class Written:
         uc.reg_write(ux.UC_X86_REG_RSP, self.rsp)
         for register, name in zip(PASSED, ARGUMENTS):
             uc.reg_write(register, state[name])
-        uc.hook_add(UC_HOOK_MEM_WRITE, lambda uc, access, address, size, value, data: self.written.update(byte_range(address, size)))
+        uc.hook_add(UC_HOOK_MEM_WRITE, lambda uc, access, address, size, value, data: self.written.update(byte_range(trace.whole(address), size)))
         uc.hook_add(UC_HOOK_BLOCK, self.at_block)
         self.start = program["symbols"][f"sub_{entry:x}"]
 
@@ -488,8 +590,8 @@ class Written:
             value = trace.BACK if given[0] == locals.RETURN else self.state[lift.REGISTERS[given[0]]]
         elif what == "left_by_call":
             value = self.world.left(lift.REGISTERS[given[1]])
-        elif m := re.fullmatch(r"sub_[0-9a-f]+_(r\w+)", name):  # what a large piece leaves in another register
-            value = self.world.left(m[1])
+        elif m := re.fullmatch(r"sub_([0-9a-f]+)_(r\w+)", name):  # what a large piece leaves in another register
+            value = self.world.left_by(int(m[1], 16), given[0], m[2])
         elif name.startswith("set_"):
             self.results[name[4:]] = given[0]
         elif what == "loop":
@@ -503,6 +605,7 @@ class Written:
             self.passed[len(self.calls)] = passed(self, given, range(STACK, STACK + 0x100000)) if name.startswith("sub_") else {}
             fills(self, name, given)
             value = self.world.result(len(self.calls))
+            put(self, self.world.memory.get(len(self.calls), {}))
         value &= (1 << bits) - 1
         uc.reg_write(ux.UC_X86_REG_RAX, value & 2**64 - 1)
         if bits == 128:
@@ -515,10 +618,9 @@ def differences(image, names, want, got, results, state, bits=64):
     """What a reader of the code would be wrong about. bits: of the result, how many say something."""
     out, frame = [], range(state["rsp"] - FILLED, state["rsp"] + 0x28)  # with the home space, which is the function's own
     local = lambda v: STACK <= v < STACK + 0x100000
-    if got.end in STOPS:
-        return out  # what comes then is open, and the heading says so
+    is_open = got.end in STOPS or want.end == UNKNOWN  # what comes then is open, and the heading says so
     left = want.end == "left" and got.end == "returned" and len(want.calls) == len(got.calls)  # it is written as a call whose result is returned
-    if got.end != want.end and not left:
+    if got.end != want.end and not left and not is_open:
         out.append(f"{got.end}, but the function {want.end}")
     for number, (call, (name, given)) in enumerate(zip(want.calls, got.calls)):
         target = call[1]
@@ -547,6 +649,8 @@ def differences(image, names, want, got, results, state, bits=64):
             bad = [at for at, (a, b) in enumerate(zip(data, real)) if b is not None and a != b and not any(word(real, k) in frame and local(word(data, k)) for k in range(max(at - 7, 0), at + 1))]
             if bad:
                 out.append(f"{len(bad)} bytes behind argument {n + 1} of call {number + 1}, {name}, first at {bad[0]:#x}: {data[bad[0]]:#x}, not {real[bad[0]]:#x}")
+    if is_open:
+        return out
     if len(want.calls) != len(got.calls):
         out.append(f"{len(got.calls)} calls, not {len(want.calls)}")
     if want.end == got.end == "returned":
@@ -578,8 +682,8 @@ def points_to_frames(want, got, address, frame, local):
     return word(want) in frame and local(word(got))
 
 
-def check(image, path, jumps, entry, runs, seed, directory, printed=False, names=None, pieces=(), missed=None, largest=None):
-    """({how runs ended: count}, [what differs]). missed, a list, gets the blocks that did not run, and how many there are. printed: of the code that read prints, else of its IR;
+def check(image, path, jumps, entry, runs, seed, directory, printed=False, names=None, pieces=(), missed=None, largest=None, replays=()):
+    """({how runs ended: count}, [what differs]). replays: a Replay for each recorded thread, which the runs follow. missed, a list, gets the blocks that did not run, and how many there are. printed: of the code that read prints, else of its IR;
     pieces: the files of jumps that read had for pieces of the protector."""
     reader, ir, presumed = reading.read(image, path, jumps, entry, {**{rva: name for rva, name in image.imports.items() if name}, **(names or {})}, pieces, largest=largest, again=True)
     bits, whole = 8 if junk.RESULT in presumed else 64, ir
@@ -601,20 +705,26 @@ def check(image, path, jumps, entry, runs, seed, directory, printed=False, names
     for piece in reader.pieces.values():
         known.add(trace.Known(image, piece.jumps))
     rng, ends, bad = random.Random(f"{seed} {entry}"), collections.Counter(), []
-    came, good = set(), []  # the function's own blocks that ran, and the starts of runs that came to new ones
+    came, good = set(), []  # the function's own blocks that ran, and of runs that came to new ones the start, the World, and how many calls and new blocks
     for number in range(runs):
-        state, memory_seed = trace.start(rng)
-        world, fixed = World(rng.getrandbits(32)), {}
-        if number % 2 and good and rng.random() < 0.7:
-            state, memory_seed, fixed, world = rng.choice(good)
+        replay = replays[number % len(replays)] if replays else None
+        state, memory_seed = replay.start(rng) if replay else trace.start(rng)
+        odd = rng.choice(ODD) if number >= len(replays) > 0 else 0  # the first ones do as the threads did
+        world, fixed = World(rng.getrandbits(32), replay=replay, odd=odd, again=rng.choice(AGAIN) if replay else 0), dict(replay.memory) if replay else {}
+        if number % 2 and good and number >= len(replays) and rng.random() < 0.7:
+            state, memory_seed, fixed, world, calls, _ = rng.choices(good, [found for *_, found in good])[0]
+            if rng.random() < 0.7:  # another way from one of its calls on, more likely a late one
+                world = world.turned(int(calls * rng.random() ** 0.5), rng.getrandbits(32))
             state = dict(state)
             for register in rng.sample(ARGUMENTS, rng.randrange(3)):
                 state[register] = trace.pointer(rng) if rng.random() < 0.5 else trace.number(rng)
         first = FrameMemory(image, memory_seed, state["rsp"])
         first.fixed.update(fixed)
-        if number % 2:
+        if number % 2 and number >= len(replays):
             wanted.grant(rng, state, first)
-            world = World(world.seed if rng.random() < 0.5 else rng.getrandbits(32), wanted.likely(state, first))
+            turns = world.turns
+            world = World(world.seed if turns or rng.random() < 0.5 else rng.getrandbits(32), wanted.likely(state, first), world.replay, world.odd, world.again)
+            world.turns = turns
         first.fixed.update({state["rsp"] + i: b for i, b in enumerate(struct.pack("<Q", trace.BACK))})
 
         def memory():
@@ -624,16 +734,16 @@ def check(image, path, jumps, entry, runs, seed, directory, printed=False, names
 
         while (want := Original(known, state, memory(), world, callees).go(entry)).end == "again":
             pass
-        if want.came - came:
-            came |= want.came
-            good.append((state, memory_seed, first.fixed, world))
-        if want.end not in ("returned", "left"):
+        if new := want.came - came:
+            came |= new
+            good.append((state, memory_seed, first.fixed, world, len(want.calls), len(new)))
+        if want.end not in ("returned", "left", UNKNOWN):
             ends[want.end.split(":")[0]] += 1
             continue
         got = Written(program, called, entry, state, memory(), world, blocks).go()
         ran |= got.ran
         found = differences(image, reader.names, want, got, results, state, bits)
-        ends["differ" if found else "left open" if got.end in STOPS else "same"] += 1
+        ends["differ" if found else "left open" if got.end in STOPS or want.end == UNKNOWN else "same"] += 1
         if found:
             bad.append(f"run {number}: {'; '.join(found[:3])}")
     if missed is not None:
@@ -641,15 +751,34 @@ def check(image, path, jumps, entry, runs, seed, directory, printed=False, names
     return ends, bad
 
 
+def recordings(image, run):
+    """(the files, where the image was, where it ended) of a run of KEVLAR."""
+    if not (files := sorted(run.glob("record-*.bin"))):
+        raise ValueError(f"{run} has no record-*.bin, as KEVLAR writes with --record")
+    return files, *check_jumps.image_range(run, len(image.data))
+
+
+def replays_of(image, entry, runs):
+    """A Replay for each thread that the runs of KEVLAR recorded in a function."""
+    return [Replay(image, entry, states) for run in runs for states in recorded.states(*recordings(image, run), image.base) if states]
+
+
+def places(image, path, jumps, entry, names, pieces, largest):
+    """The function's entry, and where the calls in it come back to: where the recordings for --recorded begin."""
+    reader = reading.read(image, path, jumps, entry, {**{rva: name for rva, name in image.imports.items() if name}, **(names or {})}, pieces, largest=largest, again=True)[0]
+    calls = {insn.rva + insn.size for of in (reader, *reader.pieces.values()) for leader in of.blocks() for insn in of.resolver.block(leader).insns if insn.mnemonic == "call"}
+    return [entry, *sorted(calls - {entry})]
+
+
 def checked(work):
-    program, path, entry, runs, seed, keep, printed, names, pieces, largest = work
+    program, path, entry, runs, seed, keep, printed, names, pieces, largest, recorded_runs = work
     image, jumps = Image(program), json.loads(path.read_text(encoding="utf-8"))
     with tempfile.TemporaryDirectory() as temporary:
         directory = keep or Path(temporary)
         directory.mkdir(parents=True, exist_ok=True)
         missed = []
         try:
-            return entry, *check(image, path, jumps, entry, runs, seed, directory, printed, names, reading.fetch(image, program, analysis.load(image, path), pieces) if pieces else (), missed, largest), missed
+            return entry, *check(image, path, jumps, entry, runs, seed, directory, printed, names, reading.fetch(image, program, analysis.load(image, path), pieces) if pieces else (), missed, largest, replays_of(image, entry, recorded_runs)), missed
         except Unchecked as error:
             return entry, {f"not checked: {error}": runs}, [], []
 
@@ -666,11 +795,15 @@ def main(argv=None):
     parser.add_argument("--names", type=Path, action="append", default=[], metavar="FILE", help="names of functions and globals, as for read; repeatable")
     parser.add_argument("--pieces", type=Path, metavar="DIR", help="as for read: runs what pieces of the protector do, instead of taking them for calls")
     parser.add_argument("--largest", type=int, metavar="N", help="as for read: takes larger pieces of the protector for calls")
+    parser.add_argument("--recorded", type=Path, action="append", default=[], metavar="RUN", help="follow what the calls gave in a KEVLAR run with the recordings that --places lists; repeatable")
+    parser.add_argument("--places", metavar="NAME", help="check nothing: print the options of KEVLAR for --recorded, NAME being the file's name in its run")
     parser.add_argument("--keep", type=Path, help="write the builds to this directory")
     parser.add_argument("--verbose", action="store_true", help="list the blocks that no run came to, by where they are in the program or, with --printed, in the build")
     args = parser.parse_args(argv)
     try:
-        Image(args.program)
+        image = Image(args.program)
+        for run in args.recorded:
+            recordings(image, run)
         jumps = json.loads(args.jumps.read_text(encoding="utf-8"))
         names, _ = reading.load_names(args.names)
         if "analysis" not in jumps:
@@ -678,7 +811,12 @@ def main(argv=None):
     except (OSError, ValueError, pefile.PEFormatError) as error:
         print(error, file=sys.stderr)
         return 2
-    work = [(args.program, args.jumps, entry, args.runs, args.seed, args.keep, args.printed, names, args.pieces, args.largest) for entry in args.rvas or jumps["entries"]]
+    work = [(args.program, args.jumps, entry, args.runs, args.seed, args.keep, args.printed, names, args.pieces, args.largest, args.recorded) for entry in args.rvas or jumps["entries"]]
+    if args.places:
+        pieces = reading.fetch(image, args.program, analysis.load(image, args.jumps), args.pieces) if args.pieces else ()
+        for at in sorted({at for entry in args.rvas or jumps["entries"] for at in places(image, args.jumps, jumps, entry, names, pieces, args.largest)}):
+            print(f'--record "{args.places}+{at:#x} {args.places}+0x10 limit={SHORT}"')
+        return 0
     wrong = 0
     with concurrent.futures.ProcessPoolExecutor(args.jobs) as pool:
         for entry, ends, bad, missed in pool.map(checked, work):
