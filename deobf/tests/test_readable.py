@@ -1125,6 +1125,75 @@ def test_a_struct_where_glue_pushed_registers(program):
     assert "at_entry" not in text and "= rdx" not in text, text
 
 
+ZERO = "mov byte ptr [rsp + {:#x}], 0\n ".format
+
+
+def give(at, to="sets"):
+    return f"lea rcx, [rsp + {at:#x}]\n call {to}\n "
+
+
+KEEP = "lea rax, [rsp + {:#x}]\n mov [rip + slot], rax\n ".format
+OR_ELSE = "test r8d, r8d\n je 2f\n {}\n2: call sets\n ".format
+
+
+@pytest.mark.parametrize("at, before, names", [
+    (0x50, ZERO(0x50) + give(0x20), {}),
+    (0x50, give(0x20), {}),
+    (0x70, ZERO(0x70) + give(0x20), {}),
+    (0x70, give(0x20), {}),
+    (0x70, give(0x40, "other") + ZERO(0x70) + give(0x20), {}),
+    (0x70, give(0x40, "other") + ZERO(0x70) + give(0x20), {"other": "KeInitializeEvent"}),
+    (0x70, give(0x20, "other") + ZERO(0x70) + give(0x20), {"other": "KeInitializeEvent"}),
+    (0x70, "lea rcx, [rsp + 0x20]\n xor edx, edx\n mov r8d, 0x28\n call other\n " + ZERO(0x70) + give(0x20), {"other": "memset"}),
+    (0x30, ZERO(0x30) + give(0x40), {}),
+    (0x30, give(0x40), {}),
+    (0x50, give(0x20, "other") + ZERO(0x50) + "mov ecx, 5\n call sets\n ", {}),
+    (0x50, give(0x20) + ZERO(0x50) + give(0x30, "other"), {"other": "KeInitializeEvent"}),
+    (0x50, ZERO(0x50) + KEEP(0x20) + "mov ecx, 5\n call sets\n ", {}),
+    (0x90, ZERO(0x90) + "lea rax, [rsp + 0x60]\n mov [rsp + 0x28], rax\n " + give(0x20), {}),
+    (0x90, ZERO(0x90) + "and edx, 3\n lea rcx, [rsp + rdx*8 + 0x20]\n call sets\n ", {}),
+], ids=["behind", "that only the callee writes", "behind another", "behind another, that only the callee writes", "behind one from before", "behind an event in it", "behind an event at its start",
+        "behind what memset gets", "before", "before, that only the callee writes", "of an address that was kept", "of an address that was kept, with an event in it", "of an address in a global",
+        "of an address in another struct", "with an index"])
+def test_a_field_that_a_callee_sets(program, at, before, names):
+    """The local that the callee gets ended before the field, and the function was shown to know what is in it. In most cases because
+    another struct starts between them, for all that is known: it gets a call of its own later."""
+    body = f"sub rsp, 0xa8\n {before}cmp byte ptr [rsp + {at:#x}], 0\n je 1f\n {give(0x40, 'last') if at > 0x50 else ''}mov eax, 7\n add rsp, 0xa8\n ret\n1: xor eax, eax\n add rsp, 0xa8\n ret"
+    callee = "sub rsp, 0x28\n call [rip + slot]\n add rsp, 0x28\n ret"
+    text = program(function("f", body) + function("sets", callee) + function("other", callee) + function("last", callee) + "\n.data\nslot: .quad 0\n").shown("f", names)
+    assert re.search(r"local_\w+\[\w+\] [!=]= 0", text), text
+
+
+SET = "mov dword ptr [rsp + {:#x}], 0x1234567\n ".format
+
+
+@pytest.mark.parametrize("before, names", [
+    (give(0x40, "other") + SET(0x70) + give(0x20), {}),
+    (give(0x20, "other") + SET(0x70) + give(0x20), {"other": "KeInitializeEvent"}),
+    ("lea rcx, [rsp + 0x20]\n xor edx, edx\n mov r8d, 0x28\n call other\n " + SET(0x70) + give(0x20), {"other": "memset"}),
+    (SET(0x30) + give(0x40), {}),
+    (give(0x20) + SET(0x70) + "mov ecx, 5\n call other\n ", {}),
+    (KEEP(0x20) + give(0x40) + SET(0x70) + "mov ecx, 5\n call other\n ", {}),
+    (SET(0x90) + "lea rcx, [rsp + 0x20]\n " + OR_ELSE("lea rcx, [rsp + 0x60]"), {}),
+    (SET(0x30) + "lea rcx, [rsp + 0x40]\n " + OR_ELSE("mov rcx, r9"), {}),
+], ids=["behind another", "behind an event at its start", "behind what memset gets", "before", "of an address that was kept", "of an address in a global",
+        "of one of two", "before one of two, if it is a local"])
+def test_a_field_that_is_set_for_a_callee(program, before, names):
+    """The function itself never reads it, so LLVM left it out."""
+    callee = "sub rsp, 0x28\n call [rip + slot]\n add rsp, 0x28\n ret"
+    text = program(function("f", f"sub rsp, 0xa8\n {before}mov eax, 7\n add rsp, 0xa8\n ret") + function("sets", callee) + function("other", callee) + "\n.data\nslot: .quad 0\n").shown("f", names)
+    assert re.search(r"local_\w+(\[\w+\])? = 0x1234567;", text), text
+
+
+@pytest.mark.parametrize("before", [
+    "mov [rsp + 0x70], rcx\n xor ecx, ecx\n call sets\n ",
+    "mov qword ptr [rsp + 0x20], 0x1234567\n " + give(0x30),
+], ids=["no callee has an address", "an argument that it does not take"])
+def test_what_is_stored_for_nobody(program, before):
+    text = program(function("f", f"sub rsp, 0xa8\n {before}mov eax, 7\n add rsp, 0xa8\n ret") + function("sets", "mov byte ptr [rcx], 1\n ret")).shown("f")
+    assert "0x1234567" not in text and "= rcx" not in text, text
+
+
 def test_what_was_popped_can_be_used_again(program):
     p = program(function("f", "push rcx\n pop rdx\n mov rax, [rsp - 8]\n sub rsp, 0x28\n add rsp, 0x28\n ret"))
     assert "return rcx;" in p.shown("f")

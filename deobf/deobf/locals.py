@@ -146,14 +146,15 @@ class Addresses:
             p = m[1]
         return p
 
-    def home(self, offset, low):
-        """(alloca, offset in it) of an offset from rsp at the entry; low: where %scratch ends."""
+    def home(self, offset, low, terms=()):
+        """(alloca, offset in it) of an offset from rsp at the entry; low: where %scratch ends; terms: what else is added to it."""
+        places = self.may_be(terms, offset)
         for v, start, end in self.buffers:
-            if start <= offset + FRAME < end:
+            if all(start <= at + FRAME < end for at in places):
                 return v, offset + FRAME - start
-        if offset >= (ARGUMENTS if self.varies else ABOVE):
+        if min(places) >= (ARGUMENTS if self.varies else ABOVE):
             return "@arguments", offset - ARGUMENTS
-        return "%scratch" if offset < low else "%frame", offset + FRAME
+        return "%scratch" if max(places) < low else "%frame", offset + FRAME
 
     def of_rsp(self, terms, constant):
         """(terms but rsp at the entry, offset), or None if it is not one of the frame's addresses."""
@@ -162,6 +163,15 @@ class Addresses:
         if len(own) != 1 or not -FRAME <= offset < ARGUMENTS + 8 * MOST_ARGUMENTS:
             return None
         return tuple(t for t in terms if t not in self.rsp), offset
+
+    def may_be(self, terms, offset):
+        """The offsets that an address may have, as far as constants on the ways of a phi say: LLVM adds a phi of these where a
+        program has one of the addresses of two locals."""
+        out = {offset}
+        for term in terms:
+            ways = {int(way) for way, _ in self.ways(term) if re.fullmatch(r"-?\d+", way)} or {0}
+            out = {signed(at + way) for at in out for way in ways}
+        return out
 
     def from_entry(self, p):
         """The offset from rsp at the entry of a place in the frame or among the arguments, if it is constant."""
@@ -357,10 +367,10 @@ def lowest(lines, addresses):
             for v in re.findall(r"(?:i64|\[|,) (%[\w.$-]+)", line.split(" = ", 1)[-1]):
                 if re.match(r"(add|sub|or disjoint) ", addresses.definitions.get(v, "")):
                     found = addresses.of_rsp(*addresses.integer(v))
-                    low = min(low, found[1]) if found else low
+                    low = min(low, *addresses.may_be(*found)) if found else low
             for p in re.findall(r"ptr (?:nonnull |captures\(none\) )*(%[\w.$-]+)", line) if " call i64 (...) " in line else ():
-                base, _, constant = addresses.pointer(p)
-                low = min(low, constant - FRAME) if base in STACK else low
+                base, terms, constant = addresses.pointer(p)
+                low = min(low, *addresses.may_be(terms, constant - FRAME)) if base in STACK else low
     return low
 
 
@@ -426,6 +436,11 @@ def watched(ir, name, rsp):
             if base == "@ram" and terms and addresses.definitions.get(m[1], "").startswith("getelementptr") and addresses.of_rsp(terms, 0) is None:
                 out[m[1]] = None
     return list(out)
+
+
+def escaped(ir):
+    """The offsets in %frame of the buffers of which callees may have kept the address."""
+    return {FRAME - int(at, 16) for at in re.findall(r"@escapes\(ptr %local_([0-9a-f]+)\)", ir)}
 
 
 def known(ir, name, facts, buffers=(), watch=(), pointed=()):
@@ -701,7 +716,7 @@ def to_frame(ir, name, rsp, doubts=None):
                 doubts.elsewhere(m[1])
             if found:
                 doubts.of_frame(m[1], None if found[0] else found[1])
-                home, at = addresses.home(found[1], low)
+                home, at = addresses.home(found[1], low, found[0])
                 p = home
                 for number, term in enumerate(found[0]):
                     out.append(f"  %x{tag}.{m[1][1:]}.{number} = getelementptr i8, ptr {p}, i64 {term}")
@@ -723,7 +738,7 @@ def to_frame(ir, name, rsp, doubts=None):
                 found = addresses.of_rsp(*addresses.integer(v)) if t == "i64" else None
                 if found:
                     doubts.of_frame(key, None if found[0] else found[1])
-                    pointer, (base, at) = f"%arg{tag}.{len(out)}.{number}", addresses.home(found[1], -FRAME)
+                    pointer, (base, at) = f"%arg{tag}.{len(out)}.{number}", addresses.home(found[1], -FRAME, found[0])
                     for k, term in enumerate(found[0]):
                         out.append(f"  {pointer}.{k} = getelementptr i8, ptr {base}, i64 {term}")
                         base = f"{pointer}.{k}"
@@ -770,6 +785,7 @@ def reloads(ir, name, rsp):
 
 KEPT = {register: number for number, register in enumerate((*GENERAL, "rsp", "gs", *XMM)) if register in CALLEE_SAVED}  # as @at_entry has them
 COOKIE = "cookie"
+FRAME_AT = "frame_at"  # and before a call, with where its frame starts, above what the callee gets on the stack; for asked()
 GIVES_BACK = "gives_back"  # what read.py has a function call where it returns, with KEPT as they are then; for saved_at() alone
 
 
@@ -815,14 +831,164 @@ def saved_at(ir, name, rsp):
     return sorted(out)
 
 
-def split(ir, name, rsp, last=True, saved=()):
+SAVED = "saved"  # for a register that the function has to keep
+Stored = collections.namedtuple("Stored", "line start end known value")  # known: whether it is just there, and not somewhere from start on; value: the bytes, b"" if they were never set, SAVED, or None
+Loaded = collections.namedtuple("Loaded", "line start end known")
+Called = collections.namedtuple("Called", "line frame given")  # frame: where the callee's own begins, or None if that is not known; given: offsets that it gets the addresses of
+Saved = collections.namedtuple("Saved", "line given")  # an address of the frame, in memory that is not
+
+
+def uses_of_frame(lines, addresses):
+    """({block: its Stored, Loaded and Called, in order}, {block: those that go to it}), with offsets from rsp at the entry."""
+    uses, before, block, frame = {}, collections.defaultdict(list), None, None
+    kept = {f"i64 {number}" for register, number in KEPT.items() if register != "rsp"}
+
+    def add(what, n, p, size, *value):
+        """Notes an access of the frame. size: None if it is not constant."""
+        base, terms, constant = addresses.pointer(p)
+        terms, at = (terms, constant - FRAME) if base in STACK else (addresses.of_rsp(terms, constant) if base == "@ram" else None) or (None, None)
+        if at is not None:
+            known = not terms and size is not None
+            uses[block].append(what(n, at, at + size if known else 0, known, *value if known or not value else (None,)))
+        return at is not None
+
+    for n, line in enumerate(lines):
+        if m := re.match(r"([\w.$-]+):", line):
+            block, uses[m[1]] = m[1], []
+        elif block is None:
+            continue
+        elif m := re.search(r"@(?:llvm\.)?mem(set|cpy|move)[^(]*\((?:ptr|i64) ([^,]*), (?:ptr|i64|i8|i32) ([^,]*), i64 ([^,)]+)", line):
+            to, source, size = m[2].split()[-1], m[3].split()[-1], int(m[4]) if m[4].isdigit() else None
+            if m[1] != "set":
+                add(Loaded, n, source, size)
+            add(Stored, n, to, size, b"" if "@uninitialized" in line else bytes([int(source) & 0xFF]) * (size or 0) if m[1] == "set" and re.fullmatch(r"-?\d+", source) else None)
+        elif f" @{FRAME_AT}(" in line:
+            found = addresses.of_rsp(*addresses.integer(re.search(r"\(i64 (\S+)\)", line)[1]))
+            frame = found[1] if found and not found[0] else None
+        elif " call i64 (...) " in line:
+            given = [v for v in re.findall(r"i64 (%[\w.$-]+)", line.split("(...)", 1)[1])]
+            found = [addresses.of_rsp(*addresses.integer(v)) for arg in given for v in (arg, *(way for way, _ in addresses.ways(arg)))]
+            found += [(terms, at - FRAME) for base, terms, at in map(addresses.pointer, re.findall(r"ptr [^%,]*(%[\w.$-]+)", line)) if base in STACK]
+            uses[block].append(Called(n, frame, {at for place in filter(None, found) for at in addresses.may_be(*place) if at < 0}))
+            frame = None
+        # Not one to a constant address, as of a global. An address of the frame that is stored there tells the same as others, but
+        # with a local that starts before it, a function that also has pointers into it by way of phis was read wrong.
+        elif m := re.match(r"\s+store (\S+|<[^>]*>) (\S+), ptr (\S+?)(?:,|$)", line):
+            size, zero = WIDTH.get(m[1], 16), m[2] in ("zeroinitializer", "null")
+            value = (0 if zero else int(m[2]) % 256**size).to_bytes(size, "little") if zero or re.fullmatch(r"-?\d+", m[2]) else None
+            register = re.search(r"@at_entry\.\w+\((i64 \d+)\)", addresses.definitions.get(m[2], ""))
+            if not add(Stored, n, m[3], size, SAVED if register and register[1] in kept else value):
+                found = addresses.of_rsp(*addresses.integer(m[2])) if m[1] == "i64" else None
+                uses[block] += [Saved(n, {found[1]})] if found and not found[0] and found[1] < 0 else []
+        elif m := re.match(r"\s+%\S+ = load (\S+|<[^>]*>), ptr (\S+?)(?:,|$)", line):
+            add(Loaded, n, m[2], WIDTH.get(m[1], 16))
+        elif " call " in line and "@at_entry" not in line:
+            for p in re.findall(r"ptr [^%,]*(%[\w.$-]+)", line):
+                add(Loaded, n, p, None)
+        if re.match(r"\s+(br|switch|\]|i\d+ -?\d+, label)", line):
+            for to in re.findall(r"label %([\w.$-]+)", line):
+                before[to].append(block)
+    return uses, before
+
+
+def asked(lines, addresses, own=()):
+    """What shows that callees use the frame, as compilers leave out what is of no use: what is loaded after calls, but would be
+    a constant, or was never set, if none of them wrote there; and what is stored before calls, and never loaded. A
+    callee has the address: it gets that of the same variable, or one before did and kept it. As {(what the calls
+    get, its first byte, the one after its last, whether the callees are known not to have their own frame there)}. Glue leaves
+    more of no use behind, so this is nothing where no callee can have an address, nor where arguments on the stack are.
+    own: addresses of the function's code, which glue pushes to go there."""
+    uses, before = uses_of_frame(lines, addresses)
+    after = collections.defaultdict(list)
+    for to, blocks in before.items():
+        for block in blocks:
+            after[block].append(to)
+    known, more = set(), {block for block, found in uses.items() if any(isinstance(use, (Called, Saved)) and use.given for use in found)}
+    while more:  # the blocks that come after a call that gets an address, or are those that have one
+        known |= more
+        more = {to for block in more for to in after[block]} - known
+    every = [use for found in uses.values() for use in found]
+    stored, loaded = {use.start for use in every if isinstance(use, Stored)}, {use.start for use in every if isinstance(use, Loaded)}
+    loaded |= {at for use in every if isinstance(use, Called) for at in use.given}
+    out = set()
+
+    @functools.cache
+    def outside(frame):
+        """Where what a callee may use on the stack ends: behind the slots that the function only stores to."""
+        while frame in stored and frame not in loaded:
+            frame += 8
+        return frame
+
+    def inside(call, start):
+        return call.frame is None or start >= call.frame
+
+    def constant(block, load):
+        """The calls between a load and what stored a constant there, if that is so on all ways."""
+        calls, values, todo, seen = [], set(), [(block, load.line)], set()
+        while todo:
+            block, until = todo.pop()
+            for use in reversed(uses[block]):
+                if until is not None and use.line >= until or isinstance(use, (Loaded, Saved)):
+                    continue
+                if isinstance(use, Called):
+                    calls.append(use)
+                    if not inside(use, load.start):  # as the address where it returns to
+                        return []
+                elif use.start < load.end and load.start < use.end:
+                    if use.value in (None, SAVED) or use.value and not (use.start <= load.start and load.end <= use.end):
+                        return []
+                    values.add(use.value[load.start - use.start : load.end - use.start])
+                    break
+            else:
+                todo += [(b, None) for b in before[block] if b not in seen]
+                seen.update(before[block])
+        return calls if len(values - {b""}) <= 1 and not values & own else []
+
+    def unread(block, store):
+        """The calls after a store, if nothing loads what it stored."""
+        calls, todo, seen = [], [(block, store.line)], set()
+        while todo:
+            block, since = todo.pop()
+            for use in uses[block]:
+                if since is not None and use.line <= since or isinstance(use, Saved):
+                    continue
+                if isinstance(use, Called):
+                    calls.append(use)
+                    if not inside(use, store.start):
+                        return []
+                elif isinstance(use, Stored):
+                    if use.known and use.start <= store.start and store.end <= use.end:
+                        break
+                elif use.start < store.end and store.start < use.end:
+                    return []
+            else:
+                todo += [(b, None) for b in after[block] if b not in seen]
+                seen.update(after[block])
+        return calls
+
+    for block, found in uses.items():
+        for use in found:
+            if isinstance(use, (Called, Saved)) or not use.known or not -FRAME <= use.start < use.end <= 0:
+                continue
+            if isinstance(use, Loaded):
+                calls = constant(block, use)
+            else:
+                calls = unread(block, use) if use.value not in (b"", SAVED, *own) else ()
+                calls = [] if any(call.frame is not None and use.start < outside(call.frame) for call in calls) else calls
+            if calls and (block in known or any(call.given for call in calls)):
+                out.add((frozenset().union(*(call.given for call in calls)), use.start, use.end, all(call.frame is not None for call in calls)))
+    return out
+
+
+def split(ir, name, rsp, last=True, saved=(), used=()):
     """(the IR with buffers that calls get in allocas of their own, how many of them are new); not
-    last, addresses of them that are saved stay what to_frame() and reloads() know them as. saved: what saved_at() gave."""
+    last, addresses of them that are saved stay what to_frame() and reloads() know them as. saved: what
+    saved_at() gave; used: what asked() gave."""
     before, lines, after = split_function(ir, name)
     addresses = Addresses(lines, "\0")
     lines = [part for number, line in enumerate(lines) for part in smaller(line, addresses, number)]
     addresses = Addresses(lines, "\0")
-    given, least, filled, whole = {}, {}, set(), set()
+    given, least, filled, whole, unsure, varying = {}, {}, set(), set(), set(), []  # unsure: those that a callee gets of which it is not known how much it takes
     for line in lines:
         m = re.search(r" call i64 \(\.\.\.\) @\"?([\w.!?$]+)\"?\((.*)\)", line)
         if not m:
@@ -836,15 +1002,39 @@ def split(ir, name, rsp, last=True, saved=()):
                 if m[1] in ("memset", "memcpy", "memmove") and parts[2].split()[-1].isdigit():
                     size = int(parts[2].split()[-1])
                 given[offset] = max(given.get(offset, 0), size)
+                unsure |= set() if size else {offset}
                 if alone and re.match(r"sub_[0-9a-f]+$", m[1]) and number + 1 < len(parts) and re.match(r"i(32|64) ", parts[number + 1]):  # most likely its size; of several, it may be what to put into another
                     behind = addresses.integer(parts[number + 1].split()[-1])[1]
                     least[offset] = max(least.get(offset, 0), behind if behind <= MOST_BEHIND else 0)
                 (filled if m[1] in ("memset", "memcpy", "memmove") else whole).add(offset)
+            elif part.startswith("ptr") and base == "%frame" and terms:
+                varying.append({at for at in addresses.may_be(terms, offset) if 0 <= at < FRAME + ABOVE})
+    for places in filter(None, varying):  # one local has all that a callee may get; with an index, only where it has to be told from others
+        if len(places) > 1 or places & {at + FRAME for calls, *_ in used for at in calls}:
+            given.update(dict.fromkeys(places - given.keys(), 0))
+            unsure |= places
+            least[min(places)] = max(least.get(min(places), 0), max(places) - min(places) + 1)
     whole_addresses = Addresses(lines, rsp)
-    pointed = {at for at in pointed_to(lines, rsp, [(start, start + size) for start, size in given.items()]) if not any(start <= at < start + max(size, 1) for start, size in given.items())
+    addressed = pointed_to(lines, rsp, [(start, start + size) for start, size in given.items()])
+    pointed = {at for at in addressed if not any(start <= at < start + max(size, 1) for start, size in given.items())
                and not any(start < at < end for _, start, end in addresses.buffers)}
     given.update(dict.fromkeys(pointed, 0))
     whole |= pointed
+    unsure |= pointed
+    kept = escaped(ir)
+    for calls, first, end, placed in used:
+        calls, first, end = {at + FRAME for at in calls} & given.keys(), first + FRAME, end + FRAME
+        if any(at <= first and end <= at + given[at] for at in calls):
+            continue
+        least.update({at: max(least.get(at, 0), end - at) for at in calls.intersection(set().union(*varying)) if at <= first})
+        # A part of the nearest of those that may be longer, which more likely starts before it.
+        near = lambda of: [at for at in of if not any(min(at, first) < s <= max(at, first) for s in saved) and (at <= first or placed)]
+        if found := near(calls & unsure) or near(unsure) or near(calls):
+            if (start := max((at for at in found if at <= first), default=None)) is None:
+                start = min(found)
+                given[first], end = 0, start + 1
+            least[min(start, first)] = max(least.get(min(start, first), 0), end - min(start, first))
+            kept |= {start} - calls
     parts = {start for start in filled - whole}
     found = [addresses.pointer(m[1]) for line in lines if (m := DEFINITION.match(line)) and m[2].startswith("getelementptr")]
     indexed = {offset for base, terms, offset in found if base == "%frame" and terms}
@@ -861,27 +1051,31 @@ def split(ir, name, rsp, last=True, saved=()):
             buffers[-1][1] = max(buffers[-1][1], start + size)
         else:
             buffers.append([start, start + size])
-    # One of a round before that is a part of one now, or that has one in it, is one with it.
+    # One of a round before that is a part of one now, or that has one in it, is one with it. One with an address in it that is
+    # known here is made again, for this to be of it.
     there = [(start, end) for _, start, end in addresses.buffers]
-    buffers = [b for b in joined([*map(tuple, buffers), *there]) if b not in there or any(b[0] <= start < b[1] for start, _ in buffers)]
+    buffers = [b for b in joined([*map(tuple, buffers), *there]) if b not in there or any(b[0] <= at < b[1] for at in (*addressed, *(start for start, _ in buffers)))]
     inside = {v: (b[0], start - b[0]) for v, start, _ in addresses.buffers for b in buffers if b[0] < start < b[1]}
     tag, out_of_frame, ways, first = next(SERIAL), copied_out(lines, addresses), given_by_ways(lines, whole_addresses) if last else {}, []
+    free = [b for b in buffers if any(b[0] <= at < b[1] for at in kept)]
     out = []
     for line in lines:
         if "@escapes(" in line and last:
             continue
+        if last and " call i64 (...) " in line:  # LLVM knows by itself what a callee may keep then
+            line = re.sub(r"captures\(none\) (%[\w.$-]+)", lambda m: m[1] if any(start <= addresses.pointer(m[1])[2] < end for start, end in free) else m[0], line)
         if any(line.startswith(f"  {v} = alloca") or "@uninitialized" in line and f" {v}," in line for v in inside):
             continue
         if "@touches_locals(" in line:
             if out and "@touches_locals(" in out[-1]:
                 continue  # one is enough
             out += [f"  call void @touches_locals(ptr %local_{FRAME - b[0]:x})" for b in buffers]
-        m = re.match(r"(\s+store i64 )(%[\w.$-]+)(, ptr (%[\w.$-]+).*)", line)
+        m = re.match(rf"(\s+store i64 )(%[\w.$-]+)(, ptr (%[\w.$-]+|{FOLDED.replace('(-', '(?:-')}).*)", line)
         if m and (found := whole_addresses.of_rsp(*whole_addresses.integer(m[2]))) and not found[0]:
             at = FRAME + found[1]
             home = next((b for b in buffers if last and b[0] <= at < b[1]), None)
             base, terms, offset = addresses.pointer(m[4])
-            if home and base == "%frame" and any(start <= offset < end for start, end in [*buffers, *out_of_frame]):
+            if home and (base == "@ram" and not whole_addresses.of_rsp(terms, offset) or base == "%frame" and any(start <= offset < end for start, end in [*buffers, *out_of_frame])):
                 p = f"%q{tag}.{len(out)}"
                 out += [f"  {p}.p = getelementptr i8, ptr %local_{FRAME - home[0]:x}, i64 {at - home[0]}", f"  {p} = ptrtoint ptr {p}.p to i64"]
                 line = f"{m[1]}{p}{m[3]}"
@@ -890,10 +1084,11 @@ def split(ir, name, rsp, last=True, saved=()):
             if home := next((b for b in buffers if b[0] <= FRAME + at < b[1]), None):
                 p = f"%w{tag}.{len(first)}"
                 first += [f"  {p}.p = getelementptr i8, ptr %local_{FRAME - home[0]:x}, i64 {FRAME + at - home[0]}", f"  {p} = ptrtoint ptr {p}.p to i64"]
-                line = line.replace(f"[ {v}, ", f"[ {p}, ")
+                line = line.replace(f"[ {v}, ", f"[ {p}, ") if m[2].startswith("phi") else re.sub(rf", i64 {re.escape(v)}(?=,|$)", f", i64 {p}", line)
         if m and m[2].startswith("getelementptr"):
             base, terms, offset = addresses.pointer(m[1])
-            home = next((b for b in buffers if base == "%frame" and b[0] <= offset < b[1]), None)
+            places = addresses.may_be(terms, offset) if base == "%frame" else ()
+            home = next((b for b in buffers if places and all(b[0] <= at < b[1] for at in places)), None)
             if home:
                 p = f"%local_{FRAME - home[0]:x}"
                 for number, term in enumerate(terms):
@@ -905,7 +1100,7 @@ def split(ir, name, rsp, last=True, saved=()):
     first = [f"  {v} = getelementptr i8, ptr %local_{FRAME - home:x}, i64 {offset}" for v, (home, offset) in inside.items()] + first
     out[at:at] = first  # what the ways of phis are is computed before all blocks that these come from
     old = {(start, end) for _, start, end in addresses.buffers}
-    return before + "\n".join(with_buffers(out, buffers, () if last else pointed)) + "\n" + after, sum((start, end) not in old for start, end in buffers)
+    return before + "\n".join(with_buffers(out, buffers, () if last else pointed | kept)) + "\n" + after, sum((start, end) not in old for start, end in buffers)
 
 
 def copied_out(lines, addresses):
@@ -926,7 +1121,7 @@ def pointed_to(lines, rsp, buffers=()):
     addresses, frames, out = Addresses(lines, "\0"), Addresses(lines, rsp), set()
     inside = [(start, end) for start, end in buffers] + [(start, end) for _, start, end in addresses.buffers] + copied_out(lines, addresses)
     for line in lines:
-        m = re.match(r"\s+store i64 (%[\w.$-]+), ptr (%[\w.$-]+)", line)
+        m = re.match(rf"\s+store i64 (%[\w.$-]+), ptr (%[\w.$-]+|{FOLDED.replace('(-', '(?:-')})", line)
         found = m and frames.of_rsp(*frames.integer(m[1]))
         if found and not found[0] and 0 <= FRAME + found[1] < FRAME:
             base, terms, offset = addresses.pointer(m[2])
@@ -936,13 +1131,13 @@ def pointed_to(lines, rsp, buffers=()):
 
 
 def given_by_ways(lines, frames):
-    """{a phi that a call gets: {a way of it: the offset from rsp at the entry that this is}}, as for a string
+    """{a phi or select that a call gets: {a way of it: the offset from rsp at the entry that this is}}, as for a string
     that is either one of the locals or what the function got."""
     given = {v for line in lines if " call i64 (...) " in line for v in re.findall(r"i64 (%[\w.$-]+)", line.split("(...)", 1)[1])}
     out = {}
     for line in lines:
-        m = re.match(r"\s+(%[\w.$-]+) = phi i64 (.*)", line)
-        for v in re.findall(r"\[ (%[^\s,]+), ", m[2]) if m and m[1] in given else ():
+        m = re.match(r"\s+(%[\w.$-]+) = (?:phi|select) ", line)
+        for v, _ in frames.ways(m[1]) if m and m[1] in given else ():
             found = frames.of_rsp(*frames.integer(v))
             if found and not found[0] and -FRAME <= found[1] < 0:
                 out.setdefault(m[1], {})[v] = found[1]

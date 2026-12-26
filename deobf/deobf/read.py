@@ -199,6 +199,11 @@ class Reader(lift.Function):
             self.emit(f"{v}.p = getelementptr i8, ptr @ram, i64 {v}.a")
             self.emit(f"{v} = load i64, ptr {v}.p")
             values.append(f"i64 {v}")
+        v = self.value()
+        self.emit(f"{v}.s = load i64, ptr %slot.rsp")
+        self.emit(f"{v} = add i64 {v}.s, {8 * max(arity or 0, 4)}")
+        self.declare(f"declare void @{locals.FRAME_AT}(i64) nounwind willreturn memory(inaccessiblemem: write)")
+        self.emit(f"call void @{locals.FRAME_AT}(i64 {v})")
         result, f = self.value(), known or "call_pointer"
         if f == f"sub_{self.entry:x}":
             f += show.SELF
@@ -599,11 +604,12 @@ def simplify(ir, entry, callees=None, image=None, sampled=None):
     """
     sampled = {} if sampled is None else sampled
     name = f"sub_{entry:x}"
-    ir, saved = plugin.clocks(ir), []
-    if f"@{locals.GIVES_BACK}(" in ir:
-        saved = locals.saved_at(plugin.optimize(ir, outline=False), name, RSP)
-        ir = "\n".join(line for line in ir.split("\n") if f"@{locals.GIVES_BACK}(" not in line)
-    base, presumed, doubts = consistent(plugin.optimize(ir, outline=False), name, callees, image, sampled, saved)
+    ir, said = plugin.clocks(ir), re.compile(rf".*@({locals.GIVES_BACK}|{locals.FRAME_AT})\(.*\n")
+    first = plugin.optimize(ir, outline=False) if said.search(ir) else ir
+    saved, lines = locals.saved_at(first, name, RSP), locals.split_function(first, name)[1]
+    own = {(image.base + int(at, 16)).to_bytes(8, "little") for at in re.findall(r"^b_([0-9a-f]+)[\w.]*:", ir, re.M)} if image else set()
+    used = locals.asked(lines, locals.Addresses(lines, RSP), own)
+    base, presumed, doubts = consistent(plugin.optimize(said.sub("", ir), outline=False), name, callees, image, sampled, saved, used, own)
     spare = junk.undecided(base, name)
     while spare:
         also, more = {b: set(v) for b, v in presumed.items()}, copy.deepcopy(sampled)
@@ -617,9 +623,10 @@ def simplify(ir, entry, callees=None, image=None, sampled=None):
     return finish(base, name, presumed, (), sampled, saved), presumed
 
 
-def consistent(start, name, callees=None, image=None, sampled=None, saved=()):
+def consistent(start, name, callees=None, image=None, sampled=None, saved=(), used=frozenset(), own=()):
     """(the IR after settle(), the tests presumed, the Doubts left): once with every address that is
-    not understood taken to be elsewhere, then again for as long as some turn out to be of the frame."""
+    not understood taken to be elsewhere, then again for as long as some turn out to be of the frame.
+    saved, used: as locals.split() has them, own as locals.asked()."""
     facts, buffers, corrected, pointed = {}, [], set(), set()
     # Names that stay the same: LLVM counts those without one anew.
     start = re.sub(r"^(\d+):", r"n.\1:", re.sub(r"%(\d+)\b", r"%n.\1", start), flags=re.M)
@@ -630,8 +637,9 @@ def consistent(start, name, callees=None, image=None, sampled=None, saved=()):
             sampled.clear()
         ir = settle(locals.known(start, name, facts, buffers, watch, pointed), name, presumed, (), doubts, callees, image, sampled)
         # With the buffers that calls get apart from what else is on the stack, more of that is known after a call.
-        ir, apart = locals.split(ir, name, RSP, last=False, saved=saved)
-        pointed |= locals.pointed_to(locals.split_function(ir, name)[1], RSP)
+        lines = locals.split_function(ir, name)[1]
+        ir, apart = locals.split(ir, name, RSP, last=False, saved=saved, used=used | locals.asked(lines, locals.Addresses(lines, RSP), own))
+        pointed |= locals.pointed_to(locals.split_function(ir, name)[1], RSP) | locals.escaped(ir)
         if apart:
             ir = settle(plugin.optimize(ir, outline=False), name, presumed, (), doubts, callees, image, sampled)
         found, buffers = buffers, [(first, next((at for at in saved if first < at < last), last)) for first, last in locals.joined([*buffers, *locals.buffers_of(ir, name)])]
