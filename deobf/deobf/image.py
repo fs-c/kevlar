@@ -166,20 +166,32 @@ class Image:
         """The functions in the exception directory (.pdata) that lie in code: start, size. A
         compiler gives a part of a function that saves registers of its own an entry that is
         chained to that of the function: that is no start, and its size counts to the function."""
-        table = self.directory[3]
-        entries = {start: (end - start, info) for start, end, info in
-                   (struct.unpack_from("<III", self.data, table.VirtualAddress + k) for k in range(0, table.Size - 11, 12))}
-        out = dict.fromkeys((start for start in entries if self.is_code(start)), 0)
-        for start, (size, info) in entries.items():
-            seen = {start}
-            while (parent := self.chained_to(info)) in entries and parent not in seen:
-                seen.add(parent)
-                info = entries[parent][1]
-                out.pop(start, None)
-                start = parent
+        out = dict.fromkeys((start for start in self.unwound if self.is_code(start)), 0)
+        for part, (size, _) in self.unwound.items():
+            if (start := self.start_of(part)) != part:
+                out.pop(part, None)
             if start in out:
                 out[start] += size
         return out
+
+    @functools.cached_property
+    def unwound(self):
+        """{start: (size, RVA of its unwind information)} of the entries in the exception directory."""
+        table = self.directory[3]
+        return {start: (end - start, info) for start, end, info in
+                (struct.unpack_from("<III", self.data, table.VirtualAddress + k) for k in range(0, table.Size - 11, 12))}
+
+    def start_of(self, part):
+        """Where the function starts that an entry of these is of."""
+        seen = {part}
+        while (parent := self.chained_to(self.unwound[part][1])) in self.unwound and parent not in seen:
+            seen.add(parent)
+            part = parent
+        return part
+
+    def function_around(self, rva):
+        """Where the function starts that has an RVA, by the exception directory, or None."""
+        return next((self.start_of(part) for part, (size, _) in self.unwound.items() if part <= rva < part + size), None)
 
     def chained_to(self, info):
         """The start in the entry that unwind information is chained to, or None."""

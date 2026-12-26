@@ -295,6 +295,17 @@ def test_places(program, capsys):
             go.start_of(image, text)
 
 
+def test_a_place_in_the_middle_of_a_function(program, capsys):
+    """That gave an empty function, which was complete. What a protector moved is no function of the file: there it is only said."""
+    split = "f:\n.seh_proc f\n.seh_endprologue\n mov eax, 1\ninside: ret\n.seh_endproc\n"
+    p = program(split + function("g", "lea rax, [rip + g]\nmoved: jmp rax"))
+    f, inside, moved = (p.symbols[name] for name in ("f", "inside", "moved"))
+    assert entry.main(["go", "--out", str(p.directory / "out"), str(p.path), hex(f), hex(inside)]) == cli.BAD_INPUT
+    assert f"{inside:#x} is in the middle of the function at {f:#x}: that is what to give\n" in capsys.readouterr().err
+    assert go.start_of(p.image, hex(moved)) == moved and "but code of a protector can start anywhere: it is taken as it is\n" in capsys.readouterr().out
+    assert go.start_of(p.image, hex(f)) == f and not capsys.readouterr().out
+
+
 @pytest.mark.parametrize("text, seconds", [("90", 90), ("90s", 90), ("10m", 600), ("1h30m", 5400), ("0", None), ("x", ValueError), ("", ValueError), ("-5", ValueError), ("5 m", ValueError)])
 def test_a_budget(text, seconds):
     if seconds is ValueError:

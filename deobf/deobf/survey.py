@@ -71,8 +71,8 @@ def signs(image, start, size=None):
     return Signs(saves or len(saved) >= SAVED, computes, calls, goes_on)
 
 
-def kinds(image, functions, begun=()):
-    """{RVA: its kind} of functions, given as {RVA: size, or None}. begun: those of which it is known that they are none's piece."""
+def looks(image, functions):
+    """What gives the Signs of a function by its RVA, and what gives its kind by these alone: "piece" is not among them. functions: {RVA: size, or None}."""
     known = {}
 
     def of(rva):
@@ -82,7 +82,13 @@ def kinds(image, functions, begun=()):
 
     glued = lambda rva: any(of(to).saves for to in of(rva).calls)
     odd = lambda rva: of(rva).computes or glued(rva) or any(of(to).saves or of(to).computes or glued(to) for to in of(rva).goes_on)
-    out = {rva: GLUE if of(rva).saves else PROTECTED if odd(rva) else PLAIN for rva in functions}
+    return of, lambda rva: GLUE if of(rva).saves else PROTECTED if odd(rva) else PLAIN
+
+
+def kinds(image, functions, begun=()):
+    """{RVA: its kind} of functions, given as {RVA: size, or None}. begun: those of which it is known that they are none's piece."""
+    of, kind_of = looks(image, functions)
+    out = {rva: kind_of(rva) for rva in functions}
     whole = {*begun, *(to for rva, kind in out.items() if kind == PLAIN for to in of(rva).calls)}
     return {rva: PIECE if kind == PROTECTED and not image.is_first_code(rva) and rva not in whole else kind for rva, kind in out.items()}
 

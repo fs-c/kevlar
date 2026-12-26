@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pefile
 
-from . import analysis, check_jumps, check_lift, check_read, cli, feedback, folder, likely, plugin, points, progress, recorded, resolve, status, stopping, turns, workers
+from . import analysis, check_jumps, check_lift, check_read, cli, feedback, folder, likely, plugin, points, progress, recorded, resolve, status, stopping, survey, turns, workers
 from . import read as reading
 from .image import Image
 from .jumps import BASES, JumpsFile, write
@@ -372,6 +372,10 @@ def start_of(image, text):
         raise ValueError(f"{text} only jumps to {name}, which is not in {Path(image.path).name}")
     if rva != first:
         print(f"{text} only jumps to {rva:#x}, which is taken instead", flush=True)
+    elif (start := image.function_around(rva)) not in (rva, None):
+        if survey.looks(image, image.functions())[1](start) == survey.PLAIN:
+            raise ValueError(f"{text} is in the middle of the function at {start:#x}: that is what to give")
+        print(f"{text} is in the middle of the function at {start:#x}, but code of a protector can start anywhere: it is taken as it is", flush=True)
     return rva
 
 
