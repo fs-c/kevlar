@@ -1,8 +1,9 @@
 """Values that can have one variable (show.py): a phi and what it merges, where no two of them are
 needed at a time. What `v = status; w = buffer; goto out;` says over and over is then `goto out;`."""
 
-import re
 from collections import Counter, defaultdict
+
+from .ir import NOTHING
 
 
 def groups(printer, kind):
@@ -19,21 +20,21 @@ def groups(printer, kind):
                 through[v] = set().union(*(read(o) for o in printer.operands(v)))
         return through[v]
 
-    phis = {b: [k for k in keys if ops[k].kind == "phi" and k in printer.wanted] for b, keys in blocks.items()}
+    phis = {b: [k for k in keys if ops[k].op == "phi" and k in printer.wanted] for b, keys in blocks.items()}
     ways, last = {}, {}  # where a block goes, and what is read at its end, also for the phis there
     for b in blocks:
-        end = printer.ends.get(b, "")
-        ways[b] = [t for t in dict.fromkeys(re.findall(r"label %([\w.$-]+)", end)) if t in blocks]
-        last[b] = set().union(*(read(v) for v in re.findall(r"%[\w.$-]+", re.sub(r"label %[\w.$-]+", "", end))))
+        end = printer.ends.get(b, NOTHING)
+        ways[b] = [t for t in dict.fromkeys(end.blocks) if t in blocks]
+        last[b] = set().union(*(read(v) for v in end.uses))
         for k in (k for t in ways[b] for k in phis[t]):
-            last[b] |= set().union(*(read(a) for a, source in zip(ops[k].args, ops[k].extra) if source == b))
+            last[b] |= set().union(*(read(a) for a, source in ops[k].ways if source == b))
     start, apart = {b: set() for b in blocks}, defaultdict(set)
 
     def back(b, meet=lambda key, live: None):
         """What is needed at the start of a block; tells meet() what is where a value is written."""
         live = last[b].union(*(start[t] - set(phis[t]) for t in ways[b]))
         for key in reversed(blocks[b]):
-            if key not in printer.wanted or key in printer.inline or ops[key].kind in ("phi", "local"):
+            if key not in printer.wanted or key in printer.inline or ops[key].op in ("phi", "alloca"):
                 continue
             if key in variables:
                 live = live - {key}

@@ -24,23 +24,23 @@ class Kinds:
         self.printer, self.same, self.facts, self.named = printer, {}, collections.defaultdict(set), collections.defaultdict(collections.Counter)
         ops, compared = printer.ops, []
         for v, op in ops.items():
-            if op.kind in ("load", "store"):
+            if op.op in ("load", "store"):
                 place = self.place(op.args[0], op.type)
-                self.join(v if op.kind == "load" else op.args[1], place)
+                self.join(v if op.op == "load" else op.args[1], place)
                 field = self.field(op.args[0]) if op.type == "i64" else None
                 if field and field.pointer and says(f"{field.type} *"):
-                    self.facts[v if op.kind == "load" else op.args[1]].add(f"{field.type} *")
-            elif op.kind == "icmp" and op.extra in ("eq", "ne"):
+                    self.facts[v if op.op == "load" else op.args[1]].add(f"{field.type} *")
+            elif op.equates:
                 compared.append(op.args)
-            elif op.kind in ("phi", "freeze", "ptrtoint", "inttoptr"):
+            elif op.op in ("phi", "freeze", "ptrtoint", "inttoptr"):
                 for a in op.args:
                     self.join(v, a)
-            elif op.kind == "select":
+            elif op.op == "select":
                 self.join(v, op.args[1])
                 self.join(v, op.args[2])
-            elif op.kind == "call":
-                if says(returns(op.extra[0])):
-                    self.facts[v].add(returns(op.extra[0]))
+            elif op.op == "call":
+                if says(returns(op.how)):
+                    self.facts[v].add(returns(op.how))
                 self.passed(op, parameters_of(op))
         for v, t in headers.facts(printer).items():
             self.facts[v].add(t)
@@ -63,7 +63,7 @@ class Kinds:
     def passed(self, op, given):
         objects = None
         for a, parameter in given:
-            if parameter.name == "ObjectType" and (load := self.printer.ops.get(a)) and load.kind == "load":
+            if parameter.name == "ObjectType" and (load := self.printer.ops.get(a)) and load.op == "load":
                 objects = self.object_type(a)
         for a, parameter in given:
             t = parameter.type
@@ -79,7 +79,7 @@ class Kinds:
     def object_type(self, v):
         """The type of the objects that ObReferenceObjectByHandle gives, by `*PsProcessType`."""
         load = self.printer.ops.get(v)
-        while load and load.kind == "load":
+        while load and load.op == "load":
             base, terms, constant = self.printer.address(load.args[0])
             if base == "@ram" and not terms and (rva := self.printer.rva(constant)) is not None:
                 return OBJECTS.get((self.printer.names.get(rva) or "").split("!")[-1])
@@ -94,7 +94,7 @@ class Kinds:
         rva = self.printer.rva(constant) if base == "@ram" else None
         if rva is not None:
             return f"g:{rva}:{t}"
-        return f"l:{base}:{constant}:{t}" if self.printer.ops.get(base) and self.printer.ops[base].kind == "local" else None
+        return f"l:{base}:{constant}:{t}" if self.printer.ops.get(base) and self.printer.ops[base].op == "alloca" else None
 
     def root(self, v):
         while v in self.same:
