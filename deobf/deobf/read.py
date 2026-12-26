@@ -17,13 +17,12 @@ import os
 import re
 import tempfile
 import sys
-import time
 from pathlib import Path
 
 import pefile
 from capstone import x86_const as cx
 
-from . import abi, adders, analysis, calls, cli, constants, guesses, junk, kept, large, lifetimes, lift, linear, locals, loops, merged, mixed, parts, plugin, points, prototypes, proved, resolve, sets, show, structs, tables
+from . import abi, adders, analysis, calls, cli, constants, guesses, junk, large, lifetimes, lift, linear, locals, loops, merged, mixed, parts, plugin, points, progress, prototypes, proved, resolve, searched, sets, show, store, structs, tables
 from .image import Image, direct_target, names_in
 from .remembered import Remembered
 from .resolver import Block
@@ -48,6 +47,43 @@ WRITE_MEMORY = LOOKS | {"vmptrst"}
 PARTS = {**abi.PARTS, "gs": "gs"}  # the slot of each general register
 
 
+class Names(dict):
+    """{rva: name}, which notes what the IR depends on of it: the names of pointers, and of functions whose name says what they do. What
+    the others are called comes in at the end (named), so that another name for one does not cost more than that."""
+
+    def __init__(self, names, image, asked=None, thunks=()):
+        super().__init__(names)
+        self.image, self.asked = image, {} if asked is None else asked  # {rva: what matters() said}
+        self.thunks = dict(thunks)  # {rva of a function that only jumps to another: the name of that}
+        self.update(self.thunks)
+
+    def get(self, rva, otherwise=None):
+        if rva not in self.thunks:
+            self.asked[rva] = self.matters(rva)
+        return super().get(rva, otherwise)
+
+    def matters(self, rva):
+        name = super().get(rva)
+        return name if name and (name in ARITY or name in HIDDEN or not self.image.is_code(rva)) else None
+
+    def with_thunk(self, rva, name):
+        return Names(self, self.image, self.asked, {**self.thunks, rva: name})
+
+
+class Pointers:
+    """{address of a pointer, or what it holds of an import: (name, how many arguments that takes or None)}, for calls.apart()."""
+
+    def __init__(self, names):
+        self.names = names
+
+    def get(self, address):
+        image = self.names.image
+        for rva in (address - image.base, address - IMPORTS):
+            if 0 <= rva < len(image.data) and not image.is_code(rva) and (name := self.names.get(rva)):
+                return name.split("!")[-1], ARITY.get(name.split("!")[-1])
+        return None
+
+
 class Reader(lift.Function):
     """A lift that takes calls to follow the calling convention, and says only what matters by it."""
 
@@ -60,7 +96,7 @@ class Reader(lift.Function):
         resolver.callee_patience = CALLEE_PATIENCE
         self.pieces, self.inside = pieces or {}, False  # inside: written as a piece, into what calls it
         self.large = {}  # {rva: large.Piece} of the pieces in its own blocks that are left as calls
-        self.names = names  # {rva: name} of functions and globals
+        self.names = names if isinstance(names, Names) else Names(names, image)  # of functions and globals
         self.trusted = self.convention = True
         self.looking = False  # for feedback, which needs to know what is on top of the stack at an open jump
         self.pointers, self.tails, self.site_of_jump = {}, {}, None  # what pointers() and left_to() found in the IR before
@@ -103,9 +139,10 @@ class Reader(lift.Function):
         on_stack = self.summaries.on_stack(rva) or 0
         if on_stack == abi.VARIES:
             on_stack = abi.passed(self.resolver, site or self.site)
+        name = self.names.thunks.get(rva, name)
         if read is None:  # so all four registers, too
-            return self.names.get(rva, name), max(on_stack, 4)
-        return self.names.get(rva, name), max(*used, on_stack, 0)
+            return name, max(on_stack, 4)
+        return name, max(*used, on_stack, 0)
 
     def call(self, name, *arguments, keep=("rsp", "gs"), site=None, sync=None):
         if name == "tail_call" or name == "jump_unresolved" and self.site_of_jump in self.tails:
@@ -135,7 +172,7 @@ class Reader(lift.Function):
         rva = int(name[4:], 16) if name.startswith("sub_") else None
         if rva is not None and (to := goes_through(self.image, rva)) is not None:
             if to != "rax" and self.names.get(to):
-                self.names = {**self.names, rva: self.names[to].split("!")[-1]}
+                self.names = self.names.with_thunk(rva, self.names[to].split("!")[-1])
             elif to == "rax":  # Control Flow Guard's way to call what rax has the address of
                 v = self.value()
                 self.emit(f"{v} = load i64, ptr %slot.rax")
@@ -183,8 +220,9 @@ class Reader(lift.Function):
             if (leader := stack.pop()) not in graph:
                 graph[leader] = tuple(self.successors(leader))
                 stack += graph[leader]
-        key = kept.hashed("large", self.image.identity, json.dumps(self.jumps, sort_keys=True), self.entry, most, sorted(graph.items()))
-        self.large = {piece.start: piece for piece in kept.result("large", key, lambda: large.find(self.resolver, self.successors, most, self.entry, self.jumps))}
+        depends = self.image, said(self.jumps), self.entry, most, sorted(graph.items()), self.resolver.timeout, CALLEE_PATIENCE
+        self.large = {piece.start: piece for piece in store.result("large", depends, lambda: large.find(self.resolver, self.successors, most, self.entry, self.jumps),
+                                                                   sure=lambda: not self.summaries.failed)}
         self.results = self.own_results()  # not by what these put back
 
     def large_call(self, block):
@@ -613,48 +651,71 @@ def shape(ir):
     return re.sub(r"( = (?:add|mul|and|or|xor) .*?i\d+) (%\d+), (%\d+)$", lambda m: " ".join((m[1], *sorted(m.groups()[1:]))), ir, flags=re.M)
 
 
-def read(image, path, jumps, entry, names, pieces=(), looking=False, largest=None, again=False):
+def said(jumps):
+    """What a file of jumps says, without what made it."""
+    return json.dumps({key: value for key, value in jumps.items() if key not in ("made", "made_from")}, sort_keys=True)
+
+
+def read(image, path, jumps, entry, names, pieces=(), looking=False, largest=None):
     """(the Reader, the IR for reading, the tests presumed). pieces: files of jumps, from resolve or
     points, of pieces of the protector that the function calls. largest: blocks of a piece that resolve
-    followed, of which those with more are left as calls. again: whether what an earlier call with the same
-    gave will do, which lacks what only the heading says."""
-    found = {}
-    for file in pieces:
-        data = json.loads(Path(file).read_text(encoding="utf-8"))
+    followed, of which those with more are left as calls."""
+    names, found, files = Names(names, image), {}, [json.loads(Path(file).read_text(encoding="utf-8")) for file in (path, *pieces)]
+    for file, data in zip(pieces, files[1:]):
         for rva in data["entries"]:
             found[rva] = Reader(image, analysis.load(image, file), data, rva, names, found)
     reader = Reader(image, analysis.load(image, path), jumps, entry, names, found)
     reader.looking = looking
     if largest is not None:
         reader.leave_large(largest)
-    known = {rva: name for rva, name in names.items() if name}
-    key = kept.hashed("read", plugin.version(), *(p.read_bytes() for p in sorted((plugin.ROOT / "passes").glob("*.cpp"))), prototypes.FILE.read_bytes(), image.identity, Path(path).read_bytes(),
-                      json.dumps(jumps, sort_keys=True), entry, sorted(known.items()), looking, largest, CALLEE_PATIENCE)
-    if again and not pieces and (before := kept.load("read", key)):
-        ir, presumed, reader.pointers, reader.tails, reader.constant, reader.names, reader.returns = before
-        reader.split_calls()
-        return reader, ir, presumed
 
-    began = time.process_time()
-    pointed = {rva: name.split("!")[-1] for rva, name in names.items() if name and not image.is_code(rva)}  # pointers to functions, among them
-    callees = {at + rva: (name, ARITY.get(name)) for rva, name in pointed.items() for at in (image.base, IMPORTS)}
-    ir, presumed = simplify(reader.for_reading(), entry, callees, image)
-    for _ in range(PASSES):  # again, now that it is known what the computed calls call, and so take
-        known = {**reader.pointers, **pointers(image, ir)}, {**reader.tails, **left_to(image, ir)}, {**reader.constant, **constant_calls(image, ir)}
-        if known == (reader.pointers, reader.tails, reader.constant):
-            break
-        reader.pointers, reader.tails, reader.constant = known
-        ir, presumed = simplify(reader.for_reading(), entry, callees, image)
-    if not pieces:
-        kept.save("read", key, (ir, presumed, reader.pointers, reader.tails, reader.constant, reader.names, reader.returns), began)
-    return reader, ir, presumed
+    def make():
+        ir, presumed = simplify(reader.for_reading(), entry, Pointers(names), image)
+        for number in range(PASSES):  # again, now that it is known what the computed calls call, and so take
+            known = {**reader.pointers, **pointers(image, ir)}, {**reader.tails, **left_to(image, ir)}, {**reader.constant, **constant_calls(image, ir)}
+            if known == (reader.pointers, reader.tails, reader.constant):
+                break
+            reader.pointers, reader.tails, reader.constant = known
+            with progress.doing(f"with what is known of its calls, for the {number + 2}. time"):
+                ir, presumed = simplify(reader.for_reading(), entry, Pointers(names), image)
+        return {"ir": ir, "presumed": presumed, "names": dict(names.asked), "thunks": reader.names.thunks, "given up": sorted(reader.summaries.given_up),
+                **{what: getattr(reader, what) for what in ("pointers", "tails", "constant", "returns", "partly", "failed")}}
+
+    depends = image, plugin.version(), [said(data) for data in files], said(jumps), entry, looking, largest, CALLEE_PATIENCE, searched.BITS, searched.SEVERAL
+    with progress.doing(f"reading {entry:#x}"):
+        made = store.result("read", depends, make, lambda made: all(names.matters(rva) == name for rva, name in made["names"].items()), lambda: not reader.summaries.failed)
+    for what in ("pointers", "tails", "constant", "returns", "partly", "failed"):
+        setattr(reader, what, made[what])
+    reader.names = Names(names, image, thunks=made["thunks"])
+    reader.summaries.given_up.update(made["given up"])
+    for one in (reader, *found.values()):
+        one.split_calls()
+    return reader, named(made["ir"], reader), made["presumed"]
+
+
+def named(ir, reader):
+    """The IR with the names of the functions that it calls by where they are."""
+    names, declared, out = dict(reader.names), set(), []
+
+    def name(m):
+        rva = int(m[1], 16)
+        known = names.get(rva) if rva not in reader.large and (rva != reader.entry or m[2]) else None
+        return m[0] if not known else f"@{known}" if re.fullmatch(r"[A-Za-z_.$-][\w.$-]*", known) else f'@"{known}"'
+
+    for line in re.sub(rf'@"?sub_([0-9a-f]+)({re.escape(show.SELF)})?"?(?=\()', name, ir).splitlines(keepends=True):
+        if line.startswith("declare "):
+            if (function := line[line.index("@") : line.index("(", line.index("@"))]) in declared:
+                continue  # two that have the same name
+            declared.add(function)
+        out.append(line)
+    return "".join(out)
 
 
 def fetch(image, driver, resolver, directory, given=()):
     """The files of jumps in a directory of the pieces of the protector that a function calls, and of those
     that these call; made there where it has none. given: files that are there without it."""
     given = {int(e, 16) if isinstance(e, str) else e for file in given for e in json.loads(Path(file).read_text(encoding="utf-8"))["entries"]}
-    out, seen, stack, files = [], set(given), [resolver], kept.Files(directory, image)
+    out, seen, stack, files = [], set(given), [resolver], store.Files(directory, image)
     while stack:
         resolver = stack.pop()
         called = {direct_target(insn) for leader in list(resolver.blocks) for insn in resolver.block(leader).insns if insn.mnemonic == "call"} - {None}

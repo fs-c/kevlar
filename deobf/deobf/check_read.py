@@ -692,7 +692,7 @@ def points_to_frames(want, got, address, frame, local):
 def check(image, path, jumps, entry, runs, seed, directory, printed=False, names=None, pieces=(), missed=None, largest=None, replays=()):
     """({how runs ended: count}, [what differs]). replays: a Replay for each recorded thread, which the runs follow. missed, a list, gets the blocks that did not run, and how many there are. printed: of the code that read prints, else of its IR;
     pieces: the files of jumps that read had for pieces of the protector."""
-    reader, ir, presumed = reading.read(image, path, jumps, entry, {**{rva: name for rva, name in image.imports.items() if name}, **(names or {})}, pieces, largest=largest, again=True)
+    reader, ir, presumed = reading.read(image, path, jumps, entry, {**{rva: name for rva, name in image.imports.items() if name}, **(names or {})}, pieces, largest=largest)
     bits, whole = 8 if junk.RESULT in presumed else 64, ir
     if printed:
         try:
@@ -772,7 +772,7 @@ def replays_of(image, entry, runs):
 
 def places(image, path, jumps, entry, names, pieces, largest):
     """The function's entry, and where the calls in it come back to: where the recordings for --recorded begin."""
-    reader = reading.read(image, path, jumps, entry, {**{rva: name for rva, name in image.imports.items() if name}, **(names or {})}, pieces, largest=largest, again=True)[0]
+    reader = reading.read(image, path, jumps, entry, {**{rva: name for rva, name in image.imports.items() if name}, **(names or {})}, pieces, largest=largest)[0]
     calls = {insn.rva + insn.size for of in (reader, *reader.pieces.values()) for leader in of.blocks() for insn in of.resolver.block(leader).insns if insn.mnemonic == "call"}
     return [entry, *sorted(calls - {entry})]
 

@@ -10,29 +10,22 @@ points.py would: with one input every number of 32 bits, zero- and sign-extended
 - a few values: the test is a comparison with those,
 - else nothing is known, and the test stays.
 
-This is a guess, as `points` is one. What was searched is kept in .build/searched, by its C.
+This is a guess, as `points` is one.
 """
 
-import hashlib
-import itertools
-import json
 import os
 import random
 import re
-import tempfile
-from pathlib import Path
 
-from . import hashed, plugin, points, predicates, sets
+from . import hashed, points, predicates, sets
 from .linear import CAST, ICMP, INTRINSIC, OPERATION, SELECT
 
 # As points --bits and --multi-bits. With several inputs, 2^26 gave the same for all 212 conjuncts compared, of 23
 # functions. Most have no solution, and are searched to the end: 1,100 of one function took five hours of processor time.
 BITS, SEVERAL = 32, 22
-AT_ONCE = 100  # conjuncts, after which what was found is kept
 MOST = points.MAX_HITS - 1  # values that are written out: the search stops at one more, so that there may be others
 TRIES = 16  # values for what a conjunct changes with
 LEAST_WIDTH = 48  # of what is compared: shorter ones are satisfied by chance
-CACHE = plugin.ROOT / ".build" / "searched"
 
 
 class Expression:
@@ -242,28 +235,7 @@ def answer(questions):
     asking = list(questions)
     while asking:
         asked = [(q, c) for q in asking if (c := q.ask())]
-        found = search([c for _, c in asked])
+        found = points.search([c for _, c in asked], max(1, len(os.sched_getaffinity(0)) - 2))
         for (q, _), hits in zip(asked, found):
             q.told(hits)
         asking = [q for q, _ in asked if q.open and q.never is None]
-
-
-def search(conjuncts):
-    """points.search() for those that were not searched before."""
-    key = lambda c: hashlib.sha256(json.dumps([points.SEARCH, points.MAX_HITS, c["c"], str(c["target"]), c["widths"], [[str(f), n] for f, n in c["domain"]]]).encode()).hexdigest()
-    keys, out, todo = [key(c) for c in conjuncts], {}, {}
-    for k, c in zip(keys, conjuncts):
-        place = CACHE / k[:2] / k
-        if place.exists():
-            out[k] = [tuple(int(x) for x in xs) for xs in json.loads(place.read_text())]
-        else:
-            todo[k] = c
-    for some in itertools.batched(todo.items(), AT_ONCE):
-        with tempfile.TemporaryDirectory() as directory:
-            for (k, _), hits in zip(some, points.search([c for _, c in some], max(1, len(os.sched_getaffinity(0)) - 2), Path(directory))):
-                out[k], place = hits, CACHE / k[:2] / k
-                place.parent.mkdir(parents=True, exist_ok=True)
-                part = place.with_suffix(f".{os.getpid()}")
-                part.write_text(json.dumps([[str(x) for x in xs] for xs in hits]))
-                part.replace(place)
-    return [out[k] for k in keys]

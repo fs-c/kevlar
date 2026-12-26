@@ -9,7 +9,7 @@ import pytest
 from support import Program, function
 from test_read import same
 
-from deobf import adders, analysis, check_read, cli, constants, guesses, hashed, junk, kept, lifetimes, linear, locals, loops, merged, mixed, named, parts, plugin, points, read, refuted, resolve, show, structs
+from deobf import adders, analysis, check_read, cli, constants, guesses, hashed, junk, lifetimes, linear, locals, loops, merged, mixed, named, parts, plugin, points, read, refuted, resolve, show, store, structs
 
 
 def test_a_table_of_constants_is_in_place_of_its_loads(program):
@@ -2034,7 +2034,7 @@ piece: push r9
     capsys.readouterr()
     assert fetch(other) == [resolve, points] and "of another program" in capsys.readouterr().err
     with monkeypatch.context() as patched:
-        patched.setattr(kept, "hashed", lambda module, *given: f"new code of {module}")
+        patched.setattr(store, "version", lambda stage: f"new code of {stage}")
         assert fetch(other) == [resolve, points] and not fetch(other)
     # Those of a version that did not say what they are of are used.
     for file in directory.glob("*.json"):

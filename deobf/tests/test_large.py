@@ -6,7 +6,7 @@ import re
 import pytest
 from support import function
 
-from deobf import analysis, check_read, kept, large, read, recorded, show
+from deobf import analysis, check_read, large, read, recorded, show, store
 
 
 LARGE = function("f", """push r14
@@ -96,32 +96,56 @@ def test_what_took_long_is_kept_for_the_same_only(program, tmp_path, monkeypatch
     p = program(LARGE)
     p.shown("f")
     jumps = json.loads(p.jumps.read_text())
-    monkeypatch.setattr(kept, "KEPT_IN", tmp_path / "kept")
     ask = lambda entry="f", names=None, **options: read.read(p.image, p.jumps, jumps, p.symbols[entry], names or {}, largest=2, **options)
+    stages = lambda: {stage for stage, in store.database().execute("SELECT stage FROM entries")} & {"large", "read"}
     ask()
-    assert not list(tmp_path.glob("kept/*"))  # which was quick
-    monkeypatch.setattr(kept, "WORTH", 0)
+    assert not stages()  # which was quick
+    monkeypatch.setattr(store, "WORTH", 0)
     reader, ir, presumed = ask()
-    assert sorted(file.name.split("-")[0] for file in tmp_path.glob("kept/*")) == ["large", "read"]
+    assert stages() == {"large", "read"}
     finds, steps = [], []
     find, simplify = large.find, read.simplify
     monkeypatch.setattr(large, "find", lambda *given: finds.append(1) or find(*given))
     monkeypatch.setattr(read, "simplify", lambda *given: steps.append(1) or simplify(*given))
-    again = ask(again=True)
+    again = ask()
     assert not finds and not steps and again[1:] == (ir, presumed) and again[0].large == reader.large
     state = lambda r: (r.pointers, r.tails, r.constant, r.names, r.returns)
     assert state(again[0]) == state(reader)
-    ask()
-    assert not finds and steps  # only who says so gets a finished one
-    count = len(steps)
-    ask(again=True, names={p.symbols["piece"]: "other"})
-    assert not finds and len(steps) > count
     jumps["given_up"] = [p.symbols["piece"]]
-    ask(again=True)
-    assert finds
-    for file in tmp_path.glob("kept/*"):
-        file.write_bytes(file.read_bytes()[:9])
-    assert ask(again=True)[1]  # one that is broken is made again
+    ask()
+    assert finds and steps
+    steps.clear()
+    ask()
+    store.database().execute("UPDATE entries SET value = x'00'")
+    assert not steps and ask()[1] and steps  # one that is broken is made again
+
+
+def test_another_name_costs_only_the_printing(program, monkeypatch):
+    """But for one that says what a function does, or that of a pointer."""
+    p = program(function("f", "sub rsp, 0x28\n call g\n mov ecx, eax\n call qword ptr [rip + pointer]\n add rsp, 0x28\n ret") + function("g", "mov eax, [rcx]\n test eax, eax\n je 1f\n xor eax, 5\n1: ret")
+                + ".data\n.globl pointer\npointer: .quad 0\n.text\n")
+    jumps, g, pointer, steps, simplify = p.resolve("f"), p.symbols["g"], p.symbols["pointer"], [], read.simplify
+    monkeypatch.setattr(store, "WORTH", 0)
+    monkeypatch.setattr(read, "simplify", lambda *given: steps.append(1) or simplify(*given))
+
+    def ask(**names):
+        """Whether the IR was made, and it."""
+        steps.clear()
+        ir = read.read(p.image, p.jumps, jumps, p.symbols["f"], {p.symbols[at]: name for at, name in names.items()})[1]
+        again = bool(steps)
+        store.use(False)
+        try:
+            assert read.read(p.image, p.jumps, jumps, p.symbols["f"], {p.symbols[at]: name for at, name in names.items()})[1] == ir
+        finally:
+            store.use(True)
+        return again, ir
+
+    first, ir = ask()
+    assert first and f"@sub_{g:x}(" in ir
+    assert ask(g="Opens") == (False, ir.replace(f"@sub_{g:x}(", "@Opens("))
+    assert ask(g="Gate::opens it") == (False, ir.replace(f"@sub_{g:x}(", '@"Gate::opens it"('))
+    assert ask(g="ObfDereferenceObject")[0] and ask(g="Opens", pointer="nt!ZwClose")[0]
+    assert not ask(pointer="nt!ZwClose")[0] and ask()[0]
 
 
 def test_a_recording_says_what_large_pieces_leave(program, tmp_path):

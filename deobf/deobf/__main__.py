@@ -14,8 +14,10 @@ Commands:
   trace        run functions, and write where their jumps went (trace.py)
   check-read   check what read wrote against the function (check_read.py)
   check-jumps  check what resolve found against such runs, or one in KEVLAR (check_jumps.py; Python only)
+  cache        say where what took long is kept, and how much there is, or remove it (store.py)
 
-`python -m deobf COMMAND --help` describes one.
+`python -m deobf COMMAND --help` describes one. With --no-cache, a command neither uses nor keeps what took long. Else its last
+line on stderr says how much of that was there already.
 """
 
 import importlib
@@ -24,18 +26,23 @@ import sys
 import traceback
 from pathlib import Path
 
-from . import cli, progress
+from . import cli, progress, store
 
-COMMANDS = {"resolve": "resolve", "lift": "lift", "read": "read", "check-lift": "check_lift", "check-frame": "check_frame", "frame-claims": "frame_claims", "check-jumps": "check_jumps", "points": "points", "likely": "likely", "feedback": "feedback", "origins": "origins", "trace": "trace", "check-read": "check_read"}
+COMMANDS = {"resolve": "resolve", "lift": "lift", "read": "read", "check-lift": "check_lift", "check-frame": "check_frame", "frame-claims": "frame_claims", "check-jumps": "check_jumps", "points": "points", "likely": "likely", "feedback": "feedback", "origins": "origins", "trace": "trace", "check-read": "check_read", "cache": "store"}
+
+NO_CACHE = "--no-cache"
 
 
 def main(arguments):
+    store.use(NO_CACHE not in arguments)
+    arguments = [argument for argument in arguments if argument != NO_CACHE]
     if not arguments or arguments[0] not in COMMANDS:
         asked = arguments[:1] in (["-h"], ["--help"])
         print(__doc__, cli.EXIT_CODES, sep="\n", file=sys.stdout if asked else sys.stderr)
         if arguments and not asked:
             print(f"\n{arguments[0]} is none of the commands", file=sys.stderr)
         return cli.DONE if asked else cli.BAD_INPUT
+    store.begin()
     progress.begin()
     try:
         # Imported here: check-jumps has to work without the other commands' packages.
@@ -57,6 +64,9 @@ def main(arguments):
     except Exception:  # a mistake of ours must not look like what a check found
         traceback.print_exc()
         return cli.INTERNAL
+    finally:
+        if used := store.summary():
+            print(used, file=sys.stderr)
 
 
 if __name__ == "__main__":

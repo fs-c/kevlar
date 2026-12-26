@@ -2,11 +2,10 @@
 and what follows for the callers of a function that may go to a place that is not known."""
 
 import json
-
 import pytest
 from support import function
 
-from deobf import abi, analysis, lift, read
+from deobf import abi, analysis, lift, read, store
 from deobf.image import Image
 from deobf.remembered import Remembered
 from deobf.resolver import Clock, Resolver
@@ -108,31 +107,71 @@ def test_evidence_for_the_calling_convention(program):
     assert [name for name in ("compiled", "volatile", "moves_rsp", "saves_nothing") if abi.function(p.image, p.symbols[name])] == ["compiled"]
 
 
-def test_answers_are_kept(program, tmp_path, monkeypatch):
+def test_answers_are_kept(program, monkeypatch):
     p = program(function("f", "push rbx\n mov rbx, rcx\n call g\n mov rax, rbx\n pop rbx\n ret") + "ret\ng: lea rax, [rcx + rdx]\n ret\nh: xor ebx, ebx\n ret\n")
     asked = [(question, p.symbols[name]) for question in ("preserves", "preserved", "reads", "writes_only_own_frame") for name in "fgh"]
-    plain, first = Summaries(p.image), Remembered(p.image, directory=tmp_path)
+    plain, first = Summaries(p.image), Remembered(p.image)
     known = [getattr(plain, question)(rva) for question, rva in asked]
     assert [getattr(first, question)(rva) for question, rva in asked] == known and first.assumed == plain.assumed
-    second = Remembered(p.image, directory=tmp_path)
-    monkeypatch.setattr(second, "explore", None)  # nothing is looked at again
+    second = Remembered(p.image)
+    monkeypatch.setattr(Summaries, "explore", None)  # nothing is looked at again
     assert [getattr(second, question)(rva) for question, rva in asked] == known and second.assumed == plain.assumed
-    assert Remembered(p.image, 61, directory=tmp_path).answers == {}
+    for other in (Remembered(p.image, 61), Remembered(p.image, presume={"bits": 8})):
+        with pytest.raises(TypeError):
+            other.preserves(p.symbols["f"])
 
 
-def test_answers_are_of_a_program_with_its_imports(program, tmp_path):
+def looked_at(summaries, monkeypatch, *asked):
+    """The callees that it looks at to answer questions, which are not kept."""
+    seen, explore = set(), Summaries.explore
+    with monkeypatch.context() as patched:
+        patched.setattr(Summaries, "explore", lambda self, rva: seen.add(rva) or explore(self, rva))
+        for question, rva in asked:
+            getattr(summaries, question)(rva)
+    return seen
+
+
+def test_answers_are_of_a_program_with_its_imports(program, monkeypatch):
     """What FILE.pointers.tsv says of a slot changes what a call through it is."""
     p = program(function("f", "sub rsp, 0x28\n call [rip + slot]\n add rsp, 0x28\n ret") + "slot: .quad 0")
-    f, known = p.symbols["f"], tmp_path / "kept"
-    Remembered(p.image, directory=known).preserved(f)
-    assert Remembered(Image(str(p.path)), directory=known).answers
+    f = p.symbols["f"]
+    assert looked_at(Remembered(p.image), monkeypatch, ("preserved", f)) and not looked_at(Remembered(Image(str(p.path))), monkeypatch, ("preserved", f))
     (p.path.parent / f"{p.path.name}.pointers.tsv").write_text(f"{p.symbols['slot']:#x}\tntoskrnl.exe!KeBugCheck\n")
-    assert Remembered(Image(str(p.path)), directory=known).answers == {}
+    assert looked_at(Remembered(Image(str(p.path))), monkeypatch, ("preserved", f))
+
+
+# f and h call g, and the two of a loop call each other.
+CALLS = function("f", "push rbx\n sub rsp, 0x20\n call g\n add rsp, 0x20\n pop rbx\n ret") + function("g", "test ecx, ecx\n je 1f\n mov eax, 1\n1: ret") + function(
+    "h", "sub rsp, 0x28\n call g\n add rsp, 0x28\n ret") + function("one", "sub rsp, 0x28\n dec ecx\n je 1f\n call two\n1: add rsp, 0x28\n ret") + function("two", "sub rsp, 0x28\n call one\n add rsp, 0x28\n ret")
+
+
+def test_what_a_callee_calls_is_kept_too(program, monkeypatch):
+    """Unless what is known of it depends on where one began, as for functions that call each other."""
+    p = program(CALLS)
+    f, g, h, one, two = (p.symbols[name] for name in ("f", "g", "h", "one", "two"))
+    assert looked_at(Remembered(p.image), monkeypatch, ("preserves", f)) == {f, g}
+    assert looked_at(Remembered(p.image), monkeypatch, ("preserves", h), ("preserves", g)) == {h}
+    assert looked_at(Remembered(p.image), monkeypatch, ("preserves", one)) == {one, two}
+    known = Summaries(p.image).preserved(two)
+    both = Remembered(p.image)
+    both.preserved(one)  # which asks for two, but one is not known then
+    assert both.preserved(two) == known == Remembered(p.image).preserved(two)
+
+
+def test_an_answer_is_used_where_the_same_callees_are_given_up(program, monkeypatch):
+    p = program(CALLS)
+    f, g = p.symbols["f"], p.symbols["g"]
+    whole, without = Remembered(p.image), Remembered(p.image, given_up={g})
+    assert looked_at(whole, monkeypatch, ("preserved", f)) == {f, g} and f not in whole.assumed
+    assert looked_at(without, monkeypatch, ("preserved", f)) == {f} and f in without.assumed
+    again = Remembered(p.image, given_up={g})
+    assert not looked_at(again, monkeypatch, ("preserved", f)) and again.assumed == without.assumed
+    assert looked_at(Remembered(p.image), monkeypatch, ("preserved", f)) == {f}  # g is known, and what f does with it is found again
 
 
 @pytest.mark.parametrize("question", ["preserved", "reads"])
-def test_an_answer_that_rests_on_a_failure_is_not_kept(program, tmp_path, monkeypatch, capsys, question):
-    p = program(function("f", "push rbx\n sub rsp, 0x20\n call g\n add rsp, 0x20\n pop rbx\n ret") + function("g", "test ecx, ecx\n je 1f\n mov eax, 1\n1: ret"))
+def test_an_answer_that_rests_on_a_failure_is_not_kept(program, monkeypatch, capsys, question):
+    p = program(CALLS)
     f, g, known = p.symbols["f"], p.symbols["g"], getattr(Summaries(p.image), question)(p.symbols["f"])
     of = Resolver.follow if question == "preserved" else Summaries.block_pieces
 
@@ -142,10 +181,11 @@ def test_an_answer_that_rests_on_a_failure_is_not_kept(program, tmp_path, monkey
         return of(self, *arguments)
 
     monkeypatch.setattr(Resolver if question == "preserved" else Summaries, of.__name__, full)
-    assert getattr(Remembered(p.image, directory=tmp_path), question)(f) != known
+    assert getattr(Remembered(p.image), question)(f) != known
     assert f"{g:#x} failed" in capsys.readouterr().err
     monkeypatch.undo()
-    assert getattr(Remembered(p.image, directory=tmp_path), question)(f) == known
+    assert store.directory().is_relative_to(p.directory)  # and not that of the user
+    assert getattr(Remembered(p.image), question)(f) == known
 
 
 def test_a_callee_that_takes_too_long_is_taken_as_unknown(program, monkeypatch):
@@ -180,7 +220,7 @@ def test_a_callee_that_takes_too_long_is_taken_as_unknown(program, monkeypatch):
     assert not written.summaries.preserves(p.symbols["g"])[0] and not written.summaries.writes_only_own_frame(p.symbols["g"])[0]
 
 
-def test_that_a_callee_takes_too_long_is_kept(program, tmp_path, monkeypatch):
+def test_that_a_callee_takes_too_long_is_kept(program, monkeypatch):
     p = program(function("f", "push rbx\n sub rsp, 0x20\n call g\n add rsp, 0x20\n pop rbx\n ret") + function("g", "ret"))
 
     def forever(self, rva):
@@ -189,11 +229,19 @@ def test_that_a_callee_takes_too_long_is_kept(program, tmp_path, monkeypatch):
 
     monkeypatch.setattr(Summaries, "explore", forever)
     g = p.symbols["g"]
-    first = Remembered(p.image, directory=tmp_path, patience=0.05)
+    first = Remembered(p.image, patience=0.05)
     assert first.preserved(g)[0] == frozenset(CALLEE_SAVED) and first.given_up == {g}
-    assert Remembered(p.image, directory=tmp_path, patience=0.05).given_up == {g}
-    assert not Remembered(p.image, directory=tmp_path, patience=1).given_up  # it has more time then
-    assert not Remembered(p.image, directory=tmp_path).given_up
+
+    def answers(self, rva):
+        raise AssertionError
+
+    monkeypatch.setattr(Summaries, "prove_preserved", answers)
+    for patience in (0.05, 0.01):
+        second = Remembered(p.image, patience=patience)
+        assert second.preserved(g) == first.preserved(g) and second.given_up == {g} == second.assumed
+    for patience in (1, None):  # it has more time then
+        with pytest.raises(AssertionError):
+            Remembered(p.image, patience=patience).preserved(g)
 
 
 def test_the_whole_search_can_stop_in_a_callee(program, monkeypatch):

@@ -50,7 +50,7 @@ def conjunct(widths, planted, bits):
 def test_finds_the_planted_values(tmp_path, widths, planted, bits, found):
     c = conjunct(widths, planted, bits)
     want = [tuple(p & predicates.mask(w) if w <= 64 else p for p, w in zip(planted, widths))] if found else []
-    assert points.search([c], 3, tmp_path) == [want]
+    assert points.searched_afresh([c], 3, tmp_path) == [want]
 
 
 @pytest.mark.parametrize("widths, bits, searched", [([8] * 8, 24, False), ([8] * 4, 24, False), ([8] * 3, 24, True), ([1] * 8 + [64], 24, True), ([8, 8, 8, 64], 24, False)])
@@ -63,7 +63,7 @@ def test_no_search_has_more_values_than_asked_for(widths, bits, searched):
 
 def test_goes_through_several(tmp_path):
     cs = [conjunct([64], [x], 20) for x in (7, 1 << 50, -7)]
-    assert points.search(cs, 2, tmp_path) == [[(7,)], [], [(-7 & MASK,)]]
+    assert points.searched_afresh(cs, 2, tmp_path) == [[(7,)], [], [(-7 & MASK,)]]
 
 
 def test_notices_a_loop_that_misses_inputs(tmp_path, monkeypatch):
@@ -72,10 +72,10 @@ def test_notices_a_loop_that_misses_inputs(tmp_path, monkeypatch):
         "target": 5, "widths": [64], "result_width": 64, "domain": points.domains([64], 20),
         "samples": [([3], 3 * 0x366FE42BDAD84CA7 % 2**64)],
     }
-    points.search([c], 2, tmp_path)
+    points.searched_afresh([c], 2, tmp_path)
     monkeypatch.setattr(points, "SCAN", points.SCAN.replace("(int64_t)(first + i)", "(int64_t)(first + i | 1)"))
     with pytest.raises(points.BuildError, match="miss inputs"):
-        points.search([c], 2, tmp_path)
+        points.searched_afresh([c], 2, tmp_path)
 
 
 @pytest.mark.parametrize("low, width, value, both", [(32, 32, 6, False), (56, 8, 0xBC, False), (16, 16, 0x5A4D, True), (4, 28, 0x123, False), (0, 64, 7, False)])
@@ -99,7 +99,7 @@ def test_a_field_in_the_upper_half_of_a_word(tmp_path, low, width, value, both):
         x = rng.getrandbits(64)
         assert expr.evaluate(root, {word: x}) == expr.evaluate(parts, {i: x >> (v[2] if len(v := expr.variables[i]) > 2 else 0) & predicates.mask(expr.width(i)) for i in inputs})
     c = {"c": predicates.to_c(expr, parts, "F", inputs), "target": value * ODD & MASK, "widths": widths, "result_width": 64, "samples": [], "domain": points.domains(widths, 24)}
-    assert tuple([0] * both + [value]) in points.search([c], 3, tmp_path)[0]
+    assert tuple([0] * both + [value]) in points.searched_afresh([c], 3, tmp_path)[0]
 
 
 def test_a_search_that_ends_early_says_what_it_did_not_finish(tmp_path):
@@ -112,10 +112,10 @@ def test_a_search_that_ends_early_says_what_it_did_not_finish(tmp_path):
         ran_out = Clock().ran_out
 
     quick, long = conjunct([64], [7], 16), conjunct([64], [1 << 60], 44)
-    assert points.search([quick, long, quick], 2, tmp_path, Soon()) == [[(7,)], None, None]
+    assert points.searched_afresh([quick, long, quick], 2, tmp_path, Soon()) == [[(7,)], None, None]
     clock = Clock()
     clock.stop()
-    assert points.search([quick], 2, tmp_path, clock) == [None]
+    assert points.searched_afresh([quick], 2, tmp_path, clock) == [None]
 
 
 HASHED = "mov r11, 0x366FE42BDAD84CA7\n imul rax, r11\n mov r11, rax\n shr r11, 29\n xor rax, r11\n mov r11, 0x6A09E667F3BCC909\n imul rax, r11"

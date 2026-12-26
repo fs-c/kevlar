@@ -40,6 +40,7 @@ did not search, and why, is on stderr. Exits with 3 if the time ran out.
 """
 
 import collections
+import itertools
 import json
 import math
 import random
@@ -48,21 +49,22 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import pefile
 from triton import AST_NODE, SYMBOLIC
 
-from . import analysis, cli, hashed, kept, plugin, predicates
+from . import analysis, cli, hashed, plugin, predicates, progress, remembered, store
 from .image import Image
-from .remembered import Remembered
 from .resolver import DONE, Clock, OutOfTime, parallel_map
 from .semantics import STACK, test_node
 from .workers import Killed
 
 SAMPLES = 8  # random inputs on which the C has to compute what Expr does
 MAX_HITS = 4  # inputs found per conjunct and thread
-SEARCH = 3  # the version of search(): what it found is kept (searched.py), and not used by one with another number
+SEARCH = 1  # the version of searched_afresh(): what it found is kept, and not used by one with another number
+AT_ONCE = 100  # conjuncts, after which what was found is kept
 MAX_INPUTS = 8
 RELATED = 6  # values of the other inputs for which relates() looks for one that fits
 MIN_BITS = 6  # of each input wider than a byte, below which a conjunct is not searched
@@ -392,6 +394,29 @@ class BuildError(Exception):
     pass
 
 
+SEARCHED = {}  # {key: what was found}, for each process
+
+
+def search(conjuncts, threads, clock=None):
+    """The inputs found for each conjunct (dicts from examine, with "domain"), as tuples: looked up, if it was searched before.
+    With a clock, None for each that was not searched to the end when it ran out."""
+    keys = [store.key("searches", SEARCH, MAX_HITS, c["c"], c["target"], c["result_width"], list(c["widths"]), [tuple(d) for d in c["domain"]]) for c in conjuncts]
+    known = {key: found for key in dict.fromkeys(keys) if key not in SEARCHED and (found := store.load("searches", key)) is not None}
+    store.note("searches", kept=len(known))
+    SEARCHED.update(known)
+    todo = {key: c for key, c in zip(keys, conjuncts) if key not in SEARCHED}
+    for some in itertools.batched(todo.items(), AT_ONCE):
+        began = time.time()
+        with tempfile.TemporaryDirectory() as directory, progress.doing(f"searching the inputs of {len(some)} of {len(todo)} conditions"):
+            found = searched_afresh([c for _, c in some], threads, Path(directory), clock)
+        found, took = {key: hits for (key, _), hits in zip(some, found) if hits is not None}, time.time() - began
+        for key, hits in found.items():
+            store.save("searches", key, hits, took / len(found))
+        store.note("searches", made=len(found), seconds=took)
+        SEARCHED.update(found)
+    return [SEARCHED.get(key) for key in keys]
+
+
 def limited(clock):
     """What has the system end a program, with SIGXCPU, once its threads took the processor time that a clock has left."""
     if clock is None or (left := clock.left()) is None:
@@ -400,9 +425,8 @@ def limited(clock):
     return lambda: (resource.setrlimit(resource.RLIMIT_CPU, (seconds, seconds + 1)), resource.setrlimit(resource.RLIMIT_CORE, (0, 0)))
 
 
-def search(conjuncts, threads, directory, clock=None):
-    """The inputs found for each conjunct (dicts from examine, with "domain"), as tuples.
-    With a clock, None for each that was not searched to the end when it ran out."""
+def searched_afresh(conjuncts, threads, directory, clock=None):
+    """As search(), of what was not searched before."""
     if clock and clock.ran_out():
         return [None] * len(conjuncts)
     functions, holds, cases, targets = [], [], [], []
@@ -463,7 +487,6 @@ def search(conjuncts, threads, directory, clock=None):
 
 
 MAX_PRESUME_CHAIN = 24  # blocks of the paths along which presume_jump looks at a jump
-SEARCHED = {}  # (C, widths, domain): what search() found, for each process
 
 
 def presume_jump(resolver, leader, options):
@@ -486,13 +509,7 @@ def presume_jump(resolver, leader, options):
         found = [examine_target(resolver, leader, path, options) for path in paths]
         if any(f is None for f in found):
             continue
-        keys = [(c["c"], tuple(c["widths"]), tuple(c["domain"])) for _, c in found]
-        todo = {k: c for k, (_, c) in zip(keys, found) if k not in SEARCHED}
-        if todo:
-            with tempfile.TemporaryDirectory() as directory:
-                for k, hits in zip(todo, search(list(todo.values()), options.get("threads", 1), Path(directory))):
-                    SEARCHED[k] = hits
-        if any(SEARCHED[k] for k in keys):
+        if any(search([c for _, c in found], options.get("threads", 1))):
             return None
         targets = sorted({t for t, _ in found})
         if len(targets) != 1:
@@ -621,10 +638,11 @@ def main(argv=None):
     plugin.need("clang")
     leaders = sorted(set(l for l, s in resolver.sides.items() if len(s) > 1) | set(resolver.two_way()))
     resolver.clock, resolver.callee_patience = Clock(args.stop_after), args.callee_patience
-    Remembered.by(resolver)
-    found_before = kept.Found(resolver)
+    found_before = remembered.by(resolver)
     examined, late = {}, collections.Counter()
-    for leader, result in zip(leaders, parallel_map(examine_in_time, resolver, leaders, args.jobs)):
+    with progress.doing(f"looking at {len(leaders)} two-way branches and jumps"):
+        looked_at = parallel_map(examine_in_time, resolver, leaders, args.jobs)
+    for leader, result in zip(leaders, looked_at):
         found, given_up = (Killed, ()) if result is Killed else result
         resolver.given_up.update(given_up)
         late["branches and jumps"] += found in (OutOfTime, Killed)
@@ -640,8 +658,7 @@ def main(argv=None):
                     distinct.setdefault(c["key"], c)
     keys = sorted(distinct, key=lambda k: len(k[0])) if args.stop_after else list(distinct)  # the quick ones first
     try:
-        with tempfile.TemporaryDirectory() as directory:
-            hits = search([distinct[k] for k in keys], max(args.jobs, 1), Path(directory), resolver.clock)
+        hits = search([distinct[k] for k in keys], max(args.jobs, 1), resolver.clock)
     except BuildError as error:
         print(error, file=sys.stderr)
         return cli.INTERNAL

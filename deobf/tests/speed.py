@@ -11,8 +11,7 @@ depends on what else the machine does (0.1%), unlike seconds, so the commands ca
 --code, it runs the deobf package in DIR, such as that of a worktree of another commit; --slow adds the
 commands that take minutes.
 
-What callees do is remembered in .build/, by the code that found it: after a change of that code the first run
-takes longer. So each `read` and `feedback` runs once before it is measured.
+The commands run with --no-cache: all of their work is measured, also what they would else look up.
 
 compare lists the ratio for each command, and fails if one gives something else than before. A
 change that is only to make deobf faster changes nothing of that.
@@ -37,7 +36,6 @@ from pathlib import Path
 
 from baseline import ROOT, SAMPLES, sample
 
-REMEMBERS = {"read", "feedback"}
 LIMIT = 1800  # seconds
 QUICK = 5  # seconds of work for a callee
 
@@ -50,7 +48,7 @@ def run(code, command, path, directory):
     environment = {**os.environ, "PYTHONPATH": str(code), "PYTHONHASHSEED": "0"}
     started = time.time()
     try:
-        done = subprocess.run(["perf", "stat", "-x", ",", "-e", "instructions:u", "-o", counted, sys.executable, "-m", "deobf", *arguments],
+        done = subprocess.run(["perf", "stat", "-x", ",", "-e", "instructions:u", "-o", counted, sys.executable, "-m", "deobf", "--no-cache", *arguments],
                               env=environment, cwd=code, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=LIMIT)
     except subprocess.TimeoutExpired:
         return f"took more than {LIMIT} s"
@@ -65,8 +63,6 @@ def run(code, command, path, directory):
 def measure(work):
     code, name, command, path = work
     with tempfile.TemporaryDirectory() as directory:
-        if command[0] in REMEMBERS:
-            run(code, command, path, directory)
         found = run(code, command, path, directory)
     if isinstance(found, str):
         return name, {"failed": found}

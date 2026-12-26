@@ -20,7 +20,7 @@ from deobf import check_frame, check_jumps, check_lift, check_read, cli, conditi
 
 OPEN = "mov rax, [rcx]\n add rax, [rdx]\n jmp rax"
 CLOSED = "lea rax, [rip + one]\n jmp rax\none: mov eax, 1\n ret"
-COMMANDS = [*(name for name in entry.COMMANDS if name != "check-jumps"), "check-jumps compare"]
+COMMANDS = [*(name for name in entry.COMMANDS if name not in ("check-jumps", "cache")), "check-jumps compare"]  # those that look at a program
 
 
 @pytest.mark.parametrize("error, code, said", [
@@ -49,7 +49,7 @@ def test_a_command_that_fails(monkeypatch, tmp_path, error, code, said):
 def test_the_codes_are_in_every_help(capsys):
     assert entry.main(["--help"]) == cli.DONE and cli.EXIT_CODES in capsys.readouterr().out
     assert entry.main([]) == entry.main(["nothing"]) == cli.BAD_INPUT and cli.EXIT_CODES in capsys.readouterr().err
-    for command in COMMANDS:
+    for command in [*COMMANDS, "cache"]:
         with pytest.raises(SystemExit) as ended:
             entry.main([*command.split(), "--help"])
         assert ended.value.code == 0 and cli.EXIT_CODES in capsys.readouterr().out

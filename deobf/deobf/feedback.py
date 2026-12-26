@@ -52,10 +52,9 @@ from pathlib import Path
 
 import pefile
 
-from . import abi, analysis, check_jumps, cli, conditions, kept, lift, linear, locals, plugin, points, recorded, resolve, trace, workers
+from . import abi, analysis, check_jumps, cli, conditions, lift, linear, locals, plugin, points, progress, recorded, remembered, resolve, trace, workers
 from . import read as reading
 from .image import Image
-from .remembered import Remembered
 from .resolver import DONE, Clock
 from .semantics import GENERAL, IMPORTS
 
@@ -209,8 +208,7 @@ def go_on(image, path, found, output, jobs, called=None, seconds=None, callee_pa
     old = json.loads(path.read_text(encoding="utf-8"))
     resolver = analysis.load(image, path)
     resolver.clock, resolver.callee_patience = Clock(seconds), callee_patience
-    Remembered.by(resolver)
-    found_before = kept.Found(resolver)
+    found_before = remembered.by(resolver)
     before = set(resolver.blocks)
     for site, went in ((site, {t for t in went if isinstance(t, int)}) for targets, _ in runs for site, went in targets.items()):
         resolver.went.setdefault(site, set()).update(went)
@@ -225,8 +223,9 @@ def go_on(image, path, found, output, jobs, called=None, seconds=None, callee_pa
     while not resolver.out_of_time:
         leaders = {block.site: leader for leader, block in resolver.blocks.items() if block.kind == "jump" or goes_on(resolver, leader)}
         resolver.only_follow = not facts
-        changed |= resolver.go_on(more | {leaders[site]: targets for site, targets in found.items() if site in leaders}, jobs,
-                                  {leaders[site]: where for site, where in called.items() if site in leaders})
+        with progress.doing(lambda: f"{len(resolver.blocks)} blocks"):
+            changed |= resolver.go_on(more | {leaders[site]: targets for site, targets in found.items() if site in leaders}, jobs,
+                                      {leaders[site]: where for site, where in called.items() if site in leaders})
         more = {}
         # By presumptions, too. A proof is for the ways in that were known: with another one it is open again.
         again = {resolver.blocks[leader].site for leader in changed if leader in resolver.blocks}

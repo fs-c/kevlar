@@ -72,7 +72,8 @@ usage. The other modules are what the commands share:
 | `recorded`     | what KEVLAR recorded of a thread: where its jumps went, for `check-jumps` and `feedback`, and what calls gave it, for `check-read` |
 | `wishes`       | values that a function compares with, for the runs of `check-read`            |
 | `large`        | large pieces of the protector that `read` leaves as calls (`--largest`)       |
-| `kept`         | results that take long, kept in `.build/` from one run to the next            |
+| `store`        | what took long, kept from one run to the next in `~/.cache/deobf`             |
+| `remembered`   | what is known of callees and of the paths of a function, kept there            |
 | `progress`     | a line now and then on what a command does, on a terminal                     |
 | `check_read`   | running what `read` wrote next to the function                                |
 | `compiled`     | `check-read --printed`: the C that `read` prints as something that compiles   |
@@ -991,10 +992,7 @@ registers and memory that some comparisons of the function ask for (`wishes.py`)
 that came to new code. It prints how many of the blocks of what `read` wrote ran, and `--verbose` which did
 not: agreement says nothing of those.
 
-It takes the last `read` of the same function, if that took more than 5 seconds, from `.build/`, and so does not wait for
-another one. The program, the jumps, the names, the options, LLVM and all code of `deobf` that it depends on
-have to be the same (`kept.py`). `read` itself always does its work, except for looking at the pieces
-of `--largest` again.
+It takes the last `read` of the same function from the cache (`store.py`), and so does not wait for another one.
 
 Where the heading of `read` says that a `ret` returns "though the stack pointer is not known there",
 `check-read` takes it to return, too: a callee gave rsp, and here gives any number. So it does not check that.

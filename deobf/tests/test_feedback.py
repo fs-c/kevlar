@@ -2,14 +2,15 @@
 
 import hashlib
 import json
+import os
 import struct
 from pathlib import Path
 
 import pytest
 from support import function
 
-from deobf import analysis, check_jumps, cli, feedback, kept, linear, recorded, resolver, trace
-from deobf.resolver import MAX_CHAIN, MAX_ROUNDS, PATIENT_TIMEOUT, Clock, Resolver
+from deobf import analysis, check_jumps, cli, feedback, linear, recorded, remembered, resolver, store, trace
+from deobf.resolver import MAX_CHAIN, MAX_ROUNDS, PATIENT_TIMEOUT, Clock, Resolver, parallel_map
 from deobf.semantics import Machine
 
 HIDDEN = """sub rsp, 0x28
@@ -614,16 +615,18 @@ def test_an_open_jump_is_tried(program, monkeypatch, capsys, more, found):
     assert {p.symbols["one"], p.symbols["two"]} <= {int(leader, 16) if isinstance(leader, str) else leader for leader in data["leaders"]}
 
 
-def test_what_blocks_and_paths_do_is_kept_for_the_next_round(program, tmp_path, monkeypatch):
+def test_what_blocks_and_paths_do_is_kept_for_the_next_round(program, monkeypatch):
+    """Also what the solver gave up: with the same time, which is not that of the clock on the wall, it would again."""
     p = program(function("f", "xor eax, eax\n test rcx, rcx\n je 1f\n mov eax, 1\n1:\n lea rdx, [rip + 2f]\n jmp rdx\n2:\n ret"))
     p.resolve("f")
     path = next(f for f in p.directory.glob("*.json") if "analysis" in f.read_text(encoding="utf-8"))
-    monkeypatch.setattr(kept, "KEPT_IN", tmp_path)
-    monkeypatch.setattr(kept, "WORTH", 0)
+    monkeypatch.setattr(store, "WORTH", 0)
+    monkeypatch.setattr(Machine, "targets", lambda machine, node, whole=Machine.targets: (whole(machine, node)[0], "solver gave up"))
 
-    def looked_at():
+    def looked_at(timeout=500):
         resolver, asked = analysis.load(p.image, path), []
-        found, afresh = kept.Found(resolver), resolver.run_afresh
+        resolver.timeout = timeout
+        found, afresh = remembered.by(resolver), resolver.run_afresh
         resolver.run_afresh = lambda *a, **k: asked.append(a) or afresh(*a, **k)
         resolver.facts, resolver.stale = {}, {*resolver.results, *resolver.sides}
         resolver.explore(resolver.entries)
@@ -632,4 +635,56 @@ def test_what_blocks_and_paths_do_is_kept_for_the_next_round(program, tmp_path, 
         found.save()
         return len(asked)
 
-    assert looked_at() and not looked_at()
+    assert looked_at() and not looked_at() and looked_at(1000)
+
+
+def test_what_forks_find_of_paths_is_kept(program, monkeypatch):
+    """By the process that they work for, also where a run ends before it is done."""
+    p = program(function("f", "xor eax, eax\n test rcx, rcx\n je 1f\n mov eax, 1\n1:\n lea rdx, [rip + 2f]\n jmp rdx\n2:\n aesenc xmm0, xmm1\n lea rdx, [rip + 3f]\n jmp rdx\n3:\n ret"))
+    p.resolve("f")
+    path = next(f for f in p.directory.glob("*.json") if "analysis" in f.read_text(encoding="utf-8"))
+    monkeypatch.setattr(store, "WORTH", 0)
+    monkeypatch.setattr(remembered, "SAVE_EVERY", 0)
+
+    def look():
+        """(the process, what it found), and whether it was looked up."""
+        resolver, went = analysis.load(p.image, path), lambda resolver, leader: (os.getpid(), leader, resolver.run([leader]))
+        remembered.by(resolver)
+        return parallel_map(went, resolver, sorted(resolver.blocks), 2), len(resolver.ran), resolver
+
+    leaders = len(analysis.load(p.image, path).blocks)
+    first, count, _ = look()
+    assert count == leaders and os.getpid() not in {process for process, *_ in first}
+    asked = []
+    monkeypatch.setattr(Resolver, "run_afresh", lambda *_: asked.append(1))
+    again, count, resolver = look()
+    assert [found for _, *found in again] == [found for _, *found in first] and count == leaders
+    before = resolver.havocked["aesenc"]
+    for leader in resolver.blocks:
+        resolver.run([leader])
+        resolver.run([leader])
+    assert not asked and resolver.havocked["aesenc"] > before
+
+
+def test_a_callee_that_is_given_up_changes_only_the_paths_that_call_it(program, monkeypatch):
+    """What was found of the others is still used, also where a run ends before it is done."""
+    p = program(function("f", "sub rsp, 0x28\n lea rdx, [rip + 1f]\n jmp rdx\n1:\n test ecx, ecx\n je 2f\n call g\n2:\n lea rdx, [rip + 3f]\n jmp rdx\n3:\n add rsp, 0x28\n ret") + function("g", "test ecx, ecx\n je 1f\n mov eax, 1\n1: ret"))
+    p.resolve("f")
+    path = next(f for f in p.directory.glob("*.json") if "analysis" in f.read_text(encoding="utf-8"))
+    monkeypatch.setattr(store, "WORTH", 0)
+    monkeypatch.setattr(remembered, "SAVE_EVERY", 0)
+
+    def looked_at(given_up=()):
+        resolver, asked = analysis.load(p.image, path), []
+        resolver.given_up.update(given_up)
+        remembered.by(resolver)  # and not saved in the end
+        afresh = resolver.run_afresh
+        resolver.run_afresh = lambda way, *a, **k: asked.append(tuple(way)) or afresh(way, *a, **k)
+        for leader, _ in resolver.results:
+            resolver.run([leader])
+        return asked
+
+    first = looked_at()
+    calls = [way for way in first if any(insn.mnemonic == "call" for leader in way for insn in analysis.load(p.image, path).block(leader).insns)]
+    assert len(calls) == 1 < len(first) and not looked_at()
+    assert looked_at({p.symbols["g"]}) == calls

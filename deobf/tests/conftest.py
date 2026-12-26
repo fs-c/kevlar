@@ -4,7 +4,6 @@ a worktree of an older commit: a test for a mistake that was fixed has to fail t
 Tests marked as thorough run with --thorough, or where a test is named (FILE::TEST): they take long, and reach next
 to nothing that the others do not. See test_obfuscated.py for how they were chosen."""
 
-import importlib.util
 import os
 import sys
 from pathlib import Path
@@ -31,17 +30,12 @@ def pytest_collection_modifyitems(config, items):
 
 
 @pytest.fixture(autouse=True)
-def cache(tmp_path, monkeypatch):
-    """Each test has a cache of its own: what one keeps is not what another one, or a run of other code, finds."""
-    place = tmp_path / "cache"
-    monkeypatch.setenv("DEOBF_CACHE", str(place))
-    # For a deobf that does not look there:
-    for module, name, value in ("remembered", "KEPT_IN", place), ("kept", "KEPT_IN", place), ("searched", "CACHE", place / "searched"):
-        if importlib.util.find_spec(f"deobf.{module}") and (was := getattr(importlib.import_module(f"deobf.{module}"), name, None)):
-            monkeypatch.setattr(f"deobf.{module}.{name}", value)
-            if module == "remembered":
-                init = sys.modules["deobf.remembered"].Remembered.__init__
-                monkeypatch.setattr(init, "__defaults__", tuple(value if default == was else default for default in init.__defaults__))
+def cache(tmp_path):
+    """Each test has a cache of its own: what one keeps is not what another one, or the user, finds. Not by the monkeypatch
+    that the test has, whose undo() would lead it to that of the user."""
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setenv("DEOBF_CACHE", str(tmp_path / "cache"))
+        yield
 
 
 @pytest.fixture

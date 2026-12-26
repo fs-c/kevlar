@@ -15,6 +15,7 @@ from triton import AST_NODE, SOLVER_STATE, MemoryAccess
 from . import workers
 from .image import Image, direct_target, is_branch, is_chunk_call
 from .semantics import CALLEE_SAVED, ENTRY, FLAGS, GENERAL, LEAVES, STACK, XMM, Facts, Machine, entry_of
+from .store import worked
 
 DONE = ("proven", "import", "pointer")
 MAX_BLOCK = 20000  # instructions, but for direct jumps: the entry of a program can be a chain of 65536. Hashes in a row take some thousand
@@ -37,12 +38,6 @@ Block = collections.namedtuple("Block", "insns kind site next")
 
 class OutOfTime(BaseException):  # not for those that take any Exception for "not proved"
     """That a Clock has run out."""
-
-
-def worked():
-    """The seconds of processor time that this process took, with the processes that it waited for."""
-    times = os.times()
-    return time.process_time() + times.children_user + times.children_system
 
 
 class Clock:
@@ -136,6 +131,10 @@ class Resolver:
         self.long_loops = set()  # the loops that run_loop left after MAX_SOLVED passes
         self.starts = None  # the functions of the unwind data
         self.summaries = summaries  # what callees are proved to do; made when first needed
+        self.remembered = None  # a remembered.Paths, which keeps ran, afters and patient for the next time
+        self.unknown = {}  # ("ran", "afters" or "patient", key there): what making it added to havocked
+        self.uncounted = set()  # those of them that an earlier run made, and that havocked does not have yet
+        self.sites_in = {}  # {leader: (its Block, calls_in())}
 
     def inline(self, rva):
         """The instructions of a function without branches or calls (or LEAVES), or None."""
@@ -275,26 +274,59 @@ class Resolver:
         self.summaries.clock, self.summaries.patience = self.clock, self.callee_patience
         return not self.summaries.writes_only_own_frame(target)[0], self.summaries.preserved(target)[0]
 
+    def calls_in(self, leader):
+        """[(position, instruction, whether where it goes is computed)] of the calls in a block that are not inlined."""
+        block = self.block(leader)
+        if leader not in self.sites_in or self.sites_in[leader][0] is not block:
+            calls = [(position, insn, direct_target(insn)) for position, insn in enumerate(block.insns) if insn.mnemonic == "call"]
+            self.sites_in[leader] = block, [(position, insn, to is None) for position, insn, to in calls if to is None or self.inline(to) is None]
+        return self.sites_in[leader][1]
+
     def depends_on(self, path, index=None, free=False):
-        """What the targets of a path of blocks depend on, to look up what was found for it."""
-        calls = tuple(
-            (tuple(targets or ()), status)
-            for leader in path
-            for position, insn in enumerate(self.block(leader).insns)
-            if insn.mnemonic == "call" and direct_target(insn) is None
-            for targets, status in [self.results.get((leader, position), (None, None))])
-        return (tuple(path), index, free, self.facts.get(path[0]), calls, tuple(self.tailcalls.get(leader) for leader in path), self.chunked)
+        """What the targets of a path of blocks depend on, to look up what was found for it: also what the calls that
+        run_once() comes to may change, which is something else once a callee is given up."""
+        calls, effects = [], []
+        for number, leader in enumerate(path):
+            last = number == len(path) - 1
+            stop = index if last and index is not None else len(self.block(leader).insns) - 1
+            for position, insn, computed in self.calls_in(leader):
+                if computed:
+                    targets, status = self.results.get((leader, position), (None, None))
+                    calls.append((tuple(targets or ()), status))
+                if position < stop:
+                    effects.append(self.call_effects(leader, position, insn))
+            if leader in self.tailcalls and (not last or index is None):
+                effects.append(self.callee_effects(self.tailcalls[leader][0]))
+        return (tuple(path), index, free, self.facts.get(path[0]), tuple(calls), tuple(effects), tuple(self.tailcalls.get(leader) for leader in path), self.chunked)
 
     def run(self, path, index=None, free=False):
         """What run_afresh gives, which is looked up where nothing that it depends on has changed:
         the solver takes most of the time, and jumps that stay open are looked at in each round."""
         key = self.depends_on(path, index, free)
-        if key not in self.ran:
+
+        def afresh():
             self.open_for = set()
-            self.ran[key] = self.run_afresh(path, index, free)
+            found = self.run_afresh(path, index, free)
             self.hints[key] = self.open_for
-        targets, status = self.ran[key]
+            return found
+
+        targets, status = self.look_up("ran", key, afresh)
         return list(targets), status
+
+    def look_up(self, name, key, make):
+        """What ran, afters or patient has for a key: what make() gives, where that is not there yet."""
+        known = getattr(self, name)
+        if key not in known:
+            before = self.havocked.copy()
+            known[key] = make()
+            if unknown := self.havocked - before:
+                self.unknown[name, key] = unknown
+            if self.remembered is not None:
+                self.remembered.made(name, key)
+        elif (name, key) in self.uncounted:
+            self.uncounted.remove((name, key))
+            self.havocked.update(self.unknown[name, key])
+        return known[key]
 
     def run_afresh(self, path, index=None, free=False):
         """The targets of a path of blocks: of its last jump, or of the call at index of the last block,
@@ -516,10 +548,13 @@ class Resolver:
                 if len(hard) > MAX_PATIENT:
                     return None
                 for key, path in hard:
-                    if key not in self.patient:
-                        machine, node = self.run_once(path, "none", timeout=self.patient_timeout)
-                        self.patient[key] = machine.targets(node)
-                    targets, status = self.patient[key]
+                    ms = PATIENT_TIMEOUT if self.patient.get((key, PATIENT_TIMEOUT), ((), None))[1] == "proven" else self.patient_timeout
+
+                    def longer():
+                        machine, node = self.run_once(path, "none", timeout=ms)
+                        return machine.targets(node)
+
+                    targets, status = self.look_up("patient", (key, ms), longer)
                     if status != "proven":
                         return None
                     found.update(targets)
@@ -1210,16 +1245,16 @@ class Resolver:
 
     def in_full(self, point):
         """The targets of a jump, if they are proven without what runs show, None if not, or LATE."""
-        was = self.went, self.partial, self.presuming, self.patient, self.patient_timeout
-        self.went, self.partial, self.presuming = {}, {leader: targets for leader, targets in self.partial.items() if leader != point[0]}, False
-        self.patient, self.patient_timeout = {key: found for key, found in self.patient.items() if found[1] == "proven"}, LAST_TIMEOUT
+        was = self.went, self.partial, self.presuming, self.patient_timeout
+        self.went, self.partial = {}, {leader: targets for leader, targets in self.partial.items() if leader != point[0]}
+        self.presuming, self.patient_timeout = False, LAST_TIMEOUT
         try:
             targets, status = self.resolve(point)
             return targets if status == "proven" else None
         except OutOfTime:
             return LATE
         finally:
-            self.went, self.partial, self.presuming, self.patient, self.patient_timeout = was
+            self.went, self.partial, self.presuming, self.patient_timeout = was
 
     def doubt(self, sites):
         """Looks again at jumps that are proven, but went elsewhere in a run. True if one is open now.
@@ -1358,13 +1393,15 @@ class Resolver:
             if insn.mnemonic == "call" and ((target := direct_target(insn)) is None or self.inline(target) is None))
         tail = (self.tailcalls[leader], self.callee_effects(self.tailcalls[leader][0])) if leader in self.tailcalls else None
         key = (leader, self.facts[leader], effects, tail, self.chunked)
-        if key not in self.afters:
+
+        def afresh():
             machine, _ = self.run_once([leader], "all", self.last_point(leader))
             facts = machine.facts()
             if addresses := machine.code_on_stack():
                 facts = self.with_addresses(leader, facts, addresses)
-            self.afters[key] = facts
-        return self.afters[key]
+            return facts
+
+        return self.look_up("afters", key, afresh)
 
     def with_addresses(self, leader, facts, offsets):
         """Facts with the addresses of code that a block leaves at some offsets of the stack, where they are
@@ -1381,17 +1418,17 @@ class Resolver:
     def facts_left(self, leader, entry, exit_to):
         """The Facts where a loop that loop_summary describes leaves, entered with the Facts
         entry; None where that fails. A loop calls nothing, so they depend on nothing else."""
-        key = ("left", leader, entry, exit_to)
-        if key not in self.afters:
+        def afresh():
             machine = Machine(self.image, self.timeout, "all", entry)
             try:
                 self.run_loop(machine, leader, self.loop_summary(leader), exit_to)
-                self.afters[key] = machine.facts()
+                return machine.facts()
             except MemoryError:
                 raise
             except Exception:  # noqa: BLE001 -- a pass from facts as any block
-                self.afters[key] = None
-        return self.afters[key]
+                return None
+
+        return self.look_up("afters", ("left", leader, entry, exit_to), afresh)
 
     def forget_facts(self, pending):
         """Finds again without Facts what was found with them, as they did not settle."""
@@ -1733,10 +1770,15 @@ def combine(ast, op, a, b):
 
 
 def call_shared(item):
+    """(what the function gives, what it found of paths, for remembered.Paths)"""
+    resolver = SHARED["resolver"]
+    if (kept := getattr(resolver, "remembered", None)) is not None:  # likely gives something else than a Resolver
+        kept.begin_fork()
     try:
-        return SHARED["function"](SHARED["resolver"], item)
+        out = SHARED["function"](resolver, item)
     except OutOfTime:  # which would end the process, and leave the pool waiting for it
-        return OutOfTime
+        out = OutOfTime
+    return out, kept.found_here() if kept is not None else {}
 
 
 def parallel_map(function, resolver, items, jobs):
@@ -1744,7 +1786,12 @@ def parallel_map(function, resolver, items, jobs):
     if jobs <= 1:
         return [function(resolver, item) for item in items]
     SHARED.update(function=function, resolver=resolver)
-    results = list(workers.each(call_shared, items, jobs, "blocks"))
+    results = []
+    for done in workers.each(call_shared, items, jobs, "blocks"):
+        result, found = (done, {}) if done is workers.Killed else done
+        results.append(result)
+        if found:
+            resolver.remembered.found_there(found)
     if any(result is OutOfTime for result in results):
         raise OutOfTime
     return results
