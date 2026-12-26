@@ -1906,3 +1906,32 @@ def test_status_codes_have_names_and_lfence_is_not_shown(program):
     assert "lfence" not in text and "goto" not in text
     text = program(function("f", "xor eax, eax\n cmp ecx, 0x103\n je 1f\n cmp ecx, 0x80000005\n jne 2f\n1:\n mov eax, 7\n2:\n ret")).shown("f")
     assert "STATUS" not in text
+
+
+def test_a_store_at_one_of_two_places_is_one_at_each():
+    """LLVM makes one of the last stores of two ways (0xab89). The load got what nothing had stored."""
+    ir = """declare i64 @at_entry.i64(i64)
+@ram = external global [0 x i8]
+define i64 @f(i64 %rcx, i64 %rdx, i1 %c) {
+entry:
+  %rsp = call i64 @at_entry.i64(i64 15)
+  %stack = getelementptr i8, ptr @ram, i64 %rsp
+  br i1 %c, label %a, label %b
+a:
+  br label %b
+b:
+  %at = phi i64 [ -280, %a ], [ -288, %entry ]
+  %v = phi i64 [ %rcx, %a ], [ %rdx, %entry ]
+  %p = getelementptr i8, ptr %stack, i64 %at
+  store i64 %v, ptr %p, align 1
+  %q = getelementptr i8, ptr %stack, i64 -288
+  %x = load i64, ptr %q, align 1
+  %y = load i64, ptr %p, align 1
+  %sum = sub i64 %x, %y
+  %r = select i1 %c, i64 %y, i64 %sum
+  ret i64 %r
+}
+"""
+    out = plugin.optimize(locals.to_frame(ir, "f", read.RSP)[0], outline=False)
+    body = out[out.index("define i64 @f"):]
+    assert "load" not in body and re.search(r"select i1 %c, i64 %rcx, i64 0", body), body

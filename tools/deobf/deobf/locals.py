@@ -504,6 +504,43 @@ def at_the_edge(lines, rsp):
     return out
 
 
+ACCESS = re.compile(r"\s+(?:(%[\w.$-]+) = load (<[^>]*>|\S+)|store (<[^>]*>|\S+) (\S+)), ptr (%[\w.$-]+)(?:, |$)")
+MOST_PLACES = 4
+
+
+def by_place(lines, rsp):
+    """(the lines with an access at one of a few constant places in the frame as one at each of them, how
+    many). LLVM makes one of the last stores of two ways, at `rsp + phi [-0x118, -0x120]`: nothing then
+    says that a load at one of these gets what was stored, or that both are in the same alloca."""
+    addresses, out, changed = Addresses(lines, rsp), [], 0
+    for line in lines:
+        m, places = ACCESS.match(line), ()
+        if m and "getelementptr" in addresses.definitions.get(m[5], ""):
+            base, terms, constant = addresses.pointer(m[5])
+            own = [t for t in terms if t in addresses.rsp] if base == "@ram" else []
+            by = [t for t in terms if t not in own]
+            if len(by) == 1 and (len(own) == 1 or base in STACK):
+                places = sorted({way for way, _ in addresses.ways(by[0])})
+        if not 1 < len(places) <= MOST_PLACES or not all(re.fullmatch(r"-?\d+", way) for way in places):
+            out.append(line)
+            continue
+        tag, t, value = f"%place{next(SERIAL)}", m[2] or m[3], None
+        if own:
+            out.append(f"  {tag}.rsp = getelementptr i8, ptr @ram, i64 {own[0]}")
+        for n, way in enumerate(places):
+            out += [f"  {tag}.{n} = getelementptr i8, ptr {f'{tag}.rsp' if own else base}, i64 {signed(constant + int(way))}",
+                    f"  {tag}.{n}.is = icmp eq i64 {by[0]}, {way}", f"  {tag}.{n}.was = load {t}, ptr {tag}.{n}, align 1"]
+            if m[1]:
+                name = m[1] if n == len(places) - 1 else f"{tag}.{n}.of"
+                if value:
+                    out.append(f"  {name} = select i1 {tag}.{n}.is, {t} {tag}.{n}.was, {t} {value}")
+                value = name if value else f"{tag}.{n}.was"
+            else:
+                out += [f"  {tag}.{n}.now = select i1 {tag}.{n}.is, {t} {m[4]}, {t} {tag}.{n}.was", f"  store {t} {tag}.{n}.now, ptr {tag}.{n}, align 1"]
+        changed += 1
+    return out, changed
+
+
 def relative(lines, rsp):
     """(the lines with addresses of the stack that go on by a constant in a loop as where they start
     and how often they went on, how many, whether some start among the arguments). The same for other
@@ -603,7 +640,9 @@ def pointers(addresses, v):
 def to_frame(ir, name, rsp, doubts=None):
     """(the IR with what is at rsp + constant in %frame, how much changed)"""
     before, lines, after = split_function(ir, name)
+    lines, apart = by_place(lines, rsp)
     lines, changed, varies = relative(lines, rsp)
+    changed += apart
     doubts = doubts or Doubts()
     doubts.open = set()
     lines = at_the_edge([line for line in lines if "@touches_locals(" not in line], rsp)
