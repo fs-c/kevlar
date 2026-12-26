@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import signal
+import subprocess
 
 import pytest
 from support import function
@@ -309,3 +310,13 @@ def test_a_pass_is_built_for_the_version_that_loads_it(llvm, tmp_path, monkeypat
     (tmp_path / "bin" / "clang++").write_text("#!/bin/sh\necho 24.1.0\ntest $# = 1 || { echo 'no such header' >&2; exit 1; }\n", encoding="utf-8")
     with pytest.raises(cli.Unusable, match="does not build with the headers of LLVM 24.1.0:\nno such header"):
         plugin.sinks()
+
+
+def test_the_launcher_works_from_any_directory(tmp_path):
+    """python -m deobf needs deobf/ as the current directory, with files relative to that, and takes modules from it."""
+    (tmp_path / "json.py").write_text("raise SystemExit('not this one')\n", encoding="utf-8")
+    (tmp_path / "deobf").symlink_to(plugin.ROOT / "bin" / "deobf")
+    ran = lambda *arguments: subprocess.run([tmp_path / "deobf", *arguments], cwd=tmp_path, capture_output=True, text=True)
+    assert ran("resolve", "--help").returncode == 0 and "exit codes" in ran("--help").stdout
+    done = ran("resolve", "no.sys", "0x1000")
+    assert done.returncode == cli.BAD_INPUT and "no.sys" in done.stderr

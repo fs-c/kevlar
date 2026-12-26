@@ -28,6 +28,8 @@ mise trust && mise install && mise run setup
 mise exec -- python -m deobf resolve ../build/driver.sys 0x7e940
 ```
 
+From another directory, and without `mise`, `bin/deobf COMMAND` does the same: it, or a link to it, can be in `PATH`.
+
 `python -m deobf COMMAND --help` gives a command's options, and its module's docstring its full
 usage. The other modules are what the commands share:
 

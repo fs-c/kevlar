@@ -1,0 +1,6 @@
+#!/bin/sh
+# deobf from any directory: with the Python of .venv, which `mise run setup` fills, whatever mise trusts here.
+root=$(dirname "$(dirname "$(readlink -f "$0")")")
+python=$root/.venv/bin/python
+[ -x "$python" ] || python=python3 # check-jumps needs no packages, and the other commands say what is missing
+PYTHONPATH=$root${PYTHONPATH:+:$PYTHONPATH} exec "$python" -P -m deobf "$@"
