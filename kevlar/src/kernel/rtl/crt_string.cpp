@@ -1,3 +1,4 @@
+#include "engine/gaps.h"
 #include "engine/memory.h"
 #include "kernel/rtl/crt_string.h"
 #include "win32/format.h"
@@ -63,11 +64,19 @@ errno_t h_wcscat_s(wchar_t* StrDestination, size_t NumberOfElements, const wchar
     return wcscat_s(UcBuffer(StrDestination, NumberOfElements * sizeof(wchar_t)), NumberOfElements, UcString(StrSource).data());
 }
 
-void h_ProbeForRead(void* Address, size_t Len, ULONG Align) {
-    Logger::Log("{CYN}\tProbeForRead -> {%llx}(len: %d) align: %d{RESET}\n", Address, Len, Align);
+// Windows raises an access violation for addresses that are not of user mode. KEVLAR lets them pass, as
+// the buffers of requests from a scenario, which no process sends, are in kernel memory.
+static void Probe(const char* Api, void* Address, size_t Len, ULONG Align) {
+    Logger::Log("{CYN}\t%s: %p, %zu bytes, aligned to %u{RESET}\n", Api, Address, Len, Align);
+    if (!Len) return;
+    if (Align && ((uint64_t)Address & (Align - 1))) UnicornEmu::RaiseFromHandler(STATUS_DATATYPE_MISALIGNMENT);
+    if (!UnicornMem::IsUserAddress((uint64_t)Address + Len - 1))
+        Gaps::Report(Gaps::Kind::Ignored, Gaps::Text("kernel addresses given to %s", Api),
+            Gaps::Text("%p, %zu bytes: the driver does not get an access violation", Address, Len));
 }
+void h_ProbeForRead(void* Address, size_t Len, ULONG Align) { Probe("ProbeForRead", Address, Len, Align); }
 void h_ProbeForWrite(void* Address, size_t Len, ULONG Align) {
-    Logger::Log("{CYN}\tProbeForWrite -> {%llx}(len: %d) align: %d{RESET}\n", Address, Len, Align);
+    Probe("ProbeForWrite", Address, Len, Align);
     uint64_t Allowed = UnicornMem::Allowed((uint64_t)Address, Len, UnicornMem::Access::Write);
     if (Allowed < Len) throw GuestFault((uint64_t)Address + Allowed, true);
 }

@@ -56,6 +56,7 @@ static NTSTATUS UserMemory(void) {
     CHECK(Protect(second, READWRITE | GUARD, &old) == STATUS_SUCCESS && old == READWRITE);
     CHECK(ATTEMPT(ProbeForWrite(base, 0x2000, 1)) == STATUS_GUARD_PAGE_VIOLATION && parameters[1] == (ULONG64)second);
     CHECK(ATTEMPT(ProbeForWrite(base, 0x2000, 1)) == STATUS_SUCCESS);
+    CHECK(ATTEMPT(ProbeForWrite(base + 2, 8, 4)) == (NTSTATUS)0x80000002); // STATUS_DATATYPE_MISALIGNMENT
 
     // A program's read-only page, which a driver can write through a mapping of its own.
     CHECK(Protect(first, READONLY, &old) == STATUS_SUCCESS && ATTEMPT(Store(first, 7)) == STATUS_ACCESS_VIOLATION && parameters[0] == 1);

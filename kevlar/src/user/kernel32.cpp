@@ -173,6 +173,11 @@ static std::wstring MapCase(std::wstring Text, uint32_t Flags) {
     return Text;
 }
 
+// Reports flags that a stand-in does not look at.
+static void KnowOnly(const char* Api, uint32_t Flags, uint32_t Known) {
+    if (Flags & ~Known) Gaps::Report(Gaps::Kind::Ignored, Gaps::Text("flags 0x%x of %s", Flags & ~Known, Api), "only upper and lower case count");
+}
+
 // The code page that a program means. For one that KEVLAR has no table of, that is reported.
 static uint32_t CodePage(uint32_t Wanted) {
     if (auto Known = CodePages::Resolve(Wanted)) return *Known;
@@ -199,14 +204,17 @@ static void RegisterStrings() {
             return CopyOut(Result, Out, Size);
         });
     AddStandIn("LCMapStringW", [](uint32_t, uint32_t Flags, const wchar_t* Text, int Count, wchar_t* Out, int Size) {
+        KnowOnly("LCMapString", Flags, 0x300);
         return CopyOut(MapCase(Take(Text, Count), Flags), Out, Size);
     });
     AddStandIn("LCMapStringEx", [](const wchar_t*, uint32_t Flags, const wchar_t* Text, int Count, wchar_t* Out, int Size) {
+        KnowOnly("LCMapString", Flags, 0x300);
         return CopyOut(MapCase(Take(Text, Count), Flags), Out, Size);
     });
     AddHandler("ntdll.dll!RtlUpcaseUnicodeChar", [](wchar_t C) { return (uint32_t)ToUpper(C); });
     AddHandler("ntdll.dll!RtlDowncaseUnicodeChar", [](wchar_t C) { return (uint32_t)ToLower(C); });
     AddStandIn("CompareStringW", [](uint32_t, uint32_t Flags, const wchar_t* A, int CountA, const wchar_t* B, int CountB) {
+        KnowOnly("CompareString", Flags, 1);
         auto Left = MapCase(Take(A, CountA), Flags & 1 ? 0x100 : 0), Right = MapCase(Take(B, CountB), Flags & 1 ? 0x100 : 0);
         return Left < Right ? 1 : Left == Right ? 2 : 3;
     });

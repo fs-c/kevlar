@@ -35,6 +35,8 @@ NTSTATUS DriverEntry(PVOID driver, PVOID path) {
     CALL("ExAcquireResourceExclusiveLite", Buffer, 1);
     CALL("SeQueryInformationToken", 0, 7, &Out);
     CALL("FltCancellableWaitForSingleObject", Buffer, 0, 0);
+    CALL("KeIpiGenericCall", OnRegistry, 0);
+    CALL("ProbeForRead", Buffer, 8, 1);
     // Handles to things that have no object in guest memory, and one to nothing.
     HANDLE handles[4] = { 0, 0, 0, (HANDLE)0x7FFC };
     LONG64 size = 0x1000;

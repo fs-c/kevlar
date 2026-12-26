@@ -18,6 +18,7 @@ NTSTATUS h_KeDelayExecutionThread(char /*WaitMode*/, BOOLEAN /*Alertable*/, PLAR
 
 ULONG_PTR h_KeIpiGenericCall(PVOID BroadcastFunction, ULONG_PTR Context) {
     uint64_t FuncAddr = (uint64_t)BroadcastFunction;
+    Gaps::Report(Gaps::Kind::Ignored, "other processors in KeIpiGenericCall", "the function runs on the calling one only");
     Logger::Log("{CYN}\tKeIpiGenericCall: func=%llx ctx=%llx -> executing callback{RESET}\n", FuncAddr, Context);
 
     uint64_t Result = UnicornEmu::CallGuest(FuncAddr, { Context });

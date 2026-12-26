@@ -124,6 +124,7 @@ kevlar_add_driver_test(silent silent OUTPUT "silent: done" FILE summary.json
     "ZwTraceControl function 1" "undelivered[^}]*events of file operations" "undelivered[^}]*APCs of file operations"
     "UEFI variable KevlarVariable" "WMI data blocks" "KdSystemDebugControl command 8" "locks of resources" "SeQueryInformationToken class 7"
     "FltCancellableWaitForSingleObject" "undelivered[^}]*registry callbacks" "invented[^}]*object of a registry key handle"
+    "ignored[^}]*other processors in KeIpiGenericCall" "ignored[^}]*kernel addresses given to ProbeForRead"
     "invented[^}]*object of a directory handle" "invented[^}]*object of a section handle" "ObReferenceObjectByHandle of an unknown handle")
 # Unmapped memory faults in handlers and reads zeroes outside them, every time. Physical
 # addresses of ordinary memory are not invented.
@@ -242,7 +243,8 @@ kevlar_add_program_test(device device system 42)
 # Bad pointers raise access violations in the caller; one that nothing handles ends the program.
 kevlar_add_program_test(pointers pointers "" 3221225477 BEFORE "GetFileAttributesA was called with a bad pointer")
 kevlar_add_program_test(unknown unknown "" 42 FILE summary.json
-  MATCHES "\"unimplemented\",\"key\":\"kernel32.dll!KevlarNoSuchFunction\",\"count\":1,[^}]*\"at\":\"unknown.exe.0x")
+  MATCHES "\"unimplemented\",\"key\":\"kernel32.dll!KevlarNoSuchFunction\",\"count\":1,[^}]*\"at\":\"unknown.exe.0x"
+    "ignored[^}]*flags 0x400 of LCMapString")
 # Recordings from the middle of a thread: three rounds of a loop, the first instructions of it, and a place where nothing goes.
 kevlar_add_program_test(rounds rounds "" 42
   ARGS --record "rounds.exe!Round rounds.exe!Round 3" --record "rounds.exe!Round rounds.exe!Never limit=20 jumps" --record "rounds.exe!Never 0x10"
