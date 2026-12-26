@@ -23,6 +23,7 @@ Random values seldom meet a condition on a hash, so that a run did not take a si
 """
 
 import collections
+import functools
 import json
 import random
 import struct
@@ -62,6 +63,13 @@ def whole(address):
     return address | 0xFFF << 52 if address >> 51 == 1 else address
 
 
+@functools.lru_cache(1024)
+def filled(seed, address):
+    """What a page outside the image holds, unless something is known to be there: one that nothing mapped is asked for each byte."""
+    rng = random.Random(seed * 0x10000000000000 + address)
+    return b"".join(struct.pack("<Q", pointer(rng) if rng.random() < 0.7 else number(rng)) for _ in range(PAGE // 8))
+
+
 class RunMemory(Memory):
     """The memory of a run. Outside the image, nothing in it runs, and most of it are pointers that
     can be followed."""
@@ -73,8 +81,7 @@ class RunMemory(Memory):
     def page(self, address):
         if 0 <= address - self.image.base < len(self.image.data):
             return super().page(address)
-        rng = random.Random(self.seed * 0x10000000000000 + address)
-        data = bytearray(b"".join(struct.pack("<Q", pointer(rng) if rng.random() < 0.7 else number(rng)) for _ in range(PAGE // 8)))
+        data = bytearray(filled(self.seed, address))
         for at, byte in self.fixed.items():
             if address <= at < address + PAGE:
                 data[at - address] = byte
