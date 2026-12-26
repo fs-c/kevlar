@@ -4,15 +4,18 @@
 #include "env/virtual_fs.h"
 #include "win32/text.h"
 
+#include <cerrno>
+#include <cstring>
 #include <filesystem>
 #include <regex>
+#include <sys/stat.h>
 #include <vector>
 
 namespace fs = std::filesystem;
 
 static const char* const kStateDirectories[] = { "vfs", "vreg" };
 
-bool OutputFolder::HasState(const std::string& Directory) {
+static bool HasState(const std::string& Directory) {
     for (auto Name : kStateDirectories) {
         std::error_code Error;
         auto Path = fs::path(Directory) / Name;
@@ -21,9 +24,10 @@ bool OutputFolder::HasState(const std::string& Directory) {
     return false;
 }
 
-void OutputFolder::RemoveState(const std::string& Directory) {
+bool OutputFolder::RemoveState(const std::string& Directory) {
     std::error_code Error;
     for (auto Name : kStateDirectories) fs::remove_all(fs::path(Directory) / Name, Error);
+    return !HasState(Directory);
 }
 
 // The files in a directory whose names match.
@@ -35,18 +39,51 @@ static std::vector<fs::path> FilesIn(const fs::path& Directory, const std::regex
     return Result;
 }
 
-void OutputFolder::RemoveOutputs(const std::string& Directory) {
+// What KEVLAR writes into the directory itself.
+static std::vector<fs::path> OutputsIn(const std::string& Directory) {
     static const std::regex kOutputs(R"(kevlar\.log|summary\.json|events\.jsonl|console\.txt|modreads\.tsv|record-\d+(-\d+)?\.bin)"
                                      R"(|coverage(-.+)?\.(json|drcov))");
+    return FilesIn(Directory, kOutputs);
+}
+
+static void RemoveOutputs(const std::string& Directory) {
     static const std::regex kThreads(R"(thread\d+\.log)"), kPointers(R"(.+\.pointers\.tsv)");
     fs::path Folder = Directory;
     std::error_code Error;
-    for (auto& File : FilesIn(Folder, kOutputs)) fs::remove(File, Error);
+    for (auto& File : OutputsIn(Directory)) fs::remove(File, Error);
     for (auto& File : FilesIn(Folder / "threads", kThreads)) fs::remove(File, Error);
     for (auto& File : FilesIn(Folder / "image", kPointers)) {
         fs::remove(File, Error);
         fs::remove(fs::path(File).replace_extension().replace_extension(), Error); // x.sys of x.sys.pointers.tsv
     }
+}
+
+// A directory that no other run has, also none that starts at the same time.
+static std::string NewDirectory(const std::string& Name, std::string& Error) {
+    std::error_code Ignored;
+    auto Path = fs::path("kevlar-out") / Name;
+    fs::create_directories(Path.parent_path(), Ignored);
+    for (int Number = 2; mkdir(Path.c_str(), 0777) != 0; Number++) {
+        if (errno != EEXIST) {
+            Error = "cannot make the directory " + Path.string() + ": " + strerror(errno);
+            return "";
+        }
+        Path.replace_filename(Name + "-" + std::to_string(Number));
+    }
+    return Path.string();
+}
+
+std::string OutputFolder::Prepare(const Options& Options, std::string& Error) {
+    auto Directory = Options.OutputDirectory;
+    if (Directory.empty())
+        return NewDirectory(fs::path(Options.Drivers.empty() ? Options.Programs.front().Program : Options.Drivers.front()).filename(), Error);
+    if (!Options.KeepState && HasState(Directory)) {
+        Error = Directory + " has the guest's files or registry of an earlier run, or prepared ones (vfs, vreg). Give another directory with "
+                            "--out, or go on with them with --keep-state.";
+        return "";
+    }
+    RemoveOutputs(Directory);
+    return Directory;
 }
 
 static bool Copy(const std::string& From, const fs::path& To) {

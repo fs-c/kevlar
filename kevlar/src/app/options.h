@@ -22,7 +22,7 @@ struct CopiedFile {
 struct Options {
     std::vector<std::string> Drivers;     // files, in load order
     std::string ModuleDirectory;          // empty: kDefaultModules, if it is there
-    std::string OutputDirectory;          // empty: kevlar-out/<first driver or program>
+    std::string OutputDirectory;          // empty: a new one for each run
     std::string ScenarioPath;             // empty: none
     std::string ClientCommand;            // empty: none
     std::vector<User::Settings> Programs; // --program ...
@@ -51,9 +51,6 @@ struct Options {
     bool Strict = false;                  // an exit code of its own if there are problems
     std::string Help;                     // the text that was asked for instead of a run
     std::vector<std::string> CommandLine; // as given
-
-    // OutputDirectory, or the default for the first driver or program.
-    std::string GetOutputDirectory() const;
 };
 
 // Parses the arguments after the program name. A --config file is read where it appears: one

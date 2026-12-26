@@ -108,6 +108,22 @@ state() {
     expect 0 "$BIN/basic.sys"
 }
 
+# Without --out, each run has a directory of its own, also when several start at once.
+own_directory() {
+    mkdir -p "$OUT"
+    cd "$OUT" || fail "there is no $OUT"
+    run() { "$KEVLAR" --modules "$MODULES" --timeout 30 --linger 0 "$BIN/basic.sys" >"$1" 2>&1 || touch failed; } # basic.sys checks that its file is new
+    run 1.txt
+    run 2.txt
+    [ "$(tail -n 1 1.txt)" = "Output is in kevlar-out/basic.sys" ] || fail "the first run does not say where its outputs are"
+    [ "$(tail -n 1 2.txt)" = "Output is in kevlar-out/basic.sys-2" ] || fail "the second run does not say where its outputs are"
+    for number in 3 4 5 6; do run "$number.txt" & done
+    wait
+    [ ! -e failed ] || fail "a run failed"
+    [ "$(tail -qn 1 [1-6].txt | sort -u | wc -l)" = 6 ] || fail "runs shared a directory"
+    [ "$(ls -d kevlar-out/*/summary.json | wc -l)" = 6 ] || fail "there are not 6 directories with outputs"
+}
+
 # Processes and threads without ids do not take those that later steps name.
 ids() {
     mkdir -p "$OUT"

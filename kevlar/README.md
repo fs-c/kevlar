@@ -49,7 +49,8 @@ Drivers that inspect the kernel image or other system modules need the real file
 `--modules DIR` with the Windows system modules. Without them, the guest gets empty stand-ins.
 
 KEVLAR runs until `DriverEntry` returned, all threads ended and no timer is pending, or until
-`--timeout`. Everything it writes goes to one directory, `kevlar-out/<driver>` by default:
+`--timeout`. Everything it writes goes to one directory: that of `--out DIR`, or a new one for each run,
+`kevlar-out/example.sys`, then `kevlar-out/example.sys-2` and so on. The last line of the log says which.
 
 | Path           | Contents                                                              |
 | -------------- | --------------------------------------------------------------------- |
@@ -63,8 +64,8 @@ KEVLAR runs until `DriverEntry` returned, all threads ended and no timer is pend
 | `modreads.tsv` | reads of system modules (`--modreads`)                                |
 
 A run starts with a fresh file system and registry. `--file HOST=GUEST` and `--seed DIR` copy files
-into them up front. To go on with those of an earlier run, or with prepared ones, give
-`--keep-state`; without it, KEVLAR does not start in an output directory that has any.
+into them up front. KEVLAR does not start where `--out` has those of an earlier run, unless it is
+told to go on with them, or with prepared ones, by `--keep-state`.
 
 The exit code is 0 if `DriverEntry` succeeded, of every driver on the command line, 1 if the run
 could not start, 2 if a `DriverEntry` failed or did not return, 3 if KEVLAR itself crashed, and 5 if

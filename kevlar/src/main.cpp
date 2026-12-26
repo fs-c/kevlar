@@ -277,15 +277,12 @@ static int ExitCodeOf(const Options& Options, const Summary::Result& Result) {
 }
 
 [[noreturn]] static void Run(const Options& Options) {
-    auto OutputDirectory = Options.GetOutputDirectory();
-    if (!Options.KeepState && OutputFolder::HasState(OutputDirectory)) {
-        fprintf(stderr,
-            "%s has the guest's files and registry of an earlier run (vfs, vreg), or prepared ones. To go on with them, give --keep-state; to "
-            "start afresh, give another directory with --out.\n",
-            OutputDirectory.c_str());
+    std::string Error;
+    auto OutputDirectory = OutputFolder::Prepare(Options, Error);
+    if (OutputDirectory.empty()) {
+        fprintf(stderr, "%s\n", Error.c_str());
         _exit(kExitSetupFailed);
     }
-    OutputFolder::RemoveOutputs(OutputDirectory);
     if (!OpenLogs(OutputDirectory, Options.Json)) _exit(kExitSetupFailed);
     Summary::Prepare(Options, OutputDirectory);
     for (int Signal : { SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGABRT }) std::signal(Signal, OnCrash);

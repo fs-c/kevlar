@@ -14,7 +14,7 @@ TEST(Options, Defaults) {
     ASSERT_TRUE(Options);
     EXPECT_EQ(Options->Drivers, std::vector<std::string>{ "dir/example.sys" });
     EXPECT_TRUE(Options->ModuleDirectory.empty());
-    EXPECT_EQ(Options->GetOutputDirectory(), "kevlar-out/example");
+    EXPECT_TRUE(Options->OutputDirectory.empty());
     EXPECT_TRUE(Options->Seh);
     EXPECT_FALSE(Options->Diagnostics || Options->IntelCpu || Options->ModuleReads || Options->MsrFallback);
     EXPECT_TRUE(Options->Processes.empty());
@@ -24,7 +24,7 @@ TEST(Options, Defaults) {
 TEST(Options, ValuesFollowOrAreAttached) {
     auto Options = Parse({ "--out", "o", "--modules=m", "x.sys", "--timeout", "5", "--no-seh", "--intel" });
     ASSERT_TRUE(Options);
-    EXPECT_EQ(Options->GetOutputDirectory(), "o");
+    EXPECT_EQ(Options->OutputDirectory, "o");
     EXPECT_EQ(Options->ModuleDirectory, "m");
     EXPECT_EQ(Options->TimeoutSeconds, 5);
     EXPECT_FALSE(Options->Seh);
@@ -46,7 +46,7 @@ TEST(Options, RejectsInvalidArguments) {
              { "x.sys", "--override-status", "0x1FFFFFFFF" }, { "x.sys", "--config", "/does/not/exist" },
              { "--program", "p.exe", "--pipe-message", "123" }, { "--program", "p.exe", "--pipe-message", "0x12" },
              { "--program", "p.exe", "--program-entry", "main" }, { "--program", "p.exe", "--program-entry", "1x2" },
-             { "--program-entry", "0x10", "--program", "p.exe" } }) {
+             { "--program-entry", "0x10", "--program", "p.exe" }, { "x.sys", "--keep-state" } }) {
         std::string Error;
         EXPECT_FALSE(Parse(Args, &Error)) << testing::PrintToString(Args);
     }
@@ -66,7 +66,6 @@ TEST(Options, TakesSeveralDriversAndPrograms) {
         EXPECT_EQ(Options->Programs[0].Arguments, "1");
         EXPECT_EQ(Options->Programs[1].Program, "/q.exe");
         EXPECT_EQ(Options->Programs[1].Arguments, "2");
-        EXPECT_EQ(Options->GetOutputDirectory(), "kevlar-out/a");
     }
 }
 
@@ -80,7 +79,8 @@ TEST(Options, EntriesOfProgramsAreHexadecimal) {
 }
 
 TEST(Options, FilesGoToPathsOfTheGuest) {
-    auto Options = Parse({ "x.sys", "--file", "a=b.txt=C:\\Data\\a=b.txt", "--file", "dir=d:\\dir", "--seed", "earlier", "--keep-state" });
+    auto Options =
+        Parse({ "x.sys", "--file", "a=b.txt=C:\\Data\\a=b.txt", "--file", "dir=d:\\dir", "--seed", "earlier", "--keep-state", "--out", "o" });
     ASSERT_TRUE(Options);
     ASSERT_EQ(Options->Files.size(), 2u);
     EXPECT_EQ(Options->Files[0].Host, "a=b.txt");

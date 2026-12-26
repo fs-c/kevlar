@@ -133,7 +133,7 @@ static const std::vector<OptionSpec>& Specs() {
             },
             true },
         { "--keep-state", nullptr,
-            "go on with the guest's files and registry in the output directory (vfs, vreg), of an earlier run or prepared; without it, a run "
+            "go on with the guest's files and registry in the directory of --out (vfs, vreg), of an earlier run or prepared; without it, a run "
             "does not start where there are any",
             [](Options& O, const std::string&) { return O.KeepState = true; } },
         { "--process", "NAME[:PID[:TID]]", "process that drivers and programs can find; repeatable",
@@ -170,7 +170,8 @@ static const std::vector<OptionSpec>& Specs() {
         { "--strict", nullptr, "exit with 4 if there is anything in the list of problems that ends the log (\"problems\" in summary.json)",
             [](Options& O, const std::string&) { return O.Strict = true; } },
         { .Help = "What is written" },
-        { "--out", "DIR", "logs, guest file system and registry (default: kevlar-out/<first driver or program>)",
+        { "--out", "DIR",
+            "logs, guest file system and registry (default: a new one for each run, kevlar-out/<first driver or program>, then with -2, -3, ...)",
             [](Options& O, const std::string& V) {
                 O.OutputDirectory = V;
                 return !V.empty();
@@ -396,10 +397,9 @@ std::optional<Options> ParseOptions(const std::vector<std::string>& Args, std::s
         Error = "no driver or program given";
         return std::nullopt;
     }
+    if (Options.KeepState && Options.OutputDirectory.empty()) {
+        Error = "--keep-state needs --out, as a run without it has a new directory";
+        return std::nullopt;
+    }
     return Options;
-}
-
-std::string Options::GetOutputDirectory() const {
-    if (!OutputDirectory.empty()) return OutputDirectory;
-    return (fs::path("kevlar-out") / fs::path(Drivers.empty() ? Programs.front().Program : Drivers.front()).stem()).string();
 }
