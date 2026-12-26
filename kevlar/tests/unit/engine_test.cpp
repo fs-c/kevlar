@@ -1,5 +1,6 @@
 // CPUID, images and guest memory.
 #include "base/logger.h"
+#include "base/problems.h"
 #include "engine/cpuid.h"
 #include "engine/engine.h"
 #include "engine/gaps.h"
@@ -417,6 +418,7 @@ TEST_F(CallTest, HandlersThatThrowAreGaps) {
     EXPECT_NE(Json.find(R"("kind":"failed","key":"handler of KevlarThrows","count":1,"example":"()"), std::string::npos) << Json;
     EXPECT_NE(Json.find("no luck; returns 0xc00000e5\""), std::string::npos) << Json;
     EXPECT_NE(Json.find("handler of KevlarThrowsPointer"), std::string::npos) << Json;
+    EXPECT_NE(Problems::Json().find(R"({"kind":"handler","text":"the handler of KevlarThrows failed: no luck","count":1})"), std::string::npos);
     EXPECT_NE(Json.find(R"("callers":[{"at":"0xdeadc0de00000000","count":1}])"), std::string::npos) << Json;
 }
 

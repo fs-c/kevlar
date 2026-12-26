@@ -6,6 +6,7 @@
 #include "base/events.h"
 #include "engine/gaps.h"
 #include "base/logger.h"
+#include "base/problems.h"
 #include "engine/engine_internal.h"
 #include "engine/memory.h"
 #include "engine/stats.h"
@@ -244,6 +245,7 @@ static uint64_t CallHandler(
         Result = HasStatus ? (uint32_t)STATUS_INTERNAL_ERROR : 0;
         Gaps::Report(Gaps::Kind::Failed, std::string("handler of ") + Name,
             Gaps::Text("(%llx, %llx, %llx, %llx): %s; returns 0x%llx", Args[0], Args[1], Args[2], Args[3], Error.what(), Result));
+        Problems::Add("handler", std::string("the handler of ") + Name + " failed: " + Error.what());
     }
     HandlerName = OuterHandler;
     HandlerCaller = OuterCaller;
