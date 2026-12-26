@@ -1765,3 +1765,27 @@ no:
 """
     out, _ = junk.tests(ir, "f", {})
     assert "br i1 false, label %yes" not in out and re.search(r"br i1 %\S+, label %yes", out), out
+
+
+def test_a_first_block_that_is_not_called_entry():
+    """From 0x67a0: LLVM made one of the first block and the next, and all that was printed was `unreachable`."""
+    ir = """define i64 @f(i64 %rcx) {
+b_10.preheader:
+  %c = icmp eq i64 %rcx, 5
+  br i1 %c, label %b_20, label %b_10
+
+b_10:
+  %i = phi i64 [ 0, %b_10.preheader ], [ %n, %b_10 ]
+  %n = add i64 %i, 3
+  %d = icmp ugt i64 %n, %rcx
+  br i1 %d, label %b_20, label %b_10
+
+b_20:
+  %r = phi i64 [ 7, %b_10.preheader ], [ %n, %b_10 ]
+  ret i64 %r
+}
+"""
+    text = show.Printer(ir, "f", None, {}, {}, None).show()
+    assert "unreachable" not in text and "rcx == 5" in text and re.search(r"\+=? 3;", text), text
+    lines = locals.split_function(ir, "f")[1]
+    assert lines[1] == "entry:" and "b_10.preheader" not in "\n".join(lines) and "b_10:" in lines, lines

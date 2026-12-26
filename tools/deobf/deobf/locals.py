@@ -334,13 +334,18 @@ def with_arguments(ir, name):
 
 
 def split_function(ir, name):
-    """The lines before, of, and after a function."""
+    """The lines before, of, and after a function. Its first block is `entry`: LLVM may have made one of
+    it and the next, and kept the other's name."""
     m = re.search(rf"^define [^\n]*@{name}\(.*?^}}\n", ir, re.S | re.M)
     before = ir[: m.start()]
     for text in NEEDED:  # LLVM drops what nothing uses
         if not re.search(r"^(declare [^\n]*)?" + re.escape(re.search(r"@[\w.]+", text)[0]) + r"( =|\()", ir, re.M):
             before += text + "\n"
-    return before, m.group(0).splitlines(), ir[m.end() :]
+    lines = m.group(0).splitlines()
+    first = next((l[1] for line in lines if (l := re.match(r"([\w.$-]+):", line) or re.match(r"  ()\S", line))), "")
+    if first not in ("", "entry") and "entry:" not in (line[:6] for line in lines):
+        lines = re.sub(rf"(?<=%){re.escape(first)}(?![\w.$-])|^{re.escape(first)}(?=:)", "entry", "\n".join(lines), flags=re.M).split("\n")
+    return before, lines, ir[m.end() :]
 
 
 def lowest(lines, addresses):

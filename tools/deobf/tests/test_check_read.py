@@ -120,7 +120,7 @@ def test_a_first_block_that_llvm_named_after_another(tmp_path):
 
     ir = "@ram = external global [0 x i8]\ndefine i64 @sub_1000(i64 %rcx, i64 %rdx, i64 %r8, i64 %r9) {\nb_1010:\n  %rsp = call i64 @at_entry.i64(i64 15)\n  %p = getelementptr i8, ptr @ram, i64 %rsp\n  %q = getelementptr i8, ptr %p, i64 -8\n  store i64 %rcx, ptr %q\n  %v = load i64, ptr %q\n  ret i64 %v\n}\n"
     out, changed = locals.to_frame(ir, "sub_1000", read.RSP)
-    assert changed and out.index("b_1010:") < out.index("= alloca")
+    assert changed and out.index("entry:") < out.index("= alloca") and "b_1010" not in out
 
 
 def test_only_the_low_bits_of_a_small_argument_have_to_agree():
