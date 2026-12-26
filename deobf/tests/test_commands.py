@@ -460,7 +460,12 @@ def test_triton_is_only_taken_from_the_solver():
 def test_the_launcher_works_from_any_directory(tmp_path):
     """python -m deobf needs deobf/ as the current directory, with files relative to that, and takes modules from it."""
     (tmp_path / "json.py").write_text("raise SystemExit('not this one')\n", encoding="utf-8")
-    (tmp_path / "deobf").symlink_to(plugin.ROOT / "bin" / "deobf")
+    root = tmp_path / "root"  # the code may be a copy ($DEOBF_CODE), which has no .venv
+    (root / "bin").mkdir(parents=True)
+    shutil.copy(plugin.ROOT / "bin" / "deobf", root / "bin")
+    (root / "deobf").symlink_to(plugin.ROOT / "deobf")
+    (root / ".venv").symlink_to(sys.prefix)
+    (tmp_path / "deobf").symlink_to(root / "bin" / "deobf")
     ran = lambda *arguments: subprocess.run([tmp_path / "deobf", *arguments], cwd=tmp_path, capture_output=True, text=True)
     assert ran("resolve", "--help").returncode == 0 and "exit codes" in ran("--help").stdout
     done = ran("resolve", "no.sys", "0x1000")
