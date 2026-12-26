@@ -60,7 +60,7 @@ std::string Help();
 // one JSON object per line: {"event":"driver_entry", ...DriverEntry's members} first, then
 // {"event":"step", ...} with the outcome of each step, its own and the scenario's, and
 // {"event":"error","line":N,...} for a line that is not a step.
-void Start(std::vector<Step> Steps, const std::string& Client = "", const std::string& DriverEntry = "{}");
+void Start(std::vector<Step> Steps, const std::string& Command = "", const std::string& DriverEntry = "{}");
 bool Finished(); // true if there is no scenario and no client, or both are done
 // At the end of the run: no further step begins. Reports steps that did not run, and a client that failed.
 void Stop();

@@ -247,7 +247,7 @@ static std::string Wrap(const std::string& Text, size_t Indent) {
             Result += "\n" + std::string(Indent, ' ');
             Column = Indent;
         } else if (Column > Indent) {
-            Result += " ";
+            Result += ' ';
             Column++;
         }
         Result += Word;
