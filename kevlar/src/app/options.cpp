@@ -133,9 +133,11 @@ static const std::vector<OptionSpec>& Specs() {
             },
             true },
         { "--keep-state", nullptr,
-            "go on with the guest's files and registry in the directory of --out (vfs, vreg), of an earlier run or prepared; without it, a run "
-            "does not start where there are any",
+            "go on with the guest's files and registry in the directory of --out (vfs, vreg), of an earlier run or prepared; without this and "
+            "--fresh, a run does not start where there are any",
             [](Options& O, const std::string&) { return O.KeepState = true; } },
+        { "--fresh", nullptr, "remove them, if the directory has outputs of a run, and start afresh",
+            [](Options& O, const std::string&) { return O.Fresh = true; } },
         { "--process", "NAME[:PID[:TID]]", "process that drivers and programs can find; repeatable",
             [](Options& O, const std::string& V) {
                 auto Process = ProcessTable::Parse(V);
@@ -397,9 +399,9 @@ std::optional<Options> ParseOptions(const std::vector<std::string>& Args, std::s
         Error = "no driver or program given";
         return std::nullopt;
     }
-    if (Options.KeepState && Options.OutputDirectory.empty()) {
-        Error = "--keep-state needs --out, as a run without it has a new directory";
-        return std::nullopt;
-    }
+    if (Options.KeepState && Options.Fresh) Error = "--keep-state and --fresh exclude each other";
+    else if ((Options.KeepState || Options.Fresh) && Options.OutputDirectory.empty())
+        Error = std::string(Options.Fresh ? "--fresh" : "--keep-state") + " needs --out, as a run without it has a new directory";
+    if (!Error.empty()) return std::nullopt;
     return Options;
 }

@@ -96,11 +96,31 @@ state() {
     echo mine >"$OUT/vfs/C/mine.txt"
     cp "$OUT/summary.json" "$OUT.earlier"
     expect 1 "$BIN/basic.sys"
-    has "$OUT.log" '--keep-state' '--out'
+    has "$OUT.log" '--keep-state' '--out' '--fresh'
     cmp -s "$OUT/summary.json" "$OUT.earlier" || fail "the outputs of the earlier run are gone"
     expect 2 --keep-state "$BIN/basic.sys"
     has "$OUT/summary.json" '"kind":"driver","text":"DriverEntry of basic.sys returned 0xc0000001 (STATUS_UNSUCCESSFUL)"'
     has "$OUT/vfs/C/mine.txt" mine
+
+    # Starting afresh leaves what is not of the guest, and what links lead to.
+    mkdir "$OUT/other"
+    echo mine >"$OUT/other/mine.txt"
+    ln -s ../../other "$OUT/vfs/C/link"
+    expect 0 --fresh "$BIN/basic.sys"
+    [ ! -e "$OUT/vfs/C/mine.txt" ] && [ ! -e "$OUT/vfs/C/link" ] || fail "the files of the earlier run are there"
+    rm -rf "$OUT/vfs"
+    ln -s other "$OUT/vfs"
+    expect 0 --fresh "$BIN/basic.sys"
+    [ ! -L "$OUT/vfs" ] || fail "the guest's files are where the link leads to"
+    has "$OUT/other/mine.txt" mine
+    [ "$(ls "$OUT/other")" = mine.txt ] || fail "the guest wrote to where the link leads to"
+
+    # It does not remove a directory that only has the name.
+    rm -f "$OUT"/*.*
+    expect 1 --fresh "$BIN/basic.sys"
+    has "$OUT.log" 'nothing else there is of a run of KEVLAR'
+    has "$OUT/vfs/C/Windows/Temp/basic.txt" 0123456789
+    [ ! -e "$OUT/kevlar.log" ] || fail "the start that was refused has outputs"
 
     # A start that fails leaves nothing that the next one would trip over.
     rm -rf "$OUT"

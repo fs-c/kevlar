@@ -78,9 +78,13 @@ std::string OutputFolder::Prepare(const Options& Options, std::string& Error) {
     if (Directory.empty())
         return NewDirectory(fs::path(Options.Drivers.empty() ? Options.Programs.front().Program : Options.Drivers.front()).filename(), Error);
     if (!Options.KeepState && HasState(Directory)) {
-        Error = Directory + " has the guest's files or registry of an earlier run, or prepared ones (vfs, vreg). Give another directory with "
-                            "--out, or go on with them with --keep-state.";
-        return "";
+        if (!Options.Fresh)
+            Error = Directory + " has the guest's files or registry of an earlier run, or prepared ones (vfs, vreg). Give another directory with "
+                                "--out, go on with them with --keep-state, or remove them with --fresh.";
+        else if (OutputsIn(Directory).empty())
+            Error = "--fresh does not remove vfs and vreg of " + Directory + ", as nothing else there is of a run of KEVLAR";
+        else if (!RemoveState(Directory)) Error = "cannot remove vfs and vreg of " + Directory;
+        if (!Error.empty()) return "";
     }
     RemoveOutputs(Directory);
     return Directory;

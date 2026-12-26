@@ -29,6 +29,7 @@ struct Options {
     std::string DllDirectory;             // empty: kDefaultDlls, if it is there
     std::string RegistryDirectory;        // with registry files of a Windows; empty: none
     bool KeepState = false;               // go on with the guest's files and registry that are in the output directory
+    bool Fresh = false;                   // remove them instead
     std::vector<std::string> Seeds;       // directories with vfs/ and vreg/ to copy before the run
     std::vector<CopiedFile> Files;
     std::vector<ProcessTable::Process> Processes;

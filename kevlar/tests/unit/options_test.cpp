@@ -46,7 +46,8 @@ TEST(Options, RejectsInvalidArguments) {
              { "x.sys", "--override-status", "0x1FFFFFFFF" }, { "x.sys", "--config", "/does/not/exist" },
              { "--program", "p.exe", "--pipe-message", "123" }, { "--program", "p.exe", "--pipe-message", "0x12" },
              { "--program", "p.exe", "--program-entry", "main" }, { "--program", "p.exe", "--program-entry", "1x2" },
-             { "--program-entry", "0x10", "--program", "p.exe" }, { "x.sys", "--keep-state" } }) {
+             { "--program-entry", "0x10", "--program", "p.exe" }, { "x.sys", "--fresh" }, { "x.sys", "--keep-state" },
+             { "x.sys", "--out", "o", "--fresh", "--keep-state" } }) {
         std::string Error;
         EXPECT_FALSE(Parse(Args, &Error)) << testing::PrintToString(Args);
     }

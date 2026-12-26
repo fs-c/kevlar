@@ -65,7 +65,8 @@ KEVLAR runs until `DriverEntry` returned, all threads ended and no timer is pend
 
 A run starts with a fresh file system and registry. `--file HOST=GUEST` and `--seed DIR` copy files
 into them up front. KEVLAR does not start where `--out` has those of an earlier run, unless it is
-told to go on with them, or with prepared ones, by `--keep-state`.
+told what to do with them: `--keep-state` goes on with them, or with prepared ones, and `--fresh`
+removes them (`vfs/` and `vreg/`, if the directory has outputs of a run).
 
 The exit code is 0 if `DriverEntry` succeeded, of every driver on the command line, 1 if the run
 could not start, 2 if a `DriverEntry` failed or did not return, 3 if KEVLAR itself crashed, and 5 if
