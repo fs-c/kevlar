@@ -48,17 +48,15 @@ struct Options {
     bool IntelCpu = false;
     bool MsrFallback = false;
     bool Seh = true;
-    bool Strict = false; // an exit code of its own if there are problems
-    bool Help = false;
+    bool Strict = false;                  // an exit code of its own if there are problems
+    std::string Help;                     // the text that was asked for instead of a run
     std::vector<std::string> CommandLine; // as given
 
     // OutputDirectory, or the default for the first driver or program.
     std::string GetOutputDirectory() const;
 };
 
-std::string UsageText(const std::string& Program);
-
 // Parses the arguments after the program name. A --config file is read where it appears: one
-// option per line, with or without the leading dashes; # starts a comment. Returns nothing
+// option per line, with or without the leading dashes; --help says more. Returns nothing
 // and sets error if an argument is invalid, or there is neither a driver nor a program.
 std::optional<Options> ParseOptions(const std::vector<std::string>& Args, std::string& Error);

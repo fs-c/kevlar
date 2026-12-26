@@ -47,7 +47,7 @@ struct Step {
 std::optional<std::vector<Step>> Parse(const std::string& Text, std::string& Error);
 std::optional<std::vector<Step>> ParseFile(const std::string& Path, std::string& Error);
 
-// The actions, with their arguments, for --help and error messages.
+// The actions, with their arguments, for --help scenario.
 std::string Help();
 
 // Runs the steps on a host thread of its own; Start() returns at once. A client, if given, is a

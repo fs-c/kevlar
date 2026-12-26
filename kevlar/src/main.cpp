@@ -157,7 +157,7 @@ static bool ReadScenario(const std::string& Path, std::vector<Scenario::Step>& O
     if (Path.empty()) return true;
     std::string Error;
     auto Steps = Scenario::ParseFile(Path, Error);
-    if (!Steps) return Refuse(Error + " (--help lists the actions)");
+    if (!Steps) return Refuse(Error + " (--help scenario lists the actions)");
     Out = std::move(*Steps);
     return true;
 }
@@ -321,8 +321,8 @@ int main(int argc, char* argv[]) {
         fprintf(stderr, "%s: %s\nTry --help.\n", argv[0], Error.c_str());
         return kExitSetupFailed;
     }
-    if (Options->Help) {
-        fputs(UsageText(argv[0]).c_str(), stdout);
+    if (!Options->Help.empty()) {
+        fputs(Options->Help.c_str(), stdout);
         return kExitSuccess;
     }
     Run(*Options);

@@ -102,7 +102,8 @@ program-args  --verbose
 process  game.exe:0x1000    # one that only drivers and programs see
 ```
 
-Everything that can be on the command line can be in the file, and the other way around.
+Everything that can be on the command line can be in the file, and the other way around. Relative
+paths in it are relative to the file.
 
 ### Programs
 
@@ -207,7 +208,7 @@ or an image load) and `file-close` are file system operations of the process on 
 files: they pass through the pre- and post-operation callbacks of the minifilters the driver
 registered, which see the requesting process and can change or complete them. Reads and writes
 are cached IRPs, or fast I/O (`io=fast`, sent again as an IRP when a filter refuses it) or paging
-I/O (`io=paging`). `kevlar --help` lists all actions. Each step's outcome is logged as `[scenario ...]`, written to `events.jsonl`
+I/O (`io=paging`). `kevlar --help scenario` lists all actions. Each step's outcome is logged as `[scenario ...]`, written to `events.jsonl`
 and listed in `summary.json` (`"scenario"`), including the data a request returned.
 
 A scenario cannot react to what the driver answers. A client can: `--client COMMAND` runs

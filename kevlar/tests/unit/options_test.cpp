@@ -55,16 +55,16 @@ TEST(Options, RejectsInvalidArguments) {
 // The command line and a configuration file can say the same.
 TEST(Options, TakesSeveralDriversAndPrograms) {
     TempDir Dir;
-    WriteTextFile(Dir / "run.conf", "driver a.sys\ndriver b.sys\nprogram p.exe\nprogram-args 1\nprogram q.exe\nprogram-args 2\n");
+    WriteTextFile(Dir / "run.conf", "driver /a.sys\ndriver /b.sys\nprogram /p.exe\nprogram-args 1\nprogram /q.exe\nprogram-args 2\n");
     for (auto& Args : std::vector<std::vector<std::string>>{
-             { "a.sys", "--program", "p.exe", "--program-args", "1", "--driver", "b.sys", "--program", "q.exe", "--program-args", "2" },
+             { "/a.sys", "--program", "/p.exe", "--program-args", "1", "--driver", "/b.sys", "--program", "/q.exe", "--program-args", "2" },
              { "--config", Dir / "run.conf" } }) {
         auto Options = Parse(Args);
         ASSERT_TRUE(Options);
-        EXPECT_EQ(Options->Drivers, (std::vector<std::string>{ "a.sys", "b.sys" }));
+        EXPECT_EQ(Options->Drivers, (std::vector<std::string>{ "/a.sys", "/b.sys" }));
         ASSERT_EQ(Options->Programs.size(), 2u);
         EXPECT_EQ(Options->Programs[0].Arguments, "1");
-        EXPECT_EQ(Options->Programs[1].Program, "q.exe");
+        EXPECT_EQ(Options->Programs[1].Program, "/q.exe");
         EXPECT_EQ(Options->Programs[1].Arguments, "2");
         EXPECT_EQ(Options->GetOutputDirectory(), "kevlar-out/a");
     }
@@ -109,8 +109,24 @@ TEST(Options, PlacesNameADriver) {
 TEST(Options, HelpNeedsNoDriver) {
     auto Options = Parse({ "--help" });
     ASSERT_TRUE(Options);
-    EXPECT_TRUE(Options->Help);
-    EXPECT_NE(UsageText("kevlar").find("--override-status CODE"), std::string::npos);
+    EXPECT_NE(Options->Help.find("--override-status CODE"), std::string::npos);
+    EXPECT_EQ(Options->Help.find("process-start"), std::string::npos);
+    EXPECT_TRUE(Parse({ "x.sys" })->Help.empty());
+}
+
+TEST(Options, ScenariosHaveAHelpOfTheirOwn) {
+    for (auto& Args : std::vector<std::vector<std::string>>{ { "--help", "scenario" }, { "--help=scenario" } }) {
+        auto Options = Parse(Args);
+        ASSERT_TRUE(Options);
+        EXPECT_NE(Options->Help.find("process-start NAME"), std::string::npos);
+        EXPECT_EQ(Options->Help.find("--override-status CODE"), std::string::npos);
+    }
+    EXPECT_FALSE(Parse({ "--help=nothing" }));
+}
+
+TEST(Options, TextOfTheHelpIsNotWide) {
+    std::istringstream Lines(Parse({ "--help" })->Help);
+    for (std::string Line; std::getline(Lines, Line);) EXPECT_LE(Line.size(), 110u) << Line;
 }
 
 TEST(Options, ReadsConfigFile) {
@@ -125,9 +141,43 @@ TEST(Options, ReadsConfigFile) {
     EXPECT_EQ(Options->TimeoutSeconds, 7);
 }
 
+TEST(Options, ConfigFilesHaveQuotesAndComments) {
+    TempDir Dir;
+    WriteTextFile(Dir / "a.conf", "driver \"my driver.sys\"  # comment\nprogram a#1.exe\nprogram-args --path \"C:\\a # b\" #comment\n"
+                                  "client \"echo # no comment\"\n");
+    auto Options = Parse({ "--config", Dir / "a.conf" });
+    ASSERT_TRUE(Options);
+    EXPECT_EQ(Options->Drivers[0], Dir / "my driver.sys");
+    EXPECT_EQ(Options->Programs[0].Program, Dir / "a#1.exe");
+    EXPECT_EQ(Options->Programs[0].Arguments, "--path \"C:\\a # b\"");
+    EXPECT_EQ(Options->ClientCommand, "echo # no comment");
+}
+
+// The same file means the same, whatever the current directory is.
+TEST(Options, PathsInConfigFilesAreRelativeToThem) {
+    TempDir Dir;
+    WriteTextFile(Dir / "a.conf", "driver a.sys\nmodules m\nout ../o\nprogram p.exe\nprogram-pointers p.tsv\ndlls d\nregistry r\nscenario s\n"
+                                  "seed e\nfile f=C:\\f\nfile /f=C:\\f\nprogram-path C:\\p.exe\nclient ./c.sh\n");
+    auto Options = Parse({ "b.sys", "--config", Dir / "a.conf" });
+    ASSERT_TRUE(Options);
+    EXPECT_EQ(Options->Drivers, (std::vector<std::string>{ "b.sys", Dir / "a.sys" }));
+    EXPECT_EQ(Options->ModuleDirectory, Dir / "m");
+    EXPECT_EQ(Options->OutputDirectory, Dir / "../o");
+    EXPECT_EQ(Options->Programs[0].Program, Dir / "p.exe");
+    EXPECT_EQ(Options->Programs[0].PointerFile, Dir / "p.tsv");
+    EXPECT_EQ(Options->Programs[0].GuestPath, "C:\\p.exe");
+    EXPECT_EQ(Options->DllDirectory, Dir / "d");
+    EXPECT_EQ(Options->RegistryDirectory, Dir / "r");
+    EXPECT_EQ(Options->ScenarioPath, Dir / "s");
+    EXPECT_EQ(Options->Seeds[0], Dir / "e");
+    EXPECT_EQ(Options->Files[0].Host, Dir / "f");
+    EXPECT_EQ(Options->Files[1].Host, "/f");
+    EXPECT_EQ(Options->ClientCommand, "./c.sh");
+}
+
 TEST(Options, ConfigErrorsNameTheLine) {
     TempDir Dir;
-    for (auto Line : { "bogus", "timeout x", "config a.conf", "timeout" }) {
+    for (auto Line : { "bogus", "timeout x", "config a.conf", "timeout", "help", "driver \"a.sys" }) {
         WriteTextFile(Dir / "a.conf", std::string("intel\n") + Line + "\n");
         std::string Error;
         EXPECT_FALSE(Parse({ "--config", Dir / "a.conf", "x.sys" }, &Error)) << Line;
