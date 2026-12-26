@@ -12,12 +12,14 @@
 #include "user/handlers.h"
 #include "user/pipes.h"
 #include "win32/code_pages.h"
+#include "win32/handles.h"
 #include "win32/pe_image.h"
 
 #include <algorithm>
 #include <filesystem>
 #include <atomic>
 #include <cwctype>
+#include <set>
 
 using User::Store;
 
@@ -138,6 +140,11 @@ uint32_t User::WaitFor(uint32_t Count, const HANDLE* Handles, bool All, uint32_t
             });
             return Gone ? 0 : WAIT_TIMEOUT;
         }
+    }
+    if (All) { // which Windows refuses if one of them is there twice, by whichever handles
+        std::set<std::shared_ptr<HandleObject>> Distinct;
+        for (HANDLE Handle : List) Distinct.insert(FindHandle(Handle));
+        if (Distinct.size() < Count && !Distinct.contains(nullptr)) return Fail(87, WAIT_FAILED);
     }
     DWORD Result = WAIT_TIMEOUT;
     GuestClock::WaitUntil(Deadline, [&](DWORD Ms) {

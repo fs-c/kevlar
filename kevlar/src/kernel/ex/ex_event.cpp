@@ -12,7 +12,9 @@
 #include "win32/handles.h"
 
 #include <mutex>
+#include <set>
 #include <unordered_map>
+#include <vector>
 
 constexpr NTSTATUS kTypeMismatch = (NTSTATUS)0xC0000024, kNameCollision = (NTSTATUS)0xC0000035, kNameExists = 0x40000000;
 
@@ -92,10 +94,30 @@ static NTSTATUS h_ZwSetEvent(HANDLE Handle, PLONG PreviousState) { return Change
 static NTSTATUS h_ZwResetEvent(HANDLE Handle, PLONG PreviousState) { return Change(Handle, PreviousState, false); }
 static NTSTATUS h_ZwClearEvent(HANDLE Handle) { return Change(Handle, nullptr, false); }
 
-static NTSTATUS h_ZwWaitForSingleObject(HANDLE Handle, BOOLEAN Alertable, PLARGE_INTEGER Timeout) {
+// What a wait for the handle waits for. Null if nothing knows it.
+static PVOID WaitObject(HANDLE Handle) {
     uint64_t Object = ObjectFromHandle(Handle);
     if (auto Thread = Object ? nullptr : UnicornThread::FindById((uint64_t)Handle)) Object = Thread->EthreadUcAddr; // of PsCreateSystemThread
-    return Object ? h_KeWaitForSingleObject((PVOID)Object, nullptr, nullptr, Alertable, Timeout) : STATUS_INVALID_HANDLE;
+    return (PVOID)Object;
+}
+
+static NTSTATUS h_ZwWaitForSingleObject(HANDLE Handle, BOOLEAN Alertable, PLARGE_INTEGER Timeout) {
+    auto Object = WaitObject(Handle);
+    return Object ? h_KeWaitForSingleObject(Object, nullptr, nullptr, Alertable, Timeout) : STATUS_INVALID_HANDLE;
+}
+
+// Unlike KeWaitForMultipleObjects, it does not wait for all if an object is there twice, by whichever handles.
+static NTSTATUS h_ZwWaitForMultipleObjects(ULONG Count, const HANDLE* Handles, uint32_t WaitType, BOOLEAN /*Alertable*/, PLARGE_INTEGER Timeout) {
+    constexpr uint32_t kWaitAll = 0, kWaitAny = 1;
+    if (!Count || Count > 64) return STATUS_INVALID_PARAMETER_1;
+    if (WaitType > kWaitAny) return STATUS_INVALID_PARAMETER_2;
+    std::vector<PVOID> Objects;
+    for (HANDLE Handle : std::span(UcBuffer(Handles, Count * sizeof(HANDLE)), Count)) {
+        Objects.push_back(WaitObject(Handle));
+        if (!Objects.back()) return STATUS_INVALID_HANDLE;
+    }
+    if (WaitType == kWaitAll && std::set(Objects.begin(), Objects.end()).size() < Count) return STATUS_INVALID_PARAMETER_MIX;
+    return WaitForObjects("ZwWaitForMultipleObjects", Objects, WaitType == kWaitAll, Timeout);
 }
 
 // A new event is signaled.
@@ -131,4 +153,5 @@ void Kernel::RegisterExEvent() {
     AddHandler("NtClearEvent", h_ZwClearEvent);
     AddHandler("ZwWaitForSingleObject", h_ZwWaitForSingleObject);
     AddHandler("NtWaitForSingleObject", h_ZwWaitForSingleObject);
+    AddHandler("ZwWaitForMultipleObjects", h_ZwWaitForMultipleObjects);
 }

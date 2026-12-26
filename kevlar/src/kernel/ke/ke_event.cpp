@@ -5,7 +5,6 @@
 
 #include <chrono>
 #include <optional>
-#include <span>
 #include <vector>
 
 enum DispatcherType : UCHAR { NotificationEventObject = 0, SynchronizationEventObject = 1, SynchronizationTimerObject = 9 };
@@ -74,7 +73,7 @@ static const char* DispatcherTypeName(UCHAR Type) {
 // objects that the driver set up itself have no host object; they are waited for through their
 // dispatcher header, which stays unsignaled while a thread or process runs. Long waits show up in
 // the log, as they are often deadlocks.
-static NTSTATUS Wait(const char* Api, std::span<const PVOID> Objects, bool All, PLARGE_INTEGER Timeout) {
+NTSTATUS WaitForObjects(const char* Api, std::span<const PVOID> Objects, bool All, PLARGE_INTEGER Timeout) {
     std::vector<HANDLE> Hosts; // of the objects, null if there is none
     std::vector<HANDLE> Known; // those that there are
     for (PVOID Object : Objects) {
@@ -136,14 +135,14 @@ static NTSTATUS Wait(const char* Api, std::span<const PVOID> Objects, bool All, 
 }
 
 NTSTATUS h_KeWaitForSingleObject(PVOID Object, void* /*WaitReason*/, void* /*WaitMode*/, BOOLEAN /*Alertable*/, PLARGE_INTEGER Timeout) {
-    return Wait("KeWaitForSingleObject", { &Object, 1 }, true, Timeout);
+    return WaitForObjects("KeWaitForSingleObject", { &Object, 1 }, true, Timeout);
 }
 
 static NTSTATUS h_KeWaitForMultipleObjects(ULONG Count, PVOID Object[], uint32_t WaitType, _KWAIT_REASON /*WaitReason*/, uint32_t /*WaitMode*/,
     BOOLEAN /*Alertable*/, PLARGE_INTEGER Timeout, _KWAIT_BLOCK* /*WaitBlockArray*/) {
     constexpr uint32_t kWaitAll = 0;
     if (Count == 0 || Count > 64) return STATUS_INVALID_PARAMETER;
-    return Wait("KeWaitForMultipleObjects", { UcBuffer(Object, Count * sizeof(PVOID)), Count }, WaitType == kWaitAll, Timeout);
+    return WaitForObjects("KeWaitForMultipleObjects", { UcBuffer(Object, Count * sizeof(PVOID)), Count }, WaitType == kWaitAll, Timeout);
 }
 
 void Kernel::RegisterKeEvent() {

@@ -48,9 +48,11 @@ template <typename F> static auto Quietly(uint32_t* Error, F Call) {
 
 static uint32_t Wait(uint32_t Count, const HANDLE* Handles, bool All, const int64_t* Timeout, bool Alertable = false) {
     uint32_t Ms = Milliseconds(Timeout);
+    uint32_t Error = 0;
     uint32_t Result =
-        Quietly(nullptr, [&] { return Alertable ? User::WaitAlertably(Count, Handles, All, Ms) : User::WaitFor(Count, Handles, All, Ms); });
-    return Result == 0xFFFFFFFF ? kInvalidHandle : Result;
+        Quietly(&Error, [&] { return Alertable ? User::WaitAlertably(Count, Handles, All, Ms) : User::WaitFor(Count, Handles, All, Ms); });
+    if (Result != 0xFFFFFFFF) return Result;
+    return Error == 87 ? kInvalidParameterMix : kInvalidHandle;
 }
 
 // The events that threads wait for by their ids: what locks and condition variables of ntdll use.

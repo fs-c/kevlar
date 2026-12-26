@@ -19,6 +19,7 @@ IMPORT HANDLE CreateEventA(void* security, int manual, int initial, const char* 
 IMPORT int SetEvent(HANDLE event);
 IMPORT int ResetEvent(HANDLE event);
 IMPORT DWORD WaitForSingleObject(HANDLE handle, DWORD ms);
+IMPORT DWORD WaitForMultipleObjects(DWORD count, const HANDLE* handles, int all, DWORD ms);
 IMPORT HANDLE CreateThread(void* security, SIZE_T stack, DWORD (*start)(void*), void* argument, DWORD flags, DWORD* id);
 IMPORT void Sleep(DWORD ms);
 IMPORT DWORD ResumeThread(HANDLE thread);

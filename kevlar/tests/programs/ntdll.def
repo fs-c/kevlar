@@ -4,6 +4,7 @@ EXPORTS
   NtGetContextThread
   NtSetContextThread
   NtClose
+  NtWaitForMultipleObjects
   NtProtectVirtualMemory
   LdrDisableThreadCalloutsForDll
   NtOpenProcessToken

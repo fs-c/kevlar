@@ -4,6 +4,9 @@
 __declspec(dllimport) NTSTATUS KeWaitForMultipleObjects(ULONG, PVOID*, int Type, int, char, BOOLEAN, LONG64*, PVOID);
 __declspec(dllimport) NTSTATUS KeDelayExecutionThread(char, BOOLEAN, LONG64*);
 __declspec(dllimport) long KeReadStateEvent(KEVENT*);
+__declspec(dllimport) NTSTATUS ZwCreateEvent(HANDLE*, ULONG, OBJECT_ATTRIBUTES*, int Type, BOOLEAN State);
+__declspec(dllimport) NTSTATUS ZwSetEvent(HANDLE, long*);
+__declspec(dllimport) NTSTATUS ZwWaitForMultipleObjects(ULONG, const HANDLE*, int Type, BOOLEAN, LONG64*);
 __declspec(dllimport) void KeInitializeSemaphore(KEVENT*, long Count, long Limit);
 __declspec(dllimport) long KeReleaseSemaphore(KEVENT*, long, long Count, BOOLEAN);
 __declspec(dllimport) void KeInitializeMutex(KMUTEX*, ULONG);
@@ -148,6 +151,23 @@ static NTSTATUS CheckTwice(void) {
     CHECK(KeWaitForMultipleObjects(2, twice, WaitAll, 0, 0, 0, &soon, 0) == STATUS_TIMEOUT);
     KeSetEvent(&event, 0, 0);
     CHECK(KeWaitForMultipleObjects(2, twice, WaitAll, 0, 0, 0, &soon, 0) == STATUS_SUCCESS && !KeReadStateEvent(&event));
+
+    // The system service does not take it, by whichever handles, unless one of the objects is enough.
+    UNICODE_STRING name;
+    RtlInitUnicodeString(&name, L"\\BaseNamedObjects\\KevlarTwice");
+    OBJECT_ATTRIBUTES attributes = ObjectAttributes(&name);
+    attributes.Attributes |= 0x80; // OBJ_OPENIF
+    HANDLE same[2], different[2];
+    CHECK(ZwCreateEvent(&same[0], 0x1F0003, &attributes, 1, 1) == STATUS_SUCCESS && ZwCreateEvent(&same[1], 0x1F0003, &attributes, 1, 1) >= 0);
+    different[0] = same[0];
+    CHECK(ZwCreateEvent(&different[1], 0x1F0003, 0, 1, 1) == STATUS_SUCCESS);
+    CHECK(ZwWaitForMultipleObjects(2, same, WaitAll, 0, &soon) == STATUS_INVALID_PARAMETER_MIX);
+    CHECK(ZwWaitForMultipleObjects(2, same, WaitAny, 0, &soon) == 0 && ZwWaitForMultipleObjects(2, same, WaitAny, 0, &soon) == STATUS_TIMEOUT);
+    CHECK(ZwWaitForMultipleObjects(2, different, WaitAll, 0, &soon) == STATUS_TIMEOUT && ZwSetEvent(same[1], 0) == STATUS_SUCCESS);
+    CHECK(ZwWaitForMultipleObjects(2, different, WaitAll, 0, &soon) == STATUS_SUCCESS);
+    CHECK(ZwWaitForMultipleObjects(2, different, WaitAny, 0, &soon) == STATUS_TIMEOUT);
+    for (int i = 0; i < 2; i++) CHECK(ZwClose(same[i]) == STATUS_SUCCESS);
+    CHECK(ZwClose(different[1]) == STATUS_SUCCESS && ZwWaitForMultipleObjects(2, same, WaitAll, 0, &soon) == STATUS_INVALID_HANDLE);
     return STATUS_SUCCESS;
 }
 

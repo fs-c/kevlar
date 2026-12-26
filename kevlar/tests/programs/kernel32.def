@@ -3,6 +3,7 @@ EXPORTS
   CreateEventA
   SetEvent
   WaitForSingleObject
+  WaitForMultipleObjects
   CreateThread
   ResumeThread
   GetExitCodeThread

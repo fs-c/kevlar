@@ -5,8 +5,8 @@
 namespace SystemCalls {
 
 inline constexpr uint32_t kSuccess = 0, kTimeout = 0x102, kNameExists = 0x40000000, kInvalidHandle = 0xC0000008, kInvalidParameter = 0xC000000D,
-                          kNotFound = 0xC0000034, kTypeMismatch = 0xC0000024, kLengthMismatch = 0xC0000004, kTooSmall = 0xC0000023,
-                          kNoToken = 0xC000007C, kNotSupported = 0xC00000BB, kInvalidClass = 0xC0000003;
+                          kInvalidParameterMix = 0xC0000030, kNotFound = 0xC0000034, kTypeMismatch = 0xC0000024, kLengthMismatch = 0xC0000004,
+                          kTooSmall = 0xC0000023, kNoToken = 0xC000007C, kNotSupported = 0xC00000BB, kInvalidClass = 0xC0000003;
 
 // For ntdll.dll of programs only.
 template <typename F> void AddService(const char* Name, F Handler) { AddHandler(("ntdll.dll!" + std::string(Name)).c_str(), Handler); }

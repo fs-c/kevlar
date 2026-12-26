@@ -101,6 +101,7 @@ EXPORTS
     ZwSetEvent
     ZwClearEvent
     ZwWaitForSingleObject
+    ZwWaitForMultipleObjects
     PsGetCurrentProcessId
     PsGetCurrentProcess
     PsLookupProcessByProcessId
