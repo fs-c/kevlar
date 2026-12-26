@@ -213,6 +213,22 @@ def test_targets_that_a_run_showed(program, capsys):
     assert feedback.to_add(data, [feedback.seen_in(p.directory / "run")])[2] == {int(site, 16): {p.symbols["two"]}}
 
 
+def test_a_proof_holds_for_the_ways_in_that_were_known(program, capsys):
+    """The run came to a proven jump by a way that was not known, and left it for another place."""
+    code = "xor r8d, r8d\n mov rax, [rcx]\n add rax, [rdx]\n test r9d, r9d\n je 1f\nopen: jmp rax\n1: lea r8, [rip + one]\nlast: jmp r8\nway: mov r8, [rdx + 8]\nways: jmp last"
+    p = program(function("f", code + READ.partition("jmp rax")[2]))
+    p.resolve("f")
+    path, out, last = p.directory / "f.json", p.directory / "out.json", hex(p.symbols["last"])
+    one, two = p.symbols["one"], p.symbols["two"]
+    assert json.loads(path.read_text())["jumps"][last] == {"targets": [one], "status": "proven"}
+    ran = {hex(p.symbols["open"]): {hex(p.symbols["way"]): 1}, last: {hex(one): 1, hex(two): 1}}
+    run = p.directory / "run.json"
+    run.write_text(json.dumps({"kind": "deobf trace", "targets": ran, "returned": {}, "functions": {}, "sides": {}}))
+    feedback.main(["--ran", str(run), "--rounds", "0", "-o", str(out), str(p.path), str(path), hex(p.symbols["f"])])
+    assert json.loads(out.read_text())["jumps"][last] == {"targets": [one, two], "status": "partial"}
+    assert "is proven not to" not in capsys.readouterr().out
+
+
 def test_a_call_that_a_run_showed(program):
     p = program(function("f", HIDDEN) + ".data\nthere: .quad 0\n")
     p.resolve("f")

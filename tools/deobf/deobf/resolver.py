@@ -88,6 +88,7 @@ class Resolver:
         self.point_info = {}  # point: (rva, mnemonic) of its instruction
         self.facts = {}  # leader: Facts at its start, from the blocks that lead there
         self.used = {}  # point or leader of a conditional jump: the Facts its result was found with
+        self.stale = set()  # those of a file whose result was found with other Facts than it has, as the time ran out
         self.blocks = {}  # leader: Block
         self.edges = collections.defaultdict(set)  # leader: leaders that lead there
         self.results = {}  # point: (targets, status)
@@ -1114,9 +1115,10 @@ class Resolver:
             for target in self.successors(leader):
                 self.add(leader, target)
         for point in [p for p, (_, status) in self.results.items() if status != LATE]:
-            self.used[point] = facts.get(point[0])
+            if point not in self.stale:
+                self.used[point] = facts.get(point[0])
             self.settled_with[point] = facts.get(point[0])
-        for leader in self.sides:
+        for leader in self.sides.keys() - self.stale:
             self.used[leader] = facts.get(leader)
         self.sided_reached.update(self.sides)
         for leader, (callee, back) in (called or {}).items():
@@ -1131,13 +1133,22 @@ class Resolver:
         self.explore([])
         changed = {leader for leader in self.blocks if leader not in facts or self.facts.get(leader) != facts[leader]}
         # refine leaves alone what exact products settled: with weaker Facts that is open again.
-        again = self.exactly & changed
+        again = self.exactly & (changed | self.stale | {point[0] for point in self.stale if isinstance(point, tuple)})
         if again and not self.out_of_time:
             self.exactly -= again
             self.explore([])
             self.settle_exactly(jobs, again)
             changed = {leader for leader in self.blocks if leader not in facts or self.facts.get(leader) != facts[leader]}
+        if not self.out_of_time:
+            self.stale = set()
         return changed
+
+    def not_looked_at(self):
+        """The points and leaders of conditional jumps whose result was found with other Facts than there are
+        now: the time ran out before refine() came to them, and what was proven may not hold any more."""
+        if not self.out_of_time or not self.used:  # without any, all was found with nothing known, or is of others (merge)
+            return self.stale
+        return {p for p in self.results if self.used.get(p) != self.facts.get(p[0])} | {l for l in self.sides if self.used.get(l) != self.facts.get(l)}
 
     def presume_pending(self, pending):
         """Settles the computed jumps that are not proven once more, presuming where they go
@@ -1296,8 +1307,8 @@ class Resolver:
                 continue
             if point[0] in self.exactly and self.blocks[point[0]].kind == "jump" and point == max(self.points(point[0])):
                 continue
-            self.used[point] = self.facts.get(point[0])
             self.settle(point, pending)
+            self.used[point] = self.facts.get(point[0])  # only now: the time can run out in settle()
             new = self.results[point]
             if old is None or (sorted(old[0]), old[1]) != (sorted(new[0]), new[1]):
                 changed = True
@@ -1305,8 +1316,8 @@ class Resolver:
             if self.used.get(leader) == self.facts.get(leader) or leader in self.exactly:
                 continue
             before = leader in self.sided_reached
-            self.used[leader] = self.facts.get(leader)
             found = self.branch(leader, self.blocks[leader])
+            self.used[leader] = self.facts.get(leader)
             if leader in self.reached:
                 self.sided_reached.add(leader)
             if before:
@@ -1551,6 +1562,7 @@ class Resolver:
         self.calls.update(other["calls"])
         self.entries.update(other["entries"])
         self.given_up.update(other["given_up"])
+        self.stale |= {tuple(p) if isinstance(p, (list, tuple)) else p for p in other["stale"]}
         for leader, condition in other["conditions"]:
             # Entries that reach a block can know different things there: a condition holds if
             # each entry that reached the block found it.
@@ -1578,6 +1590,7 @@ class Resolver:
             "tailcalls": sorted((leader, list(call)) for leader, call in self.tailcalls.items()),
             "presumed": sorted(self.presumed.items()),
             "given_up": sorted(self.given_up),
+            "stale": sorted(self.not_looked_at(), key=str),
         }
 
     def presumptions(self):

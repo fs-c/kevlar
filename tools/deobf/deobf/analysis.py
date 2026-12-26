@@ -28,7 +28,7 @@ def save(resolver, path):
         "jumps": {hex(s): {"targets": t, "status": st} for s, (t, st) in jumps.items()},
         "indirect_calls": {hex(s): {"targets": t, "status": st} for s, (t, st) in calls.items()},
         "conditions": {hex(leader): {**c, "after": hex(c["after"])} for leader, c in proven(resolver).items()},
-        "analysis": {key: found[key] for key in ("blocks", "points", "results", "sides", "conditions", "facts", "exactly", "havocked", "tailcalls", "presumed")},
+        "analysis": {key: found[key] for key in ("blocks", "points", "results", "sides", "conditions", "facts", "exactly", "havocked", "tailcalls", "presumed", "stale")},
     }
     if resolver.given_up:
         data["given_up"] = sorted(resolver.given_up)
@@ -73,6 +73,7 @@ def load(image, path, timeout=500, complete=None):
     resolver.conditions = dict(found["conditions"])
     resolver.facts = {leader: facts_from(f) for leader, f in found["facts"] if f is not None}
     resolver.exactly = set(found["exactly"])
+    resolver.stale = {tuple(p) if isinstance(p, list) else p for p in found.get("stale", ())}
     resolver.tailcalls = {leader: tuple(call) for leader, call in found["tailcalls"]}
     resolver.chunked = any(kind == "chunk" for _, kind, _, _ in found["blocks"])
     resolver.returns = {site + 5 for _, kind, site, _ in found["blocks"] if kind == "chunk"}  # call rel32

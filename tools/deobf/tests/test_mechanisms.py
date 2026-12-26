@@ -610,6 +610,59 @@ def test_a_search_that_is_stopped_can_go_on(tmp_path, monkeypatch, checks):
     assert second.sites("jmp") == whole.sites("jmp") and second.one_way() == whole.one_way()
 
 
+def test_a_proof_is_looked_at_again_after_a_stop(program, monkeypatch):
+    """A new way in changed what is known at a proven jump, and the time ran out before resolve looked at
+    that again: the file had what is known now and the old proof, which nothing looked at from then on."""
+    p = program(function("f", """
+ mov rax, [rcx]
+ test r9d, r9d
+ je 1f
+open: jmp rax
+1:
+ lea r8, [rip + one]
+ test r10d, r10d
+ je last
+ nop
+last: jmp r8
+way:
+ mov r8, [rdx]
+ test r8d, r8d
+ je last
+ jmp last
+one:
+ xor eax, eax
+ jns 2f
+ inc eax
+2:
+ ret"""))
+    p.resolve("f")
+    path, place, checks, stopped, kept = p.directory / "f.json", p.symbols["last"], [0], 0, 0
+    leader = next(leader for leader, block in analysis.load(p.image, path).blocks.items() if block.site == p.symbols["open"])
+    result = lambda resolver: resolver.results[place, 0]
+    assert result(analysis.load(p.image, path)) == ([p.symbols["one"]], "proven")
+
+    def check(clock):
+        checks[0] -= 1
+        if checks[0] == -1:
+            raise OutOfTime
+
+    monkeypatch.setattr(Clock, "check", check)
+    for after in range(200):
+        checks[0] = after
+        first = analysis.load(p.image, path)
+        first.go_on({leader: [p.symbols["way"]]})
+        stopped += first.out_of_time
+        checks[0] = -2
+        analysis.save(first, p.directory / "part.json")
+        analysis.save(analysis.load(p.image, p.directory / "part.json"), p.directory / "part.json")
+        second = analysis.load(p.image, p.directory / "part.json")
+        second.go_on({})
+        kept += result(second)[1] == "proven"
+        if not first.out_of_time:
+            break
+    assert stopped > 5 and not first.out_of_time and not kept, (stopped, kept)
+
+
 def test_the_command_stops_and_goes_on(tmp_path, monkeypatch, capsys):
     p = Program(tmp_path, obfuscate(1, SIMPLE)[0])
     part, entry = str(tmp_path / "part.json"), hex(p.symbols["choose"])

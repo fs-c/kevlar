@@ -206,7 +206,9 @@ def go_on(image, path, found, output, jobs, called=None, seconds=None, callee_pa
         changed |= resolver.go_on(more | {leaders[site]: targets for site, targets in found.items() if site in leaders}, jobs,
                                   {leaders[site]: where for site, where in called.items() if site in leaders})
         more, first = {}, False
-        settled = {site: jump for site, jump in old["jumps"].items() if jump["status"] == "proven"}  # by presumptions, too
+        # By presumptions, too. A proof is for the ways in that were known: with another one it is open again.
+        again = {resolver.blocks[leader].site for leader in changed if leader in resolver.blocks}
+        settled = {site: jump for site, jump in old["jumps"].items() if jump["status"] == "proven" and int(site, 16) not in again}
         now = {hex(site): {"targets": targets, "status": status} for kind in ("jmp", "ret") for site, (targets, status) in resolver.sites(kind).items()}
         blocks = [(leader, block.kind, block.site, ()) for leader, block in resolver.blocks.items()]
         found, called, _ = to_add({"jumps": now | settled, "analysis": {"blocks": blocks}}, runs)
@@ -320,7 +322,7 @@ def main(argv=None):
                 added = go_on(image, args.output, found, args.output, args.jobs, called, args.stop_after, args.callee_patience, runs)
                 print(f"{added} new blocks from the runs", flush=True)
             for site, targets in to_add(json.loads(args.output.read_text(encoding="utf-8")), runs)[2].items():
-                print(f"{site:#x} went to {' '.join(map(hex, sorted(targets)))}, but is proven not to in this function (others can use the same code)")
+                print(f"{site:#x} went to {' '.join(map(hex, sorted(targets)))}, but is proven not to, by the ways to it that are known (there can be others, and other functions can use the same code)")
         for number in range(1, args.rounds + 1):
             left, blocks, failed, called, tried = look_reading(image, args.output, args.rva, names) if args.read else (*look(image, args.output, args.rva), {}, set())
             data = json.loads(args.output.read_text(encoding="utf-8"))
@@ -357,7 +359,7 @@ def main(argv=None):
                 if hidden := sorted(set(still_open(image, args.output, args.rva)) - set(open_sites)):
                     print(f"also open, but {'what read makes' if args.read else 'the lift'} of the function has no way to them: {' '.join(map(hex, hidden))}")
                 return int(bool(open_sites or hidden))
-            added = go_on(image, args.output, found, args.output, args.jobs, called, args.stop_after, args.callee_patience)
+            added = go_on(image, args.output, found, args.output, args.jobs, called, args.stop_after, args.callee_patience, runs)
             print(f"round {number}: resolve went on: {added} new blocks", flush=True)
     except (OSError, ValueError, pefile.PEFormatError) as error:
         print(error, file=sys.stderr)
