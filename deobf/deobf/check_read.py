@@ -692,10 +692,10 @@ def points_to_frames(want, got, address, frame, local):
     return word(want) in frame and local(word(got))
 
 
-def check(image, jumps, entry, runs, seed, directory, printed=False, names=None, pieces=(), missed=None, largest=None, replays=()):
+def check(image, jumps, entry, runs, seed, directory, printed=False, names=None, pieces=(), missed=None, largest=None, replays=(), jobs=1):
     """({how runs ended: count}, [what differs]). replays: a Replay for each recorded thread, which the runs follow. missed, a list, gets the blocks that did not run, and how many there are. printed: of the code that read prints, else of its IR;
-    pieces: the files of jumps that read had for pieces of the protector."""
-    reader, ir, presumed = reading.read(image, jumps, entry, {**{rva: name for rva, name in image.imports.items() if name}, **(names or {})}, pieces, largest=largest)
+    pieces: the files of jumps that read had for pieces of the protector; jobs: threads that search, for read."""
+    reader, ir, presumed = reading.read(image, jumps, entry, {**{rva: name for rva, name in image.imports.items() if name}, **(names or {})}, pieces, largest=largest, jobs=jobs)
     bits, whole = 8 if junk.RESULT in presumed else 64, ir
     if printed:
         try:
@@ -777,20 +777,20 @@ def replays_of(image, entry, runs):
     return [Replay(image, entry, states) for run in runs for states in recorded.states(recordings(image, run), image.base) if states]
 
 
-def places(image, jumps, entry, names, pieces, largest):
+def places(image, jumps, entry, names, pieces, largest, jobs):
     """The function's entry, and where the calls in it come back to: where the recordings for --recorded begin."""
-    reader = reading.read(image, jumps, entry, {**{rva: name for rva, name in image.imports.items() if name}, **(names or {})}, pieces, largest=largest)[0]
+    reader = reading.read(image, jumps, entry, {**{rva: name for rva, name in image.imports.items() if name}, **(names or {})}, pieces, largest=largest, jobs=jobs)[0]
     calls = {insn.rva + insn.size for of in (reader, *reader.pieces.values()) for leader in of.blocks() for insn in of.resolver.block(leader).insns if insn.mnemonic == "call"}
     return [entry, *sorted(calls - {entry})]
 
 
-def checked(image, jumps, args, names, pieces, entry):
+def checked(image, jumps, args, names, pieces, threads, entry):
     with tempfile.TemporaryDirectory() as temporary:
         directory = args.keep or Path(temporary)
         directory.mkdir(parents=True, exist_ok=True)
         missed = []
         try:
-            return entry, *check(image, jumps, entry, args.runs, args.seed, directory, args.printed, names, pieces, missed, args.largest, replays_of(image, entry, args.recorded)), missed
+            return entry, *check(image, jumps, entry, args.runs, args.seed, directory, args.printed, names, pieces, missed, args.largest, replays_of(image, entry, args.recorded), threads), missed
         except Unchecked as error:
             return entry, {f"not checked: {error}": args.runs}, [], []
 
@@ -829,11 +829,12 @@ def main(argv=None):
         for note in notes:
             print(note, file=sys.stderr)
     if args.places:
-        for at in sorted({at for entry in entries for at in places(image, jumps, entry, names, pieces, args.largest)}):
+        for at in sorted({at for entry in entries for at in places(image, jumps, entry, names, pieces, args.largest, args.jobs)}):
             print(f'--record "{args.places}+{at:#x} {args.places}+0x10 limit={SHORT}"')
         return cli.DONE
     total, unseen, blocks, nothing, results = collections.Counter(), 0, 0, [], []
-    for result in workers.each(checked, entries, args.jobs, "functions", image, jumps, args, names, pieces):
+    processes = max(min(args.jobs, len(entries)), 1)
+    for result in workers.each(checked, entries, processes, "functions", image, jumps, args, names, pieces, args.jobs // processes):
         results.append(result)
         if not isinstance(result, tuple):
             continue

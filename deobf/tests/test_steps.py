@@ -123,9 +123,9 @@ SEARCHED = f"mov rax, rbx\n rol rax, 32\n imul rax, rbx\n {HASH.format('rax')} m
 
 
 @pytest.mark.parametrize("jobs", [1, 3])
-@pytest.mark.parametrize("command", ["read --pieces", "read", "check-read --pieces", "resolve --presume", "resolve --calls --presume", "points", "likely", "trace"])
+@pytest.mark.parametrize("command", ["read --pieces", "read", "check-read --pieces", "check-read", "feedback --read", "resolve --presume", "resolve --calls --presume", "points", "likely", "trace"])
 def test_no_more_works_at_a_time_than_was_asked_for(program, monkeypatch, command, jobs):
-    """read and resolve --presume took all processors for their searches, unasked."""
+    """read and resolve --presume took all processors for their searches, unasked. check-read and feedback took one, though they were given more."""
     piece = "\n.section .prot,\"xr\"\npiece: push r9\n lea rcx, [rcx + rcx * 2]\n pop r9\n ret\n"
     p = program(function("f", "push rbx\n sub rsp, 0x20\n mov rbx, rcx\n call piece\n " + SEARCHED + "\n9: add rsp, 0x20\n pop rbx\n ret") + piece)
     entry.main(["resolve", "-o", str(path := p.directory / "jumps.json"), str(p.path), f := hex(p.symbols["f"])])
@@ -134,10 +134,19 @@ def test_no_more_works_at_a_time_than_was_asked_for(program, monkeypatch, comman
     monkeypatch.setattr(workers, "pool", lambda jobs, **options: used.append(jobs) or pool(jobs, **options))
     monkeypatch.setattr(searched, "BITS", 16)
     name, *options = command.split()
-    more = ["--pieces", str(p.directory / "pieces")] if "--pieces" in options else options + ["-o", str(p.directory / "out")]
+    more = ["--pieces", str(p.directory / "pieces")] if "--pieces" in options else options + ["-o", str(p.directory / "out")] * (name != "check-read")
     more += {"check-read": ["--runs", "2"], "trace": ["--runs", "2"], "points": ["--bits", "16"]}.get(name, [])
-    assert entry.main([name, *more, *["--jobs", str(jobs)] * (jobs > 1), str(p.path), *([f] if name == "resolve" else [str(path)] + [f] * (name in ("read", "check-read", "trace")))]) in (cli.DONE, cli.NOTHING, cli.INCOMPLETE)
-    assert all(number <= jobs for number in used) and (name not in ("read", "points") or jobs in used), used
+    assert entry.main([name, *more, *["--jobs", str(jobs)] * (jobs > 1), str(p.path), *([f] if name == "resolve" else [str(path)] + [f] * (name in ("read", "check-read", "trace", "feedback")))]) in (cli.DONE, cli.NOTHING, cli.INCOMPLETE)
+    assert all(number <= jobs for number in used) and (name not in ("read", "check-read", "feedback", "points") or jobs in used), used
+
+
+def test_functions_that_are_checked_at_a_time_share_the_threads(program, monkeypatch):
+    p, each, used = program(function("f", "mov eax, 1\n ret") + function("g", "mov eax, 2\n ret")), workers.each, []
+    entry.main(["resolve", "-o", str(path := p.directory / "jumps.json"), str(p.path), hex(p.symbols["f"]), hex(p.symbols["g"])])
+    monkeypatch.setattr(workers, "each", lambda function, items, jobs, what, *shared: used.append((jobs, shared[-1])) or each(function, items, jobs, what, *shared))
+    for jobs in "1", "2", "5":
+        assert entry.main(["check-read", "--runs", "2", "--jobs", jobs, str(p.path), str(path)]) == cli.DONE
+    assert used == [(1, 1), (2, 1), (2, 2)]
 
 
 def test_a_limit_is_of_the_whole_call_or_of_each_part(program):

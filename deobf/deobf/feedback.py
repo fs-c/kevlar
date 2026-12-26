@@ -141,11 +141,11 @@ def from_outside(image, definitions, value):
     return given
 
 
-def look_reading(image, file, rva, names):
+def look_reading(image, file, rva, names, jobs=1):
     """As look, but of the IR that read makes; and {site: (the RVA of the callee, None for one outside,
     where it returns to)} of the jumps that are calls."""
     tried = set()
-    reader, ir, _ = reading.read(image, file, rva, names, looking=True)
+    reader, ir, _ = reading.read(image, file, rva, names, looking=True, jobs=jobs)
     definitions = dict(abi.DEFINITION.findall(ir))
     lines = locals.split_function(ir, f"sub_{rva:x}")[1]
     expressions, homes, jumps_from, at = linear.Expressions(lines, lambda v: True), {}, {}, "entry"
@@ -445,7 +445,7 @@ def go_on(image, file, rva, *, read=False, names=None, runs=(), tries=0, rounds=
     for number in range(1, rounds + 1):
         try:
             whole.check()
-            left, blocks, failed, called, only_tried = look_reading(image, new, rva, names) if read else (*look(image, new, rva), {}, set())
+            left, blocks, failed, called, only_tried = look_reading(image, new, rva, names, jobs) if read else (*look(image, new, rva), {}, set())
         except OutOfTime:
             return went(stopping.why(), still_open(image, new, rva))
         found, jumps, basis = {}, new.jumps(), lambda site: "tried" if site in only_tried else "read" if read else "lifted"
