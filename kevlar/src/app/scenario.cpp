@@ -627,8 +627,17 @@ bool SpawnClient(const std::string& Command, int& FromClient) {
     posix_spawn_file_actions_adddup2(&Actions, Out[1], STDOUT_FILENO);
     const char* Arguments[] = { "sh", "-c", Command.c_str(), nullptr };
     pid_t Pid = 0;
-    int Error = posix_spawn(&Pid, "/bin/sh", &Actions, nullptr, (char* const*)Arguments, environ);
+    // The signals that KEVLAR ignores end the client's programs as usual.
+    posix_spawnattr_t Attributes;
+    posix_spawnattr_init(&Attributes);
+    sigset_t Defaults;
+    sigemptyset(&Defaults);
+    for (int Signal : { SIGPIPE, SIGXFSZ }) sigaddset(&Defaults, Signal);
+    posix_spawnattr_setsigdefault(&Attributes, &Defaults);
+    posix_spawnattr_setflags(&Attributes, POSIX_SPAWN_SETSIGDEF);
+    int Error = posix_spawn(&Pid, "/bin/sh", &Actions, &Attributes, (char* const*)Arguments, environ);
     posix_spawn_file_actions_destroy(&Actions);
+    posix_spawnattr_destroy(&Attributes);
     close(In[0]);
     close(Out[1]);
     if (Error != 0) {
@@ -637,7 +646,6 @@ bool SpawnClient(const std::string& Command, int& FromClient) {
         errno = Error;
         return false;
     }
-    signal(SIGPIPE, SIG_IGN); // a client that quits must not end the run
     std::lock_guard Guard(ClientLock);
     ClientPid = Pid;
     ToClient = In[1];

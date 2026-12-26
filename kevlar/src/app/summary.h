@@ -19,6 +19,7 @@ enum ExitCode {
     kExitProblems = 4,     // with --strict: there are problems
     kExitIncomplete = 5,   // an output is missing or not complete
 };
+constexpr int kExitSignal = 128; // and the signal that ended the run
 
 namespace Summary {
 

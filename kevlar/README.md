@@ -26,19 +26,20 @@ build/kevlar --modules modules lower.sys upper.sys     # in this order, as at bo
 ```
 
 A run ends when `DriverEntry` returned, all threads ended and no timer is pending; with programs, when all of these
-ended; or at `--timeout`. The first Ctrl-C (or `SIGTERM`) ends it with all its outputs, the second one at once.
+ended; or at `--timeout`. The first Ctrl-C (or `SIGTERM`) ends it with all its outputs too, the second one at once.
 
 The log ends with a list of *problems*: what did not go as it was asked for, such as a scenario step that failed or a
 program that crashed. They do not change the exit code, unless `--strict` is given.
 
 | Exit code | Meaning |
 | --- | --- |
-| 0 | every `DriverEntry` succeeded; also after a timeout or Ctrl-C |
+| 0 | every `DriverEntry` succeeded; also after a timeout |
 | 1 | the run could not start |
 | 2 | a `DriverEntry` failed or did not return |
 | 3 | KEVLAR crashed |
 | 4 | with `--strict`: there are problems |
 | 5 | an output is missing or incomplete, such as on a full disk |
+| 130, 143 | ended by Ctrl-C or `SIGTERM` |
 
 Exit codes of programs are in `summary.json`.
 

@@ -115,17 +115,63 @@ killed() {
 
 # The first signal ends a run with all its outputs.
 interrupted() {
-    expect 0 --json --client 'read ready; kill -INT $PPID; sleep 5' "$BIN/basic.sys"
-    has "$OUT/summary.json" '"end":"interrupted","exit_code":0' '"kind":"interrupted"' '"drivers":\[{' '"coverage":{"functions_run":[1-9]'
+    expect 130 --json --client 'read ready; kill -INT $PPID; sleep 5' "$BIN/basic.sys"
+    has "$OUT/summary.json" '"end":"interrupted","exit_code":130' '"kind":"interrupted"' '"drivers":\[{' '"coverage":{"functions_run":[1-9]'
     has "$OUT/coverage.json" '"role":"DriverEntry"'
     has "$OUT/events.jsonl" '"kind":"call"'
     has "$OUT.log" 'The run ended: interrupted' 'Output is in'
+    expect 143 --client 'read ready; kill -TERM $PPID; sleep 5' "$BIN/basic.sys"
+}
+
+# A signal during the start, which waits for the scenario here: nothing runs.
+interrupted_early() {
+    rm -f "$OUT.pipe"
+    mkfifo "$OUT.pipe"
+    "$KEVLAR" --modules "$MODULES" --out "$OUT" --timeout 30 --scenario "$OUT.pipe" "$BIN/basic.sys" >"$OUT.log" 2>&1 &
+    { kill -TERM $! && echo '0 close x'; } >"$OUT.pipe" # opened once kevlar does
+    wait $!
+    status=$?
+    rm "$OUT.pipe"
+    [ $status = 143 ] || fail "kevlar exited with $status"
+    has "$OUT/summary.json" '"end":"interrupted","exit_code":143' '"kind":"interrupted","text":"[^"]*signal 15 before anything ran"'
+    ! grep -q '"step"' "$OUT/summary.json" || fail "a step ran"
+}
+
+# One when the run is at its end already changes nothing. Another try if it was too late for that.
+interrupted_late() {
+    for try in 1 2 3 4 5 6 7 8 9 10; do
+        rm -f "$OUT.pipe"
+        mkfifo "$OUT.pipe"
+        "$KEVLAR" --modules "$MODULES" --out "$OUT" --timeout 30 --linger 0 "$BIN/basic.sys" >"$OUT.pipe" 2>"$OUT.errors" &
+        while read -r line; do
+            case $line in *'The driver is idle'*) kill -TERM $! ;; esac
+        done <"$OUT.pipe"
+        wait $!
+        status=$?
+        rm "$OUT.pipe"
+        ! grep -q 'ending the run' "$OUT.errors" || break
+    done
+    has "$OUT.errors" 'kevlar: ending the run'
+    [ $status = 0 ] || fail "kevlar exited with $status"
+    has "$OUT/summary.json" '"end":"idle","exit_code":0' '"problems":\[\]'
 }
 
 # The second one ends it at once. Both are sent while kevlar is stopped, as it could end before the second one otherwise.
 interrupted_twice() {
     expect "130 143" --client 'read ready; for signal in STOP INT TERM CONT; do kill -$signal $PPID; done' "$BIN/basic.sys"
     has "$OUT/summary.json" '"end":"running"'
+}
+
+# Whoever reads the log can stop.
+unread() {
+    {
+        "$KEVLAR" --modules "$MODULES" --out "$OUT" --linger 0 --client 'yes | head -n 1 >&2; sleep 0.2; echo close x' "$BIN/basic.sys" 2>"$OUT.errors"
+        echo $? >"$OUT.status"
+    } | head -n 1
+    has "$OUT.status" '^0$'
+    has "$OUT/summary.json" '"end":"idle","exit_code":0' '"kind":"client"'
+    has "$OUT/kevlar.log" 'Output is in'
+    [ "$(cat "$OUT.errors")" = y ] || fail "the client's programs do not end when nobody reads on"
 }
 
 crashed() {

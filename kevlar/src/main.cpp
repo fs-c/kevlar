@@ -71,6 +71,13 @@ static void OnStopSignal(int Signal) {
     errno = Reason;
 }
 
+// Before anything that can stop the run.
+static void CatchSignals() {
+    for (int Signal : { SIGINT, SIGTERM }) std::signal(Signal, OnStopSignal);
+    std::signal(SIGXFSZ, SIG_IGN); // a write that fails is reported
+    std::signal(SIGPIPE, SIG_IGN); // whoever reads the log, or is the client, may stop
+}
+
 static bool OpenLogs(const std::string& Directory, bool Json) {
     if (!Logger::OpenFile(Directory + "/kevlar.log") || !Logger::OpenThreadFiles(Directory + "/threads") ||
         (Json && !Events::Open(Directory + "/events.jsonl")))
@@ -170,6 +177,10 @@ static int64_t GuestMicroseconds() { return (GuestClock::InterruptTime() - LoadT
 // Runs the DriverEntry of each driver on one thread, as at boot, then waits until no guest thread
 // runs and no timer is due to start one, or for the timeout.
 static Summary::Result RunGuest(const Options& Options, std::vector<Scenario::Step> Scenario) {
+    if (int Signal = StopSignal) {
+        Problems::Report("interrupted", "the run was ended by signal " + std::to_string(Signal) + " before anything ran");
+        return { .End = "interrupted" };
+    }
     auto Start = Clock::now(), LastActive = Start;
     auto SecondsSince = [](Clock::time_point Since) { return std::chrono::duration<double>(Clock::now() - Since).count(); };
 
@@ -259,6 +270,7 @@ static void DumpImages(const std::string& Directory) {
 static int ExitCodeOf(const Options& Options, const Summary::Result& Result) {
     if (Result.End == "failed") return kExitSetupFailed;
     if (Problems::Any("output")) return kExitIncomplete;
+    if (Result.End == "interrupted") return kExitSignal + StopSignal;
     // The drivers of the command line have to start. Whoever starts another one hears of it.
     for (auto D : Drivers::All())
         if (D->Given && !D->Succeeded) return kExitDriverFailed;
@@ -282,6 +294,7 @@ static int ExitCodeOf(const Options& Options, const Summary::Result& Result) {
 }
 
 [[noreturn]] static void Run(const Options& Options) {
+    CatchSignals();
     std::string Error;
     auto [OutputDirectory, Prepared] = OutputFolder::Prepare(Options, Error);
     if (OutputDirectory.empty()) {
@@ -293,8 +306,6 @@ static int ExitCodeOf(const Options& Options, const Summary::Result& Result) {
         _exit(kExitSetupFailed);
     }
     for (int Signal : { SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGABRT }) std::signal(Signal, OnCrash);
-    for (int Signal : { SIGINT, SIGTERM }) std::signal(Signal, OnStopSignal);
-    std::signal(SIGXFSZ, SIG_IGN); // a write that fails is reported
     ApplyEngineOptions(Options, OutputDirectory);
 
     std::vector<Scenario::Step> Scenario;

@@ -158,7 +158,9 @@ static const std::vector<OptionSpec>& Specs() {
                 return !V.empty();
             } },
         { .Help = "When the run ends, and how" },
-        { "--timeout", "SECONDS", "stop after this time (default: 0, no limit)",
+        { "--timeout", "SECONDS",
+            "stop after this time (default: 0, no limit). For drivers and services that never end by themselves this is the usual end, so the exit "
+            "code stays 0",
             [](Options& O, const std::string& V) { return ParseCount(V, O.TimeoutSeconds); } },
         { "--linger", "SECONDS", "wait this long for new threads once the drivers are idle (default: 1)",
             [](Options& O, const std::string& V) { return ParseCount(V, O.LingerSeconds); } },
