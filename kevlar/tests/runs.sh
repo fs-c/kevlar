@@ -1,6 +1,6 @@
 #!/bin/sh
 # Runs of kevlar that end in other ways than by themselves, see kevlar_add_run_test() in CMakeLists.txt. The argument is one
-# of the functions below. From the environment: KEVLAR, PROVENANCE, MODULES, BIN with the test drivers and programs, and OUT, a
+# of the functions below. From the environment: KEVLAR, PROVENANCE, MODULES, BIN with the test drivers and programs, README, and OUT, a
 # directory for the outputs.
 
 fail() {
@@ -177,6 +177,23 @@ pointers() {
     expect 0 --program "$BIN/rounds.exe" --program-pointers "$OUT/pointers.tsv"
     has "$OUT.log" 'Filling 1 slots from' '--program-pointers: 3 lines of .* are no RVA in the program, tab and DLL!Function: 0x3008.Sleep'
     has "$OUT/summary.json" '"kind":"request","text":"--program-pointers: 3 lines'
+}
+
+# The examples for --scenario and --client work as they are in README.md: a block from its first line on.
+readme() {
+    mkdir -p "$OUT"
+    block() { awk -v first="$1" 'index($0, first) == 1 { on = 1 } /^```$/ { on = 0 } on' "$README"; }
+    block '# time  action' >"$OUT/example.scenario"
+    block '#!/bin/sh' >"$OUT/client.sh"
+    [ -s "$OUT/example.scenario" ] && [ -s "$OUT/client.sh" ] || fail "the examples are not in README.md"
+    expect 0 --strict --scenario "$OUT/example.scenario" "$BIN/example.sys"
+    has "$OUT.log" 'process-exit: 0 callbacks' '^.scenario. done'
+    has "$OUT/summary.json" '"step":"ioctl [^}]*"out":"33221100"'
+    ! grep '^\[scenario .*: status 0x[^0]' "$OUT.log" || fail "a request failed"
+
+    rm -rf "$OUT/vfs" "$OUT/vreg"
+    expect 0 --strict --client "sh $OUT/client.sh" "$BIN/example.sys"
+    has "$OUT/summary.json" '"step":"ioctl [^}]*"out":"33221100"' '"client":{[^}]*"exit_code":0}'
 }
 
 # trace STATUS ARGS...: runs kevlar-provenance with ARGS, its output goes to $OUT.trace.

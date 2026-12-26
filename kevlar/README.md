@@ -181,6 +181,7 @@ time in seconds after that (`+N`: after the previous step):
 
 ```
 # time  action         arguments
+0       process-start  service.exe pid=0x2000
 1       process-start  game.exe pid=0x1000 tid=0x1004 path="\Device\HarddiskVolume3\Games\game.exe"
 +0.5    image-load     0x1000 "\Device\HarddiskVolume3\Games\engine.dll" size=0x200000
 +0.5    handle-open    0x1000 by=0x2000 access=0x1fffff
@@ -222,8 +223,10 @@ line it writes (`print(..., flush=True)` in Python). The run goes on while its o
 ```sh
 #!/bin/sh
 read -r ready                                    # {"event":"driver_entry","returned":true,...}
-printf '%s\n' 'open \\.\Example by=0x2000'
+printf '%s\n' 'process-start service.exe pid=0x2000'
 read -r outcome                                  # {"event":"step","source":"client",...}
+printf '%s\n' 'open \\.\Example by=0x2000'
+read -r outcome
 printf '%s\n' 'ioctl \\.\Example 0x222004 in=00112233 out=0x100 by=0x2000'
 read -r outcome                                  # ... "out":"..." holds what the driver returned
 ```
