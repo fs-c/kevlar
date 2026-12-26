@@ -18,6 +18,7 @@
 
 import contextlib
 import fcntl
+import itertools
 import json
 import os
 from pathlib import Path
@@ -50,20 +51,25 @@ def summary_of(path):
     raise Unfit(f"{path / SUMMARY} is not from deobf go")
 
 
+def program_of(image):
+    return {"name": Path(image.path).name, "sha256": sha256(image.path)}
+
+
+def place_of(image, path=None):
+    """The directory for a program, which may not be there yet: the one that the user wants, path, else one of its own for each program of a name."""
+    program = program_of(image)
+    fits = lambda path: (there := summary_of(path)) is None or there["made"]["program"].get("sha256") == program["sha256"]
+    if path is not None and not fits(path):
+        raise Unfit(f"{path} is for another {summary_of(path)['made']['program'].get('name')} than {image.path}: take another directory")
+    others = (OUT / f"{program['name']}-{number}" for number in itertools.count(2))
+    return path or next(filter(fits, itertools.chain([OUT / program["name"]], others)))
+
+
 class Folder:
     """The directory for a program."""
 
     def __init__(self, image, argv, path=None):
-        """path: what the user wants, else one of its own for each program of that name."""
-        self.made = {"program": {"name": Path(image.path).name, "sha256": sha256(image.path)}, "argv": list(argv)}
-        name = self.made["program"]["name"]
-        fits = lambda path: (there := summary_of(path)) is None or there["made"]["program"].get("sha256") == self.made["program"]["sha256"]
-        if path is not None and not fits(path):
-            raise Unfit(f"{path} is for another {summary_of(path)['made']['program'].get('name')} than {image.path}: take another directory")
-        numbers = iter(range(2, 1000))
-        self.path = path or OUT / name
-        while path is None and not fits(self.path):
-            self.path = OUT / f"{name}-{next(numbers)}"
+        self.made, self.path = {"program": program_of(image), "argv": list(argv)}, place_of(image, path)
         self.path.mkdir(parents=True, exist_ok=True)
 
     @contextlib.contextmanager

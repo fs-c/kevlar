@@ -40,7 +40,7 @@ def commands_below(heading, rva):
 
 
 def test_from_a_program_to_a_text(driver, capsys):
-    assert commands_below("From a program to a text", driver) == {"go": cli.DONE, "status": cli.DONE}
+    assert commands_below("From a program to a text", driver) == {"survey": cli.DONE, "go": cli.DONE, "status": cli.DONE}
     assert "return rcx == 0x40000000 ? 7 : rcx + 3;" in Path(f"deobf-out/driver.sys/{driver}.c").read_text(encoding="utf-8")
     assert re.search(rf"^{driver} +complete ", capsys.readouterr().out, re.MULTILINE)
 

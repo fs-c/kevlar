@@ -32,7 +32,7 @@ A command is a module with the same name. The steps from a program to a text are
 
 | Part | Modules |
 | --- | --- |
-| All steps in one command, and what it writes | `go`, `turns`, `folder`, `status` |
+| All steps in one command, and what it writes | `survey`, `go`, `turns`, `folder`, `status` |
 | The program: bytes, instructions, imports, unwind data | `image` |
 | What is known of Windows | `prototypes`, `structs`, `named`, `headers` |
 | Running instructions with unknown values | `solver`, `termination`, `semantics`, `predicates` |

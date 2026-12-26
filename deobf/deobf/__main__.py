@@ -1,6 +1,7 @@
 """Usage: python -m deobf COMMAND [ARGS...]
 
 From a program to its functions in C:
+  survey       list the functions, those first that are worth reading first, and which a protector changed
   go           write functions as C, and check them: takes the steps below, as long as they find more
   status       what go has written: a table
 
@@ -36,7 +37,7 @@ from pathlib import Path
 
 from . import cli, progress, stopping, store
 
-COMMANDS = ("go", "status", "resolve", "points", "likely", "feedback", "read", "check-read", "check-jumps", "lift", "check-lift", "check-frame", "frame-claims", "origins", "trace", "cache")
+COMMANDS = ("survey", "go", "status", "resolve", "points", "likely", "feedback", "read", "check-read", "check-jumps", "lift", "check-lift", "check-frame", "frame-claims", "origins", "trace", "cache")
 
 NO_CACHE = "--no-cache"
 

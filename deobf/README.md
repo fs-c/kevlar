@@ -50,9 +50,13 @@ The input is any x64 PE file: a driver, a program or a DLL. A function is given 
 (`driver.sys+0x1400`), or by the name of an export.
 
 ```sh
+deobf survey driver.sys
 deobf go --jobs 4 driver.sys 0x1400
 deobf status
 ```
+
+`survey` lists the functions, and says which of them a protector changed. That is a rule of thumb, and takes seconds.
+With `--run DIR`, it knows from a run of KEVLAR what Windows calls, such as dispatch routines, and lists that first.
 
 `go` writes the function as C-like code, and compares runs of that with runs of the code. It takes the
 [steps below](#the-steps) by turns until they find nothing more, and prints a line on each. At the end it says whether

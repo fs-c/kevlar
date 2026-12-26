@@ -11,8 +11,7 @@ from pathlib import Path
 
 from . import cli, folder
 
-TITLES = ("function", "state", "blocks", "open", "taken for granted", "checks", "age")
-RIGHT = {"blocks", "open"}  # columns of numbers
+TITLES, RIGHT = ("function", "state", "blocks", "open", "taken for granted", "checks", "age"), {"blocks", "open"}  # RIGHT: columns of numbers
 
 
 def age(seconds):
@@ -38,10 +37,11 @@ def row(rva, record, now):
             ", ".join(f"{n} {basis}" for basis, n in record.get("rests_on", {}).items()) or "-", checked(record), age(now - record["ended_at"] / 1e9) if "ended_at" in record else "")
 
 
-def table(rows):
-    """Lines with columns as wide as they need."""
+def table(titles, rows, right=()):
+    """Lines with columns as wide as they need, those with some titles to the right."""
+    rows = [titles, *rows]
     widths = [max(map(len, column)) for column in zip(*rows)]
-    return ["  ".join(cell.rjust(width) if title in RIGHT else cell.ljust(width) for cell, width, title in zip(cells, widths, TITLES)).rstrip() for cells in rows]
+    return ["  ".join(cell.rjust(width) if title in right else cell.ljust(width) for cell, width, title in zip(cells, widths, titles)).rstrip() for cells in rows]
 
 
 def main(argv=None):
@@ -60,5 +60,5 @@ def main(argv=None):
     now = time.time()
     for number, (path, summary) in enumerate(found.items()):
         print("\n" * bool(number) + f"{path}, of {summary['made']['program']['name']}")
-        print("\n".join(table([TITLES, *(row(rva, record, now) for rva, record in summary["functions"].items())])))
+        print("\n".join(table(TITLES, (row(rva, record, now) for rva, record in summary["functions"].items()), RIGHT)))
     return cli.DONE
