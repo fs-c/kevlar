@@ -1,7 +1,9 @@
 #include "win32/handles.h"
 
+#include <algorithm>
 #include <chrono>
 #include <map>
+#include <set>
 #include <sys/syscall.h>
 #include <thread>
 #include <unistd.h>
@@ -217,21 +219,15 @@ DWORD WaitForMultipleObjects(DWORD Count, const HANDLE* Handles, BOOL All, DWORD
     }
     if (Objects.empty()) return WAIT_FAILED;
 
+    // Every lock once, also if an object is there twice, and in the same order for all threads.
+    std::set<std::shared_ptr<HandleObject>> Distinct(Objects.begin(), Objects.end());
+
     auto Deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(Ms);
     for (;;) {
         if (All) {
-            // Take every lock without deadlocking, then test and consume atomically.
             std::vector<std::unique_lock<std::mutex>> Guards;
-            bool Ready = true;
-            for (auto& Object : Objects) {
-                std::unique_lock Guard(Object->Lock, std::try_to_lock);
-                if (!Guard || !IsReady(*Object)) {
-                    Ready = false;
-                    break;
-                }
-                Guards.push_back(std::move(Guard));
-            }
-            if (Ready) {
+            for (auto& Object : Distinct) Guards.emplace_back(Object->Lock);
+            if (std::all_of(Distinct.begin(), Distinct.end(), [](auto& Object) { return IsReady(*Object); })) {
                 bool Abandoned = false;
                 for (auto& Object : Objects) Abandoned |= Consume(*Object);
                 return Abandoned ? WAIT_ABANDONED : WAIT_OBJECT_0;

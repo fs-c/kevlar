@@ -26,6 +26,10 @@ static void h_KeInitializeEvent(_KEVENT* Event, _EVENT_TYPE Type, BOOLEAN State)
     Logger::Log("{GRY}\tKeInitializeEvent: 0x%llx %s state=%u{RESET}\n", Event, ManualReset ? "notification" : "synchronization", State);
 }
 
+// Held while a thread looks at the signals of objects and takes them, so that one is for one thread
+// only, and while an event changes in its header and on the host.
+static std::mutex SignalLock;
+
 // Programs that share an event change only the host's.
 static LONG h_KeReadStateEvent(_KEVENT* Event) {
     if (auto Host = FindHandle((HANDLE)HandleManager::GetHandle((uintptr_t)Event))) return Host->Signaled;
@@ -34,6 +38,7 @@ static LONG h_KeReadStateEvent(_KEVENT* Event) {
 }
 
 static LONG ChangeEvent(_KEVENT* Event, bool Set) {
+    std::lock_guard Guard(SignalLock);
     LONG PreviousState = h_KeReadStateEvent(Event);
     if (auto HostEvent = UcPtr(Event)) HostEvent->Header.SignalState = Set;
     if (auto Handle = (HANDLE)HandleManager::GetHandle((uintptr_t)Event)) Set ? SetEvent(Handle) : ResetEvent(Handle);
@@ -82,19 +87,23 @@ static NTSTATUS Wait(const char* Api, std::span<const PVOID> Objects, bool All, 
         auto Header = (volatile _DISPATCHER_HEADER*)UcPtr(Objects[I]);
         return !Header || Header->SignalState > 0;
     };
-    // The result of the wait if it is over; this takes the signal of host objects.
+    // The result of the wait if it is over; this takes the signals.
     auto PollAll = [&]() -> std::optional<NTSTATUS> {
         for (size_t I = 0; I < Hosts.size(); I++)
             if (!Hosts[I] && !HeaderSignaled(I)) return std::nullopt;
         DWORD Result = Known.empty() ? WAIT_OBJECT_0 : WaitForMultipleObjects((DWORD)Known.size(), Known.data(), TRUE, 0);
         if (Result == WAIT_TIMEOUT) return std::nullopt;
-        return Result == WAIT_FAILED ? STATUS_INVALID_HANDLE : STATUS_SUCCESS;
+        if (Result == WAIT_FAILED) return STATUS_INVALID_HANDLE;
+        for (PVOID Object : Objects) ConsumeSignal(Object);
+        return STATUS_SUCCESS;
     };
     auto PollAny = [&]() -> std::optional<NTSTATUS> {
         for (size_t I = 0; I < Hosts.size(); I++) {
             DWORD Result = Hosts[I] ? WaitForSingleObject(Hosts[I], 0) : HeaderSignaled(I) ? WAIT_OBJECT_0 : WAIT_TIMEOUT;
             if (Result == WAIT_FAILED) return STATUS_INVALID_HANDLE;
-            if (Result != WAIT_TIMEOUT) return (NTSTATUS)(Result - WAIT_OBJECT_0 + I); // STATUS_WAIT_0 or STATUS_ABANDONED_WAIT_0
+            if (Result == WAIT_TIMEOUT) continue;
+            ConsumeSignal(Objects[I]);
+            return (NTSTATUS)(Result - WAIT_OBJECT_0 + I); // STATUS_WAIT_0 or STATUS_ABANDONED_WAIT_0
         }
         return std::nullopt;
     };
@@ -103,9 +112,12 @@ static NTSTATUS Wait(const char* Api, std::span<const PVOID> Objects, bool All, 
     auto Start = std::chrono::steady_clock::now(), NextReport = Start + kReportInterval;
     std::optional<NTSTATUS> Status;
     GuestClock::WaitUntil(GuestClock::Deadline(UcPtr(Timeout)), [&](DWORD Ms) {
-        Status = All ? PollAll() : PollAny();
-        if (Status) return true;
         if (Ms) Sleep(Ms);
+        {
+            std::lock_guard Guard(SignalLock);
+            Status = All ? PollAll() : PollAny();
+        }
+        if (Status) return true;
         if (std::chrono::steady_clock::now() >= NextReport) {
             NextReport += kReportInterval;
             auto Seconds = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - Start).count();
@@ -113,8 +125,6 @@ static NTSTATUS Wait(const char* Api, std::span<const PVOID> Objects, bool All, 
         }
         return false;
     });
-    for (size_t I = 0; Status && I < Objects.size(); I++)
-        if (All ? *Status == STATUS_SUCCESS : *Status == (NTSTATUS)I) ConsumeSignal(Objects[I]);
     for (size_t I = 0; I < Objects.size(); I++) {
         auto Header = Hosts[I] ? nullptr : (_DISPATCHER_HEADER*)UcPtr(Objects[I]);
         if (Header)

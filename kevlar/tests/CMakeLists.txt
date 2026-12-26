@@ -69,7 +69,7 @@ function(kevlar_add_driver_test test driver)
   set_tests_properties(driver.${test} PROPERTIES TIMEOUT 60)
 endfunction()
 
-foreach(Driver basic threads exceptions status imports system pci memory objects minifilter devices probes locks watch processes guards gate keeper bell silent callers example)
+foreach(Driver basic threads exceptions status imports system pci memory objects minifilter devices probes locks waits watch processes guards gate keeper bell silent callers example)
   kevlar_add_driver(${Driver})
 endforeach()
 kevlar_add_driver(minifilter_quiet SOURCE minifilter DEFINES MINIFILTER_NO_OWN_IO)
@@ -94,6 +94,8 @@ kevlar_add_driver_test(process basic ARGS --process game.exe:4096:4100 OUTPUT "g
 kevlar_add_driver_test(threads threads OUTPUT "idle, 3 threads finished.*unimplemented +ZwClose of an unknown handle")
 # Locks of threads that run in parallel.
 kevlar_add_driver_test(locks locks OUTPUT "locks: all checks passed")
+# Several threads wait for one object.
+kevlar_add_driver_test(waits waits OUTPUT "waits: all checks passed" NOT_OUTPUT "unimplemented")
 # A bad pointer given to a function raises an exception in its caller; outside any handler, the call has no effect.
 kevlar_add_driver_test(exceptions exceptions OUTPUT "invented +bad pointer given to RtlInitUnicodeString: 0xffff900012345000")
 kevlar_add_driver_test(no_seh exceptions ARGS --no-seh EXIT_CODE 2 OUTPUT "DriverEntry did not return")
