@@ -83,6 +83,25 @@ declare void @g()
     assert blocks.homes == {"%v": "no"} and blocks.ends["entry"].args == ("%a", "1", "-2")
 
 
+def test_a_block_that_is_a_loop():
+    lines = """entry:
+  br i1 true, label %a, label %b
+a:
+  %n = phi i64 [ 4, %entry ], [ %less, %a ]
+  %less = add i64 %n, -1
+  %more = icmp ne i64 %less, 0
+  br i1 %more, label %a, label %b
+b:
+  store i64 1, ptr @ram, align 1
+  br i1 %x, label %c, label %c
+c:
+  ret void""".splitlines()
+    blocks = ir.Blocks(lines)
+    assert blocks.loop("a") == blocks.branch("a") == ir.parse(lines[6]) and not blocks.branch("entry") and not blocks.branch("b") and not blocks.loop("c")
+    assert (blocks.at["%n"], blocks.first["a"], blocks.last["a"], blocks.first["b"]) == (3, 4, 6, 8) and blocks.outside("a") == [0, 1, 7, 8, 9, 10, 11]
+    assert ir.merge("%n", "i64", ir.parse(lines[3]).ways) == lines[3]
+
+
 @pytest.mark.parametrize("text, wanted", [("@ram", ("@ram", 0)), ("getelementptr inbounds nuw (i8, ptr @ram, i64 -8)", ("@ram", -8)), ("%p", None), ("null", None)])
 def test_a_place_in_a_global(text, wanted):
     assert ir.folded(text) == wanted

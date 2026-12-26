@@ -20,6 +20,7 @@ DIVISIONS = ("udiv", "sdiv", "urem", "srem")
 CASTS = ("zext", "sext", "trunc")
 VALUES = ("fshl", "fshr", "umin", "umax", "smin", "smax", "usub.sat", "uadd.sat")  # calls of @llvm. functions that are operations here
 KNOWN = {*BINARY, *CASTS, "icmp", "select", *VALUES}  # what node() knows
+ACTS = ("load", "store", "call", "invoke", "fence", "atomicrmw", "cmpxchg")
 CONSTANTS = {"true": 1, "false": 0, "null": 0, "undef": 0, "poison": 0}  # the last two may be any number
 
 NAME = r"%[\w.$-]+"
@@ -51,6 +52,9 @@ class Instruction(NamedTuple):
     bits: int = 0  # of type, 0 if that is no integer
     wide: int = 0  # of the operands
 
+    def __bool__(self):
+        return self.op != ""
+
     @property
     def ways(self):
         """[(value, the block that it comes from)] of a phi."""
@@ -60,6 +64,11 @@ class Instruction(NamedTuple):
     def uses(self):
         """The values that it is of, in the order of the text."""
         return used(self.text)
+
+    @property
+    def acts(self):
+        """Whether it does more than to give a value of its operands: it is of memory, or calls something."""
+        return self.op in ACTS
 
     @property
     def known(self):
@@ -239,6 +248,11 @@ def used(text):
     return USED.findall(text.split(" = ", 1)[-1])
 
 
+def merge(v, t, ways):
+    """The line of a phi, of [(value, the block that it comes from)]."""
+    return f"  {v} = phi {t} " + ", ".join(f"[ {w}, %{b} ]" for w, b in ways)
+
+
 def renamed(text, names):
     """A text with other values in place of some, {value: another or a number}."""
     return re.sub(NAME, lambda m: names.get(m[0], m[0]), text)
@@ -277,20 +291,37 @@ class Blocks:
     """The blocks of a function: where they are and where they lead to."""
 
     def __init__(self, lines):
-        self.lines, self.ends, self.homes = {}, {}, {}  # {block: numbers of its lines}, {block: its last Instruction}, {value: block}
+        self.lines, self.ends, self.homes, self.at = {}, {}, {}, {}  # {block: numbers of its lines}, {block: its last Instruction}, {value: block}, {value: number of its line}
+        self.first, self.last = {}, {}  # {block: number of its first line after the phis}, {block: that of its end}
         self.after, self.before = {}, collections.defaultdict(list)  # {block: those that it goes to}, {block: those that go to it}
         for number, (block, line) in enumerate(placed(lines)):
             if line.startswith(("define", "}")):
                 continue
             self.lines.setdefault(block, []).append(number)
-            if (e := parse(line)).name:
-                self.homes[e.name] = block
-            elif e.op:
-                self.ends[block] = e
+            if (e := parse(line)) and e.op != "phi":
+                self.first.setdefault(block, number)
+            if e.name:
+                self.homes[e.name], self.at[e.name] = block, number
+            elif e:
+                self.ends[block], self.last[block] = e, number
         for block in self.lines:
             self.after[block] = list(dict.fromkeys(self.ends.get(block, NOTHING).blocks))
             for to in self.after[block]:
                 self.before[to].append(block)
+
+    def branch(self, block):
+        """The end of a block that goes to one of two others by a value, else NOTHING."""
+        e = self.ends.get(block, NOTHING)
+        return e if e.op == "br" and e.args and e.args[0].startswith("%") and e.blocks[0] != e.blocks[1] else NOTHING
+
+    def loop(self, block):
+        """The same of a block that is a loop: one of the two is itself."""
+        e = self.branch(block)
+        return e if block in e.blocks else NOTHING
+
+    def outside(self, block):
+        """The numbers of the lines of all other blocks."""
+        return [n for other, numbers in self.lines.items() if other != block for n in numbers]
 
 
 # Expressions
