@@ -80,21 +80,21 @@ struct HandlerState {
     std::atomic<uint64_t> Address = 0;          // of the innermost function that the guest called, 0 if it runs code of its own
     std::atomic<const char*> Service = nullptr; // or the system service
     std::vector<GuestCall> CallList() {
-        std::lock_guard Guard(Lock);
-        return Calls;
+        std::lock_guard Guard(Lock_);
+        return Calls_;
     }
     void Enter(const GuestCall& Call) {
-        std::lock_guard Guard(Lock);
-        Calls.push_back(Call);
+        std::lock_guard Guard(Lock_);
+        Calls_.push_back(Call);
     }
     void Leave() {
-        std::lock_guard Guard(Lock);
-        Calls.pop_back();
+        std::lock_guard Guard(Lock_);
+        Calls_.pop_back();
     }
 
 private:
-    std::mutex Lock; // other threads look at it, see StackWalk
-    std::vector<GuestCall> Calls;
+    std::mutex Lock_; // other threads look at it, see StackWalk
+    std::vector<GuestCall> Calls_;
 };
 
 namespace UnicornEmu {

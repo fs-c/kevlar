@@ -15,7 +15,7 @@
 
 struct _ETHREAD;
 namespace User {
-struct Process;
+struct Process; // NOLINT(bugprone-forward-declaration-namespace): user/process.h has it
 }
 
 #define THREAD_STACK_SIZE_UC 0x40000ULL

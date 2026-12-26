@@ -226,7 +226,7 @@ static uint64_t Extend(uint64_t Value, Provider::Signature::Narrow Type) {
 
 static uint64_t CallHandler(
     uint64_t Address, const char* Name, PVOID HostFunc, const Provider::Signature& Info, const uint64_t* Args, uint64_t Caller) {
-    [[maybe_unused]] static thread_local const bool Known = (GuestClock::NameHandlerBy(HandlerName), true);
+    [[maybe_unused]] static thread_local const bool kKnown = (GuestClock::NameHandlerBy(HandlerName), true);
     auto OuterHandler = HandlerName.load();
     auto OuterCaller = HandlerCaller;
     HandlerName = Name;
