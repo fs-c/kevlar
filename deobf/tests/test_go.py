@@ -127,6 +127,22 @@ def test_a_step_that_fails_leaves_what_the_others_found(program, monkeypatch, ca
     assert said.err.count("Traceback") == 1 and " points: failed: KeyError: 'x'" in said.out
 
 
+def test_what_cannot_be_written_is_said(program, monkeypatch, capsys):
+    """With a full disk it was complete, and the file of an earlier step was there."""
+    p, save = program(function("f", HASHED)), JumpsFile.save
+
+    def full(file, path):
+        if file.presumed:
+            raise OSError(28, "No space left on device", str(path))
+        save(file, path)
+
+    monkeypatch.setattr(JumpsFile, "save", full)
+    code, found, out = goes(p)
+    one, there = found[hex(p.symbols["f"])], JumpsFile.load(out / f"{p.symbols['f']:#x}.json", p.image)
+    assert code == cli.INCOMPLETE and one["state"] == "incomplete" and one["why"] == [f"points failed: OSError: [Errno 28] No space left on device: '{out}/{one['jumps']}'"]
+    assert not there.presumed and not one["rests_on"] and one["blocks"] == len(there.ways(p.symbols["f"])) == 3 and "Traceback" not in capsys.readouterr().err
+
+
 def test_a_text_that_fails_after_ctrl_c(program, monkeypatch, capfd):
     """It said that reading takes longer, and named the text of an earlier call as if it were of what is known now."""
     p = program(function("f", HASHED))

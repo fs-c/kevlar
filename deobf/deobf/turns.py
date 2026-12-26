@@ -20,11 +20,13 @@ class Best:
         self.known = None if file is None else worth(file)
 
     def take(self, file):
-        """Takes a file if more is known in it. Steps go on with the one that they give, so this has a copy."""
+        """Takes a file if more is known in it. Steps go on with the one that they give, so this has a copy. Where it cannot be written, that raises,
+        and it is not taken: what comes after would seem to rest on a file that is not there."""
         known = self.worth(file)
         if self.known is None or known > self.known:
-            self.file, self.known = file.copy(), known
-            self.keep(self.file)
+            taken = file.copy()
+            self.keep(taken)
+            self.file, self.known = taken, known
 
 
 def take(best, steps, tell):

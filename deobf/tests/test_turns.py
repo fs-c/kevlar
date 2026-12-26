@@ -71,6 +71,21 @@ def test_one_that_is_always_stopped_and_finds_nothing_does_not_go_on_for_ever():
     assert run(step, finds(), file=(1,))[0] == (1,) and step.again == [*range(turns.AGAIN + 1)]
 
 
+def test_a_file_that_cannot_be_written_is_not_taken():
+    """The next turn went on from it, found nothing more, and forgot that this had failed: the file on the disk was an older one."""
+    written = []
+
+    def keep(file):
+        if file == (2,):
+            raise OSError("the disk is full")
+        written.append(file)
+
+    first, second = finds((1,)), finds((2,))
+    best = turns.Best(tuple, keep)
+    failed = turns.take(best, {"first": first, "second": second}, lambda *_: None)
+    assert best.file == (1,) and written == [(1,)] and best.known == (1,) and [*failed] == ["second"] and first.had == [None] and second.had == [(1,)]
+
+
 def test_a_file_in_which_less_is_known_is_not_taken():
     """As that of a step which was stopped before it had looked at all again."""
     file, written, said, _ = run(finds((5, 5), (6, 0)), finds((5, 4)))
