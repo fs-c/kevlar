@@ -540,16 +540,16 @@ two:
 {loads[1]}  br label %three
 three:
 {target}  %a = phi i64 [ %rdx, %one ], [ %r8, %two ]
-{f"  %t = load i64, ptr %p, align 1{chr(10)}" if sunk else ""}  %r = tail call i64 (...) @call_pointer(i64 %t, i64 77, i64 %a, i64 %r9)
+{f"  %t = load i64, ptr %p, align 1{chr(10)}" if sunk else ""}  %r = tail call i64 (...) @call_pointer(i64 %t, i64 77, i64 %a, i64 %r9, ptr captures(none) getelementptr (i8, ptr @arguments, i64 32))
   br label %four
 four:
   %out = phi i64 [ %r, %three ]"""
     ir = 'source_filename = "x"\n@ram = external global [0 x i8]\ndeclare i64 @call_pointer(...)\n' + FUNCTION.format(body)
     assert calls.apart(ir, "sub_1000", {4096: ("First", 1)}) == (ir, 0)  # one of them not known
-    out, changed = calls.apart(ir, "sub_1000", {4096: ("First", 1), 8192: ("Second", None)})
+    out, changed = calls.apart(ir, "sub_1000", {4096: ("First", 1), 8192: ("Second", 3)})
     assert changed == 1
     text = plugin.optimize(out, outline=False)
-    assert "call_pointer(i64" not in text and "@First(i64 %rdx)" in text and "@Second(i64 %r8, i64 %r9)" in text
+    assert "call_pointer(i64" not in text and "@First(i64 %rdx)" in text and re.search(r"@Second\(i64 %r8, i64 %r9, ptr [^@]*@arguments, i64 32\)\)", text)
 
 
 def test_comparison_of_a_hash_that_always_holds():

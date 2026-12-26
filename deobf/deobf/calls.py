@@ -7,6 +7,7 @@ moves these to the ways that they are of.
 
 import re
 
+from .ir import split_call
 from .locals import DEFINITION, SERIAL, split_function
 
 CALL = re.compile(r"\s+(%[\w.$-]+) = (?:tail )?call i64 \(\.\.\.\) @call_pointer\(i64 (%[\w.$-]+), i64 \d+(?:, )?(.*)\)( #\d+)?$")
@@ -68,7 +69,7 @@ def apart(ir, name, callees):
         if which is None or not 2 <= len(targets.found) <= MOST:
             continue
         end, new, last = f"{block}.z{tag}", [], len(targets.found) - 1
-        given = m[3].split(", ") if m[3] else []
+        given = split_call(line)[1][2:]
         for k, (callee, arity) in enumerate(targets.found):
             if k < last:
                 new += [f"  %is{tag}.{k} = icmp eq i32 {which}, {k}", f"  br i1 %is{tag}.{k}, label %{block}.c{tag}.{k}, label %{block}.n{tag}.{k}", f"{block}.c{tag}.{k}:"]
