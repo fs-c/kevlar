@@ -27,7 +27,7 @@ NAME = r"%[\w.$-]+"
 TYPE = r"(?:<[^>]*>|\[[^\]]*\]|\{[^}]*\}|\w+)"
 FLAG = r"(?:nuw|nsw|exact|disjoint|nneg|samesign|inbounds|nusw|volatile|atomic|noundef|range\([^)]*\)) "
 LABEL = re.compile(r"([\w.$-]+):")
-LINE = re.compile(rf"\s+(?:({NAME}) = )?((?:tail |musttail |notail )?([a-z]\w*)(?: ((?:{FLAG})*)(.*?))?)(?:, !.*)?$", re.S)
+LINE = re.compile(rf"\s+(?:({NAME}) = )?((?:tail |musttail |notail )?([a-z]\w*)(?: ((?:{FLAG})*)(.*?))?)(?:, !.*)?$")
 COMMA = re.compile(r", (?![^()<>{}\[\]]*[)>}\]])")  # one that is not inside of brackets
 EXPRESSION = r"(?:getelementptr|ptrtoint|inttoptr|bitcast|trunc|add|sub|xor|splat)\b.*\)"
 TYPED = re.compile(rf"({TYPE})(?: \w+(?:\([^)]*\))?)*? ([^\s()<>{{}}\[\]]+|{EXPRESSION}|<.*>|\{{.*\}}|\[.*\])$")
@@ -66,6 +66,11 @@ class Instruction(NamedTuple):
         return used(self.text)
 
     @property
+    def plain(self):
+        """Its text without flags, which are true of its own operands only."""
+        return self.text.replace(f" {' '.join(self.flags)} ", " ", 1) if self.flags else self.text
+
+    @property
     def acts(self):
         """Whether it does more than to give a value of its operands: it is of memory, or calls something."""
         return self.op in ACTS
@@ -97,7 +102,7 @@ def definitions(lines):
 
 @functools.lru_cache(2**17)
 def parse(line):
-    """The Instruction of a line, NOTHING for a line that has none."""
+    """The Instruction of a line, NOTHING where there is none, or a step has put several."""
     m = LINE.match(line)
     if not m:
         return NOTHING
@@ -291,19 +296,23 @@ class Blocks:
     """The blocks of a function: where they are and where they lead to."""
 
     def __init__(self, lines):
-        self.lines, self.ends, self.homes, self.at = {}, {}, {}, {}  # {block: numbers of its lines}, {block: its last Instruction}, {value: block}, {value: number of its line}
+        self.lines, self.code = {}, {}  # {block: numbers of its lines}, {block: its Instructions}
+        self.homes, self.at = {}, {}  # {value: block}, {value: number of its line}
         self.first, self.last = {}, {}  # {block: number of its first line after the phis}, {block: that of its end}
-        self.after, self.before = {}, collections.defaultdict(list)  # {block: those that it goes to}, {block: those that go to it}
+        self.ends, self.after, self.before = {}, {}, collections.defaultdict(list)  # {block: its last Instruction}, {block: those that it goes to}, {block: those that go to it}
         for number, (block, line) in enumerate(placed(lines)):
             if line.startswith(("define", "}")):
                 continue
             self.lines.setdefault(block, []).append(number)
-            if (e := parse(line)) and e.op != "phi":
+            code = self.code.setdefault(block, [])
+            if not (e := parse(line)):
+                continue
+            code.append(e)
+            self.last[block], self.ends[block] = number, e
+            if e.op != "phi":
                 self.first.setdefault(block, number)
             if e.name:
                 self.homes[e.name], self.at[e.name] = block, number
-            elif e:
-                self.ends[block], self.last[block] = e, number
         for block in self.lines:
             self.after[block] = list(dict.fromkeys(self.ends.get(block, NOTHING).blocks))
             for to in self.after[block]:

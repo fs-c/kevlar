@@ -37,7 +37,7 @@ def test_a_line_is_taken_apart(text):
     assert LINES[text] == {k: getattr(e, k) for k in LINES[text]}
 
 
-@pytest.mark.parametrize("line", ["entry:", "", "}", "define i64 @f(i64 %a) {", "one:  ; preds = %two"])
+@pytest.mark.parametrize("line", ["entry:", "", "}", "define i64 @f(i64 %a) {", "one:  ; preds = %two", "  %a = add i64 %b, 1\n  br label %one"])
 def test_a_line_without_an_instruction(line):
     assert ir.parse(line) == ir.NOTHING
 

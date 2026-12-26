@@ -12,14 +12,10 @@ What holds for all values tried is taken to be so.
 """
 
 import random
-import re
 
+from .ir import SERIAL, Blocks, is_number, merge, number, parse, renamed, split_function, used
 from .linear import Expressions, note, possible, to_signed
-from .locals import SERIAL, split_function
 
-NAME = r"%[\w.$-]+"
-EDGE = re.compile(rf"\s+br i1 ({NAME}), label %([\w.$-]+), label %([\w.$-]+)")
-PURE = re.compile(rf"\s+{NAME} = (add|sub|mul|and|or|xor|shl|lshr|ashr|icmp|select|zext|sext|trunc|(tail )?call i\d+ @llvm\.(fsh|u|s))")
 TRIED = 60  # sets of values
 ROUNDS = 130  # of a loop, at most
 MOST = 8  # values that a loop is of
@@ -29,16 +25,16 @@ LARGEST = 60  # lines
 class Loop:
     """A block that goes back to itself."""
 
-    def __init__(self, expressions, lines, numbers, block, edge):
-        self.expressions, self.block, self.stays = expressions, block, edge[2] == block
-        definitions = expressions.texts
-        self.inside = dict.fromkeys(m[1] for n in numbers if (m := re.match(rf"\s+({NAME}) = ", lines[n])))
-        self.phis = {v: {s: w for w, s in re.findall(r"\[ (.+?), %([\w.$-]+) \]", definitions[v])} for v in self.inside if re.match(r"phi i\d+ ", definitions[v])}
-        self.width = {v: int(re.match(r"phi i(\d+)", definitions[v])[1]) for v in self.phis}
+    def __init__(self, expressions, blocks, block):
+        edge, definitions = blocks.loop(block), expressions.definitions
+        self.expressions, self.block, self.stays = expressions, block, edge.blocks[0] == block
+        self.inside = [v for v, home in blocks.homes.items() if home == block]
+        self.phis = {v: {s: w for w, s in definitions[v].ways} for v in self.inside if definitions[v].op == "phi"}
+        self.width = {v: definitions[v].bits for v in self.phis}
         self.starts = {v: {str(k) for s, w in ways.items() if s != block for k in (w.startswith("%") and expressions.choices(w) or [w])} for v, ways in self.phis.items()}
-        self.fixed = {v: [int(k) % 2 ** self.width[v] for k in sorted(w)] for v, w in self.starts.items() if w and all(re.fullmatch(r"-?\d+", k) for k in w)}  # numbers that it starts as
+        self.fixed = {v: [number(k, self.width[v]) for k in sorted(w)] for v, w in self.starts.items() if w and all(map(is_number, w))}  # numbers that it starts as
         self.next = {v: ways.get(block) for v, ways in self.phis.items()}
-        self.test = edge[1]
+        self.test = edge.args[0]
         self.outside = []
 
     def run_from(self, roots):
@@ -70,25 +66,18 @@ class Loop:
 def in_one(ir, name):
     """The IR with loops of two blocks as ones of one: a block that tests, and one that only computes and goes back."""
     before, lines, after = split_function(ir, name)
-    blocks, label = {}, "entry"
-    for n, line in enumerate(lines):
-        label = m[1] if (m := re.match(r"([\w.$-]+):", line)) else label
-        blocks.setdefault(label, []).append(n)
-    goes = {b: [t for n in numbers for t in re.findall(r"label %([\w.$-]+)", lines[n])] for b, numbers in blocks.items()}
-    changed = 0
-    for block, numbers in blocks.items():
-        body = [n for n in numbers if lines[n].startswith("  ")]
-        froms = [b for b, to in goes.items() if block in to]
-        if goes[block] != froms or len(froms) != 1 or froms[0] == block or len(body) + len(blocks[froms[0]]) > LARGEST or not all(PURE.match(lines[n]) for n in body[:-1]) or goes[froms[0]].count(block) != 1:
+    blocks, changed = Blocks(lines), 0
+    for block, numbers in blocks.lines.items():
+        body, froms = blocks.code[block], blocks.before[block]
+        if len(froms) != 1 or list(blocks.ends[block].blocks) != froms or froms[0] == block or len(body) + len(blocks.lines[froms[0]]) > LARGEST or not all(e.known for e in body[:-1]):
             continue
         head = froms[0]
-        last = next((n for n in blocks[head] if EDGE.match(lines[n])), None)
-        if last is None or not any(re.match(rf"\s+{NAME} = phi ", lines[n]) for n in blocks[head]):
+        last, merges = blocks.last[head], [e for e in blocks.code[head] if e.op == "phi"]
+        if not blocks.branch(head) or not merges or not parse(lines[last]):  # which has another block in it already
             continue
-        for n in blocks[head]:
-            if re.match(rf"\s+{NAME} = phi ", lines[n]):
-                lines[n] = re.sub(rf", %{re.escape(block)} \]", f", %{head} ]", lines[n])
-        lines[last] = "\n".join([*(lines[n] for n in body[:-1]), re.sub(rf"label %{re.escape(block)}(?![\w.$-])", f"label %{head}", lines[last])])
+        for e in merges:
+            lines[blocks.at[e.name]] = merge(e.name, e.type, [(w, head if b == block else b) for w, b in e.ways])
+        lines[last] = "\n".join([*(f"  {e.name} = {e.text}" for e in body[:-1]), renamed(lines[last], {f"%{block}": f"%{head}"})])
         for n in numbers:
             lines[n] = ""
         changed += 1
@@ -108,48 +97,39 @@ def formulas_of(ir, name, sampled):
     """formulas() for the loops of one block."""
     before, lines, after = split_function(ir, name)
     expressions, tag, changed = Expressions(lines, lambda v: True), next(SERIAL), 0
-    blocks, label = {}, "entry"
-    for n, line in enumerate(lines):
-        label = m[1] if (m := re.match(r"([\w.$-]+):", line)) else label
-        blocks.setdefault(label, []).append(n)
-    for block, numbers in blocks.items():
-        last = next((n for n in numbers if EDGE.match(lines[n])), None)
-        edge = last and EDGE.match(lines[last])
-        if not edge or edge[2] == edge[3] or block not in (edge[2], edge[3]) or len(numbers) > LARGEST or any(re.search(r"\b(store|call|load|fence|cmpxchg|atomicrmw)\b", lines[n]) and "@llvm." not in lines[n] for n in numbers):
+    blocks = Blocks(lines)
+    for block, numbers in blocks.lines.items():
+        edge = blocks.loop(block)
+        if not edge or len(numbers) > LARGEST or any(e.acts or e.op == "phi" and not e.bits for e in blocks.code[block]):
             continue
-        loop = Loop(expressions, lines, numbers, block, edge)
-        after_it = [n for other, those in blocks.items() if other != block for n in those]
-        used = sorted({v for n in after_it for v in re.findall(NAME, lines[n])} & loop.inside.keys())
-        if not used or not loop.phis or any(re.search(r" = phi (?!i\d)", lines[n]) for n in numbers) or not (found := solve(loop, {v: low_bits(v, [lines[n] for n in after_it]) for v in used})):
+        loop, after_it = Loop(expressions, blocks, block), blocks.outside(block)
+        wanted = sorted({v for n in after_it for v in used(lines[n])} & set(loop.inside))
+        if not wanted or not loop.phis or not (found := solve(loop, {v: low_bits(v, [lines[n] for n in after_it]) for v in wanted})):
             continue
         note(sampled, "loops", block, "a formula for what it gives")
         added, names, was = [], {}, {}
-        first = next(n for n in numbers if re.match(rf"\s+{NAME} = phi ", lines[n]))
-        for number, v in enumerate(loop.phis):  # what they were at the start
-            was[v] = f"%was{tag}.{changed}.{number}"
+        for k, v in enumerate(loop.phis):  # what they were at the start
+            was[v] = f"%was{tag}.{changed}.{k}"
         needed = set()
         for v, how in found.items():
             names[v] = write(loop, how, f"%loop{tag}.{changed}.{len(names)}", was, added, needed, expressions.width_of(v))
-        ways = {v: ", ".join(f"[ {w if s != block else was[v]}, %{s} ]" for s, w in loop.phis[v].items()) for v in needed}
-        lines[first] = "".join(f"  {was[v]} = phi i{loop.width[v]} {ways[v]}\n" for v in sorted(needed)) + lines[first]
+        first = blocks.at[next(iter(loop.phis))]
+        lines[first] = "\n".join([*(merge(was[v], f"i{loop.width[v]}", [(w if s != block else was[v], s) for s, w in loop.phis[v].items()]) for v in sorted(needed)), lines[first]])
         for n in after_it:
-            for v, new in names.items():
-                lines[n] = re.sub(rf"{re.escape(v)}(?![\w.$-])", lambda m: new, lines[n])
-        lines[last] = "\n".join([*added, f"  br i1 true, label %{edge[3] if loop.stays else edge[2]}, label %{block}"])
+            lines[n] = renamed(lines[n], names)
+        lines[blocks.last[block]] = "\n".join([*added, f"  br i1 true, label %{edge.blocks[loop.stays]}, label %{block}"])
         changed += 1
     return before + "\n".join(lines) + "\n" + after, changed
 
 
 def low_bits(v, lines):
     """How many of the low bits of a value lines use, or None for all."""
-    most, v = 0, re.escape(v)
-    for line in lines:
-        if not re.search(rf"{v}(?![\w.$-])", line):
-            continue
-        if m := re.search(rf" = trunc (?:nuw |nsw )*i\d+ {v} to i(8|16|32)$", line):
-            most = max(most, int(m[1]))
-        elif (m := re.search(rf" = and i\d+ {v}, (\d+)$", line)) and int(m[1]) < 2**32:
-            most = max(most, 8 if int(m[1]) < 256 else 16 if int(m[1]) < 65536 else 32)
+    most = 0
+    for e in (parse(line) for line in lines if v in used(line)):
+        if e.op == "trunc" and e.bits in (8, 16, 32):
+            most = max(most, e.bits)
+        elif e.op == "and" and e.args[1].isdigit() and int(e.args[1]) < 2**32:
+            most = max(most, 8 if int(e.args[1]) < 256 else 16 if int(e.args[1]) < 65536 else 32)
         else:
             return None
     return most or None
@@ -162,7 +142,7 @@ def solve(loop, asked):
     roots = [*loop.next.values(), loop.test, *used]
     if any(v is None for v in loop.next.values()) or not (operations := loop.run_from(roots)) or len(loop.outside) + len(loop.phis) > MOST:
         return None
-    if any(re.match("icmp|select", loop.expressions.texts[v]) for v in loop.run_from([*roots[: len(loop.phis)], *used])):
+    if any(loop.expressions.definitions[v].op in ("icmp", "select") for v in loop.run_from([*roots[: len(loop.phis)], *used])):
         return None  # what it asks for may be too rare to show
     step, rng, count = loop.function(operations, roots), random.Random(1), len(loop.phis)
     may = {}
@@ -267,8 +247,8 @@ def write(loop, how, prefix, was, out, needed, n):
     if kind == "sum":
         bits, constant, factors = rest
         last = str(to_signed(constant % 2**bits, bits))
-        for number, (v, factor) in enumerate(factors.items()):
-            wide, part, p = loop.width.get(v) or loop.expressions.width_of(v), value(v), f"{prefix}.{number}"
+        for k, (v, factor) in enumerate(factors.items()):
+            wide, part, p = loop.width.get(v) or loop.expressions.width_of(v), value(v), f"{prefix}.{k}"
             if wide != bits:
                 out.append(f"  {p}.w = {'trunc' if wide > bits else 'zext'} i{wide} {part} to i{bits}")
                 part = f"{p}.w"
@@ -281,12 +261,12 @@ def write(loop, how, prefix, was, out, needed, n):
         return prefix
     y, bit, mask = rest
     old = value(y)
-    for side, number in (("set", -1), ("clear", 0)):
-        names = {y: str(number), bit: "-1"}
+    for side, start in (("set", "-1"), ("clear", "0")):
+        names = {y: start, bit: "-1"}
         for k, v in enumerate(loop.run_from([loop.next[y]])):
-            text = re.sub(NAME, lambda m: names.get(m[0], m[0]), loop.expressions.texts[v])
+            text = renamed(loop.expressions.definitions[v].plain, names)
             names[v] = f"{prefix}.{side}.{k}"
-            out.append(f"  {names[v]} = {re.sub(r', !.*', '', re.sub(r'\b(nuw|nsw|disjoint|exact|nneg|samesign) ', '', text))}")
+            out.append(f"  {names[v]} = {text}")
         out.append(f"  {prefix}.{side} = add i{n} {names.get(loop.next[y], loop.next[y])}, 0")
     signed = lambda k: to_signed(k % 2**n, n)
     out += [f"  {prefix}.old = and i{n} {old}, {prefix}.set", f"  {prefix}.not = xor i{n} {old}, -1", f"  {prefix}.new = and i{n} {prefix}.not, {prefix}.clear",

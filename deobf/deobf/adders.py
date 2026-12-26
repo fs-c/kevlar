@@ -109,7 +109,7 @@ def copies(ir, name):
             changed += 1
             replace(lines, outside, bit, str(to_signed(top, 64)))
             replace(lines, outside, ways[block], "0")
-            if not any(v in inside for n in outside for v in used(lines[n])) and not any(parse(lines[n]).acts for n in blocks.lines[block]):
+            if not any(v in inside for n in outside for v in used(lines[n])) and not any(e.acts for e in blocks.code[block]):
                 lines[last] = f"  br i1 true, label %{edge.blocks[edge.blocks[0] == block]}, label %{block}"  # one round will do
             lines[last] = "".join(added) + lines[last]
             break
@@ -224,7 +224,7 @@ def counted(ir, name):
     expressions, blocks, changed = Expressions(lines, lambda v: True), Blocks(lines), 0
     for block, numbers in blocks.lines.items():
         phis = {}  # {counter: (its start, what it is next)}
-        for e in (e for n in numbers if (e := parse(lines[n])).op == "phi" and e.bits):
+        for e in (e for e in blocks.code[block] if e.op == "phi" and e.bits):
             starts = {w for w in e.args if not w.startswith("%")}
             nexts = {w for w in e.args if w.startswith("%")}
             if len(starts) == len(nexts) == 1 and min(starts).isdigit():
@@ -277,13 +277,13 @@ def ran(ir, name):
     may take part, as in a mask that is made bit by bit: then it is one of two numbers."""
     before, lines, after = split_function(ir, name)
     expressions, blocks, changed = Expressions(lines, lambda v: True), Blocks(lines), 0
-    for block, numbers in blocks.lines.items():
+    for block, code in blocks.code.items():
         edge = blocks.loop(block)
-        if not edge or any(parse(lines[n]).acts for n in numbers):
+        if not edge or any(e.acts for e in code):
             continue
         inside, outside = [v for v, home in blocks.homes.items() if home == block], blocks.outside(block)
         after_it = sorted({v for n in outside for v in used(lines[n])} & set(inside))
-        taking_part = dict.fromkeys(v for n in numbers if parse(lines[n]).op != "phi" for v in used(lines[n]))
+        taking_part = dict.fromkeys(v for e in code if e.op != "phi" for v in e.uses)
         conditions = [v for v in taking_part if v not in inside and v in blocks.homes and expressions.width_of(v) == 1]
         for given in (None, *conditions):
             ends = [last_round(expressions, block, edge, inside, after_it, {given: value} if given else {}) for value in ((0, 1) if given else (0,))]
@@ -351,17 +351,15 @@ def unused(ir, name, sampled=None):
             exits = {to for b in loop for to in blocks.after[b]} - loop
             if "entry" in loop or len(exits) != 1 or any(blocks.ends[b].op != "br" for b in loop):
                 continue
-            if any(parse(lines[n]).acts for b in loop for n in blocks.lines[b]):
-                continue
-            if any(blocks.homes.get(v) in loop for b, numbers in blocks.lines.items() if b not in loop for n in numbers for v in used(lines[n])):
+            if any(e.acts for b in loop for e in blocks.code[b]) or any(blocks.homes.get(v) in loop for b in blocks.code if b not in loop for e in blocks.code[b] for v in e.uses):
                 continue
             to, moved = exits.pop(), {}
-            for n in blocks.lines[to]:
-                if (e := parse(lines[n])).op == "phi":
+            for e in blocks.code[to]:
+                if e.op == "phi":
                     own = {w for w, b in e.ways if b in loop}
                     if len(own) != 1:
                         break
-                    moved[n] = merge(e.name, e.type, [*((w, b) for w, b in e.ways if b not in loop), (own.pop(), head)])
+                    moved[blocks.at[e.name]] = merge(e.name, e.type, [*((w, b) for w, b in e.ways if b not in loop), (own.pop(), head)])
             else:
                 for n, line in moved.items():
                     lines[n] = line
@@ -457,7 +455,7 @@ def loop_start(expressions, lines, blocks, block, a, b, x):
             break
     else:
         return None
-    if any(parse(lines[n]).acts for n in blocks.lines[block]) or any(not own.isdisjoint(used(lines[n])) for n in blocks.outside(block)):
+    if any(e.acts for e in blocks.code[block]) or any(not own.isdisjoint(used(lines[n])) for n in blocks.outside(block)):
         return None
     return first, second, bool(twice)
 
