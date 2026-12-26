@@ -17,6 +17,8 @@ choices(): `x < 0 ? 0 : y` in place of the mask that a compiler makes of it.
 
 import collections
 import functools
+import itertools
+import math
 import random
 import re
 
@@ -95,7 +97,8 @@ def tests(ir, name, presumed, spare=()):
             presumed.setdefault(block, set()).update(found[1])
             changed += 1
         m = re.match(r"(\s+br i1 )(%\S+)(, .*)$", line)
-        if m and hashes.hashed(m[2], deep=True) and (junk := hashes.meaningless(m[2], deep=True)) and questions.isdisjoint(everywhere.order(m[2])[0]) and len(values := expressions.outcomes(m[2], set(expressions.order(m[2])[1]) - junk, itself=True)) == 1:
+        if m and hashes.hashed(m[2], deep=True) and (junk := hashes.meaningless(m[2], deep=True)) and questions.isdisjoint(everywhere.order(m[2])[0]) and len(values := expressions.outcomes(m[2], set(expressions.order(m[2])[1]) - junk, itself=True)) == 1 \
+                and not any(asks(everywhere, hashes, home, v) for v in everywhere.order(m[2])[0]):
             # What else is compared on the way counts with the values for which that holds: `field == (test of junk ? junk : 0)`.
             line = f"{m[1]}{'true' if values.pop() else 'false'}{m[3]}"
             presumed.setdefault(block, set()).update(junk)
@@ -108,6 +111,47 @@ def tests(ir, name, presumed, spare=()):
 
 CHOICES = 24  # of the ways into the merges that a test is of
 TRIES = 4  # values for each
+
+
+def asks(expressions, hashes, home, v):
+    """Whether a comparison is a question to be asked, although no values were found for which it holds: on some
+    way to it, what is left over cancels out, but for hashes that random values never fit, and the rest does not."""
+    m = re.match(r"icmp (?:samesign )?(?:eq|ne) i\d+ (\S+), (\S+)$", expressions.definitions.get(v, ""))
+    if not m:
+        return False
+    phis = collections.defaultdict(dict)  # {block: {phi: {where it comes from: what it is}}}
+    for i in expressions.order(v)[1]:
+        if i in home:
+            phis[home[i]][i] = {source: w for w, source in re.findall(r"\[ (.+?), %([\w.$-]+) \]", hashes.definitions[i])}
+    rng, sources = random.Random(1), [sorted(next(iter(ways.values()))) for ways in phis.values()]
+    every = itertools.product(*sources) if math.prod(map(len, sources)) <= CHOICES else (tuple(map(rng.choice, sources)) for _ in range(CHOICES))
+    for way in {(), *every}:
+        taken = {i: ways[source] for those, source in zip(phis.values(), way) for i, ways in those.items()}
+        with expressions.assume({**expressions.taken, **taken}):
+            if not expressions.circular(v) and only_the_rest(expressions, hashes, v, m[1], m[2], rng):
+                return True
+    return False
+
+
+def only_the_rest(expressions, hashes, v, a, b, rng):
+    """Whether a - b is the same for all that is left over in it, but not for all of the rest."""
+    operations, inputs = expressions.order(v)
+    plain = [i for i in inputs if not any(o in hashes.definitions.get(i, "") for o in OPAQUE) and i not in hashes.only_hashed()]
+    if not plain or len(plain) == len(inputs):
+        return False
+    number = lambda o, values: values[o] if o.startswith("%") else int(o) if number_of(o) else 0
+    whole = lambda: {i: rng.getrandbits(64) % 2 ** expressions.width_of(i) for i in inputs}  # what is left over is no small number
+    seen = set()
+    for _ in range(TRIES):
+        given, found = whole(), set()
+        for _ in range(TRIES):
+            values = whole() | {i: given[i] for i in plain}
+            values = expressions.values_of(operations, values) | values
+            found.add((number(a, values) - number(b, values)) % 2**64)
+        if len(found) != 1:
+            return False
+        seen |= found
+    return len(seen) > 1
 
 
 def of_left_over(expressions, hashes, home, a, b):

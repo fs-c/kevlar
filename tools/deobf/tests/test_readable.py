@@ -1723,3 +1723,45 @@ entry:
 """
     out, _ = locals.split(ir, "f", read.RSP)
     assert "%local_48 = alloca [4 x i8]" in out and "%local_44 = alloca" in out, out
+
+
+def test_a_question_next_to_what_is_left_over():
+    """From 0x17480: whether a size is 4 or 8 was taken to be never, as no value was found for which it is, and with it went all that is checked
+    of these. What a register is left with is in it, but cancels out once the phi is what it comes from."""
+    ir = """declare i64 @left_by_call.i64(i64, i64)
+define i64 @f(i64 %p, i64 %q) {
+entry:
+  %j = tail call i64 @left_by_call.i64(i64 1, i64 8)
+  %h1 = lshr i64 %j, 23
+  %h2 = xor i64 %h1, %j
+  %h3 = mul i64 %h2, -3885776480467049847
+  %h4 = lshr i64 %h3, 47
+  %h5 = xor i64 %h4, %h3
+  %h6 = mul i64 %h5, 1119288948772492299
+  %hash = icmp eq i64 %h6, -6867563073781708737
+  %s = select i1 %hash, i64 817030589025345058, i64 0
+  %m = and i64 %j, %q
+  %none = icmp eq i64 %m, 0
+  br i1 %none, label %both, label %some
+some:
+  br label %both
+both:
+  %part = phi i64 [ 0, %entry ], [ %m, %some ]
+  %d0 = mul i64 %p, 530898307
+  %d = add i64 %d0, 1234567890123
+  %a = and i64 %d, 4
+  %b1 = add i64 %d, %s
+  %m3 = mul i64 %m, 530898309
+  %b2 = add i64 %b1, %m3
+  %part3 = mul i64 %part, 530898309
+  %b = sub i64 %b2, %part3
+  %c = icmp eq i64 %a, %b
+  br i1 %c, label %yes, label %no
+yes:
+  ret i64 1
+no:
+  ret i64 2
+}
+"""
+    out, _ = junk.tests(ir, "f", {})
+    assert "br i1 false, label %yes" not in out and re.search(r"br i1 %\S+, label %yes", out), out
