@@ -193,7 +193,7 @@ function(kevlar_add_program file)
     COMMAND_EXPAND_LISTS VERBATIM)
   set(Programs ${Programs} "${Output}" PARENT_SCOPE)
 endfunction()
-foreach(Program threads device watched pointers known asker faults files paused direct locks guarded sentry kept ring rounds)
+foreach(Program threads device watched pointers known asker faults files paused direct locks guarded sentry kept ring rounds rights)
   kevlar_add_program(${Program}.exe SOURCE ${Program})
 endforeach()
 kevlar_add_program(shared.dll SOURCE shared DLL)
@@ -281,6 +281,8 @@ kevlar_add_program_test(files files "" 42 BEFORE "files.exe. files: 1\n.*files.e
 kevlar_add_program_test(paused paused "" 42 NOT_OUTPUT "ignored")
 # Locks of threads that run in parallel.
 kevlar_add_program_test(locks locks "" 42)
+# Tokens, privileges and descriptors of objects.
+kevlar_add_program_test(rights rights "" 42 NOT_OUTPUT "unimplemented|ignored")
 # System calls of the program, with the numbers from an ntdll.dll.
 kevlar_add_program_test(direct direct "" 42 ARGS --dlls "${CMAKE_CURRENT_BINARY_DIR}/dlls"
   BEFORE "unimplemented SYSCALL NtNoSuchService")

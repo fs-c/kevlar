@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <map>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -27,6 +28,7 @@ struct DllFunction {
 // The handler for a function of a DLL of Windows: one for this DLL only ("ntdll.dll!NtClose"), or for all functions with
 // the name. Null if there is none.
 const Provider::Function* HandlerOf(const std::string& Dll, const std::string& Name);
+std::set<std::string>& StandIns(); // the functions whose handlers are only for runs without the DLL
 
 struct Library {
     std::string Name;      // "kernel32.dll", in lower case

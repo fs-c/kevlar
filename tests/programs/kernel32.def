@@ -78,3 +78,8 @@ EXPORTS
   WriteConsoleA
   GetConsoleTitleA
   SetConsoleTitleA
+  FlsAlloc
+  FlsFree
+  FlsGetValue
+  FlsSetValue
+  ExitThread

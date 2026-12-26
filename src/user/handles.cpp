@@ -230,8 +230,10 @@ HANDLE User::CreateNamed(const std::wstring& Path, const void* SecurityAttribute
     bool Inherit = Inherits(SecurityAttributes), Existed = false;
     HANDLE Result = Path.empty() ? New : NameHandle(New, ObjectName(Path).c_str(), &Existed);
     if (!Result) return Fail(6, (HANDLE) nullptr); // another kind of object has the name
+    Own(Result, Inherit);
+    if (!Existed) Security::Describe(Result, SecurityAttributes);
     SetLastError(Existed ? 183 : 0);
-    return Own(Result, Inherit);
+    return Result;
 }
 
 HANDLE User::OpenNamed(const std::wstring& Path, HANDLE Kind, bool Inherit) {

@@ -84,6 +84,11 @@ const Provider::Function* User::HandlerOf(const std::string& Dll, const std::str
     return Found;
 }
 
+std::set<std::string>& User::StandIns() {
+    static auto& Names = *new std::set<std::string>;
+    return Names;
+}
+
 // ---- API sets ----
 
 // "api-ms-win-core-file-l1-1-0.dll" names no file: apisetschema.dll says which DLL has the
@@ -215,6 +220,7 @@ static void ReadExports(Library& L, bool WithFunctions) {
         if (!WithFunctions || Rva - Range.VirtualAddress < Range.Size || !IsCode(Rva)) continue; // a forwarder, or data
         if (L.IsPrivate) continue;
         auto Function = User::HandlerOf(L.Name, Name);
+        if (Function && L.RunsOwnCode && User::StandIns().contains(Name)) Function = nullptr;
         auto& Entry = L.Functions[Rva];
         if (!Entry.Name.empty() && !Function) continue; // one address with several names: one that has a handler counts
         Entry = { L.Name, Name, Function ? Function->Handler : nullptr, Function ? Function->Info : Provider::Signature{},

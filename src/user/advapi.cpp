@@ -56,34 +56,34 @@ static int32_t GetValue(uint64_t Key, const std::wstring& Name, uint32_t* Type, 
 
 static void RegisterSignatures() {
     // The signature is not looked at: every file counts as signed, by nobody in particular.
-    AddHandler("WinVerifyTrust", [](HANDLE, void*, void*) {
+    AddStandIn("WinVerifyTrust", [](HANDLE, void*, void*) {
         Gaps::Report(Gaps::Kind::Invented, "WinVerifyTrust", "every file is trusted");
         return 0;
     });
-    AddHandler("CryptQueryObject",
+    AddStandIn("CryptQueryObject",
         [](uint32_t, void*, uint32_t, uint32_t, uint32_t, uint32_t*, uint32_t*, uint32_t*, HANDLE* Certificates, HANDLE* Message, void**) {
             Gaps::Report(Gaps::Kind::Invented, "signatures of files", "a certificate without content");
             Store(Certificates, User::AddObject({ .Type = Object::Kind::Other }));
             Store(Message, User::AddObject({ .Type = Object::Kind::Other }));
             return 1;
         });
-    AddHandler("CryptMsgGetParam", [](HANDLE, uint32_t, uint32_t, uint8_t* Out, uint32_t* Size) {
+    AddStandIn("CryptMsgGetParam", [](HANDLE, uint32_t, uint32_t, uint8_t* Out, uint32_t* Size) {
         uint32_t Room = Out ? std::min(*UcPtr(Size), 0x80u) : 0;
         if (Out) memset(UcBuffer(Out, Room), 0, Room);
         Store(Size, 0x80u);
         return 1;
     });
-    AddHandler("CryptMsgClose", [](HANDLE Handle) { return User::CloseObject(Handle), 1; });
-    AddHandler("CertCloseStore", [](HANDLE Handle, uint32_t) { return User::CloseObject(Handle), 1; });
-    AddHandler("CertFindCertificateInStore",
+    AddStandIn("CryptMsgClose", [](HANDLE Handle) { return User::CloseObject(Handle), 1; });
+    AddStandIn("CertCloseStore", [](HANDLE Handle, uint32_t) { return User::CloseObject(Handle), 1; });
+    AddStandIn("CertFindCertificateInStore",
         [](HANDLE, uint32_t, uint32_t, uint32_t, void*, uint64_t Previous) { return Previous ? 0ULL : User::HeapAllocate(0x40); });
-    AddHandler("CertFreeCertificateContext", [](uint64_t) { return 1; });
-    AddHandler("CertGetNameStringA", [](void*, uint32_t, uint32_t, void*, char* Out, uint32_t Size) {
+    AddStandIn("CertFreeCertificateContext", [](uint64_t) { return 1; });
+    AddStandIn("CertGetNameStringA", [](void*, uint32_t, uint32_t, void*, char* Out, uint32_t Size) {
         static const char kName[] = "Unknown";
         if (Out && Size >= sizeof(kName)) memcpy(UcBuffer(Out, sizeof(kName)), kName, sizeof(kName));
         return (uint32_t)sizeof(kName);
     });
-    AddHandler("CertGetNameStringW", [](void*, uint32_t, uint32_t, void*, wchar_t* Out, uint32_t Size) {
+    AddStandIn("CertGetNameStringW", [](void*, uint32_t, uint32_t, void*, wchar_t* Out, uint32_t Size) {
         static const wchar_t kName[] = L"Unknown";
         if (Out && Size >= 8) memcpy(UcBuffer(Out, sizeof(kName)), kName, sizeof(kName));
         return 8u;
@@ -132,25 +132,19 @@ static void RegisterNetwork() {
 }
 
 void User::RegisterAdvapi() {
-    AddHandler("OpenProcessToken", [](HANDLE, uint32_t, HANDLE* Out) {
+    AddStandIn("OpenProcessToken", [](HANDLE, uint32_t, HANDLE* Out) {
         Store(Out, AddObject({ .Type = Object::Kind::Token }));
         return 1;
     });
-    AddHandler("DuplicateTokenEx", [](HANDLE, uint32_t, void*, uint32_t, uint32_t, HANDLE* Out) {
+    AddStandIn("DuplicateTokenEx", [](HANDLE, uint32_t, void*, uint32_t, uint32_t, HANDLE* Out) {
         Store(Out, AddObject({ .Type = Object::Kind::Token }));
         return 1;
     });
-    AddHandler("LookupPrivilegeValueA", [](void*, const char* Name, uint64_t* Out) {
-        if (auto Text = Narrow(std::wstring_view(TextOf(Name))); _stricmp(Text.c_str(), "SeDebugPrivilege") != 0)
-            Gaps::Report(Gaps::Kind::Invented, "privilege " + Text, "the number of SeDebugPrivilege");
-        Store(Out, 20ULL); // SeDebugPrivilege
-        return 1;
-    });
-    AddHandler("AdjustTokenPrivileges", [](HANDLE, int, void*, uint32_t, void*, uint32_t*) {
+    AddStandIn("AdjustTokenPrivileges", [](HANDLE, int, void*, uint32_t, void*, uint32_t*) {
         SetLastError(0);
         return 1;
     });
-    AddHandler("AllocateAndInitializeSid", [](uint8_t* Authority, uint8_t Count, uint32_t A, uint32_t B, uint32_t C, uint32_t D, uint32_t E,
+    AddStandIn("AllocateAndInitializeSid", [](uint8_t* Authority, uint8_t Count, uint32_t A, uint32_t B, uint32_t C, uint32_t D, uint32_t E,
                                                uint32_t F, uint32_t G, uint32_t H, uint64_t* Out) {
         uint32_t Parts[8] = { A, B, C, D, E, F, G, H };
         uint64_t Sid = HeapAllocate(8 + 4 * 8);
@@ -162,13 +156,13 @@ void User::RegisterAdvapi() {
         Store(Out, Sid);
         return 1;
     });
-    AddHandler("FreeSid", [](uint64_t Sid) { return HeapRelease(Sid), 0ULL; });
-    AddHandler("SetEntriesInAclA", [](uint32_t Count, void*, void*, uint64_t* Out) {
+    AddStandIn("FreeSid", [](uint64_t Sid) { return HeapRelease(Sid), 0ULL; });
+    AddStandIn("SetEntriesInAclA", [](uint32_t Count, void*, void*, uint64_t* Out) {
         Gaps::Report(Gaps::Kind::Invented, "access control lists", Gaps::Text("one without its %u entries", Count));
         Store(Out, HeapAllocate(0x40));
         return 0;
     });
-    AddHandler("SetSecurityInfo", [](HANDLE, uint32_t, uint32_t, void*, void*, void*, void*) {
+    AddStandIn("SetSecurityInfo", [](HANDLE, uint32_t, uint32_t, void*, void*, void*, void*) {
         Gaps::Report(Gaps::Kind::Ignored, "SetSecurityInfo", "access is not checked");
         return 0;
     });

@@ -16,3 +16,4 @@ EXPORTS
   RegSetValueExA
   RegQueryValueExA
   RegCloseKey
+  LookupPrivilegeValueA

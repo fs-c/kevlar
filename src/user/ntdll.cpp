@@ -12,55 +12,19 @@
 #include "kernel/io/flt_manager.h"
 #include "kernel/nt/nt_file.h"
 #include "kernel/nt/nt_memory.h"
-#include "user/handlers.h"
+#include "user/security.h"
+#include "user/system_calls.h"
 #include "win32/handles.h"
 
 #include <algorithm>
 #include <cstring>
 #include <optional>
 
+using namespace SystemCalls;
 using User::Object;
 using User::Store;
 
-static constexpr uint32_t kSuccess = 0, kTimeout = 0x102, kNameExists = 0x40000000, kInvalidHandle = 0xC0000008, kInvalidParameter = 0xC000000D,
-                          kNotFound = 0xC0000034, kTypeMismatch = 0xC0000024, kLengthMismatch = 0xC0000004, kTooSmall = 0xC0000023,
-                          kNoToken = 0xC000007C, kNotSupported = 0xC00000BB, kInvalidClass = 0xC0000003;
 static constexpr uint16_t kLanguage = 0x409; // English (United States), as the locale and the code pages
-
-// For ntdll.dll of programs only.
-template <typename F> static void AddService(const char* Name, F Handler) { AddHandler(("ntdll.dll!" + std::string(Name)).c_str(), Handler); }
-
-// ---- answers with a length ----
-
-// A structure of the guest that is put together here. Its pointers point into itself.
-class Answer {
-public:
-    explicit Answer(void* Guest) : Guest_((uint64_t)Guest) {}
-    template <typename T> Answer& Add(T Value) {
-        Bytes_.insert(Bytes_.end(), (uint8_t*)&Value, (uint8_t*)&Value + sizeof(Value));
-        return *this;
-    }
-    Answer& Add(const void* Data, size_t Size) {
-        Bytes_.insert(Bytes_.end(), (const uint8_t*)Data, (const uint8_t*)Data + Size);
-        return *this;
-    }
-    Answer& Fill(size_t Size) {
-        Bytes_.resize(Size);
-        return *this;
-    }
-    uint64_t Here() const { return Guest_ + Bytes_.size(); }
-
-    uint32_t Finish(uint32_t Room, uint32_t* Length, uint32_t IfTooSmall) const {
-        Store(Length, (uint32_t)Bytes_.size());
-        if (Room < Bytes_.size()) return IfTooSmall;
-        memcpy(UcBuffer((void*)Guest_, Bytes_.size()), Bytes_.data(), Bytes_.size());
-        return kSuccess;
-    }
-
-private:
-    uint64_t Guest_;
-    std::vector<uint8_t> Bytes_;
-};
 
 // ---- waiting ----
 
@@ -136,6 +100,7 @@ static uint32_t Create(HANDLE* Out, OBJECT_ATTRIBUTES* Attributes, HANDLE New) {
     HANDLE Result = Quietly(&Error, [&] { return User::CreateNamed(Attributes ? ReadObjectName(Attributes) : L"", nullptr, New); });
     if (!Result) return kTypeMismatch;
     if (Attributes && (UcPtr(Attributes)->Attributes & 2)) User::SetInherit(Result, true);
+    if (Error != 183) Security::Describe(Result, Attributes);
     Store(Out, Result);
     return Error == 183 ? kNameExists : kSuccess;
 }
@@ -200,99 +165,6 @@ static void RegisterSynchronization() {
         uint32_t Status;
         if (!Find(Handle, HandleType::Semaphore, Status)) return Status;
         return ReleaseSemaphore(Handle, Count, UcPtr(Previous)) ? kSuccess : 0xC0000047u; // STATUS_SEMAPHORE_LIMIT_EXCEEDED
-    });
-}
-
-// ---- tokens ----
-
-// Programs run as SYSTEM.
-struct Sid {
-    uint8_t Revision = 1, Count;
-    uint8_t Authority[6] = {};
-    uint32_t Parts[2] = {};
-    size_t Size() const { return 8 + 4 * Count; }
-};
-static Sid SidOf(uint8_t Authority, uint32_t First, std::optional<uint32_t> Second = {}) {
-    Sid Result = { .Count = (uint8_t)(Second ? 2 : 1) };
-    Result.Authority[5] = Authority;
-    Result.Parts[0] = First;
-    Result.Parts[1] = Second.value_or(0);
-    return Result;
-}
-
-static uint32_t QueryToken(HANDLE Handle, uint32_t Class, void* Out, uint32_t Room, uint32_t* Length) {
-    constexpr uint32_t kGroupEnabled = 7; // mandatory, by default, now
-    static const Sid kSystem = SidOf(5, 18), kAdministrators = SidOf(5, 32, 544), kEveryone = SidOf(1, 0), kAuthenticated = SidOf(5, 11),
-                     kIntegrity = SidOf(16, 0x4000);
-    auto Object = User::FindObject(Handle);
-    if (!Object && (int64_t)Handle == -5) return kNoToken;                                // the thread's own
-    if (!Object && (int64_t)Handle != -4 && (int64_t)Handle != -6) return kInvalidHandle; // the process's, the one in effect
-    if (Object && Object->Type != Object::Kind::Token) return kTypeMismatch;
-
-    Answer Result(Out);
-    auto One = [&](const Sid& Value, uint32_t Attributes) { Result.Add(Result.Here() + 16).Add((uint64_t)Attributes).Add(&Value, Value.Size()); };
-    switch (Class) {
-    case 1: One(kSystem, 0); break; // user
-    case 2: {                       // groups
-        const std::pair<Sid, uint32_t> Groups[] = { { kAdministrators, kGroupEnabled | 8 }, { kEveryone, kGroupEnabled },
-            { kAuthenticated, kGroupEnabled }, { kIntegrity, 0x60 } };
-        uint64_t Text = Result.Here() + 8 + 16 * std::size(Groups);
-        Result.Add((uint64_t)std::size(Groups));
-        for (auto& [Value, Attributes] : Groups) {
-            Result.Add(Text).Add((uint64_t)Attributes);
-            Text += Value.Size();
-        }
-        for (auto& [Value, Attributes] : Groups) Result.Add(&Value, Value.Size());
-        break;
-    }
-    case 3: // privileges: all that there are, enabled
-        Result.Add(35u);
-        for (uint32_t Privilege = 2; Privilege <= 36; Privilege++) Result.Add(Privilege).Add(0u).Add(3u);
-        break;
-    case 4: Result.Add(Result.Here() + 8).Add(&kAdministrators, kAdministrators.Size()); break; // owner
-    case 5: Result.Add(Result.Here() + 8).Add(&kSystem, kSystem.Size()); break;                 // primary group
-    case 6: Result.Add(0ULL); break;                                                            // default DACL: none
-    case 7: Result.Add("*SYSTEM*", 8).Add(0ULL); break;                                         // source
-    case 8: Result.Add(1u); break;                                                              // type: primary
-    case 10: // statistics: ids of the token and the logon session, expiration, type, level, sizes, counts, id of the last change
-        Result.Add(0x3E8ULL).Add(0x3E7ULL).Add(INT64_MAX).Add(1u).Add(0u).Add(0x1000u).Add(0x1000u).Add(4u).Add(35u).Add(0x3E9ULL);
-        break;
-    case 12: Result.Add(0u); break;        // session
-    case 18: Result.Add(1u); break;        // elevation type: default
-    case 19: return 0xC000005F;            // linked token: STATUS_NO_SUCH_LOGON_SESSION
-    case 20: Result.Add(1u); break;        // elevated
-    case 25: One(kIntegrity, 0x60); break; // integrity level
-    case 27: Result.Add(1u); break;        // mandatory policy
-    case 31: Result.Add(0ULL); break;      // SID of the app container
-    case 21:
-    case 23:
-    case 24:
-    case 26:
-    case 29: // restrictions, virtualization allowed and enabled, UI access, app container
-    case 40:
-    case 42: Result.Add(0u); break; // restricted, less privileged app container
-    default:
-        Gaps::Report(Gaps::Kind::Unimplemented, Gaps::Text("NtQueryInformationToken class %u", Class), "returns STATUS_INVALID_INFO_CLASS");
-        return kInvalidClass;
-    }
-    return Result.Finish(Room, Length, kTooSmall);
-}
-
-static void RegisterTokens() {
-    auto New = [](HANDLE* Out) {
-        Store(Out, User::AddObject({ .Type = Object::Kind::Token }));
-        return kSuccess;
-    };
-    static constexpr auto kNew = +New;
-    AddService("NtOpenProcessToken", [](HANDLE, uint32_t, HANDLE* Out) { return kNew(Out); });
-    AddService("NtOpenProcessTokenEx", [](HANDLE, uint32_t, uint32_t, HANDLE* Out) { return kNew(Out); });
-    AddService("NtOpenThreadToken", [](HANDLE, uint32_t, uint8_t, HANDLE*) { return kNoToken; });
-    AddService("NtOpenThreadTokenEx", [](HANDLE, uint32_t, uint8_t, uint32_t, HANDLE*) { return kNoToken; });
-    AddService("NtDuplicateToken", [](HANDLE, uint32_t, void*, uint8_t, uint32_t, HANDLE* Out) { return kNew(Out); });
-    AddService("NtQueryInformationToken", QueryToken);
-    AddService("NtAdjustPrivilegesToken", [](HANDLE, uint8_t, void*, uint32_t, void*, uint32_t* Length) {
-        Store(Length, 0u);
-        return kSuccess;
     });
 }
 
@@ -503,7 +375,9 @@ static void RegisterSettings() {
         Gaps::Report(Gaps::Kind::Ignored, Gaps::Text("NtSetInformationProcess class %u", Class), "returns success");
         return kSuccess;
     });
-    AddService("NtSetInformationThread", [](HANDLE, uint32_t Class, void*, uint32_t) {
+    AddService("NtSetInformationThread", [](HANDLE, uint32_t Class, void* Data, uint32_t Size) {
+        constexpr uint32_t kImpersonationToken = 5;
+        if (Class == kImpersonationToken && Size == 8 && !*UcPtr((const uint64_t*)Data)) return kSuccess; // back to the process's
         Gaps::Report(Gaps::Kind::Ignored, Gaps::Text("NtSetInformationThread class %u", Class), "returns success");
         return kSuccess;
     });
@@ -535,7 +409,7 @@ static void RegisterSettings() {
 void User::RegisterNtdll() {
     RegisterWaits();
     RegisterSynchronization();
-    RegisterTokens();
+    Security::RegisterHandlers();
     RegisterObjects();
     RegisterLanguages();
     RegisterSettings();

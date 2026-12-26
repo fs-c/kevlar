@@ -72,7 +72,8 @@ static std::wstring NameOf(const std::wstring& Path) {
     return L"";
 }
 
-bool Pipes::IsPath(const std::wstring& Path) { return !NameOf(Path).empty(); }
+bool Pipes::IsPath(const std::wstring& Path) { return !::NameOf(Path).empty(); }
+std::wstring Pipes::NameOf(const End& End) { return End.Pipe->Name; }
 
 // Waits until Ready returns true, with the lock. False if the program ends first, or Deadline passes.
 template <typename F> static bool WaitUntil(std::unique_lock<std::mutex>& Guard, int64_t Deadline, F Ready) {
@@ -193,7 +194,7 @@ void Pipes::Flush(End& End) {
 // ---- the life of a connection ----
 
 void* Pipes::Open(const std::wstring& Path, uint32_t Access, uint32_t Flags, bool Inherit) {
-    auto Name = NameOf(Path);
+    auto Name = ::NameOf(Path);
     std::shared_ptr<Instance> Found;
     {
         std::lock_guard Guard(Lock);
@@ -203,7 +204,8 @@ void* Pipes::Open(const std::wstring& Path, uint32_t Access, uint32_t Flags, boo
             Known = true;
             if (P->State != Instance::Listening) continue;
             bool Reads = Access & 0x80000001, Writes = Access & 0x40000002;
-            if ((Reads && !(P->Direction & 2)) || (Writes && !(P->Direction & 1))) return User::Fail(5, INVALID_HANDLE_VALUE);
+            if ((Reads && !(P->Direction & 2)) || (Writes && !(P->Direction & 1)) || !Security::MayOpenPipe(Name, Access))
+                return User::Fail(5, INVALID_HANDLE_VALUE);
             Found = P;
             break;
         }
@@ -264,7 +266,7 @@ static std::shared_ptr<End> PipeOf(HANDLE Handle) {
     return nullptr;
 }
 
-static HANDLE Create(const std::wstring& Path, uint32_t Mode, uint32_t Type, uint32_t Limit, uint32_t Timeout, bool Inherit) {
+static HANDLE Create(const std::wstring& Path, uint32_t Mode, uint32_t Type, uint32_t Limit, uint32_t Timeout, const void* SecurityAttributes) {
     auto New = std::make_shared<Instance>();
     auto& P = *User::Current();
     New->Name = NameOf(Path);
@@ -276,9 +278,9 @@ static HANDLE Create(const std::wstring& Path, uint32_t Mode, uint32_t Type, uin
     New->Limit = Limit;
     if (Timeout) New->DefaultTimeout = Timeout;
     New->Pids[0] = P.Pid;
+    uint32_t Others = 0;
     {
         std::lock_guard Guard(Lock);
-        uint32_t Others = 0;
         for (auto& Other : Instances)
             if (Other->Name == New->Name && !Others++) New->Limit = Other->Limit;   // the first one sets it
         if (Others && (Mode & 0x80000)) return User::Fail(5, INVALID_HANDLE_VALUE); // FILE_FLAG_FIRST_PIPE_INSTANCE
@@ -298,7 +300,9 @@ static HANDLE Create(const std::wstring& Path, uint32_t Mode, uint32_t Type, uin
     Logger::Log("{CYN}\tThe program creates the pipe %ls{RESET}\n", Path.c_str());
     User::SetLastError(0);
     auto Server = std::make_shared<End>(End{ New, 0, (Mode & 0x40000000) != 0 });
-    return User::AddObject({ .Type = Object::Kind::Pipe, .Pipe = Server }, Inherit);
+    HANDLE Handle = User::AddObject({ .Type = Object::Kind::Pipe, .Pipe = Server }, User::Inherits(SecurityAttributes));
+    if (!Others) Security::Describe(Handle, SecurityAttributes); // all instances have that of the first one
+    return Handle;
 }
 
 static int Connect(HANDLE Handle, Overlapped* Request) {
@@ -407,10 +411,9 @@ static int ProcessAt(HANDLE Handle, int Side, uint32_t* Out) {
 }
 
 template <typename Char> static void AddFunctions(const std::string& Suffix) {
-    AddHandler(("CreateNamedPipe" + Suffix).c_str(),
-        [](const Char* Name, uint32_t Mode, uint32_t Type, uint32_t Limit, uint32_t, uint32_t, uint32_t Timeout, void* Security) {
-            return Create(User::TextOf(Name), Mode, Type, Limit, Timeout, User::Inherits(Security));
-        });
+    AddHandler(
+        ("CreateNamedPipe" + Suffix).c_str(), [](const Char* Name, uint32_t Mode, uint32_t Type, uint32_t Limit, uint32_t, uint32_t, uint32_t Timeout,
+                                                  void* Security) { return Create(User::TextOf(Name), Mode, Type, Limit, Timeout, Security); });
     AddHandler(("WaitNamedPipe" + Suffix).c_str(), [](const Char* Name, uint32_t Timeout) { return Wait(User::TextOf(Name), Timeout); });
 }
 

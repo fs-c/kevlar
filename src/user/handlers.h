@@ -5,6 +5,7 @@
 #include "kernel/mm/shared_section.h"
 #include "user/pipes.h"
 #include "user/process.h"
+#include "user/security.h"
 #include "win32/text.h"
 
 #include <array>
@@ -27,6 +28,7 @@ struct Object {
     std::string Name;                // service
     std::shared_ptr<Pipes::End> Pipe;
     std::shared_ptr<SharedSections::Section> Section;
+    std::shared_ptr<Security::Token> Token;
     std::vector<uint64_t> Items; // snapshot
     size_t Next = 0;
     int Handles = 0; // to it
@@ -146,3 +148,8 @@ void CompleteRequest(Overlapped* Guest, uint64_t Status, uint64_t Transferred);
 }
 
 template <typename F> void AddHandler(const char* Name, F Handler) { Provider::AddFuncImpl(Name, +Handler); }
+// For runs without the DLL that has the function: with it, its own code runs.
+template <typename F> void AddStandIn(const char* Name, F Handler) {
+    User::StandIns().insert(Name);
+    Provider::AddFuncImpl(Name, +Handler);
+}

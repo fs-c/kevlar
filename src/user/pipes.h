@@ -19,6 +19,7 @@ struct End {
 };
 
 bool IsPath(const std::wstring& Path); // \\.\pipe\NAME
+std::wstring NameOf(const End& End);   // NAME in lower case; empty for those of CreatePipe
 
 // ReadFile, WriteFile, and what CreateFile, CloseHandle and CancelIo do with a pipe.
 void* Open(const std::wstring& Path, uint32_t Access, uint32_t Flags, bool Inherit);

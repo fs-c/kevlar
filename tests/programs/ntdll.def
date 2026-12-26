@@ -5,3 +5,18 @@ EXPORTS
   NtSetContextThread
   NtClose
   NtProtectVirtualMemory
+  LdrDisableThreadCalloutsForDll
+  NtOpenProcessToken
+  NtOpenThreadToken
+  NtDuplicateToken
+  NtQueryInformationToken
+  NtAdjustPrivilegesToken
+  NtAccessCheck
+  NtQuerySecurityObject
+  NtSetSecurityObject
+  NtOpenFile
+  NtDeviceIoControlFile
+  NtQueryInformationProcess
+  NtQueryKey
+  NtQueryMultipleValueKey
+  NtQueryLicenseValue
