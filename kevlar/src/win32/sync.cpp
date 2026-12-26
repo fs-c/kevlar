@@ -211,7 +211,15 @@ DWORD WaitForSingleObject(HANDLE H, DWORD Ms) {
     return Consume(*Object) ? WAIT_ABANDONED : WAIT_OBJECT_0;
 }
 
+void AwaitSignal(HANDLE H, DWORD Ms) {
+    auto Object = FindHandle(H);
+    if (!Object) return;
+    std::unique_lock Guard(Object->Lock);
+    Object->Changed.wait_for(Guard, std::chrono::milliseconds(Ms), [&] { return IsReady(*Object); });
+}
+
 DWORD WaitForMultipleObjects(DWORD Count, const HANDLE* Handles, BOOL All, DWORD Ms) {
+    if (Count == 1) return WaitForSingleObject(Handles[0], Ms); // which does not poll
     std::vector<std::shared_ptr<HandleObject>> Objects;
     for (DWORD I = 0; I < Count; I++) {
         Objects.push_back(FindHandle(Handles[I]));

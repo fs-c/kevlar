@@ -112,7 +112,9 @@ static NTSTATUS Wait(const char* Api, std::span<const PVOID> Objects, bool All, 
     auto Start = std::chrono::steady_clock::now(), NextReport = Start + kReportInterval;
     std::optional<NTSTATUS> Status;
     GuestClock::WaitUntil(GuestClock::Deadline(UcPtr(Timeout)), [&](DWORD Ms) {
-        if (Ms) Sleep(Ms);
+        // A signaled host object ends the wait at once; its signal is still there for the next look.
+        if (Ms && Hosts.size() == 1 && Hosts[0]) AwaitSignal(Hosts[0], Ms);
+        else if (Ms) Sleep(Ms);
         {
             std::lock_guard Guard(SignalLock);
             Status = All ? PollAll() : PollAny();

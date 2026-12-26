@@ -29,3 +29,5 @@ struct HandleObject {
 
 HANDLE AddHandle(std::shared_ptr<HandleObject> Object);
 std::shared_ptr<HandleObject> FindHandle(HANDLE H);
+// Returns once a wait for the object would succeed, but leaves the signal there; at the latest after Ms.
+void AwaitSignal(HANDLE H, DWORD Ms);

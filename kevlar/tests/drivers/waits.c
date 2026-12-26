@@ -14,7 +14,7 @@ __declspec(dllimport) void KeInitializeGuardedMutex(KMUTEX*);
 __declspec(dllimport) void KeAcquireGuardedMutex(KMUTEX*);
 __declspec(dllimport) void KeReleaseGuardedMutex(KMUTEX*);
 
-enum { WaitAll, WaitAny, kThreads = 4, kRounds = 5, kTakes = 500 };
+enum { WaitAll, WaitAny, kThreads = 4, kRounds = 5, kTakes = 500, kHandOffs = 30000 };
 
 static volatile long passed, ended;
 static PVOID objects[2];
@@ -151,6 +151,27 @@ static NTSTATUS CheckTwice(void) {
     return STATUS_SUCCESS;
 }
 
+// A thread goes on as soon as its object is signaled, not a millisecond later: the test would take longer than it may.
+static KEVENT asked, answered;
+static void Answer(PVOID context) {
+    for (int i = 0; i < kHandOffs; i++) {
+        KeWaitForSingleObject(&asked, 0, 0, 0, 0);
+        KeSetEvent(&answered, 0, 0);
+    }
+    PsTerminateSystemThread(STATUS_SUCCESS);
+}
+static NTSTATUS CheckHandOffs(void) {
+    HANDLE thread;
+    KeInitializeEvent(&asked, 1, 0);
+    KeInitializeEvent(&answered, 1, 0);
+    CHECK(PsCreateSystemThread(&thread, 0x1FFFFF, 0, 0, 0, Answer, 0) == STATUS_SUCCESS && ZwClose(thread) == STATUS_SUCCESS);
+    for (int i = 0; i < kHandOffs; i++) {
+        KeSetEvent(&asked, 0, 0);
+        KeWaitForSingleObject(&answered, 0, 0, 0, 0);
+    }
+    return STATUS_SUCCESS;
+}
+
 NTSTATUS DriverEntry(PVOID driver, UNICODE_STRING* registryPath) {
     static KEVENT first, second;
     KeInitializeEvent(&first, 1, 0);
@@ -159,7 +180,7 @@ NTSTATUS DriverEntry(PVOID driver, UNICODE_STRING* registryPath) {
     if (CheckOneByOne(&first, 0) != STATUS_SUCCESS || CheckOneByOne(&first, &second) != STATUS_SUCCESS) return STATUS_UNSUCCESSFUL;
     if (CheckOneByOne(&written, 0) != STATUS_SUCCESS || CheckOneByOne(&written, &first) != STATUS_SUCCESS) return STATUS_UNSUCCESSFUL;
     if (CheckWritten() != STATUS_SUCCESS || CheckSeveral() != STATUS_SUCCESS || CheckMutexes() != STATUS_SUCCESS) return STATUS_UNSUCCESSFUL;
-    if (CheckTwice() != STATUS_SUCCESS) return STATUS_UNSUCCESSFUL;
+    if (CheckTwice() != STATUS_SUCCESS || CheckHandOffs() != STATUS_SUCCESS) return STATUS_UNSUCCESSFUL;
     DbgPrint("waits: all checks passed\n");
     return STATUS_SUCCESS;
 }
