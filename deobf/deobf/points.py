@@ -614,10 +614,10 @@ class Presumed(cli.Result, collections.namedtuple("Presumed", "file lines counts
 
 
 def presume(image, file, *, bits=32, multi_bits=26, multi=False, stop_after=None, callee_patience=None, jobs=1, tell=None, options=None):
-    """Searches for the inputs of the conditions in a JumpsFile. The options are those of the command, tell and options as for resolve().
+    """Searches for the inputs of the conditions in a JumpsFile. The options are those of the command, tell, options and None as for resolve().
     What was not looked at stays as it is."""
     new = file.copy()
-    new.made = analysis.made(image, "points", analysis.given(presume, vars()) if options is None else options, file)
+    new.made = analysis.made(image, "points", options, file)
     plugin.need("clang")
     tell, resolver = tell or (lambda text: None), analysis.resolver_of(image, file)
     leaders = sorted(set(l for l, s in resolver.sides.items() if len(s) > 1) | set(resolver.two_way()))
@@ -728,8 +728,8 @@ def main(argv=None):
     parser.add_argument("--bits", type=int, default=32, metavar="N", help="search numbers of up to N bits, and down to -2^N, for a conjunct of one input (default: %(default)s)")
     parser.add_argument("--multi-bits", type=int, default=26, metavar="N", help="as --bits, for all inputs of a conjunct of several together (default: %(default)s)")
     parser.add_argument("--multi", action="store_true", help="also presume through conjuncts of several inputs")
-    parser.add_argument("--stop-after", type=float, metavar="S", help="look at branches and search for S seconds of processor time at most, of all threads together; what is not done then stays two-way")
-    parser.add_argument("--callee-patience", type=float, metavar="S", help="as for resolve")
+    parser.add_argument("--stop-after", **cli.STOP_AFTER)
+    parser.add_argument("--callee-patience", **cli.CALLEE_PATIENCE)
     parser.add_argument("--jobs", **cli.JOBS)
     parser.add_argument("-o", "--output", **cli.out("where to write JUMPS with what it presumes"))
     args = parser.parse_args(argv)

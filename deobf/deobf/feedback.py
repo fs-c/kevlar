@@ -206,13 +206,13 @@ def known(file):
     return {site: jump._replace(status="partial") if site in weak and jump.status == "settled" else jump for site, jump in file.jumps().items()}
 
 
-def add(image, old, found, called=None, basis=None, runs=(), jobs=1, stop_after=None, callee_patience=None, tell=None):
+def add(image, old, found, called=None, basis=None, runs=(), jobs=1, clock=None, callee_patience=None, tell=None):
     """Adds {site: targets} to what a JumpsFile has, and lets resolve go on: (the new JumpsFile, how many blocks are new, whether it
     came to its end). called: {site: (the callee, None for one outside, where it returns to)} of jumps that are calls. basis: {site: that of
     what is found or called}. runs: what seen_in() gives; what they show of jumps that are open is added until that is all, and only
     then are the Facts found, which takes minutes for some thousand blocks."""
     tell, resolver = tell or (lambda text: None), analysis.resolver_of(image, old)
-    resolver.clock, resolver.callee_patience = Clock(stop_after), callee_patience
+    resolver.clock, resolver.callee_patience = clock or Clock(), callee_patience
     found_before = remembered.by(resolver)
     before = set(resolver.blocks)
     for site, went in ((site, {t for t in went if isinstance(t, int)}) for targets, _ in runs for site, went in targets.items()):
@@ -266,7 +266,7 @@ def add(image, old, found, called=None, basis=None, runs=(), jobs=1, stop_after=
         points.settle_presumed(resolver, new)
     found_before.save()  # along the ways that are presumed, nearly all blocks do something else
     if resolver.out_of_time:
-        tell(f"stopped before the end{f', after {stop_after:g} s' if stop_after else ''}: {resolve.not_looked_at(new)}")
+        tell(f"{stopping.why()}: {resolve.not_looked_at(new)}")
     return new, len(resolver.blocks.keys() - before), not resolver.out_of_time
 
 
@@ -395,25 +395,23 @@ class Went(cli.Result, collections.namedtuple("Went", "file open hidden partial 
             (self.hidden, "open jumps are where nothing leads to, by what is known"), (self.failed, "blocks were not lifted")) if some)]) or None
 
 
-def go_on(image, file, rva, *, read=False, names=None, runs=(), tries=0, rounds=10, stop_after=None, in_all=None, callee_patience=None, jobs=1, tell=None, save=None, options=None):
+def go_on(image, file, rva, *, read=False, names=None, runs=(), tries=0, rounds=10, stop_after=None, stop_each_after=None, callee_patience=None, jobs=1, tell=None, save=None, options=None):
     """Goes on from a JumpsFile until nothing new is found of the function at rva.
 
-    The options are those of the command, tell and options as for resolve(). names: {rva: name} of more than the imports. runs: of what
-    seen_in() gives. in_all: seconds of processor time after which no other round begins, stop_after being for each time that resolve goes on. save: called with the JumpsFile
-    after each step, as the next one can take long."""
+    The options are those of the command, tell, options and None as for resolve(). names: {rva: name} of more than the imports.
+    runs: of what seen_in() gives. save: called with the JumpsFile after each step, as the next one can take long."""
     new, tell, save = file.copy(), tell or (lambda text: None), save or (lambda file: None)
-    new.made = analysis.made(image, "feedback", analysis.given(go_on, vars()) if options is None else options, file)
+    new.made = analysis.made(image, "feedback", options, file)
     names = {**{at: name for at, name in image.imports.items() if name}, **(names or {})}
     if rounds:
         plugin.need("opt")
-    whole = Clock(in_all)
+    whole = Clock(stop_after)
     ended = True  # ended: whether resolve came to its end, the last time that it went on
 
     def step(found, called, basis):
         """How many blocks are new."""
         nonlocal new, ended
-        seconds = [seconds for seconds in (stop_after, whole.left()) if seconds is not None]
-        new, count, ended = add(image, new, found, called, basis, runs, jobs, min(seconds, default=None), callee_patience, tell)
+        new, count, ended = add(image, new, found, called, basis, runs, jobs, Clock(stop_each_after, whole), callee_patience, tell)
         save(new)
         return count
 
@@ -496,8 +494,9 @@ def main(argv=None):
     parser.add_argument("--ran", type=Path, action="append", default=[], metavar="RUN", help="also take the targets that a run went to: a file of trace, or the output of a KEVLAR run with --record; repeatable")
     parser.add_argument("--try", dest="tries", type=int, default=0, metavar="N", help="also take the targets that open jumps go to in N runs of what is before them, from made-up registers: some may never be taken")
     parser.add_argument("--rounds", type=int, default=10, help="of lifting and going on, at most (10)")
-    parser.add_argument("--stop-after", type=float, metavar="S", help="let resolve go on for S seconds of processor time at most each time")
-    parser.add_argument("--callee-patience", type=float, metavar="S", help="as for resolve")
+    parser.add_argument("--stop-after", **cli.STOP_AFTER)
+    parser.add_argument("--stop-each-after", **cli.limit("let resolve go on for S seconds of processor time at most each time"))
+    parser.add_argument("--callee-patience", **cli.CALLEE_PATIENCE)
     parser.add_argument("--jobs", **cli.JOBS)
     parser.add_argument("-o", "--output", **cli.out("where to write JUMPS with what it found, after each round", required=True))
     args = parser.parse_args(argv)
@@ -511,7 +510,7 @@ def main(argv=None):
         print(error, file=sys.stderr)
         return cli.BAD_INPUT
     options = analysis.chosen(parser, args, "driver", "jumps", "rva", "output", "jobs")
-    went = go_on(image, file, args.rva, read=args.read, names=names, runs=runs, tries=args.tries, rounds=args.rounds, stop_after=args.stop_after,
+    went = go_on(image, file, args.rva, read=args.read, names=names, runs=runs, tries=args.tries, rounds=args.rounds, stop_after=args.stop_after, stop_each_after=args.stop_each_after,
                  callee_patience=args.callee_patience, jobs=args.jobs, tell=lambda text: print(text, flush=True), save=lambda new: new.save(args.output), options=options)
     print(f"left open: {' '.join(map(hex, went.open)) or 'none'}")
     if went.partial:

@@ -332,7 +332,7 @@ def trace(image, jumps, entry, runs, seconds, seed=1, known=None):
     known, rng, began = known or Known(image, jumps), random.Random(f"{seed} {entry}"), time.process_time()
     ends, targets, sides, good = collections.Counter(), collections.defaultdict(collections.Counter), collections.defaultdict(collections.Counter), []
     for _ in range(runs):
-        if time.process_time() - began > seconds or stopping.asked():
+        if seconds is not None and time.process_time() - began > seconds or stopping.asked():
             break
         state, memory_seed = start(rng, rng.choice(good) if good and rng.random() < 0.5 else None)
         run_seed = rng.getrandbits(32)
@@ -373,7 +373,7 @@ def main(argv=None):
     parser.add_argument("jumps", **cli.JUMPS)
     parser.add_argument("rvas", **cli.RVAS)
     parser.add_argument("--runs", type=int, default=200, help="of each function (200)")
-    parser.add_argument("--seconds", type=float, default=30, help="of processor time, after which no run of a function starts any more (30)")
+    parser.add_argument("--seconds", **cli.limit("of processor time, after which no run of a function starts any more", default=30))
     parser.add_argument("--seed", **cli.SEED)
     parser.add_argument("--jobs", **cli.JOBS)
     parser.add_argument("-o", "--output", **cli.out("where to write where the runs went", required=True))

@@ -1,6 +1,7 @@
 """What the commands have in common: what their exit codes say, and how they read the same arguments."""
 
 import argparse
+import math
 import sys
 from pathlib import Path
 
@@ -68,6 +69,17 @@ def count(text):
     return int(text)
 
 
+def limited(kind):
+    """The type of a limit: what 0 gives is None, which is no limit for the functions. For these, 0 is one that was reached."""
+    def limit(text):
+        if not 0 <= kind(text) < math.inf:
+            raise argparse.ArgumentTypeError(f"{text} is not 0 or more")
+        return kind(text) or None
+
+    limit.__name__ = kind.__name__
+    return limit
+
+
 def output(text):
     """A file to write, checked before the work of hours that it is for."""
     path = Path(text)
@@ -83,6 +95,16 @@ RVA = {"type": rva, "help": "where the function starts, in hex, relative to the 
 RVAS = {"nargs": "*", "type": rva, "metavar": "RVA", "help": "where functions start, in hex, relative to the image base (all entries of JUMPS)"}
 JOBS = {"type": count, "default": 1, "metavar": "N", "help": "processes at a time, or threads where it searches numbers (1)"}  # nothing uses more unasked
 SEED = {"type": int, "default": 1, "metavar": "N", "help": "of the made-up registers and memory: the same one gives the same runs (1)"}
+
+
+
+def limit(what, kind=float, unit="S", default=None):
+    """What add_argument() is given for a limit."""
+    return {"type": limited(kind), "default": default, "metavar": unit, "help": f"{what} ({f'{default}; ' if default else ''}0: no limit)"}
+
+
+STOP_AFTER = limit("end after S seconds of processor time, as with Ctrl-C: with what was found until then. With --jobs, of each process")
+CALLEE_PATIENCE = limit("look at what a callee does for S seconds of processor time at most; then take it to follow the calling convention, which lift checks")
 
 
 def out(what, **options):

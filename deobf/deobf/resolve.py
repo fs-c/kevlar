@@ -2,7 +2,7 @@
 
 Usage: python -m deobf resolve [--all] [--calls] [--exact] [--conditions] [--jobs N] [-o FILE]
                                [--quiet] [--timeout MS] [--limit N] [--patience S] [--callee-patience S] [--stop-after S]
-                               [--presume] [--presume-multi] DRIVER [RVA...]
+                               [--stop-each-after S] [--presume] [--presume-multi] DRIVER [RVA...]
        python -m deobf resolve --from FILE [-o FILE] [...] DRIVER
 
 Follows the code from each RVA, and with --all from each function in the exception directory
@@ -32,9 +32,9 @@ entry (with --all, --calls or --jobs) or in all. -o writes what was found for th
 commands (see analysis.py).
 
 Most functions take seconds, but one with many hashes or loops can take hours, and then what is
-known so far is mostly enough to go on with. --stop-after stops each entry after S seconds, and
-Ctrl-C all of them: both still write that file, with the jumps that were not looked at as "out of
-time". --from goes on from such a file, with its entries. A solver query that is running ends
+known so far is mostly enough to go on with. --stop-after ends the work after S seconds, as Ctrl-C
+does, and --stop-each-after that on each entry, for those that are looked at on their own: that file
+is still written, with the jumps that were not looked at as "out of time". --from goes on from such a file, with its entries. A solver query that is running ends
 first, which --timeout limits. What points presumed in such a file stays. In a file from before files had "stale" (see jumps.py),
 all proofs are looked at again.
 
@@ -81,12 +81,12 @@ class Resolved(cli.Result, collections.namedtuple("Resolved", "file resolver")):
 
 
 def resolve(image, entries=(), start=None, *, calls=False, apart=False, exact=False, conditions=False, presume=False, presume_multi=False, timeout=500,
-            limit=0, stop_after=None, patience=None, callee_patience=None, jobs=1, tell=None, options=None):
+            limit=None, stop_after=None, stop_each_after=None, patience=None, callee_patience=None, jobs=1, tell=None, options=None):
     """Follows the code from some entries, or goes on from start, a JumpsFile: (the JumpsFile of all that is known then, the Resolver).
 
-    The options are those of the command. apart: to look at each entry on its own, as with calls or several jobs. tell: called
-    with a line of text where an entry is done, or something was found. options: what the file is to say that it was made with, if not these."""
-    made = analysis.made(image, "resolve", analysis.given(resolve, vars()) if options is None else options, *[start] * bool(start))
+    The options are those of the command, where None is no limit. apart: to look at each entry on its own, as with calls or several jobs.
+    tell: called with a line of text where an entry is done, or something was found. options: those that the file is to say it was made with."""
+    made = analysis.made(image, "resolve", options, *[start] * bool(start))
     tell = tell or (lambda text: None)
     apart = not start and (apart or calls or jobs > 1 and len(entries) > 1)
     if presume := presume or presume_multi:
@@ -94,12 +94,12 @@ def resolve(image, entries=(), start=None, *, calls=False, apart=False, exact=Fa
         presume = {"bits": 32, "multi_bits": 26, "multi": presume_multi, "threads": 1 if apart else jobs}
     if apart:
         sizes = image.functions()  # the largest first, so that the last ones to finish are small
-        more = {"presume": presume or None, "exact": exact, "conditions": conditions, "patience": patience, "callee_patience": callee_patience, "stop_after": stop_after}
-        resolver = explore_all(image, sorted(entries, key=lambda e: -sizes.get(e, 0)), timeout, limit, jobs, calls, more, tell)
+        more = {"presume": presume or None, "exact": exact, "conditions": conditions, "patience": patience, "callee_patience": callee_patience, "stop_each_after": stop_each_after}
+        resolver = explore_all(image, sorted(entries, key=lambda e: -sizes.get(e, 0)), timeout, limit, jobs, calls, more, Clock(stop_after), tell)
     else:
         resolver = analysis.resolver_of(image, start, timeout) if start else Resolver(image, timeout)
         resolver.presume = presume or resolver.presume
-        resolver.limit, resolver.patience, resolver.callee_patience, resolver.clock = limit, patience, callee_patience, Clock(stop_after)
+        resolver.limit, resolver.patience, resolver.callee_patience, resolver.clock = limit, patience, callee_patience, Clock(stop_each_after, Clock(stop_after))
         if start and start.stale is None:
             resolver.stale = resolver.results.keys() | resolver.sides.keys()
             conditions |= bool(start.conditions)
@@ -131,12 +131,13 @@ def main(argv=None):
     parser.add_argument("--exact", action="store_true", help="look again with exact products at what can go more than one way: slow, drops ways that do not exist")
     parser.add_argument("--conditions", action="store_true", help="find what decides between the two targets of a jump, for lift: slow")
     parser.add_argument("--quiet", action="store_true", help="only the totals, no line for each jump and call")
-    parser.add_argument("--timeout", type=int, default=500, metavar="MS", help="of processor time for each question to the solver (500)")
-    parser.add_argument("--limit", type=int, default=0, metavar="N", help="stop after N blocks")
-    parser.add_argument("--stop-after", type=float, metavar="S", help="stop looking at an entry after S seconds of processor time, and keep what was found until then")
+    parser.add_argument("--timeout", **cli.limit("milliseconds of processor time for each question to the solver", int, "MS", 500))
+    parser.add_argument("--limit", **cli.limit("look at N blocks at most, of each entry with --all, --calls or --jobs", int, "N"))
+    parser.add_argument("--stop-after", **cli.STOP_AFTER)
+    parser.add_argument("--stop-each-after", **cli.limit("end the work on each entry after S seconds of processor time, with --all, --calls or --jobs; else on all of them"))
     parser.add_argument("--from", dest="start", metavar="FILE", help="go on from a file of -o that is not complete")
-    parser.add_argument("--patience", type=float, metavar="S", help="follow no more targets that only some ways into a jump prove (partial) after S seconds of processor time from an entry")
-    parser.add_argument("--callee-patience", type=float, metavar="S", help="look at what a callee does for S seconds of processor time at most; then take it to follow the calling convention, which lift checks")
+    parser.add_argument("--patience", **cli.limit("follow no more targets that only some ways into a jump prove (partial) after S seconds of processor time from an entry"))
+    parser.add_argument("--callee-patience", **cli.CALLEE_PATIENCE)
     parser.add_argument("--presume", action="store_true", help="presume targets that resolve cannot prove (points.presume_jump)")
     parser.add_argument("--presume-multi", action="store_true", help="also where the target depends on several inputs")
     args = parser.parse_args(argv)
@@ -155,7 +156,7 @@ def main(argv=None):
         return cli.BAD_INPUT
     found = resolve(
         image, entries, start, calls=args.calls, apart=args.all, exact=args.exact, conditions=args.conditions, presume=args.presume, presume_multi=args.presume_multi, timeout=args.timeout,
-        limit=args.limit, stop_after=args.stop_after, patience=args.patience, callee_patience=args.callee_patience, jobs=args.jobs,
+        limit=args.limit, stop_after=args.stop_after, stop_each_after=args.stop_each_after, patience=args.patience, callee_patience=args.callee_patience, jobs=args.jobs,
         tell=lambda text: print(text, file=sys.stderr, flush=True), options=analysis.chosen(parser, args, "driver", "rva", "output", "start", "quiet", "jobs"))
     file, resolver = found
     if args.output:

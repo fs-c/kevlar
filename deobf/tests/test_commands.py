@@ -116,13 +116,14 @@ def test_resolve_names_the_callees_that_it_gave_up(program, capsys):
 
 
 def test_feedback_says_when_its_time_ran_out(program, capsys):
-    """The last line was "left open: none", as for a file with all that there is."""
+    """The last line was "left open: none", as for a file with all that there is. --stop-after was for each time that resolve went on; 0 is no limit."""
     p = program(function("f", HIDDEN.replace("add rax, 3", "test ecx, 1\n je 1f\n inc eax\n1: add rax, 3")) + ".data\nthere: .quad 0\n")
     p.resolve("f")
-    for more, code in ([], cli.DONE), (["--stop-after", "1e-9"], cli.INCOMPLETE):
-        assert feedback.main(["--read", *more, "-o", str(p.directory / "out.json"), str(p.path), str(p.jumps), hex(p.symbols["f"])]) == code
+    for more, said_so, why in ([], False, ""), (["--stop-after", "0", "--stop-each-after", "0"], False, ""), (["--stop-after", "1e-9"], False, "incomplete: the time ran out; 1 jumps are left open\n"), \
+            (["--stop-each-after", "1e-9"], True, "incomplete: resolve did not come to its end\n"):
+        assert feedback.main(["--read", *more, "-o", str(p.directory / "out.json"), str(p.path), str(p.jumps), hex(p.symbols["f"])]) == (cli.INCOMPLETE if why else cli.DONE)
         said, last = capsys.readouterr()
-        assert ("stopped before the end, after 1e-09 s: 0 jumps and calls and 2 known blocks were not looked at" in said) == ("incomplete: resolve did not come to its end" in last) == bool(more)
+        assert ("the time ran out: 0 jumps and calls and 2 known blocks were not looked at" in said) == said_so and last.endswith(why) and ("incomplete" in last) == bool(why)
 
 
 @pytest.mark.parametrize("more", [[], ["--calls"]], ids=["one", "several"])

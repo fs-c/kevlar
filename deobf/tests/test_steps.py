@@ -8,7 +8,7 @@ from test_likely import BOTH, presume
 from test_read import HASH
 
 from deobf import __main__ as entry
-from deobf import analysis, cli, feedback, guesses, likely, points, read, resolve, searched, workers
+from deobf import analysis, cli, feedback, guesses, likely, points, read, resolve, searched, trace, workers
 from deobf.jumps import JumpsFile
 
 HASHED = "mov rax, 0x9E3779B97F4A7C15\n imul rcx, rax\n mov rax, 0x123456789ABCDEF\n cmp rcx, rax\n je 1f\n mov eax, 1\n ret\n1: mov eax, 2\n ret"
@@ -17,13 +17,13 @@ HASHED = "mov rax, 0x9E3779B97F4A7C15\n imul rcx, rax\n mov rax, 0x123456789ABCD
 def test_a_function_is_resolved_without_a_word(program, capsys):
     p = program(function("f", "test ecx, ecx\n je 1f\n lea rax, [rip + 2f]\n jmp rax\n1: mov eax, 1\n ret\n2: mov eax, 2\n ret"))
     path, said = p.directory / "jumps.json", []
-    file, found = resolve.resolve(p.image, [p.symbols["f"]], timeout=400, tell=said.append)
+    file, found = resolve.resolve(p.image, [p.symbols["f"]], timeout=400, options={"timeout": 400}, tell=said.append)
     assert not file.lacks() and file.made["options"] == {"timeout": 400} and found.blocks.keys() == file.blocks.keys()
     assert not said and capsys.readouterr() == ("", "")
     assert resolve.main(["--timeout", "400", "-o", str(path), str(p.path), hex(p.symbols["f"])]) == cli.DONE
     assert JumpsFile.load(path).data() == file.copy().data()
     # From one that is not complete, which stays as it is.
-    first = resolve.resolve(p.image, [p.symbols["f"]], limit=1).file
+    first = resolve.resolve(p.image, [p.symbols["f"]], limit=1, options={"limit": 1}).file
     before = first.text()
     assert "1 blocks at most" in first.stopped["resolve"] and first.lacks()
     more = resolve.resolve(p.image, start=first).file
@@ -41,7 +41,7 @@ def test_conditions_are_presumed_in_another_file(program, capsys):
     p = program(function("f", HASHED))
     file = resolve.resolve(p.image, [p.symbols["f"]]).file
     before = file.text()
-    found = points.presume(p.image, file, bits=12)
+    found = points.presume(p.image, file, bits=12, options={"bits": 12})
     assert file.text() == before and list(found.file.presumed) == [p.symbols["f"]] and not found.incomplete
     assert found.counts["presumed one-way"] == found.searched == found.looked_at == 1 and "never goes to" in found.lines[p.symbols["f"]]
     assert found.file.made["command"] == "points" and found.file.made["options"] == {"bits": 12} and found.file.made["from"][0]["command"] == "resolve"
@@ -67,11 +67,10 @@ def test_feedback_says_why_it_ended(program, capsys):
     all_ = feedback.go_on(p.image, file, f, read=True, tell=said.append, save=kept.append)
     assert file.text() == before and p.symbols["back"] in all_.file.blocks and not (all_.open or all_.hidden or all_.partial or all_.failed or all_.why)
     assert any("calls a function outside" in line for line in said) and [p.symbols["back"] in one.blocks for one in kept] == [False, True, True, True]
-    for options, why in ({"rounds": 1}, "still finding targets after 1 rounds"), ({"in_all": 0}, "the time ran out"):
-        went = feedback.go_on(p.image, file, f, read=True, **options)
-        assert why in went.why and why in went.file.stopped["feedback"] and went.file.made["options"] == {"read": True, **options}
-    # That time is for resolve, too.
-    assert feedback.go_on(p.image, file, f, read=True, stop_after=1e-9).stopped == "resolve did not come to its end"
+    for options, why in ({"rounds": 1}, "still finding targets after 1 rounds"), ({"stop_after": 0}, "the time ran out"):
+        went = feedback.go_on(p.image, file, f, read=True, options=options, **options)
+        assert why in went.why and why in went.file.stopped["feedback"] and went.file.made["options"] == options
+    assert feedback.go_on(p.image, file, f, read=True, stop_each_after=1e-9).stopped == "resolve did not come to its end"
     assert capsys.readouterr() == ("", "")
 
 
@@ -139,3 +138,33 @@ def test_no_more_works_at_a_time_than_was_asked_for(program, monkeypatch, comman
     more += {"check-read": ["--runs", "2"], "trace": ["--runs", "2"], "points": ["--bits", "16"]}.get(name, [])
     assert entry.main([name, *more, *["--jobs", str(jobs)] * (jobs > 1), str(p.path), *([f] if name == "resolve" else [str(path)] + [f] * (name in ("read", "check-read", "trace")))]) in (cli.DONE, cli.NOTHING, cli.INCOMPLETE)
     assert all(number <= jobs for number in used) and (name not in ("read", "points") or jobs in used), used
+
+
+def test_a_limit_is_of_the_whole_call_or_of_each_part(program):
+    """--stop-after was for each entry in resolve, for the whole in points, and for each time that resolve goes on in feedback."""
+    p = program(function("f", "test ecx, ecx\n je 1f\n nop\n1: ret") + function("g", "xor eax, eax\n ret"))
+    entries = [p.symbols["f"], p.symbols["g"]]
+    for limit, why in ({"stop_after": 0}, "the time ran out: of 2 entries, 2 were not looked at, and 0 not to their end"), ({"stop_each_after": 0}, "the time ran out: of 2 entries, 0 were not looked at, and 2 not to their end"):
+        for jobs in 1, 2:
+            found = resolve.resolve(p.image, entries, apart=True, jobs=jobs, **limit)
+            assert found.incomplete and why in found.why and found.file.stopped == {"resolve": why}
+        assert resolve.resolve(p.image, entries, **limit).why.startswith("the time ran out")
+    assert not resolve.resolve(p.image, entries, apart=True, stop_after=100, stop_each_after=100).incomplete
+
+
+@pytest.mark.parametrize("command", ["resolve --stop-after", "resolve --stop-each-after", "resolve --patience", "resolve --callee-patience", "resolve --limit", "resolve --timeout",
+                                     "points --stop-after", "points --callee-patience", "feedback --stop-after", "feedback --stop-each-after", "feedback --callee-patience", "trace --seconds"])
+def test_0_is_no_limit_on_the_command_line(program, capsys, command):
+    """As for KEVLAR's --timeout. It ended the work at once."""
+    p = program(function("f", "test ecx, ecx\n je 1f\n call g\n1: ret") + function("g", "xor eax, eax\n ret"))
+    p.resolve("f")
+    (command, option), out = command.split(), str(p.directory / "out.json")
+    where = [str(p.path), hex(p.symbols["f"])] if command == "resolve" else [str(p.path), str(p.jumps), *[hex(p.symbols["f"])] * (command != "points")]
+    main, more = {"resolve": resolve, "points": points, "feedback": feedback, "trace": trace}[command].main, {"trace": ["--runs", "3"], "points": ["--bits", "10"]}.get(command, [])
+    assert main([*more, option, "0", "-o", out, *where]) == cli.DONE
+    if command != "trace":
+        assert JumpsFile.load(out).made["options"].get(option[2:].replace("-", "_")) is None
+    for wrong in "-1", "nan", "inf", "x":
+        with pytest.raises(SystemExit) as error:
+            main([*more, option, wrong, "-o", out, *where])
+        assert error.value.code == cli.BAD_INPUT and option in capsys.readouterr().err

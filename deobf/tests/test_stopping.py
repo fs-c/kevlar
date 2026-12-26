@@ -100,6 +100,7 @@ def test_what_was_found_until_a_signal_is_written(program, monkeypatch, capfd, c
     """Of these only resolve did that, with one entry."""
     never = f"mov eax, ecx\n {HASHED}\n mov r11, 0x123456789ABCDEF\n cmp rax, r11\n je 4f\n call g\n lea rdx, [rip + 4f]\n jmp rdx\n4: call g\n mov rax, rbx"  # which points presumes
     monkeypatch.setattr(resolver, "PATIENT_TIMEOUT", 50)
+    monkeypatch.setattr(points, "SEARCHED", {})  # what other tests have searched
     p = program(COUNTED.format("nop") if "--try" in command else function("f", LATER) + ".data\nthere: .quad 0\n" if command.startswith("feedback")
                 else TWO_WAY.replace("mov rax, rbx", never) + function("g", CHOICE))
     out, jumps, f = p.directory / "out", p.directory / "jumps.json", hex(p.symbols["f"])
@@ -112,7 +113,7 @@ def test_what_was_found_until_a_signal_is_written(program, monkeypatch, capfd, c
     assert entry.main([command, *options, "-o", str(out), str(p.path), *([] if command == "resolve" else [str(jumps)]), *([] if command == "points" else [f])]) == 130
     said, file = capfd.readouterr(), JumpsFile.load(out)
     assert "Ctrl-C ended it" in file.stopped["resolve" if module is resolver.Resolver else command] and "Traceback" not in said.err, (file.stopped, said)
-    assert "Ctrl-C ended it" in said.err.replace("stopping, with", "") and file.lacks()
+    assert "incomplete: Ctrl-C ended it" in said.err and file.lacks()
     assert len(file.blocks) >= (1 if command == "resolve" else before) and (name != "look_reading" or p.symbols["back"] in file.blocks)
 
 

@@ -757,11 +757,12 @@ def search(image, file, rva, jobs, **options):
     has not seen, feedback goes on from there."""
     from . import feedback  # which reads
 
+    more = {"read": True, "callee_patience": PATIENCE, "rounds": PIECE_ROUNDS}
     for _ in range(PIECE_ROUNDS):
         found = points.presume(image, file, jobs=jobs, **options)
         if found.incomplete or not feedback.not_followed(found.file):
             break
-        file = feedback.go_on(image, found.file, rva, read=True, callee_patience=PATIENCE, rounds=PIECE_ROUNDS, jobs=jobs).file
+        file = feedback.go_on(image, found.file, rva, jobs=jobs, options=more, **more).file
     return None if found.incomplete else found.file
 
 

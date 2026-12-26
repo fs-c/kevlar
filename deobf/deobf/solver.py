@@ -23,8 +23,8 @@ def context():
 
 
 def ask(ctx, query, ms):
-    """(the model, the SOLVER_STATE) for a query, with at most ms of processor time to find it."""
-    LIBRARY.solver_limit(ms)
+    """(the model, the SOLVER_STATE) for a query, with at most ms of processor time to find it, or as long as it takes for None."""
+    LIBRARY.solver_limit(NEVER if ms is None else ms)
     model, state, _ = ctx.getModel(query, True)
     return model, state
 

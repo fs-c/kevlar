@@ -1776,7 +1776,6 @@ class Resolver:
 
 
 
-WORKER = {}
 
 
 UNREACHED = Facts((), None, ())  # what find_facts gives a block that no entry reaches
@@ -1813,55 +1812,52 @@ def parallel_map(function, resolver, items, jobs, partly=False):
     return results
 
 
-def explore_one(arguments):
-    """Explores the code from one entry, in a worker process."""
+def explore_one(image, timeout, limit, options, whole, entry):
+    """What is found from one entry, and why not if it failed, or OutOfTime as either. whole: the Clock of all entries."""
     from . import remembered  # which imports this module
 
-    path, timeout, limit, options, entry = arguments
-    options = dict(options)
-    stop_after = options.pop("stop_after", None)
-    if WORKER.get("path") != path:
-        WORKER.update(path=path, image=Image(path))
-    resolver = Resolver(WORKER["image"], timeout, limit, presume=options.get("presume"))
-    resolver.patience, resolver.callee_patience = options.get("patience"), options.get("callee_patience")
-    resolver.clock = Clock(stop_after)
+    if whole.ran_out():
+        return OutOfTime
+    resolver = Resolver(image, timeout, limit, presume=options["presume"])
+    resolver.patience, resolver.callee_patience, resolver.clock = options["patience"], options["callee_patience"], Clock(options["stop_each_after"], whole)
     found_before = remembered.by(resolver, [entry])
     try:
         resolver.explore([entry])
-        resolver.finish(**{k: v for k, v in options.items() if k not in ("presume", "patience", "callee_patience")})
+        resolver.finish(options["exact"], options["conditions"])
     except Exception as error:  # a bug for one entry should not end the others
-        return entry, None, f"{type(error).__name__}: {error}"
+        return None, f"{type(error).__name__}: {error}"
     finally:
         found_before.save()
-    return entry, resolver.found(), OutOfTime if resolver.out_of_time else None
+    return resolver.found(), OutOfTime if resolver.out_of_time else None
 
 
-def explore_all(image, entries, timeout, limit, jobs, follow_calls, options, tell):
-    """Explores from each entry on its own, in jobs processes, and merges what was found.
+def explore_all(image, entries, timeout, limit, jobs, follow_calls, options, clock, tell):
+    """Explores from each entry on its own, in jobs processes, and merges what was found. clock: when to stop, for each process.
 
     Code that several entries reach is looked at once for each of them. tell: called with a line of text for each that is done.
     """
-    resolver = Resolver(image, timeout, limit, presume=options.get("presume"))
-    done, todo, started, lost = set(), list(entries), time.time(), 0
-    with workers.pool(jobs) as pool:
-        running, entry_of_future = set(), {}
-        while running or todo and not stopping.asked():
-            while todo and len(running) < jobs * 4 and not stopping.asked():
+    resolver = Resolver(image, timeout, limit, presume=options["presume"])
+    begun, todo, running, started = set(), list(entries), {}, time.time()
+    lost = late = cut = 0  # entries whose process was killed, that there was no time for, and whose time ran out
+    with workers.pool(jobs, function=explore_one, shared=(image, timeout, limit, options, clock)) as pool:
+        while running or todo:
+            while todo and len(running) < jobs * 4:
                 entry = todo.pop(0)  # in the order given
-                if entry not in done:
-                    done.add(entry)
-                    future = workers.submit(pool, explore_one, (image.path, timeout, limit, options, entry))
-                    running.add(future)
-                    entry_of_future[future] = entry
-            finished, running = wait(running, return_when=FIRST_COMPLETED)
-            for future in finished:
-                if (result := workers.result(future)) is workers.Killed:
-                    resolver.failed[entry_of_future[future]] = workers.KILLED
+                if entry not in begun:
+                    begun.add(entry)
+                    running[workers.submit(pool, workers.here, entry)] = entry
+            for future in wait(running, return_when=FIRST_COMPLETED)[0]:
+                entry, result = running.pop(future), workers.result(future)
+                if result is workers.Killed:
+                    resolver.failed[entry] = workers.KILLED
                     lost += 1
                     continue
-                entry, found, error = result
+                if result is OutOfTime:
+                    late += 1
+                    continue
+                found, error = result
                 if error is OutOfTime:
-                    resolver.stopped["time"] = stopping.why()
+                    cut += 1
                     tell(f"{entry:#x} stopped: {stopping.why()}")
                 elif error:
                     resolver.failed[entry] = error
@@ -1869,10 +1865,10 @@ def explore_all(image, entries, timeout, limit, jobs, follow_calls, options, tel
                     continue
                 resolver.merge(found)
                 if follow_calls:
-                    todo += [c for c in found["calls"] if c not in done and image.is_code(c)]
-                tell(f"{len(done) - len(running)} of {len(done) + len(todo)} entries, {len(resolver.blocks)} blocks, {time.time() - started:.0f}s")
+                    todo += [c for c in found["calls"] if c not in begun and image.is_code(c)]
+                tell(f"{len(begun) - len(running)} of {len(begun) + len(todo)} entries, {len(resolver.blocks)} blocks, {time.time() - started:.0f}s")
     if lost:
-        workers.tell(lost, len(done), "entries")
-    if late := len(set(todo) - done):
-        resolver.stopped["time"] = f"{stopping.why()}: {late} of {len(done) + late} entries were not looked at"
+        workers.tell(lost, len(begun), "entries")
+    if late or cut:
+        resolver.stopped["time"] = f"{stopping.why()}: of {len(begun)} entries, {late} were not looked at, and {cut} not to their end"
     return resolver
