@@ -84,12 +84,24 @@ std::shared_ptr<Security::Token> TokenOf(uint64_t Pid) {
     return Token;
 }
 
+// Those that act for somebody else, by thread ID, which are not used twice.
+auto& ThreadTokens = *new std::map<uint64_t, std::shared_ptr<Security::Token>>;
+std::shared_ptr<Security::Token> TokenOfThread(uint64_t Tid) {
+    std::lock_guard Guard(Lock);
+    auto Found = ThreadTokens.find(Tid);
+    return Found == ThreadTokens.end() ? nullptr : Found->second;
+}
+
 // Null, with a status, unless the handle is one of a token.
 std::shared_ptr<Security::Token> FindToken(HANDLE Handle, uint32_t& Status) {
     Status = kSuccess;
     auto Object = User::FindObject(Handle);
-    if (!Object && ((int64_t)Handle == -4 || (int64_t)Handle == -6)) return TokenOf(UnicornMem::Space()); // the process's, the one in effect
-    if (!Object) Status = (int64_t)Handle == -5 ? kNoToken : kInvalidHandle;                              // -5: the thread's own
+    if (!Object && (int64_t)Handle >= -6 && (int64_t)Handle <= -4) { // the process's, the thread's own, the one in effect
+        auto OfThread = (int64_t)Handle == -4 ? nullptr : TokenOfThread(UnicornThread::GetCurrent()->ThreadId);
+        if (!OfThread && (int64_t)Handle == -5) Status = kNoToken;
+        return OfThread || Status ? OfThread : TokenOf(UnicornMem::Space());
+    }
+    if (!Object) Status = kInvalidHandle;
     else if (Object->Type != Object::Kind::Token) Status = kTypeMismatch;
     if (Status) return nullptr;
     return Object->Token ? Object->Token : TokenOf(UnicornMem::Space());
@@ -104,6 +116,17 @@ uint32_t OpenToken(HANDLE Process, HANDLE* Out) {
 }
 
 // ObjectAttributes can name a SECURITY_QUALITY_OF_SERVICE, whose second field is the level.
+uint32_t OpenThreadToken(HANDLE Thread, HANDLE* Out) {
+    constexpr uint32_t kAnonymous = 0xC00000A6; // STATUS_CANT_OPEN_ANONYMOUS
+    auto Target = User::ThreadOf(Thread);
+    if (!Target) return kInvalidHandle;
+    auto Token = TokenOfThread(Target->ThreadId);
+    if (!Token) return kNoToken;
+    if (!Token->Level.value_or(0)) return kAnonymous;
+    Store(Out, User::AddObject({ .Type = Object::Kind::Token, .Token = Token }));
+    return kSuccess;
+}
+
 uint32_t DuplicateToken(HANDLE Handle, OBJECT_ATTRIBUTES* Attributes, uint32_t Type, HANDLE* Out) {
     uint32_t Status;
     auto Token = FindToken(Handle, Status);
@@ -512,6 +535,19 @@ uint32_t QueryToken(HANDLE Handle, uint32_t Class, void* Out, uint32_t Room, uin
 
 }
 
+uint32_t Security::SetThreadToken(HANDLE Thread, HANDLE Token) {
+    constexpr uint32_t kBadTokenType = 0xC00000A8;
+    auto Target = User::ThreadOf(Thread);
+    if (!Target) return kInvalidHandle;
+    uint32_t Status = kSuccess;
+    auto New = Token ? FindToken(Token, Status) : nullptr;
+    if (Status) return Status;
+    if (New && !New->Level) return kBadTokenType;
+    std::lock_guard Guard(Lock);
+    ThreadTokens[Target->ThreadId] = New;
+    return kSuccess;
+}
+
 void Security::Describe(HANDLE Handle, const void* SecurityAttributes) {
     SetForNew(Handle, SecurityAttributes ? (const uint8_t*)*UcPtr((const uint64_t*)SecurityAttributes + 1) : nullptr);
 }
@@ -531,8 +567,8 @@ void Security::RegisterHandlers() {
 
     AddService("NtOpenProcessToken", [](HANDLE Process, uint32_t, HANDLE* Out) { return OpenToken(Process, Out); });
     AddService("NtOpenProcessTokenEx", [](HANDLE Process, uint32_t, uint32_t, HANDLE* Out) { return OpenToken(Process, Out); });
-    AddService("NtOpenThreadToken", [](HANDLE, uint32_t, uint8_t, HANDLE*) { return kNoToken; });
-    AddService("NtOpenThreadTokenEx", [](HANDLE, uint32_t, uint8_t, uint32_t, HANDLE*) { return kNoToken; });
+    AddService("NtOpenThreadToken", [](HANDLE Thread, uint32_t, uint8_t, HANDLE* Out) { return OpenThreadToken(Thread, Out); });
+    AddService("NtOpenThreadTokenEx", [](HANDLE Thread, uint32_t, uint8_t, uint32_t, HANDLE* Out) { return OpenThreadToken(Thread, Out); });
     AddService("NtDuplicateToken", [](HANDLE Token, uint32_t, OBJECT_ATTRIBUTES* Attributes, uint8_t /*EffectiveOnly*/, uint32_t Type, HANDLE* Out) {
         return DuplicateToken(Token, Attributes, Type, Out);
     });

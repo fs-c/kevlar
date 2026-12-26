@@ -18,6 +18,9 @@ struct Token {
 void Describe(HANDLE Handle, const void* SecurityAttributes);
 void Describe(HANDLE Handle, const OBJECT_ATTRIBUTES* Attributes);
 
+// Makes a thread act with a token of impersonation, or with that of its process again for a null one. A status.
+uint32_t SetThreadToken(HANDLE Thread, HANDLE Token);
+
 // Whether the current process may open a pipe that is there (its name) in this way. Generic access is fine.
 bool MayOpenPipe(const std::wstring& Name, uint32_t Access);
 

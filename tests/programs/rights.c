@@ -18,6 +18,27 @@ static DWORD length;
 
 static int IsSystem(const unsigned char* sid) { return sid[0] == 1 && sid[1] == 1 && sid[7] == 5 && *(const DWORD*)(sid + 8) == 18; }
 
+// A thread can have a token of its own.
+static void Impersonation(HANDLE primary, HANDLE anonymous) {
+    const HANDLE thread = GetCurrentThread(), effective = (HANDLE)(SIZE_T)-6;
+    DWORD quality[3] = { 12, 2, 0 }; // SecurityImpersonation
+    ATTRIBUTES attributes = { sizeof(attributes), 0, 0, 0, 0, quality };
+    HANDLE token = 0, mine = 0;
+    EXPECT(NtDuplicateToken(primary, 0, &attributes, 0, 2, &token) == 0);
+    EXPECT(NtSetInformationThread(thread, 5, &primary, 8) == (int)0xC00000A8); // STATUS_BAD_TOKEN_TYPE
+    EXPECT(NtSetInformationThread(thread, 5, &anonymous, 8) == 0);
+    EXPECT(NtOpenThreadToken(thread, 8, 1, &mine) == (int)0xC00000A6); // STATUS_CANT_OPEN_ANONYMOUS
+    EXPECT(NtSetInformationThread(thread, 5, &token, 8) == 0);
+    EXPECT(NtOpenThreadToken(thread, 8, 1, &mine) == 0);
+    EXPECT(NtQueryInformationToken(mine, 9, &data, 4, &length) == 0 && data.Parts[0] == 2);
+    EXPECT(NtQueryInformationToken(effective, 8, &data, 4, &length) == 0 && data.Parts[0] == 2);
+    EXPECT(CloseHandle(mine) && CloseHandle(token));
+    token = 0;
+    EXPECT(NtSetInformationThread(thread, 5, &token, 8) == 0);
+    EXPECT(NtOpenThreadToken(thread, 8, 1, &mine) == (int)0xC000007C);
+    EXPECT(NtQueryInformationToken(effective, 8, &data, 4, &length) == 0 && data.Parts[0] == 1);
+}
+
 static void Tokens(HANDLE token) {
     HANDLE none, copy;
     EXPECT(NtOpenThreadToken(GetCurrentThread(), 8, 1, &none) == (int)0xC000007C); // STATUS_NO_TOKEN
@@ -29,6 +50,7 @@ static void Tokens(HANDLE token) {
     EXPECT(NtDuplicateToken(token, 0, 0, 0, 2, &copy) == 0);
     EXPECT(NtQueryInformationToken(copy, 8, &data, 4, &length) == 0 && data.Parts[0] == 2);
     EXPECT(NtQueryInformationToken(copy, 9, &data, 4, &length) == 0 && data.Parts[0] == 0);
+    Impersonation(token, copy);
     EXPECT(NtClose(copy) == 0);
 }
 

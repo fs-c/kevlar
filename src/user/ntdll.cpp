@@ -432,9 +432,9 @@ static void RegisterSettings() {
         Gaps::Report(Gaps::Kind::Ignored, Gaps::Text("NtSetInformationProcess class %u", Class), "returns success");
         return kSuccess;
     });
-    AddService("NtSetInformationThread", [](HANDLE, uint32_t Class, void* Data, uint32_t Size) {
+    AddService("NtSetInformationThread", [](HANDLE Handle, uint32_t Class, void* Data, uint32_t Size) {
         constexpr uint32_t kImpersonationToken = 5;
-        if (Class == kImpersonationToken && Size == 8 && !*UcPtr((const uint64_t*)Data)) return kSuccess; // back to the process's
+        if (Class == kImpersonationToken) return Size == 8 ? Security::SetThreadToken(Handle, *UcPtr((const HANDLE*)Data)) : kLengthMismatch;
         Gaps::Report(Gaps::Kind::Ignored, Gaps::Text("NtSetInformationThread class %u", Class), "returns success");
         return kSuccess;
     });
