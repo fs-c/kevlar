@@ -28,7 +28,6 @@ so this does not check them. Prints what differs. Exits with 0 if nothing does, 
 and 2 if a file cannot be read.
 """
 
-import argparse
 import bisect
 import collections
 import concurrent.futures
@@ -46,7 +45,7 @@ import pefile
 from unicorn import UC_ARCH_X86, UC_MODE_64, UC_HOOK_BLOCK, UC_HOOK_MEM_WRITE, UC_PROT_ALL, UC_PROT_READ, UC_PROT_WRITE, Uc, UcError
 from unicorn import x86_const as ux
 
-from . import analysis, check_jumps, check_lift, compiled, junk, lift, locals, recorded, show, trace, wishes
+from . import analysis, check_jumps, check_lift, cli, compiled, junk, lift, locals, recorded, show, trace, wishes
 from . import read as reading
 from .check_lift import EFLAGS, PAGE, SPECIAL, load_elf
 from .image import Image, byte_range, direct_target
@@ -784,7 +783,7 @@ def checked(work):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="deobf check-read", description=__doc__.split("\n")[0])
+    parser = cli.parser("check-read", __doc__)
     parser.add_argument("program")
     parser.add_argument("jumps", type=Path)
     parser.add_argument("rvas", nargs="*", type=lambda v: int(v, 16), metavar="RVA")
@@ -810,7 +809,7 @@ def main(argv=None):
             raise ValueError(f"{args.jumps} is not from this version of resolve: run it again")
     except (OSError, ValueError, pefile.PEFormatError) as error:
         print(error, file=sys.stderr)
-        return 2
+        return cli.BAD_INPUT
     work = [(args.program, args.jumps, entry, args.runs, args.seed, args.keep, args.printed, names, args.pieces, args.largest, args.recorded) for entry in args.rvas or jumps["entries"]]
     if args.places:
         pieces = reading.fetch(image, args.program, analysis.load(image, args.jumps), args.pieces) if args.pieces else ()

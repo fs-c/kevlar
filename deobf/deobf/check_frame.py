@@ -20,7 +20,6 @@ trials that differ, and counts. Exits with 0 if none differ, 1 if some do, and 2
 be read, the function's frame is not its own (nothing to check), or the builds fail.
 """
 
-import argparse
 import json
 import random
 import re
@@ -33,7 +32,7 @@ from pathlib import Path
 
 import pefile
 
-from . import abi, analysis, lift, plugin
+from . import abi, analysis, cli, lift, plugin
 from .check_lift import HARNESS, PAGE, RUNTIME, Memory, load_elf, random_state, run_lifted
 from .image import Image
 from .resolver import Resolver
@@ -140,7 +139,7 @@ def calls(program, uc):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="deobf check-frame", description=__doc__.split("\n")[0])
+    parser = cli.parser("check-frame", __doc__)
     parser.add_argument("driver")
     parser.add_argument("jumps", type=Path)
     parser.add_argument("rva", type=lambda v: int(v, 16))
@@ -157,7 +156,7 @@ def main(argv=None):
         resolver = analysis.load(image, args.jumps) if "version" in jumps else Resolver(image, 500, propagate=False)
     except (OSError, ValueError, pefile.PEFormatError) as error:
         print(error, file=sys.stderr)
-        return 2
+        return cli.BAD_INPUT
     function = lift.Function(image, resolver, jumps, args.rva)
     if args.frame_claims:
         function.frame_claims = lift.load_claims(args.frame_claims)

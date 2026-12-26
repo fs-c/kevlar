@@ -41,11 +41,10 @@ functions of its own, `@regs_BLOCK_N(ptr %state, ...)` and `i1 @check_BLOCK(...)
 function shows what it does, and the hash junk that the registers and conditions carry is one
 call. --no-outline leaves it in the function.
 
-Writes the IR to FILE or to standard output. Exits with 0 if every block was lifted, 1 if some
-were not (they call @lift_failed) and 2 if a file cannot be read.
+Writes the IR to FILE or to standard output. Exits with 3 if some blocks were not lifted (they call
+@lift_failed), or if what it writes has jumps left open (they call @jump_unresolved).
 """
 
-import argparse
 import collections
 import json
 import re
@@ -57,7 +56,7 @@ import pefile
 from capstone import x86_const as cx
 from triton import AST_NODE, MODE, SOLVER_STATE, Instruction, MemoryAccess
 
-from . import abi, analysis, plugin, predicates
+from . import abi, analysis, cli, plugin, predicates
 from .image import Image, direct_target
 from .resolver import Resolver
 from .summaries import Summaries
@@ -1627,7 +1626,7 @@ def name_imports(ir, image):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="deobf lift", description=__doc__.split("\n")[0])
+    parser = cli.parser("lift", __doc__)
     parser.add_argument("driver")
     parser.add_argument("jumps", type=Path)
     parser.add_argument("rva", type=lambda v: int(v, 16))
@@ -1643,16 +1642,17 @@ def main(argv=None):
     try:
         image = Image(args.driver)
         jumps = json.loads(args.jumps.read_text(encoding="utf-8"))
+        # resolve's facts, which say where rsp is, are only in files that it wrote since they have a version.
+        resolver = analysis.load(image, args.jumps) if "version" in jumps else Resolver(image, 500, propagate=False)
+        claims = args.frame_claims and load_claims(args.frame_claims)
     except (OSError, ValueError, pefile.PEFormatError) as error:
         print(error, file=sys.stderr)
-        return 2
-    # resolve's facts, which say where rsp is, are only in files that it wrote since they have a version.
-    resolver = analysis.load(image, args.jumps) if "version" in jumps else Resolver(image, 500, propagate=False)
+        return cli.BAD_INPUT
     function = Function(image, resolver, jumps, args.rva)
     function.equalities = not args.keep_hashes
     function.lend_frame = args.lend_frame
-    if args.frame_claims:
-        function.frame_claims = load_claims(args.frame_claims)
+    if claims:
+        function.frame_claims = claims
     ir = function.lift(own_frame=args.own_frame)
     if args.opt:
         ir = plugin.optimize(plugin.clocks(ir), outline=not args.no_outline)
@@ -1671,12 +1671,13 @@ def main(argv=None):
         if function.by_convention:
             note += ["; and where these calls and returns follow the Windows x64 ABI, by the evidence that abi.py looks for:", *listed(sorted(function.by_convention))]
         args.trusted.write_text("\n".join(note) + "\n" + name_imports(trusted, image), encoding="utf-8")
+    left = {int(site) for site in re.findall(r"call void @jump_unresolved\(.*, i64 (\d+)\)", ir)}
     ir = name_imports(ir, image)
     if args.output:
         args.output.write_text(ir, encoding="utf-8")
     else:
         sys.stdout.write(ir)
     reasons = collections.Counter(reason for _, reason in function.failed)
-    print(f"{len(function.blocks())} blocks, {len(function.failed)} not lifted: {dict(reasons)}", file=sys.stderr)
-    return int(bool(function.failed))
+    print(f"{len(function.blocks())} blocks, {len(function.failed)} not lifted: {dict(reasons)}; {len(left)} jumps are left open{': ' if left else ''}{' '.join(map(hex, sorted(left)))}", file=sys.stderr)
+    return cli.INCOMPLETE if function.failed or left else cli.DONE
 

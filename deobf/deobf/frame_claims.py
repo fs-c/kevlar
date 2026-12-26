@@ -17,10 +17,10 @@ stay the same. lift --frame-claims takes these to hold and checks them (see
 lift.Frame): this is evidence from runs, not a proof; an access no run made gets no claim.
 
 Writes JSON: {"function", "trials", "runs", "frame_size", "accesses": {RVA: "outside" or offset},
-"in_frame": [value keys], "seen": {key: [offsets]}} (at most 8 offsets each).
+"in_frame": [value keys], "seen": {key: [offsets]}} (at most 8 offsets each). Exits with 3 if the claims
+still changed in the last round, and with 4 if there was nothing to probe, or if all runs faulted.
 """
 
-import argparse
 import json
 import random
 import struct
@@ -31,7 +31,7 @@ from pathlib import Path
 
 import pefile
 
-from . import analysis, lift
+from . import analysis, cli, lift
 from .check_frame import PointerMemory, build, calls, pointer_state, run_lifted
 from .image import Image
 from .resolver import Resolver
@@ -52,7 +52,7 @@ def probes(logged, count):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="deobf frame-claims", description=__doc__.split("\n")[0])
+    parser = cli.parser("frame-claims", __doc__)
     parser.add_argument("driver")
     parser.add_argument("jumps", type=Path)
     parser.add_argument("rva", type=lambda v: int(v, 16))
@@ -67,17 +67,19 @@ def main(argv=None):
         resolver = analysis.load(image, args.jumps) if "version" in jumps else Resolver(image, 500, propagate=False)
     except (OSError, ValueError, pefile.PEFormatError) as error:
         print(error, file=sys.stderr)
-        return 2
+        return cli.BAD_INPUT
     out = None
     for _ in range(ROUNDS):
         known = out
         out = probe(image, resolver, jumps, args, known)
         if out is None:
-            print("the frame escapes even with every claim: nothing to probe", file=sys.stderr)
-            return 2
+            print("nothing was probed: the frame escapes even with every claim", file=sys.stderr)
+            return cli.NOTHING
         if known and all(out[key] == known[key] for key in ("accesses", "in_frame")):
+            steady = True
             break
     else:
+        steady = False
         print(f"the claims still change after {ROUNDS} rounds", file=sys.stderr)
     text = json.dumps(out, indent=1) + "\n"
     if args.output:
@@ -87,7 +89,10 @@ def main(argv=None):
     accesses = out["accesses"]
     print(f"{out['runs']} of {args.trials} runs; {out['probed']} accesses probed, {len(accesses)} claimed "
           f"({sum(v == 'outside' for v in accesses.values())} outside); {len(out['in_frame'])} values found in the frame", file=sys.stderr)
-    return 0
+    if not out["runs"]:
+        print("there are no claims: no run came to its end", file=sys.stderr)
+        return cli.NOTHING
+    return cli.DONE if steady else cli.INCOMPLETE
 
 
 def probe(image, resolver, jumps, args, known):

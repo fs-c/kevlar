@@ -13,7 +13,6 @@ for each branch too. A value that a phi merges from several ways counts with all
 where many ways meet, a condition comes from much that it does not depend on on any one way.
 """
 
-import argparse
 import collections
 import json
 import re
@@ -22,7 +21,9 @@ import sys
 import tempfile
 from pathlib import Path
 
-from . import analysis, lift, plugin
+import pefile
+
+from . import analysis, cli, lift, plugin
 from .image import Image
 
 
@@ -62,19 +63,20 @@ def trace(ir):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="python -m deobf origins", description=__doc__.split("\n\n")[1])
+    parser = cli.parser("origins", __doc__)
     parser.add_argument("driver")
     parser.add_argument("jumps", type=Path)
     parser.add_argument("rva", type=lambda s: int(s, 0))
     parser.add_argument("--all", action="store_true", help="print each branch's origins too")
     args = parser.parse_args(argv)
-    image = Image(args.driver)
     try:
+        image = Image(args.driver)
         jumps = json.loads(args.jumps.read_text(encoding="utf-8"))
-    except OSError as error:
+        resolver = analysis.load(image, args.jumps) if "version" in jumps else None
+    except (OSError, ValueError, pefile.PEFormatError) as error:
         print(error, file=sys.stderr)
-        return 2
-    function = lift.Function(image, analysis.load(image, args.jumps) if "version" in jumps else None, jumps, args.rva)
+        return cli.BAD_INPUT
+    function = lift.Function(image, resolver, jumps, args.rva)
     origins = trace(function.lift())
     groups = collections.Counter()
     for leader, found in sorted(origins.items()):
@@ -85,4 +87,4 @@ def main(argv=None):
     print(f"{len(origins)} presumed branches")
     for kinds, count in groups.most_common():
         print(f"{count:4}  " + ", ".join(kinds))
-    return 0
+    return cli.DONE

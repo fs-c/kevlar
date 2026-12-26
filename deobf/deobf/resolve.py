@@ -42,12 +42,11 @@ its one input goes, along the paths into it (points.presume_jump), --presume-mul
 it has several inputs; summaries then rest on those presumptions too, for callees. That is an
 assumption, as points makes: the JSON lists them as points -o does, lift checks each where the
 jump is and the registers that such a callee gives back after each call of it, and stops where
-one does not hold. Exits with 0 if all jumps and calls were resolved, 1 if not, if it was stopped, or if the code runs
-into bytes that are none, and 2 if
-the driver cannot be read.
+one does not hold.
+
+Exits with 3 if a jump or call is left open, if it was stopped, or if the code runs into bytes that are none.
 """
 
-import argparse
 import collections
 import contextlib
 import os
@@ -57,7 +56,7 @@ import threading
 
 import pefile
 
-from . import analysis
+from . import analysis, cli
 from .conditions import proven
 from .image import Image
 from .resolver import DONE, LATE, Clock, Resolver, explore_all
@@ -82,7 +81,7 @@ def stopped_by_interrupt(resolver):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="deobf resolve", description=__doc__.split("\n")[0])
+    parser = cli.parser("resolve", __doc__)
     parser.add_argument("driver")
     parser.add_argument("rva", nargs="*", type=lambda v: int(v, 16), help="where functions start, in hex, relative to the image base")
     parser.add_argument("--all", action="store_true", help="also every function in the exception directory (.pdata)")
@@ -103,9 +102,9 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         image = Image(args.driver)
-    except (OSError, pefile.PEFormatError) as error:
+    except (OSError, ValueError, pefile.PEFormatError) as error:
         print(f"cannot read {args.driver}: {error}", file=sys.stderr)
-        return 2
+        return cli.BAD_INPUT
     # The largest first, so that the last ones to finish are small.
     sizes = image.functions()
     entries = sorted(set(args.rva) | (set(sizes) if args.all else set()), key=lambda e: -sizes.get(e, 0))
@@ -122,13 +121,15 @@ def main(argv=None):
             resolver = analysis.load(image, args.start, args.timeout, complete=False) if args.start else Resolver(image, args.timeout, args.limit)
         except (OSError, ValueError) as error:
             print(error, file=sys.stderr)
-            return 2
+            return cli.BAD_INPUT
         resolver.presume = presume or resolver.presume
         resolver.limit, resolver.patience, resolver.callee_patience = args.limit, options.pop("patience"), options.pop("callee_patience")
         resolver.clock = Clock(args.stop_after)
         with stopped_by_interrupt(resolver):
             resolver.go_on({}, args.jobs) if args.start else resolver.explore(entries)
             resolver.finish(**options, jobs=args.jobs)
+    if args.json:
+        analysis.save(resolver, args.json)
     jumps, calls = resolver.sites("jmp"), resolver.sites("call")
     if not args.quiet:
         for site, (targets, status) in [*jumps.items(), *calls.items()]:
@@ -136,8 +137,8 @@ def main(argv=None):
             print(f"{site:#x} {insn.mnemonic} {insn.ops}: {' '.join(map(hex, targets)) or image.import_of(insn) or '?'} ({status})")
     kinds = collections.Counter(b.kind for b in resolver.blocks.values())
     count = lambda sites: dict(collections.Counter(len(t) if s == "proven" else s for t, s in sites.values()))
-    if args.limit and len(resolver.blocks) >= args.limit:
-        print("stopped at --limit")
+    if resolver.limited:
+        print(f"stopped at --limit {args.limit}: there are more blocks")
     if resolver.out_of_time:
         late = sum(status == LATE for _, status in resolver.results.values())
         missing = {t for leader in resolver.blocks for t in resolver.successors(leader)} - set(resolver.blocks)
@@ -166,6 +167,5 @@ def main(argv=None):
     if resolver.failed:
         print(f"{len(resolver.failed)} entries failed: " + ", ".join(f"{e:#x} ({m})" for e, m in sorted(resolver.failed.items())))
     print(f"{len(resolver.calls)} called functions, instructions treated as unknown: {dict(resolver.havocked)}")
-    if args.json:
-        analysis.save(resolver, args.json)
-    return int(bool(resolver.failed or bad or resolver.out_of_time) or any(s not in (*DONE, "returns") for _, s in [*jumps.values(), *calls.values()]))
+    left = resolver.failed or bad or long or resolver.out_of_time or resolver.limited or any(s not in (*DONE, "returns") for _, s in [*jumps.values(), *calls.values()])
+    return cli.INCOMPLETE if left else cli.DONE

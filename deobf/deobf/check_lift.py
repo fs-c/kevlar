@@ -30,7 +30,6 @@ unit alone. Prints each unit that differs, and counts. Exits with 0 if no unit d
 flags, 1 if some do and 2 if a file cannot be read or the units do not build.
 """
 
-import argparse
 import collections
 import json
 import multiprocessing
@@ -47,7 +46,7 @@ from capstone import x86_const as cx
 from unicorn import UC_ARCH_X86, UC_HOOK_CODE, UC_HOOK_MEM_UNMAPPED, UC_HOOK_MEM_WRITE, UC_MODE_64, UC_PROT_ALL, Uc, UcError
 from unicorn import x86_const as ux
 
-from . import analysis, lift, semantics
+from . import analysis, cli, lift, semantics
 from .image import Image, byte_range
 from .resolver import Resolver
 from .semantics import FLAGS, GENERAL, IMPORTS, UNDEFINED_FLAGS, XMM
@@ -589,7 +588,7 @@ def try_unit(symbol):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="deobf check-lift", description=__doc__.split("\n")[0])
+    parser = cli.parser("check-lift", __doc__)
     parser.add_argument("driver")
     parser.add_argument("jumps", type=Path)
     parser.add_argument("rva", type=lambda v: int(v, 16))
@@ -606,7 +605,7 @@ def main(argv=None):
         resolver = analysis.load(image, args.jumps) if "version" in jumps else Resolver(image, 500, propagate=False)
     except (OSError, ValueError, pefile.PEFormatError) as error:
         print(error, file=sys.stderr)
-        return 2
+        return cli.BAD_INPUT
     function = lift.Function(image, resolver, jumps, args.rva)
     units, skipped = {}, collections.Counter()  # symbol: leader, IR, instructions, declarations
     for leader in function.blocks():

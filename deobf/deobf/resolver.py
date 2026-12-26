@@ -117,6 +117,7 @@ class Resolver:
         self.callee_patience = None  # seconds of work after which summaries gives up a callee, if limited
         self.given_up = set()  # those callees: taken to follow the calling convention, as unknown ones are
         self.out_of_time = False  # whether it did
+        self.limited = False  # whether explore() stopped at limit
         self.partial = {}  # leader of a block whose jump resolve() cannot settle: the targets known (settle_partly)
         self.went = {}  # site of a jump: where it went in runs (feedback), which resolve() takes if it cannot settle it
         self.patient_timeout = PATIENT_TIMEOUT
@@ -1068,6 +1069,7 @@ class Resolver:
                     self.settle(point, pending, longest=1)
             before = len(self.blocks), len(pending)
             if self.limit and len(self.blocks) >= self.limit:
+                self.limited = True
                 break
             for point in sorted(pending):
                 self.settle(point, pending)
@@ -1680,6 +1682,7 @@ class Resolver:
         for leader, (callee, back) in other["tailcalls"]:
             self.tailcalls[leader] = callee, back
         self.presumed.update(other.get("presumed", ()))
+        self.limited |= other["limited"]
 
     def found(self):
         """What explore() found, in a form that merge() takes and processes can pass."""
@@ -1697,6 +1700,7 @@ class Resolver:
             "tailcalls": sorted((leader, list(call)) for leader, call in self.tailcalls.items()),
             "presumed": sorted(self.presumed.items()),
             "given_up": sorted(self.given_up),
+            "limited": self.limited,
             "stale": sorted(self.not_looked_at(), key=str),
         }
 

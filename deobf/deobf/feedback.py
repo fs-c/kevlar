@@ -38,11 +38,10 @@ look at again).
 JUMPS is a file from resolve --json or points -o. FILE is written as points -o writes it: with
 the presumptions of JUMPS, which are of blocks and stay (lift checks them). Blocks that are new
 were not looked at by points. A jump that is open in FILE, but that nothing in the optimized code
-leads to, is told apart from the others: what leads there is taken not to happen. Exits with 0 if no jump of the function is left open, 1 if one is
-and 2 if a file cannot be read.
+leads to, is told apart from the others: what leads there is taken not to happen. Exits with 3 if a jump of the function
+is left open, or if it ended before all was looked at.
 """
 
-import argparse
 import collections
 import json
 import random
@@ -54,11 +53,11 @@ from pathlib import Path
 
 import pefile
 
-from . import abi, analysis, check_jumps, conditions, kept, lift, linear, locals, plugin, points, recorded, trace
+from . import abi, analysis, check_jumps, cli, conditions, kept, lift, linear, locals, plugin, points, recorded, trace
 from . import read as reading
 from .image import Image
 from .remembered import Remembered
-from .resolver import Clock
+from .resolver import DONE, Clock
 from .semantics import GENERAL, IMPORTS
 
 MOST = 16  # targets of one jump
@@ -285,13 +284,13 @@ def close(path, left, base):
     return sorted(left), closed
 
 
-def still_open(image, path, rva):
-    """The sites of the jumps of a function without a target. One whose block is behind a branch that is
-    presumed to go the other way is not in what LLVM leaves, so look() does not see it."""
+def still_open(image, path, rva, partial=False):
+    """The sites of the jumps of a function without a target, or, if partial, of those that may have more than are known.
+    One whose block is behind a branch that is presumed to go the other way is not in what LLVM leaves, so look() does not see it."""
     data = json.loads(path.read_text(encoding="utf-8"))
     resolver = analysis.load(image, path)
     sites = {resolver.blocks[leader].site for leader in lift.Function(image, resolver, data, rva).blocks() if resolver.blocks[leader].kind == "jump"}
-    return [site for site in sites if not (jump := data["jumps"].get(hex(site), {})).get("targets") and jump.get("status") not in ("proven", "returns")]
+    return [site for site in sites if bool((jump := data["jumps"].get(hex(site), {})).get("targets")) == partial and jump.get("status") not in (*DONE, "returns")]
 
 
 def seen_in(run, size=None):
@@ -394,7 +393,7 @@ def to_add(data, runs):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="deobf feedback", description=__doc__.split("\n")[0])
+    parser = cli.parser("feedback", __doc__)
     parser.add_argument("driver")
     parser.add_argument("jumps", type=Path)
     parser.add_argument("rva", type=lambda v: int(v, 16))
@@ -412,10 +411,16 @@ def main(argv=None):
         image = Image(args.driver)
         names = {**{at: name for at, name in image.imports.items() if name}, **reading.load_names(args.names)[0]}
         data = json.loads(args.jumps.read_text(encoding="utf-8"))
+        runs = [seen_in(run, len(image.data)) for run in args.ran]
+        analysis.load(image, args.jumps)  # whether it can
+    except (OSError, ValueError, pefile.PEFormatError) as error:
+        print(error, file=sys.stderr)
+        return cli.BAD_INPUT
+    try:
         if args.read:  # look() does this each time; here the comparisons are in the way of what read makes of the rest
             reopen(data)
         args.output.write_text(json.dumps(data, indent=1), encoding="utf-8")
-        if runs := [seen_in(run, len(image.data)) for run in args.ran]:
+        if runs:
             data = json.loads(args.output.read_text(encoding="utf-8"))
             found, called, _ = to_add(data, runs)
             if found or called or not_followed(analysis.load(image, args.output), data):
@@ -467,14 +472,17 @@ def main(argv=None):
                     print(f"not known where these return to: {' '.join(map(hex, sorted(unknown)))} (taken to be to the caller of the function)")
                 if hidden := sorted(set(still_open(image, args.output, args.rva)) - set(open_sites)):
                     print(f"also open, but {'what read makes' if args.read else 'the lift'} of the function has no way to them: {' '.join(map(hex, hidden))}")
-                return int(bool(open_sites or hidden))
+                return cli.INCOMPLETE if open_sites or hidden else cli.DONE
             added = go_on(image, args.output, found, args.output, args.jobs, called, args.stop_after, args.callee_patience, runs)
             print(f"round {number}: resolve went on: {added} new blocks", flush=True)
-    except (OSError, ValueError, pefile.PEFormatError) as error:
-        print(error, file=sys.stderr)
-        return 2
+    except KeyboardInterrupt:
+        print(f"stopped: {args.output} has what was found before this round", file=sys.stderr)
+        return cli.INCOMPLETE
     if args.rounds:
         print(f"still finding targets after {args.rounds} rounds")
-    elif left := still_open(image, args.output, args.rva):
+        return cli.INCOMPLETE
+    if left := still_open(image, args.output, args.rva):
         print(f"left open: {' '.join(map(hex, left))}")
-    return 1
+    if partial := still_open(image, args.output, args.rva, partial=True):
+        print(f"these may have more targets, which rounds would show: {' '.join(map(hex, partial))}")
+    return cli.INCOMPLETE if left or partial else cli.DONE

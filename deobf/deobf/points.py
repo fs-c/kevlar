@@ -39,7 +39,6 @@ Prints a line for each branch with a conjunct that was searched, and counts. Exi
 file cannot be read or the C does not build or does not compute what Expr does.
 """
 
-import argparse
 import collections
 import json
 import math
@@ -54,7 +53,7 @@ from pathlib import Path
 import pefile
 from triton import AST_NODE, SYMBOLIC
 
-from . import analysis, hashed, kept, predicates
+from . import analysis, cli, hashed, kept, predicates
 from .image import Image
 from .remembered import Remembered
 from .resolver import DONE, Clock, OutOfTime, parallel_map
@@ -599,7 +598,7 @@ def settle_presumed(resolver, out):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="deobf points", description=__doc__.split("\n")[0])
+    parser = cli.parser("points", __doc__)
     parser.add_argument("driver")
     parser.add_argument("jumps", type=Path)
     parser.add_argument("--bits", type=int, default=32, metavar="N", help="search numbers of up to N bits, and down to -2^N, for a conjunct of one input (default: %(default)s)")
@@ -616,7 +615,7 @@ def main(argv=None):
         resolver = analysis.load(image, args.jumps)
     except (OSError, ValueError, pefile.PEFormatError) as error:
         print(error, file=sys.stderr)
-        return 2
+        return cli.BAD_INPUT
     leaders = sorted(set(l for l, s in resolver.sides.items() if len(s) > 1) | set(resolver.two_way()))
     resolver.clock, resolver.callee_patience = Clock(args.stop_after), args.callee_patience
     Remembered.by(resolver)
@@ -641,7 +640,7 @@ def main(argv=None):
             hits = search([distinct[k] for k in keys], max(args.jobs, 1), Path(directory), resolver.clock)
     except BuildError as error:
         print(error, file=sys.stderr)
-        return 2
+        return cli.INTERNAL
     found_for = {k: found for k, found in zip(keys, hits) if found is not None}
     late["conjuncts"] = len(keys) - len(found_for)
     lines, never_goes, counts = {}, {}, collections.Counter()  # never_goes: leader: (found, conjunct)
@@ -724,4 +723,4 @@ def main(argv=None):
         if resolver.given_up:
             out["given_up"] = sorted(resolver.given_up)
         args.output.write_text(json.dumps(out, indent=1), encoding="utf-8")
-    return 0
+    return cli.INCOMPLETE if any(late.values()) else cli.DONE

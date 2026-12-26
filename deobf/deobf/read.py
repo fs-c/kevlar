@@ -6,10 +6,10 @@ JUMPS is from `resolve`, and for a function with hashed conditions then from `po
 most of what the obfuscation added stays. It starts from the lift, and unlike `lift` drops and presumes things: that calls follow the calling
 convention, that a test of a hash fails, that arithmetic which gives a sum for all values tried is
 that sum, that a callee touches no locals but those that it is given. The output begins with what
-it presumed. Do not take it for a proof, and do not run it.
+it presumed. Do not take it for a proof, and do not run it. Exits with 3 if jumps in it are not resolved, or blocks
+not lifted: what comes after those is missing.
 """
 
-import argparse
 import contextlib
 import io
 import json
@@ -23,7 +23,7 @@ from pathlib import Path
 import pefile
 from capstone import x86_const as cx
 
-from . import abi, adders, analysis, calls, constants, guesses, junk, kept, large, lifetimes, lift, linear, locals, loops, merged, mixed, parts, plugin, points, prototypes, proved, resolve, sets, show, structs, tables
+from . import abi, adders, analysis, calls, cli, constants, guesses, junk, kept, large, lifetimes, lift, linear, locals, loops, merged, mixed, parts, plugin, points, prototypes, proved, resolve, sets, show, structs, tables
 from .image import Image, direct_target
 from .remembered import Remembered
 from .resolver import Block
@@ -843,7 +843,7 @@ def heading(entry, reader, ir, presumed, text=""):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="deobf read", description=__doc__.split("\n")[0])
+    parser = cli.parser("read", __doc__)
     parser.add_argument("driver")
     parser.add_argument("jumps", type=Path)
     parser.add_argument("rva", type=lambda v: int(v, 16))
@@ -869,7 +869,7 @@ def main(argv=None):
             print(f"--structs: no size is known for {', '.join(unsized)}, so a field after one of these that has no offset of its own is at a wrong one", file=sys.stderr)
     except (OSError, ValueError, pefile.PEFormatError) as error:
         print(error, file=sys.stderr)
-        return 2
+        return cli.BAD_INPUT
     if args.pieces:
         args.piece += fetch(image, args.driver, analysis.load(image, args.jumps), args.pieces, args.piece)
     reader, ir, presumed = read(image, args.jumps, jumps, args.rva, names, args.piece, largest=args.largest)
@@ -887,7 +887,10 @@ def main(argv=None):
         args.output.write_text(text, encoding="utf-8")
     else:
         sys.stdout.write(text)
-    return 0
+    left = len(re.findall(r"call void @jump_unresolved\(", ir))
+    if left or reader.failed:
+        print(f"{left} jumps are not resolved, {len(reader.failed)} blocks not lifted: what comes after them is missing", file=sys.stderr)
+    return cli.INCOMPLETE if left or reader.failed else cli.DONE
 
 
 def goes_through(image, rva):

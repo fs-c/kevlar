@@ -24,7 +24,6 @@ Prints the comparison as text, or as one JSON object with --json. Exits with 0 i
 nothing that the jumps rule out, 1 if it did and 2 if a file cannot be read.
 """
 
-import argparse
 import collections
 import json
 import re
@@ -32,7 +31,7 @@ import struct
 import sys
 from pathlib import Path
 
-from . import recorded
+from . import cli, recorded
 
 MAPPED = re.compile(r"Mapped 'DriverImage' at (0x[0-9a-fA-F]+) \(size (0x[0-9a-fA-F]+)\)")
 RECORDED = re.compile(r"\[record\] .+ of process \d+ is at (0x[0-9a-fA-F]+) \(size (0x[0-9a-fA-F]+)\)")
@@ -175,12 +174,12 @@ def print_text(result):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="deobf check-jumps", description=__doc__.split("\n")[0])
+    parser = cli.parser("check-jumps", __doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    probes = commands.add_parser("probes")
+    probes = commands.add_parser("probes", **cli.EPILOG)
     probes.add_argument("jumps", type=Path)
     probes.add_argument("-o", "--output", type=Path)
-    check = commands.add_parser("compare")
+    check = commands.add_parser("compare", **cli.EPILOG)
     check.add_argument("--json", action="store_true")
     check.add_argument("--image", type=Path, metavar="FILE", help="the driver or program that JUMPS are of, for a run with several")
     check.add_argument("jumps", type=Path)
@@ -199,7 +198,7 @@ def main(argv=None):
         targets, sides = read_trace(args.run) if args.run.is_file() else observe(args.run, jumps, args.image and image_size(args.image))
     except (OSError, ValueError) as error:
         print(error, file=sys.stderr)
-        return 2
+        return cli.BAD_INPUT
     result = compare(jumps, targets, sides)
     if args.json:
         print(json.dumps(result, indent=1))

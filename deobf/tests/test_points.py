@@ -8,7 +8,7 @@ import pytest
 
 from support import function
 
-from deobf import points, predicates
+from deobf import cli, points, predicates
 from deobf.resolver import Clock
 
 MASK = predicates.mask(64)
@@ -159,7 +159,7 @@ def test_what_there_is_no_time_for_stays_two_way(program, tmp_path, capsys):
     p.resolve("f")
     out = tmp_path / "points.json"
     for seconds, presumed in ("0.0001", False), ("60", True):
-        assert points.main(["--bits", "20", "--stop-after", seconds, "-o", str(out), str(p.path), str(p.jumps)]) == 0
+        assert points.main(["--bits", "20", "--stop-after", seconds, "-o", str(out), str(p.path), str(p.jumps)]) == (cli.DONE if presumed else cli.INCOMPLETE)
         assert bool(json.loads(out.read_text(encoding="utf-8"))["presumed_blocks"]) == presumed
         assert ("out of time: 1 branches and jumps were not looked at" in capsys.readouterr().err) != presumed
 

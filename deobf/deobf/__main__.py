@@ -19,18 +19,44 @@ Commands:
 """
 
 import importlib
+import os
 import sys
+import traceback
+from pathlib import Path
+
+from . import cli
 
 COMMANDS = {"resolve": "resolve", "lift": "lift", "read": "read", "check-lift": "check_lift", "check-frame": "check_frame", "frame-claims": "frame_claims", "check-jumps": "check_jumps", "points": "points", "likely": "likely", "feedback": "feedback", "origins": "origins", "trace": "trace", "check-read": "check_read"}
 
 
-def main():
-    if len(sys.argv) < 2 or sys.argv[1] not in COMMANDS:
-        print(__doc__, file=sys.stderr)
-        return 0 if len(sys.argv) > 1 and sys.argv[1] in ("-h", "--help") else 2
-    # Imported here: check-jumps has to work without the other commands' packages.
-    module = importlib.import_module(f".{COMMANDS[sys.argv[1]]}", __package__)
-    return module.main(sys.argv[2:])
+def main(arguments):
+    if not arguments or arguments[0] not in COMMANDS:
+        asked = arguments[:1] in (["-h"], ["--help"])
+        print(__doc__, cli.EXIT_CODES, sep="\n", file=sys.stdout if asked else sys.stderr)
+        if arguments and not asked:
+            print(f"\n{arguments[0]} is none of the commands", file=sys.stderr)
+        return cli.DONE if asked else cli.BAD_INPUT
+    try:
+        # Imported here: check-jumps has to work without the other commands' packages.
+        code = importlib.import_module(f".{COMMANDS[arguments[0]]}", __package__).main(arguments[1:])
+        sys.stdout.flush()
+        return code
+    except BrokenPipeError:  # what reads the output has seen enough, as head does
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return cli.INCOMPLETE
+    except ModuleNotFoundError as error:
+        if (error.name or "deobf").split(".")[0] == "deobf":
+            traceback.print_exc()
+            return cli.INTERNAL
+        print(f"the Python package {error.name} is missing: `mise run setup` in {Path(__file__).resolve().parent.parent} installs all", file=sys.stderr)
+        return cli.BAD_INPUT
+    except (cli.Unusable, OSError) as error:
+        print(error, file=sys.stderr)
+        return cli.BAD_INPUT
+    except Exception:  # a mistake of ours must not look like what a check found
+        traceback.print_exc()
+        return cli.INTERNAL
 
 
-sys.exit(main())
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

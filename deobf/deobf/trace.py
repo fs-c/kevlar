@@ -22,7 +22,6 @@ Half of the runs change a few registers of an earlier run that saw something new
 Random values seldom meet a condition on a hash, so that a run did not take a side says little.
 """
 
-import argparse
 import collections
 import concurrent.futures
 import json
@@ -37,7 +36,7 @@ from unicorn import UC_HOOK_BLOCK, UC_HOOK_CODE, UC_HOOK_MEM_UNMAPPED, UC_PROT_A
 from unicorn import UC_ARCH_X86, UC_MODE_64
 from unicorn import x86_const as ux
 
-from . import lift, semantics
+from . import cli, lift, semantics
 from .check_lift import CR0, EFLAGS, FS, FS_BASE, GS_BASE, PAGE, Memory, random_state, run_helper
 from .image import Image, direct_target, is_branch
 from .semantics import CALLEE_SAVED, GENERAL, LEAVES, XMM
@@ -367,7 +366,7 @@ def merge(found):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="deobf trace", description=__doc__.split("\n")[0])
+    parser = cli.parser("trace", __doc__)
     parser.add_argument("program")
     parser.add_argument("jumps", type=Path)
     parser.add_argument("rvas", nargs="*", type=lambda v: int(v, 16), metavar="RVA")
@@ -384,7 +383,7 @@ def main(argv=None):
             raise ValueError(f"{args.jumps} is not from this version of resolve: run it again")
     except (OSError, ValueError, pefile.PEFormatError) as error:
         print(error, file=sys.stderr)
-        return 2
+        return cli.BAD_INPUT
     entries = args.rvas or jumps["entries"]
     work = [(args.program, args.jumps, entry, args.runs, args.seconds, args.seed) for entry in entries]
     if args.jobs > 1 and len(work) > 1:
@@ -398,7 +397,7 @@ def main(argv=None):
     for one in found:
         ends.update(one["ends"])
     print(f"{sum(ends.values())} runs of {len(found)} functions: " + ", ".join(f"{n} {why}" for why, n in ends.most_common()))
-    return 0
+    return cli.DONE
 
 
 def in_process(work):

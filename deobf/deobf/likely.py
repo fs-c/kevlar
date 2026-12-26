@@ -17,7 +17,6 @@ them again, so this comes last. A branch that stays may still go the other way, 
 Exits with 0 if no presumption failed, with 1 if one did, and with 2 if a file cannot be read.
 """
 
-import argparse
 import json
 import random
 import re
@@ -29,7 +28,7 @@ import pefile
 from unicorn import UC_ARCH_X86, UC_HOOK_BLOCK, UC_HOOK_CODE, UC_MODE_64, Uc, UcError
 from unicorn import x86_const as ux
 
-from . import trace
+from . import cli, trace
 from .image import Image
 from .resolver import parallel_map
 from .semantics import GENERAL
@@ -163,7 +162,7 @@ def drop(jumps, sites):
 def main(argv=None):
     from . import feedback  # needs LLVM
 
-    parser = argparse.ArgumentParser(prog="deobf likely", description=__doc__.split("\n")[0])
+    parser = cli.parser("likely", __doc__)
     parser.add_argument("driver")
     parser.add_argument("jumps", type=Path)
     parser.add_argument("--values", type=Path, action="append", default=[], metavar="FILE", help="also try each number such as 0xc0000004 in a text file; repeatable")
@@ -185,5 +184,5 @@ def main(argv=None):
                 feedback.go_on(image, args.output, {}, args.output, args.jobs)
     except (OSError, ValueError, pefile.PEFormatError) as error:
         print(error, file=sys.stderr)
-        return 2
+        return cli.BAD_INPUT
     return int(bool(wrong))

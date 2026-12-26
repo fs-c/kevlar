@@ -15,7 +15,7 @@ from support import Program, function
 from test_read import SIMPLE
 from triton import MemoryAccess
 
-from deobf import analysis, lift, read, resolve
+from deobf import analysis, cli, lift, read, resolve
 from deobf.image import Image
 from deobf.resolver import PATIENT_TIMEOUT, Clock, OutOfTime, Resolver
 from deobf.semantics import FLAGS, GENERAL, STACK, XMM, Machine
@@ -510,7 +510,7 @@ def test_long_chain_of_jumps(program):
 
 def test_bad_code_is_not_success(program):
     p = program(function("f", "mov eax, 1\n .byte 0x06"))
-    assert resolve.main(["--quiet", str(p.path), hex(p.symbols["f"])]) != 0
+    assert resolve.main(["--quiet", str(p.path), hex(p.symbols["f"])]) == cli.INCOMPLETE
 
 
 def test_part_of_a_function_is_no_function(program):  # its registers were saved before it starts
@@ -671,7 +671,7 @@ one:
 def test_the_command_stops_and_goes_on(tmp_path, monkeypatch, capsys):
     p = Program(tmp_path, obfuscate(1, SIMPLE)[0])
     part, entry = str(tmp_path / "part.json"), hex(p.symbols["choose"])
-    assert resolve.main(["--quiet", "--stop-after", "1e-9", "--json", part, str(p.path), entry]) == 1
+    assert resolve.main(["--quiet", "--stop-after", "1e-9", "--json", part, str(p.path), entry]) == cli.INCOMPLETE
     assert "stopped before the end" in capsys.readouterr().out
     assert resolve.main(["--quiet", "--from", part, "--json", part, str(p.path)]) == 0
     assert "stopped" not in capsys.readouterr().out

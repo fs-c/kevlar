@@ -6,7 +6,7 @@ import struct
 import pytest
 from support import function
 
-from deobf import analysis, check_jumps, feedback, kept, linear, trace
+from deobf import analysis, check_jumps, cli, feedback, kept, linear, trace
 from deobf.resolver import MAX_CHAIN, MAX_ROUNDS, PATIENT_TIMEOUT, Clock, Resolver
 from deobf.semantics import Machine
 
@@ -168,7 +168,7 @@ def test_an_open_jump_that_nothing_leads_to_is_told(program, capsys):
     p.resolve("f")
     path = p.directory / "f.json"
     assert "depends on unknown values" in path.read_text()
-    assert feedback.main(["--read", "-o", str(p.directory / "out.json"), str(p.path), str(path), hex(p.symbols["f"])]) == 1
+    assert feedback.main(["--read", "-o", str(p.directory / "out.json"), str(p.path), str(path), hex(p.symbols["f"])]) == cli.INCOMPLETE
     out = capsys.readouterr().out
     assert "left open: none" in out and "also open, but" in out
 
@@ -203,7 +203,7 @@ def test_targets_that_a_run_showed(program, capsys):
     path, out = p.directory / "f.json", p.directory / "out.json"
     recording(p, p.directory / "run", ["f", "two"])
     common = [str(p.path), str(path), hex(p.symbols["f"])]
-    assert feedback.main(["--ran", str(p.directory / "run"), "-o", str(out), *common]) == 1  # it can still go elsewhere
+    assert feedback.main(["--ran", str(p.directory / "run"), "-o", str(out), *common]) == cli.INCOMPLETE  # it can still go elsewhere
     data = json.loads(out.read_text())
     (site, jump), = [(site, jump) for site, jump in data["jumps"].items()]
     assert jump == {"targets": [p.symbols["two"]], "status": "partial"} and p.symbols["two"] in data["leaders"]
@@ -529,7 +529,7 @@ def test_an_open_jump_is_tried(program, capsys, more, found):
     path, out = p.directory / "f.json", p.directory / "out.json"
     site, common = p.symbols["site"], ["--rounds", "0", "-o", str(out), str(p.path), str(path), hex(p.symbols["f"])]
     assert feedback.still_open(p.image, path, p.symbols["f"]) == [site]
-    assert feedback.main(["--try", "40", "--stop-after", "2", *common]) == 1
+    assert feedback.main(["--try", "40", "--stop-after", "2", *common]) == cli.INCOMPLETE
     data = json.loads(out.read_text())
     if not found:
         assert feedback.still_open(p.image, out, p.symbols["f"]) == [site] and "tried" not in capsys.readouterr().out
