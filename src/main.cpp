@@ -100,6 +100,7 @@ static bool PrepareGuest(const Options& Options, const std::string& OutputDirect
         Logger::Log("{RED}Cannot create the guest's file system or registry in %s{RESET}\n", OutputDirectory.c_str());
         return false;
     }
+    if (!Options.RegistryDirectory.empty() && !VirtualReg::AddHives(Options.RegistryDirectory)) return false;
     std::string Error;
     if (!ProcessTable::Add(Options.Processes, Error)) {
         Logger::Log("{RED}Invalid process %s{RESET}\n", Error.c_str());

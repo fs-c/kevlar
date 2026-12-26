@@ -92,6 +92,13 @@ static const std::vector<OptionSpec>& Specs() {
                 O.DllDirectory = V;
                 return !V.empty();
             } },
+        { "--registry", "DIR",
+            "take what KEVLAR's registry does not have from these registry files of a Windows: SOFTWARE, SYSTEM, ... from System32\\config, or as "
+            "\"reg save\" writes them",
+            [](Options& O, const std::string& V) {
+                O.RegistryDirectory = V;
+                return !V.empty();
+            } },
         { "--scenario", "FILE", "run the steps in FILE once the drivers have started: processes, handles, requests",
             [](Options& O, const std::string& V) {
                 O.ScenarioPath = V;

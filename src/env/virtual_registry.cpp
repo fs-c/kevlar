@@ -2,6 +2,7 @@
 
 #include "base/logger.h"
 #include "env/host_path.h"
+#include "env/registry_hive.h"
 #include "nt/nt_define.h"
 #include "win32/text.h"
 
@@ -10,6 +11,7 @@
 #include <fstream>
 #include <map>
 #include <mutex>
+#include <set>
 
 namespace fs = std::filesystem;
 
@@ -21,6 +23,15 @@ std::recursive_mutex Lock;
 fs::path RootDirectory;
 std::map<uint64_t, std::wstring> Handles;
 uint64_t NextHandle = 0xFACE0004;
+
+struct Hive {
+    std::vector<std::wstring> Root; // the key that it is for
+    std::unique_ptr<RegistryHive> File;
+};
+std::vector<Hive> Hives;
+std::wstring CurrentControlSet = L"ControlSet001";          // its real name
+std::set<std::string> Deleted;                              // keys and values of the files, by their path below RootDirectory in lower case
+std::map<std::wstring, std::vector<std::wstring>> KeyLists; // that were asked for since the last change
 
 // Key and value names may contain '/', which host file names cannot.
 std::string EncodeName(std::wstring_view Name) {
@@ -49,26 +60,74 @@ std::wstring DecodeName(std::string_view Name) {
     return Widen(Out);
 }
 
-std::optional<fs::path> KeyDirectory(std::wstring_view Key) {
-    std::vector<std::string> Components;
+// A key's path, of which CurrentControlSet has only this name.
+using KeyPath = std::vector<std::wstring>;
+
+std::optional<KeyPath> PathOf(std::wstring_view Key) {
     bool Machine = EatPrefix(Key, L"\\Registry\\Machine");
     if (!Machine && !EatPrefix(Key, L"\\Registry\\User")) return std::nullopt;
     if (!Key.empty() && Key[0] != L'\\') return std::nullopt;
-    Components.push_back(Machine ? "HKEY_LOCAL_MACHINE" : "HKEY_USERS");
-
     auto Parts = SplitPath(Key, false);
-    if (Machine && Parts.size() >= 2 && _wcsicmp(Parts[0].c_str(), L"SYSTEM") == 0 && _wcsicmp(Parts[1].c_str(), L"ControlSet001") == 0)
-        Parts[1] = L"CurrentControlSet";
-    for (auto& Part : Parts) Components.push_back(EncodeName(Part));
-    return ResolveIgnoringCase(RootDirectory, Components);
+    Parts.insert(Parts.begin(), Machine ? L"HKEY_LOCAL_MACHINE" : L"HKEY_USERS");
+    if (Machine && Parts.size() >= 3 && _wcsicmp(Parts[1].c_str(), L"SYSTEM") == 0 && _wcsicmp(Parts[2].c_str(), CurrentControlSet.c_str()) == 0)
+        Parts[2] = L"CurrentControlSet";
+    return Parts;
 }
+
+std::vector<std::string> FileNames(const KeyPath& Key) {
+    std::vector<std::string> Names;
+    for (auto& Part : Key) Names.push_back(EncodeName(Part));
+    return Names;
+}
+
+fs::path DirectoryOf(const KeyPath& Key) { return ResolveIgnoringCase(RootDirectory, FileNames(Key)); }
 
 std::string ValueFileName(std::wstring_view Name) { return EncodeName(Name.empty() ? L"(Default)" : Name) + kValueSuffix; }
 
-std::optional<fs::path> ValueFile(std::wstring_view Key, std::wstring_view Name) {
-    auto Directory = KeyDirectory(Key);
-    if (!Directory) return std::nullopt;
-    return ResolveIgnoringCase(*Directory, { ValueFileName(Name) });
+fs::path ValueFile(const KeyPath& Key, std::wstring_view Name) { return ResolveIgnoringCase(DirectoryOf(Key), { ValueFileName(Name) }); }
+
+// ---- the files of a Windows ----
+
+std::string EntryName(const KeyPath& Key, const std::string& Value = "") {
+    std::string Out;
+    for (auto& Name : FileNames(Key)) Out += Name + "/";
+    Out += Value;
+    std::transform(Out.begin(), Out.end(), Out.begin(), [](unsigned char C) { return std::tolower(C); });
+    return Out;
+}
+
+void MarkDeleted(const std::string& Entry) {
+    if (Deleted.insert(Entry).second) std::ofstream(RootDirectory / "deleted.txt", std::ios::app) << Entry << "\n";
+}
+
+bool IsDeleted(KeyPath Key) {
+    for (; !Deleted.empty() && !Key.empty(); Key.pop_back())
+        if (Deleted.contains(EntryName(Key))) return true;
+    return false;
+}
+
+struct HiveKey {
+    const RegistryHive* File = nullptr;
+    RegistryHive::Key Key = 0;
+};
+
+// Without a File if no file has the key.
+HiveKey FindInHives(const KeyPath& Path) {
+    for (auto& [Root, File] : Hives) {
+        bool IsBelow = Path.size() >= Root.size() &&
+                       std::equal(Root.begin(), Root.end(), Path.begin(), [](auto& A, auto& B) { return _wcsicmp(A.c_str(), B.c_str()) == 0; });
+        if (!IsBelow) continue;
+        KeyPath Rest(Path.begin() + Root.size(), Path.end());
+        if (!Rest.empty() && _wcsicmp(Root.back().c_str(), L"SYSTEM") == 0 && _wcsicmp(Rest[0].c_str(), L"CurrentControlSet") == 0)
+            Rest[0] = CurrentControlSet;
+        auto Key = File->Find(Rest);
+        return Key && !IsDeleted(Path) ? HiveKey{ File.get(), Key } : HiveKey{};
+    }
+    return {};
+}
+
+bool Contains(const std::vector<std::wstring>& Names, const std::wstring& Name) {
+    return std::any_of(Names.begin(), Names.end(), [&](auto& Other) { return _wcsicmp(Other.c_str(), Name.c_str()) == 0; });
 }
 
 } // namespace
@@ -76,6 +135,12 @@ std::optional<fs::path> ValueFile(std::wstring_view Key, std::wstring_view Name)
 bool VirtualReg::Initialize(const std::string& Root) {
     std::lock_guard Guard(Lock);
     RootDirectory = Root;
+    Hives.clear();
+    CurrentControlSet = L"ControlSet001";
+    KeyLists.clear();
+    Deleted.clear();
+    std::ifstream File(RootDirectory / "deleted.txt");
+    for (std::string Line; std::getline(File, Line);) Deleted.insert(Line);
     for (auto Key : { L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Services", L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Control",
              L"\\Registry\\Machine\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", L"\\Registry\\Machine\\HARDWARE\\DESCRIPTION\\System",
              L"\\Registry\\User\\.Default" }) {
@@ -87,43 +152,89 @@ bool VirtualReg::Initialize(const std::string& Root) {
     return true;
 }
 
-bool VirtualReg::IsValidPath(std::wstring_view Key) {
+bool VirtualReg::AddHives(const std::string& Directory) {
     std::lock_guard Guard(Lock);
-    return KeyDirectory(Key).has_value();
+    const std::wstring Machine = L"HKEY_LOCAL_MACHINE", Users = L"HKEY_USERS";
+    const std::pair<const char*, std::vector<KeyPath>> Files[] = { { "SOFTWARE", { { Machine, L"SOFTWARE" } } },
+        { "SYSTEM", { { Machine, L"SYSTEM" } } }, { "HARDWARE", { { Machine, L"HARDWARE" } } }, { "SAM", { { Machine, L"SAM" } } },
+        { "SECURITY", { { Machine, L"SECURITY" } } }, { "DEFAULT", { { Users, L".DEFAULT" }, { Users, L"S-1-5-18" } } } };
+    size_t Before = Hives.size();
+    for (auto& [Name, Keys] : Files) {
+        auto Path = ResolveIgnoringCase(Directory, { Name });
+        std::error_code Ec;
+        if (!fs::is_regular_file(Path, Ec)) continue;
+        for (auto& Key : Keys) {
+            std::string Error;
+            auto File = RegistryHive::Open(Path, Error);
+            if (!File) {
+                Logger::Log("{RED}%s %s{RESET}\n", Path.c_str(), Error.c_str());
+                return false;
+            }
+            if (!File->IsComplete()) Logger::Log("{YEL}%s: the last changes are only in its log and are not read{RESET}\n", Path.c_str());
+            fs::create_directories(DirectoryOf(Key), Ec);
+            Hives.push_back({ Key, std::move(File) });
+        }
+    }
+    KeyLists.clear();
+    if (auto Current = ReadValue(L"\\Registry\\Machine\\SYSTEM\\Select", L"Current"); Current && Current->Data.size() == 4)
+        CurrentControlSet = (Current->Data[0] < 10 ? L"ControlSet00" : L"ControlSet0") + std::to_wstring(Current->Data[0]);
+    if (Hives.size() == Before) Logger::Log("{RED}There are no registry files in %s{RESET}\n", Directory.c_str());
+    return Hives.size() > Before;
 }
+
+bool VirtualReg::IsOfWindows() {
+    std::lock_guard Guard(Lock);
+    return std::any_of(Hives.begin(), Hives.end(), [](auto& Hive) { return Hive.Root.back() == L"SOFTWARE"; });
+}
+
+bool VirtualReg::IsValidPath(std::wstring_view Key) { return PathOf(Key).has_value(); }
 
 bool VirtualReg::KeyExists(std::wstring_view Key) {
     std::lock_guard Guard(Lock);
-    auto Directory = KeyDirectory(Key);
+    auto Path = PathOf(Key);
     std::error_code Ec;
-    return Directory && fs::is_directory(*Directory, Ec);
+    return Path && (fs::is_directory(DirectoryOf(*Path), Ec) || FindInHives(*Path).File);
 }
 
 bool VirtualReg::CreateKey(std::wstring_view Key) {
     std::lock_guard Guard(Lock);
-    auto Directory = KeyDirectory(Key);
+    auto Path = PathOf(Key);
     std::error_code Ec;
-    if (Directory) fs::create_directories(*Directory, Ec);
-    return Directory && !Ec;
+    if (Path && fs::create_directories(DirectoryOf(*Path), Ec)) KeyLists.clear();
+    return Path && !Ec;
 }
 
 NTSTATUS VirtualReg::DeleteKey(std::wstring_view Key) {
     std::lock_guard Guard(Lock);
     if (!KeyExists(Key)) return STATUS_OBJECT_NAME_NOT_FOUND;
     if (!ListKeys(Key).empty()) return STATUS_CANNOT_DELETE;
+    auto Path = *PathOf(Key);
+    if (FindInHives(Path).File) MarkDeleted(EntryName(Path));
     std::error_code Ec;
-    fs::remove_all(*KeyDirectory(Key), Ec);
+    fs::remove_all(DirectoryOf(Path), Ec);
+    KeyLists.clear();
     return Ec ? STATUS_ACCESS_DENIED : STATUS_SUCCESS;
 }
 
 std::vector<std::wstring> VirtualReg::ListKeys(std::wstring_view Key) {
     std::lock_guard Guard(Lock);
-    std::vector<std::wstring> Names;
+    auto [Known, New] = KeyLists.try_emplace(std::wstring(Key));
+    auto& Names = Known->second;
+    auto Path = PathOf(Key);
+    if (!New || !Path) return Names;
     std::error_code Ec;
-    if (auto Directory = KeyDirectory(Key))
-        for (auto& Entry : fs::directory_iterator(*Directory, Ec))
-            if (Entry.is_directory(Ec)) Names.push_back(DecodeName(Entry.path().filename().string()));
+    for (auto& Entry : fs::directory_iterator(DirectoryOf(*Path), Ec))
+        if (Entry.is_directory(Ec)) Names.push_back(DecodeName(Entry.path().filename().string()));
     std::sort(Names.begin(), Names.end());
+    if (auto Found = FindInHives(*Path); Found.File) {
+        std::vector<std::wstring> Both;
+        Path->emplace_back();
+        for (auto& Name : Found.File->ListKeys(Found.Key))
+            if (Path->back() = Name; !Contains(Names, Name) && !IsDeleted(*Path)) Both.push_back(Name);
+        Both.insert(Both.end(), Names.begin(), Names.end());
+        std::sort(Both.begin(), Both.end(), [](auto& A, auto& B) { return _wcsicmp(A.c_str(), B.c_str()) < 0; });
+        Names = std::move(Both);
+    }
     return Names;
 }
 
@@ -131,22 +242,25 @@ std::vector<std::wstring> VirtualReg::ListValues(std::wstring_view Key) {
     std::lock_guard Guard(Lock);
     std::vector<std::wstring> Names;
     std::error_code Ec;
-    if (auto Directory = KeyDirectory(Key)) {
-        for (auto& Entry : fs::directory_iterator(*Directory, Ec)) {
-            auto File = Entry.path().filename().string();
-            if (!Entry.is_regular_file(Ec) || !File.ends_with(kValueSuffix)) continue;
-            auto Name = DecodeName(std::string_view(File).substr(0, File.size() - strlen(kValueSuffix)));
-            Names.push_back(Name == L"(Default)" ? std::wstring() : Name);
-        }
+    auto Path = PathOf(Key);
+    if (!Path) return Names;
+    for (auto& Entry : fs::directory_iterator(DirectoryOf(*Path), Ec)) {
+        auto File = Entry.path().filename().string();
+        if (!Entry.is_regular_file(Ec) || !File.ends_with(kValueSuffix)) continue;
+        auto Name = DecodeName(std::string_view(File).substr(0, File.size() - strlen(kValueSuffix)));
+        Names.push_back(Name == L"(Default)" ? std::wstring() : Name);
     }
     std::sort(Names.begin(), Names.end());
+    if (auto Found = FindInHives(*Path); Found.File)
+        for (auto& Name : Found.File->ListValues(Found.Key))
+            if (!Contains(Names, Name) && !Deleted.contains(EntryName(*Path, ValueFileName(Name)))) Names.push_back(Name);
     return Names;
 }
 
 bool VirtualReg::WriteValue(std::wstring_view Key, std::wstring_view Name, ULONG Type, const void* Data, size_t Size) {
     std::lock_guard Guard(Lock);
     if (!CreateKey(Key)) return false;
-    std::ofstream Out(*ValueFile(Key, Name), std::ios::binary | std::ios::trunc);
+    std::ofstream Out(ValueFile(*PathOf(Key), Name), std::ios::binary | std::ios::trunc);
     uint32_t Header[2] = { (uint32_t)Type, Data ? (uint32_t)Size : 0 };
     Out.write((const char*)Header, sizeof(Header));
     if (Header[1]) Out.write((const char*)Data, Header[1]);
@@ -164,9 +278,14 @@ bool VirtualReg::WriteDword(std::wstring_view Key, std::wstring_view Name, uint3
 
 std::optional<VirtualReg::Value> VirtualReg::ReadValue(std::wstring_view Key, std::wstring_view Name) {
     std::lock_guard Guard(Lock);
-    auto Path = ValueFile(Key, Name);
+    auto Path = PathOf(Key);
     if (!Path) return std::nullopt;
-    std::ifstream In(*Path, std::ios::binary);
+    std::ifstream In(ValueFile(*Path, Name), std::ios::binary);
+    if (!In) {
+        auto Found = FindInHives(*Path);
+        if (!Found.File || Deleted.contains(EntryName(*Path, ValueFileName(Name)))) return std::nullopt;
+        return Found.File->ReadValue(Found.Key, Name);
+    }
     std::vector<uint8_t> Raw((std::istreambuf_iterator<char>(In)), std::istreambuf_iterator<char>());
     uint32_t Header[2];
     if (Raw.size() < sizeof(Header)) return std::nullopt;
@@ -177,9 +296,16 @@ std::optional<VirtualReg::Value> VirtualReg::ReadValue(std::wstring_view Key, st
 
 bool VirtualReg::DeleteValue(std::wstring_view Key, std::wstring_view Name) {
     std::lock_guard Guard(Lock);
-    auto Path = ValueFile(Key, Name);
+    auto Path = PathOf(Key);
+    if (!Path) return false;
     std::error_code Ec;
-    return Path && fs::remove(*Path, Ec);
+    bool Existed = fs::remove(ValueFile(*Path, Name), Ec);
+    auto Entry = EntryName(*Path, ValueFileName(Name));
+    if (auto Found = FindInHives(*Path); Found.File && !Deleted.contains(Entry) && Found.File->ReadValue(Found.Key, Name)) {
+        MarkDeleted(Entry);
+        return true;
+    }
+    return Existed;
 }
 
 HANDLE VirtualReg::OpenHandle(std::wstring_view Key) {

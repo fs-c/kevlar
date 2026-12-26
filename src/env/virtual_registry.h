@@ -2,6 +2,8 @@
 // The guest's registry, stored below a host directory: one directory per key and one
 // "<value>.regval" file per value, holding the type (u32), the size (u32) and the data.
 // The default value is called "(Default)".
+// What is not there comes from the registry files of a Windows, if there are some. These stay as they are: the keys and values
+// of theirs that the guest deletes are listed in "deleted.txt" of the directory.
 #include "win32/win32.h"
 
 #include <cstdint>
@@ -18,6 +20,10 @@ struct Value {
 };
 
 bool Initialize(const std::string& Root);
+// Adds the registry files in a directory: SOFTWARE, SYSTEM, HARDWARE, SAM, SECURITY and DEFAULT. False if there is none.
+bool AddHives(const std::string& Directory);
+// Whether the registry has the software settings of a real Windows.
+bool IsOfWindows();
 
 // Keys are named by NT path (\Registry\Machine\... or \Registry\User\...), ignoring case.
 // ControlSet001 and CurrentControlSet are the same key.

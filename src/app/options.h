@@ -19,6 +19,7 @@ struct Options {
     std::string ClientCommand;            // empty: none
     std::vector<User::Settings> Programs; // --program ...
     std::string DllDirectory = "dlls";
+    std::string RegistryDirectory; // with registry files of a Windows; empty: none
     std::vector<ProcessTable::Process> Processes;
     std::vector<uint32_t> OverriddenStatuses; // DriverEntry results that count as success
     std::vector<Drivers::Place> TracedRoutines;
