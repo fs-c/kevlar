@@ -1821,3 +1821,49 @@ after:
     assert "for (" not in text and "while" not in text and "0x2032588" in text and "0x20daa3a" in text, text
     # Another number from outside takes part, too: nothing is known.
     assert adders.ran(ir.replace("i64 0, i64 %bit", "i64 0, i64 %rcx"), "f")[1] == 0
+
+
+def test_what_a_condition_that_seldom_holds_changes_is_not_dropped():
+    """From 0x10e4: values tried hit `x == N` three times in 200, and the one bit that this adds was not seen in them."""
+    for number in range(2, 16):
+        ir = f"""define i64 @f(i64 %rcx, i64 %rdx, i64 %r8, i64 %r9) {{
+entry:
+  %is = icmp eq i64 %rcx, {number}
+  %bit = and i64 %rdx, 1
+  %a = select i1 %is, i64 %bit, i64 0
+  %b = and i64 %r8, %a
+  %c = or i64 %b, %r9
+  %d = add i64 %c, %r8
+  %e = sub i64 %d, %r8
+  ret i64 %e
+}}
+"""
+        lines = locals.split_function(ir, "f")[1]
+        assert linear.Expressions(lines).sum("%c") is None, number
+        assert linear.Expressions(lines).sum("%e") is None, number
+
+
+def test_a_comparison_with_where_an_open_jump_goes_is_no_junk():
+    """From 0x10e4, 0x1acd991: it was taken to fail, as one of a hash of what a call leaves, and what is behind it was gone."""
+    ir = """declare i64 @left_by_call.i64(i64, i64)
+declare void @jump_unresolved(i64, i64, i64)
+define i64 @f(i64 %rcx) {
+entry:
+  %l = call i64 @left_by_call.i64(i64 4096, i64 7)
+  %a = mul i64 %l, 3935559000370003845
+  %b = lshr i64 %a, 29
+  %c = xor i64 %b, %a
+  %to = mul i64 %c, -7046029254386353131
+  %is = icmp eq i64 %to, 5396589781
+  br i1 %is, label %known, label %elsewhere
+
+known:
+  ret i64 %rcx
+
+elsewhere:
+  call void @jump_unresolved(i64 %to, i64 4096, i64 0)
+  unreachable
+}
+"""
+    assert "%is = icmp eq i64 %to, 5396589781" in junk.tests(ir, "f", {})[0]
+    assert "%is = icmp eq i64 %to, 5396589781" not in junk.tests(ir.replace("(i64 %to, i64 4096", "(i64 %rcx, i64 4096"), "f", {})[0]

@@ -25,6 +25,7 @@ from .locals import DEFINITION, SERIAL, Addresses, split_function
 from .semantics import GENERAL
 
 TRIALS = 200
+FLIPPED = 64  # values tried with each outcome of a comparison, at least: what a rare one changes may be one bit, in few of them
 SPARE = 12  # equations more than there are factors, which show that there is no solution
 OFTEN = 8  # times that a value is asked for, from which on it is worth to make a function of it
 SOLVED = 8  # values for each comparison that is made to hold
@@ -501,7 +502,7 @@ class Expressions:
             else:
                 return None
         constant = (start - sum(factors[v] * values[v] for v in factors)) % all_
-        compared = {v: set() for v in tests}
+        compared = {v: {} for v in tests}  # {outcome: [how often, values that it is of]}
         for number in range(TRIALS):
             given = self.values(found, rng)
             row = every(tuple(given.values()))
@@ -509,14 +510,14 @@ class Expressions:
             if result != (constant + sum(factors[v] * values[v] for v in factors)) % all_:
                 return None
             for v, seen in compared.items():
-                seen.add(row[names[v]])
+                seen.setdefault(row[names[v]], [0, given])[0] += 1
         same = set()
         for v, seen in compared.items():
-            if len(seen) == 1 and not self.settled(v):
-                other = self.flipped(v, seen.pop(), rng)
+            if (rare := self.rare(v, seen)) or len(seen) == 1 and not self.settled(v):
+                other = rare or self.flipped(v, *seen, rng)
                 if other is None:
                     same.add(v)
-                for number in range(8 if other else 0):
+                for number in range(FLIPPED if other else 0):
                     result, values = at({**self.values(found, rng), **other})
                     if result != (constant + sum(factors[v] * values[v] for v in factors)) % all_:
                         return None
@@ -570,27 +571,31 @@ class Expressions:
         return len(seen) == 1
 
     def turned(self, operations, inputs, tried, cut=()):
-        """More values of the inputs, next to those tried: some for each comparison on the way that all of these
-        leave the same, which make it differ, as `n == 5` hardly ever holds for random ones. None where a
+        """More values of the inputs, next to those tried: some for each comparison on the way that all or nearly all
+        of these leave the same, which make it differ, as `n == 5` hardly ever holds for random ones. None where a
         comparison may differ, but no such values are found: then what was tried says too little."""
         compared = [v for v in operations if self.definitions.get(v, "").startswith("icmp")]
         if not compared:
             return []
-        rng, seen, out = random.Random(1), {v: set() for v in compared}, []
+        rng, seen, out = random.Random(1), {v: {} for v in compared}, []
         for given in tried:
             every = self.values_of(operations, given)
             for v in compared:
-                seen[v].add(every[v])
-            if all(len(values) == 2 for values in seen.values()):
-                return []
+                seen[v].setdefault(every[v], [0, given])[0] += 1
         for v, values in seen.items():
-            if len(values) == 1 and not self.settled(v):
-                other = self.flipped(v, *values, rng, cut)
+            if (rare := self.rare(v, values, cut)) or len(values) == 1 and not self.settled(v):
+                other = rare or self.flipped(v, *values, rng, cut)
                 if other is None:
                     return None
-                rows = [self.values(inputs, rng) for _ in range(8)]
+                rows = [self.values(inputs, rng) for _ in range(FLIPPED)]
                 out += [{**row, **other} for row in rows]
         return out
+
+    def rare(self, v, seen, cut=()):
+        """The values of the inputs of a comparison for its outcome that was seen too few times, or None if both
+        were seen often, or one was not at all. seen: {outcome: [how often, values that it is of]}"""
+        few, given = min(seen.values(), key=lambda s: s[0])
+        return {w: given[w] for w in self.order(v, cut)[1]} if len(seen) == 2 and few < min(FLIPPED, sum(n for n, _ in seen.values()) // 4) else None
 
     def flipped(self, v, value, rng, cut=()):
         """Values of the inputs of a comparison that make it differ from a value, or None."""

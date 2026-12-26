@@ -52,6 +52,7 @@ def tests(ir, name, presumed, spare=()):
     asked = ask(lines, hashes, home) if SEARCH else {}
     everywhere = Expressions(lines, lambda v: True)
     questions = set()  # comparisons that stay, although values tried say that they fail
+    addresses = {m[1] for line in lines if (m := re.search(r"@jump_unresolved\(i64 (%[\w.$-]+), ", line))}  # of open jumps
     for line in lines:
         label = re.match(r"([\w.$-]+):", line)
         block = label[1] if label else block
@@ -59,7 +60,8 @@ def tests(ir, name, presumed, spare=()):
         found = hashes.decide(m[4], m[5], int(m[3])) if m else None
         failing = found and found[0] != "is" or m and m[1] in asked and asked[m[1]].fails()
         # What is taken to fail has to: `(m & -3109) == (m & 0xf3db)` never does, whatever m is a hash of.
-        if failing and not of_left_over(everywhere, hashes, home, m[4], m[5]):
+        # Nor does the comparison of where a jump goes with where it is known to: it only looks as if.
+        if failing and (m[4] in addresses or not of_left_over(everywhere, hashes, home, m[4], m[5])):
             questions.add(m[1])
             out.append(line)
             continue
