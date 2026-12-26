@@ -1872,6 +1872,19 @@ entry:
         assert f"    {name}(local_28);\n" in show.Printer(ir, "f").show(), ir
 
 
+def test_one_of_two_addresses_of_the_program():
+    ir = """@ram = external global [0 x i8]
+define i64 @f(i64 %rcx) {
+entry:
+  %c = icmp eq i64 %rcx, 0
+  %p = select i1 %c, ptr getelementptr (i8, ptr @ram, i64 5368717312), ptr getelementptr (i8, ptr @ram, i64 5368717328)
+  %v = load i64, ptr %p
+  ret i64 %v
+}
+"""
+    assert "return *(u64 *)(rcx == 0 ? 0x140002000 : 0x140002010);" in show.Printer(ir, "f").show()
+
+
 def test_an_address_of_a_local_after_the_frame_is_split():
     """A sum of an address that a way chose was written with %frame, which was not there any more."""
     ir = f"""@ram = external global [0 x i8]

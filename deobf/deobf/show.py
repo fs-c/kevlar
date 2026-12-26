@@ -898,6 +898,8 @@ class Printer:
         return f"({text})" if binds < least else text
 
     def value(self, v, t="i64"):
+        if v.startswith("@"):
+            return self.pointer(v), 9
         if not v.startswith("%"):
             text = self.constant(v, t)
             return text, 9 if text.startswith("-") else ATOM
