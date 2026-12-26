@@ -64,13 +64,15 @@ static std::vector<Drivers::Section> SectionsOf(const PEFile& Pe, uint64_t Base)
     return Result;
 }
 
-std::unique_ptr<Driver> Drivers::Prepare(const std::string& File, const DriverIdentity& Identity, std::shared_ptr<PEFile> Pe) {
+std::unique_ptr<Driver> Drivers::Prepare(
+    const std::string& File, const Sha256Digest& Digest, const DriverIdentity& Identity, std::shared_ptr<PEFile> Pe) {
     size_t Index = All().size();
     if (Index == kMax) return nullptr;
     auto D = std::make_unique<Driver>();
     D->Index = Index;
     D->Identity = Identity;
     D->File = File;
+    D->Digest = Digest;
     D->Name = Narrow(Identity.FileName);
     D->Label = Index ? D->Name : "drv";
     int Same = 1;

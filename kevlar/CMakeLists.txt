@@ -49,7 +49,15 @@ if(KEVLAR_CLANG_TIDY)
   set(CMAKE_CXX_CLANG_TIDY "${KEVLAR_CLANG_TIDY_EXE}")
 endif()
 
-add_library(kevlar_core STATIC ${KEVLAR_SOURCES})
+# Looks at git in each build, and compiles again only if something is different.
+find_package(Git QUIET)
+set(KEVLAR_VERSION_SOURCE "${CMAKE_CURRENT_BINARY_DIR}/version.cpp")
+add_custom_target(kevlar_version BYPRODUCTS "${KEVLAR_VERSION_SOURCE}"
+  COMMAND "${CMAKE_COMMAND}" "-DGIT=${GIT_EXECUTABLE}" "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}" "-DVERSION=${PROJECT_VERSION}"
+    "-DOUTPUT=${KEVLAR_VERSION_SOURCE}" -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/Version.cmake" VERBATIM)
+
+add_library(kevlar_core STATIC ${KEVLAR_SOURCES} "${KEVLAR_VERSION_SOURCE}")
+add_dependencies(kevlar_core kevlar_version)
 target_include_directories(kevlar_core PUBLIC src)
 # A handler that ignores what it was asked for reports a gap (engine/gaps.h). Where that makes no difference, the name of
 # the parameter is in a comment.

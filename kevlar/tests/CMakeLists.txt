@@ -80,7 +80,11 @@ kevlar_add_driver(refusing SOURCE started DEFINES REFUSE)
 get_property(Drivers GLOBAL PROPERTY KEVLAR_DRIVERS)
 add_custom_target(kevlar_test_drivers ALL DEPENDS ${Drivers})
 
-kevlar_add_driver_test(basic basic OUTPUT "hello from the guest: 42 wide")
+# The summary says which build ran what.
+kevlar_add_driver_test(basic basic OUTPUT "hello from the guest: 42 wide" FILE summary.json
+  MATCHES "^{\"made\":{\"version\":\"${PROJECT_VERSION}\",\"commit\":(null|\"[0-9a-f]+\"),\"changed\":(true|false),\"argv\":.\"--modules\",.*basic.sys\".}"
+    "\"problems\":..,"
+    "\"drivers\":.{\"name\":\"drv\",\"path\":\"[^\"]*basic.sys\",[^}]*\"base\":\"0xfffff80100000000\",\"size\":\"0x[0-9a-f]+\",\"sha256\":\"[0-9a-f]+\"")
 # Calls, reads and registers in the log, and the last instructions of a driver that fails.
 kevlar_add_driver_test(diag exceptions ARGS --diag
   OUTPUT "[[]read] import ntoskrnl.exe!ExRaiseStatus by drv[^\n]*\n>> ExRaiseStatus .c0000022, [^\n]*\n.*RIP=drv")

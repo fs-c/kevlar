@@ -1,6 +1,7 @@
 #pragma once
 // The drivers of the run, in the order they were loaded, and how the system knows them. Each has
 // a range of addresses of its own, so that an address tells which driver it is in.
+#include "base/sha256.h"
 #include "win32/win32.h"
 
 #include <atomic>
@@ -46,6 +47,7 @@ struct Driver {
     std::string Label;          // in front of its addresses in logs: "drv" for the first driver, the name for others
     std::shared_ptr<PEFile> Pe; // as it is in the file
     std::vector<Section> Sections;
+    Sha256Digest Digest = {};              // of the file
     uint64_t Base = 0, Size = 0;           // of the image
     uint64_t Entry = 0;                    // address of DriverEntry
     uint64_t Object = 0, RegistryPath = 0; // what DriverEntry gets: guest addresses
@@ -60,7 +62,7 @@ struct Driver {
 
 // Reserves a range of addresses for a driver. Null if there are too many. It is listed, and its
 // addresses mean something, once Add is called.
-std::unique_ptr<Driver> Prepare(const std::string& File, const DriverIdentity& Identity, std::shared_ptr<PEFile> Pe);
+std::unique_ptr<Driver> Prepare(const std::string& File, const Sha256Digest& Digest, const DriverIdentity& Identity, std::shared_ptr<PEFile> Pe);
 Driver* Add(std::unique_ptr<Driver> New);
 
 std::vector<Driver*> All(); // also those that were unloaded

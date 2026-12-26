@@ -273,6 +273,7 @@ static bool Parse(const std::vector<std::string>& Args, Options& Options, std::s
 
 std::optional<Options> ParseOptions(const std::vector<std::string>& Args, std::string& Error) {
     Options Options;
+    Options.CommandLine = Args;
     if (!Parse(Args, Options, Error, false)) return std::nullopt;
     if (Options.Drivers.empty() && Options.Programs.empty() && !Options.Help) {
         Error = "no driver or program given";

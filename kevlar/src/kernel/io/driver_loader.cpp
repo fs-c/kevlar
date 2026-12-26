@@ -32,7 +32,7 @@ Drivers::Driver* DriverLoader::Load(const std::string& File, const DriverIdentit
         return nullptr;
     }
     Status = kNoResources;
-    auto New = Drivers::Prepare(File, Identity, Pe);
+    auto New = Drivers::Prepare(File, Sha256(Content->data(), Content->size()), Identity, Pe);
     if (!New) {
         Error = "there are " + std::to_string(Drivers::kMax) + " drivers already";
         return nullptr;

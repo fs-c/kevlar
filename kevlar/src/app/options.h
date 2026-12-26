@@ -39,6 +39,7 @@ struct Options {
     bool Seh = true;
     bool Strict = false; // an exit code of its own if there are problems
     bool Help = false;
+    std::vector<std::string> CommandLine; // as given
 
     // OutputDirectory, or the default for the first driver or program.
     std::string GetOutputDirectory() const;

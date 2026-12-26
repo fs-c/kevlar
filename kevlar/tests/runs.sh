@@ -61,7 +61,7 @@ interrupted_twice() {
 
 crashed() {
     expect 3 --client 'read ready; kill -SEGV $PPID; sleep 5' "$BIN/basic.sys"
-    has "$OUT/summary.json" '^{"run":{"driver":"[^"]*basic.sys","end":"crashed","exit_code":3},"problems":\[{"kind":"crash",.*}\]}$'
+    has "$OUT/summary.json" '^{"made":{.*"run":{"driver":"[^"]*basic.sys","end":"crashed","exit_code":3},"problems":\[{"kind":"crash",.*}\]}$'
 }
 
 # A timeout, with a client that still runs, is a problem too.

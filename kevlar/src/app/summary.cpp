@@ -1,6 +1,7 @@
 #include "app/summary.h"
 
 #include "app/scenario.h"
+#include "app/version.h"
 #include "base/files.h"
 #include "base/json.h"
 #include "base/logger.h"
@@ -38,7 +39,7 @@ auto& Directory = *new std::string;
 auto& Path = *new std::string;
 auto& CrashStart = *new std::string; // the file up to the text of the problem
 
-std::string Driver;
+std::string Made, Driver;
 double GuestSeconds = 0;
 uint64_t GuestCycles = 0;
 std::string Programs; // empty: none were asked for
@@ -53,6 +54,8 @@ std::string DriversJson(const std::vector<std::string>& Dispatch, const std::vec
             .Add("path", Json::String(D->File))
             .Add("image_path", Json::String(Narrow(D->Identity.ImagePath)))
             .Add("base", Json::Hex(D->Base))
+            .Add("size", Json::Hex(D->Size))
+            .Add("sha256", Json::String(ToHex(D->Digest)))
             .Add("driver_entry", Summary::DriverEntryJson(D))
             .Add("unloaded", Json::Bool(D->Unloaded));
         if (D->Index < Dispatch.size()) Item.Add("dispatch", Dispatch[D->Index]);
@@ -161,10 +164,19 @@ std::string Summary::DriverEntryJson(const Drivers::Driver* Driver) {
 void Summary::Prepare(const Options& Options, const std::string& OutputDirectory) {
     Directory = OutputDirectory;
     Path = OutputDirectory + "/summary.json";
+    std::vector<std::string> Arguments;
+    for (auto& Argument : Options.CommandLine) Arguments.push_back(Json::String(Argument));
+    Made = Json::Object()
+               .Add("version", Json::String(kVersion))
+               .Add("commit", *kCommit ? Json::String(kCommit) : "null")
+               .Add("changed", Json::Bool(kChangedSinceCommit))
+               .Add("argv", Json::Array(Arguments))
+               .Str();
     Driver = Options.Drivers.empty() ? "" : Options.Drivers.front();
     Json::Object Crash;
-    Crash.Add("run",
-        Json::Object().Add("driver", Json::String(Driver)).Add("end", Json::String("crashed")).Add("exit_code", Json::Number(kExitCrash)).Str());
+    Crash.Add("made", Made)
+        .Add("run",
+            Json::Object().Add("driver", Json::String(Driver)).Add("end", Json::String("crashed")).Add("exit_code", Json::Number(kExitCrash)).Str());
     CrashStart = Open(Crash) + ",\"problems\":[{\"kind\":\"crash\",\"count\":1,\"text\":\"";
 }
 
@@ -205,7 +217,7 @@ bool Summary::Write(const Result& Result) {
     if (!Programs.empty()) Run.Add("programs", Programs);
     if (auto Client = Scenario::ClientJson(); !Client.empty()) Run.Add("client", Client);
     Json::Object File;
-    File.Add("run", Run.Str()).Add("problems", Problems::Json());
+    File.Add("made", Made).Add("run", Run.Str()).Add("problems", Problems::Json());
     if (Guest.Empty()) File.Add("drivers", DriversJson({}, {}));
     else File.Append(Guest).Append(Rest);
     if (WriteWholeFile(Path, File.Str() + "\n")) return true;
