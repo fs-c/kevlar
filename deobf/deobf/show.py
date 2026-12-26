@@ -60,7 +60,7 @@ def parse(text):
     if m := re.match(r"phi (\S+) (.*)$", text):
         ways = re.findall(rf"\[ ({TOKEN}), %([\w.$-]+) \]", m[2])
         return Op("phi", m[1], tuple(v for v, _ in ways), [b for _, b in ways])
-    if m := re.match(r"call (\S+) (?:\(.*?\) )?@\"?([\w.!?$]+)\"?\((.*)\)", text):
+    if m := re.match(r"call (\S+) (?:\(.*?\) )?@\"?([^\s\"(]+)\"?\((.*)\)", text):
         parts = [p.split() for p in m[3].split(", ")] if m[3] else []
         return Op("call", m[1], tuple(p[-1] for p in parts), (m[2], [p[0] for p in parts]))
     if (m := re.match(r"call \{ .*? \} @x86_(\w+)\((.*)\)", text)) and m[1] in SEVERAL:

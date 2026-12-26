@@ -447,7 +447,7 @@ def known(ir, name, facts, buffers=(), watch=(), pointed=()):
             out += [line, f"  call void @same_address(ptr {m[1]}, i64 {watch[m[1]]})"]
             continue
         if m and " call i64 (...) " in line:
-            head, arguments, tail = re.match(r"(.*? @\"?[\w.!?$]+\"?\()(.*)(\).*)$", line).groups()
+            head, arguments, tail = re.match(r"(.*? @\"?[^\s\"(]+\"?\()(.*)(\).*)$", line).groups()
             parts = arguments.split(", ") if arguments else []
             for number, part in enumerate(parts):
                 key = f"{m[1]}#{number}"
@@ -713,7 +713,7 @@ def to_frame(ir, name, rsp, doubts=None):
                     p = f"%x{tag}.{m[1][1:]}.{number}"
                 line = f"  {m[1]} = getelementptr i8, ptr {p}, i64 {signed(constant)}"
         elif " call i64 (...) " in line:
-            head, arguments, tail = re.match(r"(.*? @\"?[\w.!?$]+\"?\()(.*)(\).*)$", line).groups()
+            head, arguments, tail = re.match(r"(.*? @\"?[^\s\"(]+\"?\()(.*)(\).*)$", line).groups()
             parts = arguments.split(", ") if arguments else []
             for number, part in enumerate(parts):
                 t, *_, v = part.split()
@@ -973,7 +973,7 @@ def split(ir, name, rsp, last=True, saved=(), used=()):
     addresses = Addresses(lines, "\0")
     given, least, filled, whole, unsure, varying = {}, {}, set(), set(), set(), []  # unsure: those that a callee gets of which it is not known how much it takes
     for line in lines:
-        m = re.search(r" call i64 \(\.\.\.\) @\"?([\w.!?$]+)\"?\((.*)\)", line)
+        m = re.search(r" call i64 \(\.\.\.\) @\"?([^\s\"(]+)\"?\((.*)\)", line)
         if not m:
             continue
         parts = m[2].split(", ") if m[2] else []

@@ -1851,6 +1851,27 @@ two:
     assert re.search(r"%v = phi i64 \[ %rcx, %entry \], \[ %w", out) and "ptr %local_28, i64 0" in out, out
 
 
+def test_a_call_of_what_has_a_name_with_other_signs_in_it():
+    """Imports of C++, and those that a program knows by their number only."""
+    for name in ("?swap@@YAHPEAX@Z", "#17"):
+        ir = f"""@ram = external global [0 x i8]
+declare i64 @"{name}"(...)
+define i64 @f(i64 %rcx) {{
+entry:
+  %rsp = call i64 {read.RSP}
+  %at = add i64 %rsp, -40
+  %p = getelementptr i8, ptr @ram, i64 %at
+  store i64 %rcx, ptr %p
+  %r = call i64 (...) @"{name}"(i64 %at)
+  %v = load i64, ptr %p
+  ret i64 %v
+}}
+"""
+        for step in (locals.to_frame, locals.split):
+            ir = plugin.optimize(step(ir, "f", read.RSP)[0], outline=False)
+        assert f"    {name}(local_28);\n" in show.Printer(ir, "f").show(), ir
+
+
 def test_an_address_of_a_local_after_the_frame_is_split():
     """A sum of an address that a way chose was written with %frame, which was not there any more."""
     ir = f"""@ram = external global [0 x i8]

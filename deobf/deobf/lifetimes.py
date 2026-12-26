@@ -14,7 +14,7 @@ from . import prototypes
 from .locals import DEFINITION, SERIAL, WIDTH, Addresses, split_function
 
 ACCESS = re.compile(r"\s+(?:(%[\w.$-]+) = load|store) (i\d+|ptr)(?: (\S+))?, ptr (%[\w.$-]+)")
-CALL = re.compile(r"\s+(%[\w.$-]+) = (?:tail )?call i64 \(\.\.\.\) @\"?([\w.!?$]+)\"?\((.*)\)")
+CALL = re.compile(r"\s+(%[\w.$-]+) = (?:tail )?call i64 \(\.\.\.\) @\"?([^\s\"(]+)\"?\((.*)\)")
 
 
 class Slots:
