@@ -440,11 +440,7 @@ void RunStep(const Scenario::Step& Step, Outcome& Outcome) {
             if (Io.Status >= 0) OpenFiles[Key] = { Device, Request.File };
         } else {
             auto It = OpenFiles.find(Key);
-            if (It == OpenFiles.end()) {
-                Summary = "not open; use open first, with the same by=";
-                Result.Add("error", Json::String(Summary));
-                return;
-            }
+            if (It == OpenFiles.end()) return Outcome.Fail("not open; use open first, with the same by=");
             Request.File = It->second.File;
             if (Action == "close") {
                 Request.Major = IoManager::kCleanup;

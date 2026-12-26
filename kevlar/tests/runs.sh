@@ -86,6 +86,9 @@ problems() {
         '"kind":"request","text":"--at: these never ran: 0x10 log"' '"kind":"request","text":"--trace-routine: no thread started at 0x10"' \
         '"kind":"request","text":"--record: no thread got to 0x10"'
     has "$OUT.log" '^  client: it ended with exit code 7'
+    rm -rf "$OUT"
+    expect 4 --strict --client 'echo read "\\\\.\\Example" 4' "$BIN/example.sys"
+    has "$OUT/summary.json" '"kind":"client","text":"line 1: read [^"]*Example 4: not open; use open first'
 }
 
 # A run starts with a fresh file system and registry, unless it is told to go on with those that are there.
