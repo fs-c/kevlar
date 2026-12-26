@@ -16,12 +16,13 @@
 static std::mutex SectionLock;
 static std::map<uint64_t, std::vector<uint8_t>> Sections;
 static std::set<uint64_t> PhysicalMemorySections;
-static uint64_t NextSectionHandle = 0xBEEF0001;
+static uint64_t NextSectionHandle = 0xBEEF0004;
 static std::set<uint64_t> MappedViews;
 
 HANDLE SectionHandleManager::AllocateHandle(std::vector<uint8_t> Contents) {
     std::lock_guard Guard(SectionLock);
-    uint64_t Handle = NextSectionHandle++;
+    uint64_t Handle = NextSectionHandle;
+    NextSectionHandle += 4;
     Sections[Handle] = std::move(Contents);
     return (HANDLE)Handle;
 }

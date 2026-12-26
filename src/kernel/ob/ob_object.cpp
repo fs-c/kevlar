@@ -17,11 +17,12 @@
 
 static std::mutex DriverHandleLock;
 static std::unordered_map<uint64_t, uint64_t> DriverHandles;
-static uint64_t NextDriverHandle = 0x2006;
+static uint64_t NextDriverHandle = 0x2008; // counts by 4: Windows keeps the lower bits for the owner's marks
 
 HANDLE AddDriverHandle(uint64_t Object) {
     std::lock_guard<std::mutex> Lk(DriverHandleLock);
-    uint64_t H = NextDriverHandle++;
+    uint64_t H = NextDriverHandle;
+    NextDriverHandle += 4;
     DriverHandles[H] = Object;
     return (HANDLE)H;
 }

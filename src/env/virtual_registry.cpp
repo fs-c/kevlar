@@ -20,7 +20,7 @@ constexpr const char* kValueSuffix = ".regval";
 std::recursive_mutex Lock;
 fs::path RootDirectory;
 std::map<uint64_t, std::wstring> Handles;
-uint64_t NextHandle = 0xFACE0001;
+uint64_t NextHandle = 0xFACE0004;
 
 // Key and value names may contain '/', which host file names cannot.
 std::string EncodeName(std::wstring_view Name) {
@@ -184,8 +184,10 @@ bool VirtualReg::DeleteValue(std::wstring_view Key, std::wstring_view Name) {
 
 HANDLE VirtualReg::OpenHandle(std::wstring_view Key) {
     std::lock_guard Guard(Lock);
-    Handles[NextHandle] = Key;
-    return (HANDLE)NextHandle++;
+    auto Handle = NextHandle;
+    NextHandle += 4; // the lower bits have a meaning for Windows' DLLs
+    Handles[Handle] = Key;
+    return (HANDLE)Handle;
 }
 bool VirtualReg::IsHandle(HANDLE Handle) {
     std::lock_guard Guard(Lock);
