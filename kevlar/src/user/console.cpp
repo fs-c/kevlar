@@ -3,11 +3,13 @@
 #include "user/handlers.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 
 static std::mutex FileLock;
 static std::string FilePath;
 static FILE* File = nullptr;
+static std::atomic<uint32_t> InputPage = 437, OutputPage = 437; // code pages; what is printed does not depend on them
 
 void User::SetConsoleFile(const std::string& Path) {
     FilePath = Path;
@@ -76,8 +78,10 @@ void User::RegisterConsole() {
         Store(Written, Count);
         return 1;
     });
-    for (auto Name : { "GetConsoleCP", "GetConsoleOutputCP" }) AddHandler(Name, [] { return 437u; });
-    for (auto Name : { "SetConsoleCP", "SetConsoleOutputCP" }) AddHandler(Name, [](uint32_t) { return 1; });
+    AddHandler("GetConsoleCP", [] { return InputPage.load(); });
+    AddHandler("GetConsoleOutputCP", [] { return OutputPage.load(); });
+    AddHandler("SetConsoleCP", [](uint32_t Page) { return InputPage = Page, 1; });
+    AddHandler("SetConsoleOutputCP", [](uint32_t Page) { return OutputPage = Page, 1; });
     AddHandler("SetConsoleTitleA", SetTitle<char>);
     AddHandler("SetConsoleTitleW", SetTitle<wchar_t>);
     AddHandler("GetConsoleTitleA", GetTitle<char>);

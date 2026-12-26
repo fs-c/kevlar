@@ -124,6 +124,8 @@ IMPORT int FlushViewOfFile(void* view, SIZE_T size);
 IMPORT int WriteConsoleA(HANDLE console, const char* text, DWORD size, DWORD* written, void* reserved);
 IMPORT DWORD GetConsoleTitleA(char* title, DWORD size);
 IMPORT int SetConsoleTitleA(const char* title);
+IMPORT DWORD GetConsoleOutputCP(void);
+IMPORT int SetConsoleOutputCP(DWORD page);
 
 // Threads.
 IMPORT DWORD QueueUserAPC(void (*routine)(SIZE_T), HANDLE thread, SIZE_T argument);

@@ -94,5 +94,6 @@ void start(void) {
     EXPECT(size > 9 && Same(title + size - 9, "files.exe", 10));
     EXPECT(SetConsoleTitleA("Some title") && GetConsoleTitleA(title, sizeof(title)) == 10 && Same(title, "Some title", 11));
     EXPECT(GetConsoleTitleA(title, 5) == 0 && Same(title, "Some", 5));
+    EXPECT(SetConsoleOutputCP(65001) && GetConsoleOutputCP() == 65001);
     ExitProcess(42);
 }

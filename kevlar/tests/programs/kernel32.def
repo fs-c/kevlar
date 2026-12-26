@@ -78,6 +78,9 @@ EXPORTS
   WriteConsoleA
   GetConsoleTitleA
   SetConsoleTitleA
+  GetConsoleOutputCP
+  SetConsoleOutputCP
+  LCMapStringW
   FlsAlloc
   FlsFree
   FlsGetValue
