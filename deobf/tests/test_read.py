@@ -505,6 +505,28 @@ def test_address_that_llvm_puts_another_in_place_of():
     assert doubts.late == {"%one": -200, "%two": -200} and "call void @same_address(" not in out
 
 
+def test_checks_of_addresses_in_two_blocks():
+    """LLVM made one of the two, which then said nothing of either address."""
+    body = f"""  %rsp = call i64 {read.RSP}
+  %c = icmp eq i64 %rcx, 0
+  br i1 %c, label %one, label %two
+one:
+  %a = add i64 %rsp, -40
+  %p = getelementptr i8, ptr @ram, i64 %a
+  store i64 1, ptr %p
+  br label %three
+two:
+  %b = add i64 %rsp, -56
+  %q = getelementptr i8, ptr @ram, i64 %b
+  store i64 2, ptr %q
+  br label %three
+three:
+  %out = call i64 (...) @other(i64 %rdx)"""
+    ir, facts = "@ram = external global [0 x i8]\ndeclare i64 @other(...)\n" + FUNCTION.format(body), {"%p": -40, "%q": -64}
+    out, _ = locals.to_frame(plugin.optimize(locals.known(ir, "sub_1000", facts), outline=False), "sub_1000", read.RSP)
+    assert locals.verdicts(plugin.optimize(out, outline=False), "sub_1000", facts)[1] == {"%q": -56}
+
+
 def test_locals_of_one_value_are_no_arrays():
     body = """  %local_10 = alloca [8 x i8], align 8
   %local_20 = alloca [16 x i8], align 8

@@ -345,7 +345,8 @@ def lowest(lines, addresses):
     return low
 
 
-CHECK = "declare void @same_address(ptr captures(none), i64) nounwind willreturn memory(inaccessiblemem: write)"
+# nomerge: of the checks in two blocks LLVM made one, of an address and a number that depend on the way to it.
+CHECK = "declare void @same_address(ptr captures(none), i64) nomerge nounwind willreturn memory(inaccessiblemem: write)"
 
 
 def first_block(lines):
@@ -456,7 +457,7 @@ def verdicts(ir, name, facts, watch=(), doubts=None):
         e = parse(line)
         if e.how != "same_address":
             out.append(line)
-        elif not e.args[0].startswith("getelementptr") and is_number(e.args[1]):  # the others are of an address that is a constant
+        elif not e.args[0].startswith("getelementptr"):  # the others are of an address that is a constant
             at, number = addresses.from_entry(e.args[0]), int(e.args[1])
             if number < 0:
                 if at is not None:
