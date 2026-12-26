@@ -310,6 +310,8 @@ class Resolver:
     def look_up(self, name, key, make):
         """What ran, afters or patient has for a key: what make() gives, where that is not there yet."""
         known = getattr(self, name)
+        if key not in known and self.remembered is not None:
+            self.remembered.look(name, key)
         if key not in known:
             before = self.havocked.copy()
             known[key] = make()
@@ -1793,7 +1795,7 @@ def call_in_fork(function, resolver, item):
         out = function(resolver, item)
     except OutOfTime:  # which would end the process, and leave the pool waiting for it
         out = OutOfTime
-    return out, kept.found_here() if kept is not None else {}
+    return out, kept.found_here() if kept is not None else None
 
 
 def parallel_map(function, resolver, items, jobs, partly=False):
@@ -1803,7 +1805,7 @@ def parallel_map(function, resolver, items, jobs, partly=False):
         return [function(resolver, item) for item in items]
     results = []
     for done in workers.each(call_in_fork, items, jobs, "blocks", function, resolver):
-        result, found = (done, {}) if done in (workers.Killed, OutOfTime) else done
+        result, found = (done, None) if done in (workers.Killed, OutOfTime) else done
         results.append(result)
         if found:
             resolver.remembered.found_there(found)
@@ -1820,7 +1822,7 @@ def explore_one(image, timeout, limit, options, whole, entry):
         return OutOfTime
     resolver = Resolver(image, timeout, limit, presume=options["presume"])
     resolver.patience, resolver.callee_patience, resolver.clock = options["patience"], options["callee_patience"], Clock(options["stop_each_after"], whole)
-    found_before = remembered.by(resolver, [entry])
+    found_before = remembered.by(resolver)
     try:
         resolver.explore([entry])
         resolver.finish(options["exact"], options["conditions"])

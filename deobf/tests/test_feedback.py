@@ -794,20 +794,35 @@ def test_what_forks_find_of_paths_is_kept(program, monkeypatch):
         """(the process, what it found), and whether it was looked up."""
         resolver, went = analysis.load(p.image, path), lambda resolver, leader: (os.getpid(), leader, resolver.run([leader]))
         remembered.by(resolver)
-        return parallel_map(went, resolver, sorted(resolver.blocks), 2), len(resolver.ran), resolver
+        return parallel_map(went, resolver, sorted(resolver.blocks), 2), resolver
 
     leaders = len(analysis.load(p.image, path).blocks)
-    first, count, _ = look()
-    assert count == leaders and os.getpid() not in {process for process, *_ in first}
+    first, resolver = look()
+    assert len(resolver.ran) == leaders and os.getpid() not in {process for process, *_ in first}
     asked = []
     monkeypatch.setattr(Resolver, "run_afresh", lambda *_: asked.append(1))
-    again, count, resolver = look()
-    assert [found for _, *found in again] == [found for _, *found in first] and count == leaders
+    again, resolver = look()
+    assert [found for _, *found in again] == [found for _, *found in first]
     before = resolver.havocked["aesenc"]
     for leader in resolver.blocks:
         resolver.run([leader])
         resolver.run([leader])
-    assert not asked and resolver.havocked["aesenc"] > before
+    assert not asked and len(resolver.ran) == leaders and resolver.havocked["aesenc"] > before
+
+
+def test_what_was_found_of_all_functions_is_used_with_their_file(program, monkeypatch):
+    """What was kept of paths was looked for by the entries, which are one for each function that --all looks at, and all of them in its file."""
+    p = program(function("f", "lea rdx, [rip + 1f]\n test ecx, ecx\n je 1f\n jmp rdx\n1: ret") + function("g", "lea rdx, [rip + 1f]\n test edx, edx\n je 1f\n jmp rdx\n1: ret"))
+    monkeypatch.setattr(store, "WORTH", 0)
+    out = p.directory / "all.json"
+    assert resolve.main(["--all", "--quiet", "-o", str(out), str(p.path)]) == cli.DONE
+    again = analysis.load(p.image, out)
+    remembered.by(again)
+    assert again.entries == {p.symbols["f"], p.symbols["g"]}
+    monkeypatch.setattr(Resolver, "run_afresh", None)
+    for leader in [*again.sides, *again.jump_results()]:
+        again.run([leader])
+    assert again.ran
 
 
 def test_a_callee_that_is_given_up_changes_only_the_paths_that_call_it(program, monkeypatch):

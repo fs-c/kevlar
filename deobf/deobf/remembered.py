@@ -20,11 +20,10 @@ def said(presume):
     return sorted((name, value) for name, value in (presume or {}).items() if name != "threads")
 
 
-def by(resolver, entries=()):
-    """The Paths of a resolver, to be saved in the end, which goes on with a file or begins with some entries. It uses, with its limits,
-    what is known of these and of callees."""
+def by(resolver):
+    """The Paths of a resolver, to be saved in the end. It uses, with its limits, what is known of these and of callees."""
     resolver.summaries = Remembered(resolver.image, resolver.timeout, resolver.presume, resolver.given_up, resolver.callee_patience)
-    resolver.remembered = Paths(resolver, {*resolver.entries, *entries})
+    resolver.remembered = Paths(resolver)
     return resolver.remembered
 
 
@@ -134,22 +133,33 @@ class Remembered(Summaries):
 
 
 class Paths:
-    """What a resolver found of blocks and paths (Resolver.afters, ran and patient), from one round of feedback to the next: each
-    starts from the entry again, and would ask the solver the same of nearly all of them. The keys there say all that it
-    depends on but for the program and what is in the key here. That only tells functions apart by their entries. What the solver
-    gave up is kept, too: with the same limit, which is of processor time, it would again."""
+    """What a resolver found of blocks and paths (Resolver.afters, ran and patient), from one round of feedback to the next, and from one
+    function to another with the same code: it would ask the solver the same of nearly all of them again. The keys there say all that it
+    depends on, but for the program and the options. It is kept by the block that a path ends with, and looked up once something of that is asked for.
+    What the solver gave up is kept, too: with the same limit, which is of processor time, it would again."""
 
-    def __init__(self, resolver, entries):
+    def __init__(self, resolver):
         self.resolver, self.process, self.saved = resolver, os.getpid(), time.time()
-        self.fresh = []  # what was made since found_here() was called: (which of the three, key there)
-        self.key = store.key("paths", resolver.image, resolver.timeout, said(resolver.presume), sorted(entries))
-        self.known = store.load("paths", self.key) or {}  # {(which, key): (what it has, hints, what of havocked)}
-        self.put(self.known)
-        store.note("paths", kept=len(self.known))
+        self.of = resolver.image, resolver.timeout, said(resolver.presume)
+        self.kept = {}  # {block that was looked up: how much there was of it}
+        self.counted = set()  # those of them that the last line of a command has
+        self.fresh = []  # what was made since it was last saved, or since found_here() was called: (which of the three, key there)
+
+    def at(self, leader):
+        return store.key("paths", *self.of, leader)
+
+    def look(self, name, key):
+        """Gets what is kept of the block that a key of one of the three is about."""
+        if (leader := ends_with(name, key)) not in self.kept:
+            found = store.load("paths", self.at(leader)) or {}
+            self.kept[leader] = len(found)
+            self.put(found)
 
     def put(self, found):
         r = self.resolver
         for (name, key), (value, hints, unknown) in found.items():
+            if key in getattr(r, name):
+                continue
             getattr(r, name)[key] = value
             if name == "ran":
                 r.hints[key] = hints
@@ -173,20 +183,38 @@ class Paths:
             self.process, self.fresh, self.saved = os.getpid(), [], math.inf
 
     def found_here(self):
+        """(what is new, what was looked up)"""
         found, self.fresh = {at: self.entry(*at) for at in self.fresh}, []
-        return found
+        return found, self.kept
 
     def found_there(self, found):
-        self.put(found)
+        new, kept = found
+        self.put(new)
+        self.fresh += new
+        self.count(kept)
         if time.time() - self.saved > SAVE_EVERY:
             self.save()
 
+    def count(self, kept):
+        store.note("paths", kept=sum(number for leader, number in kept.items() if leader not in self.counted))
+        self.counted |= kept.keys()
+
     def save(self):
         """Without what failed. May be called more than once."""
-        took = time.time() - self.saved
-        found = {(name, key): self.entry(name, key) for name in ("afters", "ran", "patient") for key, value in getattr(self.resolver, name).items() if value is not None}
-        new = len(found.keys() - self.known.keys())
-        if new and took >= store.WORTH:
-            self.known, self.saved = {**(store.load("paths", self.key) or {}), **found}, time.time()  # another process may have kept more
-            store.save("paths", self.key, self.known, took)
-            store.note("paths", made=new, seconds=took)
+        self.count(self.kept)
+        took, new = time.time() - self.saved, collections.defaultdict(dict)
+        for name, key in self.fresh:
+            if getattr(self.resolver, name)[key] is not None:
+                new[ends_with(name, key)][name, key] = self.entry(name, key)
+        if (number := sum(map(len, new.values()))) and took >= store.WORTH:
+            for leader, found in new.items():
+                at = self.at(leader)
+                store.save("paths", at, {**(store.load("paths", at) or {}), **found}, took * len(found) / number)  # another process may have kept more
+            self.saved, self.fresh = time.time(), []
+            store.note("paths", made=number, seconds=took)
+
+
+def ends_with(name, key):
+    """The block that a key of Resolver.ran, patient or afters is about: that a path ends with, or where Facts are after."""
+    path = {"ran": lambda: key[0], "patient": lambda: key[0][0], "afters": lambda: key[:2] if key[0] == "left" else key[:1]}[name]()
+    return path[-1]

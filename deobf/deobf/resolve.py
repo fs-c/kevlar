@@ -103,7 +103,7 @@ def resolve(image, entries=(), start=None, *, calls=False, apart=False, exact=Fa
         if start and start.stale is None:
             resolver.stale = resolver.results.keys() | resolver.sides.keys()
             conditions |= bool(start.conditions)
-        found_before = remembered.by(resolver, entries)
+        found_before = remembered.by(resolver)
         with progress.doing(lambda: f"{len(resolver.blocks)} blocks"):
             resolver.go_on({}, jobs) if start else resolver.explore(entries)
             resolver.finish(exact, conditions, jobs)

@@ -238,6 +238,9 @@ and the code. For the code, `STAGES` in [`store.py`](deobf/store.py) has the mod
 the hash is of that and all that it imports, also in functions. It leaves out comments and docstrings. So a change of
 `show.py` leaves all proofs there, and one of `semantics.py` none.
 
+Proofs are kept in small parts: of a callee by its address, of a path by the block that it ends with. So functions
+with the same code share them, and so do `resolve --all` and what goes on from its file.
+
 For a change, this means:
 
 - A new import counts by itself. One from `remembered.py`, or from what that imports, makes all proofs depend on one
