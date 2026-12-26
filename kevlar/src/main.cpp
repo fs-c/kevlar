@@ -269,15 +269,16 @@ static int ExitCodeOf(const Options& Options, const Summary::Result& Result) {
 // must not run.
 [[noreturn]] static void Finish(const Options& Options, Summary::Result Result) {
     Events::Close();
-    Result.ExitCode = ExitCodeOf(Options, Result);
-    if (!Summary::Write(Result)) {
-        Problems::AddOutput("summary.json");
-        Result.ExitCode = ExitCodeOf(Options, Result);
-    }
     Summary::Log(Result);
     Logger::Close();
     fflush(stdout);
-    _exit(ExitCodeOf(Options, Result)); // the log can be what is not complete
+    Result.ExitCode = ExitCodeOf(Options, Result); // the log can be what is not complete
+    if (!Summary::Write(Result)) {
+        Problems::AddOutput("summary.json");
+        Result.ExitCode = ExitCodeOf(Options, Result);
+        fprintf(stderr, "kevlar: cannot write summary.json: %s\n", strerror(errno));
+    }
+    _exit(Result.ExitCode);
 }
 
 [[noreturn]] static void Run(const Options& Options) {

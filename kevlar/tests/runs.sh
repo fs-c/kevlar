@@ -148,6 +148,28 @@ incomplete() {
         '"kind":"output","text":"[^"]*events.jsonl is missing' '"file":"record-4100.bin",[^}]*"complete":false'
 }
 
+# The summary itself. That of the start stays, so that the next run knows whose directory it is.
+incomplete_summary() {
+    for run in 1 2; do
+        { (ulimit -f 4 && "$KEVLAR" --modules "$MODULES" --out "$OUT" --linger 0 "$BIN/basic.sys" 2>&1) || echo "exit code $?"; } | cat >"$OUT.log"
+        cat "$OUT.log"
+        has "$OUT.log" 'cannot write summary.json: File too large' '^exit code 5$'
+        has "$OUT/summary.json" '"end":"running"'
+    done
+    expect 0 "$BIN/basic.sys"
+}
+
+# The exit code in summary.json is the real one, also if the last lines of the log are what cannot be written.
+incomplete_end() {
+    expect 0 --no-coverage --no-fold "$BIN/objects.sys" # its log is longer than its summary
+    size=$(wc -c <"$OUT/kevlar.log")
+    ulimit -f $(((size - 100) / 512))
+    expect 5 --no-coverage --no-fold "$BIN/objects.sys"
+    has "$OUT/kevlar.log" 'The run ended'
+    ! grep -q 'Output is in' "$OUT/kevlar.log" || fail "the log is complete"
+    has "$OUT/summary.json" '"exit_code":5' '"kind":"output","text":"the log is missing or not complete: File too large"'
+}
+
 # What did not go as asked for: with --strict it has an exit code of its own.
 problems() {
     expect 4 --strict --client 'echo thread-exit 0x9999; echo nonsense; exit 7' --at "0x10 log" --trace-routine 0x10 --record "0x10 0x20" "$BIN/basic.sys"
