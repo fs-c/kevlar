@@ -31,7 +31,7 @@ from pathlib import Path
 
 import pefile
 
-from . import analysis, cli, lift, plugin
+from . import analysis, cli, lift, plugin, stopping
 from .check_frame import PointerMemory, build, calls, pointer_state, run_lifted
 from .check_lift import TOOLS
 from .image import Image
@@ -115,6 +115,7 @@ def probe(image, resolver, jumps, args, known):
         program = build(ir, Path(directory), "probe")["probe as lifted"]
         rng = random.Random(args.seed)
         for _ in range(args.trials):
+            stopping.heed()
             state = pointer_state(rng)
             result = run_lifted(program, f"sub_{args.rva:x}", state, PointerMemory(image, rng.getrandbits(32)))
             if isinstance(result, str):

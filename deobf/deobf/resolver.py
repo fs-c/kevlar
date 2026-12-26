@@ -10,11 +10,12 @@ from concurrent.futures import FIRST_COMPLETED, wait
 from capstone import CS_AC_WRITE
 from capstone import x86_const as cx
 
-from . import workers
+from . import stopping, workers
 from .image import Image, direct_target, is_branch, is_chunk_call
 from .jumps import DONE, LATE, Jump, joined, weakest
 from .semantics import CALLEE_SAVED, ENTRY, FLAGS, GENERAL, LEAVES, STACK, XMM, Facts, Machine, entry_of
 from .solver import AST_NODE, SOLVER_STATE, MemoryAccess
+from .stopping import OutOfTime
 from .store import worked
 
 MAX_BLOCK = 20000  # instructions, but for direct jumps: the entry of a program can be a chain of 65536. Hashes in a row take some thousand
@@ -35,20 +36,16 @@ EXACT_TIMEOUT = 10000  # ms, for each side of a branch with exact products
 Block = collections.namedtuple("Block", "insns kind site next")
 
 
-class OutOfTime(BaseException):  # not for those that take any Exception for "not proved"
-    """That a Clock has run out."""
-
-
 class Clock:
-    """When to stop, for a Resolver and those that look at callees for it.
+    """When to stop, for a Resolver and those that look at callees for it. Any one runs out when the user asks for the end.
 
     Seconds are of processor time: by the clock on the wall, a busy machine would give up more, and what is
     found would depend on what else runs. With several processes, each counts what it does, and what was done before it began.
     """
 
-    def __init__(self, seconds=None, outer=None):
-        """outer: another Clock, which stops this one too."""
-        self.seconds, self.outer = seconds, outer
+    def __init__(self, seconds=None, outer=None, whole=False):
+        """outer: another Clock, which stops this one too. whole: whether what it is for is to be done also when the user asks for the end."""
+        self.seconds, self.outer, self.whole = seconds, outer, whole
         self.began, self.process, self.before, self.used = worked(), os.getpid(), 0, 0
 
     def left(self):
@@ -65,7 +62,7 @@ class Clock:
         self.seconds = -1
 
     def ran_out(self):
-        return (left := self.left()) is not None and left < 0
+        return stopping.asked() and not self.whole or (left := self.left()) is not None and left < 0
 
     def check(self):
         if self.ran_out():
@@ -1090,7 +1087,7 @@ class Resolver:
         try:
             yield
         except OutOfTime:
-            self.stopped["time"] = "the time ran out"
+            self.stopped["time"] = stopping.why()
 
     def follow(self, entries):
         self.entries.update(entries)
@@ -1226,7 +1223,7 @@ class Resolver:
         self.tried = {point: tried for point, tried in self.tried.items() if tried[0] == self.facts.get(point[0])}
         points, new, late = self.tried_briefly(), False, False
         found = parallel_map(Resolver.in_full, self, points, jobs)
-        clock, self.clock = self.clock, Clock()  # to take it takes no time, and is to be done if there is none left
+        clock, self.clock = self.clock, Clock(whole=True)  # to take it takes no time, and is to be done if there is none left
         try:
             for point, proven in zip(points, found):
                 leader, known = point[0], set(self.results[point][0])
@@ -1780,7 +1777,6 @@ class Resolver:
 
 
 WORKER = {}
-SHARED = {}
 
 
 UNREACHED = Facts((), None, ())  # what find_facts gives a block that no entry reaches
@@ -1790,13 +1786,12 @@ def combine(ast, op, a, b):
     return ast.bvadd(a, b) if op == "add" else ast.bvsub(a, b) if op == "sub" else ast.bvsub(b, a)
 
 
-def call_shared(item):
+def call_in_fork(function, resolver, item):
     """(what the function gives, what it found of paths, for remembered.Paths)"""
-    resolver = SHARED["resolver"]
     if (kept := getattr(resolver, "remembered", None)) is not None:  # likely gives something else than a Resolver
         kept.begin_fork()
     try:
-        out = SHARED["function"](resolver, item)
+        out = function(resolver, item)
     except OutOfTime:  # which would end the process, and leave the pool waiting for it
         out = OutOfTime
     return out, kept.found_here() if kept is not None else {}
@@ -1806,10 +1801,9 @@ def parallel_map(function, resolver, items, jobs):
     """function(resolver, item) for each item, in jobs processes that are forks of this one, or workers.Killed."""
     if jobs <= 1:
         return [function(resolver, item) for item in items]
-    SHARED.update(function=function, resolver=resolver)
     results = []
-    for done in workers.each(call_shared, items, jobs, "blocks"):
-        result, found = (done, {}) if done is workers.Killed else done
+    for done in workers.each(call_in_fork, items, jobs, "blocks", function, resolver):
+        result, found = (done, {}) if done in (workers.Killed, OutOfTime) else done
         results.append(result)
         if found:
             resolver.remembered.found_there(found)
@@ -1866,8 +1860,8 @@ def explore_all(image, entries, timeout, limit, jobs, follow_calls, options, tel
                     continue
                 entry, found, error = result
                 if error is OutOfTime:
-                    resolver.stopped["time"] = "the time ran out"
-                    tell(f"{entry:#x} stopped after {options['stop_after']:.0f} s")
+                    resolver.stopped["time"] = stopping.why()
+                    tell(f"{entry:#x} stopped: {stopping.why()}")
                 elif error:
                     resolver.failed[entry] = error
                     tell(f"{entry:#x} failed: {error}")

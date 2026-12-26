@@ -6,7 +6,7 @@ import json
 import sys
 from pathlib import Path
 
-from . import store
+from . import stopping, store
 from .jumps import VERSION, JumpsFile, sha256, write
 from .resolver import Block, Resolver
 from .semantics import Facts
@@ -125,6 +125,7 @@ class Files:
         if there is None:
             if once or (found := make(options=options, **options)) is None:
                 return None
+            stopping.heed()  # what was found until then is not all, and would be taken for that the next time
             if isinstance(found, str):
                 write(path, json.dumps({"none": found, "made": want}, indent=1))
                 return None

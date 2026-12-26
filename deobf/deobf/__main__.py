@@ -26,7 +26,7 @@ import sys
 import traceback
 from pathlib import Path
 
-from . import cli, progress, store
+from . import cli, progress, stopping, store
 
 COMMANDS = {"resolve": "resolve", "lift": "lift", "read": "read", "check-lift": "check_lift", "check-frame": "check_frame", "frame-claims": "frame_claims", "check-jumps": "check_jumps", "points": "points", "likely": "likely", "feedback": "feedback", "origins": "origins", "trace": "trace", "check-read": "check_read", "cache": "store"}
 
@@ -44,11 +44,24 @@ def main(arguments):
         return cli.DONE if asked else cli.BAD_INPUT
     store.begin()
     progress.begin()
+    with stopping.heard():
+        code = run(*arguments)
+        ended_by = stopping.asked()
+    if used := store.summary():
+        print(used, file=sys.stderr)
+    return cli.ENDED + ended_by if ended_by and code not in (cli.BAD_INPUT, cli.INTERNAL) else code
+
+
+def run(command, *arguments):
+    """The exit code of a command, unless a signal ended it."""
     try:
         # Imported here: check-jumps has to work without the other commands' packages.
-        code = importlib.import_module(f".{COMMANDS[arguments[0]]}", __package__).main(arguments[1:])
+        code = importlib.import_module(f".{COMMANDS[command]}", __package__).main(arguments)
         sys.stdout.flush()
         return code
+    except stopping.OutOfTime:
+        print(f"{stopping.why()}: there is nothing yet that is of use, and nothing was written", file=sys.stderr)
+        return cli.INCOMPLETE
     except BrokenPipeError:  # what reads the output has seen enough, as head does
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
         return cli.INCOMPLETE
@@ -64,9 +77,6 @@ def main(arguments):
     except Exception:  # a mistake of ours must not look like what a check found
         traceback.print_exc()
         return cli.INTERNAL
-    finally:
-        if used := store.summary():
-            print(used, file=sys.stderr)
 
 
 if __name__ == "__main__":

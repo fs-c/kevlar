@@ -151,7 +151,7 @@ def test_a_check_of_read_that_compared_nothing(program, capsys):
     capsys.readouterr()
     assert check_read.main(["--runs", "5", str(p.path), str(jumps)]) == cli.INCOMPLETE
     said = capsys.readouterr()
-    assert "5 runs compared, 0 differ, 5 faulted" in said.out and said.err == f"nothing was compared of {both[0]}\n"
+    assert "5 runs compared, 0 differ, 5 faulted" in said.out and said.err == f"incomplete: nothing was compared of {both[0]}\n"
 
 
 def test_the_last_line_of_a_check_of_read(program, capsys):

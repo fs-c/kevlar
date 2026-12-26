@@ -559,13 +559,11 @@ def load_elf(path):
 
 
 ATTEMPTS = 32  # for each trial, as the original code faults from many random states
-TRIED = {}  # what the processes of try_unit share, as they are forks
 
 
-def try_unit(symbol):
+def try_unit(image, resolver, units, programs, args, symbol):
     """Runs a unit and the original code from the same random states: (trials, what differs in
     the last one: (level, differences, state), or None, reads of undefined flags)."""
-    image, resolver, units, programs, args = (TRIED[k] for k in ("image", "resolver", "units", "programs", "args"))
     leader, _, ran, _ = units[symbol]
     rng, reads, trials = random.Random(f"{args.seed} {symbol}"), [], 0
     undefined = undefined_flags(ran, reads)
@@ -627,11 +625,9 @@ def main(argv=None):
             return cli.INTERNAL
 
     counts, differing, faulted, reads_undefined = collections.Counter(), {}, [], {}
-    TRIED.update(image=image, resolver=resolver, units=units, programs=programs, args=args)
-    tried = list(workers.each(try_unit, units, args.jobs, "units")) if args.jobs > 1 else [try_unit(symbol) for symbol in units]
+    tried = list(workers.each(try_unit, units, args.jobs, "units", image, resolver, units, programs, args))
     for symbol, result in zip(units, tried):
-        if result is workers.Killed:
-            counts["not tried"] += 1
+        if not isinstance(result, tuple):
             continue
         trials, differs, reads = result
         if differs:
@@ -656,6 +652,7 @@ def main(argv=None):
           f"{counts['original always faulted']} faulted every time; not units: {dict(skipped)}", file=sys.stderr)
     if faulted:
         print(f"faulted every time: {' '.join(sorted(faulted))}", file=sys.stderr)
-    if not counts["checked"] and not counts["not tried"]:
+    why = workers.missing(tried, "units")
+    if not counts["checked"] and not why:
         print(f"nothing was compared: {'no block of the function is a unit' if not units else 'the original code always faulted'}", file=sys.stderr)
-    return cli.checked(set(differing) - explained, counts["checked"], counts["not tried"])
+    return cli.finished(why, differs=set(differing) - explained, compared=counts["checked"])

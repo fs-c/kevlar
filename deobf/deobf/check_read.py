@@ -43,7 +43,7 @@ import pefile
 from unicorn import UC_ARCH_X86, UC_MODE_64, UC_HOOK_BLOCK, UC_HOOK_MEM_WRITE, UC_PROT_ALL, UC_PROT_READ, UC_PROT_WRITE, Uc, UcError
 from unicorn import x86_const as ux
 
-from . import analysis, check_lift, cli, compiled, junk, lift, locals, plugin, recorded, show, trace, wishes, workers
+from . import analysis, check_lift, cli, compiled, junk, lift, locals, plugin, recorded, show, stopping, trace, wishes, workers
 from . import read as reading
 from .check_lift import EFLAGS, PAGE, SPECIAL, load_elf
 from .image import Image, byte_range, direct_target
@@ -714,6 +714,8 @@ def check(image, jumps, entry, runs, seed, directory, printed=False, names=None,
     rng, ends, bad = random.Random(f"{seed} {entry}"), collections.Counter(), []
     came, good = set(), []  # the function's own blocks that ran, and of runs that came to new ones the start, the World, and how many calls and new blocks
     for number in range(runs):
+        if stopping.asked():
+            break
         replay = replays[number % len(replays)] if replays else None
         state, memory_seed = replay.start(rng) if replay else trace.start(rng)
         odd = rng.choice(ODD) if number >= len(replays) > 0 else 0  # the first ones do as the threads did
@@ -777,17 +779,15 @@ def places(image, jumps, entry, names, pieces, largest):
     return [entry, *sorted(calls - {entry})]
 
 
-def checked(work):
-    program, path, entry, runs, seed, keep, printed, names, pieces, largest, recorded_runs = work
-    image, jumps = Image(program), JumpsFile.load(path)
+def checked(image, jumps, args, names, pieces, entry):
     with tempfile.TemporaryDirectory() as temporary:
-        directory = keep or Path(temporary)
+        directory = args.keep or Path(temporary)
         directory.mkdir(parents=True, exist_ok=True)
         missed = []
         try:
-            return entry, *check(image, jumps, entry, runs, seed, directory, printed, names, reading.fetch(image, analysis.resolver_of(image, jumps), pieces) if pieces else (), missed, largest, replays_of(image, entry, recorded_runs)), missed
+            return entry, *check(image, jumps, entry, args.runs, args.seed, directory, args.printed, names, pieces, missed, args.largest, replays_of(image, entry, args.recorded)), missed
         except Unchecked as error:
-            return entry, {f"not checked: {error}": runs}, [], []
+            return entry, {f"not checked: {error}": args.runs}, [], []
 
 
 def main(argv=None):
@@ -818,16 +818,17 @@ def main(argv=None):
         print(error, file=sys.stderr)
         return cli.BAD_INPUT
     plugin.need(*check_lift.TOOLS)
-    work = [(args.program, args.jumps, entry, args.runs, args.seed, args.keep, args.printed, names, args.pieces, args.largest, args.recorded) for entry in args.rvas or jumps.entries]
+    entries, pieces = args.rvas or jumps.entries, ()
+    if args.pieces:
+        pieces = reading.fetch(image, analysis.resolver_of(image, jumps), args.pieces)
     if args.places:
-        pieces = reading.fetch(image, analysis.resolver_of(image, jumps), args.pieces) if args.pieces else ()
-        for at in sorted({at for entry in args.rvas or jumps.entries for at in places(image, jumps, entry, names, pieces, args.largest)}):
+        for at in sorted({at for entry in entries for at in places(image, jumps, entry, names, pieces, args.largest)}):
             print(f'--record "{args.places}+{at:#x} {args.places}+0x10 limit={SHORT}"')
         return cli.DONE
-    total, unseen, blocks, nothing, killed = collections.Counter(), 0, 0, [], 0
-    for result in workers.each(checked, work, args.jobs, "functions"):
-        if result is workers.Killed:
-            killed += 1
+    total, unseen, blocks, nothing, results = collections.Counter(), 0, 0, [], []
+    for result in workers.each(checked, entries, args.jobs, "functions", image, jumps, args, names, pieces):
+        results.append(result)
+        if not isinstance(result, tuple):
             continue
         entry, ends, bad, missed = result
         total.update(ends)
@@ -841,6 +842,8 @@ def main(argv=None):
     compared, others = total["same"] + total["differ"], {why: n for why, n in total.items() if why not in ("same", "differ", "left open", "faulted")}
     print(f"{compared} runs compared, {total['differ']} differ, {total['faulted']} faulted, {total['left open']} left open" + "".join(f", {n} {why}" for why, n in others.items())
           + f"; {unseen} of {blocks} blocks were entered by no run")
-    if nothing:
-        print(f"nothing was compared of {' '.join(map(hex, nothing))}", file=sys.stderr)
-    return cli.checked(total["differ"], compared, total["left open"] or killed or nothing and compared)
+    without = f"nothing was compared of {' '.join(map(hex, nothing))}"
+    if nothing and not compared:
+        print(without, file=sys.stderr)
+    why = [workers.missing(results, "functions"), total["left open"] and f"{total['left open']} runs came to what is left open", nothing and compared and without]
+    return cli.finished("; ".join(filter(None, why)), differs=total["differ"], compared=compared)

@@ -179,8 +179,8 @@ each call of one what that rests on, and for `read`.
 All limits are of processor time, also those of the solver (`--timeout`): by the clock on the wall, a busy machine
 would give up more, and what is found would depend on what else runs, also later, as much of it is kept.
 With `--jobs`, each process counts what it does, and what was done before it began. To stop at some time by the
-clock, use `timeout -s INT 600 python -m deobf resolve ...`: `resolve` then writes what it has, as with Ctrl-C;
-other commands end without.
+clock, use `timeout 600 python -m deobf resolve ...`: SIGTERM ends a command as Ctrl-C does, with what it has, if that is
+of use without the rest.
 
 | Status                      | Meaning                                                          |
 | --------------------------- | ---------------------------------------------------------------- |

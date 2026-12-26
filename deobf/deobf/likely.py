@@ -20,18 +20,17 @@ import random
 import re
 import struct
 import sys
+from collections import namedtuple
 from pathlib import Path
 
 import pefile
 from unicorn import UC_ARCH_X86, UC_HOOK_BLOCK, UC_HOOK_CODE, UC_MODE_64, Uc, UcError
 from unicorn import x86_const as ux
 
-from . import analysis, cli, trace
+from . import analysis, cli, stopping, trace, workers
 from .image import Image
 from .jumps import JumpsFile
-from .resolver import parallel_map
 from .semantics import GENERAL
-from .workers import Killed
 
 CODES = [0xC0000001, 0xC0000002, 0xC0000003, 0xC0000004, 0xC0000005, 0xC0000008, 0xC000000D, 0xC000000F, 0xC0000010, 0xC0000011, 0xC0000017,
          0xC0000018, 0xC0000022, 0xC0000023, 0xC0000024, 0xC0000033, 0xC0000034, 0xC0000035, 0xC000003A, 0xC0000043, 0xC000004B, 0xC0000056,
@@ -132,9 +131,8 @@ def choices(presumed, values, rng):
     return out
 
 
-def fails(work, item):
+def fails(image, jumps, values, item):
     """(address of the jump, block, inputs) with which a presumed jump goes where it is taken never to, (address, block, None) if no run came to the jump, or None."""
-    image, jumps, values = work
     if not hasattr(fails, "blocks") or fails.of is not jumps:
         fails.blocks, fails.of = Blocks(image, jumps), jumps  # once in each process
     (leader, presumed), came = item, False
@@ -151,9 +149,31 @@ def fails(work, item):
     return None if came else (site, leader, None)
 
 
-def main(argv=None):
+class Tried(cli.Result, namedtuple("Tried", "file failing untried checked why")):
+    """What check() found. file: the JumpsFile without the presumptions that fail; failing: [(address of the jump, block, {input: value})] of
+    those; untried: [(address, block)] of the jumps that no run came to; checked: of how many presumptions one did."""
+
+
+def check(image, file, numbers=(), jobs=1, options=None):
+    """Tries the presumptions of a JumpsFile, also with these numbers of 32 bits. options: what the new file says of numbers, if not all of them."""
     from . import feedback  # needs LLVM
 
+    presumed, values = {leader: how for leader, how in file.presumed.items() if "never" in how}, list(dict.fromkeys([*ENDS, *wide(CODES), *wide(numbers)]))
+    results = list(workers.each(fails, sorted(presumed.items()), jobs, "presumptions", image, file, values))
+    why = workers.missing(results, "presumptions")
+    found = [one for one in results if isinstance(one, tuple)]
+    failing, untried = [one for one in found if one[2] is not None], [(site, leader) for site, leader, inputs in found if inputs is None]
+    new = file.copy()
+    for _, leader, _ in failing:
+        del new.presumed[leader]
+    new.made = analysis.made(image, "likely", options if options is not None else {"numbers": [*map(hex, numbers)]} if numbers else {}, file)
+    if failing and not stopping.asked():
+        new = feedback.add(image, new, {}, jobs=jobs)[0]
+    new.stops("likely", why)
+    return Tried(new, failing, untried, sum(one is None for one in results) + len(failing), why)
+
+
+def main(argv=None):
     parser = cli.parser("likely", __doc__)
     parser.add_argument("driver", **cli.PROGRAM)
     parser.add_argument("jumps", **cli.JUMPS)
@@ -163,27 +183,18 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         image, jumps = Image(args.driver), JumpsFile.load(args.jumps, args.driver)
-        more = [int(n, 16) for file in args.values for n in re.findall(r"\b0[xX][0-9a-fA-F]{8}(?![0-9a-fA-F])", file.read_text(encoding="utf-8", errors="replace"))]
+        numbers = [int(n, 16) for file in args.values for n in re.findall(r"\b0[xX][0-9a-fA-F]{8}(?![0-9a-fA-F])", file.read_text(encoding="utf-8", errors="replace"))]
     except (OSError, ValueError, pefile.PEFormatError) as error:
         print(error, file=sys.stderr)
         return cli.BAD_INPUT
-    presumed, values = {leader: how for leader, how in jumps.presumed.items() if "never" in how}, list(dict.fromkeys([*ENDS, *wide(CODES), *wide(more)]))
-    results = parallel_map(fails, (image, jumps, values), sorted(presumed.items()), args.jobs)
-    found = [one for one in results if one and one is not Killed]
-    wrong, untried = [one for one in found if one[2] is not None], [one for one in found if one[2] is None]
-    for site, leader, inputs in wrong:
-        print(f"{site:#x}, in block {leader:#x}: goes to {presumed[leader]['never']:#x} for {', '.join(f'{name} = {value:#x}' for name, value in inputs.items())}")
-    print(f"{len(presumed)} presumptions, {len(wrong)} fail", file=sys.stderr)
-    if untried:
-        print(f"not tried, as no run came from the block to the jump: {' '.join(f'{site:#x} (in {leader:#x})' for site, leader, _ in untried)}", file=sys.stderr)
-    tried = len(presumed) - len(untried) - results.count(Killed)
-    if not tried:
-        print("nothing was checked" + ("" if presumed else f": {args.jumps} has no presumptions, as points writes them"), file=sys.stderr)
+    result = check(image, jumps, numbers, args.jobs, analysis.chosen(parser, args, "driver", "jumps", "output", "jobs"))
     if args.output:
-        for _, leader, _ in wrong:
-            del jumps.presumed[leader]
-        jumps.made = analysis.made(image, "likely", analysis.chosen(parser, args, "driver", "jumps", "output", "jobs"), jumps)
-        jumps.save(args.output)
-        if wrong:
-            feedback.add(image, jumps, {}, jobs=args.jobs)[0].save(args.output)
-    return cli.checked(wrong, tried, Killed in results)
+        result.file.save(args.output)
+    for site, leader, inputs in result.failing:
+        print(f"{site:#x}, in block {leader:#x}: goes to {jumps.presumed[leader]['never']:#x} for {', '.join(f'{name} = {value:#x}' for name, value in inputs.items())}")
+    print(f"{result.checked + len(result.untried)} presumptions, {len(result.failing)} fail", file=sys.stderr)
+    if result.untried:
+        print(f"not tried, as no run came from the block to the jump: {' '.join(f'{site:#x} (in {leader:#x})' for site, leader in result.untried)}", file=sys.stderr)
+    if not result.checked and not result.incomplete:
+        print("nothing was checked" + ("" if result.untried else f": {args.jumps} has no presumptions, as points writes them"), file=sys.stderr)
+    return cli.ended(result, differs=result.failing, compared=result.checked)

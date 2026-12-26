@@ -31,7 +31,7 @@ from pathlib import Path
 
 import pefile
 
-from . import abi, analysis, cli, lift, plugin
+from . import abi, analysis, cli, lift, plugin, stopping
 from .check_lift import HARNESS, PAGE, RUNTIME, TOOLS, Memory, load_elf, random_state, run_lifted
 from .image import Image
 from .jumps import JumpsFile
@@ -183,6 +183,8 @@ def main(argv=None):
         rng = random.Random(args.seed)
         differ, faulted, compared = 0, 0, 0
         for trial in range(args.trials):
+            if stopping.asked():
+                break
             state = pointer_state(rng)
             seed = rng.getrandbits(32)
             frame = range(state["rsp"] - function.frame_size, state["rsp"])
@@ -212,7 +214,8 @@ def main(argv=None):
             if problems:
                 differ += 1
                 print(f"trial {trial}: " + "; ".join(problems))
-        print(f"{args.trials} trials of {len(programs)} builds: {compared} compared, {differ} differ, {faulted} faulted in all", file=sys.stderr)
-    if not compared:
+        print(f"{compared + faulted} trials of {len(programs)} builds: {compared} compared, {differ} differ, {faulted} faulted in all", file=sys.stderr)
+    why = f"{stopping.why()}: there were to be {args.trials} trials" if stopping.asked() else None
+    if not compared and not why:
         print("nothing was compared: no trial ran to its end", file=sys.stderr)
-    return cli.checked(differ, compared)
+    return cli.finished(why, differs=differ, compared=compared)

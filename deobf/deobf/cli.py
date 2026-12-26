@@ -1,9 +1,10 @@
 """What the commands have in common: what their exit codes say, and how they read the same arguments."""
 
 import argparse
+import sys
 from pathlib import Path
 
-DONE, DIFFERS, BAD_INPUT, INCOMPLETE, NOTHING, INTERNAL = 0, 1, 2, 3, 4, 70
+DONE, DIFFERS, BAD_INPUT, INCOMPLETE, NOTHING, INTERNAL, ENDED = 0, 1, 2, 3, 4, 70, 128  # ENDED: and the number of a signal
 EXIT_CODES = """\
 exit codes, the same for all commands:
   0   done: nothing is left open, and nothing differs
@@ -11,11 +12,23 @@ exit codes, the same for all commands:
   2   bad input or usage, or a file, program or package that is needed is missing
   3   incomplete: jumps are left open, a limit was reached, or a part failed
   4   nothing could be checked
-  70  a mistake in deobf itself, with the traceback on stderr"""
+  70  a mistake in deobf itself, with the traceback on stderr
+  130, 143  ended by Ctrl-C or SIGTERM: what was found until then is written, if it is of use without the rest.
+      A second one ends deobf at once, and leaves the file that was to be written as it was"""
 
 
 class Unusable(Exception):
     """That an input, or something else that deobf needs, cannot be used. The text says why, to the user."""
+
+
+class Result:
+    """What a command found: a namedtuple with why, which says in a sentence what is missing of it, or None."""
+
+    __slots__ = ()
+
+    @property
+    def incomplete(self):
+        return self.why is not None
 
 
 def parser(command, documentation, **options):
@@ -24,6 +37,17 @@ def parser(command, documentation, **options):
 
 
 EPILOG = {"epilog": EXIT_CODES, "formatter_class": argparse.RawDescriptionHelpFormatter}
+
+
+def ended(result, **check):
+    """The exit code of a command that gave a Result, whose last line says what is missing. check: of a check, as checked() takes it."""
+    return finished(result.why, **check)
+
+
+def finished(why, differs=False, compared=True):
+    if why:
+        print(f"incomplete: {why}", file=sys.stderr)
+    return checked(differs, compared, bool(why))
 
 
 def checked(differs, compared, incomplete=False):

@@ -57,7 +57,7 @@ from pathlib import Path
 import pefile
 from capstone import x86_const as cx
 
-from . import abi, analysis, cli, plugin, predicates
+from . import abi, analysis, cli, plugin, predicates, stopping
 from .image import Image, direct_target
 from .jumps import CHECKED, JumpsFile
 from .remembered import Remembered
@@ -1560,6 +1560,7 @@ class Function:
             while True:
                 frame.changed = False
                 for leader in self.blocks():
+                    stopping.heed()
                     self.lines = []
                     try:
                         self.block(leader)
@@ -1594,6 +1595,7 @@ class Function:
         self.frame = self.analyse_frame() if own_frame else None
         body = []
         for leader in self.blocks():
+            stopping.heed()
             self.lines = []
             try:
                 self.block(leader)

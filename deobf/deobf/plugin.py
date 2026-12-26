@@ -8,6 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from . import stopping
 from .cli import Unusable
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -24,7 +25,7 @@ def tool(name):
     """(path, version of LLVM) of one of its tools. Says so if deobf was never tried with that version."""
     if (path := shutil.which(name)) is None:
         raise Unusable(f"{name} is not in PATH: this needs the tools of LLVM {TRIED}")
-    said = subprocess.run([path, "--version"], capture_output=True, text=True)
+    said = stopping.run([path, "--version"], capture_output=True, text=True)
     if said.returncode or not (version := re.search(r"\b\d+\.\d+\.\d+", said.stdout)):
         raise Unusable(f"{path} --version does not say a version of LLVM: {(said.stderr or said.stdout).strip()[:300]}")
     if int(version[0].split(".")[0]) != TRIED:
@@ -46,8 +47,8 @@ def need(*names):
 
 
 def run(command, **options):
-    """subprocess.run() of one of LLVM's tools."""
-    return subprocess.run([tool(command[0])[0], *command[1:]], **options)
+    """stopping.run() of one of LLVM's tools."""
+    return stopping.run([tool(command[0])[0], *command[1:]], **options)
 
 
 @functools.cache

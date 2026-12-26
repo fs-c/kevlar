@@ -31,7 +31,7 @@ import zlib
 from collections import namedtuple
 from pathlib import Path
 
-from . import cli
+from . import cli, stopping
 
 HERE = Path(__file__).parent
 FILE = "cache-1.sqlite"  # 1: the version of the database
@@ -42,7 +42,7 @@ RECENT = 24 * 3600  # seconds: an entry says that it was used if that was not sa
 # modules: those that decide what comes out. apart: those that they import, but not for that. files: data that they read.
 # number: a version by hand, instead of or in addition to these. does: what is said of one that is not there yet.
 Stage = namedtuple("Stage", "modules apart files number does", defaults=((), (), (), 0, "made"))
-KEEPING = ("cli", "progress", "store", "workers")
+KEEPING = ("cli", "progress", "stopping", "store", "workers")
 PATHS = ("remembered", "resolver", "jumps", "semantics", "solver", "termination", "image", "predicates", "lift")  # lift: how loops are run
 SOLVER = ("../native/termination.c",)  # when it gives up
 CALLEES = (*PATHS, "summaries", "abi", "points", "hashed")  # points and hashed: what is presumed in them
@@ -201,7 +201,7 @@ def result(name, given, make, fits=lambda found: True, sure=lambda: True):
     began, worked_before = time.time(), worked()
     found = make()
     note(name, made=1, seconds=time.time() - began)
-    if worked() - worked_before >= WORTH and sure():
+    if worked() - worked_before >= WORTH and sure() and not stopping.asked():  # which can have cut it short
         save(name, at, found, time.time() - began)
     return found
 

@@ -35,7 +35,7 @@ from unicorn import UC_HOOK_BLOCK, UC_HOOK_CODE, UC_HOOK_MEM_UNMAPPED, UC_PROT_A
 from unicorn import UC_ARCH_X86, UC_MODE_64
 from unicorn import x86_const as ux
 
-from . import cli, lift, semantics, workers
+from . import cli, lift, semantics, stopping, workers
 from .check_lift import CR0, EFLAGS, FS, FS_BASE, GS_BASE, PAGE, Memory, random_state, run_helper
 from .image import Image, direct_target, is_branch
 from .jumps import Jump, JumpsFile
@@ -213,7 +213,7 @@ class Run:
         self.steps -= 1
         if len(self.known.special) > len(self.special):
             self.stop("again")  # with hooks for the instructions that it just came to
-        elif not self.steps or not self.steps % 64 and time.process_time() > self.until:
+        elif not self.steps or not self.steps % 64 and (time.process_time() > self.until or stopping.asked()):
             self.stop("took too long")
 
     def at_special(self, uc, address, size, data):
@@ -332,7 +332,7 @@ def trace(image, jumps, entry, runs, seconds, seed=1, known=None):
     known, rng, began = known or Known(image, jumps), random.Random(f"{seed} {entry}"), time.process_time()
     ends, targets, sides, good = collections.Counter(), collections.defaultdict(collections.Counter), collections.defaultdict(collections.Counter), []
     for _ in range(runs):
-        if time.process_time() - began > seconds:
+        if time.process_time() - began > seconds or stopping.asked():
             break
         state, memory_seed = start(rng, rng.choice(good) if good and rng.random() < 0.5 else None)
         run_seed = rng.getrandbits(32)
@@ -353,9 +353,9 @@ def trace(image, jumps, entry, runs, seconds, seed=1, known=None):
     return {"entry": entry, "ends": dict(ends), "targets": {s: dict(c) for s, c in targets.items()}, "sides": {s: dict(c) for s, c in sides.items()}}
 
 
-def merge(found):
-    """The runs of several functions as one, as main writes them."""
-    out = {"kind": "deobf trace", "functions": {}, "targets": {}, "sides": {}}
+def merge(found, stopped=None):
+    """The runs of several functions as one, as main writes them. stopped: why some of them are missing."""
+    out = {"kind": "deobf trace", **({"stopped": stopped} if stopped else {}), "functions": {}, "targets": {}, "sides": {}}
     for one in found:
         out["functions"][hex(one["entry"])] = one["ends"]
         for what in ("targets", "sides"):
@@ -385,21 +385,15 @@ def main(argv=None):
         print(error, file=sys.stderr)
         return cli.BAD_INPUT
     entries = args.rvas or jumps.entries
-    work = [(args.program, args.jumps, entry, args.runs, args.seconds, args.seed) for entry in entries]
-    if args.jobs > 1 and len(work) > 1:
-        found = list(workers.each(in_process, work, args.jobs, "functions"))
-    else:
-        found = [trace(image, jumps, entry, args.runs, args.seconds, args.seed) for entry in entries]
-    killed, found = workers.Killed in found, [one for one in found if one is not workers.Killed]
-    out = merge(found)
-    args.output.write_text(json.dumps(out, indent=1), encoding="utf-8")
+    found = list(workers.each(of_entry, entries, args.jobs, "functions", image, jumps, args.runs, args.seconds, args.seed))
+    why, found = workers.missing(found, "functions"), [one for one in found if isinstance(one, dict)]
+    args.output.write_text(json.dumps(merge(found, why), indent=1), encoding="utf-8")
     ends = collections.Counter()
     for one in found:
         ends.update(one["ends"])
     print(f"{sum(ends.values())} runs of {len(found)} functions: " + ", ".join(f"{n} {why}" for why, n in ends.most_common()))
-    return cli.INCOMPLETE if killed else cli.DONE
+    return cli.finished(why)
 
 
-def in_process(work):
-    program, path, *rest = work
-    return trace(Image(program), JumpsFile.load(path), *rest)
+def of_entry(image, jumps, runs, seconds, seed, entry):
+    return trace(image, jumps, entry, runs, seconds, seed)
