@@ -11,6 +11,7 @@ And it clears or flips the bits of x in y in the same way.
 
 import collections
 import functools
+import itertools
 import random
 import re
 
@@ -20,6 +21,7 @@ from .locals import SERIAL, split_function
 NAME = r"%[\w.$-]+"
 EDGE = re.compile(rf"\s+br i1 ({NAME}), label %([\w.$-]+), label %([\w.$-]+)")
 ALL = 2**64 - 1
+TRIED = 300  # pairs of numbers, for whether two ways to compute something from them are the same
 
 
 def sums(ir, name):
@@ -422,6 +424,46 @@ def blocks_of(lines):
         if not line.startswith(("define", "}")):
             blocks.setdefault(block, []).append(n)
     return blocks
+
+
+def rounds(ir, name):
+    """(the IR with `a ^ b` and `(a & b) << 1` in place of what is the same in a loop of one block, how many).
+    How a round is written may be hidden as well, as in ((b + the number of its lowest bit) & b | a) - (a & b)."""
+    before, lines, after = split_function(ir, name)
+    expressions, changed, rng = Expressions(lines, lambda v: True), 0, random.Random(1)
+    definitions = expressions.definitions
+    for block, numbers in blocks_of(lines).items():
+        edge = next((m for n in numbers if (m := EDGE.match(lines[n]))), None)
+        if not edge or edge[2] == edge[3] or block not in (edge[2], edge[3]):
+            continue
+        where = {m[1]: n for n in numbers if (m := re.match(rf"\s+({NAME}) = ", lines[n]))}
+        nexts = {v: w for v in where if definitions[v].startswith("phi i64 ") for w, p in re.findall(r"\[ (.+?), %([\w.$-]+) \]", definitions[v]) if p == block and w in where}
+        for a, b in itertools.permutations([v for v, w in nexts.items() if not definitions[w].startswith("phi ")], 2):
+            x, carried = nexts[a], nexts[b]
+            plain = re.fullmatch(rf"xor i64 ({NAME}), ({NAME})", definitions[x])
+            if x == carried or plain or not all(expressions.parse(v) and set(expressions.order(v, (a, b))[1]) == {a, b} for v in (x, carried)):
+                continue
+            # What is carried is even, which LLVM may have used, if it was at the start.
+            starts = [w for w, p in re.findall(r"\[ (.+?), %([\w.$-]+) \]", definitions[b]) if p != block]
+            even = ALL - 1 if all(int(w) % 2 == 0 if re.fullmatch(r"-?\d+", w) else not both_odd(expressions, w, w) for w in starts) else ALL
+            tried = [(sparse(rng), sparse(rng) & even) for _ in range(TRIED)]
+            gives = lambda v, wanted: all(expressions.value(expressions.order(v, (a, b))[0], v, {a: p, b: q}) % 2**64 == wanted(p, q) for p, q in tried)
+            if gives(carried, lambda p, q: (p & q) << 1 & ALL) and gives(x, lambda p, q: p ^ q):
+                lines[where[x]] = f"  {x} = xor i64 {a}, {b}"
+                if not re.match(r"shl ", definitions[carried]):
+                    both = f"%round{next(SERIAL)}"
+                    lines[where[carried]] = f"  {both} = and i64 {a}, {b}\n  {carried} = shl i64 {both}, 1"
+                changed += 1
+                break
+    return before + "\n".join(lines) + "\n" + after, changed
+
+
+def sparse(rng):
+    """A number with many bits, few, or none below some bit."""
+    n = rng.getrandbits(64)
+    for _ in range(rng.randrange(5)):
+        n &= rng.getrandbits(64)
+    return n << rng.choice((0, 0, rng.randrange(64))) & ALL
 
 
 def replace(lines, numbers, old, new):

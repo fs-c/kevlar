@@ -774,8 +774,18 @@ class Printer:
                 inner = [self.ops[a] for a in inner[-1].args if a in self.inline]
             name = camel(self.access(inner[-1].args[0], width(inner[-1].type))) if inner and inner[-1].kind == "load" else ""
         elif op.kind == "phi" and all(re.fullmatch(r"\d+", a) for a in op.args):
-            name = "index"
+            name = "result" if self.returned(v) else "flag" if set(op.args) <= {"0", "1"} else "index"
         return name
+
+    def returned(self, v):
+        """Whether a value is what the function returns."""
+        for m in (re.match(rf"ret \S+ ({TOKEN})", end) for end in self.ends.values()):
+            at = m and m[1]
+            while at and at != v and (op := self.ops.get(at)) and op.kind in ("zext", "sext", "trunc", "freeze"):
+                at = op.args[0]
+            if at == v:
+                return True
+        return False
 
     # Text
 

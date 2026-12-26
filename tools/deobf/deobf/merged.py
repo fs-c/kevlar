@@ -13,6 +13,7 @@ from .locals import SERIAL, split_function
 NAME = r"%[\w.$-]+"
 PURE = re.compile(r"(?:add|sub|mul|and|or|xor|shl|lshr|ashr|zext|sext|trunc|icmp|select) ")
 FLAGS = re.compile(r"\b(?:nuw|nsw|exact|disjoint|nneg|samesign) ")
+BRANCH = re.compile(rf"\s+br i1 ({NAME}), label %([\w.$-]+), label %([\w.$-]+)")
 MOST = 12  # operations that take the place of one phi
 
 
@@ -57,6 +58,46 @@ def phis(ir, name):
             out[first:number] = [None] * (number - first)
             out[first] = "\n".join([*kept, *ordered(added)])
     return before + "\n".join(line for line in out if line is not None) + "\n" + after, changed
+
+
+def asked_again(ir, name):
+    """(the IR without tests whose answer the next one gives as well, how many): in
+    `if ((x & 5) == 5 || x != 0)`, the first is of no use, as it fails for 0. The protector adds some."""
+    before, lines, after = split_function(ir, name)
+    expressions = Expressions(lines, lambda v: True)
+    blocks, block = {}, None
+    for n, line in enumerate(lines):
+        if m := re.match(r"([\w.$-]+):", line):
+            blocks[block := m[1]] = []
+        elif block and line.strip() and line != "}":
+            blocks[block].append(n)
+    ways = lambda v: {p: w for w, p in re.findall(r"\[ (.+?), %([\w.$-]+) \]", expressions.definitions.get(v, ""))} if expressions.definitions.get(v, "").startswith("phi ") else {}
+    for block, numbers in blocks.items():
+        edge = numbers and BRANCH.match(lines[numbers[-1]])
+        for to, then, holds in ((edge[2], edge[3], 1), (edge[3], edge[2], 0)) if edge else ():
+            inside = blocks.get(then) or [numbers[-1]]
+            last = BRANCH.match(lines[inside[-1]])
+            if then == block or not last or to not in (last[2], last[3]) or last[2] == last[3] or not all(re.match(rf"\s+{NAME} = (?:phi |{PURE.pattern})", lines[n]) for n in inside[:-1]):
+                continue
+            test = re.fullmatch(rf"icmp (eq|ne) i\d+ ({NAME}), (-?\d+)", expressions.definitions.get(last[1], ""))
+            if not test or (test[1] == "eq") != (last[3] == to):
+                continue
+            here = {m[1] for n in inside if (m := re.match(rf"\s+({NAME}) = ", lines[n]))}
+            comes = lambda v: ways(v).get(block) if v in here else v
+            x = comes(test[2])
+            if not x or not x.startswith("%") or not expressions.parse(edge[1]) or set(expressions.order(edge[1], (x,))[1]) != {x}:
+                continue
+            if expressions.value(expressions.order(edge[1], (x,))[0], edge[1], {x: int(test[3]) % 2 ** expressions.width_of(x)}) == holds:
+                continue
+            phis = [(n, m[1]) for n in blocks[to] if (m := re.match(rf"\s+({NAME}) = phi ", lines[n]))]
+            if any(comes(ways(v)[then]) != ways(v)[block] for _, v in phis):
+                continue
+            lines[numbers[-1]] = f"  br label %{then}"
+            for n, v in phis:
+                every = re.findall(r"\[ .+?, %[\w.$-]+ \]", lines[n])
+                lines[n] = lines[n][:lines[n].index("[")] + ", ".join(w for w in every if not w.endswith(f" %{block} ]"))
+            return before + "\n".join(lines) + "\n" + after, 1  # one at a time, as what is known of the others changes
+    return ir, 0
 
 
 def once(definitions, values, known, here, made, tag, top=False):

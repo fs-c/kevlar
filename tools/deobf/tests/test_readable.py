@@ -1935,3 +1935,52 @@ b:
     out = plugin.optimize(locals.to_frame(ir, "f", read.RSP)[0], outline=False)
     body = out[out.index("define i64 @f"):]
     assert "load" not in body and re.search(r"select i1 %c, i64 %rcx, i64 0", body), body
+
+
+def test_a_round_of_an_addition_that_is_hidden(tmp_path):
+    """From 0x12b1c: b goes on by its lowest bit's number, and has only those of its bits that it had. LLVM leaves
+    out bit 0, as what is carried is even."""
+    ir = """define i64 @f(i64 %x, i64 %y) {
+entry:
+  %start = shl i64 %y, 1
+  br label %loop
+loop:
+  %a = phi i64 [ %x, %entry ], [ %a.next, %loop ]
+  %b = phi i64 [ %start, %entry ], [ %b.next, %loop ]
+  %both = and i64 %a, %b
+  %b.next = shl i64 %both, 1
+  %two = and i64 %b, 2
+  %is = icmp eq i64 %two, 0
+  %four = and i64 %b, 4
+  %is4 = icmp eq i64 %four, 0
+  %n4 = select i1 %is4, i64 0, i64 2
+  %n = select i1 %is, i64 %n4, i64 1
+  %more = add i64 %b, %n
+  %same = and i64 %more, %b
+  %or = or i64 %same, %a
+  %a.next = sub i64 %or, %both
+  %end = icmp eq i64 %b.next, 0
+  br i1 %end, label %out, label %loop
+out:
+  ret i64 %a.next
+}
+"""
+    out, changed = adders.rounds(ir, "f")
+    assert changed == 1
+    out = plugin.optimize(adders.sums(plugin.optimize(out, outline=False), "f")[0], outline=False)
+    assert "phi" not in out and re.search(r"add i64 %(start, %x|x, %start)", out), out
+    assert adders.rounds(ir.replace("shl i64 %y, 1", "add i64 %y, 1"), "f")[1] == 0  # may be odd
+
+
+def test_a_test_that_the_next_one_makes_of_no_use(program):
+    """From 0x12b1c. The first is needed if it is of something else as well."""
+    body = "mov rax, rcx\n and rax, 0x11905\n cmp rax, {}\n je 1f\n test rcx, rcx\n je 2f\n1:\n mov [rdx], rcx\n mov eax, 7\n ret\n2:\n mov eax, 3\n ret"
+    text = program(function("f", body.format("0x11905"))).shown("f")
+    assert "0x11905" not in text and re.search(r"if \(rcx [!=]= 0\)", text), text
+    assert "& 0x11905" in program(function("f", body.format("r8"))).shown("f")
+
+
+def test_a_number_of_two_is_no_index(program):
+    body = "push rbx\n xor ebx, ebx\n test rcx, rcx\n je 1f\n call g\n mov ebx, 1\n1:\n mov eax, ebx\n pop rbx\n ret"
+    text = program(function("f", body) + function("g", "mov [rdx], rcx\n ret")).shown("f")
+    assert "index" not in text
