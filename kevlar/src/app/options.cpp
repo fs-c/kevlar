@@ -33,6 +33,16 @@ static bool ParseCount(const std::string& Text, int& Out) {
     return true;
 }
 
+// HOST=C:\...: the host's path can have an = too.
+static std::optional<CopiedFile> ParseFileOption(const std::string& Text) {
+    for (auto At = Text.find('='); At != std::string::npos; At = Text.find('=', At + 1)) {
+        auto Guest = Text.substr(At + 1);
+        if (At && Guest.size() > 3 && isalpha((unsigned char)Guest[0]) && Guest[1] == ':' && Guest[2] == '\\')
+            return CopiedFile{ Text.substr(0, At), Guest };
+    }
+    return std::nullopt;
+}
+
 static const std::vector<OptionSpec>& Specs() {
     static const std::vector<OptionSpec> kSpecs = {
         { "--modules", "DIR", "Windows system modules to map (default: modules, if it is there)",
@@ -94,6 +104,22 @@ static const std::vector<OptionSpec>& Specs() {
         { "--dlls", "DIR", "the DLLs of the programs, from System32 (default: dlls, if it is there)",
             [](Options& O, const std::string& V) {
                 O.DllDirectory = V;
+                return !V.empty();
+            } },
+        { "--keep-state", nullptr,
+            "go on with the guest's files and registry in the output directory (vfs, vreg), of an earlier run or prepared; without it, a run "
+            "does not start where there are any",
+            [](Options& O, const std::string&) { return O.KeepState = true; } },
+        { "--file", "HOST=GUEST", "copy a file or directory to where the guest finds it, C:\\...; repeatable",
+            [](Options& O, const std::string& V) {
+                auto File = ParseFileOption(V);
+                if (File) O.Files.push_back(*File);
+                else Problem = "HOST=C:\\...";
+                return File.has_value();
+            } },
+        { "--seed", "DIR", "copy vfs and vreg of DIR, such as the output directory of another run, for this one to start with; repeatable",
+            [](Options& O, const std::string& V) {
+                O.Seeds.push_back(V);
                 return !V.empty();
             } },
         { "--registry", "DIR",

@@ -14,6 +14,8 @@
 #include <filesystem>
 #include <fstream>
 #include <set>
+#include <sys/mman.h>
+#include <unistd.h>
 
 namespace fs = std::filesystem;
 
@@ -70,12 +72,14 @@ static bool IsUserModeImage(const std::string& HostPath) {
     return Subsystem == 2 || Subsystem == 3; // IMAGE_SUBSYSTEM_WINDOWS_GUI, _CUI
 }
 
-// Drivers read system call numbers from ntdll.dll, and rely on the file being there.
-static void CreateStubNtdll() {
+// Drivers read system call numbers from ntdll.dll, and rely on the file being there. It is only in memory.
+static void AddStubNtdll() {
     constexpr auto kPath = L"\\SystemRoot\\System32\\ntdll.dll";
     if (VirtualFs::Query(kPath)) return;
     auto Image = BuildStubImage({ .Subsystem = 3, .Dll = true });
-    std::ofstream(VirtualFs::ToHostPath(kPath), std::ios::binary).write((const char*)Image.data(), Image.size());
+    int File = memfd_create("ntdll.dll", MFD_CLOEXEC); // stays open
+    if (write(File, Image.data(), Image.size()) != (ssize_t)Image.size()) return;
+    VirtualFs::AddOverlay(kPath, "/proc/self/fd/" + std::to_string(File));
     Gaps::Report(Gaps::Kind::Missing, "ntdll.dll", "no file: drivers that read it find a stub without exports, and system services have no names",
         Gaps::kNoCode);
 }
@@ -159,7 +163,7 @@ void Environment::InitializeSystemModules(const std::string& Directory) {
         auto Module = LoadModule(NtDirectory, File, HostPath, 0);
         if (Module.Base) Modules.push_back(Module);
     }
-    if (!HasNtdll) CreateStubNtdll();
+    if (!HasNtdll) AddStubNtdll();
     std::erase_if(Modules, [](auto& Module) { return !Module.Base; });
 
     std::vector<uint64_t> Entries;

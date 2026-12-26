@@ -79,6 +79,18 @@ TEST(Options, EntriesOfProgramsAreHexadecimal) {
     EXPECT_EQ(Options->Programs[1].PipeMessages, std::vector<std::string>{ "0aFF" });
 }
 
+TEST(Options, FilesGoToPathsOfTheGuest) {
+    auto Options = Parse({ "x.sys", "--file", "a=b.txt=C:\\Data\\a=b.txt", "--file", "dir=d:\\dir", "--seed", "earlier", "--keep-state" });
+    ASSERT_TRUE(Options);
+    ASSERT_EQ(Options->Files.size(), 2u);
+    EXPECT_EQ(Options->Files[0].Host, "a=b.txt");
+    EXPECT_EQ(Options->Files[0].Guest, "C:\\Data\\a=b.txt");
+    EXPECT_EQ(Options->Files[1].Guest, "d:\\dir");
+    EXPECT_EQ(Options->Seeds, std::vector<std::string>{ "earlier" });
+    EXPECT_TRUE(Options->KeepState);
+    for (auto Text : { "a.txt", "a.txt=", "=C:\\a.txt", "a.txt=/a.txt", "a.txt=C:\\" }) EXPECT_FALSE(Parse({ "x.sys", "--file", Text })) << Text;
+}
+
 TEST(Options, PlacesNameADriver) {
     auto Options = Parse({ "x.sys", "--trace-routine", "drv+0x10", "--trace-routine", "other.sys+0x20", "--at", "other.sys!Export+4 log", "--at",
         "Export+0x30 jump 0x40" });

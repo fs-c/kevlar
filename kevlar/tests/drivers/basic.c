@@ -33,6 +33,12 @@ static NTSTATUS Files(void) {
     CHECK(ObReferenceObjectByHandle(file, 1, IoFileObjectType, 0, &object, 0) == STATUS_SUCCESS);
     CHECK(*(USHORT*)object == 5 && *(ULONG64*)((UCHAR*)object + 0x68) == 7); // Type, CurrentByteOffset
     CHECK(ZwClose(file) == STATUS_SUCCESS);
+
+    RtlInitUnicodeString(&name, L"\\SystemRoot\\System32\\ntdll.dll"); // there without the files of a Windows, too
+    CHECK(ZwCreateFile(&file, 0x80100000, &attributes, &io, 0, 0x80, 1, 1, 0x60, 0, 0) == STATUS_SUCCESS);
+    offset = 0;
+    CHECK(ZwReadFile(file, 0, 0, 0, &io, text, 2, &offset, 0) == STATUS_SUCCESS && text[0] == 'M' && text[1] == 'Z');
+    CHECK(ZwClose(file) == STATUS_SUCCESS);
     return STATUS_SUCCESS;
 }
 

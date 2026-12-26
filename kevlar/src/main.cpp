@@ -112,6 +112,7 @@ static bool Refuse(const std::string& Why) {
 static bool PrepareGuest(const Options& Options, const std::string& OutputDirectory) {
     if (!VirtualFs::Initialize(OutputDirectory + "/vfs") || !VirtualReg::Initialize(OutputDirectory + "/vreg"))
         return Refuse("cannot create the guest's file system or registry in " + OutputDirectory);
+    if (!OutputFolder::CopyFiles(Options, OutputDirectory)) return false;
     if (!Options.RegistryDirectory.empty() && !VirtualReg::AddHives(Options.RegistryDirectory)) return false;
     std::string Error;
     if (!ProcessTable::Add(Options.Processes, Error)) return Refuse("--process: " + Error);
@@ -277,6 +278,13 @@ static int ExitCodeOf(const Options& Options, const Summary::Result& Result) {
 
 [[noreturn]] static void Run(const Options& Options) {
     auto OutputDirectory = Options.GetOutputDirectory();
+    if (!Options.KeepState && OutputFolder::HasState(OutputDirectory)) {
+        fprintf(stderr,
+            "%s has the guest's files and registry of an earlier run (vfs, vreg), or prepared ones. To go on with them, give --keep-state; to "
+            "start afresh, give another directory with --out.\n",
+            OutputDirectory.c_str());
+        _exit(kExitSetupFailed);
+    }
     OutputFolder::RemoveOutputs(OutputDirectory);
     if (!OpenLogs(OutputDirectory, Options.Json)) _exit(kExitSetupFailed);
     Summary::Prepare(Options, OutputDirectory);
@@ -286,7 +294,10 @@ static int ExitCodeOf(const Options& Options, const Summary::Result& Result) {
     ApplyEngineOptions(Options, OutputDirectory);
 
     std::vector<Scenario::Step> Scenario;
-    if (!ReadScenario(Options.ScenarioPath, Scenario) || !PrepareGuest(Options, OutputDirectory)) Finish(Options, { .End = "failed" });
+    if (!ReadScenario(Options.ScenarioPath, Scenario) || !PrepareGuest(Options, OutputDirectory)) {
+        if (!Options.KeepState) OutputFolder::RemoveState(OutputDirectory); // the next start would find it
+        Finish(Options, { .End = "failed" });
+    }
 
     LoadTime = GuestClock::InterruptTime();
     Events::SetClock(GuestMicroseconds);

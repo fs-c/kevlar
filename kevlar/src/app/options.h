@@ -14,6 +14,11 @@
 constexpr const char* kDefaultModules = "modules";
 constexpr const char* kDefaultDlls = "dlls";
 
+// A file or directory of the host that the guest gets a copy of (--file).
+struct CopiedFile {
+    std::string Host, Guest; // Guest: "C:\..."
+};
+
 struct Options {
     std::vector<std::string> Drivers;     // files, in load order
     std::string ModuleDirectory;          // empty: kDefaultModules, if it is there
@@ -23,6 +28,9 @@ struct Options {
     std::vector<User::Settings> Programs; // --program ...
     std::string DllDirectory;             // empty: kDefaultDlls, if it is there
     std::string RegistryDirectory;        // with registry files of a Windows; empty: none
+    bool KeepState = false;               // go on with the guest's files and registry that are in the output directory
+    std::vector<std::string> Seeds;       // directories with vfs/ and vreg/ to copy before the run
+    std::vector<CopiedFile> Files;
     std::vector<ProcessTable::Process> Processes;
     std::vector<uint32_t> OverriddenStatuses; // DriverEntry results that count as success
     std::vector<Drivers::Place> TracedRoutines;

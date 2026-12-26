@@ -88,6 +88,47 @@ problems() {
     has "$OUT.log" '^  client: it ended with exit code 7'
 }
 
+# A run starts with a fresh file system and registry, unless it is told to go on with those that are there.
+state() {
+    system32="vfs/C/Windows/System32"
+    expect 0 "$BIN/basic.sys" # it creates a file, and checks that it is new
+    [ ! -e "$OUT/$system32/ntdll.dll" ] || fail "the stub for ntdll.dll is in the guest's files"
+    echo mine >"$OUT/vfs/C/mine.txt"
+    cp "$OUT/summary.json" "$OUT.earlier"
+    expect 1 "$BIN/basic.sys"
+    has "$OUT.log" '--keep-state' '--out'
+    cmp -s "$OUT/summary.json" "$OUT.earlier" || fail "the outputs of the earlier run are gone"
+    expect 2 --keep-state "$BIN/basic.sys"
+    has "$OUT/vfs/C/mine.txt" mine
+
+    # A start that fails leaves nothing that the next one would trip over.
+    rm -rf "$OUT"
+    expect 1 "$BIN/none.sys"
+    expect 0 "$BIN/basic.sys"
+}
+
+# Copies of the host's files, and of a prepared or earlier state.
+files() {
+    seed="$OUT.seed"
+    rm -rf "$seed"
+    mkdir -p "$seed/vfs/C/Data" "$seed/vreg/seeded" "$seed/more/deep"
+    echo seeded >"$seed/vfs/C/Data/a.txt"
+    echo file >"$seed/x=1.txt"
+    echo deep >"$seed/more/deep/b.txt"
+    expect 0 --seed "$seed" --file "$seed/x=1.txt=C:\\data\\c.txt" --file "$seed/more=C:\\New\\more" "$BIN/basic.sys"
+    has "$OUT/vfs/C/Data/a.txt" seeded
+    has "$OUT/vfs/C/Data/c.txt" file # names are found whatever their case
+    has "$OUT/vfs/C/New/more/deep/b.txt" deep
+    [ -d "$OUT/vreg/seeded" ] || fail "the registry was not copied"
+    rm -rf "$OUT"
+    expect 1 --seed "$seed/more" "$BIN/basic.sys"
+    has "$OUT.log" 'start: --seed: there is neither vfs nor vreg in'
+    expect 1 --file "$seed/none=C:\\none" "$BIN/basic.sys"
+    has "$OUT.log" 'start: cannot copy .*/none to .*No such file'
+    expect 1 --file "$seed/x=1.txt" "$BIN/basic.sys"
+    rm -rf "$seed"
+}
+
 # Options that cannot do what they ask for end the start, and say why.
 refused() {
     refuse() {

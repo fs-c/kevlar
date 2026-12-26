@@ -62,7 +62,9 @@ KEVLAR runs until `DriverEntry` returned, all threads ended and no timer is pend
 | `vreg/`        | the guest's registry, one directory per key                           |
 | `modreads.tsv` | reads of system modules (`--modreads`)                                |
 
-`vfs/` and `vreg/` are kept between runs, so files and registry values can be put there up front.
+A run starts with a fresh file system and registry. `--file HOST=GUEST` and `--seed DIR` copy files
+into them up front. To go on with those of an earlier run, or with prepared ones, give
+`--keep-state`; without it, KEVLAR does not start in an output directory that has any.
 
 The exit code is 0 if `DriverEntry` succeeded, of every driver on the command line, 1 if the run
 could not start, 2 if a `DriverEntry` failed or did not return, 3 if KEVLAR itself crashed, and 5 if
