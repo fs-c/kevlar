@@ -14,7 +14,7 @@ from triton import AST_NODE, SOLVER_STATE, MemoryAccess
 
 from . import workers
 from .image import Image, direct_target, is_branch, is_chunk_call
-from .jumps import DONE
+from .jumps import DONE, LATE
 from .semantics import CALLEE_SAVED, ENTRY, FLAGS, GENERAL, LEAVES, STACK, XMM, Facts, Machine, entry_of
 from .store import worked
 
@@ -73,9 +73,6 @@ class Clock:
             raise OutOfTime
 
 
-LATE = "out of time"  # status of a jump or call that explore() did not settle in time
-
-
 class Resolver:
     """Finds the blocks of the code from some entries and where its computed jumps and calls go.
 
@@ -111,8 +108,7 @@ class Resolver:
         self.clock = Clock()  # explore() stops when it runs out, with what it has until then
         self.callee_patience = None  # seconds of work after which summaries gives up a callee, if limited
         self.given_up = set()  # those callees: taken to follow the calling convention, as unknown ones are
-        self.out_of_time = False  # whether it did, or a process was killed that looked at something for it
-        self.limited = False  # whether explore() stopped at limit
+        self.stopped = {}  # why it did not come to its end: {"time", "killed", "limit" or "patience": a sentence}
         self.partial = {}  # leader of a block whose jump resolve() cannot settle: the targets known (settle_partly)
         self.went = {}  # site of a jump: where it went in runs (feedback), which resolve() takes if it cannot settle it
         self.patient_timeout = PATIENT_TIMEOUT
@@ -1076,13 +1072,22 @@ class Resolver:
                 for point in self.points(leader):
                     self.results.setdefault(point, ([], LATE))
 
+    @property
+    def out_of_time(self):
+        """Whether the clock ran out, or a process was killed that looked at something for it."""
+        return not self.stopped.keys().isdisjoint(("time", "killed"))
+
+    def why_stopped(self):
+        """Why it did not come to its end, as a sentence, or None."""
+        return "; ".join(sorted(self.stopped.values())) or None
+
     @contextlib.contextmanager
     def in_time(self):
         """Ends what runs in it where the clock runs out, which out_of_time then says."""
         try:
             yield
         except OutOfTime:
-            self.out_of_time = True
+            self.stopped["time"] = "the time ran out"
 
     def follow(self, entries):
         self.entries.update(entries)
@@ -1106,7 +1111,7 @@ class Resolver:
                     self.settle(point, pending, longest=1)
             before = len(self.blocks), len(pending)
             if self.limit and len(self.blocks) >= self.limit:
-                self.limited = True
+                self.stopped["limit"] = f"it was to look at {self.limit} blocks at most"
                 break
             for point in sorted(pending):
                 self.settle(point, pending)
@@ -1133,10 +1138,11 @@ class Resolver:
         along which they are. Then the status is "partial": lift compares the address with the
         targets, and stops where it is none of them. True if that found a target."""
         changed = False
-        late = self.following.ran_out()
-        for leader, index in sorted(pending) if self.partly and not late else []:
-            if self.block(leader).insns[index].mnemonic != "jmp" or self.results[leader, index][1] == "returns":
-                continue
+        jumps = [point for point in sorted(pending) if self.point_insn(point)[1] == "jmp" and self.results[point][1] != "returns"] if self.partly else []
+        if jumps and self.following.ran_out():
+            self.stopped["patience"] = f"after {self.patience:g} s of work it followed no more targets that only some ways prove"
+            jumps = []
+        for leader, index in jumps:
             known = self.partial.get(leader, [])
             targets = sorted(self.proven_ways(leader) | set(known))
             if not targets and self.leaves_to_given(leader):
@@ -1218,7 +1224,7 @@ class Resolver:
             for point, proven in zip(points, found):
                 leader, known = point[0], set(self.results[point][0])
                 if proven is workers.Killed:
-                    self.out_of_time = True
+                    self.stopped["killed"] = workers.KILLED
                     continue
                 if proven == LATE:
                     late = True
@@ -1658,7 +1664,7 @@ class Resolver:
         changed = False
         for leader, left in zip(leaders, parallel_map(Resolver.exact_sides, self, leaders, jobs)):
             if left is workers.Killed:
-                self.out_of_time = True
+                self.stopped["killed"] = workers.KILLED
                 continue
             if not left:
                 continue  # it has to go somewhere: the semantics or the facts are wrong
@@ -1729,7 +1735,7 @@ class Resolver:
         for leader, (callee, back) in other["tailcalls"]:
             self.tailcalls[leader] = callee, back
         self.presumed.update(other.get("presumed", ()))
-        self.limited |= other["limited"]
+        self.stopped.update(other["stopped"])
 
     def found(self):
         """What explore() found, in a form that merge() takes and processes can pass."""
@@ -1747,8 +1753,8 @@ class Resolver:
             "tailcalls": sorted((leader, list(call)) for leader, call in self.tailcalls.items()),
             "presumed": sorted(self.presumed.items()),
             "given_up": sorted(self.given_up),
-            "limited": self.limited,
             "stale": sorted(self.not_looked_at(), key=str),
+            "stopped": dict(self.stopped),
         }
 
     def presumptions(self):
@@ -1840,12 +1846,12 @@ def explore_all(path, image, entries, timeout, limit, jobs, follow_calls, option
             finished, running = wait(running, return_when=FIRST_COMPLETED)
             for future in finished:
                 if (result := workers.result(future)) is workers.Killed:
-                    resolver.failed[entry_of_future[future]] = "a process was killed"
+                    resolver.failed[entry_of_future[future]] = workers.KILLED
                     lost += 1
                     continue
                 entry, found, error = result
                 if error is OutOfTime:
-                    resolver.out_of_time = True
+                    resolver.stopped["time"] = "the time ran out"
                     print(f"{entry:#x} stopped after {options['stop_after']:.0f} s", file=sys.stderr, flush=True)
                 elif error:
                     resolver.failed[entry] = error

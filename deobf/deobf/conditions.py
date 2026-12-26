@@ -3,7 +3,7 @@
 from triton import SOLVER_STATE
 
 from .resolver import parallel_map
-from .workers import Killed
+from .workers import KILLED, Killed
 from .semantics import test_node
 
 CONDITION_TIMEOUT = 10000  # ms: proving a condition takes longer than finding targets
@@ -67,7 +67,8 @@ def condition(resolver, leader):
 def conditions(resolver, leaders, jobs):
     """{leader: condition()}, without those that a process was killed at."""
     found = dict(zip(leaders, parallel_map(condition, resolver, leaders, jobs)))
-    resolver.out_of_time |= Killed in found.values()
+    if Killed in found.values():
+        resolver.stopped["killed"] = KILLED
     return {leader: what for leader, what in found.items() if what is not Killed}
 
 

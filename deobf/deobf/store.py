@@ -50,6 +50,7 @@ CALLEES = (*PATHS, "summaries", "abi", "points", "hashed")  # points and hashed:
 LARGE = (*CALLEES, "analysis", "large", "trace", "check_lift")
 READ = (*LARGE, "read", "adders", "calls", "constants", "junk", "lifetimes", "linear", "locals", "loops", "merged", "mixed", "parts", "plugin", "prototypes", "proved", "refuted",
         "searched", "sets", "structs", "tables")
+FEEDBACK = (*READ, "check_jumps", "conditions", "feedback", "recorded")
 STAGES = {
     "callees": Stage(CALLEES, (*KEEPING, "analysis", "conditions", "linear", "locals", "plugin"), SOLVER, does="proved"),
     "paths": Stage(PATHS, (*KEEPING, "abi", "analysis", "conditions", "plugin", "points", "summaries"), SOLVER, does="solved"),  # what callees do is in the keys
@@ -58,10 +59,11 @@ STAGES = {
     "large": Stage(LARGE, (*KEEPING, "conditions", "linear", "locals", "plugin"), SOLVER),
     # What only main() and the heading need is apart: how the IR is printed, and where the files come from.
     "read": Stage(READ, (*KEEPING, "conditions", "feedback", "guesses", "resolve", "show"), (*SOLVER, "kernel.h", "../passes/Sinks.cpp")),
-    # The files of Files.
+    # Jumps files (analysis.made).
     "resolve": Stage((*CALLEES, "analysis", "conditions", "resolve"), (*KEEPING, "linear", "locals", "plugin"), SOLVER),
     "points": Stage((*CALLEES, "analysis", "linear", "locals", "prototypes", "refuted", "structs"), (*KEEPING, "conditions", "plugin"), (*SOLVER, "kernel.h")),
-    "feedback": Stage((*READ, "check_jumps", "conditions", "feedback", "recorded"), (*KEEPING, "guesses", "resolve", "show"), (*SOLVER, "kernel.h", "../passes/Sinks.cpp")),
+    "feedback": Stage(FEEDBACK, (*KEEPING, "guesses", "resolve", "show"), (*SOLVER, "kernel.h", "../passes/Sinks.cpp")),
+    "likely": Stage((*FEEDBACK, "likely"), (*KEEPING, "guesses", "resolve", "show"), (*SOLVER, "kernel.h", "../passes/Sinks.cpp")),
     "code": Stage(),  # the hashes of modules without comments
 }
 PACKAGES = ("capstone", "triton-library")

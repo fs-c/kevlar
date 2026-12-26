@@ -651,7 +651,7 @@ def read(image, jumps, entry, names, pieces=(), looking=False, largest=None):
     """(the Reader, the IR for reading, the tests presumed). pieces: files of jumps, from resolve or
     points, of pieces of the protector that the function calls. largest: blocks of a piece that resolve
     followed, of which those with more are left as calls."""
-    names, found, files = Names(names, image), {}, [jumps, *map(JumpsFile.load, pieces)]
+    names, found, files = Names(names, image), {}, [jumps, *(JumpsFile.load(file, image.path) for file in pieces)]
     for piece in files[1:]:
         for rva in piece.entries:
             found[rva] = Reader(image, analysis.resolver_of(image, piece), piece, rva, names, found)
@@ -705,7 +705,7 @@ def named(ir, reader):
 def fetch(image, driver, resolver, directory, given=()):
     """The files of jumps in a directory of the pieces of the protector that a function calls, and of those
     that these call; made there where it has none. given: files that are there without it."""
-    given = {entry for file in given for entry in JumpsFile.load(file).entries}
+    given = {entry for file in given for entry in JumpsFile.load(file, image.path).entries}
     out, seen, stack, files = [], set(given), [resolver], store.Files(directory, image)
     while stack:
         resolver = stack.pop()
@@ -718,7 +718,7 @@ def fetch(image, driver, resolver, directory, given=()):
                              lambda path, options: silently(resolve, [*options, "--json", str(path), str(driver), f"{rva:x}"]))
             if made is None or made[1]["failed"]:
                 continue
-            file, jumps = made[0], JumpsFile.load(made[0])
+            file, jumps = made[0], JumpsFile.load(made[0], image.path, directory)
             if any(jump.status not in ("proven", "returns", "import", "pointer") for jump in jumps.jumps().values()):
                 # Often its opaque predicates keep the way to such a jump from being taken.
                 made = files.get(f"piece-{rva:x}.closed.json", "feedback", ["--read", "--callee-patience", str(PATIENCE), "--rounds", str(PIECE_ROUNDS)],
@@ -874,6 +874,14 @@ def heading(entry, reader, ir, presumed, text=""):
     """What the output rests on, as comments."""
     blocks = reader.jumps_here()
     out = [f"// The function at {entry:#x} ({len(blocks)} blocks), for reading: not proved to be the same."]
+    if lacks := reader.jumps.lacks():
+        out += [f"// Code can be missing, as the jumps are not complete: {'; '.join(lacks)}."]
+    if reader.jumps.of_unknown_origin():
+        out.append("// The jumps do not say what they were made from, nor whether they are complete.")
+    if reader.jumps.stale is None:
+        out.append("// They are from before `resolve` looked again at proofs with facts that changed since: some may not hold.")
+    if unnamed := sum(not name for name in reader.image.imports.values()):
+        out.append(f"// {unnamed} of {len(reader.image.imports)} import slots of the program have no name, so calls through these do not say of what.")
     if assumed := assumptions(entry, reader, ir, presumed):
         out += ["// It takes for granted that:", *(f"//   - {what}" for what, _ in assumed)]
         if any(cases for _, cases in assumed):
@@ -916,7 +924,8 @@ def main(argv=None):
     parser.add_argument("-o", "--output", **cli.out("where to write the C (stdout)"))
     args = parser.parse_args(argv)
     try:
-        image, jumps = Image(args.driver), JumpsFile.load(args.jumps)
+        image, jumps = Image(args.driver), JumpsFile.load(args.jumps, args.driver)
+        jumps.need(args.rva)
         names, types = load_names(args.names)
         names = {**image.imports, **names}
         guessed = [guess for path in args.guesses for guess in guesses.load(path.read_text(encoding="utf-8"))]

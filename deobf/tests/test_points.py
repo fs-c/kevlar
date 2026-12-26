@@ -122,7 +122,7 @@ def test_a_search_that_ends_early_says_what_it_did_not_finish(tmp_path):
 
 def test_only_what_was_searched_to_the_end_is_kept(monkeypatch):
     quick, clock = conjunct([64], [7], 16), Clock(6)
-    clock.stop_at = 0
+    clock.stop()
     assert points.search([quick], 2, clock) == [None]
     assert points.search([quick, quick], 2) == [[(7,)]] * 2
     points.SEARCHED.clear()  # as in another process

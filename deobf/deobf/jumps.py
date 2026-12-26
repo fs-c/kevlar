@@ -6,18 +6,43 @@ block that starts there, and "settled" all targets of a block's jump where more 
 what lift or read makes of the function that there are no others. "jumps", "indirect_calls" and "one_way" say
 the same by the address of the instruction, over all blocks that end with it, for those that only know the address:
 check-jumps, a run, or somebody who reads the file. They are made from the rest, and not read again.
+
+"made" says what the file comes from: the program, by the SHA-256 of its file, as recordings of KEVLAR have it, and by Image.identity, which
+goes by the names of its imports, too, and with how many of its import slots have one; the command
+with its options, and a hash of its code; what stopped before the end, and why ("stopped", by command, empty if nothing did);
+and the same of the files that it goes on from ("from"), null for one that did not say so. "stale" has what was proven with facts that
+changed since. A file from before has neither: it is used, with a warning.
 """
 
 import collections
+import contextlib
 import functools
+import hashlib
 import json
+import os
+import sys
+from pathlib import Path
 
 VERSION = 3  # 3: rsp is an offset from a stack variable, Facts have pointers
 DONE = ("proven", "import", "pointer")
 
+LATE = "out of time"  # the status of a jump or call that there was no time to look at
+
 Jump = collections.namedtuple("Jump", "targets status")
 Settled = collections.namedtuple("Settled", "targets basis")
 Block = collections.namedtuple("Block", "kind site next")  # site: the address of its last instruction
+
+
+WARNED = set()  # the files that load() warned of
+
+
+def sha256(path):
+    return hashed(path, os.stat(path).st_mtime_ns)
+
+
+@functools.lru_cache
+def hashed(path, _):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
 def joined(jumps, call=False):
@@ -36,8 +61,9 @@ def joined(jumps, call=False):
 class JumpsFile:
     """What a file has. All addresses are RVAs, as numbers."""
 
-    def __init__(self, data):
-        """data: as json.load() gives it."""
+    def __init__(self, data, path="this"):
+        """data: as json.load() gives it. path: for messages."""
+        self.path, self.made = path, data.get("made")
         self.take(data)
         self.at = collections.defaultdict(list)  # the address of an instruction: the blocks that it ends
         for leader, block in self.blocks.items():
@@ -62,7 +88,7 @@ class JumpsFile:
         self.facts, self.exactly, self.havocked = dict(found["facts"]), set(found["exactly"]), dict(found["havocked"])
         self.tailcalls = {leader: tuple(call) for leader, call in found["tailcalls"]}
         self.by_resolve = dict(found.get("presumed", ()))  # what resolve --presume has of the targets that it presumed
-        self.stale = {tuple(p) if isinstance(p, list) else p for p in found.get("stale", ())}
+        self.stale = None if found.get("stale") is None else {tuple(p) if isinstance(p, list) else p for p in found["stale"]}
         self.presumed = {number(leader): {"keep": keep} for leader, keep in data.get("presumed_blocks", {}).items()}
         for leader, how in data.get("presumed", {}).items():
             if "leaders" not in how:
@@ -96,20 +122,81 @@ class JumpsFile:
                     self.settled[leader] = Settled(jump["targets"], "read")
 
     @classmethod
-    def load(cls, path):
+    def load(cls, path, program=None, among=None):
+        """program: the path of the program that it has to be of, if that is known. among: a directory
+        of files that somebody made at once, of which only one gets a warning."""
         with open(path, encoding="utf-8") as file:
-            data = json.load(file)
-        if data.get("version") != VERSION:
+            try:
+                data = json.load(file)
+            except ValueError as error:
+                raise ValueError(f"{path} is no file of jumps: {error}") from None
+        if not isinstance(data, dict) or "analysis" not in data or data.get("version") != VERSION:
             raise ValueError(f"{path} is not from this version of resolve: run it again")
-        return cls(data)
+        try:
+            out = cls(data, path)
+        except (AttributeError, KeyError, TypeError, ValueError) as error:
+            raise ValueError(f"{path} is no whole file of jumps: {type(error).__name__}: {error}") from None
+        if out.made and program is not None and (of := out.made["program"])["sha256"] != sha256(program):
+            raise ValueError(f"{path} is of another program than {program}: of {of['name']} with the SHA-256 {of['sha256']}")
+        doubts = ["does not say what it was made from, nor whether it is complete"] * (not out.made)
+        if out.stale is None:
+            doubts.append("can have proofs that do not hold any more: `resolve --from` looks at them again")
+        if doubts:
+            if not WARNED & {str(path), str(among)}:
+                print(f"warning: {path}{f' (and maybe others in {among})' if among else ''} {', and '.join(doubts)}", file=sys.stderr)
+            WARNED.update({str(path), str(among or path)})
+        return out
 
     def save(self, path):
-        with open(path, "w", encoding="utf-8") as file:
-            json.dump(self.data(), file, indent=1)
+        """Writes the file, or leaves what is there: at once, when all is written."""
+        text, path = json.dumps(self.data(), indent=1), Path(path)
+        if path.exists() and not path.is_file():  # as /dev/stdout
+            path.write_text(text, encoding="utf-8")
+            return
+        path = path.resolve()  # not in place of a link
+        part = path.with_name(f".{path.name}.{os.getpid()}")
+        try:
+            part.write_text(text, encoding="utf-8")
+            part.replace(path)
+        finally:
+            with contextlib.suppress(OSError):
+                part.unlink()
+
+    def need(self, *rvas):
+        """Refuses the file for code that it does not have."""
+        if missing := [rva for rva in rvas if rva not in self.blocks]:
+            entries = " ".join(map(hex, sorted(self.entries)[:8])) + (" ..." if len(self.entries) > 8 else "")
+            raise ValueError(f"{self.path} has no code at {' '.join(map(hex, missing))}: it is of what is reached from {entries}")
+
+    def lacks(self):
+        """Why code can be missing in the file: a sentence for each reason."""
+        (late, missing), out = self.not_looked_at(), [f"{command} stopped: {why}" for command, why in self.stopped.items()]
+        out += [f"looking at {entry:#x} failed: {why}" for entry, why in sorted(self.failed.items())]
+        if late or missing:
+            out.append(f"{late} jumps and calls, and {missing} places that others go to, were not looked at")
+        return out
+
+    @property
+    def stopped(self):
+        """{command: why it stopped before the end}"""
+        return self.made["stopped"] if self.made else {}
+
+    def stops(self, command, why):
+        """Notes why a command stopped before the end, or that it did not, for None."""
+        self.made = self.made and {**self.made, "stopped": {what: why for what, why in {**self.stopped, command: why}.items() if why}}
+
+    def of_unknown_origin(self):
+        """Whether the file, or one that it goes on from, does not say what it was made from."""
+        todo = [self.made]
+        while todo:
+            if (made := todo.pop()) is None:
+                return True
+            todo += made["from"]
+        return False
 
     def text(self):
-        """All that is in the file, for keys of what depends on it."""
-        return json.dumps(self.data(), sort_keys=True)
+        """All that is found in the file, for keys of what depends on it."""
+        return json.dumps({key: value for key, value in self.data().items() if key != "made"}, sort_keys=True)
 
     def data(self):
         """As it is in the file."""
@@ -117,6 +204,7 @@ class JumpsFile:
         presumed = sorted(self.presumed.items())
         data = {
             "version": VERSION,
+            "made": self.made,
             "entries": sorted(self.entries),
             "failed": {hex(entry): why for entry, why in sorted(self.failed.items())},
             "calls": sorted(self.calls),
@@ -142,7 +230,7 @@ class JumpsFile:
                 "havocked": self.havocked,
                 "tailcalls": sorted(self.tailcalls.items()),
                 "presumed": sorted(self.by_resolve.items()),
-                "stale": sorted(self.stale, key=str),
+                "stale": None if self.stale is None else sorted(self.stale, key=str),
             },
         }
         return {key: value for key, value in data.items() if value or key not in ("given_up", "presume", "presumed", "tried")}
@@ -169,6 +257,21 @@ class JumpsFile:
     def goes(self, leader):
         """Where the conditional jump at the end of a block can go."""
         return [self.presumed[leader]["keep"]] if leader in self.presumed else self.sides.get(leader, self.blocks[leader].next)
+
+    def successors(self, leader):
+        """Where a block can go on in the function, as far as is known."""
+        block = self.blocks[leader]
+        if block.kind == "branch":
+            return self.goes(leader)
+        if leader in self.tailcalls:
+            return [self.tailcalls[leader][1]]
+        if block.kind in ("jump", "ret"):
+            return jump.targets if (jump := self.end(leader)) else []
+        return block.next
+
+    def not_looked_at(self):
+        """(jumps and calls whose targets were not looked for, known blocks that were not looked at), as many as there are."""
+        return sum(jump.status == LATE for jump in self.results.values()), len({to for leader in self.blocks for to in self.successors(leader)} - self.blocks.keys())
 
     # What is known by the address of the instruction, for all blocks that end with it.
 

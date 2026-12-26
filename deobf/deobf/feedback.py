@@ -257,6 +257,8 @@ def go_on(image, path, found, output, jobs, called=None, seconds=None, callee_pa
         with resolver.in_time():
             conditions.find(resolver, jobs, changed)
     new = analysis.found_by(resolver)
+    new.made, new.stale = old.made, None if old.stale is None else new.stale  # which only resolve --from looks at again
+    new.stops("resolve", resolver.why_stopped())
     new.save(output)
     found_before.save()
     points.carry(old, new)
@@ -266,7 +268,7 @@ def go_on(image, path, found, output, jobs, called=None, seconds=None, callee_pa
     found_before.save()  # along the ways that are presumed, nearly all blocks do something else
     new.save(output)
     if resolver.out_of_time:
-        print(f"stopped before the end{f', after {seconds:g} s' if seconds else ''}: {resolve.not_looked_at(resolver)}", flush=True)
+        print(f"stopped before the end{f', after {seconds:g} s' if seconds else ''}: {resolve.not_looked_at(new)}", flush=True)
     return len(resolver.blocks.keys() - before), not resolver.out_of_time
 
 
@@ -407,7 +409,8 @@ def main(argv=None):
     try:
         image = Image(args.driver)
         names = {**{at: name for at, name in image.imports.items() if name}, **reading.load_names(args.names)[0]}
-        file = JumpsFile.load(args.jumps)
+        file = JumpsFile.load(args.jumps, args.driver)
+        file.need(args.rva)
         runs = [seen_in(run, args.driver) for run in args.ran]
         analysis.resolver_of(image, file)  # whether it can
     except (OSError, ValueError, pefile.PEFormatError) as error:
@@ -417,6 +420,7 @@ def main(argv=None):
         plugin.need("opt")
     try:
         ended = True  # whether resolve came to its end, the last time that it went on
+        file.made = analysis.made(image, "feedback", analysis.chosen(parser, args, "driver", "jumps", "rva", "output", "jobs"), file)
         if args.read:  # look() does this each time; here the comparisons are in the way of what read makes of the rest
             reopen(file)  # to look again at what an earlier run closed, by what it knew and took for granted
         file.save(args.output)
@@ -483,6 +487,9 @@ def main(argv=None):
         return cli.INCOMPLETE
     if args.rounds:
         print(f"still finding targets after {args.rounds} rounds")
+        file = JumpsFile.load(args.output)
+        file.stops("feedback", f"it was still finding targets after {args.rounds} rounds")
+        file.save(args.output)
         return cli.INCOMPLETE
     if left := still_open(image, args.output, args.rva):
         print(f"left open: {' '.join(map(hex, left))}")

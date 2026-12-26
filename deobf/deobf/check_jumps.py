@@ -161,7 +161,7 @@ def main(argv=None):
     check.add_argument("run", type=Path, help="the output directory of a KEVLAR run with these probes or with --record, or what trace wrote")
     args = parser.parse_args(argv)
     try:
-        jumps = JumpsFile.load(args.jumps)
+        jumps = JumpsFile.load(args.jumps, args.command == "compare" and args.image or None)
         if args.command == "probes":
             if args.output:
                 with open(args.output, "w", encoding="utf-8") as out:

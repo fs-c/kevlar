@@ -618,7 +618,7 @@ def test_a_search_that_is_stopped_can_go_on(tmp_path, monkeypatch, checks):
     first.explore([p.symbols["choose"]])
     assert first.out_of_time
     analysis.save(first, tmp_path / "part.json")
-    second = analysis.load(p.image, tmp_path / "part.json", complete=False)
+    second = analysis.load(p.image, tmp_path / "part.json")
     second.go_on({})
     assert second.blocks.keys() == whole.blocks.keys()
     assert second.sites("jmp") == whole.sites("jmp") and second.one_way() == whole.one_way()

@@ -26,7 +26,7 @@ import pefile
 from unicorn import UC_ARCH_X86, UC_HOOK_BLOCK, UC_HOOK_CODE, UC_MODE_64, Uc, UcError
 from unicorn import x86_const as ux
 
-from . import cli, trace
+from . import analysis, cli, trace
 from .image import Image
 from .jumps import JumpsFile
 from .resolver import parallel_map
@@ -162,7 +162,7 @@ def main(argv=None):
     parser.add_argument("-o", "--output", **cli.out("where to write JUMPS without the presumptions that a run does not follow"))
     args = parser.parse_args(argv)
     try:
-        image, jumps = Image(args.driver), JumpsFile.load(args.jumps)
+        image, jumps = Image(args.driver), JumpsFile.load(args.jumps, args.driver)
         more = [int(n, 16) for file in args.values for n in re.findall(r"\b0[xX][0-9a-fA-F]{8}(?![0-9a-fA-F])", file.read_text(encoding="utf-8", errors="replace"))]
     except (OSError, ValueError, pefile.PEFormatError) as error:
         print(error, file=sys.stderr)
@@ -182,6 +182,7 @@ def main(argv=None):
     if args.output:
         for _, leader, _ in wrong:
             del jumps.presumed[leader]
+        jumps.made = analysis.made(image, "likely", analysis.chosen(parser, args, "driver", "jumps", "output", "jobs"), jumps)
         jumps.save(args.output)
         if wrong:
             feedback.go_on(image, args.output, {}, args.output, args.jobs)

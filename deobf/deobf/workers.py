@@ -8,6 +8,9 @@ from concurrent.futures import Future, ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 
 
+KILLED = "a process was killed, most likely because memory ran out"
+
+
 class Killed:
     """The result of what was not done, as a process was killed."""
 
@@ -35,7 +38,7 @@ def result(future):
 
 
 def tell(lost, total, what):
-    print(f"a process was killed, most likely because memory ran out: {lost} of {total} {what} were not looked at. Fewer --jobs need less memory.", file=sys.stderr, flush=True)
+    print(f"{KILLED}: {lost} of {total} {what} were not looked at. Fewer --jobs need less memory.", file=sys.stderr, flush=True)
 
 
 def each(function, items, jobs, what):

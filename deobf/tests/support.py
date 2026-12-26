@@ -61,7 +61,9 @@ class Program:
             resolver.explore(sorted(c for c in resolver.calls if self.image.is_code(c)))
         resolver.finish(**finish)
         self.jumps = self.directory / f"{name}.json"
-        analysis.save(resolver, self.jumps)
+        file = analysis.found_by(resolver)
+        file.made = analysis.made(self.image, "resolve", {})
+        file.save(self.jumps)
         return json.loads(self.jumps.read_text(encoding="utf-8"))
 
     def file(self, name):

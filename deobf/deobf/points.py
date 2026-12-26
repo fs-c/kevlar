@@ -611,7 +611,7 @@ def main(argv=None):
     parser.add_argument("-o", "--output", **cli.out("where to write JUMPS with what it presumes"))
     args = parser.parse_args(argv)
     try:
-        image, jumps = Image(args.driver), JumpsFile.load(args.jumps)
+        image, jumps = Image(args.driver), JumpsFile.load(args.jumps, args.driver)
         resolver = analysis.resolver_of(image, jumps)
     except (OSError, ValueError, pefile.PEFormatError) as error:
         print(error, file=sys.stderr)
@@ -696,8 +696,9 @@ def main(argv=None):
                                   "target": hex(c["target"]), "searched": describe(c["domain"], c["widths"])}
     for leader, line in sorted(lines.items()):
         print(f"{leader:#x}: {line}")
-    if any(late.values()):
-        print(f"not finished: {' and '.join(f'{n} {what}' for what, n in late.items() if n)} were not looked at, and stay as they are", file=sys.stderr)
+    unfinished = f"{' and '.join(f'{n} {what}' for what, n in late.items() if n)} were not looked at" if any(late.values()) else None
+    if unfinished:
+        print(f"not finished: {unfinished}, and stay as they are", file=sys.stderr)
     print(f"{len(examined)} two-way branches and jumps, {len(found_for)} distinct conjuncts searched, 2^{args.bits + 1} "
           f"values each, 2^{args.multi_bits + 1} for several inputs: {dict(counts)}", file=sys.stderr)
     skipped = collections.Counter({"branches and jumps, as their condition is not known": sum(not found for found in examined.values()) - late["branches and jumps"]})
@@ -716,5 +717,7 @@ def main(argv=None):
         settle_presumed(resolver, jumps)
         found_before.save()
         jumps.given_up = set(resolver.given_up)
+        jumps.made = analysis.made(image, "points", analysis.chosen(parser, args, "driver", "jumps", "output", "jobs"), jumps)
+        jumps.stops("points", unfinished)
         jumps.save(args.output)
     return cli.INCOMPLETE if any(late.values()) else cli.DONE

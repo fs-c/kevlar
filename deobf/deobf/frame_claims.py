@@ -63,7 +63,8 @@ def main(argv=None):
     parser.add_argument("-o", "--output", **cli.out("where to write the claims, for --frame-claims (stdout)"))
     args = parser.parse_args(argv)
     try:
-        image, jumps = Image(args.driver), JumpsFile.load(args.jumps)
+        image, jumps = Image(args.driver), JumpsFile.load(args.jumps, args.driver)
+        jumps.need(args.rva)
         resolver = analysis.resolver_of(image, jumps)
     except (OSError, ValueError, pefile.PEFormatError) as error:
         print(error, file=sys.stderr)

@@ -379,7 +379,8 @@ def main(argv=None):
     parser.add_argument("-o", "--output", **cli.out("where to write where the runs went", required=True))
     args = parser.parse_args(argv)
     try:
-        image, jumps = Image(args.program), JumpsFile.load(args.jumps)
+        image, jumps = Image(args.program), JumpsFile.load(args.jumps, args.program)
+        jumps.need(*args.rvas)
     except (OSError, ValueError, pefile.PEFormatError) as error:
         print(error, file=sys.stderr)
         return cli.BAD_INPUT

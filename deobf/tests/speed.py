@@ -57,7 +57,14 @@ def run(code, command, path, directory):
     fields = [line.split(",") for line in counted.read_text(encoding="utf-8").splitlines() if "instructions" in line]
     if not fields or not fields[0][0].isdecimal():
         return "perf counted nothing: see /proc/sys/kernel/perf_event_paranoid"
-    return int(fields[0][0]), time.time() - started, hashlib.sha256(out.read_bytes()).hexdigest()
+    return int(fields[0][0]), time.time() - started, hashlib.sha256(found_in(out.read_bytes())).hexdigest()
+
+
+def found_in(output):
+    """What a command wrote, but for what a file of jumps says of how it was made: that has the version of the code."""
+    if not output.startswith(b"{"):
+        return output
+    return json.dumps({key: value for key, value in json.loads(output).items() if key != "made"}).encode()
 
 
 def measure(work):

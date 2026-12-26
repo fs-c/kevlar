@@ -35,7 +35,8 @@ Most functions take seconds, but one with many hashes or loops can take hours, a
 known so far is mostly enough to go on with. --stop-after stops each entry after S seconds, and
 Ctrl-C stops at once: both still write that file, with the jumps that were not looked at as "out of
 time". --from goes on from such a file, with its entries. A solver query that is running ends
-first, which --timeout limits.
+first, which --timeout limits. What points presumed in such a file stays. In a file from before files had "stale" (see jumps.py),
+all proofs are looked at again.
 
 --presume takes a computed jump that cannot be proven to go where every one of 2^33 values of
 its one input goes, along the paths into it (points.presume_jump), --presume-multi also where
@@ -56,9 +57,10 @@ import threading
 
 import pefile
 
-from . import analysis, cli, plugin, progress, remembered
+from . import analysis, cli, plugin, points, progress, remembered
 from .image import Image
-from .resolver import DONE, LATE, Clock, Resolver, explore_all
+from .jumps import JumpsFile
+from .resolver import DONE, Clock, Resolver, explore_all
 
 
 @contextlib.contextmanager
@@ -79,13 +81,12 @@ def stopped_by_interrupt(resolver):
         signal.signal(signal.SIGINT, before)
 
 
-def not_looked_at(resolver):
-    """What a resolver that was stopped did not look at."""
-    late = sum(status == LATE for _, status in resolver.results.values())
-    missing = {t for leader in resolver.blocks for t in resolver.successors(leader)} - set(resolver.blocks)
+def not_looked_at(file):
+    """What was not looked at for a file of a resolver that was stopped."""
+    late, missing = file.not_looked_at()
     if not late and not missing:
         return "not all that was found was looked at again"
-    return f"{late} jumps and calls and {len(missing)} known blocks were not looked at"
+    return f"{late} jumps and calls and {missing} known blocks were not looked at"
 
 
 def main(argv=None):
@@ -122,24 +123,37 @@ def main(argv=None):
     if args.presume or args.presume_multi:
         plugin.need("clang")
         options["presume"] = {"bits": 32, "multi_bits": 26, "multi": args.presume_multi, "threads": max(1, (os.cpu_count() or 1) // args.jobs)}
+    start = None
     if args.jobs > 1 and len(entries) > 1 or args.all or args.calls:
         resolver = explore_all(args.driver, image, entries, args.timeout, args.limit, args.jobs, args.calls, {**options, "stop_after": args.stop_after})
     else:
         presume = options.pop("presume", None)
         try:
-            resolver = analysis.load(image, args.start, args.timeout, complete=False) if args.start else Resolver(image, args.timeout, args.limit)
+            start = JumpsFile.load(args.start, args.driver) if args.start else None
+            resolver = analysis.resolver_of(image, start, args.timeout) if start else Resolver(image, args.timeout, args.limit)
         except (OSError, ValueError) as error:
             print(error, file=sys.stderr)
             return cli.BAD_INPUT
         resolver.presume = presume or resolver.presume
         resolver.limit, resolver.patience, resolver.callee_patience = args.limit, options.pop("patience"), options.pop("callee_patience")
         resolver.clock = Clock(args.stop_after)
+        if start and start.stale is None:
+            resolver.stale = resolver.results.keys() | resolver.sides.keys()
+            options["conditions"] |= bool(start.conditions)
         found_before = remembered.by(resolver, entries)
         with stopped_by_interrupt(resolver), progress.doing(lambda: f"{len(resolver.blocks)} blocks"):
-            resolver.go_on({}, args.jobs) if args.start else resolver.explore(entries)
+            resolver.go_on({}, args.jobs) if start else resolver.explore(entries)
             resolver.finish(**options, jobs=args.jobs)
         found_before.save()
     file = analysis.found_by(resolver)
+    if start:
+        points.carry(start, file)
+        with resolver.in_time():
+            resolver.clock.check()
+            points.settle_presumed(resolver, file)
+        found_before.save()  # along the ways that are presumed, nearly all blocks do something else
+    file.made = analysis.made(image, "resolve", analysis.chosen(parser, args, "driver", "rva", "output", "start", "quiet", "jobs"), *[start] * bool(start))
+    file.stops("resolve", resolver.why_stopped())
     if args.output:
         file.save(args.output)
     jumps, calls = resolver.sites("jmp"), resolver.sites("call")
@@ -149,10 +163,10 @@ def main(argv=None):
             print(f"{site:#x} {insn.mnemonic} {insn.ops}: {' '.join(map(hex, targets)) or image.import_of(insn) or '?'} ({status})")
     kinds = collections.Counter(b.kind for b in resolver.blocks.values())
     count = lambda sites: dict(collections.Counter(len(t) if s == "proven" else s for t, s in sites.values()))
-    if resolver.limited:
+    if "limit" in resolver.stopped:
         print(f"stopped at --limit {args.limit}: there are more blocks")
     if resolver.out_of_time:
-        print(f"stopped before the end: {not_looked_at(resolver)}" + (f"; --from {args.output} goes on" if args.output else ""))
+        print(f"stopped before the end: {not_looked_at(file)}" + (f"; --from {args.output} goes on" if args.output else ""))
     print(f"{len(resolver.blocks)} blocks, they end with: {dict(kinds)}")
     print(f"{len(jumps)} computed jumps by number of targets: {count(jumps)}")
     print(f"{len(calls)} computed calls by number of targets: {count(calls)}")
@@ -177,5 +191,5 @@ def main(argv=None):
     if resolver.failed:
         print(f"{len(resolver.failed)} entries failed: " + ", ".join(f"{e:#x} ({m})" for e, m in sorted(resolver.failed.items())))
     print(f"{len(resolver.calls)} called functions, instructions treated as unknown: {dict(resolver.havocked)}")
-    left = resolver.failed or bad or long or resolver.out_of_time or resolver.limited or any(s not in (*DONE, "returns") for _, s in [*jumps.values(), *calls.values()])
+    left = resolver.failed or bad or long or resolver.out_of_time or "limit" in resolver.stopped or any(s not in (*DONE, "returns") for _, s in [*jumps.values(), *calls.values()])
     return cli.INCOMPLETE if left else cli.DONE
