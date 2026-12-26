@@ -1,6 +1,7 @@
 """What is kept from one run to the next (store.py), and that the versions of its stages depend on all that they should."""
 
 import ast
+import importlib.metadata
 import multiprocessing
 import subprocess
 import sys
@@ -12,70 +13,62 @@ from support import function
 from deobf import cli, store
 
 PACKAGE = Path(store.__file__).parent
+ALL = sorted(path.stem for path in PACKAGE.glob("*.py") if path.stem not in ("__init__", "__main__"))
+STAGES = [name for name, stage in store.STAGES.items() if stage.module]
 
 
-def module_of(path):
-    return ".".join(path.relative_to(PACKAGE).with_suffix("").parts)
+@pytest.mark.parametrize("name", sorted({store.STAGES[name].module for name in STAGES}))
+def test_the_version_of_a_stage_is_of_all_that_python_imports_for_it(name):
+    """With what it imports in functions, which the others that it needs import, too, once they are asked for something."""
+    found = store.modules(name)
+    asked = "import sys, importlib\nfor name in sys.argv[1:]: importlib.import_module(name)\nprint(*(name for name in sys.modules if name.startswith('deobf.')))"
+    done = subprocess.run([sys.executable, "-c", asked, *(f"deobf.{module}" for module in found)], cwd=PACKAGE.parent, capture_output=True, text=True, check=True).stdout.split()
+    assert {module.removeprefix("deobf.") for module in done} == found.keys()
+    inside = {alias.name for module in found for node in ast.walk(tree_of(module)) if isinstance(node, ast.ImportFrom) and node.level and not node.module for alias in node.names}
+    assert inside <= found.keys()
 
 
 def tree_of(module):
-    return ast.parse(PACKAGE.joinpath(*module.split(".")).with_suffix(".py").read_text(encoding="utf-8"))
+    return ast.parse((PACKAGE / f"{module}.py").read_text(encoding="utf-8"))
 
 
-def imported(module):
-    """The modules of deobf that one imports, also in a function."""
-    modules, out = {module_of(path) for path in PACKAGE.rglob("*.py")}, set()
-    for node in ast.walk(tree_of(module)):
-        if isinstance(node, ast.ImportFrom) and (node.level or (node.module or "").split(".")[0] == "deobf"):
-            at = module.split(".")[: -node.level] if node.level else []
-            at += (node.module or "").split(".")[0 if node.level else 1 :] if node.module else []
-            for name in ([*at, alias.name] for alias in node.names):
-                out |= {".".join(part) for part in (name, at) if ".".join(part) in modules}
-        elif isinstance(node, ast.Import):
-            out |= {name for alias in node.names if (name := alias.name.removeprefix("deobf.")) != alias.name and name in modules}
-    return out
+def test_the_version_of_a_stage_is_of_all_packages():
+    """And nothing is imported in a way that store.code() does not see."""
+    others, names = set(), set()
+    for node in (node for module in ALL for node in ast.walk(tree_of(module))):
+        if isinstance(node, ast.Import):
+            others |= {alias.name.split(".")[0] for alias in node.names}
+        elif isinstance(node, ast.ImportFrom) and not node.level:
+            others.add(node.module.split(".")[0])
+        elif isinstance(node, ast.ImportFrom):
+            assert node.level == 1 and "." not in (node.module or "")
+        elif isinstance(node, ast.Name | ast.Attribute):
+            names.add(node.id if isinstance(node, ast.Name) else node.attr)
+    known = importlib.metadata.packages_distributions()
+    assert {name for module in others - set(sys.stdlib_module_names) for name in known[module]} == set(store.PACKAGES)
+    assert not names & {"import_module", "__import__"} and "deobf" not in others
 
 
-STAGES = {name: stage for name, stage in store.STAGES.items() if stage.modules}
-
-
-@pytest.mark.parametrize("name", STAGES)
-def test_a_stage_declares_what_it_imports(name):
-    """An import that is new belongs to `modules`, or to `apart` if it does not change what the stage gives."""
-    stage = STAGES[name]
-    needed = set().union(*map(imported, stage.modules))
-    assert not needed - {*stage.modules, *stage.apart}, "imported, but not declared"
-    assert not set(stage.apart) - needed, "declared as apart, but not imported"
-    assert not set(stage.apart) & set(stage.modules) and len(set(stage.modules)) == len(stage.modules)
-
-
-@pytest.mark.parametrize("name", STAGES)
-def test_a_stage_declares_the_files_that_it_reads(name):
-    """Those that lie beside the code: their names are in it. And what termination.py loads is built from one."""
-    stage = STAGES[name]
-    said = {node.value for module in stage.modules for node in ast.walk(tree_of(module)) if isinstance(node, ast.Constant) and isinstance(node.value, str)}
-    data = {path for path in PACKAGE.rglob("*") if path.is_file() and path.suffix not in (".py", ".pyc")}
-    declared = {(PACKAGE / file).resolve() for file in stage.files}
-    assert {path for path in data if path.name in said} <= declared and all(path.is_file() for path in declared)
-    assert "termination" not in stage.modules or PACKAGE.parent / "native" / "termination.c" in declared
-
-
-def test_a_comment_does_not_change_the_version_of_a_stage(tmp_path, monkeypatch):
+def test_what_changes_the_version_of_a_stage(tmp_path, monkeypatch):
     monkeypatch.setattr(store, "HERE", tmp_path)
-    monkeypatch.setitem(store.STAGES, "callees", store.Stage(("one", "part.two"), files=("data",)))
-    (tmp_path / "part").mkdir()
+    monkeypatch.setattr(store, "NATIVE", tmp_path / "native")
+    monkeypatch.setitem(store.STAGES, "callees", store.Stage("one"))
+    (tmp_path / "native").mkdir()
+    files = {"one.py": "from .two import f\n", "two.py": "def f():\n    from . import three\n    return 1\n", "three.py": "from . import one\nX = 1\n", "four.py": "X = 1\n", "data.h": "1", "native/code.c": "1"}
 
-    def version(one="def f():\n    return 1\n", two="X = 1\n", data="1"):
-        for name, text in (("one.py", one), ("part/two.py", two), ("data", data)):
-            (tmp_path / name).write_text(text)
+    def version(**changed):
+        for name, text in files.items():
+            (tmp_path / name).write_text(changed.get(name.split("/")[-1].split(".")[0], text))
         store.version.cache_clear()
         return store.version("callees")
 
     try:
         same = version()
-        assert version('"""Says."""\n\n# this\ndef f():\n    """What it does."""\n    return 1  # one\n') == same
-        assert len({same, version("def f():\n    return 2\n"), version(two="X = 2\n"), version(data="2")}) == 4
-        assert version() == same
+        assert version(two='"""Says."""\n\n# this\ndef f():\n    """What it does."""\n    from . import three\n    return 1  # one\n') == same == version(four="X = 2\n")
+        others = [version(one="from .two import f\nY = 1\n"), version(two="def f():\n    return 1\n"), version(three="X = 2\n"), version(data="2"), version(code="2")]
+        assert len({same, *others}) == 6 and version() == same
+        monkeypatch.setattr(store, "PACKAGES", store.PACKAGES[1:])
+        assert version() != same
     finally:
         store.version.cache_clear()
 

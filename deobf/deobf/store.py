@@ -9,8 +9,8 @@ makes of a function (read). `clear` removes one or all of them. When all takes m
 longest time goes first. `deobf --no-cache COMMAND` neither uses nor keeps anything.
 
 An entry is found by a hash of all that it depends on: the version of its stage, the program (Image.identity) and the
-options. The version of a stage is a hash of the modules that it runs, as STAGES lists them, without comments and docstrings:
-most changes of the code leave it as it is. tests/test_store.py compares the lists with what the modules import.
+options. The version of a stage is a hash of the module that makes it and of all that this imports, without comments and
+docstrings: nobody has to say what matters for a result, and what is done to other parts of deobf leaves it as it is.
 An entry that was given up says after how much work, and is only used where there is no more time than that.
 
 All is in one database of SQLite. There are many small entries, some large ones, and several processes at a time that add to
@@ -34,38 +34,28 @@ from pathlib import Path
 from . import cli, stopping
 
 HERE = Path(__file__).parent
+NATIVE = HERE.parent / "native"
 FILE = "cache-1.sqlite"  # 1: the version of the database
 LIMIT = 2 * 2**30  # bytes, after which the oldest go
 WORTH = 1  # seconds that something has to take to be kept, where making it anew is little work otherwise
 RECENT = 24 * 3600  # seconds: an entry says that it was used if that was not said for so long
 
-# modules: those that decide what comes out. apart: those that they import, but not for that. files: data that they read.
-# number: a version by hand, instead of or in addition to these. does: what is said of one that is not there yet.
-Stage = namedtuple("Stage", "modules apart files number does", defaults=((), (), (), 0, "made"))
-KEEPING = ("cli", "progress", "stopping", "store", "workers")
-PATHS = ("remembered", "resolver", "jumps", "semantics", "solver", "termination", "image", "predicates", "lift")  # lift: how loops are run
-SOLVER = ("../native/termination.c",)  # when it gives up
-CALLEES = (*PATHS, "summaries", "abi", "points", "hashed")  # points and hashed: what is presumed in them
-LARGE = (*CALLEES, "analysis", "large", "trace", "check_lift")
-READ = (*LARGE, "read", "adders", "calls", "constants", "junk", "lifetimes", "linear", "locals", "loops", "merged", "mixed", "parts", "plugin", "prototypes", "proved", "refuted",
-        "searched", "sets", "structs", "tables")
-FEEDBACK = (*READ, "check_jumps", "conditions", "feedback", "recorded")
+# module: where what makes an entry begins, None where the key says all. does: what is said of one that is not there yet.
+Stage = namedtuple("Stage", "module does", defaults=(None, "made"))
 STAGES = {
-    "callees": Stage(CALLEES, (*KEEPING, "analysis", "conditions", "linear", "locals", "plugin"), SOLVER, does="proved"),
-    "paths": Stage(PATHS, (*KEEPING, "abi", "analysis", "conditions", "plugin", "points", "summaries"), SOLVER, does="solved"),  # what callees do is in the keys
-    # These take long, and depend on nothing but the C and the numbers searched: points.SEARCH is their version.
+    "callees": Stage("remembered", "proved"),
+    "paths": Stage("remembered", "solved"),
     "searches": Stage(does="done"),
-    "large": Stage(LARGE, (*KEEPING, "conditions", "linear", "locals", "plugin"), SOLVER),
-    # What only main() and the heading need is apart: how the IR is printed, and where the files come from.
-    "read": Stage(READ, (*KEEPING, "conditions", "feedback", "guesses", "resolve", "show"), (*SOLVER, "kernel.h", "../native/Sinks.cpp")),
+    "large": Stage("large"),
+    "read": Stage("read"),
     # Jumps files (analysis.made).
-    "resolve": Stage((*CALLEES, "analysis", "conditions", "resolve"), (*KEEPING, "linear", "locals", "plugin"), SOLVER),
-    "points": Stage((*CALLEES, "analysis", "linear", "locals", "prototypes", "refuted", "structs"), (*KEEPING, "conditions", "plugin"), (*SOLVER, "kernel.h")),
-    "feedback": Stage(FEEDBACK, (*KEEPING, "guesses", "resolve", "show"), (*SOLVER, "kernel.h", "../native/Sinks.cpp")),
-    "likely": Stage((*FEEDBACK, "likely", "named"), (*KEEPING, "guesses", "resolve", "show"), (*SOLVER, "kernel.h", "../native/Sinks.cpp")),
-    "code": Stage(),  # the hashes of modules without comments
+    "resolve": Stage("resolve"),
+    "points": Stage("points"),
+    "feedback": Stage("feedback"),
+    "likely": Stage("likely"),
+    "code": Stage(),  # what code() gives
 }
-PACKAGES = ("capstone", "triton-library")
+PACKAGES = ("capstone", "pefile", "triton-library", "unicorn")
 
 OPEN = {}  # the database of this process: its id, the directory, the connection
 INHERITED = []  # those of the process that this one is a fork of: closing one would release the locks of the other
@@ -122,19 +112,32 @@ def fails(error):
 
 @functools.cache
 def version(name):
-    """The hash of the code and the files of a stage."""
-    stage = STAGES[name]
-    packages = [importlib.metadata.version(package) for package in PACKAGES] if stage.modules else ()
-    files = [hashlib.sha256((HERE / file).read_bytes()).hexdigest() for file in stage.files]
-    return hashlib.sha256(repr((stage.number, packages, [code(module) for module in sorted(stage.modules)], files)).encode()).hexdigest()[:16]
+    """The hash of the code of a stage, of what lies beside it, and of the packages."""
+    if STAGES[name].module is None:
+        return ""
+    files = [(path.name, hashlib.sha256(path.read_bytes()).hexdigest()) for path in sorted([*HERE.glob("*.h"), *NATIVE.iterdir()]) if path.is_file()]
+    packages = [importlib.metadata.version(package) for package in PACKAGES]
+    return hashlib.sha256(repr((sorted(modules(STAGES[name].module).items()), files, packages)).encode()).hexdigest()[:16]
+
+
+def modules(first):
+    """{module: the hash of its code} of a module and all that it needs."""
+    out, todo = {}, [first]
+    while todo:
+        if (module := todo.pop()) not in out:
+            out[module], more = code(module)
+            todo += more
+    return out
 
 
 def code(module):
-    """The hash of a module without comments and docstrings. Taking it is slow, so that it is kept, too."""
-    text = HERE.joinpath(*module.split(".")).with_suffix(".py").read_bytes()
-    name = f"{sys.version_info[:2]} {hashlib.sha256(text).hexdigest()}"  # another Python may write the tree in another way
+    """The hash of a module without comments and docstrings, and the modules that it imports, also in a function. Taking it is slow, so that it is kept, too."""
+    text = (HERE / f"{module}.py").read_bytes()
+    name = f"{sys.version_info[:2]} {hashlib.sha256(text).hexdigest()} with imports"  # another Python may write the tree in another way
     if (found := load("code", name)) is None:
-        found = hashlib.sha256(ast.dump(without_docstrings(ast.parse(text))).encode()).hexdigest()
+        tree = ast.parse(text)
+        imports = {name for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.level for name in ([node.module] if node.module else [alias.name for alias in node.names])}
+        found = hashlib.sha256(ast.dump(without_docstrings(tree)).encode()).hexdigest(), sorted(imports)
         save("code", name, found)
     return found
 
@@ -148,7 +151,7 @@ def without_docstrings(tree):
 
 def key(name, *given):
     """The key of an entry, from all that it depends on but for the code: a program, or what repr() says all of."""
-    out = hashlib.sha256(version(name).encode() if database() is not None else b"")  # which takes a while
+    out = hashlib.sha256(f"{name} {version(name) if database() is not None else ''}".encode())  # the version takes a while
     for part in given:
         part = repr(getattr(part, "identity", part)).encode()
         out.update(len(part).to_bytes(8, "little") + part)

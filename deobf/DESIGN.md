@@ -233,18 +233,17 @@ long as no limit is reached.
 
 ## Cache
 
-An entry is found by a hash of everything that it depends on: the program, the options, the versions of Triton and
-capstone, and the code. For the code, `STAGES` in [`store.py`](deobf/store.py) lists the modules that each stage runs.
-Their hash leaves out comments and docstrings. So a change of `show.py` leaves all proofs there, and one of
-`semantics.py` none.
+An entry is found by a hash of everything that it depends on: the program, the options, the versions of the packages,
+and the code. For the code, `STAGES` in [`store.py`](deobf/store.py) has the module that each stage begins with, and
+the hash is of that and all that it imports, also in functions. It leaves out comments and docstrings. So a change of
+`show.py` leaves all proofs there, and one of `semantics.py` none.
 
 For a change, this means:
 
-- A new import can need an entry in `STAGES`. `tests/test_store.py` fails until the list has it: among `modules` if it
-  decides what comes out, among `apart` if not.
-- Nothing old can come out, so there is no version to raise by hand. Only the searches of `points` have one,
-  `points.SEARCH`, as they outlast changes of the code. When you measure time, use `--no-cache` or a `DEOBF_CACHE` of
-  your own.
+- A new import counts by itself. One from `remembered.py`, or from what that imports, makes all proofs depend on one
+  more module: a function that two of them need may be better off in the smaller one.
+- Nothing old can come out, so there is no version to raise by hand. The searches of `points` outlast changes of the
+  code, as they are found by the C that searches. When you measure time, use `--no-cache` or a `DEOBF_CACHE` of your own.
 
 What was given up is kept with the time that it had, and is tried again if there is more. What a signal or
 `--stop-after` cut off is not kept.

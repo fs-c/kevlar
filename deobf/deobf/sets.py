@@ -14,9 +14,9 @@ import itertools
 import random
 import re
 
-from .hashed import patternless
 from .linear import WRITTEN, Expressions, note, to_signed
 from .locals import DEFINITION, SERIAL, split_function
+from .predicates import patternless
 
 NEAR = 24  # values that are looked at as the one that a condition is of, from the condition on
 MOST = 400  # operations between the two: the lowest bit that is set (bsf) is 200

@@ -53,7 +53,7 @@ from pathlib import Path
 
 import pefile
 
-from . import analysis, cli, hashed, plugin, predicates, progress, remembered, stopping, store
+from . import analysis, cli, plugin, predicates, progress, remembered, stopping, store
 from .image import Image
 from .jumps import JumpsFile
 from .resolver import DONE, Clock, OutOfTime, parallel_map
@@ -63,7 +63,6 @@ from .workers import KILLED, Killed
 
 SAMPLES = 8  # random inputs on which the C has to compute what Expr does
 MAX_HITS = 4  # inputs found per conjunct and thread
-SEARCH = 1  # the version of searched_afresh(): what it found is kept, and not used by one with another number
 AT_ONCE = 100  # conjuncts, after which what was found is kept
 MAX_INPUTS = 8
 RELATED = 6  # values of the other inputs for which relates() looks for one that fits
@@ -146,7 +145,7 @@ def meant(expr, part, value):
     except predicates.Unsolved:
         return None
     numbers = [x for solution in solutions for x in solution.values()]
-    return next((x for x in numbers if not hashed.patternless(str(x), 64)), None) if len(numbers) <= MAX_HITS else None
+    return next((x for x in numbers if not predicates.patternless(str(x), 64)), None) if len(numbers) <= MAX_HITS else None
 
 
 def relates(expr, part, value, inputs):
@@ -271,6 +270,7 @@ def describe(domain, widths):
     return ", ".join(parts)
 
 
+COMPILED = ("-O2", "-march=native", "-mno-avx512f", "-pthread", "-w")  # without AVX-512: clang 23.1.5 gets some of these functions wrong with it
 HARNESS = r"""
 #include <pthread.h>
 #include <signal.h>
@@ -403,7 +403,7 @@ SEARCHED = {}  # {key: what was found}, for each process
 def search(conjuncts, threads, clock=None):
     """The inputs found for each conjunct (dicts from examine, with "domain"), as tuples: looked up, if it was searched before.
     With a clock, None for each that was not searched to the end when it ran out."""
-    keys = [store.key("searches", SEARCH, MAX_HITS, c["c"], c["target"], c["result_width"], list(c["widths"]), [tuple(d) for d in c["domain"]]) for c in conjuncts]
+    keys = [store.key("searches", COMPILED, source_of([c], 1)) for c in conjuncts]  # which says all that is searched, and how
     known = {key: found for key in dict.fromkeys(keys) if key not in SEARCHED and (found := store.load("searches", key)) is not None}
     store.note("searches", kept=len(known))
     SEARCHED.update(known)
@@ -433,10 +433,8 @@ def limited(clock):
     return lambda: (resource.setrlimit(resource.RLIMIT_CPU, (seconds, seconds + 1)), resource.setrlimit(resource.RLIMIT_CORE, (0, 0)))
 
 
-def searched_afresh(conjuncts, threads, directory, clock=None):
-    """As search(), of what was not searched before."""
-    if clock and clock.ran_out():
-        return [None] * len(conjuncts)
+def source_of(conjuncts, threads):
+    """The C that searches for the inputs of some conjuncts."""
     functions, holds, cases, targets = [], [], [], []
     pad = lambda values: "{" + ", ".join(values + ["0"] * (MAX_INPUTS - len(values))) + "}"
     for i, c in enumerate(conjuncts):
@@ -449,7 +447,7 @@ def searched_afresh(conjuncts, threads, directory, clock=None):
         functions.append(SCAN % {"i": i, "type": t, "last": last, "mask": f" & (((u128)1 << {c['widths'][last]}) - 1)" if c["widths"][last] < 128 else ""})
         holds.append(f"H{i}")
         cases.append(f"case {i}: r = F{i}(v); break;")
-    source = HARNESS % {
+    return HARNESS % {
         "functions": "\n".join(functions), "holds": ", ".join(holds), "targets": ", ".join(targets), "scans": ", ".join(f"S{i}" for i in range(len(holds))), "n": len(conjuncts), "threads": threads,
         "hits": MAX_HITS, "inputs": MAX_INPUTS, "counts": ", ".join(str(len(c["widths"])) for c in conjuncts),
         "widths": ", ".join(pad([str(w) for w in c["widths"]]) for c in conjuncts),
@@ -457,11 +455,16 @@ def searched_afresh(conjuncts, threads, directory, clock=None):
         "sizes": ", ".join(pad([f"{n:#x}ULL" for _, n in c["domain"]]) for c in conjuncts),
         "cases": " ".join(cases),
     }
-    (directory / "points.c").write_text(source, encoding="utf-8")
+
+
+def searched_afresh(conjuncts, threads, directory, clock=None):
+    """As search(), of what was not searched before."""
+    if clock and clock.ran_out():
+        return [None] * len(conjuncts)
+    (directory / "points.c").write_text(source_of(conjuncts, threads), encoding="utf-8")
     program = directory / "points"
     try:
-        # Without AVX-512: clang 23.1.5 gets some of these functions wrong with it.
-        plugin.run(["clang", "-O2", "-march=native", "-mno-avx512f", "-pthread", "-w", "-o", program, directory / "points.c"], check=True, preexec_fn=limited(clock))
+        plugin.run(["clang", *COMPILED, "-o", program, directory / "points.c"], check=True, preexec_fn=limited(clock))
     except subprocess.CalledProcessError as error:
         if clock and clock.ran_out():
             return [None] * len(conjuncts)

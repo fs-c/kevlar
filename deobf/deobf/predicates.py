@@ -33,6 +33,7 @@ values() has the targets where only the result of the comparison is left (Machin
 """
 
 import random
+import re
 
 from .solver import AST_NODE
 
@@ -1547,3 +1548,12 @@ def const(expr, node):
     if expr.width(node) > 64:
         return f"(((u128){value >> 64:#x}ULL << 64) | {value & mask(64):#x}ULL)"
     return f"{value:#x}ULL"
+
+
+def patternless(text, width):
+    """Whether a number is one of 64 bits that nobody writes: hardly a byte of it is 0 or 0xff, and it is
+    no text, which compilers compare 8 characters at a time."""
+    if width != 64 or not re.fullmatch(r"-?\d+", text):
+        return False
+    data = (int(text) % 2**64).to_bytes(8, "little")
+    return sum(b not in (0, 255) for b in data) >= 7 and not all(0x20 <= b < 0x7F for b in data)
