@@ -1281,8 +1281,7 @@ def comparisons(ir, name, sampled=None):
     """(the IR with comparisons in place of the arithmetic of their flags, how many)"""
     before, lines, after = split_function(ir, name)
     expressions, found, out, tag, changed = Expressions(lines, lambda v: True), {}, [], next(SERIAL), 0
-    late, phis, conditions, made, block = {}, {}, {}, set(), "entry"
-    homes = {v: at for v, at in llvm.Blocks(lines).homes.items() if expressions.definitions[v].op == "phi"}
+    homes, late, phis, conditions, made, block = llvm.Blocks(lines).phis, {}, {}, {}, set(), "entry"
     for e in map(parse, lines):
         v = e.args[0] if e.op == "select" or e.op == "br" and e.args else ""
         if v.startswith("%") and v not in conditions and (how := condition(expressions, v)):

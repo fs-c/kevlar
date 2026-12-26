@@ -35,6 +35,7 @@ TYPED = re.compile(rf"({TYPE})(?: \w+(?:\([^)]*\))?)*? ([^\s()<>{{}}\[\]]+|{EXPR
 WAY = re.compile(r"\[ (.+?), %([\w.$-]+) \]")
 TARGET = re.compile(r"label %([\w.$-]+)")
 CALLED = re.compile(rf"(?:.*? )??({TYPE}) (?:\([^()]*\) )?@(?:\"([^\"]+)\"|([\w.$-]+))\((.*)\)[^)]*$")
+CALL = re.compile(r"(.*?@(?:\"[^\"]+\"|[\w.$-]+)\()(.*)(\).*)$")
 FOLDED = re.compile(r"getelementptr (?:inbounds |nuw |nusw )*\(i8, ptr (@\w+), i64 (-?\d+)\)")
 USED = re.compile(rf"(?<!label ){NAME}(?![\w.$-]| \])")
 
@@ -80,6 +81,11 @@ class Instruction(NamedTuple):
     def acts(self):
         """Whether it does more than to give a value of its operands: it is of memory, or calls something."""
         return self.op in ACTS
+
+    @property
+    def equates(self):
+        """Whether it says if two values are equal, or if they are not."""
+        return self.op == "icmp" and self.how in ("eq", "ne")
 
     @property
     def known(self):
@@ -259,6 +265,12 @@ def used(text):
     return USED.findall(text.split(" = ", 1)[-1])
 
 
+def split_call(line):
+    """(a call up to its arguments, [the text of each], what is after them)"""
+    head, given, tail = CALL.match(line).groups()
+    return head, COMMA.split(given) if given else [], tail
+
+
 def merge(v, t, ways):
     """The line of a phi, of [(value, the block that it comes from)]."""
     return f"  {v} = phi {t} " + ", ".join(f"[ {w}, %{b} ]" for w, b in ways)
@@ -315,7 +327,7 @@ class Blocks:
 
     def __init__(self, lines):
         self.lines, self.code = {}, {}  # {block: numbers of its lines}, {block: its Instructions}
-        self.homes, self.at = {}, {}  # {value: block}, {value: number of its line}
+        self.homes, self.at, self.phis = {}, {}, {}  # {value: block}, {value: number of its line}, {phi: block}
         self.first, self.last = {}, {}  # {block: number of its first line after the phis}, {block: that of its end}
         self.ends, self.after, self.before = {}, {}, collections.defaultdict(list)  # {block: its last Instruction}, {block: those that it goes to}, {block: those that go to it}
         for number, (block, line) in enumerate(placed(lines)):
@@ -327,7 +339,9 @@ class Blocks:
                 continue
             code.append(e)
             self.last[block], self.ends[block] = number, e
-            if e.op != "phi":
+            if e.op == "phi":
+                self.phis[e.name] = block
+            else:
                 self.first.setdefault(block, number)
             if e.name:
                 self.homes[e.name], self.at[e.name] = block, number

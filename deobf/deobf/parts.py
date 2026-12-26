@@ -14,8 +14,7 @@ from .linear import Expressions
 
 class Parts:
     def __init__(self, lines, tag):
-        self.definitions, self.tag = definitions_of(lines), tag
-        self.home = {v: block for v, block in Blocks(lines).homes.items() if self.definitions[v].op == "phi"}
+        self.definitions, self.home, self.tag = definitions_of(lines), Blocks(lines).phis, tag
         self.made, self.phis = {}, collections.defaultdict(list)  # {parts: value}, {block: [line]}
         self.late = collections.defaultdict(list)  # {block: [line for its end]}
         self.sources = {}  # {(part, where its bits are): what source() found}
