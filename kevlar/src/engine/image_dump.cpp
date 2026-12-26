@@ -3,9 +3,11 @@
 #include "engine/engine.h"
 #include "engine/memory.h"
 #include "pe/pe_file.h"
+#include "user/library.h"
 
 #include <cstring>
 #include <filesystem>
+#include <map>
 #include <vector>
 
 namespace {
@@ -20,11 +22,21 @@ template <typename T> void Put(std::vector<uint8_t>& Data, uint64_t Offset, T Va
     if (Offset + sizeof(T) <= Data.size()) memcpy(&Data[Offset], &Value, sizeof(T));
 }
 
-// The kernel function or data export a value points to, or "".
-std::string Target(uint64_t Value) {
-    if (Value - SENTINEL_BASE_UC < SENTINEL_RANGE_SIZE) return UnicornEmu::GetSentinelName(Value);
+// The modules that the driver imports functions from, by the functions' names.
+std::map<std::string, std::string> ImportedFrom(const std::vector<uint8_t>& File) {
+    std::map<std::string, std::string> Result;
+    for (auto& Import : User::ImportsOf(File.data(), File.size())) Result.try_emplace(Import.Name, Import.Dll);
+    return Result;
+}
+
+// The kernel function or data export a value points to, as "module!name", or "".
+std::string Target(uint64_t Value, const std::map<std::string, std::string>& Modules) {
     if (Value - SYSMOD_BASE_UC < SYSMOD_RANGE_SIZE) return UnicornEmu::ExportNear(Value, 0);
-    return "";
+    auto Name = Value - SENTINEL_BASE_UC < SENTINEL_RANGE_SIZE ? UnicornEmu::GetSentinelName(Value) : "";
+    if (Name.empty() || Name.find('!') != std::string::npos) return Name;
+    // A function of a module without a file only has its name. What the driver does not import, it asked for at run time.
+    auto Module = Modules.find(Name);
+    return (Module != Modules.end() ? Module->second : Name.starts_with("Flt") ? "fltMgr.sys" : "ntoskrnl.exe") + "!" + Name;
 }
 
 bool WriteFile(const std::string& Path, const void* Data, size_t Size) {
@@ -45,8 +57,9 @@ bool ImageDump::Write(const PEFile* Driver, const std::string& Name, uint64_t Ba
     File.resize(Size);
 
     std::string Pointers;
+    auto Modules = ImportedFrom(File);
     for (uint64_t Offset = 0; Offset + 8 <= Size; Offset += 8) {
-        auto Export = Target(Get<uint64_t>(Image, Offset));
+        auto Export = Target(Get<uint64_t>(Image, Offset), Modules);
         if (Export.empty()) continue;
         char Rva[24];
         snprintf(Rva, sizeof(Rva), "0x%llx\t", (unsigned long long)Offset);

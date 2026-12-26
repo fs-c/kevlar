@@ -11,8 +11,8 @@ class PEFile;
 
 namespace ImageDump {
 
-// Writes Directory/<name> and Directory/<name>.pointers.tsv (RVA and target, one per line).
-// False if the image is not mapped or the files cannot be written.
+// Writes Directory/<name> and Directory/<name>.pointers.tsv (lines of RVA, tab and module!name, as
+// --program-pointers reads them). False if the image is not mapped or the files cannot be written.
 bool Write(const PEFile* Driver, const std::string& Name, uint64_t Base, const std::string& Directory);
 
 }
