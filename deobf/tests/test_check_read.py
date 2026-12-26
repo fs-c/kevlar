@@ -15,7 +15,7 @@ from deobf import analysis, check_read, read, recorded, show, structs
 def checked(p, name, runs=30, printed=False):
     """(how the runs ended, what differs)"""
     p.resolve(name)
-    return check_read.check(p.image, p.file(name), p.symbols[name], runs, 1, p.directory, printed)
+    return check_read.check(p.image, p.file(name), p.symbols[name], runs, 1, p.directory, printed=printed)[:2]
 
 
 CALLS = """push rbx
@@ -84,7 +84,7 @@ piece: push r9
     jumps = p.file("f")
     files = read.fetch(p.image, analysis.load(p.image, p.jumps), tmp_path / "pieces").files
     assert files
-    ends, bad = check_read.check(p.image, jumps, p.symbols["f"], 10, 1, tmp_path, pieces=files)
+    ends, bad, *_ = check_read.check(p.image, jumps, p.symbols["f"], 10, 1, tmp_path, pieces=files)
     assert not bad and ends["same"], (ends, bad)
 
 
@@ -161,7 +161,7 @@ RARE = """mov rax, 0x123456789
 @pytest.mark.parametrize("line", [None, "store i32 1,", "store i32 2,", "store i32 3,"])
 def test_what_only_rare_values_reach_is_checked(program, monkeypatch, line):
     """No random argument is 0x123456789: a store after such a comparison could be lost unnoticed."""
-    p, real, missed = program(function("f", RARE) + ".data\nowner: .quad 0\n"), read.read, []
+    p, real = program(function("f", RARE) + ".data\nowner: .quad 0\n"), read.read
 
     def mistaken(*arguments, **options):
         reader, ir, presumed = real(*arguments)
@@ -170,9 +170,9 @@ def test_what_only_rare_values_reach_is_checked(program, monkeypatch, line):
 
     monkeypatch.setattr(read, "read", mistaken)
     p.resolve("f")
-    ends, bad = check_read.check(p.image, p.file("f"), p.symbols["f"], 100, 1, p.directory, missed=missed)
-    assert bool(bad) == bool(line) and ends["same"] > 10
-    assert missed[1] > 4 and not missed[0], missed
+    found = check_read.check(p.image, p.file("f"), p.symbols["f"], 100, 1, p.directory)
+    assert bool(found.bad) == bool(line) == bool(found.ends["differ"]) and found.ends["same"] > 10 and found.compared == 100 - found.ends["faulted"]
+    assert found.blocks > 4 and not found.missed and not found.incomplete, found
 
 
 def test_blocks_that_did_not_run_are_told(program, capsys):
@@ -298,7 +298,7 @@ def test_a_ret_that_is_taken_to_return(program, tmp_path):
     p.shown("f")
     reader, *_ = read.read(p.image, p.file("f"), p.symbols["f"], {})
     assert reader.returns == [p.symbols["end"]]
-    ends, bad = check_read.check(p.image, p.file("f"), p.symbols["f"], 30, 1, tmp_path)
+    ends, bad, *_ = check_read.check(p.image, p.file("f"), p.symbols["f"], 30, 1, tmp_path)
     assert ends["same"] > 10 and not bad, (ends, bad)
 
 
@@ -360,12 +360,11 @@ FACTORS = 127, 0x123465D // 127  # of what is compared
 
 def replayed(p, states, runs=8, change=None, monkeypatch=None):
     """(how the runs ended, what differs, the blocks that did not run)"""
-    jumps, missed, run = p.file("f"), [], recording(p.directory / "run", p, states)
+    jumps, run = p.file("f"), recording(p.directory / "run", p, states)
     if change:
         real = read.read
         monkeypatch.setattr(read, "read", lambda *a, **k: (lambda reader, ir, presumed: (reader, change(ir), presumed))(*real(*a, **k)))
-    ends, bad = check_read.check(p.image, jumps, p.symbols["f"], runs, 1, p.directory, missed=missed, replays=check_read.replays_of(p.image, p.symbols["f"], [run] if states else []))
-    return ends, bad, missed[0]
+    return check_read.check(p.image, jumps, p.symbols["f"], runs, 1, p.directory, replays=check_read.replays_of(p.image, p.symbols["f"], [run] if states else []))[:3]
 
 
 @pytest.mark.parametrize("line, after", [

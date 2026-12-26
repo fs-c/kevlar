@@ -65,7 +65,7 @@ def test_a_large_piece_is_left_as_a_call(program, tmp_path):
     assert len(re.findall(rf"\b{sub}\(rcx, 0x77, local_\w+\)", text)) == 1 and f"{sub}_rdx(" in text, text
     assert "large pieces" in read.heading(entry, reader, ir, presumed)
     for printed in (False, True):
-        ends, bad = check_read.check(p.image, jumps, entry, 12, 1, tmp_path, printed=printed, largest=2)
+        ends, bad, *_ = check_read.check(p.image, jumps, entry, 12, 1, tmp_path, printed=printed, largest=2)
         assert ends == {"same": 12}, (ends, bad)
 
 
@@ -74,7 +74,7 @@ def test_a_large_piece_may_go_on_by_a_push_and_a_ret(program, tmp_path):
     jumps = p.file("f")
     found = read.read(p.image, jumps, p.symbols["f"], {}, largest=2)[0].large[p.symbols["piece"]]
     assert p.symbols["further"] in found.blocks and (found.changes, found.touches) == (["rdx", "r14"], [(0x28, 4)])
-    ends, bad = check_read.check(p.image, jumps, p.symbols["f"], 12, 1, tmp_path, largest=2)
+    ends, bad, *_ = check_read.check(p.image, jumps, p.symbols["f"], 12, 1, tmp_path, largest=2)
     assert ends == {"same": 12}, (ends, bad)
 
 
@@ -159,7 +159,7 @@ def test_a_recording_says_what_large_pieces_leave(program, tmp_path):
     differences = check_read.differences
     check_read.differences = lambda image, names, want, *rest: results.extend(call[2][0] for call in want.calls if call[1] == image.base + p.symbols["g"]) or differences(image, names, want, *rest)
     try:
-        ends, bad = check_read.check(p.image, jumps, entry, 1, 1, tmp_path, largest=2, replays=[replay])
+        ends, bad, *_ = check_read.check(p.image, jumps, entry, 1, 1, tmp_path, largest=2, replays=[replay])
     finally:
         check_read.differences = differences
     assert ends == {"same": 1} and not bad and results == [5, 5], (ends, bad, results)

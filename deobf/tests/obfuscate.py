@@ -515,7 +515,7 @@ def check(seed, name, directory, transforms=TRANSFORMS, trials=40):
         seen = trace.trace(p.image, p.file(name), p.symbols[name], 60, 20, seed)
     counts["traced"] = seen["ends"].get("returned", 0)
     result = check_jumps.compare(p.file(name), seen["targets"], seen["sides"])
-    mistakes += [f"trace: {wrong}" for wrong in result["wrong_targets"] + result["wrong_one_way"]][:3]
+    mistakes += [f"trace: {wrong}" for wrong in result.wrong_targets + result.wrong_one_way][:3]
     differs, _ = p.runs_as_lifted(name, trials=8, arguments=arguments, seed=seed)
     left_open = [d for d in differs if d.endswith("in jump_unresolved")]
     counts["lift complete"] = int(not left_open)
@@ -541,7 +541,7 @@ def read_with_points(p, name, seed):
     jumps, at = JumpsFile.load(path), p.symbols[name]
     pieces = read.fetch(p.image, analysis.load(p.image, path), p.directory / "pieces").files
     with called_as_meant():
-        return check_read.check(p.image, jumps, at, 40, seed, p.directory, printed=True, pieces=pieces)
+        return check_read.check(p.image, jumps, at, 40, seed, p.directory, printed=True, pieces=pieces)[:2]
 
 
 def reduce(seed, name, transforms):

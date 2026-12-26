@@ -21,7 +21,7 @@ def runs(p, name, count=60, **changed):
 
 
 def wrong(result):
-    return result["wrong_targets"] + result["wrong_one_way"]
+    return result.wrong_targets + result.wrong_one_way
 
 
 COMPUTED = """test rcx, rcx
@@ -45,11 +45,11 @@ def test_both_targets_are_seen_and_a_missing_one_is_a_mistake(program):
     assert set(seen["targets"][p.symbols["jump"]]) == {p.symbols["a"], p.symbols["b"]} and not wrong(result)
     less = {site: Jump([p.symbols["a"]], "proven")}
     seen, result = runs(p, "f", jumps=less)
-    assert [w["site"] for w in result["wrong_targets"]] == [hex(site)]
+    assert [w["site"] for w in result.wrong_targets] == [hex(site)]
     assert seen["ends"]["went where resolve does not know of"]  # and it is not followed from there
     # Where resolve does not say that these are all, it is news, and no mistake.
     _, result = runs(p, "f", jumps={site: Jump([p.symbols["a"]], "partial")})
-    assert not wrong(result) and result["unresolved_seen"][0]["seen"].keys() == {hex(p.symbols["a"]), hex(p.symbols["b"])}
+    assert not wrong(result) and result.unresolved_seen[0]["seen"].keys() == {hex(p.symbols["a"]), hex(p.symbols["b"])}
 
 
 def test_no_run_starts_once_the_time_is_over(program):
@@ -61,7 +61,7 @@ def test_no_run_starts_once_the_time_is_over(program):
 def test_one_way_jumps(program, side, mistake):
     p = program(function("f", "mov eax, ecx\n or eax, 1\nsite:\n je off\nnext:\n ret\noff:\n mov eax, 5\n ret"))
     _, result = runs(p, "f", one_way={p.symbols["site"]: p.symbols[side]})
-    assert bool(result["wrong_one_way"]) == mistake
+    assert bool(result.wrong_one_way) == mistake
 
 
 def test_calls_that_leave_the_image_return(program):
@@ -92,7 +92,7 @@ def test_a_callee_that_keeps_no_registers_ends_the_run(program):
 def test_a_return_to_another_place_than_the_caller(program):
     p = program(function("f", "lea rax, [rip + other]\n push rax\nsite:\n ret\nother:\n ret"))
     _, result = runs(p, "f", jumps={})
-    assert [w["site"] for w in result["wrong_targets"]] == [hex(p.symbols["site"])]
+    assert [w["site"] for w in result.wrong_targets] == [hex(p.symbols["site"])]
 
 
 def test_a_jump_to_a_register_leaves_also_where_it_is_zero(program):

@@ -30,6 +30,7 @@ runs came to a jump that is open, or if nothing of one of the functions was comp
 
 import bisect
 import collections
+import contextlib
 import itertools
 import random
 import re
@@ -692,8 +693,32 @@ def points_to_frames(want, got, address, frame, local):
     return word(want) in frame and local(word(got))
 
 
-def check(image, jumps, entry, runs, seed, directory, printed=False, names=None, pieces=(), missed=None, largest=None, replays=(), jobs=1):
-    """({how runs ended: count}, [what differs]). replays: a Replay for each recorded thread, which the runs follow. missed, a list, gets the blocks that did not run, and how many there are. printed: of the code that read prints, else of its IR;
+class Checked(cli.Result, collections.namedtuple("Checked", "ends bad missed blocks stopped")):
+    """What check() found. ends: a Counter of how runs ended; bad: [what differs]; missed: the blocks of what read wrote that no run came to, of so
+    many blocks; stopped: why there were fewer runs than asked for, or None."""
+
+    @property
+    def compared(self):
+        return self.ends["same"] + self.ends["differ"]
+
+    @property
+    def why(self):
+        left = self.ends["left open"]
+        return "; ".join([*[self.stopped] * bool(self.stopped), *[f"{left} runs came to what is left open"] * bool(left)]) or None
+
+
+def check(image, jumps, entry, runs=100, seed=1, directory=None, **options):
+    """Runs the function and what read makes of it next to each other. directory: for the builds, instead of a temporary one. options: those of compared()."""
+    with contextlib.nullcontext(directory) if directory else tempfile.TemporaryDirectory() as directory:
+        Path(directory).mkdir(parents=True, exist_ok=True)
+        try:
+            return compared(image, jumps, entry, runs, seed, Path(directory), **options)
+        except Unchecked as error:
+            return Checked(collections.Counter({f"not checked: {error}": runs}), [], [], 0, None)
+
+
+def compared(image, jumps, entry, runs, seed, directory, printed=False, names=None, pieces=(), largest=None, replays=(), jobs=1):
+    """replays: a Replay for each recorded thread, which the runs follow. printed: of the code that read prints, else of its IR;
     pieces: the files of jumps that read had for pieces of the protector; jobs: threads that search, for read."""
     reader, ir, presumed = reading.read(image, jumps, entry, {**{rva: name for rva, name in image.imports.items() if name}, **(names or {})}, pieces, largest=largest, jobs=jobs)
     bits, whole = 8 if junk.RESULT in presumed else 64, ir
@@ -758,9 +783,7 @@ def check(image, jumps, entry, runs, seed, directory, printed=False, names=None,
         ends["differ" if found else "left open" if got.end in STOPS or want.end == UNKNOWN else "same"] += 1
         if found:
             bad.append(f"run {number}: {'; '.join(found[:3])}")
-    if missed is not None:
-        missed += [[name for at, name in blocks.items() if at not in ran], len(blocks)]
-    return ends, bad
+    return Checked(ends, bad, [name for at, name in blocks.items() if at not in ran], len(blocks), stopping.why() if ends.total() < runs else None)
 
 
 def recordings(image, run):
@@ -785,14 +808,7 @@ def places(image, jumps, entry, names, pieces, largest, jobs):
 
 
 def checked(image, jumps, args, names, pieces, threads, entry):
-    with tempfile.TemporaryDirectory() as temporary:
-        directory = args.keep or Path(temporary)
-        directory.mkdir(parents=True, exist_ok=True)
-        missed = []
-        try:
-            return entry, *check(image, jumps, entry, args.runs, args.seed, directory, args.printed, names, pieces, missed, args.largest, replays_of(image, entry, args.recorded), threads), missed
-        except Unchecked as error:
-            return entry, {f"not checked: {error}": args.runs}, [], []
+    return entry, check(image, jumps, entry, args.runs, args.seed, args.keep, printed=args.printed, names=names, pieces=pieces, largest=args.largest, replays=replays_of(image, entry, args.recorded), jobs=threads)
 
 
 def main(argv=None):
@@ -838,13 +854,13 @@ def main(argv=None):
         results.append(result)
         if not isinstance(result, tuple):
             continue
-        entry, ends, bad, missed = result
+        entry, (ends, bad, missed, of, _) = result
         total.update(ends)
-        unseen, blocks = (unseen + len(missed[0]), blocks + missed[1]) if missed else (unseen, blocks)
+        unseen, blocks = unseen + len(missed), blocks + of
         nothing += [] if {"same", "differ", "left open"} & ends.keys() else [entry]
-        print(f"{entry:#x}: " + ", ".join(f"{n} {why}" for why, n in ends.items()) + (f"; {missed[1] - len(missed[0])} of its {missed[1]} blocks ran" if missed and missed[1] else ""))
-        if args.verbose and missed and missed[0]:
-            print("  did not run: " + " ".join(re.sub(r"^b_(?=[0-9a-f]+)", "0x", name) for name in missed[0]))
+        print(f"{entry:#x}: " + ", ".join(f"{n} {why}" for why, n in ends.items()) + (f"; {of - len(missed)} of its {of} blocks ran" if of else ""))
+        if args.verbose and missed:
+            print("  did not run: " + " ".join(re.sub(r"^b_(?=[0-9a-f]+)", "0x", name) for name in missed))
         for line in bad[:5]:
             print(f"  {line}")
     compared, others = total["same"] + total["differ"], {why: n for why, n in total.items() if why not in ("same", "differ", "left open", "faulted")}

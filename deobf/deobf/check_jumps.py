@@ -89,22 +89,39 @@ def read_trace(path):
     return tuple({int(site, 16): {number(where): n for where, n in seen.items()} for site, seen in data[what].items()} for what in ("targets", "sides"))
 
 
+class Compared(cli.Result, collections.namedtuple("Compared", "counts wrong_targets wrong_one_way one_target_seen unresolved_seen")):
+    """What compare() found. counts: a Counter of what jumps did; the others: [{"site", "found": what the file says, "seen": {where: how often}}] of
+    those that went elsewhere than it says, of those of which it has more than were seen, and of those that it leaves open."""
+
+    @property
+    def differs(self):
+        return len(self.wrong_targets) + len(self.wrong_one_way)
+
+    @property
+    def compared(self):
+        return self.counts.total() - len(self.unresolved_seen)
+
+    @property
+    def why(self):
+        return f"{len(self.unresolved_seen)} jumps that ran are open" if self.unresolved_seen and self.compared else None
+
+
 def compare(jumps, targets, sides):
-    result = {"counts": collections.Counter(), "wrong_targets": [], "wrong_one_way": [], "one_target_seen": [], "unresolved_seen": []}
-    counts, calls, computed, one_way = result["counts"], jumps.indirect_calls, jumps.jumps(), jumps.one_way()
+    result = Compared(collections.Counter(), [], [], [], [])
+    counts, calls, computed, one_way = result.counts, jumps.indirect_calls, jumps.jumps(), jumps.one_way()
     for site, seen in sorted(targets.items()):
         jump, kind = (calls[site], "calls") if site in calls else (computed.get(site), "jumps")
         observed = {hex(t) if isinstance(t, int) else t: n for t, n in seen.items()}
         if jump is None:
             if set(seen) - {"back"}:  # a ret of trace, which resolve takes to return to the caller
-                result["wrong_targets"].append({"site": hex(site), "found": "the function's caller", "seen": observed})
+                result.wrong_targets.append({"site": hex(site), "found": "the function's caller", "seen": observed})
             continue
         found, status = set(jump.targets), jump.status
         if status == "import":
             outside = all(isinstance(t, str) for t in seen)
             counts["imports that left the driver" if outside else "imports that went into the driver"] += 1
             if not outside:
-                result["wrong_targets"].append({"site": hex(site), "found": status, "seen": observed})
+                result.wrong_targets.append({"site": hex(site), "found": status, "seen": observed})
         elif status == "pointer":  # wherever it goes, it leaves the function
             counts["tail calls through a pointer that ran"] += 1
         elif status == "call" and not found and all(isinstance(t, str) for t in seen):
@@ -113,17 +130,17 @@ def compare(jumps, targets, sides):
             counts["returns that went to a call of the function's chunks, or to its caller"] += 1
         elif status == "partial" and not set(seen) <= found:
             counts[f"partial {kind} that went to a place that was not known"] += 1
-            result["unresolved_seen"].append({"site": hex(site), "status": status, "found": sorted(map(hex, found)), "seen": observed})
+            result.unresolved_seen.append({"site": hex(site), "status": status, "found": sorted(map(hex, found)), "seen": observed})
         elif status not in ("proven", "settled", "call", "partial"):
             counts[f"unresolved {kind} that ran"] += 1
-            result["unresolved_seen"].append({"site": hex(site), "status": status, "seen": observed})
+            result.unresolved_seen.append({"site": hex(site), "status": status, "seen": observed})
         elif set(seen) <= found:
             counts[f"{kind}: {len(found)} targets found, {len(seen)} seen"] += 1
             if len(found) > len(seen):
-                result["one_target_seen"].append({"site": hex(site), "found": sorted(map(hex, found)), "seen": observed})
+                result.one_target_seen.append({"site": hex(site), "found": sorted(map(hex, found)), "seen": observed})
         else:
             counts[f"{kind}: targets seen that were not found"] += 1
-            result["wrong_targets"].append({"site": hex(site), "found": sorted(map(hex, found)), "seen": observed})
+            result.wrong_targets.append({"site": hex(site), "found": sorted(map(hex, found)), "seen": observed})
     for site, seen in sorted(sides.items()):
         if site not in one_way:
             continue
@@ -132,22 +149,22 @@ def compare(jumps, targets, sides):
             counts["one-way jumps that went one way"] += 1
         else:
             counts["one-way jumps that went another way"] += 1
-            result["wrong_one_way"].append({"site": hex(site), "found": hex(one_way[site]), "seen": {str(k).lower() if isinstance(k, bool) else hex(k): v for k, v in seen.items()}})
-    result["one_target_seen"].sort(key=lambda item: -sum(item["seen"].values()))
+            result.wrong_one_way.append({"site": hex(site), "found": hex(one_way[site]), "seen": {str(k).lower() if isinstance(k, bool) else hex(k): v for k, v in seen.items()}})
+    result.one_target_seen.sort(key=lambda item: -sum(item["seen"].values()))
     return result
 
 
 def print_text(result):
-    for what, count in sorted(result["counts"].items()):
+    for what, count in sorted(result.counts.items()):
         print(f"{count:7}  {what}")
-    for title, key in (("Targets seen that were not found", "wrong_targets"), ("One-way jumps that went another way", "wrong_one_way"), ("Left open, and where they went", "unresolved_seen")):
-        if result[key]:
+    for title, items in (("Targets seen that were not found", result.wrong_targets), ("One-way jumps that went another way", result.wrong_one_way), ("Left open, and where they went", result.unresolved_seen)):
+        if items:
             print(f"\n{title}:")
-            for item in result[key]:
+            for item in items:
                 print(f"  {item}")
-    if result["one_target_seen"]:
+    if result.one_target_seen:
         print("\nFound more targets than seen, most runs first (a condition that did not change, or a target that never occurs):")
-        for item in result["one_target_seen"][:20]:
+        for item in result.one_target_seen[:20]:
             print(f"  {item['site']}: found {' '.join(item['found'])}, seen {item['seen']}")
 
 
@@ -181,13 +198,11 @@ def main(argv=None):
         return cli.BAD_INPUT
     result = compare(jumps, targets, sides)
     if args.json:
-        print(json.dumps(result, indent=1))
+        print(json.dumps(result._asdict(), indent=1))
     else:
         print_text(result)
-    wrong, still_open = result["wrong_targets"] or result["wrong_one_way"], len(result["unresolved_seen"])
-    compared = sum(result["counts"].values()) - still_open
-    if not wrong and not compared:
-        why = f"the {still_open} jumps that ran are open" if still_open else f"{args.run} has neither probes (check-jumps probes) nor recordings (--record) of a jump of {args.jumps}"
+    if not result.differs and not result.compared:
+        why = f"the {still_open} jumps that ran are open" if (still_open := len(result.unresolved_seen)) else f"{args.run} has neither probes (check-jumps probes) nor recordings (--record) of a jump of {args.jumps}"
         print(f"nothing was compared: {why}", file=sys.stderr)
-    return cli.checked(wrong, compared)
+    return cli.ended(result, differs=result.differs, compared=result.compared)
 

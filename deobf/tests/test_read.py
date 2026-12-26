@@ -968,7 +968,7 @@ def test_arguments_on_the_stack_of_a_callee(program, callee, takes):
     assert re.search(r"= sub_\w+\(rdx, 2, .*, rdx, 7, rcx\)|return sub_\w+\(rdx, 2, .*, rdx, 7, rcx\)", text), text
     assert abi.on_stack(summaries.Summaries(p.image).explore(p.symbols["g"])[0], p.symbols["g"]) == takes
     p.resolve("f")
-    ends, bad = check_read.check(p.image, p.file("f"), p.symbols["f"], 20, 1, p.directory)
+    ends, bad, *_ = check_read.check(p.image, p.file("f"), p.symbols["f"], 20, 1, p.directory)
     assert ends["same"] > 10 and not bad
 
 

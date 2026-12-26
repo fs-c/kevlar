@@ -179,7 +179,7 @@ def test_a_run_that_differs_from_a_call_that_feedback_found():
     def compared(status, targets, *seen):
         data = {"version": jumps.VERSION, "entries": [1], "calls": [], "failed": {}, "settled": {}, "jumps": {}, "analysis": {
             "blocks": [(1, "jump", 5, ())], "points": [((1, 1), (5, "jmp"))], "results": [((1, 1), (targets, status))], "sides": [], "conditions": [], "facts": [], "exactly": [], "havocked": {}, "tailcalls": []}}
-        return check_jumps.compare(JumpsFile(data), {5: dict.fromkeys(seen, 1)}, {})["wrong_targets"]
+        return check_jumps.compare(JumpsFile(data), {5: dict.fromkeys(seen, 1)}, {}).wrong_targets
 
     assert not compared("call", [], "outside the driver: 0x7ff0") and not compared("call", [7], 7)
     assert compared("call", [], 7) and compared("call", [7], 9)
