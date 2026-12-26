@@ -38,6 +38,10 @@ struct OpenRequest {
 // Creates the root and the standard Windows directories.
 bool Initialize(const std::string& Root);
 void AddOverlay(std::wstring_view NtPath, const std::string& HostPath);
+// A file that each Windows has and this run lacks. It is a gap once the guest asks for it. HostPath is a stand-in for it, if any.
+void AddMissing(std::wstring_view NtPath, const std::string& HostPath = "");
+// Whether the guest has a file: not one that is missing, whatever stands in for it.
+bool Has(std::wstring_view NtPath);
 
 // The host file behind an NT path: an existing file, an overlay, or where the file would be
 // created. Empty if the path does not name a file (devices, paths containing "..").

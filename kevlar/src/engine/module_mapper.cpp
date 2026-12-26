@@ -13,6 +13,8 @@
 #include "pe/pe_file.h"
 #include "pe/stub_image.h"
 
+#include <algorithm>
+
 static std::mutex ImportSlotsLock;
 static auto& ImportSlots = *new std::unordered_map<uint64_t, std::string>; // by address of the IAT entry
 
@@ -23,6 +25,12 @@ std::string UnicornEmu::ImportAt(uint64_t Slot) {
 }
 
 static uint64_t NextSysModAddr = SYSMOD_BASE_UC;
+
+struct StandIn {
+    uint64_t Base, Size;
+    std::string Name;
+};
+static std::vector<StandIn> StandIns; // complete before anything runs
 
 KernelInternals UnicornEmu::Internals;
 uint64_t UnicornEmu::SystemCallAddress = 0;
@@ -115,26 +123,44 @@ uint64_t UnicornEmu::MapSystemModule(PEFile* Module, const char* Name) {
         for (auto Address : { &Internals.ProcessNotify, &Internals.ThreadNotify, &Internals.ImageNotify, &Internals.RegistryCallbacks,
                  &Internals.InvalidDeviceRequest, &Internals.ApcInterrupt, &Internals.ApcInterruptReturn, &Internals.DeliverApc }) {
             if (*Address) *Address += Base;
-            else Logger::Log("{YEL}This ntoskrnl has an unknown layout: not everything that drivers look for in it is found{RESET}\n");
+            else
+                Gaps::Report(
+                    Gaps::Kind::Unimplemented, "layout of this ntoskrnl.exe", "not everything that drivers look for in it is found", Gaps::kNoCode);
         }
         auto Services = InitializeServiceTable(Host, Size, Base, Entries.SystemCall64);
         KernelServiceRoutines = Services.Routines;
         if (Services.Table && Services.Descriptor)
             Logger::Log("{GRY}%zu system services, KiServiceTable at ntoskrnl+0x%llx, KeServiceDescriptorTable at ntoskrnl+0x%llx{RESET}\n",
                 Services.Routines.size(), Services.Table, Services.Descriptor);
-        else Logger::Log("{YEL}This ntoskrnl has an unknown layout: KeServiceDescriptorTable stays empty{RESET}\n");
+        else Gaps::Report(Gaps::Kind::Unimplemented, "layout of this ntoskrnl.exe", "KeServiceDescriptorTable stays empty", Gaps::kNoCode);
     }
     return Base;
 }
 
-uint64_t UnicornEmu::MapStubModule(const char* Name, uint32_t ClaimedImageSize) {
+uint64_t UnicornEmu::AddStandIn(const std::string& Name, uint32_t ClaimedImageSize) {
     uint64_t Base = ReserveModuleRange(ClaimedImageSize);
     auto Image = BuildStubImage({ .ImageBase = Base, .ClaimedSize = ClaimedImageSize });
     auto Host = (uint8_t*)_aligned_malloc(Image.size(), 0x1000);
     if (!Host) return 0;
     memcpy(Host, Image.data(), Image.size());
-    auto StubName = std::string(Name) + " (stub)";
-    return MapRegionPtr(PrimaryEngine, Base, Image.size(), UC_PROT_ALL, Host, StubName.c_str());
+    UnicornMem::TrackExisting(Base, Host, Image.size(), (Name + " (stand-in)").c_str()); // engines map it once they touch it
+    StandIns.push_back({ Base, ClaimedImageSize, Name });
+    Logger::Log("{GRY}There is no %s: a stand-in without exports or code is at 0x%llx (size 0x%x){RESET}\n", Name.c_str(), Base, ClaimedImageSize);
+    return Base;
+}
+
+void UnicornEmu::ReportStandInAt(uint64_t Address, uint64_t Rip) {
+    for (auto& Module : StandIns)
+        if (Address - Module.Base < Module.Size)
+            Gaps::Report(Gaps::Kind::Missing, Module.Name, Gaps::Text("its image is read at +0x%llx: a stand-in", Address - Module.Base), Rip);
+}
+
+// Functions of a module that is not there have addresses outside of it, and nothing says which it has.
+static void ReportIfMissing(const std::string& Dll, const Drivers::Driver& Driver) {
+    if (PEFile::FindModule(Dll) || Drivers::FindFile(Dll)) return;
+    if (_strnicmp(Dll.c_str(), "ext-ms-", 7) == 0 || _strnicmp(Dll.c_str(), "api-ms-", 7) == 0) return; // names of API sets, not of files
+    auto Known = std::find_if(StandIns.begin(), StandIns.end(), [&](auto& Module) { return _stricmp(Module.Name.c_str(), Dll.c_str()) == 0; });
+    Gaps::Report(Gaps::Kind::Missing, Known == StandIns.end() ? Dll : Known->Name, Driver.Name + " imports functions of it", Gaps::kNoCode);
 }
 
 void UnicornEmu::BuildSentinelIat(const Drivers::Driver& Driver) {
@@ -152,6 +178,7 @@ void UnicornEmu::BuildSentinelIat(const Drivers::Driver& Driver) {
         auto Descriptor = (PIMAGE_IMPORT_DESCRIPTOR)(Image + At);
         if (!Descriptor->Name) break;
         auto Dll = ReadName(Descriptor->Name);
+        ReportIfMissing(Dll, Driver);
         auto Imported = PEFile::FindModule(Dll);
         auto Exporter = Drivers::FindFile(Dll); // a driver that was loaded before
         uint64_t Slot = Descriptor->FirstThunk;

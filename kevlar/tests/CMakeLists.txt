@@ -108,7 +108,8 @@ kevlar_add_driver_test(status_override status ARGS --override-status 0xC0000022)
 # Calls of functions without a handler are gaps, with their caller, whichever way the driver got the address.
 kevlar_add_driver_test(imports imports FILE summary.json
   MATCHES "\"unimplemented\",\"key\":\"ntoskrnl.exe!KevlarNoSuchFunction\",\"count\":1,\"example\":\".1234, [^}]*\"at\":\"drv.0x"
-    "\"unimplemented\",\"key\":\"ntoskrnl.exe!KevlarNoSuchRoutine\"" "\"unimplemented\",\"key\":\"fltMgr.sys!KevlarNoSuchFilter\"")
+    "\"unimplemented\",\"key\":\"ntoskrnl.exe!KevlarNoSuchRoutine\"" "\"unimplemented\",\"key\":\"fltMgr.sys!KevlarNoSuchFilter\""
+    "\"missing\",\"key\":\"ci.dll\",\"count\":[^}]*its image is read at .0x0: [^}]*\"at\":\"drv.0x")
 kevlar_add_driver_test(scenario system ARGS --scenario ${CMAKE_CURRENT_SOURCE_DIR}/drivers/system.scenario
   OUTPUT "access 0x1fffff -> 0x1fffef.*access 0x1fffff -> 0x1fffff.*system: all checks passed"
   FILE summary.json MATCHES "ignored[^}]*critical and guarded regions")
@@ -353,7 +354,7 @@ function(kevlar_add_run_test)
 endfunction()
 kevlar_add_run_test(old_outputs others_files shared killed interrupted interrupted_early interrupted_late interrupted_twice unread crashed
   timed_out incomplete incomplete_end incomplete_summary problems state links own_inputs own_directory ids files refused config version pointers
-  scenarios getting_started provenance)
+  scenarios getting_started provenance needed)
 if(Python3_EXECUTABLE)
   kevlar_add_run_test(recordings docs)
 endif()

@@ -312,6 +312,7 @@ void UnicornEmu::Hooks::OnSyscall(uc_engine* Uc, void*) {
         WriteReg(Uc, UC_X86_REG_RCX, ReadReg(Uc, UC_X86_REG_R10));
         RunHandler(Uc, 0, Known->second.c_str(), Service->Handler, Service->Info);
     } else {
+        if (Names.empty()) Gaps::Report(Gaps::Kind::Missing, "ntdll.dll", "it has the numbers of the system services", Rip);
         Gaps::Report(Gaps::Kind::Unimplemented, "SYSCALL " + Name, "returns STATUS_NOT_SUPPORTED", Rip);
         WriteReg(Uc, UC_X86_REG_RAX, 0xC00000BB);
     }
@@ -343,7 +344,7 @@ void UnicornEmu::Hooks::OnSysModExec(uc_engine* Uc, uint64_t Addr, uint32_t, voi
     const SysModInfo* Module = nullptr;
     for (auto& Candidate : MappedSysMods)
         if (Addr - Candidate.UcBase < Candidate.Size) Module = &Candidate;
-    if (!Module) return; // a stub module, which contains only ret instructions
+    if (!Module) return; // a stand-in, which contains only ret instructions
 
     const SysModFunction* Function = nullptr;
     auto It = SysModFunctions.upper_bound(Addr);
@@ -362,6 +363,9 @@ void UnicornEmu::Hooks::OnSysModExec(uc_engine* Uc, uint64_t Addr, uint32_t, voi
     } else if (Function && Function->HostFunc) {
         RunHandler(Uc, It->first, Function->Name.c_str(), Function->HostFunc, Function->Info);
     } else if (Caller - Module->UcBase >= Module->Size) {
+        if (!Function && SystemServiceNames.empty() &&
+            std::find(KernelServiceRoutines.begin(), KernelServiceRoutines.end(), Addr - Module->UcBase) != KernelServiceRoutines.end())
+            Gaps::Report(Gaps::Kind::Missing, "ntdll.dll", "it has the name of this system service", Caller);
         RunHandler(Uc, Addr, (Function ? Function->Name : DescribeAddress(Addr)).c_str(), nullptr, {}, Function ? Function->Module : "");
     } else {
         return; // the module calls itself: let it run

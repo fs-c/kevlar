@@ -14,12 +14,16 @@ NTSTATUS DriverEntry(PVOID driver, UNICODE_STRING* registryPath) {
     CHECK(PsInitialSystemProcess);
 
     int modules = 0;
+    UCHAR* ci = 0;
     for (LIST_ENTRY* entry = PsLoadedModuleList.Flink; entry != &PsLoadedModuleList; entry = entry->Flink) {
         DbgPrint("module %wZ\n", (UNICODE_STRING*)((UCHAR*)entry + 0x58)); // BaseDllName
+        UNICODE_STRING* file = (UNICODE_STRING*)((UCHAR*)entry + 0x58);
+        if (file->Length == 12 && file->Buffer[0] == 'c') ci = *(UCHAR**)((UCHAR*)entry + 0x30); // DllBase
         CHECK(entry->Flink->Blink == entry);
         CHECK(++modules < 100);
     }
     CHECK(modules == 5); // the stand-ins and this driver
+    CHECK(ci && ci[0] == 'M' && ci[1] == 'Z');
 
     CHECK(KevlarNoSuchFunction(0x1234) == 0);
     UNICODE_STRING name;

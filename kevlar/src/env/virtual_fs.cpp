@@ -36,7 +36,8 @@ struct OpenedFile {
 
 std::mutex Lock;
 fs::path RootDirectory;
-std::map<std::string, std::string> Overlays; // lower-case "c/windows/..." -> host path
+std::map<std::string, std::string> Overlays;     // lower-case "c/windows/..." -> host path
+std::map<std::string, std::string> MissingFiles; // names by the same keys
 std::map<HANDLE, OpenedFile> OpenFiles;
 
 // The drive letter followed by the path's components, or nothing if this is not a file path.
@@ -84,6 +85,19 @@ const std::string* FindOverlay(const std::vector<std::wstring>& Parts) {
     return It == Overlays.end() ? nullptr : &It->second;
 }
 
+// Requires the lock. The name of a file that the guest should have, and that neither the run nor the guest itself supplied.
+const std::string* FindMissing(const std::vector<std::wstring>& Parts) {
+    auto It = MissingFiles.find(OverlayKey(Parts));
+    std::error_code Ec;
+    return It == MissingFiles.end() || fs::exists(ResolveIgnoringCase(RootDirectory, NarrowAll(Parts)), Ec) ? nullptr : &It->second;
+}
+
+// Requires the lock.
+void ReportIfMissing(const std::vector<std::wstring>& Parts) {
+    if (auto Name = FindMissing(Parts))
+        Gaps::Report(Gaps::Kind::Missing, *Name, FindOverlay(Parts) ? "its file is opened: a stand-in without exports" : "its file is not there");
+}
+
 std::wstring DisplayPath(const std::vector<std::wstring>& Parts) {
     std::wstring Out = Parts[0] + L":";
     for (size_t I = 1; I < Parts.size(); I++) Out += L"\\" + Parts[I];
@@ -113,6 +127,7 @@ bool VirtualFs::Initialize(const std::string& Root) {
     std::lock_guard Guard(Lock);
     RootDirectory = Root;
     Overlays.clear();
+    MissingFiles.clear();
     std::error_code Ec;
     for (auto Directory : { "C/Windows/System32/drivers", "C/Windows/System32/config", "C/Windows/System32/LogFiles", "C/ProgramData" }) {
         fs::create_directories(RootDirectory / Directory, Ec);
@@ -126,7 +141,27 @@ bool VirtualFs::Initialize(const std::string& Root) {
 
 void VirtualFs::AddOverlay(std::wstring_view NtPath, const std::string& HostPath) {
     std::lock_guard Guard(Lock);
-    if (auto Parts = ParsePath(NtPath)) Overlays[OverlayKey(*Parts)] = HostPath;
+    auto Parts = ParsePath(NtPath);
+    if (!Parts) return;
+    Overlays[OverlayKey(*Parts)] = HostPath;
+    MissingFiles.erase(OverlayKey(*Parts));
+}
+
+void VirtualFs::AddMissing(std::wstring_view NtPath, const std::string& HostPath) {
+    std::lock_guard Guard(Lock);
+    auto Parts = ParsePath(NtPath);
+    if (!Parts) return;
+    if (!HostPath.empty()) Overlays[OverlayKey(*Parts)] = HostPath;
+    MissingFiles[OverlayKey(*Parts)] = Narrow(Parts->back());
+}
+
+bool VirtualFs::Has(std::wstring_view NtPath) {
+    {
+        std::lock_guard Guard(Lock);
+        auto Parts = ParsePath(NtPath);
+        if (!Parts || FindMissing(*Parts)) return false;
+    }
+    return Stat(ToHostPath(NtPath)).has_value();
 }
 
 std::string VirtualFs::ToHostPath(std::wstring_view NtPath) {
@@ -169,6 +204,7 @@ NTSTATUS VirtualFs::Open(const OpenRequest& Request, HANDLE* Handle, ULONG* Info
 
     std::error_code Ec;
     bool Exists = fs::exists(Path, Ec);
+    if (!Exists) ReportIfMissing(Parts);
     const std::string* Overlay = Exists ? nullptr : FindOverlay(Parts);
     bool Replaces = Request.Disposition == 0 || Request.Disposition == 4 || Request.Disposition == 5;
     if (Overlay) {
@@ -228,7 +264,13 @@ HANDLE VirtualFs::Duplicate(HANDLE Handle) {
     return New;
 }
 
-std::optional<VirtualFs::FileInfo> VirtualFs::Query(std::wstring_view NtPath) { return Stat(ToHostPath(NtPath)); }
+std::optional<VirtualFs::FileInfo> VirtualFs::Query(std::wstring_view NtPath) {
+    {
+        std::lock_guard Guard(Lock);
+        if (auto Parts = ParsePath(NtPath)) ReportIfMissing(*Parts);
+    }
+    return Stat(ToHostPath(NtPath));
+}
 
 std::optional<VirtualFs::FileInfo> VirtualFs::Query(HANDLE Handle) {
     std::lock_guard Guard(Lock);

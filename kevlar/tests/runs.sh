@@ -505,6 +505,34 @@ getting_started() {
     has kevlar-out/system.sys/summary.json '"end":"exit".*"programs":\[{[^}]*"exit_code":42'
 }
 
+# hasnt FILE PATTERN...: the opposite of has.
+hasnt() {
+    file=$1
+    shift
+    for pattern in "$@"; do ! grep -qe "$pattern" "$file" || fail "$file has: $pattern"; done
+}
+
+# Modules that are missing only count once something needs them.
+needed() {
+    expect 0 --program "$BIN/rounds.exe"
+    hasnt "$OUT/summary.json" '"key":"\(ntoskrnl.exe\|hal.dll\|fltMgr.sys\|ci.dll\|ntdll.dll\|kernelbase.dll\)"'
+    has "$OUT/summary.json" '"kind":"missing","key":"kernel32.dll"' '"not_reached":\[\]'
+    expect 0 "$BIN/example.sys"
+    has "$OUT/summary.json" '"kind":"missing","key":"ntoskrnl.exe","count":1,"example":"example.sys imports functions of it"'
+    hasnt "$OUT/summary.json" '"key":"\(hal.dll\|fltMgr.sys\|ci.dll\|ntdll.dll\)"'
+    expect 0 --scenario "$ROOT/kevlar/tests/drivers/system.scenario" "$BIN/system.sys"
+    has "$OUT/summary.json" '"kind":"missing","key":"ntdll.dll","count":[0-9]*,"example":"its file is opened' '"not_reached":\[\]'
+
+    # The file of --dlls is the one that drivers read, too, and one that is no image is not used in silence.
+    expect 0 --dlls "$BIN/dlls" --program "$BIN/rounds.exe" "$BIN/basic.sys"
+    has "$OUT.log" 'NtCreateFile: .*ntdll.dll .*-> 00000000'
+    hasnt "$OUT/summary.json" '"key":"ntdll.dll"'
+    mkdir -p "$OUT.modules"
+    echo "no image" >"$OUT.modules/ci.dll"
+    expect 0 --modules "$OUT.modules" "$BIN/basic.sys"
+    has "$OUT/summary.json" '"kind":"request","text":"--modules: [^"]*/ci.dll cannot be used'
+}
+
 # trace STATUS ARGS...: runs kevlar-provenance with ARGS, its output goes to $OUT.trace.
 trace() {
     wanted=$1

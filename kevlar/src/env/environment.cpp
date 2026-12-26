@@ -55,9 +55,10 @@ static Environment::SystemModule LoadModule(const std::string& NtDirectory, cons
         }
     }
     if (!Module.Base && StubSize) {
-        Gaps::Report(Gaps::Kind::Missing, Name, "no usable file: a stub without exports or code is mapped", Gaps::kNoCode);
+        if (!HostPath.empty()) Problems::Report("request", "--modules: " + HostPath + " cannot be used, see the log");
+        VirtualFs::AddMissing(Widen(Module.Path));
         Module.Pe = nullptr;
-        Module.Base = UnicornEmu::MapStubModule(Name.c_str(), StubSize);
+        Module.Base = UnicornEmu::AddStandIn(Name, StubSize);
         Module.Size = StubSize;
     }
     return Module;
@@ -76,13 +77,11 @@ static bool IsUserModeImage(const std::string& HostPath) {
 // Drivers read system call numbers from ntdll.dll, and rely on the file being there. It is only in memory.
 static void AddStubNtdll() {
     constexpr auto kPath = L"\\SystemRoot\\System32\\ntdll.dll";
-    if (VirtualFs::Query(kPath)) return;
+    if (VirtualFs::Has(kPath)) return;
     auto Image = BuildStubImage({ .Subsystem = 3, .Dll = true });
     int File = memfd_create("ntdll.dll", MFD_CLOEXEC); // stays open
     if (write(File, Image.data(), Image.size()) != (ssize_t)Image.size()) return;
-    VirtualFs::AddOverlay(kPath, "/proc/self/fd/" + std::to_string(File));
-    Gaps::Report(Gaps::Kind::Missing, "ntdll.dll", "no file: drivers that read it find a stub without exports, and system services have no names",
-        Gaps::kNoCode);
+    VirtualFs::AddMissing(kPath, "/proc/self/fd/" + std::to_string(File));
 }
 
 // Places a string behind the entry and points the UNICODE_STRING to it.

@@ -1,6 +1,7 @@
 // Descriptor tables, segments and control registers of an x64 kernel.
 #include "base/logger.h"
 #include "engine/engine_internal.h"
+#include "engine/gaps.h"
 #include "engine/kernel_image.h"
 
 static constexpr uint32_t kGdtEntries = 10;
@@ -91,6 +92,7 @@ void UnicornEmu::SetKernelEntryPoints(uc_engine* Uc, uint64_t KernelBase, const 
         Gates[Vector] = { (uint16_t)Address, 0x10, Entry.Ist, (uint8_t)(0x8E | Entry.Dpl << 5), (uint16_t)(Address >> 16), (uint32_t)(Address >> 32),
             0 };
     }
-    Logger::Log("%s{RESET}", Known && Entries.SystemCall64 ? "" : "{YEL}This ntoskrnl has an unknown layout: the IDT or LSTAR is not set\n");
+    if (!Known || !Entries.SystemCall64)
+        Gaps::Report(Gaps::Kind::Unimplemented, "layout of this ntoskrnl.exe", "the IDT or LSTAR is not set", Gaps::kNoCode);
     Logger::Log("{GRY}KiSystemCall64 at ntoskrnl+0x%llx, %d interrupt handlers{RESET}\n", Entries.SystemCall64, Known);
 }

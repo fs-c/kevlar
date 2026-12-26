@@ -17,7 +17,7 @@ enum class Kind {
     Invented,      // made-up data that real Windows would have, such as physical addresses
     Ignored,       // a request that succeeds but has no effect
     Undelivered,   // something Windows would do that never happens: APCs, callbacks, IRPs
-    Missing,       // a file or module the run lacks, replaced by a stand-in
+    Missing,       // a file or module that the run needed and lacks, replaced by a stand-in
     Failed,        // a handler threw an exception, which is an error in KEVLAR: the driver gets an error or zeroes
 };
 const char* KindName(Kind Kind);

@@ -150,7 +150,10 @@ bool MapDriverImage(PEFile* Driver, uint64_t Base, const std::string& Name);
 uint64_t MapSystemModule(PEFile* Module, const char* Name);
 // Changes a copy of an image as if it had been linked for NewBase.
 void RelocateImage(uint8_t* Image, uint64_t Size, uint64_t NewBase);
-uint64_t MapStubModule(const char* Name, uint32_t ClaimedImageSize);
+// An image without exports or code in place of a system module that the run lacks. It is a gap once a driver imports from it,
+// or guest code touches it.
+uint64_t AddStandIn(const std::string& Name, uint32_t ClaimedImageSize);
+void ReportStandInAt(uint64_t Address, uint64_t Rip); // if there is one
 bool MapKernelStructs();
 bool MapKuserSharedData();
 

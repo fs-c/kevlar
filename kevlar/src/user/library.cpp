@@ -61,7 +61,7 @@ void User::SetSystemDirectory(const std::string& HostPath) {
     SystemDirectory = HostPath;
     auto Show = [](const std::wstring& Path, const fs::path& File) {
         std::error_code Error;
-        if (fs::is_regular_file(File, Error) && !VirtualFs::Query(Path)) VirtualFs::AddOverlay(Path, File.string());
+        if (fs::is_regular_file(File, Error) && !VirtualFs::Has(Path)) VirtualFs::AddOverlay(Path, File.string());
     };
     FindFile(SystemDirectory, "");
     for (auto& [Name, File] : FileNames[SystemDirectory.string()]) Show(L"\\??\\C:\\Windows\\System32\\" + Widen(File.filename().string()), File);
@@ -372,7 +372,7 @@ const Library* User::LoadLibraryAt(const std::string& HostPath, const std::strin
     return nullptr;
 }
 
-const Library* User::LoadLibraryFile(const std::string& Wanted, const Library* From) {
+const Library* User::LoadLibraryFile(const std::string& Wanted, const Library* From, bool Needed) {
     static auto& Missing = *new std::set<std::string>;
     auto Name = ResolveName(Wanted);
     if (Name.empty()) return nullptr;
@@ -387,7 +387,7 @@ const Library* User::LoadLibraryFile(const std::string& Wanted, const Library* F
         VirtualFs::AddOverlay(L"\\??\\" + Widen(GuestDirectory + Name), Path.string());
         return LoadLibraryAt(Path.string(), GuestDirectory + Name);
     }
-    if (Missing.insert(Name).second)
+    if (Needed && Missing.insert(Name).second)
         Gaps::Report(Gaps::Kind::Missing, Name, "not in the DLL directory; its functions are only known by name", Gaps::kNoCode);
     return nullptr;
 }

@@ -229,8 +229,8 @@ static std::vector<User::Import> ReadPointerFile(const std::string& Path, uint64
 
 // Maps the DLLs of the program and points its slots to their functions.
 static void BindProgram(Process& P) {
-    for (auto Name : { "ntdll.dll", "kernel32.dll", "kernelbase.dll" })
-        if (auto L = User::LoadLibraryFile(Name, P.Program)) Map(P, L);
+    for (auto Name : { "ntdll.dll", "kernel32.dll", "kernelbase.dll" }) // whether it needs them or not
+        if (auto L = User::LoadLibraryFile(Name, P.Program, false)) Map(P, L);
     auto Image = (uint8_t*)UnicornMem::UcToHost(P.Program->Base);
     auto Imports = User::ImportsOf(Image, P.Program->Size);
     auto More = ReadPointerFile(P.Options.PointerFile, P.Program->Size);

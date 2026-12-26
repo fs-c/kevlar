@@ -73,7 +73,7 @@ first few times of each, and a list of all at its end, the most frequent first.
 | `invented` | made-up data, such as a driver object without its module, or unmapped memory that reads as zeroes |
 | `ignored` | a request that succeeds without an effect |
 | `undelivered` | something that Windows would do and KEVLAR never does: an interrupt, some APCs, a registry callback |
-| `missing` | a file or module that the run lacks, with an empty stand-in for it |
+| `missing` | a file or module that the run lacks, once a driver or program needs it: it imports from it, opens it or reads it |
 | `failed` | a mistake in KEVLAR: a handler threw an exception. It is a problem, too |
 
 In `summary.json`, each has a `key`, an `example` and its `callers`. Most gaps do no harm: those in front of the place

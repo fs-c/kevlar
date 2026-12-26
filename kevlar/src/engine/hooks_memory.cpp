@@ -93,9 +93,10 @@ static void RaiseGuardViolation(uc_engine* Uc, uint64_t Rip, uint64_t Addr, Gues
 
 // Returns true if the access can be repeated, as the page is mapped now.
 static bool HandleDataAccess(uc_engine* Uc, GuestException::AccessType Type, uint64_t Addr, int Size) {
+    uint64_t Rip = ReadReg(Uc, UC_X86_REG_RIP);
+    UnicornEmu::ReportStandInAt(Addr, Rip);
     if (UnicornMem::MapInto(Uc, Addr)) return true;
 
-    uint64_t Rip = ReadReg(Uc, UC_X86_REG_RIP);
     if (UnicornMem::TakeGuard(Addr)) {
         RaiseGuardViolation(Uc, Rip, Addr, Type);
         return false;
@@ -172,6 +173,7 @@ static void HandleBadJump(uc_engine* Uc, uint64_t Addr) {
 }
 
 bool UnicornEmu::Hooks::OnMemFetchUnmapped(uc_engine* Uc, uc_mem_type, uint64_t Addr, int, int64_t, void*) {
+    ReportStandInAt(Addr, Addr);
     if (UnicornMem::MapInto(Uc, Addr)) return true;
     if (UnicornMem::TakeGuard(Addr)) RaiseGuardViolation(Uc, Addr, Addr, GuestException::kExecute);
     else if (UnicornMem::MapInto(Uc, Addr)) return true;

@@ -230,6 +230,8 @@ uint64_t CreateObject(Driver& D) {
     Drv->Type = 4;
     Drv->Size = sizeof(_DRIVER_OBJECT);
     Drv->Flags = 0x12; // DRVO_LEGACY_DRIVER | DRVO_INITIALIZED
+    if (D.Module && !D.Module->Pe)
+        Gaps::Report(Gaps::Kind::Missing, D.Module->Name, Gaps::Text("%ls was opened, and its image is a stand-in", Path.c_str()));
     if (D.Module) {
         Drv->DriverStart = (PVOID)D.Module->Base;
         Drv->DriverSize = D.Module->Size;

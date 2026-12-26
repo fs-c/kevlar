@@ -82,6 +82,7 @@ static PVOID h_MmGetSystemRoutineAddress(PUNICODE_STRING SystemRoutineName) {
         Logger::Log("{YEL}\tMmGetSystemRoutineAddress: %s does not exist{RESET}\n", Name.c_str());
         return nullptr;
     }
+    if (!PEFile::FindModule(Module)) Gaps::Report(Gaps::Kind::Missing, Module, "whether it has " + Name + " is not known");
     uint64_t Address = UnicornEmu::AddressOf(Module, Name, Function);
     Logger::Log("{CYN}\tMmGetSystemRoutineAddress: %s -> 0x%llx%s{RESET}\n", Name.c_str(), Address, Function ? "" : " {YEL}(no handler)");
     return (PVOID)Address;

@@ -64,7 +64,7 @@ const std::vector<uint8_t>& ApiSetMap();
 
 // Prepares a DLL and what it imports. The names of API sets give the DLL behind them. Private DLLs
 // are found next to From, the image that asks for them. Null if there is no such DLL.
-const Library* LoadLibraryFile(const std::string& Wanted, const Library* From);
+const Library* LoadLibraryFile(const std::string& Wanted, const Library* From, bool Needed = true);
 // The same for a certain file.
 const Library* LoadLibraryAt(const std::string& HostPath, const std::string& GuestPath);
 
