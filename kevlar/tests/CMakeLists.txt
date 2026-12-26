@@ -330,13 +330,13 @@ kevlar_add_program_test(ring ring bell 42 NOT_OUTPUT "FAILED|unimplemented|inven
 kevlar_add_program_test(hosted hosted "" 42 BEFORE "The service KevlarHosted starts.*The service's state is 1" NOT_OUTPUT "FAILED|undelivered")
 
 # kevlar_add_run_test(<function of runs.sh>...): runs that end in other ways
-# The same for recordings.py, which reads recordings as deobf does.
+# The same for recordings.py, which reads recordings as deobf does, and docs.py, which checks the documents.
 find_package(Python3 COMPONENTS Interpreter)
 function(kevlar_add_run_test)
   foreach(Name IN LISTS ARGN)
-    if(Name STREQUAL "recordings")
-      add_test(NAME run.recordings COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/recordings.py")
-      set_tests_properties(run.recordings PROPERTIES SKIP_RETURN_CODE 77)
+    if(Name MATCHES "^(recordings|docs)$")
+      add_test(NAME run.${Name} COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/${Name}.py")
+      set_tests_properties(run.${Name} PROPERTIES SKIP_RETURN_CODE 77)
     else()
       add_test(NAME run.${Name} COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/runs.sh" ${Name})
     endif()
@@ -346,5 +346,5 @@ function(kevlar_add_run_test)
 endfunction()
 kevlar_add_run_test(old_outputs interrupted interrupted_twice crashed timed_out incomplete problems state own_directory files ids refused pointers scenarios getting_started provenance)
 if(Python3_EXECUTABLE)
-  kevlar_add_run_test(recordings)
+  kevlar_add_run_test(recordings docs)
 endif()
