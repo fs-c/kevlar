@@ -161,7 +161,7 @@ def test_what_there_is_no_time_for_stays_two_way(program, tmp_path, capsys):
     for seconds, presumed in ("0.0001", False), ("60", True):
         assert points.main(["--bits", "20", "--stop-after", seconds, "-o", str(out), str(p.path), str(p.jumps)]) == (cli.DONE if presumed else cli.INCOMPLETE)
         assert bool(json.loads(out.read_text(encoding="utf-8"))["presumed_blocks"]) == presumed
-        assert ("out of time: 1 branches and jumps were not looked at" in capsys.readouterr().err) != presumed
+        assert ("not finished: 1 branches and jumps were not looked at" in capsys.readouterr().err) != presumed
 
 
 @pytest.mark.parametrize("jobs", ["1", "2"])

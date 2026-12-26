@@ -58,6 +58,7 @@ from .image import Image
 from .remembered import Remembered
 from .resolver import DONE, Clock, OutOfTime, parallel_map
 from .semantics import STACK, test_node
+from .workers import Killed
 
 SAMPLES = 8  # random inputs on which the C has to compute what Expr does
 MAX_HITS = 4  # inputs found per conjunct and thread
@@ -621,10 +622,11 @@ def main(argv=None):
     Remembered.by(resolver)
     found_before = kept.Found(resolver)
     examined, late = {}, collections.Counter()
-    for leader, (found, given_up) in zip(leaders, parallel_map(examine_in_time, resolver, leaders, args.jobs)):
+    for leader, result in zip(leaders, parallel_map(examine_in_time, resolver, leaders, args.jobs)):
+        found, given_up = (Killed, ()) if result is Killed else result
         resolver.given_up.update(given_up)
-        late["branches and jumps"] += found is OutOfTime
-        examined[leader] = None if found is OutOfTime else found
+        late["branches and jumps"] += found in (OutOfTime, Killed)
+        examined[leader] = None if found in (OutOfTime, Killed) else found
     # Each distinct conjunct is searched once.
     distinct = {}
     for leader, found in examined.items():
@@ -701,7 +703,7 @@ def main(argv=None):
     for leader, line in sorted(lines.items()):
         print(f"{leader:#x}: {line}")
     if any(late.values()):
-        print(f"out of time: {' and '.join(f'{n} {what}' for what, n in late.items() if n)} were not looked at, and stay as they are", file=sys.stderr)
+        print(f"not finished: {' and '.join(f'{n} {what}' for what, n in late.items() if n)} were not looked at, and stay as they are", file=sys.stderr)
     print(f"{len(examined)} two-way branches and jumps, {len(found_for)} distinct conjuncts searched, 2^{args.bits + 1} "
           f"values each, 2^{args.multi_bits + 1} for several inputs: {dict(counts)}", file=sys.stderr)
     if args.output:

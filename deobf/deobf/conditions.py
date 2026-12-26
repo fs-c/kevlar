@@ -3,6 +3,7 @@
 from triton import SOLVER_STATE
 
 from .resolver import parallel_map
+from .workers import Killed
 from .semantics import test_node
 
 CONDITION_TIMEOUT = 10000  # ms: proving a condition takes longer than finding targets
@@ -63,17 +64,22 @@ def condition(resolver, leader):
     return None
 
 
+def conditions(resolver, leaders, jobs):
+    """{leader: condition()}, without those that a process was killed at."""
+    found = dict(zip(leaders, parallel_map(condition, resolver, leaders, jobs)))
+    resolver.out_of_time |= Killed in found.values()
+    return {leader: what for leader, what in found.items() if what is not Killed}
+
+
 def find(resolver, jobs=1, changed=None):
     """Finds the condition() of each block that ends with a two-way computed jump; with changed,
     only of those blocks, and the others keep theirs."""
     if changed is not None:
-        leaders = [leader for leader in resolver.two_way() if leader in changed]
-        found = dict(zip(leaders, parallel_map(condition, resolver, leaders, jobs)))
+        found = conditions(resolver, [leader for leader in resolver.two_way() if leader in changed], jobs)
         jumps = resolver.jump_results()
         resolver.conditions = {l: found.get(l) if l in changed else resolver.conditions.get(l) for l in sorted(jumps)}
         return
-    leaders = resolver.two_way()
-    found = dict(zip(leaders, parallel_map(condition, resolver, leaders, jobs)))
+    found = conditions(resolver, resolver.two_way(), jobs)
     # None for the other computed jumps too, so that merge() sees where this found none.
     resolver.conditions = {leader: found.get(leader) for leader in sorted(resolver.jump_results())}
 

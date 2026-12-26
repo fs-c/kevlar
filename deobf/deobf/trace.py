@@ -23,7 +23,6 @@ Random values seldom meet a condition on a hash, so that a run did not take a si
 """
 
 import collections
-import concurrent.futures
 import json
 import random
 import struct
@@ -36,7 +35,7 @@ from unicorn import UC_HOOK_BLOCK, UC_HOOK_CODE, UC_HOOK_MEM_UNMAPPED, UC_PROT_A
 from unicorn import UC_ARCH_X86, UC_MODE_64
 from unicorn import x86_const as ux
 
-from . import cli, lift, semantics
+from . import cli, lift, semantics, workers
 from .check_lift import CR0, EFLAGS, FS, FS_BASE, GS_BASE, PAGE, Memory, random_state, run_helper
 from .image import Image, direct_target, is_branch
 from .semantics import CALLEE_SAVED, GENERAL, LEAVES, XMM
@@ -387,17 +386,17 @@ def main(argv=None):
     entries = args.rvas or jumps["entries"]
     work = [(args.program, args.jumps, entry, args.runs, args.seconds, args.seed) for entry in entries]
     if args.jobs > 1 and len(work) > 1:
-        with concurrent.futures.ProcessPoolExecutor(args.jobs) as pool:
-            found = list(pool.map(in_process, work))
+        found = list(workers.each(in_process, work, args.jobs, "functions"))
     else:
         found = [trace(image, jumps, entry, args.runs, args.seconds, args.seed) for entry in entries]
+    killed, found = workers.Killed in found, [one for one in found if one is not workers.Killed]
     out = merge(found)
     args.output.write_text(json.dumps(out, indent=1), encoding="utf-8")
     ends = collections.Counter()
     for one in found:
         ends.update(one["ends"])
     print(f"{sum(ends.values())} runs of {len(found)} functions: " + ", ".join(f"{n} {why}" for why, n in ends.most_common()))
-    return cli.DONE
+    return cli.INCOMPLETE if killed else cli.DONE
 
 
 def in_process(work):

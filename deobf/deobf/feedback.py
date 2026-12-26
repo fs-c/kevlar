@@ -48,12 +48,11 @@ import random
 import re
 import sys
 import time
-from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import pefile
 
-from . import abi, analysis, check_jumps, cli, conditions, kept, lift, linear, locals, plugin, points, recorded, trace
+from . import abi, analysis, check_jumps, cli, conditions, kept, lift, linear, locals, plugin, points, recorded, trace, workers
 from . import read as reading
 from .image import Image
 from .remembered import Remembered
@@ -362,8 +361,7 @@ def try_open(program, path, runs, jobs):
             work.append((program, path, block.site, starts, runs))
     if jobs == 1 or len(work) < 2:
         return {item[2]: found for item in work if (found := tried(item))}
-    with ProcessPoolExecutor(jobs) as pool:
-        return {item[2]: found for item, found in zip(work, pool.map(tried, work)) if found}
+    return {item[2]: found for item, found in zip(work, workers.each(tried, work, jobs, "open jumps")) if found and found is not workers.Killed}
 
 
 def to_add(data, runs):

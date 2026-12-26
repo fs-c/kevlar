@@ -32,7 +32,6 @@ with 4 if there are no units, or if the original code of all of them faulted eve
 
 import collections
 import json
-import multiprocessing
 import random
 import re
 import struct
@@ -46,7 +45,7 @@ from capstone import x86_const as cx
 from unicorn import UC_ARCH_X86, UC_HOOK_CODE, UC_HOOK_MEM_UNMAPPED, UC_HOOK_MEM_WRITE, UC_MODE_64, UC_PROT_ALL, Uc, UcError
 from unicorn import x86_const as ux
 
-from . import analysis, cli, lift, semantics
+from . import analysis, cli, lift, semantics, workers
 from .image import Image, byte_range
 from .resolver import Resolver
 from .semantics import FLAGS, GENERAL, IMPORTS, UNDEFINED_FLAGS, XMM
@@ -630,12 +629,12 @@ def main(argv=None):
 
     counts, differing, faulted, reads_undefined = collections.Counter(), {}, [], {}
     TRIED.update(image=image, resolver=resolver, units=units, programs=programs, args=args)
-    if args.jobs > 1:
-        with multiprocessing.get_context("fork").Pool(args.jobs) as pool:
-            tried = pool.map(try_unit, units, chunksize=4)
-    else:
-        tried = [try_unit(symbol) for symbol in units]
-    for symbol, (trials, differs, reads) in zip(units, tried):
+    tried = list(workers.each(try_unit, units, args.jobs, "units")) if args.jobs > 1 else [try_unit(symbol) for symbol in units]
+    for symbol, result in zip(units, tried):
+        if result is workers.Killed:
+            counts["not tried"] += 1
+            continue
+        trials, differs, reads = result
         if differs:
             differing[symbol] = differs
         if reads:
@@ -658,6 +657,6 @@ def main(argv=None):
           f"{counts['original always faulted']} faulted every time; not units: {dict(skipped)}", file=sys.stderr)
     if faulted:
         print(f"faulted every time: {' '.join(sorted(faulted))}", file=sys.stderr)
-    if not counts["checked"]:
+    if not counts["checked"] and not counts["not tried"]:
         print(f"nothing was compared: {'no block of the function is a unit' if not units else 'the original code always faulted'}", file=sys.stderr)
-    return cli.checked(set(differing) - explained, counts["checked"])
+    return cli.checked(set(differing) - explained, counts["checked"], counts["not tried"])

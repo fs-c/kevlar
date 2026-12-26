@@ -31,6 +31,7 @@ from . import cli, trace
 from .image import Image
 from .resolver import parallel_map
 from .semantics import GENERAL
+from .workers import Killed
 
 CODES = [0xC0000001, 0xC0000002, 0xC0000003, 0xC0000004, 0xC0000005, 0xC0000008, 0xC000000D, 0xC000000F, 0xC0000010, 0xC0000011, 0xC0000017,
          0xC0000018, 0xC0000022, 0xC0000023, 0xC0000024, 0xC0000033, 0xC0000034, 0xC0000035, 0xC000003A, 0xC0000043, 0xC000004B, 0xC0000056,
@@ -177,14 +178,15 @@ def main(argv=None):
         print(error, file=sys.stderr)
         return cli.BAD_INPUT
     presumed, values = jumps.get("presumed", {}), list(dict.fromkeys([*ENDS, *wide(CODES), *wide(more)]))
-    found = [one for one in parallel_map(fails, (image, jumps, values), sorted(presumed.items()), args.jobs) if one]
+    results = parallel_map(fails, (image, jumps, values), sorted(presumed.items()), args.jobs)
+    found = [one for one in results if one and one is not Killed]
     wrong, untried = [one for one in found if one[2] is not None], [one for one in found if one[2] is None]
     for site, leader, inputs in wrong:
         print(f"{site}, in block {leader:#x}: goes to {presumed[site]['never']:#x} for {', '.join(f'{name} = {value:#x}' for name, value in inputs.items())}")
     print(f"{len(presumed)} presumptions, {len(wrong)} fail", file=sys.stderr)
     if untried:
         print(f"not tried, as no run came from the block to the jump: {' '.join(site for site, _, _ in untried)}", file=sys.stderr)
-    tried = len(presumed) - len(untried)
+    tried = len(presumed) - len(untried) - results.count(Killed)
     if not tried:
         print("nothing was checked" + ("" if presumed else f": {args.jumps} has no presumptions, as points writes them"), file=sys.stderr)
     if args.output:
@@ -192,4 +194,4 @@ def main(argv=None):
         args.output.write_text(json.dumps(jumps, indent=1), encoding="utf-8")
         if wrong:
             feedback.go_on(image, args.output, {}, args.output, args.jobs)
-    return cli.checked(wrong, tried)
+    return cli.checked(wrong, tried, Killed in results)

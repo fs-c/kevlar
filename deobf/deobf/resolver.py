@@ -3,16 +3,16 @@
 import collections
 import contextlib
 import heapq
-import multiprocessing
 import os
 import sys
 import time
-from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
+from concurrent.futures import FIRST_COMPLETED, wait
 
 from capstone import CS_AC_WRITE
 from capstone import x86_const as cx
 from triton import AST_NODE, SOLVER_STATE, MemoryAccess
 
+from . import workers
 from .image import Image, direct_target, is_branch, is_chunk_call
 from .semantics import CALLEE_SAVED, ENTRY, FLAGS, GENERAL, LEAVES, STACK, XMM, Facts, Machine, entry_of
 
@@ -116,7 +116,7 @@ class Resolver:
         self.clock = Clock()  # explore() stops when it runs out, with what it has until then
         self.callee_patience = None  # seconds of work after which summaries gives up a callee, if limited
         self.given_up = set()  # those callees: taken to follow the calling convention, as unknown ones are
-        self.out_of_time = False  # whether it did
+        self.out_of_time = False  # whether it did, or a process was killed that looked at something for it
         self.limited = False  # whether explore() stopped at limit
         self.partial = {}  # leader of a block whose jump resolve() cannot settle: the targets known (settle_partly)
         self.went = {}  # site of a jump: where it went in runs (feedback), which resolve() takes if it cannot settle it
@@ -1180,6 +1180,9 @@ class Resolver:
         try:
             for point, proven in zip(points, found):
                 leader, known = point[0], set(self.results[point][0])
+                if proven is workers.Killed:
+                    self.out_of_time = True
+                    continue
                 if proven == LATE:
                     late = True
                     continue
@@ -1613,6 +1616,9 @@ class Resolver:
         leaders = [leader for leader in leaders if only is None or leader in only]
         changed = False
         for leader, left in zip(leaders, parallel_map(Resolver.exact_sides, self, leaders, jobs)):
+            if left is workers.Killed:
+                self.out_of_time = True
+                continue
             if not left:
                 continue  # it has to go somewhere: the semantics or the facts are wrong
             self.exactly.add(leader)
@@ -1639,7 +1645,7 @@ class Resolver:
         with self.in_time():
             if exact:
                 self.settle_exactly(jobs)
-            if conditions:
+            if conditions and not self.out_of_time:
                 from . import conditions as found
 
                 found.find(self, jobs)
@@ -1730,12 +1736,11 @@ def call_shared(item):
 
 
 def parallel_map(function, resolver, items, jobs):
-    """function(resolver, item) for each item, in jobs processes that are forks of this one."""
+    """function(resolver, item) for each item, in jobs processes that are forks of this one, or workers.Killed."""
     if jobs <= 1:
         return [function(resolver, item) for item in items]
     SHARED.update(function=function, resolver=resolver)
-    with multiprocessing.get_context("fork").Pool(jobs) as pool:
-        results = pool.map(call_shared, items, chunksize=1)
+    results = list(workers.each(call_shared, items, jobs, "blocks"))
     if any(result is OutOfTime for result in results):
         raise OutOfTime
     return results
@@ -1765,18 +1770,24 @@ def explore_all(path, image, entries, timeout, limit, jobs, follow_calls, option
     Code that several entries reach is looked at once for each of them.
     """
     resolver = Resolver(image, timeout, limit, presume=options.get("presume"))
-    done, todo, started = set(), list(entries), time.time()
-    with ProcessPoolExecutor(jobs) as pool:
-        running = set()
+    done, todo, started, lost = set(), list(entries), time.time(), 0
+    with workers.pool(jobs) as pool:
+        running, entry_of_future = set(), {}
         while todo or running:
             while todo and len(running) < jobs * 4:
                 entry = todo.pop(0)  # in the order given
                 if entry not in done:
                     done.add(entry)
-                    running.add(pool.submit(explore_one, (path, timeout, limit, options, entry)))
+                    future = workers.submit(pool, explore_one, (path, timeout, limit, options, entry))
+                    running.add(future)
+                    entry_of_future[future] = entry
             finished, running = wait(running, return_when=FIRST_COMPLETED)
             for future in finished:
-                entry, found, error = future.result()
+                if (result := workers.result(future)) is workers.Killed:
+                    resolver.failed[entry_of_future[future]] = "a process was killed"
+                    lost += 1
+                    continue
+                entry, found, error = result
                 if error is OutOfTime:
                     resolver.out_of_time = True
                     print(f"{entry:#x} stopped after {options['stop_after']:.0f} s", file=sys.stderr, flush=True)
@@ -1789,4 +1800,6 @@ def explore_all(path, image, entries, timeout, limit, jobs, follow_calls, option
                     todo += [c for c in found["calls"] if c not in done and image.is_code(c)]
                 print(f"{len(done) - len(running)} of {len(done) + len(todo)} entries, "
                       f"{len(resolver.blocks)} blocks, {time.time() - started:.0f}s", file=sys.stderr, flush=True)
+    if lost:
+        workers.tell(lost, len(done), "entries")
     return resolver
