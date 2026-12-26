@@ -123,6 +123,28 @@ def test_carry_of_an_unknown_value(program):  # the target is rcx + there - rcx,
 TOGETHER = "lea r8, [rip + there]\n mov r9, rdx\n xor r8, r9\nloop: xor r8, rcx\n xor r9, rcx\n sub rcx, 3\n cmp rcx, 3\n jae loop\nafter: xor r8, r9\nsite: jmp r8\nthere: mov eax, 3\n ret"
 
 
+def test_a_loop_that_only_unrolling_shows_the_end_of(program):
+    """It goes round more often than a path can. r10 stays 0 as rcx and r11 stay the same, of which induction, that looks at the target alone, knows nothing."""
+    p = program(function("f", """sub rsp, 0x58
+ lea r8, [rip + there]
+ xor r10d, r10d
+ mov r11, rcx
+ mov r9, rdx
+ and r9, 1
+ or r9, 6
+loop: pop rax
+ xor r10, rcx
+ xor r10, r11
+ add rcx, 3
+ add r11, 3
+ sub r9, 1
+ jne loop
+ add r8, r10
+site: jmp r8
+there: ud2"""))
+    assert p.targets(p.resolve("f"), "site") == ({"there"}, "proven")
+
+
 def test_what_the_solver_gives_up_after_a_loop_shows(program, monkeypatch):
     """Induction proves where the jump goes, and unrolling would, too, for loops that it is tried for."""
     def hard(resolver, *given, step_keeps=Resolver.step_keeps):
