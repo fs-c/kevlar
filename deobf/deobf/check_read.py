@@ -24,8 +24,8 @@ few calls. --places prints the options for such a run.
 
 A run says nothing where the function's own code faults or takes too long, and only what the calls get
 that come before it where it goes on past a jump that resolve left open. Tests of hashes that read presumes to fail do fail for random values,
-so this does not check them. Prints what differs. Exits with 0 if nothing does, 1 if something does,
-and 2 if a file cannot be read.
+so this does not check them. Prints what differs, and how many runs compared. Exits with 1 if something does, with 3 if
+runs came to a jump that is open, or if nothing of one of the functions was compared, and with 4 if nothing was of any.
 """
 
 import bisect
@@ -815,14 +815,21 @@ def main(argv=None):
         pieces = reading.fetch(image, args.program, analysis.load(image, args.jumps), args.pieces) if args.pieces else ()
         for at in sorted({at for entry in args.rvas or jumps["entries"] for at in places(image, args.jumps, jumps, entry, names, pieces, args.largest)}):
             print(f'--record "{args.places}+{at:#x} {args.places}+0x10 limit={SHORT}"')
-        return 0
-    wrong = 0
+        return cli.DONE
+    total, unseen, blocks, nothing = collections.Counter(), 0, 0, []
     with concurrent.futures.ProcessPoolExecutor(args.jobs) as pool:
         for entry, ends, bad, missed in pool.map(checked, work):
-            wrong += bool(bad)
+            total.update(ends)
+            unseen, blocks = (unseen + len(missed[0]), blocks + missed[1]) if missed else (unseen, blocks)
+            nothing += [] if {"same", "differ", "left open"} & ends.keys() else [entry]
             print(f"{entry:#x}: " + ", ".join(f"{n} {why}" for why, n in ends.items()) + (f"; {missed[1] - len(missed[0])} of its {missed[1]} blocks ran" if missed and missed[1] else ""))
             if args.verbose and missed and missed[0]:
                 print("  did not run: " + " ".join(re.sub(r"^b_(?=[0-9a-f]+)", "0x", name) for name in missed[0]))
             for line in bad[:5]:
                 print(f"  {line}")
-    return int(bool(wrong))
+    compared, others = total["same"] + total["differ"], {why: n for why, n in total.items() if why not in ("same", "differ", "left open", "faulted")}
+    print(f"{compared} runs compared, {total['differ']} differ, {total['faulted']} faulted, {total['left open']} left open" + "".join(f", {n} {why}" for why, n in others.items())
+          + f"; {unseen} of {blocks} blocks were entered by no run")
+    if nothing:
+        print(f"nothing was compared of {' '.join(map(hex, nothing))}", file=sys.stderr)
+    return cli.checked(total["differ"], compared, total["left open"] or nothing and compared)

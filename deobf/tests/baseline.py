@@ -100,9 +100,9 @@ def trace(code, path, jumps, rva, out):
     if status:
         return {"wrong": [], "ran": 0, "failed": text.strip().splitlines()[-1:]}
     status, text, _ = run(code, 60, "check-jumps", "compare", "--json", jumps, out)
-    if status not in (0, 1):
+    if status not in (0, 1, 4):
         return {"wrong": [], "ran": 0, "failed": text.strip().splitlines()[-1:]}
-    said = json.loads(text)
+    said = json.loads(text) if status != 4 else {"wrong_targets": [], "wrong_one_way": []}  # 4: nothing ran that could be compared
     return {"wrong": sorted(w["site"] for w in said["wrong_targets"] + said["wrong_one_way"]), "ran": len(json.loads(out.read_text(encoding="utf-8"))["targets"])}
 
 
@@ -110,7 +110,7 @@ def check_read(code, path, jumps, rva):
     """How runs of what read makes of the function compare: {"same": how many, "differ": how many}, or
     {"failed": why}."""
     status, text, _ = run(code, 120, "check-read", "--runs", "40", path, jumps, rva)
-    if status not in (0, 1) or not (ends := re.search(rf"^{rva}: (.*)$", text, re.M)):
+    if status not in (0, 1, 3, 4) or not (ends := re.search(rf"^{rva}: (.*)$", text, re.M)):
         return {"failed": "timeout" if status is None else text.strip().splitlines()[-1:]}
     return {what: int(m[1]) if (m := re.search(rf"(\d+) {what}\b", ends[1])) else 0 for what in ("same", "differ")}
 
@@ -217,7 +217,7 @@ def compare(old, new):
             out.append(("conflict", key, "check-read: what read makes of it does something else"))
         if "failed" in now and "failed" not in before:
             out.append(("lost", key, f"check-read: {now['failed']}"))
-        if a["lift"]["exit"] == 0 and b["lift"]["exit"] not in (0, 1):
+        if a["lift"]["exit"] == 0 and b["lift"]["exit"] not in (0, 1, 4):
             out.append(("lost", key, "check-lift does not finish"))
         if b["seconds"] > 1.5 * a["seconds"] + 5:
             out.append(("slower", key, f"{a['seconds']} s -> {b['seconds']} s"))

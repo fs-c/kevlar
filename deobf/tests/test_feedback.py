@@ -350,8 +350,9 @@ def test_a_run_of_a_program_shows_targets(program, capsys):
     assert feedback.seen_in(run, size)[0][int(site, 16)] == seen and not feedback.seen_in(run)[0]  # a driver, if nothing says which
     with pytest.raises(ValueError, match="another file"):
         feedback.seen_in(run, size + 0x200000)
-    assert check_jumps.main(["compare", "--image", str(p.path), str(p.directory / "f.json"), str(run)]) == 0
-    assert hex(p.symbols["two"]) in capsys.readouterr().out
+    assert check_jumps.main(["compare", "--image", str(p.path), str(p.directory / "f.json"), str(run)]) == cli.NOTHING
+    said = capsys.readouterr()
+    assert hex(p.symbols["two"]) in said.out and "the 1 jumps that ran are open" in said.err
     assert check_jumps.main(["compare", "--image", str(run / "kevlar.log"), str(p.directory / "f.json"), str(run)]) == 2
 
 

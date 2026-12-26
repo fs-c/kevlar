@@ -16,8 +16,8 @@ memory rcx points to, if it looks like a pointer. The runs have to agree on the 
 leave, the calls they make with what arguments, and every byte written outside the frame.
 
 A run that faults, or takes too long, in all six builds is counted, not compared. Prints the
-trials that differ, and counts. Exits with 0 if none differ, 1 if some do, and 2 if a file cannot
-be read, the function's frame is not its own (nothing to check), or the builds fail.
+trials that differ, and counts. Exits with 1 if some do, and with 4 if the function's frame is not
+its own, or if all trials faulted.
 """
 
 import json
@@ -154,12 +154,13 @@ def main(argv=None):
         image = Image(args.driver)
         jumps = json.loads(args.jumps.read_text(encoding="utf-8"))
         resolver = analysis.load(image, args.jumps) if "version" in jumps else Resolver(image, 500, propagate=False)
+        claims = args.frame_claims and lift.load_claims(args.frame_claims)
     except (OSError, ValueError, pefile.PEFormatError) as error:
         print(error, file=sys.stderr)
         return cli.BAD_INPUT
     function = lift.Function(image, resolver, jumps, args.rva)
-    if args.frame_claims:
-        function.frame_claims = lift.load_claims(args.frame_claims)
+    if claims:
+        function.frame_claims = claims
     function.lend_frame = args.lend_frame
     if args.trusted:
         shared = function.lift_trusted(own_frame=True, convention=False)
@@ -169,8 +170,8 @@ def main(argv=None):
         own = function.lift(own_frame=True)
     compare = [n for n in lift.REGISTERS if not args.trusted or n in abi.AT_RETURN]
     if not function.frame_size:
-        print("the function's frame is not its own: nothing to check", file=sys.stderr)
-        return 2
+        print("nothing was compared: the function's frame is not its own", file=sys.stderr)
+        return cli.NOTHING
     with tempfile.TemporaryDirectory() as temporary:
         directory = args.keep or Path(temporary)
         directory.mkdir(parents=True, exist_ok=True)
@@ -178,7 +179,7 @@ def main(argv=None):
             programs = {**build(shared, directory, "shared"), **build(own, directory, "own")}
         except (subprocess.CalledProcessError, ValueError) as error:
             print(f"building failed: {error}", file=sys.stderr)
-            return 2
+            return cli.INTERNAL
         rng = random.Random(args.seed)
         differ, faulted, compared = 0, 0, 0
         for trial in range(args.trials):
@@ -212,4 +213,6 @@ def main(argv=None):
                 differ += 1
                 print(f"trial {trial}: " + "; ".join(problems))
         print(f"{args.trials} trials of {len(programs)} builds: {compared} compared, {differ} differ, {faulted} faulted in all", file=sys.stderr)
-    return int(bool(differ))
+    if not compared:
+        print("nothing was compared: no trial ran to its end", file=sys.stderr)
+    return cli.checked(differ, compared)

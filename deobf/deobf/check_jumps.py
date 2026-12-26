@@ -20,8 +20,8 @@ each one-way jump took with the one found. Of a KEVLAR run, it reads kevlar.log 
 probe logs the first 200 times it runs, so later targets are not seen. A jump that resolve left
 open rules nothing out: where it went is listed, to go on from.
 
-Prints the comparison as text, or as one JSON object with --json. Exits with 0 if the run did
-nothing that the jumps rule out, 1 if it did and 2 if a file cannot be read.
+Prints the comparison as text, or as one JSON object with --json. Exits with 1 if the run did something that
+the jumps rule out, and with 4 if it has none of them, or only ones that are open.
 """
 
 import collections
@@ -193,8 +193,10 @@ def main(argv=None):
                     count = write_probes(jumps, out)
                 print(f"{count} probes in {args.output}")
             else:
-                write_probes(jumps, sys.stdout)
-            return 0
+                count = write_probes(jumps, sys.stdout)
+            if not count:
+                print(f"{args.jumps} has no jumps to probe", file=sys.stderr)
+            return cli.DONE if count else cli.NOTHING
         targets, sides = read_trace(args.run) if args.run.is_file() else observe(args.run, jumps, args.image and image_size(args.image))
     except (OSError, ValueError) as error:
         print(error, file=sys.stderr)
@@ -204,5 +206,10 @@ def main(argv=None):
         print(json.dumps(result, indent=1))
     else:
         print_text(result)
-    return int(bool(result["wrong_targets"] or result["wrong_one_way"]))
+    wrong, still_open = result["wrong_targets"] or result["wrong_one_way"], len(result["unresolved_seen"])
+    compared = sum(result["counts"].values()) - still_open
+    if not wrong and not compared:
+        why = f"the {still_open} jumps that ran are open" if still_open else f"{args.run} has neither probes (check-jumps probes) nor recordings (--record) of a jump of {args.jumps}"
+        print(f"nothing was compared: {why}", file=sys.stderr)
+    return cli.checked(wrong, compared)
 

@@ -26,8 +26,8 @@ Unicorn, choose their values differently, and the lifted code takes Triton's. Su
 marked.
 
 --jobs runs the units in that many processes. What a unit starts from depends on --seed and on the
-unit alone. Prints each unit that differs, and counts. Exits with 0 if no unit differs but for undefined
-flags, 1 if some do and 2 if a file cannot be read or the units do not build.
+unit alone. Prints each unit that differs, and counts. Exits with 1 if one differs, but for undefined flags, and
+with 4 if there are no units, or if the original code of all of them faulted every time.
 """
 
 import collections
@@ -626,7 +626,7 @@ def main(argv=None):
             programs = build(units, directory)
         except subprocess.CalledProcessError as error:
             print(f"building the units failed: {error}", file=sys.stderr)
-            return 2
+            return cli.INTERNAL
 
     counts, differing, faulted, reads_undefined = collections.Counter(), {}, [], {}
     TRIED.update(image=image, resolver=resolver, units=units, programs=programs, args=args)
@@ -658,4 +658,6 @@ def main(argv=None):
           f"{counts['original always faulted']} faulted every time; not units: {dict(skipped)}", file=sys.stderr)
     if faulted:
         print(f"faulted every time: {' '.join(sorted(faulted))}", file=sys.stderr)
-    return int(bool(set(differing) - explained))
+    if not counts["checked"]:
+        print(f"nothing was compared: {'no block of the function is a unit' if not units else 'the original code always faulted'}", file=sys.stderr)
+    return cli.checked(set(differing) - explained, counts["checked"])

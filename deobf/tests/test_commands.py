@@ -1,13 +1,15 @@
 """What the commands say of how they ended: their exit codes, and what they did not do."""
 
 import json
+import re
 
 import pytest
 from support import function
 from test_imports import SLOTS
+from test_likely import presume
 
 from deobf import __main__ as entry
-from deobf import cli, feedback, lift, read, resolve
+from deobf import check_frame, check_jumps, check_read, cli, feedback, frame_claims, lift, likely, read, resolve
 
 OPEN = "mov rax, [rcx]\n add rax, [rdx]\n jmp rax"
 CLOSED = "lea rax, [rip + one]\n jmp rax\none: mov eax, 1\n ret"
@@ -98,3 +100,78 @@ def test_a_limit_that_was_reached(program, capsys, more):
     assert resolve.main(["--limit", "1", "--json", str(jumps), *common]) == cli.INCOMPLETE
     assert "stopped at --limit 1" in capsys.readouterr().out and len(json.loads(jumps.read_text(encoding="utf-8"))["leaders"]) == 1
     assert resolve.main(["--limit", "100", *common]) == cli.DONE and "--limit" not in capsys.readouterr().out
+
+
+FAULTS = "mov rax, 0x800000000000\n mov rax, [rax]\n ret"  # no address of x64
+
+
+def test_a_check_of_read_that_compared_nothing(program, capsys):
+    """That all runs faulted, or that the function was declined, looked like a success."""
+    p = program(function("f", FAULTS) + function("g", "vmcall\n mov eax, 1\n ret") + function("h", "mov eax, 1\n ret"))
+    for name, why in ("f", "0 runs compared, 0 differ, 5 faulted"), ("g", "5 not checked: it uses vmcall"):
+        p.resolve(name)
+        assert check_read.main(["--runs", "5", str(p.path), str(p.jumps)]) == cli.NOTHING
+        said = capsys.readouterr()
+        assert why in said.out.splitlines()[-1] and f"nothing was compared of {p.symbols[name]:#x}" in said.err, said
+    jumps, both = p.directory / "both.json", [hex(p.symbols[name]) for name in ("f", "h")]
+    resolve.main(["--json", str(jumps), str(p.path), *both])
+    capsys.readouterr()
+    assert check_read.main(["--runs", "5", str(p.path), str(jumps)]) == cli.INCOMPLETE
+    said = capsys.readouterr()
+    assert "5 runs compared, 0 differ, 5 faulted" in said.out and said.err == f"nothing was compared of {both[0]}\n"
+
+
+def test_the_last_line_of_a_check_of_read(program, capsys):
+    """Where the function goes on past a jump that is open, what comes then was not compared."""
+    p = program(function("f", "mov rax, 0x123456789\n cmp rcx, rax\n jne 1f\n mov rdx, r8\n1: " + OPEN))
+    p.resolve("f")
+    assert check_read.main(["--runs", "4", str(p.path), str(p.jumps)]) == cli.INCOMPLETE
+    last = capsys.readouterr().out.splitlines()[-1]
+    assert re.fullmatch(r"0 runs compared, 0 differ, \d faulted, [1-4] left open; \d of \d blocks were entered by no run", last), last
+
+
+def test_a_comparison_with_a_run_that_has_none_of_the_jumps(program, capsys):
+    p = program(function("f", OPEN) + function("g", CLOSED))
+    p.resolve("g")
+    run, site = p.directory / "run", next(iter(json.loads(p.jumps.read_text(encoding="utf-8"))["jumps"]))
+    run.mkdir()
+    (run / "kevlar.log").write_text(f"Mapped 'DriverImage' at {p.image.base:#x} (size {len(p.image.data):#x})\n", encoding="utf-8")
+    events = lambda *lines: (run / "events.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
+    compare = lambda: check_jumps.main(["compare", str(p.jumps), str(run)])
+    events({"kind": "call"})
+    assert compare() == cli.NOTHING and "neither probes" in capsys.readouterr().err
+    probe = {"kind": "probe", "rva": site, "instruction": "jmp rax", "registers": {"rax": hex(p.image.base + p.symbols["one"])}}
+    events(probe)
+    assert compare() == cli.DONE and not capsys.readouterr().err
+    probe["registers"]["rax"] = hex(p.image.base)
+    events(probe)
+    assert compare() == cli.DIFFERS
+    p.jumps.write_text(json.dumps({"jumps": {}, "indirect_calls": {}, "one_way": {}}), encoding="utf-8")
+    assert check_jumps.main(["probes", str(p.jumps)]) == cli.NOTHING and "no jumps to probe" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("code, why", [(FAULTS, "always faulted"), ("call g\n ret", "no block of the function is a unit")], ids=["faults", "no unit"])
+def test_a_check_of_a_lift_that_compared_nothing(program, code, why):
+    p = program(function("f", code) + function("g", "imul eax, ecx\n test ecx, ecx\n je 1f\n inc eax\n1: ret"))
+    p.resolve("f")
+    code, said = p.check_units("f")
+    assert code == cli.NOTHING and why in said, said
+
+
+@pytest.mark.parametrize("code, why", [("push rbx\n " + FAULTS.replace("ret", "pop rbx\n ret"), "no trial ran to its end"), ("mov eax, 1\n ret", "its own")], ids=["faults", "no frame"])
+def test_a_check_of_a_frame_that_compared_nothing(program, capsys, code, why):
+    p = program(function("f", code))
+    p.resolve("f")
+    for command in (check_frame, frame_claims) if "rax" in code else (check_frame,):
+        assert command.main(["--trials", "2", str(p.path), str(p.jumps), hex(p.symbols["f"])]) == cli.NOTHING
+    assert why in capsys.readouterr().err
+
+
+def test_presumptions_that_are_not_tried(program, capsys):
+    """One whose block does not run to its end looked like one that holds."""
+    p = program(function("f", "mov rax, 0x800000000000\n mov rax, [rax]\n cmp ecx, 5\nsite: je 1f\n mov eax, 1\n ret\n1: mov eax, 2\n ret"))
+    p.resolve("f")
+    assert likely.main([str(p.path), str(p.jumps)]) == cli.NOTHING and "has no presumptions" in capsys.readouterr().err
+    path = presume(p, "f", ["rcx"], 0x99999999999, None)
+    assert likely.main([str(p.path), str(path)]) == cli.NOTHING
+    assert f"to the jump: {p.symbols['site']:#x}\nnothing was checked\n" in capsys.readouterr().err
