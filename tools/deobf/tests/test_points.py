@@ -107,7 +107,7 @@ def test_a_search_that_ends_early_says_what_it_did_not_finish(tmp_path):
     quick, long = conjunct([64], [7], 16), conjunct([64], [1 << 60], 44)
     clock = Clock(6)
     assert points.search([quick, long, quick], 2, tmp_path, clock) == [[(7,)], None, None]
-    clock.stop_at = 0
+    clock.stop()
     assert points.search([quick], 2, tmp_path, clock) == [None]
 
 

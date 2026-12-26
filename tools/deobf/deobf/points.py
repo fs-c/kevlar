@@ -42,11 +42,13 @@ file cannot be read or the C does not build or does not compute what Expr does.
 import argparse
 import collections
 import json
+import math
 import random
+import resource
+import signal
 import subprocess
 import sys
 import tempfile
-import time
 from pathlib import Path
 
 import pefile
@@ -389,10 +391,19 @@ class BuildError(Exception):
     pass
 
 
+def limited(clock):
+    """What has the system end a program, with SIGXCPU, once its threads took the processor time that a clock has left."""
+    if clock is None or (left := clock.left()) is None:
+        return None
+    seconds = max(math.ceil(left), 1)
+    return lambda: (resource.setrlimit(resource.RLIMIT_CPU, (seconds, seconds + 1)), resource.setrlimit(resource.RLIMIT_CORE, (0, 0)))
+
+
 def search(conjuncts, threads, directory, clock=None):
     """The inputs found for each conjunct (dicts from examine, with "domain"), as tuples.
     With a clock, None for each that was not searched to the end when it ran out."""
-    left = lambda: max(clock.stop_at - time.time(), 0.01) if clock and clock.stop_at is not None else None
+    if clock and clock.ran_out():
+        return [None] * len(conjuncts)
     functions, holds, cases, targets = [], [], [], []
     pad = lambda values: "{" + ", ".join(values + ["0"] * (MAX_INPUTS - len(values))) + "}"
     for i, c in enumerate(conjuncts):
@@ -417,10 +428,10 @@ def search(conjuncts, threads, directory, clock=None):
     program = directory / "points"
     try:
         # Without AVX-512: clang 23.1.5 gets some of these functions wrong with it.
-        subprocess.run(["clang", "-O2", "-march=native", "-mno-avx512f", "-pthread", "-w", "-o", program, directory / "points.c"], check=True, timeout=left())
-    except subprocess.TimeoutExpired:
-        return [None] * len(conjuncts)
+        subprocess.run(["clang", "-O2", "-march=native", "-mno-avx512f", "-pthread", "-w", "-o", program, directory / "points.c"], check=True, preexec_fn=limited(clock))
     except subprocess.CalledProcessError as error:
+        if clock and clock.ran_out():
+            return [None] * len(conjuncts)
         raise BuildError(f"the search does not build: {error}") from error
     # The C has to compute what Expr does, or what it finds means nothing.
     lines = "".join(
@@ -439,9 +450,11 @@ def search(conjuncts, threads, directory, clock=None):
         raise BuildError(f"the loops of conjuncts {' '.join(wrong)} miss inputs that they should find")
     hits = [None] * len(conjuncts)
     try:
-        out = subprocess.run([program], capture_output=True, check=True, timeout=left()).stdout
-    except subprocess.TimeoutExpired as error:
-        out = error.stdout or b""
+        out = subprocess.run([program], capture_output=True, check=True, preexec_fn=limited(clock)).stdout
+    except subprocess.CalledProcessError as error:
+        if error.returncode != -signal.SIGXCPU:
+            raise
+        out = error.stdout
     for line in out.decode().split("\n")[:-1]:  # one for each that was searched to the end
         index, *found = line.split()
         hits[int(index)] = sorted({tuple(int(h, 16) << 64 | int(l, 16) for h, l in (v.split(":") for v in tuple_.split(","))) for tuple_ in found})
@@ -592,7 +605,7 @@ def main(argv=None):
     parser.add_argument("--bits", type=int, default=32, metavar="N", help="search numbers of up to N bits, and down to -2^N, for a conjunct of one input (default: %(default)s)")
     parser.add_argument("--multi-bits", type=int, default=26, metavar="N", help="as --bits, for all inputs of a conjunct of several together (default: %(default)s)")
     parser.add_argument("--multi", action="store_true", help="also presume through conjuncts of several inputs")
-    parser.add_argument("--stop-after", type=float, metavar="S", help="look at branches and search for S seconds at most; what is not done then stays two-way")
+    parser.add_argument("--stop-after", type=float, metavar="S", help="look at branches and search for S seconds of processor time at most, of all threads together; what is not done then stays two-way")
     parser.add_argument("--callee-patience", type=float, metavar="S", help="as for resolve")
     parser.add_argument("--jobs", type=int, default=1)
     parser.add_argument("-o", "--output", type=Path)

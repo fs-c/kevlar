@@ -89,7 +89,7 @@ class Summaries:
         if self.asking or self.patience is None:  # those that a callee calls count as part of it
             return ask()
         outer, self.asking = self.clock, True
-        self.clock = Clock(self.patience, outer, work=True)
+        self.clock = Clock(self.patience, outer)
         try:
             return ask()
         except OutOfTime:

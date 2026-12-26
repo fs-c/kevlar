@@ -7,9 +7,9 @@ import contextlib
 import random
 
 from capstone import x86_const as cx
-from triton import AST_NODE, ARCH, CPUSIZE, EXCEPTION, MODE, SOLVER, SOLVER_STATE, SYMBOLIC, Instruction, MemoryAccess, TritonContext
+from triton import AST_NODE, CPUSIZE, EXCEPTION, MODE, SOLVER_STATE, SYMBOLIC, Instruction, MemoryAccess
 
-from . import predicates
+from . import predicates, solver
 from .image import byte_range, is_chunk_call
 
 MAX_TARGETS = 8
@@ -84,13 +84,11 @@ class Machine:
         self.byte_of = {}  # variable that such a read gave: (which of loads_from, which byte)
         self.at = None  # what address() found last, as in loads_from without the address
         self.returned = {}  # variable that a call left in rax: the stack offset it was called at
-        self.ctx = TritonContext(ARCH.X86_64)
+        self.ctx = solver.context()
         # Without SYMBOLIZE_INDEX_ROTATION, Triton rotates (in rol, ror, rcl, rcr, shld and shrd)
         # by the count it has concretely, even where the count is unknown.
         for mode in (MODE.CONSTANT_FOLDING, MODE.AST_OPTIMIZATIONS, MODE.ONLY_ON_SYMBOLIZED, MODE.SYMBOLIZE_INDEX_ROTATION):
             self.ctx.setMode(mode, True)
-        self.ctx.setSolver(SOLVER.BITWUZLA)
-        self.ctx.setSolverTimeout(timeout)
         self.random = random.Random(1)
         self.known = set()  # stack bytes that were written or given a symbol
         self.havocked = collections.Counter()
@@ -112,6 +110,10 @@ class Machine:
         self.framed = facts is not None and facts.rsp is not None
         if facts:
             self.assume(facts)
+
+    def ask(self, query):
+        """(the model, the SOLVER_STATE) for a query. Not with what is known of the path: see query()."""
+        return solver.ask(self.ctx, query, self.timeout)
 
     def require(self, node, value):
         """Adds to the path that a 64-bit node has a value: where control went next on it."""
@@ -805,7 +807,7 @@ class Machine:
         whole = ast.concat([variables[v] for _, _, v in reversed(places)])
         if whole.evaluate() != node.evaluate():
             return None
-        _, state, _ = self.ctx.getModel(ast.distinct(node, whole), True)
+        _, state = self.ask(ast.distinct(node, whole))
         return self.loads_from[number] if state == SOLVER_STATE.UNSAT else None
 
     @contextlib.contextmanager
@@ -847,13 +849,13 @@ class Machine:
         while len(found) <= most:
             others = [ast.distinct(node, ast.bv(v, node.getBitvectorSize())) for v in found]
             query = [*path, *others, ast.equal(node, node)]
-            model, state, _ = self.ctx.getModel(ast.land(query) if len(query) > 1 else query[0], True)
+            model, state = self.ask(ast.land(query) if len(query) > 1 else query[0])
             if state == SOLVER_STATE.UNSAT:
                 return found
             if state != SOLVER_STATE.SAT:
                 # One condition of the path, as that a loop left, can be enough, and allows more
                 # at most; what the rest says of other values can be too much for the solver.
-                if any(self.ctx.getModel(ast.land([condition, *others]), True)[1] == SOLVER_STATE.UNSAT for condition in path if others):
+                if any(self.ask(ast.land([condition, *others]))[1] == SOLVER_STATE.UNSAT for condition in path if others):
                     return found
                 return None
             for number, value in model.items():
@@ -944,7 +946,7 @@ class Machine:
         while len(found) < MAX_TARGETS:
             others = [ast.distinct(node, ast.bv(t + self.image.base, 64)) for t in found]
             query = ast.land([ast.equal(ast.bvtrue(), ast.bvtrue()), *others]) if others else ast.equal(node, node)
-            model, state, _ = self.ctx.getModel(ast.land([*path, query]) if path else query, True)
+            model, state = self.ask(ast.land([*path, query]) if path else query)
             if state == SOLVER_STATE.UNSAT:
                 return found, "proven"
             if state != SOLVER_STATE.SAT:
@@ -971,7 +973,7 @@ class Machine:
         ast = self.ctx.getAstContext()
         if not node.isSymbolized():
             return node.evaluate() != target + self.image.base
-        return self.ctx.getModel(self.query(ast.equal(node, ast.bv(target + self.image.base, 64))), True)[1] == SOLVER_STATE.UNSAT
+        return self.ask(self.query(ast.equal(node, ast.bv(target + self.image.base, 64))))[1] == SOLVER_STATE.UNSAT
 
 
 class Facts(collections.namedtuple("Facts", "registers rsp stack kept pointers", defaults=((), ()))):

@@ -3,6 +3,10 @@ gets wrong with wrong(WHY): that is strict, so that fixing it says so here."""
 
 import collections
 import json
+import os
+import subprocess
+import sys
+import time
 
 import pefile
 import pytest
@@ -706,23 +710,48 @@ data: .byte 0x06, 0x06, 0x06, 0x06"""))
     assert p.runs_as_lifted("f", arguments=lambda rng: {"rcx": 2}) == ([], 6)
 
 
-def test_a_clock_for_work_does_not_count_what_others_do(monkeypatch):
+def test_a_clock_counts_processor_time(monkeypatch):
     from deobf import resolver
 
-    now = {"wall": 100.0, "work": 5.0, "process": 1}
-    monkeypatch.setattr(resolver.time, "time", lambda: now["wall"])
+    now = {"work": 5.0, "process": 1}
     monkeypatch.setattr(resolver, "worked", lambda: now["work"])
     monkeypatch.setattr(resolver.os, "getpid", lambda: now["process"])
-    wall, work = Clock(10), Clock(10, work=True)
-    both = Clock(10, outer=wall, work=True)  # as of a callee, with resolve --stop-after
-    now.update(wall=200.0, work=6.0)  # it waited for the processor
-    assert (wall.ran_out(), work.ran_out(), both.ran_out()) == (True, False, True)
-    now.update(process=2, work=9.0)  # in a fork, that starts at 0
-    assert not work.ran_out()
-    now.update(work=11.0)
-    assert work.ran_out()
-    now.update(process=1, work=16.0)
-    assert work.ran_out() and not Clock(work=True).ran_out()
+    clock, short = Clock(10), Clock(2)
+    inner = Clock(10, outer=short)  # as of a callee, with resolve --stop-after
+    now.update(work=8.0)
+    assert (clock.left(), short.ran_out(), inner.ran_out()) == (7.0, True, True)
+    now.update(process=2, work=6.0)  # in a fork, that starts at 0, after 3 seconds before it
+    assert clock.left() == 1.0
+    now.update(work=7.5)
+    assert clock.ran_out() and not Clock().ran_out()
+    clock = Clock()
+    clock.stop()
+    assert clock.ran_out()
+
+
+def test_the_solver_gets_its_time_on_a_busy_machine():
+    """Its limit is of processor time: while others have the processor, it runs on."""
+    from triton import SOLVER_STATE
+
+    from deobf import solver
+
+    others = [subprocess.Popen(["taskset", "-c", str(min(os.sched_getaffinity(0))), sys.executable, "-c", "while True: pass"]) for _ in range(3)]
+    mine = os.sched_getaffinity(0)
+    try:
+        os.sched_setaffinity(0, {min(mine)})
+        ctx = solver.context()
+        ast = ctx.getAstContext()
+        x, y = (ast.variable(ctx.newSymbolicVariable(64)) for _ in range(2))
+        small = lambda v: ast.land([ast.bvugt(v, ast.bv(3, 64)), ast.bvult(v, ast.bv(1 << 33, 64))])
+        began, clock = time.thread_time(), time.monotonic()
+        _, state = solver.ask(ctx, ast.land([ast.equal(ast.bvmul(x, y), ast.bv(0x3FFFFFFA8000001B, 64)), small(x), small(y)]), 300)
+        took, waited = time.thread_time() - began, time.monotonic() - clock
+    finally:
+        os.sched_setaffinity(0, mine)
+        for other in others:
+            other.kill()
+            other.wait()
+    assert state not in (SOLVER_STATE.SAT, SOLVER_STATE.UNSAT) and 0.29 < took < 0.6 and waited > took * 1.5
 
 
 def test_work_counts_that_of_processes_it_waited_for():

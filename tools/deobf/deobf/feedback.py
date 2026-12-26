@@ -403,7 +403,7 @@ def main(argv=None):
     parser.add_argument("--ran", type=Path, action="append", default=[], metavar="RUN", help="also take the targets that a run went to: a file of trace, or the output of a KEVLAR run with --record; repeatable")
     parser.add_argument("--try", dest="tries", type=int, metavar="N", help="also take the targets that open jumps go to in N runs of what is before them, from made-up registers: some may never be taken")
     parser.add_argument("--rounds", type=int, default=10, help="of lifting and going on, at most (10)")
-    parser.add_argument("--stop-after", type=float, metavar="S", help="let resolve go on for S seconds at most each time")
+    parser.add_argument("--stop-after", type=float, metavar="S", help="let resolve go on for S seconds of processor time at most each time")
     parser.add_argument("--callee-patience", type=float, metavar="S", help="as for resolve")
     parser.add_argument("--jobs", type=int, default=1)
     parser.add_argument("-o", "--output", type=Path, required=True)

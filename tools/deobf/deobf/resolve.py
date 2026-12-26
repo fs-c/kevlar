@@ -54,21 +54,20 @@ import os
 import signal
 import sys
 import threading
-import time
 
 import pefile
 
 from . import analysis
 from .conditions import proven
 from .image import Image
-from .resolver import DONE, LATE, Resolver, explore_all
+from .resolver import DONE, LATE, Clock, Resolver, explore_all
 
 
 @contextlib.contextmanager
 def stopped_by_interrupt(resolver):
     """Ctrl-C ends the search in time to write what it found; a second one ends the program."""
     def stop(*_):
-        resolver.clock.stop_at = 0
+        resolver.clock.stop()
         signal.signal(signal.SIGINT, before)
         print("stopping: again to leave without writing what was found", file=sys.stderr, flush=True)
 
@@ -93,9 +92,9 @@ def main(argv=None):
     parser.add_argument("--exact", action="store_true", help="look again with exact products at what can go more than one way: slow, drops ways that do not exist")
     parser.add_argument("--conditions", action="store_true", help="find what decides between the two targets of a jump, for lift: slow")
     parser.add_argument("--quiet", action="store_true", help="only the totals, no line for each jump and call")
-    parser.add_argument("--timeout", type=int, default=500, metavar="MS", help="for each question to the solver (500)")
+    parser.add_argument("--timeout", type=int, default=500, metavar="MS", help="of processor time for each question to the solver (500)")
     parser.add_argument("--limit", type=int, default=0, metavar="N", help="stop after N blocks")
-    parser.add_argument("--stop-after", type=float, metavar="S", help="stop looking at an entry after S seconds by the clock on the wall, and keep what was found until then")
+    parser.add_argument("--stop-after", type=float, metavar="S", help="stop looking at an entry after S seconds of processor time, and keep what was found until then")
     parser.add_argument("--from", dest="start", metavar="FILE", help="go on from a file of --json that is not complete")
     parser.add_argument("--patience", type=float, metavar="S", help="follow no more targets that only some ways into a jump prove (partial) after S seconds of processor time from an entry")
     parser.add_argument("--callee-patience", type=float, metavar="S", help="look at what a callee does for S seconds of processor time at most; then take it to follow the calling convention, which lift checks")
@@ -126,7 +125,7 @@ def main(argv=None):
             return 2
         resolver.presume = presume or resolver.presume
         resolver.limit, resolver.patience, resolver.callee_patience = args.limit, options.pop("patience"), options.pop("callee_patience")
-        resolver.clock.stop_at = time.time() + args.stop_after if args.stop_after else None
+        resolver.clock = Clock(args.stop_after)
         with stopped_by_interrupt(resolver):
             resolver.go_on({}, args.jobs) if args.start else resolver.explore(entries)
             resolver.finish(**options, jobs=args.jobs)

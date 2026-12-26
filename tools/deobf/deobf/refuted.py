@@ -6,18 +6,18 @@ the rest. It is asked for values of the inputs for which the two differ, and wha
 those who ask: a mistake here can only leave a condition as it is.
 """
 
-from triton import ARCH, SOLVER, SOLVER_STATE, TritonContext
+from triton import SOLVER_STATE
 
-TIMEOUT = 1000  # ms for each question
+from . import solver
+
+TIMEOUT = 1000  # ms of processor time for each question
 MOST = 200  # operations of what is asked about
 KERNEL_STACK = 0xFFFFF80000000008  # as Expressions.drawn_from() has the addresses of a stack: up to 2^44 above, and as aligned
 
 
 class Question:
     def __init__(self, expressions):
-        self.expressions, self.ctx = expressions, TritonContext(ARCH.X86_64)
-        self.ctx.setSolver(SOLVER.BITWUZLA)
-        self.ctx.setSolverTimeout(TIMEOUT)
+        self.expressions, self.ctx = expressions, solver.context()
         self.ast, self.nodes, self.variables, self.limits = self.ctx.getAstContext(), {}, {}, []
 
     def input(self, v, on_stack):
@@ -104,7 +104,7 @@ def counterexample(expressions, x, seems, matches, stack):
     ast, top = question.ast, expressions.width_of(x) - 1
     is_set = ast.equal(ast.extract(top, top, question.nodes[x]) if top else question.nodes[x], ast.bv(1, 1))
     differ = ast.lxor([is_set, seems(question)])
-    model, state, _ = question.ctx.getModel(ast.land([differ, *question.limits]) if question.limits else differ, True)
+    model, state = solver.ask(question.ctx, ast.land([differ, *question.limits]) if question.limits else differ, TIMEOUT)
     if state != SOLVER_STATE.SAT:
         return None
     return {**dict.fromkeys(inputs, 0), **{question.variables[k]: value.getValue() for k, value in model.items()}}

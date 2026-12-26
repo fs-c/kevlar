@@ -149,7 +149,7 @@ code that no call leads to. `--jobs N` explores from N entries at once, in separ
 through much of a large function, each stub to the next, and what is not known at one is not known
 at those behind it: `--patience S` ends that after S seconds of work from an entry.
 
-Some functions take hours. `--stop-after S` ends the search from an entry after S seconds, as Ctrl-C
+Some functions take hours. `--stop-after S` ends the search from an entry after S seconds of processor time, as Ctrl-C
 does at any time; `--json` then has what was found until there, with `out of time` for what was not
 looked at, and `--from FILE` goes on from it. Often the time goes into one callee that calls much
 protected code, to prove what it keeps: 0x24d8 did not get past 91 blocks in many minutes because of
@@ -158,11 +158,11 @@ convention, like a call to a place that is not known (see What callees give back
 97 blocks after a minute. The file lists these callees under `"given_up"`, for `lift`, which checks after
 each call of one what that rests on, and for `read`.
 
-Seconds are of two kinds. `--stop-after` is about how long to wait, so it goes by the clock on the wall.
-`--patience`, `--callee-patience` and `trace --seconds` are about how much work something is worth, so they count
-processor time: else a busy machine would give up more, and what is found would depend on what else runs,
-also later, as `read` remembers the callees that it gave up. The solver's own limits (`--timeout`) are of the
-first kind, as Z3 has them.
+All limits are of processor time, also those of the solver (`--timeout`): by the clock on the wall, a busy machine
+would give up more, and what is found would depend on what else runs, also later, as much of it is kept.
+With `--jobs`, each process counts what it does, and what was done before it began. To stop at some time by the
+clock, use `timeout -s INT 600 python -m deobf resolve ...`: `resolve` then writes what it has, as with Ctrl-C;
+other commands end without.
 
 | Status                      | Meaning                                                          |
 | --------------------------- | ---------------------------------------------------------------- |
@@ -397,7 +397,7 @@ by default 26): every value of the inputs of a byte or less, and the bits left s
 between the wider ones, so two registers get `|x|, |y| < 2^13`. For 0x7e940 that takes an hour
 in 16 threads; `--bits 24 --multi-bits 24` takes 25 seconds.
 
-`--stop-after S` ends it: what was not searched by then stays two-way, and the output says how much
+`--stop-after S` ends it after S seconds of processor time, of all threads together: what was not searched by then stays two-way, and the output says how much
 that is. The shortest conjuncts are searched first. `--callee-patience S` is for callees that take
 long to look at, as for `resolve`; one can keep `points` busy for hours before it searches anything.
 

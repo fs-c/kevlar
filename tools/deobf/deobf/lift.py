@@ -518,7 +518,7 @@ class Frame:
         if key not in PROVEN_CONSTANT:
             value = node.evaluate()
             ast = machine.ctx.getAstContext()
-            _, state, _ = machine.ctx.getModel(ast.distinct(node, ast.bv(value, 64)), True)
+            _, state = machine.ask(ast.distinct(node, ast.bv(value, 64)))
             PROVEN_CONSTANT[key] = value if state == SOLVER_STATE.UNSAT else None
         return PROVEN_CONSTANT[key]
 

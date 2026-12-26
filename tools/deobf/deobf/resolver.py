@@ -27,7 +27,7 @@ MAX_SOLVED_AGAIN = 16  # the same, for a loop that went round more often once: i
 MAX_ROUNDS = 8  # of finding Facts and looking again with them
 HOME = 0x28  # from rsp at the entry to the arguments on the stack
 PATIENT_TIMEOUT = 5000  # ms, to show that a jump has no more targets than those found
-LAST_TIMEOUT = 20000  # ms, for the same where a run showed only one target: on a busy machine, PATIENT_TIMEOUT is too short for some, and this is done once
+LAST_TIMEOUT = 20000  # ms, for the same where a run showed only one target: this is done once
 MAX_PATIENT = 4  # ways into a block that get as long
 EXACT_TIMEOUT = 10000  # ms, for each side of a branch with exact products
 
@@ -48,25 +48,30 @@ def worked():
 class Clock:
     """When to stop, for a Resolver and those that look at callees for it.
 
-    Seconds are of two kinds. How long to wait for an answer is about the clock on the wall. How much work something is
-    worth is about processor time: on a busy machine the work would else be given up sooner, and what is
-    found would depend on what else runs.
+    Seconds are of processor time: by the clock on the wall, a busy machine would give up more, and what is
+    found would depend on what else runs. With several processes, each counts what it does, and what was done before it began.
     """
 
-    def __init__(self, seconds=None, outer=None, work=False):
-        """outer: another Clock, which stops this one too. work: whether the seconds are of processor time."""
-        self.stop_at, self.outer = time.time() + seconds if seconds and not work else None, outer
-        self.work = seconds if work else None
-        self.began = worked(), os.getpid()
+    def __init__(self, seconds=None, outer=None):
+        """outer: another Clock, which stops this one too."""
+        self.seconds, self.outer = seconds or None, outer
+        self.began, self.process, self.before, self.used = worked(), os.getpid(), 0, 0
+
+    def left(self):
+        """The seconds that are left, or None where there is no limit."""
+        if self.process != os.getpid():  # a fork starts at 0
+            self.began, self.process, self.before = 0, os.getpid(), self.used
+        self.used = self.before + worked() - self.began
+        found = [self.seconds - self.used] if self.seconds is not None else []
+        if self.outer is not None and (outer := self.outer.left()) is not None:
+            found.append(outer)
+        return min(found, default=None)
+
+    def stop(self):
+        self.seconds = -1
 
     def ran_out(self):
-        if self.stop_at is not None and time.time() > self.stop_at:
-            return True
-        if self.work is not None:
-            began, process = self.began
-            if worked() - (began if process == os.getpid() else 0) > self.work:  # a fork starts at 0
-                return True
-        return self.outer is not None and self.outer.ran_out()
+        return (left := self.left()) is not None and left < 0
 
     def check(self):
         if self.ran_out():
@@ -284,10 +289,8 @@ class Resolver:
         the solver takes most of the time, and jumps that stay open are looked at in each round."""
         key = self.depends_on(path, index, free)
         if key not in self.ran:
-            self.open_for, began, worked = set(), time.monotonic(), time.process_time()
+            self.open_for = set()
             self.ran[key] = self.run_afresh(path, index, free)
-            if time.process_time() - worked < (time.monotonic() - began) / 2:
-                self.open_for.add("busy")  # the machine was: the solver, whose time is that of a clock, got less than it should
             self.hints[key] = self.open_for
         targets, status = self.ran[key]
         return list(targets), status
@@ -313,15 +316,13 @@ class Resolver:
 
         machine, node = run("all")
         targets, status = machine.targets(node)
-        if status == "solver gave up":
-            self.open_for.add("gave up")
         settled, abstract = ("proven", "import", "not code"), "all"
         if status not in settled:
             first = targets, status
             exact, node = run("none")
             tried = exact.targets(node)
-            if tried[1] == "solver gave up":
-                self.open_for.update({"gave up"} | ({"time"} if tried[0] else set()))
+            if tried[1] == "solver gave up" and tried[0]:
+                self.open_for.add("time")
             if exact.from_elements(node):
                 self.open_for.add("table")
             if tried[1] == "depends on unknown values":
@@ -333,8 +334,6 @@ class Resolver:
                 for abstract in ("none", "hashes", "bits") if machine.hidden else ("none", "hashes"):
                     machine, node = run(abstract)
                     targets, status = tried if abstract == "none" else machine.targets(node)
-                    if status == "solver gave up":
-                        self.open_for.add("gave up")
                     if status in settled:
                         break
                 else:
@@ -834,7 +833,7 @@ class Resolver:
                 return None
             ast = machine.ctx.getAstContext()
             again = ast.equal(rip, ast.bv(self.image.base + loop, 64))
-            states = [machine.ctx.getModel(machine.query(side), True)[1] for side in (ast.lnot(again), again)]
+            states = [machine.ask(machine.query(side))[1] for side in (ast.lnot(again), again)]
             if any(state not in (SOLVER_STATE.SAT, SOLVER_STATE.UNSAT) for state in states):
                 return None
             leaves, goes_round = (state == SOLVER_STATE.SAT for state in states)
@@ -877,7 +876,7 @@ class Resolver:
         values = [ast.bv(self.image.base + t, 64) for t in targets]
         query = ast.land([again, ast.lor([ast.equal(now, v) for v in values]) if len(values) > 1 else ast.equal(now, values[0]),
                           *[ast.distinct(later, v) for v in values]])
-        _, state, _ = machine.ctx.getModel(query, True)
+        _, state = machine.ask(query)
         return state == SOLVER_STATE.UNSAT
 
     def loop_summary(self, leader):
@@ -918,7 +917,7 @@ class Resolver:
                     value = lambda r: combine(ast, op, r[a], r[b])
                     if value(after).evaluate() != value(before).evaluate():
                         continue  # not for the values that the registers have here
-                    _, state, _ = machine.ctx.getModel(ast.distinct(value(after), value(before)), True)
+                    _, state = machine.ask(ast.distinct(value(after), value(before)))
                     if state == SOLVER_STATE.UNSAT:
                         kept.append((op, a, b))
         self.summaries_of_loops[leader] = (tuple(written), tuple(kept), self.writes_memory(leader))
@@ -935,7 +934,7 @@ class Resolver:
         ast = machine.ctx.getAstContext()
         loop = ast.bv(self.image.base + leader, 64)
         # What the rest of the path says is not needed: without it more is possible, at most.
-        solve = lambda side: machine.ctx.getModel(ast.land([ast.equal(ast.bvtrue(), ast.bvtrue()), *machine.related(rip), side]), True)[1]
+        solve = lambda side: machine.ask(ast.land([ast.equal(ast.bvtrue(), ast.bvtrue()), *machine.related(rip), side]))[1]
         possible, solved = False, 0  # whether some state is known to take the path so far
         # What the passes were proved to do. It follows from the path, and would only make the
         # queries here longer, but later ones, of where a jump goes, are solved faster with it.
@@ -993,7 +992,7 @@ class Resolver:
         path proves to be one of the values kept, 0, or a register before it, is that."""
         written = summary[0]
         ast = machine.ctx.getAstContext()
-        model, state, _ = machine.ctx.getModel(machine.query(ast.equal(ast.bvtrue(), ast.bvtrue())), True)
+        model, state = machine.ask(machine.query(ast.equal(ast.bvtrue(), ast.bvtrue())))
         if state != SOLVER_STATE.SAT:
             return
         with machine.trying_values():
@@ -1013,7 +1012,7 @@ class Resolver:
                         break
                 candidates.append(node)
         for name, (node, candidate) in found.items():
-            _, state, _ = machine.ctx.getModel(machine.query(ast.distinct(node, candidate)), True)
+            _, state = machine.ask(machine.query(ast.distinct(node, candidate)))
             if state == SOLVER_STATE.UNSAT:
                 reg = getattr(machine.ctx.registers, name)
                 machine.ctx.setConcreteRegisterValue(reg, candidate.evaluate())
@@ -1052,7 +1051,7 @@ class Resolver:
         for entry in entries:
             self.add(None, entry)
         pending, rounds, self.new_code = {point for point, (_, status) in self.results.items() if status == LATE}, 0, False
-        self.following = Clock(self.patience, work=True)
+        self.following = Clock(self.patience)
         while True:
             while self.queue and not (self.limit and len(self.blocks) >= self.limit):
                 leader = self.queue.popleft()
@@ -1594,7 +1593,7 @@ class Resolver:
         the solver cannot rule out with exact products. It mostly times out with them, so this
         is only tried once the code was explored."""
         machine, node = self.run_once([leader], "none")
-        machine.ctx.setSolverTimeout(EXACT_TIMEOUT)
+        machine.timeout = EXACT_TIMEOUT
         if leader in self.sides:
             options = self.sides[leader]
         else:

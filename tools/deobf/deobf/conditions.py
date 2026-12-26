@@ -24,7 +24,7 @@ def condition(resolver, leader):
         (insn.rva, value, test, test_node(machine.ctx, value, test)) for value, test in machine.tested_values(insn)
     )
     machine, node = resolver.run_once([leader], "all", observe=observe)
-    machine.ctx.setSolverTimeout(CONDITION_TIMEOUT)
+    machine.timeout = CONDITION_TIMEOUT
     ast = machine.ctx.getAstContext()
     first, second = resolver.jump_results()[leader][0]
     goes_first = ast.equal(node, ast.bv(first + resolver.image.base, 64))
@@ -33,7 +33,7 @@ def condition(resolver, leader):
     variables = list(machine.ctx.getSymbolicVariables().values())
     samples = []
     for side in (goes_first, ast.lnot(goes_first)):
-        model, state, _ = machine.ctx.getModel(side, True)
+        model, state = machine.ask(side)
         if state != SOLVER_STATE.SAT:
             return None
         samples.append({v.getId(): model[v.getId()].getValue() if v.getId() in model else 0 for v in variables})
@@ -58,7 +58,7 @@ def condition(resolver, leader):
             if not expected:
                 continue
             differs = ast.lnot(ast.iff(passes, ast.equal(node, ast.bv(then + resolver.image.base, 64))))
-            if machine.ctx.getModel(differs, True)[1] == SOLVER_STATE.UNSAT:
+            if machine.ask(differs)[1] == SOLVER_STATE.UNSAT:
                 return {"after": rva, "value": value, "test": test, "then": then, "else": other}
     return None
 
