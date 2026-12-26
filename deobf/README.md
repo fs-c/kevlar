@@ -554,7 +554,7 @@ such jumps of 5,849 blocks, that took 23 minutes with 8 processes on a busy mach
 of 86 blocks it is less than a minute. Where `--stop-after` ends it, what was found until then is kept.
 
 ```sh
-kevlar --config scenario.conf --record "0x958c 0xffffff0" --fresh --out run driver.sys  # to its end: nothing is at 0xffffff0
+kevlar --config scenario.conf --record "0x958c 0xffffff0" --out run driver.sys  # to its end: nothing is at 0xffffff0
 mise exec -- python -m deobf feedback --ran run --stop-after 300 -o more.json driver.sys jumps.json 0x958c
 ```
 
@@ -673,7 +673,7 @@ saw. Those are the values that the driver really has, along the few ways that it
 
 ```sh
 python3 -m deobf check-jumps probes jumps.json -o probes.conf
-kevlar --config probes.conf --json --fresh --out run driver.sys
+kevlar --config probes.conf --json --out run driver.sys
 python3 -m deobf check-jumps compare jumps.json run
 ```
 
@@ -1008,7 +1008,7 @@ file's name in the run:
 ```sh
 F="driver.sys jumps.json 0x4590"
 mise exec -- python -m deobf check-read $F --places driver.sys > places
-eval "kevlar --config scenario.conf --fresh --out run $(tr '\n' ' ' < places) driver.sys"
+eval "kevlar --config scenario.conf --out run $(tr '\n' ' ' < places) driver.sys"
 mise exec -- python -m deobf check-read $F --recorded run --runs 300
 ```
 

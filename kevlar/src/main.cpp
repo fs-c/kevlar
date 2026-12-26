@@ -72,13 +72,9 @@ static void OnStopSignal(int Signal) {
 }
 
 static bool OpenLogs(const std::string& Directory, bool Json) {
-    std::error_code Error;
-    fs::create_directories(Directory, Error);
     if (!Logger::OpenFile(Directory + "/kevlar.log") || !Logger::OpenThreadFiles(Directory + "/threads") ||
-        (Json && !Events::Open(Directory + "/events.jsonl"))) {
-        fprintf(stderr, "Cannot write to %s\n", Directory.c_str());
+        (Json && !Events::Open(Directory + "/events.jsonl")))
         return false;
-    }
     Logger::MarkThreadStart("main");
     return true;
 }
@@ -286,23 +282,22 @@ static int ExitCodeOf(const Options& Options, const Summary::Result& Result) {
 
 [[noreturn]] static void Run(const Options& Options) {
     std::string Error;
-    auto OutputDirectory = OutputFolder::Prepare(Options, Error);
+    auto [OutputDirectory, Prepared] = OutputFolder::Prepare(Options, Error);
     if (OutputDirectory.empty()) {
         fprintf(stderr, "%s\n", Error.c_str());
         _exit(kExitSetupFailed);
     }
-    if (!OpenLogs(OutputDirectory, Options.Json)) _exit(kExitSetupFailed);
-    Summary::Prepare(Options, OutputDirectory);
+    if (!Summary::Begin(Options, OutputDirectory, Prepared) || !OpenLogs(OutputDirectory, Options.Json)) {
+        fprintf(stderr, "Cannot write to %s: %s\n", OutputDirectory.c_str(), strerror(errno));
+        _exit(kExitSetupFailed);
+    }
     for (int Signal : { SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGABRT }) std::signal(Signal, OnCrash);
     for (int Signal : { SIGINT, SIGTERM }) std::signal(Signal, OnStopSignal);
     std::signal(SIGXFSZ, SIG_IGN); // a write that fails is reported
     ApplyEngineOptions(Options, OutputDirectory);
 
     std::vector<Scenario::Step> Scenario;
-    if (!ReadScenario(Options.ScenarioPath, Scenario) || !PrepareGuest(Options, OutputDirectory)) {
-        if (!Options.KeepState) OutputFolder::RemoveState(OutputDirectory); // the next start would find it
-        Finish(Options, { .End = "failed" });
-    }
+    if (!ReadScenario(Options.ScenarioPath, Scenario) || !PrepareGuest(Options, OutputDirectory)) Finish(Options, { .End = "failed" });
 
     LoadTime = GuestClock::InterruptTime();
     Events::SetClock(GuestMicroseconds);

@@ -1,5 +1,6 @@
 // The console of programs. It takes text and has no input; for all else, output counts as redirected.
 #include "base/logger.h"
+#include "base/outputs.h"
 #include "base/problems.h"
 #include "user/handlers.h"
 
@@ -19,8 +20,8 @@ static void PrintLine(const User::Process& P, std::string Line) {
     Logger::Log("{WHT}%s| %s{RESET}\n", P.Program->Name.c_str(), Line.c_str());
     std::lock_guard Guard(FileLock);
     if (FilePath.empty()) return;
-    if (!File) File = fopen(FilePath.c_str(), "w");
-    if (!File || fprintf(File, "%s\n", Line.c_str()) < 0 || fflush(File) != 0) Problems::AddOutput(FilePath);
+    if (!File) File = Outputs::Create(FilePath);
+    if (!File || fprintf(File, "%s\n", Line.c_str()) < 0 || fflush(File) != 0) Problems::ReportOutput(FilePath);
 }
 
 void User::Print(const std::string& Text) {

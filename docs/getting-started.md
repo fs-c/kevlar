@@ -11,7 +11,7 @@ build/kevlar --timeout 120 --json --dump-image build/tests/example.sys
 ```
 
 The last line of the log says where the outputs are: `kevlar-out/example.sys`, and `kevlar-out/example.sys-2` after
-the next run. `--out DIR` takes a directory of your choice, a new one for each run.
+the next run. `kevlar-out/latest` leads to the newest. `--out DIR` takes a directory of your choice.
 
 A real driver looks at the kernel and at other drivers, and needs their files. Put these of a Windows 11 24H2 into one
 directory: `ntoskrnl.exe`, `hal.dll`, `ci.dll` and `ntdll.dll` from `C:\Windows\System32`, and `fltMgr.sys` and

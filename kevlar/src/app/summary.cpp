@@ -2,9 +2,9 @@
 
 #include "app/scenario.h"
 #include "app/version.h"
-#include "base/files.h"
 #include "base/json.h"
 #include "base/logger.h"
+#include "base/outputs.h"
 #include "base/problems.h"
 #include "engine/clock.h"
 #include "engine/coverage.h"
@@ -23,23 +23,14 @@
 #include "user/process.h"
 #include "win32/text.h"
 
-#include <algorithm>
-#include <cerrno>
 #include <cstdio>
-#include <cstring>
-#include <fcntl.h>
+#include <ctime>
 #include <map>
-#include <unistd.h>
 #include <vector>
 
 namespace {
 
-// Never destroyed: the handler of a fatal signal reads them.
-auto& Directory = *new std::string;
-auto& Path = *new std::string;
-auto& CrashStart = *new std::string; // the file up to the text of the problem
-
-std::string Made, Driver;
+std::string Directory, Made, Driver;
 double GuestSeconds = 0;
 uint64_t GuestCycles = 0;
 std::string Programs; // empty: none were asked for
@@ -140,13 +131,6 @@ std::map<uint64_t, std::string> EntryPointRoles(const Drivers::Driver& D) {
     return Roles;
 }
 
-// The members of an object, to go on after them.
-std::string Open(const Json::Object& Object) {
-    auto Text = Object.Str();
-    Text.pop_back();
-    return Text;
-}
-
 // Every module whose driver object was made up, as the gap table names only the first.
 void LogMissingModules() {
     auto Missing = ObjectDirectory::MissingModules();
@@ -166,9 +150,8 @@ std::string Summary::DriverEntryJson(const Drivers::Driver* Driver) {
     return Result.Str();
 }
 
-void Summary::Prepare(const Options& Options, const std::string& OutputDirectory) {
+bool Summary::Begin(const Options& Options, const std::string& OutputDirectory, const std::vector<std::string>& Prepared) {
     Directory = OutputDirectory;
-    Path = OutputDirectory + "/summary.json";
     std::vector<std::string> Arguments;
     for (auto& Argument : Options.CommandLine) Arguments.push_back(Json::String(Argument));
     Made = Json::Object()
@@ -178,11 +161,7 @@ void Summary::Prepare(const Options& Options, const std::string& OutputDirectory
                .Add("argv", Json::Array(Arguments))
                .Str();
     Driver = Options.Drivers.empty() ? "" : Options.Drivers.front();
-    Json::Object Crash;
-    Crash.Add("made", Made)
-        .Add("run",
-            Json::Object().Add("driver", Json::String(Driver)).Add("end", Json::String("crashed")).Add("exit_code", Json::Number(kExitCrash)).Str());
-    CrashStart = Open(Crash) + ",\"problems\":[{\"kind\":\"crash\",\"count\":1,\"text\":\"";
+    return Outputs::Begin(Directory, Made, Driver, Prepared);
 }
 
 void Summary::Collect(const Options& Options, int64_t LoadTime) {
@@ -214,24 +193,27 @@ void Summary::Collect(const Options& Options, int64_t LoadTime) {
 }
 
 bool Summary::Write(const Result& Result) {
+    timespec Now; // nothing of the guest writes files anymore
+    clock_gettime(CLOCK_REALTIME, &Now);
     Json::Object Run;
     Run.Add("driver", Json::String(Driver))
         .Add("end", Json::String(Result.End))
         .Add("exit_code", Json::Number(Result.ExitCode))
+        .Add("ended_at", Json::Number((int64_t)Now.tv_sec * 1'000'000'000 + Now.tv_nsec))
         .Add("wall_seconds", Json::Number(Result.Seconds))
         .Add("guest_seconds", Json::Number(GuestSeconds))
         .Add("guest_cycles", Json::Number(GuestCycles));
     if (!Programs.empty()) Run.Add("programs", Programs);
     if (auto Client = Scenario::ClientJson(); !Client.empty()) Run.Add("client", Client);
     Json::Object File;
-    File.Add("made", Made).Add("run", Run.Str()).Add("problems", Problems::Json());
+    File.Add("made", Made)
+        .Add("run", Run.Str())
+        .Add("problems", Problems::Json())
+        .Add("prepared", Outputs::PreparedJson())
+        .Add("files", Outputs::FilesJson());
     if (Guest.Empty()) File.Add("drivers", DriversJson({}, {}));
     else File.Append(Guest).Add("recordings", Record::Json()).Append(Rest);
-    if (WriteWholeFile(Path, File.Str() + "\n")) return true;
-    int Reason = errno;
-    remove(Path.c_str()); // rather none than a part of it
-    errno = Reason;
-    return false;
+    return Outputs::Finish(File.Str() + "\n");
 }
 
 void Summary::Log(const Result& Result) {
@@ -248,12 +230,7 @@ void Summary::Log(const Result& Result) {
 
 void Summary::WriteCrash(int Signal, const char* Handler) {
     // Only async-signal-safe functions here.
-    int File = open(Path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if (File < 0) return;
     char Text[256];
-    int Length =
-        snprintf(Text, sizeof(Text), "KEVLAR crashed (signal %d)%s%s\"}]}\n", Signal, Handler ? " in the handler of " : "", Handler ? Handler : "");
-    (void)!write(File, CrashStart.data(), CrashStart.size());
-    (void)!write(File, Text, std::min<size_t>(Length, sizeof(Text) - 1));
-    close(File);
+    snprintf(Text, sizeof(Text), "KEVLAR crashed (signal %d)%s%s", Signal, Handler ? " in the handler of " : "", Handler ? Handler : "");
+    Outputs::FinishCrashed(Text);
 }

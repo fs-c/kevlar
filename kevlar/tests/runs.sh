@@ -2,6 +2,7 @@
 # Runs of kevlar that end in other ways than by themselves, see kevlar_add_run_test() in CMakeLists.txt. The argument is one
 # of the functions below. From the environment: KEVLAR, PROVENANCE, MODULES, BIN with the test drivers and programs, ROOT with the
 # documents, CMAKE, and OUT, a directory for the outputs.
+: "${OUT:?}"
 
 fail() {
     echo "FAILED: $*" >&2
@@ -21,6 +22,9 @@ expect() {
     esac
 }
 
+# Starts over with no outputs.
+clear() { rm -rf "${OUT:?}"; }
+
 # has FILE PATTERN...: the file has a line for each pattern.
 has() {
     file=$1
@@ -28,20 +32,85 @@ has() {
     for pattern in "$@"; do grep -qe "$pattern" "$file" || fail "$file does not have: $pattern"; done
 }
 
-# What an earlier run left does not pass for the output of one that does not start; other files stay.
-old_outputs() {
-    ours="kevlar.log summary.json events.jsonl console.txt modreads.tsv coverage.json coverage.drcov coverage-b.sys.json
-        coverage-b.sys.drcov record-4100.bin record-4100-2.bin threads/thread7.log image/a.sys image/a.sys.pointers.tsv"
-    others="notes.txt record-copy.bin coverage.txt image/b.sys threads/notes.log"
-    mkdir -p "$OUT/image" "$OUT/threads"
-    for file in $ours $others; do echo old >"$OUT/$file"; done
-    expect 1 "$BIN/no_such_driver.sys"
-    for file in $ours; do
-        if grep -qx old "$OUT/$file" 2>/dev/null; then fail "$file is still there"; fi
+# old FILE...: files that the user made.
+old() {
+    for file in "$@"; do
+        mkdir -p "$(dirname "$OUT/$file")"
+        echo old >"$OUT/$file"
     done
-    for file in $others; do grep -qx old "$OUT/$file" || fail "$file is gone"; done
+}
+
+# still_old FILE...: nothing happened to them.
+still_old() {
+    for file in "$@"; do grep -qx old "$OUT/$file" || fail "$file is gone or was changed"; done
+}
+
+# What an earlier run made does not pass for the output of one that does not start. The user's files stay.
+old_outputs() {
+    others="coverage-final.json image/data image/data.pointers.tsv record-1.bin notes.txt threads/notes.log"
+    expect 0 --json --dump-image --program "$BIN/rounds.exe" --record "rounds.exe+0x1000 rounds.exe!Round 3" "$BIN/basic.sys"
+    ours=$(grep -o '"files":\[[^]]*' "$OUT/summary.json" | cut -d[ -f2 | tr -d '"' | tr , '\n')
+    for file in kevlar.log summary.json events.jsonl coverage.json coverage.drcov record-4100.bin threads/thread1.log threads/thread2.log \
+        image/basic.sys image/basic.sys.pointers.tsv; do
+        echo "$ours" | grep -qx "$file" || fail "summary.json does not list $file"
+        [ -s "$OUT/$file" ] || fail "there is no $file"
+    done
+    [ "$(cd "$OUT" && find . -path ./vfs -prune -o -path ./vreg -prune -o -type f -print | wc -l)" = "$(echo "$ours" | wc -l)" ] || fail "summary.json does not list all files"
+    old $others
+    expect 1 --no-coverage "$BIN/no_such_driver.sys"
+    for file in $ours; do
+        case $file in kevlar.log | summary.json | threads/thread1.log) ;; *) [ ! -e "$OUT/$file" ] || fail "$file is still there" ;; esac
+    done
+    still_old $others
     has "$OUT/summary.json" '"end":"failed","exit_code":1' '"kind":"start","text":"cannot load [^"]*no_such_driver.sys: cannot open it"'
     has "$OUT.log" 'The run ended: failed' '^  start: cannot load .*no_such_driver.sys: cannot open it'
+    ! grep -q basic.sys "$OUT/summary.json" "$OUT/kevlar.log" || fail "outputs of the first run are there"
+}
+
+# In a directory that is not of a run, what is in the way of one stops it, and nothing happens to the rest.
+others_files() {
+    fine="coverage-final.json image/data image/data.pointers.tsv modreads.tsv events.jsonl record-1.bin threads/notes.log"
+    old $fine
+    expect 0 --dump-image "$BIN/basic.sys"
+    still_old $fine
+    for other in kevlar.log summary.json coverage.json threads/thread2.log image/basic.sys vfs/C/a.txt vreg/a; do
+        clear
+        old $other notes.txt
+        expect 1 --dump-image "$BIN/basic.sys"
+        has "$OUT.log" "$(echo "$other" | sed 's/^\(vfs\|vreg\).*/\1/')\. " '--out'
+        still_old $other notes.txt
+        [ "$(find "$OUT" -type f | wc -l)" = 2 ] || fail "the start that was refused has outputs"
+    done
+
+    # Nothing goes to where a link in place of a directory leads to.
+    clear
+    mkdir -p "$OUT/real"
+    ln -s real "$OUT/threads"
+    expect 1 "$BIN/basic.sys"
+    has "$OUT.log" 'would write over them: threads\. '
+    [ -z "$(ls "$OUT/real")" ] || fail "there are files where a link leads to"
+}
+
+# Two runs with one directory at the same time.
+shared() {
+    expect 0 --client "read ready; '$KEVLAR' --modules '$MODULES' --out '$OUT' '$BIN/basic.sys' >&2; echo \"exit code \$?\" >&2" "$BIN/basic.sys"
+    has "$OUT.log" 'Another run of KEVLAR is writing to' '^exit code 1$'
+    has "$OUT/summary.json" '"end":"idle","exit_code":0'
+    expect 0 "$BIN/basic.sys"
+}
+
+# A run that is killed leaves a directory that is known to be of a run, with the files that it made.
+killed() {
+    expect 137 --json --client 'read ready; kill -KILL $PPID' "$BIN/basic.sys"
+    has "$OUT/summary.json" '^{"made":{.*"end":"running","exit_code":null}.*"files":\[.*"events.jsonl".*"threads/thread1.log".*\]}$'
+    old notes.txt
+    expect 0 "$BIN/basic.sys"
+    [ ! -e "$OUT/events.jsonl" ] || fail "an output of the run that was killed is there"
+    still_old notes.txt
+    expect 137 --client 'read ready; kill -KILL $PPID' "$BIN/basic.sys"
+    old vfs/C/mine.txt
+    expect 1 "$BIN/basic.sys"
+    still_old vfs/C/mine.txt
 }
 
 # The first signal ends a run with all its outputs.
@@ -56,12 +125,13 @@ interrupted() {
 # The second one ends it at once. Both are sent while kevlar is stopped, as it could end before the second one otherwise.
 interrupted_twice() {
     expect "130 143" --client 'read ready; for signal in STOP INT TERM CONT; do kill -$signal $PPID; done' "$BIN/basic.sys"
-    [ ! -e "$OUT/summary.json" ] || fail "there is a summary"
+    has "$OUT/summary.json" '"end":"running"'
 }
 
 crashed() {
     expect 3 --client 'read ready; kill -SEGV $PPID; sleep 5' "$BIN/basic.sys"
-    has "$OUT/summary.json" '^{"made":{.*"run":{"driver":"[^"]*basic.sys","end":"crashed","exit_code":3},"problems":\[{"kind":"crash",.*}\]}$'
+    has "$OUT/summary.json" '^{"made":{.*"run":{"driver":"[^"]*basic.sys","end":"crashed","exit_code":3 *},.*"files":\[.*"kevlar.log".*\],"problems":\[{"kind":"crash",.*}\]}$'
+    expect 0 "$BIN/basic.sys"
 }
 
 # A timeout, with a client that still runs, is a problem too.
@@ -91,44 +161,114 @@ problems() {
     has "$OUT/summary.json" '"kind":"client","text":"line 1: read [^"]*Example 4: not open; use open first'
 }
 
-# A run starts with a fresh file system and registry, unless it is told to go on with those that are there.
+# A run starts with a fresh file system and registry, unless it is told to go on with those that are there or the user changed them.
 state() {
-    system32="vfs/C/Windows/System32"
     expect 0 "$BIN/basic.sys" # it creates a file, and checks that it is new
-    [ ! -e "$OUT/$system32/ntdll.dll" ] || fail "the stub for ntdll.dll is in the guest's files"
-    echo mine >"$OUT/vfs/C/mine.txt"
-    cp "$OUT/summary.json" "$OUT.earlier"
-    expect 1 "$BIN/basic.sys"
-    has "$OUT.log" '--keep-state' '--out' '--fresh'
-    cmp -s "$OUT/summary.json" "$OUT.earlier" || fail "the outputs of the earlier run are gone"
-    expect 2 --keep-state "$BIN/basic.sys"
-    has "$OUT/summary.json" '"kind":"driver","text":"DriverEntry of basic.sys returned 0xc0000001 (STATUS_UNSUCCESSFUL)"'
-    has "$OUT/vfs/C/mine.txt" mine
-
-    # Starting afresh leaves what is not of the guest, and what links lead to.
-    mkdir "$OUT/other"
-    echo mine >"$OUT/other/mine.txt"
-    ln -s ../../other "$OUT/vfs/C/link"
-    expect 0 --fresh "$BIN/basic.sys"
-    [ ! -e "$OUT/vfs/C/mine.txt" ] && [ ! -e "$OUT/vfs/C/link" ] || fail "the files of the earlier run are there"
-    rm -rf "$OUT/vfs"
-    ln -s other "$OUT/vfs"
-    expect 0 --fresh "$BIN/basic.sys"
-    [ ! -L "$OUT/vfs" ] || fail "the guest's files are where the link leads to"
-    has "$OUT/other/mine.txt" mine
-    [ "$(ls "$OUT/other")" = mine.txt ] || fail "the guest wrote to where the link leads to"
-
-    # It does not remove a directory that only has the name.
-    rm -f "$OUT"/*.*
-    expect 1 --fresh "$BIN/basic.sys"
-    has "$OUT.log" 'nothing else there is of a run of KEVLAR'
-    has "$OUT/vfs/C/Windows/Temp/basic.txt" 0123456789
-    [ ! -e "$OUT/kevlar.log" ] || fail "the start that was refused has outputs"
-
-    # A start that fails leaves nothing that the next one would trip over.
-    rm -rf "$OUT"
-    expect 1 "$BIN/none.sys"
+    [ ! -e "$OUT/vfs/C/Windows/System32/ntdll.dll" ] || fail "the stub for ntdll.dll is in the guest's files"
     expect 0 "$BIN/basic.sys"
+    expect 2 --keep-state "$BIN/basic.sys"
+    has "$OUT/summary.json" '"kind":"driver","text":"DriverEntry of basic.sys returned 0xc0000001 (STATUS_UNSUCCESSFUL)"' '"prepared":\[\]'
+    expect 0 "$BIN/basic.sys"
+
+    refuse() {
+        cp "$OUT/summary.json" "$OUT.earlier"
+        expect 1 "$BIN/basic.sys"
+        has "$OUT.log" "of the last run there: $1\. " '--keep-state' '--out' '--file' '--seed'
+        cmp -s "$OUT/summary.json" "$OUT.earlier" || fail "the outputs of the earlier run are gone"
+    }
+    old vfs/C/mine.txt vfs/C/Windows/b.txt
+    refuse 'vfs/C/Windows/b.txt, vfs/C/mine.txt'
+    rm "$OUT/vfs/C/Windows/b.txt"
+    echo changed >"$OUT/vfs/C/Windows/Temp/basic.txt"
+    refuse 'vfs/C/Windows/Temp/basic.txt, vfs/C/mine.txt'
+    has "$OUT/vfs/C/Windows/Temp/basic.txt" changed
+    expect 2 --keep-state "$BIN/basic.sys"
+    refuse 'vfs/C/Windows/Temp/basic.txt, vfs/C/mine.txt' # they are still not of a run
+    still_old vfs/C/mine.txt
+
+    clear
+    expect 0 "$BIN/basic.sys"
+    rm "$OUT/vfs/C/Windows/Temp/basic.txt"
+    refuse 'vfs/C/Windows/Temp'
+}
+
+# Nothing is removed or written through links.
+links() {
+    other="$OUT.other"
+    seed="$OUT.seed"
+    rm -rf "$OUT.other" "$OUT.seed"
+    mkdir -p "$other/C" "$other/threads"
+    echo mine >"$other/C/mine.txt"
+    echo mine >"$other/threads/thread1.log"
+    mkdir -p "$OUT/vfs/C"
+    ln -s "$other" "$OUT/vfs/C/link"
+    ln -s "$other" "$OUT/vreg"
+    expect 0 --keep-state "$BIN/basic.sys"
+    sed -i 's/"prepared":\[[^]]*\]/"prepared":[]/' "$OUT/summary.json" # as if the links were of the run
+    mv "$OUT/threads" "$OUT/moved"
+    ln -s "$other/threads" "$OUT/threads"
+    expect 1 "$BIN/basic.sys"
+    has "$other/threads/thread1.log" mine
+    rm "$OUT/threads"
+    expect 0 "$BIN/basic.sys"
+    has "$other/C/mine.txt" mine
+    [ ! -L "$OUT/vreg" ] && [ ! -L "$OUT/vfs/C/link" ] || fail "links of the earlier run are there"
+
+    # A summary.json from elsewhere does not make a run remove what is outside of the directory.
+    echo mine >"$other/a.txt"
+    sed -i 's|"files":\[|"files":["../run_links.other/a.txt","'"$other"'/a.txt",|' "$OUT/summary.json"
+    expect 0 "$BIN/basic.sys"
+    has "$other/a.txt" mine
+
+    # Copies: links that lead to what is copied, and others.
+    clear
+    mkdir -p "$seed/vfs/C/Data"
+    echo seeded >"$seed/vfs/C/Data/a.txt"
+    ln -s a.txt "$seed/vfs/C/Data/near.txt"
+    ln -s "$seed/vfs/C/Data" "$seed/vfs/C/full"
+    ln -s "$other/a.txt" "$seed/vfs/C/Data/far.txt"
+    ln -s "$other" "$seed/vfs/C/far"
+    mkfifo "$seed/vfs/C/pipe"
+    expect 0 --seed "$seed" --file "$seed/vfs/C/Data=C:\\Copy" "$BIN/basic.sys"
+    has "$OUT/vfs/C/full/near.txt" seeded
+    [ "$(readlink "$OUT/vfs/C/full")" = Data ] || fail "a link in the copy leads to the original"
+    [ -L "$OUT/vfs/C/Copy/near.txt" ] || fail "a link is no link in the copy"
+    for file in vfs/C/far vfs/C/Data/far.txt vfs/C/pipe vfs/C/Copy/far.txt; do
+        [ ! -L "$OUT/$file" ] && [ ! -e "$OUT/$file" ] || fail "$file was copied"
+    done
+    has "$OUT/summary.json" '"kind":"request","text":"--seed: [^"]*vfs/C/far leads to something that is not copied' \
+        '"kind":"request","text":"--seed: [^"]*vfs/C/pipe is no file' '"kind":"request","text":"--file: [^"]*Data/far.txt leads to'
+
+    # A copy does not write through a link that is there.
+    mv "$OUT/vfs/C/Data" "$OUT/moved"
+    ln -s "$other" "$OUT/vfs/C/Data"
+    expect 2 --keep-state --seed "$seed" "$BIN/basic.sys"
+    has "$OUT/vfs/C/Data/a.txt" seeded
+    has "$other/a.txt" mine
+    rm -rf "$OUT.other" "$OUT.seed"
+}
+
+# What a run is to read is not what it removes or writes.
+own_inputs() {
+    expect 0 --dump-image "$BIN/basic.sys"
+    refuse() {
+        expect 1 "$@"
+        [ -s "$OUT/image/basic.sys" ] || fail "the start that was refused removed something"
+    }
+    refuse "$OUT/image/basic.sys"
+    has "$OUT.log" 'This run is to read .*/image/basic.sys, and would remove it'
+    refuse --file "$OUT/vfs/C/Windows=C:\\Other" "$BIN/basic.sys"
+    has "$OUT.log" 'This run is to read .*/vfs/C/Windows, and would remove it'
+    refuse --seed "$OUT" "$BIN/basic.sys"
+    has "$OUT.log" '--seed .*: that is what this run writes to'
+    rm -f "$OUT.link"
+    ln -s "$OUT" "$OUT.link"
+    refuse --keep-state --seed "$OUT.link" "$BIN/basic.sys"
+    has "$OUT.log" '--seed .*: that is what this run writes to'
+    refuse --seed "$OUT/threads/.." "$BIN/basic.sys"
+    rm "$OUT.link"
+    expect 1 --keep-state --file "$OUT/vfs=C:\\Deeper" "$BIN/basic.sys"
+    has "$OUT.log" 'cannot copy .*/vfs to .*/vfs/C/Deeper: that is inside of it'
 }
 
 # Without --out, each run has a directory of its own, also when several start at once.
@@ -144,7 +284,9 @@ own_directory() {
     wait
     [ ! -e failed ] || fail "a run failed"
     [ "$(tail -qn 1 [1-6].txt | sort -u | wc -l)" = 6 ] || fail "runs shared a directory"
-    [ "$(ls -d kevlar-out/*/summary.json | wc -l)" = 6 ] || fail "there are not 6 directories with outputs"
+    [ "$(ls -d kevlar-out/basic.sys*/summary.json | wc -l)" = 6 ] || fail "there are not 6 directories with outputs"
+    run 7.txt
+    [ "$(tail -n 1 7.txt)" = "Output is in kevlar-out/$(readlink kevlar-out/latest)" ] || fail "kevlar-out/latest is not the last run"
 }
 
 # Processes and threads without ids do not take those that steps of the scenario use.
@@ -268,7 +410,6 @@ scenarios() {
     has "$OUT/summary.json" '"step":"ioctl [^}]*"out":"33221100"'
     ! grep '^\[scenario .*: status 0x[^0]' "$OUT.log" || fail "a request failed"
 
-    rm -rf "$OUT/vfs" "$OUT/vreg"
     expect 0 --strict --client "sh $OUT/client.sh" "$BIN/example.sys"
     has "$OUT/summary.json" '"step":"ioctl [^}]*"out":"33221100"' '"client":{[^}]*"exit_code":0}'
 }

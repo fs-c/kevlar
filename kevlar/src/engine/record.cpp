@@ -4,6 +4,7 @@
 #include "base/json.h"
 #include "base/logger.h"
 #include "base/numbers.h"
+#include "base/outputs.h"
 #include "base/problems.h"
 #include "base/sha256.h"
 #include "engine/engine.h"
@@ -72,7 +73,7 @@ struct State {
 std::mutex Lock;
 std::map<ThreadContext*, std::vector<State*>> Recordings;
 std::map<const Record::Request*, int> Started; // how many threads each request recorded
-std::deque<Output> Outputs;
+std::deque<Output> Written;
 std::map<std::string, Sha256Digest> Digests; // of files, by path
 
 template <typename T> void Put(State* S, T Value) { fwrite(&Value, sizeof(Value), 1, S->File); }
@@ -246,12 +247,12 @@ void Begin(State* S) {
         size_t Number = 0;
         for (auto Other : Recordings[S->Thread]) Number += Other->Out != nullptr;
         Started[S->Asked]++;
-        S->Out = &Outputs.emplace_back();
+        S->Out = &Written.emplace_back();
         S->Out->Path = Record::Directory + "/record-" + std::to_string(Tid) + (Number ? "-" + std::to_string(Number + 1) : "") + ".bin";
         S->Out->Header = Header;
         S->Out->From = S->Asked->RoutineText;
         S->Out->Until = S->Asked->PlaceText;
-        S->File = fopen(S->Out->Path.c_str(), "wb");
+        S->File = Outputs::Create(S->Out->Path);
         if (!S->File) {
             Problems::ReportOutput(S->Out->Path);
             return;
@@ -382,7 +383,7 @@ void Record::ReportUnfinished() {
 std::string Record::Json() {
     std::lock_guard Guard(Lock);
     std::vector<std::string> Items;
-    for (auto& Out : Outputs) {
+    for (auto& Out : Written) {
         auto& Header = Out.Header;
         Sha256Digest Digest;
         memcpy(Digest.data(), Header.ImageSha256, Digest.size());

@@ -1,5 +1,6 @@
 #include "engine/image_dump.h"
 
+#include "base/outputs.h"
 #include "engine/engine.h"
 #include "engine/memory.h"
 #include "pe/pe_file.h"
@@ -37,13 +38,6 @@ std::string Target(uint64_t Value, const std::map<std::string, std::string>& Mod
     // A function of a module without a file only has its name. What the driver does not import, it asked for at run time.
     auto Module = Modules.find(Name);
     return (Module != Modules.end() ? Module->second : Name.starts_with("Flt") ? "fltMgr.sys" : "ntoskrnl.exe") + "!" + Name;
-}
-
-bool WriteFile(const std::string& Path, const void* Data, size_t Size) {
-    FILE* File = fopen(Path.c_str(), "wb");
-    if (!File) return false;
-    bool Written = fwrite(Data, 1, Size, File) == Size;
-    return fclose(File) == 0 && Written;
 }
 
 }
@@ -97,5 +91,5 @@ bool ImageDump::Write(const PEFile* Driver, const std::string& Name, uint64_t Ba
     std::error_code Error;
     std::filesystem::create_directories(Directory, Error);
     auto Path = Directory + "/" + Name;
-    return WriteFile(Path, Image.data(), Image.size()) && WriteFile(Path + ".pointers.tsv", Pointers.data(), Pointers.size());
+    return Outputs::Write(Path, { (const char*)Image.data(), Image.size() }) && Outputs::Write(Path + ".pointers.tsv", Pointers);
 }

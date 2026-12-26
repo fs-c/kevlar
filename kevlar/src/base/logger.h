@@ -15,7 +15,7 @@ public:
     // See FormatHost() for the supported conversions. Callers supply the newline.
     static void Log(const char* Format, ...);
 
-    // Both replace files left over from an earlier run.
+    // False if that is not possible, also if there is such a file.
     static bool OpenFile(const std::string& Path);
     static bool OpenThreadFiles(const std::string& Directory); // <directory>/threadN.log
 

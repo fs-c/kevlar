@@ -28,14 +28,16 @@ then counted; `--no-fold` turns that off.
 
 ## summary.json
 
-It is there after each run, unless that was ended by a second Ctrl-C. One that KEVLAR did not survive has only the
-first three members, one that could not start only the first four.
+It is there from the start of a run, where `run.end` is `running`. If that is still so later, the run was killed. A
+run that KEVLAR did not survive has only the first five members, one that could not start only the first six.
 
 | Member | Contents |
 | --- | --- |
 | `made` | what the file was made by: KEVLAR's version and commit, and the command line |
 | `run` | how it ended (`end`), the exit code, how long it took, and the outcome of `programs` and of the `client` |
 | `problems` | what did not go as asked for: [below](#problems) |
+| `files` | the outputs. The next run with the same `--out` removes these |
+| `prepared` | what was in `vfs/` and `vreg/` and is not of a run. The next run does not remove it |
 | `drivers` | each driver: its file with SHA-256, base and size, the result of `DriverEntry`, dispatch routines, coverage |
 | `driver_entry`, `dispatch`, `coverage` | the same for the first driver |
 | `threads` | the guest's threads, where they started, and how they ended |
@@ -50,7 +52,7 @@ first three members, one that could not start only the first four.
 | `recordings` | the files of `--record`, of what they are, and whether they are complete |
 
 `run.end` is `idle` (nothing left to run), `exit` (all programs ended), `timeout`, `interrupted`, `failed` (it did not
-start) or `crashed`.
+start), `crashed` or `running`.
 
 ## Problems
 

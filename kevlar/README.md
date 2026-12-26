@@ -45,9 +45,14 @@ Exit codes of programs are in `summary.json`.
 ### Outputs and state
 
 Each run writes to a directory of its own: `kevlar-out/example.sys`, then `kevlar-out/example.sys-2`, or that of
-`--out`. Start with the end of `kevlar.log`, then read `summary.json`. The directory also has the guest's file system
-(`vfs/`) and registry (`vreg/`), which are new for each run. Where there are some already, KEVLAR does not start,
-unless it is told to go on with them (`--keep-state`) or to remove them (`--fresh`).
+`--out`. `kevlar-out/latest` is a link to the newest without `--out`. Start with the end of `kevlar.log`, then read
+`summary.json`.
+
+The directory also has the guest's file system (`vfs/`) and registry (`vreg/`). Each run starts with new ones, and
+removes all that an earlier run left in its `--out`; `--keep-state` goes on with its files and registry instead.
+KEVLAR does not start where that would destroy something of yours: files in `vfs/` or `vreg/` that were changed after
+the run, or, in a directory that is not of a run, files with the names of its outputs. Other files stay as they are. To
+give the guest files of your own, use `--file` or `--seed`.
 
 ## Options
 

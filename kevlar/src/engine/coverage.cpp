@@ -1,8 +1,8 @@
 #include "engine/coverage.h"
 
-#include "base/files.h"
 #include "base/json.h"
 #include "base/logger.h"
+#include "base/outputs.h"
 #include "base/problems.h"
 #include "engine/clock.h"
 #include "engine/engine.h"
@@ -259,7 +259,7 @@ uint64_t CoveredBytes(std::vector<std::pair<uint64_t, uint64_t>> Ranges) {
 // drcov version 2, which Lighthouse and other coverage tools read: a module table and then the
 // blocks as (offset, size, module) records.
 bool WriteDrcov(const std::string& Path, const Image& Of, const std::map<uint64_t, Block>& Blocks) {
-    FILE* File = fopen(Path.c_str(), "wb");
+    FILE* File = Outputs::Create(Path);
     if (!File) return false;
     std::vector<std::pair<uint64_t, Block>> Inside;
     for (auto& [Address, Entry] : Blocks)
@@ -505,8 +505,8 @@ std::string Coverage::Write(
         .Add("frontier", Json::Array(FrontierItems))
         .Add("outside_images", Json::Array(Outside));
     std::string Path = Directory + "/" + Of.File, JsonPath = Path + ".json";
-    if (!WriteWholeFile(JsonPath, Details.Str() + "\n")) Problems::AddOutput(JsonPath);
-    if (!WriteDrcov(Path + ".drcov", Of, Blocks)) Problems::AddOutput(Path + ".drcov");
+    if (!Outputs::Write(JsonPath, Details.Str() + "\n")) Problems::ReportOutput(JsonPath);
+    if (!WriteDrcov(Path + ".drcov", Of, Blocks)) Problems::ReportOutput(Path + ".drcov");
 
     Logger::Log("{CYN}Coverage: %llu of %zu functions, %llu blocks, 0x%llx bytes of %s code, %zu conditional jumps that went "
                 "one way only (%s.json; %s.drcov for Lighthouse){RESET}\n",

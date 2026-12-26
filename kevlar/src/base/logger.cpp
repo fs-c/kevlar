@@ -1,6 +1,7 @@
 #include "base/logger.h"
 
 #include "base/events.h"
+#include "base/outputs.h"
 #include "base/problems.h"
 #include "base/repeat_folder.h"
 
@@ -96,9 +97,10 @@ ThreadLog* ThreadFile(const char* Reason) {
     auto It = S.ThreadFiles.find(Tid);
     if (It == S.ThreadFiles.end()) {
         auto Path = S.ThreadDirectory + "/thread" + std::to_string(S.NextThreadIndex++) + ".log";
-        It = S.ThreadFiles.emplace(Tid, std::make_unique<ThreadLog>(fopen(Path.c_str(), "w"))).first;
+        It = S.ThreadFiles.emplace(Tid, std::make_unique<ThreadLog>(Outputs::Create(Path))).first;
         if (It->second->Output)
             Write(It->second->Output.get(), "=== " + Timestamp() + " thread started: " + Reason + " (host tid " + std::to_string(Tid) + ") ===\n");
+        else Problems::AddOutput(Path);
     }
     return It->second->Output ? It->second.get() : nullptr;
 }
@@ -150,7 +152,7 @@ bool Logger::OpenFile(const std::string& Path) {
     if (!Parent.empty()) std::filesystem::create_directories(Parent, Ec);
     State& S = Shared();
     std::lock_guard Guard(S.Lock);
-    S.Main.reset(fopen(Path.c_str(), "w"));
+    S.Main.reset(Outputs::Create(Path));
     if (!S.Main) return false;
     Write(S.Main.get(), "=== " + Timestamp() + " KEVLAR log started ===\n");
     return true;
@@ -161,10 +163,6 @@ bool Logger::OpenThreadFiles(const std::string& Directory) {
     std::error_code Ec;
     fs::create_directories(Directory, Ec);
     if (!fs::is_directory(Directory, Ec)) return false;
-    for (auto& Entry : fs::directory_iterator(Directory, Ec)) {
-        auto Name = Entry.path().filename().string();
-        if (Name.starts_with("thread") && Name.ends_with(".log")) fs::remove(Entry.path(), Ec);
-    }
     State& S = Shared();
     std::lock_guard Guard(S.Lock);
     S.ThreadDirectory = Directory;

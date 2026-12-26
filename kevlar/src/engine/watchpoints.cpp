@@ -1,5 +1,6 @@
 // Logs what the driver reads from kernel structures, the system modules and its own image.
 #include "base/logger.h"
+#include "base/outputs.h"
 #include "base/problems.h"
 #include "engine/gaps.h"
 #include "env/drivers.h"
@@ -111,7 +112,7 @@ static void WriteModuleReadLog(const UnicornEmu::SysModInfo& Module, uint64_t Rv
     static FILE* File = nullptr;
     std::lock_guard Guard(Lock);
     if (!File) {
-        File = fopen(UnicornEmu::ModuleReadLogPath.c_str(), "w");
+        File = Outputs::Create(UnicornEmu::ModuleReadLogPath);
         if (!File) {
             Problems::ReportOutput(UnicornEmu::ModuleReadLogPath);
             UnicornEmu::ModuleReadLoggingEnabled = false;

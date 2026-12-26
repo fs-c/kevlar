@@ -2,13 +2,14 @@
 // How a run ended: summary.json, for tools and agents, and the last lines of the log. The file says what happened and
 // how often; what it says about a driver at the top level is about the first one, and "drivers" has the same of each.
 //
-// It is there after every run that got to write its outputs, also one that did not start ("end": "failed") and one in
-// which KEVLAR crashed ("crashed"). These lack what the guest did.
+// It is there from the start, then with "end": "running", which stays if the run is killed (base/outputs.h). It is also
+// there for a run that did not start ("failed") and one in which KEVLAR crashed ("crashed"). These lack what the guest did.
 #include "app/options.h"
 #include "env/drivers.h"
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 enum ExitCode {
     kExitSuccess = 0,
@@ -27,20 +28,20 @@ struct Result {
     int ExitCode = 0;
 };
 
-// Before anything can crash.
-void Prepare(const Options& Options, const std::string& Directory);
+// Writes the file of the start. Prepared: see OutputFolder. False if that is not possible; errno says why.
+bool Begin(const Options& Options, const std::string& Directory, const std::vector<std::string>& Prepared);
 
 // Takes what the guest did, and writes the coverage files: before its threads are stopped, as that would show. Times
 // are relative to LoadTime (interrupt time).
 void Collect(const Options& Options, int64_t LoadTime);
 
-// Writes the file, with the problems and recordings so far. False if that is not possible.
-bool Write(const Result& Result);
-
-// The same in the log, for people.
+// The same in the log, for people, with the problems so far.
 void Log(const Result& Result);
 
-// Writes the file from the handler of a fatal signal. Handler: of which function, or null.
+// Writes the file. It is the last output, as it says how the others went. False if that is not possible; errno says why.
+bool Write(const Result& Result);
+
+// For the handler of a fatal signal. Handler: of which function, or null.
 void WriteCrash(int Signal, const char* Handler);
 
 // {"returned", "status", "name"}

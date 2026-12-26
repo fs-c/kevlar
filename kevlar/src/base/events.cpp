@@ -1,5 +1,6 @@
 #include "base/events.h"
 
+#include "base/outputs.h"
 #include "base/problems.h"
 
 #include <atomic>
@@ -29,7 +30,7 @@ std::string Trim(const std::string& Text) {
 bool Events::Open(const std::string& Path) {
     std::lock_guard Guard(Lock);
     if (File) fclose(File);
-    File = fopen(Path.c_str(), "w");
+    File = Outputs::Create(Path);
     FilePath = Path;
     IsOpen = File != nullptr;
     return IsOpen;

@@ -1,9 +1,12 @@
-#include "base/files.h"
+#include "base/outputs.h"
 #include "base/problems.h"
 #include "base/sha256.h"
+#include "test_util.h"
 
+#include <cerrno>
 #include <gtest/gtest.h>
 #include <string>
+#include <vector>
 
 static std::string HashOf(const std::string& Text) { return ToHex(Sha256((const uint8_t*)Text.data(), Text.size())); }
 
@@ -14,10 +17,35 @@ TEST(Sha256, MatchesTheExamplesOfTheStandard) {
     EXPECT_EQ(HashOf(std::string(1000000, 'a')), "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
 }
 
-TEST(WriteWholeFile, SaysWhenTheDiskIsFull) {
-    EXPECT_FALSE(WriteWholeFile("/dev/full", "text"));
-    EXPECT_EQ(errno, ENOSPC);
-    EXPECT_FALSE(WriteWholeFile("/no/such/directory/file", "text"));
+TEST(Outputs, ListsWhatWasMade) {
+    TempDir Dir;
+    auto Read = [&] { return *Outputs::ReadEarlier(Dir.Path); };
+    EXPECT_FALSE(Outputs::ReadEarlier(Dir.Path));
+    ASSERT_TRUE(Outputs::Begin(Dir.Path, R"({"argv":["\"files\":["]})", "a.sys", { "vfs/\"C\"" }));
+    EXPECT_EQ(Read().Prepared, std::vector<std::string>{ "vfs/\"C\"" });
+    EXPECT_FALSE(Read().EndedAt);
+
+    std::vector<std::string> Names = { "summary.json", "summary.json.new", "a\n\\\t\"[],.log", "\xe9.bin", "\xc3\xa9.bin" };
+    for (size_t I = 2; I < Names.size(); I++) EXPECT_TRUE(Outputs::Write(Dir / Names[I], "text"));
+    EXPECT_EQ(Read().Files, Names);
+    EXPECT_FALSE(Outputs::Write(Dir / Names[2], "other")); // nothing is written over
+    EXPECT_EQ(errno, EEXIST);
+    EXPECT_FALSE(Outputs::Write(Dir / "none/a", "text"));
+    EXPECT_EQ(Read().Files, Names);
+
+    Names.erase(Names.begin() + 1);
+    ASSERT_TRUE(Outputs::Finish(R"({"made":{},"run":{"ended_at":1766750000123456789},"prepared":[],"files":)" + Outputs::FilesJson() + "}"));
+    EXPECT_EQ(Read().Files, Names);
+    EXPECT_EQ(Read().EndedAt, 1766750000123456789);
+}
+
+TEST(Outputs, KnowsNoOtherSummaries) {
+    TempDir Dir;
+    for (auto Text : { "", "{}", R"({"files":[],"prepared":[]})", R"({"made":{},"prepared":[]})", R"({"made":{},"prepared":[],"files":["a)",
+             R"({"made":{},"prepared":[],"files":[1]})" }) {
+        WriteTextFile(Dir / "summary.json", Text);
+        EXPECT_FALSE(Outputs::ReadEarlier(Dir.Path)) << Text;
+    }
 }
 
 TEST(Problems, CountsWhatIsTheSame) {

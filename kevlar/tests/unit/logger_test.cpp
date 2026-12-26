@@ -18,7 +18,6 @@ TEST_F(LoggerTest, RenderTags) {
 }
 
 TEST_F(LoggerTest, EveryThreadHasItsFile) {
-    WriteTextFile(Dir / "threads/thread7.log", "from an earlier run");
     ASSERT_TRUE(Logger::OpenFile(Dir / "logs/all.log")); // creates the directory
     ASSERT_TRUE(Logger::OpenThreadFiles(Dir / "threads"));
     Logger::MarkThreadStart("first");
@@ -36,7 +35,6 @@ TEST_F(LoggerTest, EveryThreadHasItsFile) {
     EXPECT_NE(First.find("one 1\n"), std::string::npos);
     EXPECT_EQ(First.find("two"), std::string::npos);
     EXPECT_NE(Second.find("two \u00fc\n"), std::string::npos);
-    EXPECT_FALSE(std::filesystem::exists(Dir / "threads/thread7.log"));
 }
 
 TEST_F(LoggerTest, ReportsUnusableDirectories) {
