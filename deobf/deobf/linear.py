@@ -134,7 +134,6 @@ class Expressions:
         """evaluated: whether to go into a comparison, given its name."""
         self.orders, self.widths, self.few, self.drawn, self.needs, self.uses, self.fixed, self.others = {}, {}, {}, {}, {}, {}, set(), {}
         self.definitions = Definitions(llvm.definitions(lines), self.forget)
-        self.texts = {v: e.text for v, e in self.definitions.items()}  # for the steps that take these apart themselves
         self.evaluated = evaluated or (lambda v: v not in self.free)
         self.free = set()  # comparisons that count as inputs, which are 0 or 1
         self.turning = {}  # {phi of a loop: (where it starts, what each turn adds)}, computed from that and how many turns
@@ -735,7 +734,7 @@ def simplify(ir, name, sampled=None):
             wanted += integers(e)
     # An address: a base and a sum that is spread over a chain of getelementptr.
     addresses, chains = Addresses(lines, "\0"), {}
-    for p in dict.fromkeys(p for line in lines if " getelementptr " not in line for p in re.findall(r"ptr (?:captures\(none\) )?(%[\w.$-]+)", line)):
+    for p in dict.fromkeys(p for e in map(parse, lines) if e.op != "getelementptr" for p in e.uses):
         base, terms, constant = addresses.pointer(p)
         if len(terms) > 1:
             chains[p] = base, constant
