@@ -31,17 +31,15 @@ import sys
 from pathlib import Path
 
 from . import cli, recorded
-from .jumps import JumpsFile
+from .jumps import JumpsFile, write
 
 TRANSFER = re.compile(r"(?:jmp|call) (r\w+)$")
 
 
-def write_probes(jumps, out):
+def probes_of(jumps):
+    """What probes says, for KEVLAR's --config, and how many probes that has."""
     sites = [*jumps.jumps(), *jumps.indirect_calls, *jumps.one_way()]
-    out.write("# from check-jumps probes: log every jump that resolve found\n")
-    for site in sites:
-        out.write(f"at {site:#x} log\n")
-    return len(sites)
+    return "# from check-jumps probes: log every jump that resolve found\n" + "".join(f"at {site:#x} log\n" for site in sites), len(sites)
 
 
 def observe(run, jumps, program=None):
@@ -165,12 +163,12 @@ def main(argv=None):
     try:
         jumps = JumpsFile.load(args.jumps, args.command == "compare" and args.image or None)
         if args.command == "probes":
+            text, count = probes_of(jumps)
             if args.output:
-                with open(args.output, "w", encoding="utf-8") as out:
-                    count = write_probes(jumps, out)
+                write(args.output, text)
                 print(f"{count} probes in {args.output}")
             else:
-                count = write_probes(jumps, sys.stdout)
+                sys.stdout.write(text)
             if not count:
                 print(f"{args.jumps} has no jumps to probe", file=sys.stderr)
             return cli.DONE if count else cli.NOTHING

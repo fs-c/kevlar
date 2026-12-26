@@ -21,7 +21,7 @@ from capstone import x86_const as cx
 
 from . import abi, adders, analysis, calls, cli, constants, guesses, junk, large, lifetimes, lift, linear, locals, loops, merged, mixed, parts, plugin, points, progress, prototypes, proved, resolve, searched, sets, show, store, structs, tables
 from .image import Image, direct_target, names_in
-from .jumps import BASES, CHECKED, DONE, JumpsFile
+from .jumps import BASES, CHECKED, DONE, JumpsFile, write
 from .resolver import Block
 from .semantics import CALLEE_SAVED, FLAGS, GENERAL, IMPORTS
 
@@ -1003,9 +1003,9 @@ def main(argv=None):
     for reason in unused:
         print(f"guess not used: {reason}", file=sys.stderr)
     if args.assumed:
-        args.assumed.write_text("".join(f"{what}\n" + "".join(f"  {case}\n" for case in cases) for what, cases in assumptions(args.rva, *found)), encoding="utf-8")
+        write(args.assumed, "".join(f"{what}\n" + "".join(f"  {case}\n" for case in cases) for what, cases in assumptions(args.rva, *found)))
     if args.output:
-        args.output.write_text(text, encoding="utf-8")
+        write(args.output, text)
     else:
         sys.stdout.write(text)
     return cli.ended(found)

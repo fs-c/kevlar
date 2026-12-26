@@ -59,7 +59,7 @@ from capstone import x86_const as cx
 
 from . import abi, analysis, cli, plugin, predicates, stopping
 from .image import Image, direct_target
-from .jumps import CHECKED, JumpsFile
+from .jumps import CHECKED, JumpsFile, write
 from .remembered import Remembered
 from .semantics import CALLEE_SAVED, FLAGS, GENERAL, IMPORTS, LEAVES, Machine, SELECTORS, UNKNOWN_RESULTS, XMM, repeats, special_move, test_node
 from .solver import AST_NODE, MODE, SOLVER_STATE, Instruction, MemoryAccess
@@ -1710,11 +1710,11 @@ def main(argv=None):
             note += ["; and where these jumps go only where feedback found that they do, or are calls as it found, by something else than the lift:", *listed(sorted(function.taken))]
         if function.by_convention:
             note += ["; and where these calls and returns follow the Windows x64 ABI, by the evidence that abi.py looks for:", *listed(sorted(function.by_convention))]
-        args.trusted.write_text("\n".join(note) + "\n" + name_imports(trusted, image), encoding="utf-8")
+        write(args.trusted, "\n".join(note) + "\n" + name_imports(trusted, image))
     left = {int(site) for site in re.findall(r"call void @jump_unresolved\(.*, i64 (\d+)\)", ir)}
     ir = name_imports(ir, image)
     if args.output:
-        args.output.write_text(ir, encoding="utf-8")
+        write(args.output, ir)
     else:
         sys.stdout.write(ir)
     reasons = collections.Counter(reason for _, reason in function.failed)

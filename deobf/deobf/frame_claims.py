@@ -35,7 +35,7 @@ from . import analysis, cli, lift, plugin, stopping
 from .check_frame import PointerMemory, build, calls, pointer_state, run_lifted
 from .check_lift import TOOLS
 from .image import Image
-from .jumps import JumpsFile
+from .jumps import JumpsFile, write
 
 ROUNDS = 5
 SITE, OFFSET = zlib.crc32(b"frame_probe_site"), zlib.crc32(b"frame_probe_offset")
@@ -85,7 +85,7 @@ def main(argv=None):
         print(f"the claims still change after {ROUNDS} rounds", file=sys.stderr)
     text = json.dumps(out, indent=1) + "\n"
     if args.output:
-        args.output.write_text(text, encoding="utf-8")
+        write(args.output, text)
     else:
         sys.stdout.write(text)
     accesses = out["accesses"]

@@ -2,6 +2,7 @@
 
 import argparse
 import math
+import os
 import sys
 from pathlib import Path
 
@@ -85,6 +86,10 @@ def output(text):
     path = Path(text)
     if path.is_dir() or not path.parent.is_dir():
         raise argparse.ArgumentTypeError(f"{path} is a directory" if path.is_dir() else f"there is no directory {path.parent}")
+    # jumps.write() makes another file next to it, and gives that its name, except for one like /dev/stdout.
+    special, where = path.exists() and not path.is_file(), path.resolve()
+    if not special and not os.access(where.parent, os.W_OK) or path.exists() and not os.access(path, os.W_OK):
+        raise argparse.ArgumentTypeError(f"{path} cannot be written")
     return path
 
 

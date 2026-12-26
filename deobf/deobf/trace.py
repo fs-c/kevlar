@@ -38,7 +38,7 @@ from unicorn import x86_const as ux
 from . import cli, lift, semantics, stopping, workers
 from .check_lift import CR0, EFLAGS, FS, FS_BASE, GS_BASE, PAGE, Memory, random_state, run_helper
 from .image import Image, direct_target, is_branch
-from .jumps import Jump, JumpsFile
+from .jumps import Jump, JumpsFile, write
 from .semantics import CALLEE_SAVED, GENERAL, LEAVES, XMM
 
 BACK = 0x5A5A5A5A0000  # where a function returns to
@@ -387,7 +387,7 @@ def main(argv=None):
     entries = args.rvas or jumps.entries
     found = list(workers.each(of_entry, entries, args.jobs, "functions", image, jumps, args.runs, args.seconds, args.seed))
     why, found = workers.missing(found, "functions"), [one for one in found if isinstance(one, dict)]
-    args.output.write_text(json.dumps(merge(found, why), indent=1), encoding="utf-8")
+    write(args.output, json.dumps(merge(found, why), indent=1))
     ends = collections.Counter()
     for one in found:
         ends.update(one["ends"])

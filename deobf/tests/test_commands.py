@@ -502,3 +502,36 @@ def test_the_same_argument_is_read_the_same(program, capsys):
         with pytest.raises(SystemExit) as ended:
             points.main([*wrong, str(p.path), str(out)])
         assert ended.value.code == cli.BAD_INPUT and said in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("command", ["resolve", "points", "likely", "feedback", "trace", "frame-claims", "check-jumps", "lift", "read", "lift --trusted", "read --assumed"])
+def test_an_output_is_written_as_a_whole_or_not_at_all(program, monkeypatch, capsys, command):
+    """Some wrote in place, so that a disk that was full left half a file where one was. That a directory cannot be written was said after the work."""
+    p = program(TWO_WAY)
+    p.resolve("f")
+    f, out, (command, *option) = hex(p.symbols["f"]), p.directory / "there" / "out", command.split()
+    out.parent.mkdir()
+    out.write_text("before", encoding="utf-8")
+    given = {"resolve": [p.path, f], "points": ["--bits", "10", p.path, p.jumps], "likely": [p.path, p.jumps], "check-jumps": [p.jumps], "trace": ["--runs", "2", p.path, p.jumps]}
+    call = [command, *["probes"] * (command == "check-jumps"), *(option or ["-o"]), str(out), *map(str, given.get(command, [p.path, p.jumps, f]))]
+    writes, real = [], type(out).write_text
+
+    def full(self, text, **options):
+        if self.parent != out.parent:  # what is for the tools of LLVM
+            return real(self, text, **options)
+        writes.append(self.name)
+        self.write_bytes(text.encode()[:3])
+        raise OSError("no space left")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(type(out), "write_text", full)
+        assert entry.main(call) != cli.DONE and "no space left" in capsys.readouterr().err
+    assert writes and out.read_text(encoding="utf-8") == "before" and list(out.parent.iterdir()) == [out]
+    for path, mode in (out, 0o400), (out.parent, 0o500):
+        before = path.stat().st_mode
+        path.chmod(mode)
+        with pytest.raises(SystemExit) as ended:
+            entry.main(call)
+        assert ended.value.code == cli.BAD_INPUT and "cannot be written" in capsys.readouterr().err
+        path.chmod(before)
+    assert entry.main(call) in (cli.DONE, cli.INCOMPLETE, cli.NOTHING) and out.read_text(encoding="utf-8") != "before"
