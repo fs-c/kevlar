@@ -385,6 +385,8 @@ class Reader(lift.Function):
         self.declare("declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)")
         self.emit("%state = alloca [4096 x i8]")
         declared = {d.split("(")[0]: d.replace(" noinline ", " alwaysinline ") for d in sorted(self.declared)}.values()
+        # Compilers put lfence behind comparisons against speculation, and it keeps what is the same in two ways apart.
+        body, pieces = ([line for line in lines if line.strip() != "call void @x86_lfence()"] for lines in (body, pieces))
         return "\n".join([
             "@ram = external global [0 x i8]", *declared, "declare void @lift_failed(ptr, i64)",
             f"define i64 @sub_{self.entry:x}({', '.join(f'i64 %{r}' for r in ARGUMENTS)}) {{", "entry:", *self.lines,

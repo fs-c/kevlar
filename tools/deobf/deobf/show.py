@@ -791,6 +791,8 @@ class Printer:
         said = named.characters(n, bits // 8) if bits in (32, 64) else None
         if n >= 2**64:
             return f"((u128){hex(n >> 64)} << 0x40 | {hex(n % 2**64)})"
+        if 0xC0000000 < n < 0xC0010000 and bits in (32, 64) and (code := named.status(n)):
+            return code  # as nothing else is such a number; 0x80000005 may be a leaf of cpuid
         return str(n) if n < 10 else hex(n) + (f' /* "{said}" */' if said else "")
 
     def place(self, rva):
@@ -1077,6 +1079,8 @@ class Printer:
                 if between := self.between(how, a, b, op.type):
                     return f"({between[0]})" if between[1] < least else between[0]
                 x, y = (self.signed(v, op.type) if signed else self.exact(v, 8, op.type, signed) for v in (a, b))
+                if how in ("eq", "ne") and op.type == "i32" and re.fullmatch(r"-?\d+", b) and (self.status(a) or self.status_merged(a)):
+                    y = named.status(int(b)) or y
                 text = f"{x} {COMPARE[how]} {y}"
                 binds = 7 if how not in ("eq", "ne") else 6
         elif op and op.kind == "binary" and op.type == "i1" and (v in self.inline or v == self.open):

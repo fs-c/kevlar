@@ -1896,3 +1896,13 @@ body: push rsi
     p.resolve("f")
     files = read.fetch(p.image, p.path, analysis.load(p.image, p.jumps), tmp_path / "pieces")
     assert [f.name for f in files] == [f"piece-{p.symbols['piece']:x}.points.json"]
+
+
+def test_status_codes_have_names_and_lfence_is_not_shown(program):
+    """0x103 has one next to a status only, and 0x80000005 none where it may be a leaf of cpuid."""
+    body = "sub rsp, 0x28\n call [rip + slot]\n cmp eax, 0x103\n je 1f\n cmp eax, 0xc0000004\n lfence\n jne 2f\n mov eax, 0xc0000022\n jmp 3f\n1:\n mov eax, 0x103\n2:\n lfence\n3:\n add rsp, 0x28\n ret"
+    text = program(function("f", body) + ".data\nslot: .quad 0\n").shown("f", {"slot": "ZwClose"})
+    assert re.search(r"[!=]= STATUS_PENDING", text) and re.search(r"[!=]= STATUS_INFO_LENGTH_MISMATCH", text) and "STATUS_ACCESS_DENIED" in text
+    assert "lfence" not in text and "goto" not in text
+    text = program(function("f", "xor eax, eax\n cmp ecx, 0x103\n je 1f\n cmp ecx, 0x80000005\n jne 2f\n1:\n mov eax, 7\n2:\n ret")).shown("f")
+    assert "STATUS" not in text
