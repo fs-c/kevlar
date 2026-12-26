@@ -318,6 +318,14 @@ class JumpsFile:
         """The Ends of the blocks for the function at rva, or for all entries together, for None."""
         return Ends(self, self.holds(rva) if rva is not None else self.holds_for_all() if self.shown else {})
 
+    def hash_of_facts(self, leader):
+        """Of what is known at the start of a block."""
+        return hashlib.sha256(json.dumps(self.facts.get(leader)).encode()).hexdigest()[:8]
+
+    def searched_as_now(self, leader):
+        """Whether points searched for what it presumes of a block with the facts that there are now: there can be another way to it since."""
+        return self.presumed[leader].get("facts") in (None, self.hash_of_facts(leader))  # one from before does not say
+
     def goes(self, leader):
         """Where the conditional jump at the end of a block can go."""
         return [self.presumed[leader]["keep"]] if leader in self.presumed else self.sides.get(leader, self.blocks[leader].next)

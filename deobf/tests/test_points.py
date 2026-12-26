@@ -1,5 +1,7 @@
 """The search of points: it finds the values that a conjunct is satisfied by, wherever they are."""
 
+import contextlib
+import io
 import json
 import math
 import random
@@ -9,7 +11,7 @@ import pytest
 
 from support import function
 
-from deobf import analysis, cli, feedback, lift, points, predicates, read
+from deobf import analysis, cli, feedback, lift, points, predicates, read, resolve
 from deobf.jumps import JumpsFile
 from deobf.resolver import Clock
 
@@ -274,3 +276,72 @@ def test_a_block_that_goes_the_way_that_another_is_presumed_not_to(program):
     p.file = lambda name: JumpsFile.load(path)
     differs, ran = p.runs_as_lifted("f", arguments=lambda rng: {"r9": 0})
     assert ran and not differs
+
+
+def presumed_of(p, how, name="f"):
+    """The path of the file of f with a presumption of its first branch, as an earlier run of points would have it."""
+    p.resolve(name)
+    file, at = JumpsFile.load(p.jumps), p.symbols[name]
+    never, keep = file.blocks[at].next
+    file.presumed[at] = {"kind": "branch", "never": never, "keep": keep, "inputs": ["ecx"], "target": "0x0", "searched": "|v| < 2^32", **({"facts": file.hash_of_facts(at)} | how)}
+    file.save(p.jumps)
+    return p.jumps
+
+
+def read_of(p, path, name="f"):
+    with contextlib.redirect_stdout(io.StringIO()) as out:
+        read.main([str(p.path), str(path), hex(p.symbols[name])])
+    return out.getvalue()
+
+
+def test_points_drops_what_it_refutes(program, capsys):
+    """The way that a value of ecx takes was left out by read: an earlier run had presumed that there is none."""
+    p = program(function("f", "cmp ecx, 5\n je 1f\n mov eax, 1\n ret\n1: mov eax, 2\n ret"))
+    path, out = presumed_of(p, {}), p.directory / "out.json"
+    assert points.main(["--bits", "16", "-o", str(out), str(p.path), str(path)]) == 0
+    assert "for: rcx: 0x5" in capsys.readouterr().out and not JumpsFile.load(out).presumed
+    assert "== 5" in read_of(p, out)
+
+
+@pytest.mark.parametrize("how, kept", [({}, True), ({"facts": "of others"}, False)], ids=["as then", "with other facts"])
+@pytest.mark.parametrize("late", ["branch", "search"])
+def test_what_points_had_no_time_for_stays_if_as_much_is_known(program, monkeypatch, how, kept, late):
+    p = program(function("f", "cmp ecx, 5\n je 1f\n mov eax, 1\n ret\n1: mov eax, 2\n ret"))
+    path = presumed_of(p, how)
+    if late == "branch":
+        monkeypatch.setattr(points, "examine_in_time", lambda resolver, leader: (points.OutOfTime, []))
+    else:
+        monkeypatch.setattr(points, "search", lambda conjuncts, *_: [None] * len(conjuncts))
+    assert bool(points.presume(p.image, JumpsFile.load(path), bits=16).file.presumed) == kept
+
+
+def test_read_says_what_was_searched_before_another_way_was_known(program):
+    p = program(function("f", "cmp ecx, 5\n je 1f\n mov eax, 1\n ret\n1: mov eax, 2\n ret"))
+    for how, says in ({}, False), ({"facts": "of others"}, True):
+        assert ("more ways to them were found since then" in read_of(p, presumed_of(p, how))) == says
+
+
+AFTER = "cmp ecx, 5\n je 1f\n lea rax, [rip + there]\n test edx, edx\n je site\n nop\n jmp site\n1: mov rax, rdx\n test edx, edx\n je site\n nop\nsite: jmp rax\nthere: mov eax, 1\n ret"  # a jump that a presumption settles
+
+
+def test_what_follows_from_a_presumption_goes_with_it(program):
+    """It is no proof, and is found again, or not, once the presumptions are others."""
+    p = program(function("f", AFTER))
+    path, site, out = presumed_of(p, {}), p.symbols["site"], p.directory / "out.json"
+    file = resolve.resolve(p.image, start=JumpsFile.load(path)).file
+    assert file.settled == {site: [p.symbols["there"]]} and file.of(p.symbols["f"]).end(site) == ([p.symbols["there"]], "settled")
+    assert file.of(p.symbols["f"]).rests_on(site) == "presumed"
+    file.save(out)
+    assert "only where they do" not in read_of(p, out)  # that branch is listed
+    found = points.presume(p.image, file, bits=16).file
+    assert not found.presumed and not found.settled and found.jumps()[site].status == "partial"
+
+
+def test_a_presumption_says_with_what_it_was_searched(program):
+    p = program(function("f", f"mov rax, rcx\n {HASHED}\n mov r11, {NEVER}\n cmp rax, r11\n {BRANCH}"))
+    p.resolve("f")
+    file = points.presume(p.image, JumpsFile.load(p.jumps), bits=16).file
+    (leader, how), = file.presumed.items()
+    assert how["facts"] and file.searched_as_now(leader)
+    file.facts[leader] = [[["rcx", 1]], None, [], [], []]
+    assert not file.searched_as_now(leader)

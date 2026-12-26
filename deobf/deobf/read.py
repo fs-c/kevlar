@@ -774,6 +774,9 @@ def load_names(paths):
     return out, types
 
 
+OLD = ", before all ways to it were known"
+
+
 def tried(jumps):
     """[(block, the number of its presumed inputs, a line that says what was tried)] of the branches
     that `points` takes to go one way."""
@@ -782,6 +785,8 @@ def tried(jumps):
         line = f"at {jumps.blocks[leader].site:#x}, in block {leader:#x}: goes to {how['keep']:#x}"
         if "inputs" in how:
             line += (f", never to {how['never']:#x}" if "never" in how else "") + f"; tried {', '.join(how['inputs'])} with {how['searched']}"
+        if not jumps.searched_as_now(leader):
+            line += OLD
         out.append((leader, len(how.get("inputs", ())), line))
     return out
 
@@ -841,6 +846,8 @@ def assumptions(entry, reader, ir, presumed):
         out.append((f"{len(one)} branches always go one way: all values up to {least} bits were tried for the one input that would change that", one))
     if several:
         out.append((f"{len(several)} branches always go one way: the same with several inputs, for which far fewer values were tried", several))
+    if old := [line for line in one + several if line.endswith(OLD)]:
+        out.append((f"{len(old)} of these still do, as more ways to them were found since then: `points` looks again", old))
     if blocks := [b.replace("b_", "0x") for b in presumed if b != junk.RESULT]:
         out.append((f"tests in {len(blocks)} blocks fail: they are of a hash of what a register or the stack is left with (a rule of thumb)", blocks))
     out += by_basis(reader)

@@ -614,14 +614,17 @@ def presume(image, file, *, bits=32, multi_bits=26, multi=False, stop_after=None
     leaders = sorted(set(l for l, s in resolver.sides.items() if len(s) > 1) | set(resolver.two_way()))
     resolver.clock, resolver.callee_patience = Clock(stop_after), callee_patience
     found_before = remembered.by(resolver)
-    examined, late = {}, collections.Counter()
+    examined, late, missing = {}, collections.Counter(), set()  # missing: what there was no time for
     with progress.doing(f"looking at {len(leaders)} two-way branches and jumps"):
         looked_at = parallel_map(examine_in_time, resolver, leaders, jobs)
     for leader, result in zip(leaders, looked_at):
         found, given_up = (Killed, ()) if result is Killed else result
         resolver.given_up.update(given_up)
         late["branches and jumps"] += found in (OutOfTime, Killed)
-        examined[leader] = None if found in (OutOfTime, Killed) else found
+        if found in (OutOfTime, Killed):
+            found = None
+            missing.add(leader)
+        examined[leader] = found
     # Each distinct conjunct is searched once.
     distinct = {}
     for leader, found in examined.items():
@@ -641,6 +644,8 @@ def presume(image, file, *, bits=32, multi_bits=26, multi=False, stop_after=None
         if not found:
             continue
         searched = [c for c in found["conjuncts"] if c.get("domain") and c["key"] in found_for]
+        if any(c.get("domain") and c["key"] not in found_for for c in found["conjuncts"]):
+            missing.add(leader)
         if not searched:
             counts["no conjunct searched"] += 1
             continue
@@ -678,13 +683,15 @@ def presume(image, file, *, bits=32, multi_bits=26, multi=False, stop_after=None
     for leader in leaders:
         by_site[resolver.blocks[leader].site].append(leader)
     counts["presumed one-way"] = len(never_goes)
+    # What an earlier run presumes goes, but for what this one had no time for, if as much is known of it as then, and for what resolve presumed.
+    new.presumed = {leader: how for leader, how in file.presumed.items() if leader in file.by_resolve or leader in missing and file.searched_as_now(leader)}
     for leader, (found, c) in never_goes.items():
         sharing = by_site[found["site"]]
         if any(other not in never_goes or never_goes[other][0]["other"] != found["other"] for other in sharing):
             lines[leader] += f" (only this block: {len(sharing) - 1} others end with the same jump)"
             counts["of them in blocks that share their jump"] += 1
         new.presumed[leader] = {"kind": found["kind"], "never": found["goes"], "keep": found["other"], "inputs": c["inputs"],
-                                "target": hex(c["target"]), "searched": describe(c["domain"], c["widths"])}
+                                "target": hex(c["target"]), "searched": describe(c["domain"], c["widths"]), "facts": file.hash_of_facts(leader)}
     skipped = collections.Counter({"branches and jumps, as their condition is not known": sum(not found for found in examined.values()) - late["branches and jumps"]})
     for c in (c for found in examined.values() if found for c in found["conjuncts"]):
         if "c" not in c:
