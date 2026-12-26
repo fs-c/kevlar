@@ -416,6 +416,8 @@ def main(argv=None):
     except (OSError, ValueError, pefile.PEFormatError) as error:
         print(error, file=sys.stderr)
         return cli.BAD_INPUT
+    if args.rounds:
+        plugin.need("opt")
     try:
         ended = True  # whether resolve came to its end, the last time that it went on
         if args.read:  # look() does this each time; here the comparisons are in the way of what read makes of the rest

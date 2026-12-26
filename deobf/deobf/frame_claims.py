@@ -31,8 +31,9 @@ from pathlib import Path
 
 import pefile
 
-from . import analysis, cli, lift
+from . import analysis, cli, lift, plugin
 from .check_frame import PointerMemory, build, calls, pointer_state, run_lifted
+from .check_lift import TOOLS
 from .image import Image
 from .resolver import Resolver
 
@@ -68,6 +69,7 @@ def main(argv=None):
     except (OSError, ValueError, pefile.PEFormatError) as error:
         print(error, file=sys.stderr)
         return cli.BAD_INPUT
+    plugin.need(*TOOLS)
     out = None
     for _ in range(ROUNDS):
         known = out

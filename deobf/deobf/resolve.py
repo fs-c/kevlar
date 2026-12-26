@@ -56,7 +56,7 @@ import threading
 
 import pefile
 
-from . import analysis, cli
+from . import analysis, cli, plugin
 from .conditions import proven
 from .image import Image
 from .resolver import DONE, LATE, Clock, Resolver, explore_all
@@ -121,6 +121,7 @@ def main(argv=None):
         parser.error("give RVAs or --all, or --from alone")
     options = {"exact": args.exact, "conditions": args.conditions, "patience": args.patience, "callee_patience": args.callee_patience}
     if args.presume or args.presume_multi:
+        plugin.need("clang")
         options["presume"] = {"bits": 32, "multi_bits": 26, "multi": args.presume_multi, "threads": max(1, (os.cpu_count() or 1) // args.jobs)}
     if args.jobs > 1 and len(entries) > 1 or args.all or args.calls:
         resolver = explore_all(args.driver, image, entries, args.timeout, args.limit, args.jobs, args.calls, {**options, "stop_after": args.stop_after})

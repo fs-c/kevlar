@@ -33,7 +33,7 @@ from pathlib import Path
 import pefile
 
 from . import abi, analysis, cli, lift, plugin
-from .check_lift import HARNESS, PAGE, RUNTIME, Memory, load_elf, random_state, run_lifted
+from .check_lift import HARNESS, PAGE, RUNTIME, TOOLS, Memory, load_elf, random_state, run_lifted
 from .image import Image
 from .resolver import Resolver
 
@@ -122,12 +122,12 @@ def build(ir, directory, name):
     (directory / f"{name}-O2.ll").write_text(plugin.optimize(module, outline=False), encoding="utf-8")
     (directory / f"{name}-sinks.ll").write_text(plugin.optimize(module), encoding="utf-8")
     common = ["clang", "-c", "-O0", "-Wno-override-module", "-fno-pic", "-ffreestanding", "--target=x86_64-unknown-linux-gnu", "-march=x86-64"]
-    subprocess.run([*common, "-o", directory / "stubs.o", directory / "stubs.c"], check=True)
+    plugin.run([*common, "-o", directory / "stubs.o", directory / "stubs.c"], check=True)
     programs = {}
     for level in ("", "-O2", "-sinks"):
         obj, elf = directory / f"{name}{level}.o", directory / f"{name}{level}.elf"
-        subprocess.run([*common, "-o", obj, directory / f"{name}{level}.ll"], check=True)
-        subprocess.run(["ld.lld", "-static", "-nostdlib", f"-Ttext={HARNESS[0]:#x}", "--defsym=ram=0", "-e", "0", "-o", elf, obj, directory / "stubs.o"], check=True)
+        plugin.run([*common, "-o", obj, directory / f"{name}{level}.ll"], check=True)
+        plugin.run(["ld.lld", "-static", "-nostdlib", f"-Ttext={HARNESS[0]:#x}", "--defsym=ram=0", "-e", "0", "-o", elf, obj, directory / "stubs.o"], check=True)
         programs[f"{name} {level.strip('-') or 'as lifted'}"] = load_elf(elf)
     return programs
 
@@ -158,6 +158,7 @@ def main(argv=None):
     except (OSError, ValueError, pefile.PEFormatError) as error:
         print(error, file=sys.stderr)
         return cli.BAD_INPUT
+    plugin.need(*TOOLS)
     function = lift.Function(image, resolver, jumps, args.rva)
     if claims:
         function.frame_claims = claims

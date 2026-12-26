@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import shutil
 import signal
 
 import pytest
@@ -12,7 +13,7 @@ from test_imports import SLOTS
 from test_likely import presume
 
 from deobf import __main__ as entry
-from deobf import check_frame, check_jumps, check_lift, check_read, cli, conditions, feedback, frame_claims, lift, likely, points, read, resolve, resolver, trace, workers
+from deobf import check_frame, check_jumps, check_lift, check_read, cli, conditions, feedback, frame_claims, lift, likely, plugin, points, read, resolve, resolver, trace, workers
 
 OPEN = "mov rax, [rcx]\n add rax, [rdx]\n jmp rax"
 CLOSED = "lea rax, [rip + one]\n jmp rax\none: mov eax, 1\n ret"
@@ -251,3 +252,60 @@ def test_a_process_that_is_killed(program, monkeypatch, capsys, command, module,
     if not command.startswith("check"):
         found = json.loads(out.read_text(encoding="utf-8"))
         assert command in ("trace", "resolve --calls") or len(found["leaders"]) >= 3
+
+
+@pytest.fixture
+def llvm(tmp_path, monkeypatch):
+    """Has only the tools in PATH that it is called with, each of a version: ones that say it and do no more."""
+    def install(**versions):
+        for cached in plugin.tool, plugin.others, plugin.version:
+            cached.cache_clear()
+        shutil.rmtree(tmp_path / "bin", ignore_errors=True)
+        (tmp_path / "bin").mkdir()
+        for name, version in versions.items():
+            path = tmp_path / "bin" / {"clangxx": "clang++", "lld": "ld.lld", "nm": "llvm-nm", "config": "llvm-config"}.get(name, name)
+            path.write_text(f"#!/bin/sh\necho 'LLVM version {version}'\n", encoding="utf-8")
+            path.chmod(0o755)
+        monkeypatch.setenv("PATH", str(tmp_path / "bin"))
+
+    yield install
+    for cached in plugin.tool, plugin.others, plugin.version:
+        cached.cache_clear()
+
+
+@pytest.mark.parametrize("command, missing", [("points", "clang"), ("read", "opt"), ("lift --opt", "opt"), ("feedback", "opt"), ("origins", "opt"),
+                                              ("check-read", "ld.lld"), ("check-lift", "ld.lld"), ("check-frame", "ld.lld"), ("frame-claims", "ld.lld"), ("resolve --presume", "clang")])
+def test_a_tool_that_is_missing_is_named(program, llvm, capsys, command, missing):
+    """It was "No such file or directory: 'clang'", from points after all that comes before it uses that."""
+    p = program(TWO_WAY)
+    p.resolve("f")
+    llvm(**{name: "23.1.5" for name in ("opt", "clang", "nm") if name != missing})
+    given = [str(p.path)] + [str(p.jumps)] * (command != "resolve --presume") + [hex(p.symbols["f"])] * (command != "points")
+    assert entry.main([*command.split(), *(["-o", str(p.directory / "out.json")] if command == "feedback" else []), *given]) == cli.BAD_INPUT
+    assert capsys.readouterr().err.endswith(f"{missing} is not in PATH: this needs the tools of LLVM 23\n") and not (p.directory / "out.json").exists()
+
+
+def test_another_version_of_llvm_is_told_once(llvm, capsys):
+    llvm(opt="21.1.8", clang="21.1.8", lld="24.0.0", nm="23.1.5")
+    plugin.need("opt", "clang", "ld.lld", "llvm-nm", "opt")
+    old, new = capsys.readouterr().err.splitlines()
+    assert "LLVM 21.1.8 is installed" in old and "passes need 22" in old and "LLVM 24.0.0 is installed" in new and "passes" not in new
+
+
+def test_a_pass_is_built_for_the_version_that_loads_it(llvm, tmp_path, monkeypatch, capsys):
+    """An older one stayed after an update of LLVM, which then could not load it, and two processes wrote to one file."""
+    monkeypatch.setattr(plugin, "ROOT", tmp_path)
+    (tmp_path / "passes").mkdir()
+    (tmp_path / "passes" / "Sinks.cpp").write_text("", encoding="utf-8")
+    for version in "23.1.5", "23.2.0":
+        llvm(opt=version, config=version, clangxx=version)
+        (tmp_path / "bin" / "clang++").write_text(f"#!/bin/sh\necho {version}\nfor last; do test \"$before\" = -o && echo {version} > \"$last\"; before=$last; done\n", encoding="utf-8")
+        assert plugin.sinks().read_text(encoding="utf-8") == f"{version}\n" and version in plugin.sinks().name
+    assert len(list((tmp_path / ".build").iterdir())) == 2
+    llvm(opt="24.1.0", config="23.1.5", clangxx="23.1.5")
+    with pytest.raises(cli.Unusable, match="opt is of LLVM 24.1.0, and llvm-config of 23.1.5"):
+        plugin.sinks()
+    llvm(opt="24.1.0", config="24.1.0", clangxx="24.1.0")
+    (tmp_path / "bin" / "clang++").write_text("#!/bin/sh\necho 24.1.0\ntest $# = 1 || { echo 'no such header' >&2; exit 1; }\n", encoding="utf-8")
+    with pytest.raises(cli.Unusable, match="does not build with the headers of LLVM 24.1.0:\nno such header"):
+        plugin.sinks()

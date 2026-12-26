@@ -1,9 +1,8 @@
 """The C-like code that show.py writes, compiled, for check_read.py to run next to the function."""
 
 import re
-import subprocess
 
-from . import kinds, lift, locals, named, show
+from . import kinds, lift, locals, named, plugin, show
 
 HEAD = """typedef unsigned char u8; typedef unsigned short u16; typedef unsigned int u32; typedef unsigned long u64; typedef unsigned __int128 u128;
 typedef signed char s8; typedef short s16; typedef int s32; typedef long s64; typedef __int128 s128;
@@ -112,7 +111,7 @@ def to_ir(text, entry, base, directory, small=(), names=None, code=()):
     code, bits = source(text, entry, base, small, names, code)
     path = directory / f"{entry:x}.c"
     path.write_text(code, encoding="utf-8")
-    done = subprocess.run(["clang", "-std=c23", "-O0", "-w", "-Wno-error=int-conversion", "-Wno-error=incompatible-pointer-types", "-fwrapv", "-fno-strict-aliasing", "-ffreestanding", "-fno-builtin", "-fno-stack-protector",
+    done = plugin.run(["clang", "-std=c23", "-O0", "-w", "-Wno-error=int-conversion", "-Wno-error=incompatible-pointer-types", "-fwrapv", "-fno-strict-aliasing", "-ffreestanding", "-fno-builtin", "-fno-stack-protector",
                            "--target=x86_64-unknown-linux-gnu", "-S", "-emit-llvm", "-fno-discard-value-names", "-o", "-", path], capture_output=True, text=True)
     if done.returncode:
         raise Uncompiled(next((line for line in done.stderr.splitlines() if "error:" in line), "clang failed"))

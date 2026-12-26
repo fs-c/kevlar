@@ -44,7 +44,7 @@ import pefile
 from unicorn import UC_ARCH_X86, UC_MODE_64, UC_HOOK_BLOCK, UC_HOOK_MEM_WRITE, UC_PROT_ALL, UC_PROT_READ, UC_PROT_WRITE, Uc, UcError
 from unicorn import x86_const as ux
 
-from . import analysis, check_jumps, check_lift, cli, compiled, junk, lift, locals, recorded, show, trace, wishes, workers
+from . import analysis, check_jumps, check_lift, cli, compiled, junk, lift, locals, plugin, recorded, show, trace, wishes, workers
 from . import read as reading
 from .check_lift import EFLAGS, PAGE, SPECIAL, load_elf
 from .image import Image, byte_range, direct_target
@@ -485,8 +485,8 @@ def build(ir, entry, directory):
     source, obj, elf = (directory / f"{entry:x}.{e}" for e in ("ll", "o", "elf"))
     source.write_text(text, encoding="utf-8")
     try:
-        subprocess.run(["clang", "-c", "-O0", "-Wno-override-module", "-fno-pic", "-ffreestanding", "--target=x86_64-unknown-linux-gnu", "-march=x86-64", "-o", obj, source], check=True, capture_output=True, text=True)
-        subprocess.run(["ld.lld", "-static", "-nostdlib", f"-Ttext={CODE:#x}", "--defsym=ram=0", *(f"--defsym=external.{n}={EXTERNAL + 16 * n:#x}" for n in called.values()), "-e", "0", "-o", elf, obj], check=True, capture_output=True, text=True)
+        plugin.run(["clang", "-c", "-O0", "-Wno-override-module", "-fno-pic", "-ffreestanding", "--target=x86_64-unknown-linux-gnu", "-march=x86-64", "-o", obj, source], check=True, capture_output=True, text=True)
+        plugin.run(["ld.lld", "-static", "-nostdlib", f"-Ttext={CODE:#x}", "--defsym=ram=0", *(f"--defsym=external.{n}={EXTERNAL + 16 * n:#x}" for n in called.values()), "-e", "0", "-o", elf, obj], check=True, capture_output=True, text=True)
     except subprocess.CalledProcessError as error:
         raise Unchecked(f"it does not compile: {error.stderr.strip().splitlines()[:1]}") from error
     return load_elf(elf), [(name, len(types), int(t[1:]) if t[0] == "i" else 64) for name, t, types in called]
@@ -809,6 +809,7 @@ def main(argv=None):
     except (OSError, ValueError, pefile.PEFormatError) as error:
         print(error, file=sys.stderr)
         return cli.BAD_INPUT
+    plugin.need(*check_lift.TOOLS)
     work = [(args.program, args.jumps, entry, args.runs, args.seed, args.keep, args.printed, names, args.pieces, args.largest, args.recorded) for entry in args.rvas or jumps["entries"]]
     if args.places:
         pieces = reading.fetch(image, args.program, analysis.load(image, args.jumps), args.pieces) if args.pieces else ()

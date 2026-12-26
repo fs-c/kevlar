@@ -53,7 +53,7 @@ from pathlib import Path
 import pefile
 from triton import AST_NODE, SYMBOLIC
 
-from . import analysis, cli, hashed, kept, predicates
+from . import analysis, cli, hashed, kept, plugin, predicates
 from .image import Image
 from .remembered import Remembered
 from .resolver import DONE, Clock, OutOfTime, parallel_map
@@ -428,7 +428,7 @@ def search(conjuncts, threads, directory, clock=None):
     program = directory / "points"
     try:
         # Without AVX-512: clang 23.1.5 gets some of these functions wrong with it.
-        subprocess.run(["clang", "-O2", "-march=native", "-mno-avx512f", "-pthread", "-w", "-o", program, directory / "points.c"], check=True, preexec_fn=limited(clock))
+        plugin.run(["clang", "-O2", "-march=native", "-mno-avx512f", "-pthread", "-w", "-o", program, directory / "points.c"], check=True, preexec_fn=limited(clock))
     except subprocess.CalledProcessError as error:
         if clock and clock.ran_out():
             return [None] * len(conjuncts)
@@ -617,6 +617,7 @@ def main(argv=None):
     except (OSError, ValueError, pefile.PEFormatError) as error:
         print(error, file=sys.stderr)
         return cli.BAD_INPUT
+    plugin.need("clang")
     leaders = sorted(set(l for l, s in resolver.sides.items() if len(s) > 1) | set(resolver.two_way()))
     resolver.clock, resolver.callee_patience = Clock(args.stop_after), args.callee_patience
     Remembered.by(resolver)

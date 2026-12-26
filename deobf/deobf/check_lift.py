@@ -45,11 +45,12 @@ from capstone import x86_const as cx
 from unicorn import UC_ARCH_X86, UC_HOOK_CODE, UC_HOOK_MEM_UNMAPPED, UC_HOOK_MEM_WRITE, UC_MODE_64, UC_PROT_ALL, Uc, UcError
 from unicorn import x86_const as ux
 
-from . import analysis, cli, lift, semantics, workers
+from . import analysis, cli, lift, plugin, semantics, workers
 from .image import Image, byte_range
 from .resolver import Resolver
 from .semantics import FLAGS, GENERAL, IMPORTS, UNDEFINED_FLAGS, XMM
 
+TOOLS = ("opt", "clang", "ld.lld", "llvm-nm")  # what this and the other checks of lifted code run
 PAGE = 0x1000
 CODE = 0x10000000  # where the compiled units are linked
 STATE = 0x20000000  # the state of a unit, then what @x86_read_* return
@@ -532,12 +533,12 @@ def build(units, directory):
     # -O2 is LLVM's optimizer on the IR, as lift --opt runs it, and then code generation
     # without optimization: the backend's optimizations are not what is being checked (and
     # LLVM 23's x86-fixup-bw-insts drops the upper bits of a register in t_a7ed4).
-    subprocess.run(["opt", "-O2", "--vectorize-slp=false", "--vectorize-loops=false", "-o", directory / "units-O2.bc", directory / "units.ll"], check=True)
+    plugin.run(["opt", "-O2", "--vectorize-slp=false", "--vectorize-loops=false", "-o", directory / "units-O2.bc", directory / "units.ll"], check=True)
     programs = {}
     for level, source in (("0", "units.ll"), ("2", "units-O2.bc")):
         obj, elf = directory / f"units-O{level}.o", directory / f"units-O{level}.elf"
-        subprocess.run(["clang", "-c", "-O0", "-Wno-override-module", "-fno-pic", "-ffreestanding", "--target=x86_64-unknown-linux-gnu", "-march=x86-64", "-o", obj, directory / source], check=True)
-        subprocess.run(["ld.lld", "-static", "-nostdlib", f"-Ttext={CODE:#x}", "--defsym=ram=0", "-e", "0", "-o", elf, obj], check=True)
+        plugin.run(["clang", "-c", "-O0", "-Wno-override-module", "-fno-pic", "-ffreestanding", "--target=x86_64-unknown-linux-gnu", "-march=x86-64", "-o", obj, directory / source], check=True)
+        plugin.run(["ld.lld", "-static", "-nostdlib", f"-Ttext={CODE:#x}", "--defsym=ram=0", "-e", "0", "-o", elf, obj], check=True)
         programs[level] = load_elf(elf)
     return programs
 
@@ -552,7 +553,7 @@ def load_elf(path):
         if kind == 1 and memsz:  # PT_LOAD
             segments.append((vaddr, data[offset : offset + filesz].ljust(memsz, b"\0")))
     symbols = {}
-    for line in subprocess.run(["llvm-nm", path], capture_output=True, text=True, check=True).stdout.splitlines():
+    for line in plugin.run(["llvm-nm", path], capture_output=True, text=True, check=True).stdout.splitlines():
         address, _, name = line.split()
         symbols[name] = int(address, 16)
     return {"segments": segments, "symbols": symbols}
@@ -605,6 +606,7 @@ def main(argv=None):
     except (OSError, ValueError, pefile.PEFormatError) as error:
         print(error, file=sys.stderr)
         return cli.BAD_INPUT
+    plugin.need(*TOOLS)
     function = lift.Function(image, resolver, jumps, args.rva)
     units, skipped = {}, collections.Counter()  # symbol: leader, IR, instructions, declarations
     for leader in function.blocks():

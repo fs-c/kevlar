@@ -868,6 +868,7 @@ def main(argv=None):
     except (OSError, ValueError, pefile.PEFormatError) as error:
         print(error, file=sys.stderr)
         return cli.BAD_INPUT
+    plugin.need("opt")
     if args.pieces:
         args.piece += fetch(image, args.driver, analysis.load(image, args.jumps), args.pieces, args.piece)
     reader, ir, presumed = read(image, args.jumps, jumps, args.rva, names, args.piece, largest=args.largest)

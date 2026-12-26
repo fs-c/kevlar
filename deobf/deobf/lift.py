@@ -1648,6 +1648,8 @@ def main(argv=None):
     except (OSError, ValueError, pefile.PEFormatError) as error:
         print(error, file=sys.stderr)
         return cli.BAD_INPUT
+    if args.opt:
+        plugin.need("opt")
     function = Function(image, resolver, jumps, args.rva)
     function.equalities = not args.keep_hashes
     function.lend_frame = args.lend_frame

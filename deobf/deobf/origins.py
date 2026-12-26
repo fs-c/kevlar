@@ -16,7 +16,6 @@ where many ways meet, a condition comes from much that it does not depend on on 
 import collections
 import json
 import re
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -56,7 +55,7 @@ def trace(ir):
         source, out = Path(directory) / "in.ll", Path(directory) / "origins.tsv"
         source.write_text(plugin.optimize(ir, outline=False))
         rsp = lift.REGISTERS.index("rsp") * lift.STATE_SLOT
-        subprocess.run(["opt", f"-load-pass-plugin={plugin.build('Origins')}", "-passes=deobf-origins", f"-deobf-origins-rsp={rsp}",
+        plugin.run(["opt", f"-load-pass-plugin={plugin.build('Origins')}", "-passes=deobf-origins", f"-deobf-origins-rsp={rsp}",
                         f"-deobf-origins-out={out}", "-disable-output", source], check=True)
         rows = [line.rstrip("\n").split("\t") for line in out.read_text().splitlines()]
     return {int(leader, 16): [readable(o) for o in origins] for leader, *origins in rows}
@@ -76,6 +75,7 @@ def main(argv=None):
     except (OSError, ValueError, pefile.PEFormatError) as error:
         print(error, file=sys.stderr)
         return cli.BAD_INPUT
+    plugin.need("opt")
     function = lift.Function(image, resolver, jumps, args.rva)
     origins = trace(function.lift())
     groups = collections.Counter()

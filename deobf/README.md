@@ -8,9 +8,19 @@ the driver's code does; `check-frame` checks the stack frame that `lift` gives t
 `read` writes a function as C-like code for reading, which is not proved to be the same.
 
 The commands but `check-jumps` need packages, which `mise.toml` installs into `.venv` here, apart
-from what the project needs; `check-jumps` only needs Python. `lift`, `check-lift` and `check-frame` also run
-LLVM's `opt`, `clang` and `ld.lld`, and `lift --opt` builds an LLVM pass with `clang++` and
-`llvm-config` (LLVM's headers):
+from what the project needs; `check-jumps` only needs Python. These also need LLVM 23, the version that deobf was
+tried with (it warns of others), in `PATH`:
+
+| Command                                                      | What it runs                                       |
+| ------------------------------------------------------------ | -------------------------------------------------- |
+| `points`, `resolve --presume`                                | `clang`                                            |
+| `read`                                                       | `opt`, and `clang` for some functions              |
+| `feedback`, but for `--rounds 0`                             | `opt`, and with `--read` also `clang`              |
+| `lift --opt`, `lift --trusted`, `origins`                    | `opt`                                              |
+| `check-read`, `check-lift`, `check-frame`, `frame-claims`    | `opt`, `clang`, `ld.lld` and `llvm-nm`             |
+
+`lift --opt`, `check-frame`, `frame-claims` and `origins` have passes of their own, in `passes/`, which are built when first
+used, with `clang++`, `llvm-config` and LLVM's headers (22 or newer):
 
 ```sh
 cd deobf
