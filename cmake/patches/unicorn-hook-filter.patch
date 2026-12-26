@@ -1,0 +1,78 @@
+diff --git a/include/uc_priv.h b/include/uc_priv.h
+index c3132dc..83bd3eb 100644
+--- a/include/uc_priv.h
++++ b/include/uc_priv.h
+@@ -170,6 +170,7 @@ struct hook {
+     void *callback;      // a uc_cb_* type
+     void *user_data;
+     GHashTable *hooked_regions; // The regions this hook instrumented on
++    uc_kevlar_hook_filter_t filter; // Kevlar: see uc_kevlar_hook_filter()
+ };
+ 
+ // Add an inline hook to helper_table
+@@ -256,7 +257,9 @@ typedef enum uc_hook_idx {
+ static inline bool _hook_exists_bounded(struct list_item *cur, uint64_t addr)
+ {
+     while (cur != NULL) {
+-        if (HOOK_BOUND_CHECK((struct hook *)cur->data, addr))
++        struct hook *hook = (struct hook *)cur->data;
++        if (HOOK_BOUND_CHECK(hook, addr) &&
++            (hook->filter == NULL || hook->filter(addr)))
+             return true;
+         cur = cur->next;
+     }
+diff --git a/include/unicorn/unicorn.h b/include/unicorn/unicorn.h
+index b4ffc6b..3a25621 100644
+--- a/include/unicorn/unicorn.h
++++ b/include/unicorn/unicorn.h
+@@ -1103,6 +1103,29 @@ uc_err uc_hook_add(uc_engine *uc, uc_hook *hh, int type, void *callback,
+ UNICORN_EXPORT
+ uc_err uc_hook_del(uc_engine *uc, uc_hook hh);
+ 
++/*
++ Kevlar extension: decides at which addresses a UC_HOOK_CODE hook is wanted.
++
++ @return false if the hook does nothing before the instruction at @address
++*/
++typedef bool (*uc_kevlar_hook_filter_t)(uint64_t address);
++
++/*
++ Kevlar extension: a UC_HOOK_CODE hook with a filter costs nothing at the
++ addresses that the filter rules out. The filter is asked when code is
++ translated, not when it runs, and its answers have to stay the same. The hook
++ can still be called at such an address, if another one is wanted there.
++
++ @uc: handle returned by uc_open()
++ @hh: handle returned by uc_hook_add()
++ @filter: as described above
++
++ @return UC_ERR_OK on success.
++*/
++UNICORN_EXPORT
++uc_err uc_kevlar_hook_filter(uc_engine *uc, uc_hook hh,
++                             uc_kevlar_hook_filter_t filter);
++
+ /*
+  Variables to control which state should be stored in the context.
+  Defaults to UC_CTL_CONTEXT_CPU. The options are used in a bitfield
+diff --git a/uc.c b/uc.c
+index 75b89a0..3e782d1 100644
+--- a/uc.c
++++ b/uc.c
+@@ -2032,6 +2032,16 @@ uc_err uc_hook_add(uc_engine *uc, uc_hook *hh, int type, void *callback,
+     return ret;
+ }
+ 
++UNICORN_EXPORT
++uc_err uc_kevlar_hook_filter(uc_engine *uc, uc_hook hh,
++                             uc_kevlar_hook_filter_t filter)
++{
++    UC_INIT(uc);
++    ((struct hook *)hh)->filter = filter;
++    restore_jit_state(uc);
++    return UC_ERR_OK;
++}
++
+ UNICORN_EXPORT
+ uc_err uc_hook_del(uc_engine *uc, uc_hook hh)
+ {

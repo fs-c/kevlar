@@ -14,7 +14,7 @@ set(KEVLAR_GTEST_VERSION 1.17.0)
 # --- Unicorn ----------------------------------------------------------------
 # The patches add an instruction counter, which the guest's clock is based on, let writes
 # to mapped memory take the fast path while hooks for unmapped memory exist, keep
-# IA32_APIC_BASE, hand out RAM block offsets without searching for gaps, and count the
+# IA32_APIC_BASE, call code hooks only where they are wanted, hand out RAM block offsets without searching for gaps, and count the
 # executions of each block in its translated code (for coverage, without a block hook).
 # Instructions with a lock prefix are atomic for the engines of all threads. A second
 # exception is not a double fault, as none is ever delivered inside of Unicorn.

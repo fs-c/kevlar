@@ -350,9 +350,16 @@ void UnicornEmu::Hooks::OnSysModExec(uc_engine* Uc, uint64_t Addr, uint32_t, voi
 
 // Calls into a DLL of the program: at the start of an exported function. Functions without a
 // handler run the DLL's own code if that needs no set-up, otherwise they are a gap.
-void UnicornEmu::Hooks::OnUserDllExec(uc_engine* Uc, uint64_t Addr, uint32_t, void*) {
+static const User::DllFunction* StoppingFunction(uint64_t Addr) {
     auto Function = User::FindFunction(Addr);
-    if (!Function || (!Function->Handler && Function->RunsOwnCode)) return;
+    return Function && (Function->Handler || !Function->RunsOwnCode) ? Function : nullptr;
+}
+
+bool UnicornEmu::Hooks::StopsAtUserDll(uint64_t Addr) { return StoppingFunction(Addr) != nullptr; }
+
+void UnicornEmu::Hooks::OnUserDllExec(uc_engine* Uc, uint64_t Addr, uint32_t, void*) {
+    auto Function = StoppingFunction(Addr);
+    if (!Function) return;
     uint64_t Rsp = ReadReg(Uc, UC_X86_REG_RSP), Caller = 0;
     if (Function->Handler) {
         RunHandler(Uc, Addr, Function->Name.c_str(), Function->Handler, Function->Info);

@@ -137,11 +137,11 @@ TEST(PeFile, IgnoresBrokenExportTables) {
 
 TEST(Provider, KnowsNarrowParameters) {
     using Narrow = Provider::Signature::Narrow;
-    constexpr auto Info = Provider::SignatureOf<BOOLEAN, uint8_t, int32_t, char, uint16_t, int16_t, bool, void*>(false);
-    EXPECT_EQ(Info.Arity, 7);
-    EXPECT_EQ(Info.ResultBytes, 1);
+    constexpr auto kInfo = Provider::SignatureOf<BOOLEAN, uint8_t, int32_t, char, uint16_t, int16_t, bool, void*>(false);
+    EXPECT_EQ(kInfo.Arity, 7);
+    EXPECT_EQ(kInfo.ResultBytes, 1);
     const Narrow Expected[] = { Narrow::Unsigned8, Narrow::No, Narrow::Signed8, Narrow::Unsigned16, Narrow::Signed16, Narrow::Bool, Narrow::No };
-    for (size_t I = 0; I < std::size(Expected); I++) EXPECT_EQ(Info.Parameters[I], Expected[I]) << I;
+    for (size_t I = 0; I < std::size(Expected); I++) EXPECT_EQ(kInfo.Parameters[I], Expected[I]) << I;
     EXPECT_EQ((Provider::SignatureOf<void>(false).ResultBytes), 0);
 }
 

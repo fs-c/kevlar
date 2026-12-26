@@ -38,10 +38,11 @@ static ZydisFormatter Formatter;
 static constexpr uint32_t kTcgBufferSize = 128 * 1024 * 1024;
 
 template <typename... Args>
-static void AddHook(uc_engine* Uc, const char* Name, int Type, void* Callback, uint64_t Begin, uint64_t End, Args... Extra) {
-    uc_hook Hook;
+static uc_hook AddHook(uc_engine* Uc, const char* Name, int Type, void* Callback, uint64_t Begin, uint64_t End, Args... Extra) {
+    uc_hook Hook = 0;
     uc_err Err = uc_hook_add(Uc, &Hook, Type, Callback, nullptr, Begin, End, Extra...);
     if (Err != UC_ERR_OK) Logger::Log("{RED}Cannot install the %s hook: %s{RESET}\n", Name, uc_strerror(Err));
+    return Hook;
 }
 
 static void InstallHooks(uc_engine* Uc) {
@@ -49,7 +50,8 @@ static void InstallHooks(uc_engine* Uc) {
     constexpr uint64_t kEverywhere = 1; // begin > end: no address restriction
     AddHook(Uc, "handler", UC_HOOK_CODE, (void*)Hooks::OnSentinelExec, SENTINEL_BASE_UC, SENTINEL_BASE_UC + SENTINEL_RANGE_SIZE - 1);
     AddHook(Uc, "system module", UC_HOOK_CODE, (void*)Hooks::OnSysModExec, SYSMOD_BASE_UC, SYSMOD_BASE_UC + SYSMOD_RANGE_SIZE - 1);
-    AddHook(Uc, "user DLL", UC_HOOK_CODE, (void*)Hooks::OnUserDllExec, USER_DLL_BASE_UC, USER_DLL_BASE_UC + USER_DLL_RANGE_SIZE - 1);
+    auto UserDlls = AddHook(Uc, "user DLL", UC_HOOK_CODE, (void*)Hooks::OnUserDllExec, USER_DLL_BASE_UC, USER_DLL_BASE_UC + USER_DLL_RANGE_SIZE - 1);
+    if (UserDlls) uc_kevlar_hook_filter(Uc, UserDlls, Hooks::StopsAtUserDll);
     AddHook(Uc, "unmapped fetch", UC_HOOK_MEM_FETCH_UNMAPPED, (void*)Hooks::OnMemFetchUnmapped, kEverywhere, 0);
     AddHook(Uc, "unmapped read", UC_HOOK_MEM_READ_UNMAPPED, (void*)Hooks::OnMemReadUnmapped, kEverywhere, 0);
     AddHook(Uc, "unmapped write", UC_HOOK_MEM_WRITE_UNMAPPED, (void*)Hooks::OnMemWriteUnmapped, kEverywhere, 0);
