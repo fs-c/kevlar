@@ -58,7 +58,7 @@ uint64_t UnicornEmu::AddressOf(const std::string& Module, const std::string& Fun
             if (uint64_t Rva = _stricmp(Mapped.Name.c_str(), Name) == 0 ? Mapped.Pe->GetExport(FuncName) : 0) return Mapped.UcBase + Rva;
         if (_stricmp(Module.c_str(), "hal.dll") != 0) break;
     }
-    return AllocateSentinel(FuncName.c_str(), HostFunc);
+    return HostFunc ? AllocateSentinel(FuncName.c_str(), HostFunc) : AllocateSentinelWithoutHandler(Module, FuncName);
 }
 
 uint64_t UnicornEmu::AllocateSentinel(const char* FuncName, PVOID HostFunc) {
@@ -66,16 +66,24 @@ uint64_t UnicornEmu::AllocateSentinel(const char* FuncName, PVOID HostFunc) {
     return AllocateSentinel(FuncName, { HostFunc, Function && Function->Handler == HostFunc ? Function->Info : Provider::Signature{} });
 }
 
-uint64_t UnicornEmu::AllocateSentinel(const char* FuncName, const Provider::Function& Function) {
+static uint64_t AddSentinel(const StubEntry& Entry) {
     std::unique_lock Guard(SentinelLock);
     if (NextSentinelAddr + kSentinelSize > SENTINEL_BASE_UC + SENTINEL_RANGE_SIZE) {
-        Logger::Log("{RED}Too many functions: no address left for %s{RESET}\n", FuncName);
+        Logger::Log("{RED}Too many functions: no address left for %s{RESET}\n", Entry.Name.c_str());
         return 0;
     }
     uint64_t Addr = NextSentinelAddr;
     NextSentinelAddr += kSentinelSize;
-    Sentinels[Addr] = { FuncName, Function.Handler, Function.Info };
+    Sentinels[Addr] = Entry;
     return Addr;
+}
+
+uint64_t UnicornEmu::AllocateSentinel(const char* FuncName, const Provider::Function& Function) {
+    return AddSentinel({ FuncName, Function.Handler, Function.Info, "" });
+}
+
+uint64_t UnicornEmu::AllocateSentinelWithoutHandler(const std::string& Module, const std::string& FuncName) {
+    return AddSentinel({ FuncName, nullptr, {}, Module });
 }
 
 std::string UnicornEmu::GetSentinelName(uint64_t Addr) {
@@ -200,8 +208,6 @@ static uint64_t HandleBadPointer(const char* Name, const GuestFault& Fault) {
     return 0;
 }
 
-// Calls a handler with the arguments of the guest function that was just entered, and stores
-// the result in RAX. The return to the caller is up to the hook.
 static uint64_t Extend(uint64_t Value, Provider::Signature::Narrow Type) {
     using Narrow = Provider::Signature::Narrow;
     switch (Type) {
@@ -215,8 +221,36 @@ static uint64_t Extend(uint64_t Value, Provider::Signature::Narrow Type) {
     return Value;
 }
 
-// Address: of the function; 0 for a system service.
-static void RunHandler(uc_engine* Uc, uint64_t Address, const char* Name, PVOID HostFunc, const Provider::Signature& Info) {
+static uint64_t CallHandler(uint64_t Address, const char* Name, PVOID HostFunc, const uint64_t* Args, uint64_t Caller) {
+    auto OuterHandler = HandlerName;
+    auto OuterCaller = HandlerCaller;
+    HandlerName = Name;
+    HandlerCaller = Caller;
+    auto& State = UnicornEmu::CurrentState();
+    auto OuterService = State.Service.exchange(Address ? nullptr : Name);
+    auto OuterAddress = State.Address.exchange(Address);
+    uint64_t Result = 0;
+    static_assert(kMaxGuestArgs == 16);
+    try {
+        Result = ((uint64_t (*)(...))HostFunc)(Args[0], Args[1], Args[2], Args[3], Args[4], Args[5], Args[6], Args[7], Args[8], Args[9], Args[10],
+            Args[11], Args[12], Args[13], Args[14], Args[15]);
+    } catch (const GuestFault& Fault) {
+        Result = HandleBadPointer(Name, Fault);
+    } catch (const std::exception& Error) {
+        Logger::Log("{RED}The handler of %s(%llx, %llx, %llx, %llx) failed: %s{RESET}\n", Name, Args[0], Args[1], Args[2], Args[3], Error.what());
+    }
+    HandlerName = OuterHandler;
+    HandlerCaller = OuterCaller;
+    State.Address = OuterAddress;
+    State.Service = OuterService;
+    return Result;
+}
+
+// Calls a handler with the arguments of the guest function that was just entered, and stores
+// the result in RAX. The return to the caller is up to the hook.
+// Address: of the function; 0 for a system service. Without a HostFunc, the call is a gap and returns 0; Module is for its key.
+static void RunHandler(
+    uc_engine* Uc, uint64_t Address, const char* Name, PVOID HostFunc, const Provider::Signature& Info, const std::string& Module = {}) {
     UnicornMem::GuestCode Paused(Uc, false);
     uint64_t Rsp = ReadReg(Uc, UC_X86_REG_RSP);
     uint64_t Frame[5 + 12] = {}; // return address, home space, stack arguments
@@ -228,40 +262,22 @@ static void RunHandler(uc_engine* Uc, uint64_t Address, const char* Name, PVOID 
     for (size_t I = 4; I < kMaxGuestArgs; I++) Args[I] = Frame[I + 1];
     static_assert(kMaxGuestArgs <= Provider::Signature::kMaxNarrow);
     for (size_t I = 0; I < kMaxGuestArgs; I++) Args[I] = Extend(Args[I], Info.Parameters[I]);
-    uint64_t Rcx = Args[0], Rdx = Args[1], R8 = Args[2], R9 = Args[3];
-    const uint64_t* Stack = Args + 4;
     std::optional<Events::Capture> Capture;
     if (Events::Enabled()) Capture.emplace();
 
     if (UnicornEmu::DiagnosticHooksEnabled)
-        Logger::Log(
-            "{YEL}>> {WHT}%s {GRY}(%llx, %llx, %llx, %llx) from %s{RESET}\n", Name, Rcx, Rdx, R8, R9, UnicornEmu::DescribeAddress(Caller).c_str());
+        Logger::Log("{YEL}>> {WHT}%s {GRY}(%llx, %llx, %llx, %llx) from %s{RESET}\n", Name, Args[0], Args[1], Args[2], Args[3],
+            UnicornEmu::DescribeAddress(Caller).c_str());
 
-    auto OuterHandler = HandlerName;
-    auto OuterCaller = HandlerCaller;
-    HandlerName = Name;
-    HandlerCaller = Caller;
-    auto& State = UnicornEmu::CurrentState();
-    auto OuterService = State.Service.exchange(Address ? nullptr : Name);
-    auto OuterAddress = State.Address.exchange(Address);
     uint64_t Result = 0;
-    try {
-        Result = ((uint64_t (*)(...))HostFunc)(Rcx, Rdx, R8, R9, Stack[0], Stack[1], Stack[2], Stack[3], Stack[4], Stack[5], Stack[6], Stack[7],
-            Stack[8], Stack[9], Stack[10], Stack[11]);
-    } catch (const GuestFault& Fault) {
-        Result = HandleBadPointer(Name, Fault);
-    } catch (const std::exception& Error) {
-        Logger::Log("{RED}The handler of %s(%llx, %llx, %llx, %llx) failed: %s{RESET}\n", Name, Rcx, Rdx, R8, R9, Error.what());
-    }
+    if (HostFunc) Result = CallHandler(Address, Name, HostFunc, Args, Caller);
+    else
+        Gaps::Report(Gaps::Kind::Unimplemented, Module.empty() ? Name : Module + "!" + Name,
+            Gaps::Text("(%llx, %llx, %llx, %llx): no handler, returns 0", Args[0], Args[1], Args[2], Args[3]), Caller);
     if (Info.ResultBytes < sizeof(Result)) Result &= (1ULL << 8 * Info.ResultBytes) - 1;
-    HandlerName = OuterHandler;
-    HandlerCaller = OuterCaller;
-    State.Address = OuterAddress;
-    State.Service = OuterService;
     WriteReg(Uc, UC_X86_REG_RAX, Result);
 
-    bool Handled = HostFunc != (PVOID)Provider::UnimplementedStub;
-    uint64_t Repeats = Stats::RecordCall(Name, Caller, Result, Info.Returns, Handled);
+    uint64_t Repeats = Stats::RecordCall(Name, Caller, Result, Info.Returns, HostFunc != nullptr);
     if (UnicornEmu::DiagnosticHooksEnabled) {
         Logger::Log("{GRY}<< %s -> 0x%llx{RESET}\n", Name, Result);
     } else if (IsErrorStatus(Result) && Repeats <= kMaxLoggedErrors) {
@@ -306,7 +322,7 @@ void UnicornEmu::Hooks::OnSentinelExec(uc_engine* Uc, uint64_t Addr, uint32_t, v
         Entry = It->second;
     }
     if (IsStackProbe(Entry.Name)) return; // the sentinel itself is a ret instruction
-    RunHandler(Uc, Addr, Entry.Name.c_str(), Entry.HostFunc, Entry.Info);
+    RunHandler(Uc, Addr, Entry.Name.c_str(), Entry.HostFunc, Entry.Info, Entry.Module);
     // Without the ret: an engine that was asked to stop in the meantime would start again before it, with the handler.
     uint64_t Rsp = ReadReg(Uc, UC_X86_REG_RSP), Caller = 0;
     if (!ReadGuest64(Uc, Rsp, Caller)) return;
@@ -337,10 +353,7 @@ void UnicornEmu::Hooks::OnSysModExec(uc_engine* Uc, uint64_t Addr, uint32_t, voi
     } else if (Function && Function->HostFunc) {
         RunHandler(Uc, It->first, Function->Name.c_str(), Function->HostFunc, Function->Info);
     } else if (Caller - Module->UcBase >= Module->Size) {
-        Gaps::Report(
-            Gaps::Kind::Unimplemented, Function ? Function->Module + "!" + Function->Name : DescribeAddress(Addr), "no handler, returns 0", Caller);
-        Stats::RecordCall(Function ? Function->Name : DescribeAddress(Addr), Caller, 0, Provider::Signature::Result::Unknown, false);
-        WriteReg(Uc, UC_X86_REG_RAX, 0);
+        RunHandler(Uc, Addr, (Function ? Function->Name : DescribeAddress(Addr)).c_str(), nullptr, {}, Function ? Function->Module : "");
     } else {
         return; // the module calls itself: let it run
     }
@@ -361,14 +374,7 @@ void UnicornEmu::Hooks::OnUserDllExec(uc_engine* Uc, uint64_t Addr, uint32_t, vo
     auto Function = StoppingFunction(Addr);
     if (!Function) return;
     uint64_t Rsp = ReadReg(Uc, UC_X86_REG_RSP), Caller = 0;
-    if (Function->Handler) {
-        RunHandler(Uc, Addr, Function->Name.c_str(), Function->Handler, Function->Info);
-    } else {
-        ReadGuest64(Uc, Rsp, Caller);
-        Gaps::Report(Gaps::Kind::Unimplemented, Function->Module + "!" + Function->Name, "no handler, returns 0", Caller);
-        Stats::RecordCall(Function->Name, Caller, 0, Provider::Signature::Result::Unknown, false);
-        WriteReg(Uc, UC_X86_REG_RAX, 0);
-    }
+    RunHandler(Uc, Addr, Function->Name.c_str(), Function->Handler, Function->Info, Function->Module);
     ReadGuest64(Uc, Rsp, Caller);
     WriteReg(Uc, UC_X86_REG_RSP, Rsp + 8);
     WriteReg(Uc, UC_X86_REG_RIP, Caller);

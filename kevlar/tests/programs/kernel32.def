@@ -85,3 +85,4 @@ EXPORTS
   ExitThread
   MultiByteToWideChar
   WideCharToMultiByte
+  KevlarNoSuchFunction

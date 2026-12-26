@@ -59,8 +59,3 @@ void Provider::SetDataAddress(const std::string& Name, uint64_t Address) {
     auto It = Data.find(Name);
     if (It != Data.end()) It->second.Address = Address;
 }
-
-uint64_t Provider::UnimplementedStub() {
-    Logger::Log("{RED}\tImport without a handler called, returning 0{RESET}\n");
-    return 0;
-}

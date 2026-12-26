@@ -283,20 +283,17 @@ User::Export User::FindExport(const Library& Library, const std::string& Name) {
 }
 
 // For functions that no DLL file has, such as those of other Windows versions: the handler, or a
-// stub that reports calls. The DLLs of Windows check for functions that can be missing, so they
-// get a plain return.
-static uint64_t SlotWithoutDll(const std::string& Dll, const std::string& Name, bool ForWindows) {
+// stub that reports calls.
+static uint64_t SlotWithoutDll(const std::string& Dll, const std::string& Name) {
     auto Function = User::HandlerOf(Lower(Dll), Name);
-    if (!Function && ForWindows) return SENTINEL_BASE_UC + SENTINEL_RANGE_SIZE - 0x10;
-    return Function ? UnicornEmu::AllocateSentinel(Name.c_str(), *Function)
-                    : UnicornEmu::AllocateSentinel(Name.c_str(), (PVOID)Provider::UnimplementedStub);
+    return Function ? UnicornEmu::AllocateSentinel(Name.c_str(), *Function) : UnicornEmu::AllocateSentinelWithoutHandler(Lower(Dll), Name);
 }
 
 User::Export User::BindImport(const Library& Importer, const std::string& Dll, const std::string& Name) {
     GuestClock::Working Loading; // reading DLLs can take longer than other threads wait
     std::lock_guard Guard(Lock);
     auto Found = FindInDll(Importer, Dll, Name, 0);
-    return Found.In ? Found : User::Export{ SlotWithoutDll(Dll, Name, false) };
+    return Found.In ? Found : User::Export{ SlotWithoutDll(Dll, Name) };
 }
 
 const User::DllFunction* User::FindFunction(uint64_t Address) {
@@ -332,7 +329,7 @@ static bool Prepare(Library& L) {
         }
         auto Found = FindInDll(L, Import.Dll, Import.Name, 0);
         Need(Found.In);
-        if (!Found.In) Found.Address = SlotWithoutDll(Import.Dll, Import.Name, !L.IsPrivate);
+        if (!Found.In) Found.Address = SlotWithoutDll(Import.Dll, Import.Name);
         memcpy(Image + Import.Slot, &Found.Address, 8);
     }
     munmap(Image, L.Size);

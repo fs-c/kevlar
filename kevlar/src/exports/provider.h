@@ -72,7 +72,4 @@ const Function* FindFunctionInfo(const std::string& Name); // stays valid
 uint64_t FindData(const std::string& Name, size_t* Size = nullptr);
 void SetDataAddress(const std::string& Name, uint64_t Address); // it moved
 
-// Handler for imports that have none: logs and returns 0.
-uint64_t UnimplementedStub();
-
 }

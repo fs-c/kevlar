@@ -92,7 +92,10 @@ kevlar_add_driver_test(exceptions exceptions OUTPUT "invented +bad pointer given
 kevlar_add_driver_test(no_seh exceptions ARGS --no-seh EXIT_CODE 2 OUTPUT "DriverEntry did not return")
 kevlar_add_driver_test(status_failure status EXIT_CODE 2 OUTPUT "0xc0000022 .STATUS_ACCESS_DENIED")
 kevlar_add_driver_test(status_override status ARGS --override-status 0xC0000022)
-kevlar_add_driver_test(imports imports OUTPUT "ntoskrnl.exe!KevlarNoSuchFunction")
+# Calls of functions without a handler are gaps, with their caller, whichever way the driver got the address.
+kevlar_add_driver_test(imports imports FILE summary.json
+  MATCHES "\"unimplemented\",\"key\":\"ntoskrnl.exe!KevlarNoSuchFunction\",\"count\":1,\"example\":\".1234, [^}]*\"at\":\"drv.0x"
+    "\"unimplemented\",\"key\":\"ntoskrnl.exe!KevlarNoSuchRoutine\"" "\"unimplemented\",\"key\":\"fltMgr.sys!KevlarNoSuchFilter\"")
 kevlar_add_driver_test(scenario system ARGS --scenario ${CMAKE_CURRENT_SOURCE_DIR}/drivers/system.scenario
   OUTPUT "access 0x1fffff -> 0x1fffef.*access 0x1fffff -> 0x1fffff.*system: all checks passed")
 # Entry points are named and counted; code is attributed to the scenario step that reached it.
@@ -193,7 +196,7 @@ function(kevlar_add_program file)
     COMMAND_EXPAND_LISTS VERBATIM)
   set(Programs ${Programs} "${Output}" PARENT_SCOPE)
 endfunction()
-foreach(Program threads device watched pointers known asker faults files paused direct locks guarded sentry kept ring rounds rights queries pooled)
+foreach(Program threads device watched pointers known asker faults files paused direct locks guarded sentry kept ring rounds rights queries pooled unknown)
   kevlar_add_program(${Program}.exe SOURCE ${Program})
 endforeach()
 kevlar_add_program(shared.dll SOURCE shared DLL)
@@ -236,6 +239,8 @@ kevlar_add_program_test(threads threads "" 1067)
 kevlar_add_program_test(device device system 42)
 # Bad pointers raise access violations in the caller; one that nothing handles ends the program.
 kevlar_add_program_test(pointers pointers "" 3221225477 BEFORE "GetFileAttributesA was called with a bad pointer")
+kevlar_add_program_test(unknown unknown "" 42 FILE summary.json
+  MATCHES "\"unimplemented\",\"key\":\"kernel32.dll!KevlarNoSuchFunction\",\"count\":1,[^}]*\"at\":\"unknown.exe.0x")
 # Recordings from the middle of a thread: three rounds of a loop, the first instructions of it, and a place where nothing goes.
 kevlar_add_program_test(rounds rounds "" 42
   ARGS --record "rounds.exe!Round rounds.exe!Round 3" --record "rounds.exe!Round rounds.exe!Never limit=20 jumps" --record "rounds.exe!Never 0x10"

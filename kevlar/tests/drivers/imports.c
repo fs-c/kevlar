@@ -21,8 +21,15 @@ NTSTATUS DriverEntry(PVOID driver, UNICODE_STRING* registryPath) {
     }
     CHECK(modules == 5); // the stand-ins and this driver
 
-    CHECK(KevlarNoSuchFunction(1) == 0);
+    CHECK(KevlarNoSuchFunction(0x1234) == 0);
     UNICODE_STRING name;
+    RtlInitUnicodeString(&name, L"KevlarNoSuchRoutine");
+    ULONG64 (*unknown)(int) = MmGetSystemRoutineAddress(&name);
+    CHECK(unknown && unknown(1) == 0);
+    RtlInitUnicodeString(&name, L"FltGetRoutineAddress");
+    PVOID (*filterRoutine)(const char*) = MmGetSystemRoutineAddress(&name);
+    unknown = filterRoutine("KevlarNoSuchFilter");
+    CHECK(unknown && unknown(1) == 0);
     RtlInitUnicodeString(&name, L"DbgPrint");
     ULONG (*print)(const char*, ...) = MmGetSystemRoutineAddress(&name);
     CHECK(print);

@@ -178,7 +178,7 @@ void UnicornEmu::BuildSentinelIat(const Drivers::Driver& Driver) {
                 Target = AddressOf(Dll, Name, HostFunc);
                 Functions++;
             } else {
-                Target = AddressOf(Dll, Name, (PVOID)Provider::UnimplementedStub);
+                Target = AddressOf(Dll, Name, nullptr);
                 if (Name != "__chkstk") Missing += "\n  " + Dll + "!" + Name;
             }
             memcpy(Image + Slot, &Target, sizeof(Target));

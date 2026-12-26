@@ -56,8 +56,9 @@ struct Driver;
 // Address that runs a handler when the guest calls it.
 struct StubEntry {
     std::string Name;
-    PVOID HostFunc;
+    PVOID HostFunc; // null: there is none, and calls are gaps
     Provider::Signature Info;
+    std::string Module; // of a function without a handler
 };
 
 struct MemoryRegion {
@@ -160,11 +161,13 @@ void PatchSystemModuleExports();
 // Connects the functions that system modules export with their handlers.
 void BuildSysModFuncCache(); // after the system modules and SystemServiceNames are set
 // Where drivers find a function of a system module: at its export, if the module is mapped and has it, else at a sentinel.
+// HostFunc is null for a function without a handler.
 uint64_t AddressOf(const std::string& Module, const std::string& FuncName, PVOID HostFunc);
 uint64_t AllocateSentinel(const char* FuncName, PVOID HostFunc);
 uint64_t AllocateSentinel(const char* FuncName, const Provider::Function& Function); // for one that has another name there
-extern int MaxCallEvents;                                                            // per function, caller and result in events.jsonl; 0: no limit
-std::string GetSentinelName(uint64_t Addr);                                          // "" if there is no sentinel at that address
+uint64_t AllocateSentinelWithoutHandler(const std::string& Module, const std::string& FuncName);
+extern int MaxCallEvents;                   // per function, caller and result in events.jsonl; 0: no limit
+std::string GetSentinelName(uint64_t Addr); // "" if there is no sentinel at that address
 
 // Logs what the driver reads. Requires the diagnostic hooks or the module read log.
 void InstallWatchpoints(uc_engine* Uc);

@@ -57,20 +57,16 @@ NTSTATUS h_MmCopyMemory(PVOID TargetAddress, MmCopyAddress SourceAddress, SIZE_T
     return STATUS_SUCCESS;
 }
 
-static uint64_t UnimplementedRoutine(uint64_t A1, uint64_t A2, uint64_t A3, uint64_t A4) {
-    auto Name = UnicornEmu::CurrentHandler();
-    Gaps::Report(Gaps::Kind::Unimplemented, Name ? Name : "routine from MmGetSystemRoutineAddress",
-        Gaps::Text("a1=%llx a2=%llx a3=%llx a4=%llx, returning 0", A1, A2, A3, A4));
-    return 0;
-}
-
-// Without the real kernel and HAL, every name could be one of their exports.
-static bool MayExist(const std::string& Name) {
+// The module that exports a function: of the kernel and the HAL, or one of them that the run lacks, which could have every
+// name. Null if there is none.
+static const char* ExporterOf(const std::string& Name) {
+    const char* Missing = nullptr;
     for (auto File : { "ntoskrnl.exe", "hal.dll" }) {
         auto Module = PEFile::FindModule(File);
-        if (!Module || Module->GetExport(Name)) return true;
+        if (Module && Module->GetExport(Name)) return File;
+        if (!Module && !Missing) Missing = File;
     }
-    return false;
+    return Missing;
 }
 
 PVOID h_MmGetSystemRoutineAddress(PUNICODE_STRING SystemRoutineName) {
@@ -80,11 +76,12 @@ PVOID h_MmGetSystemRoutineAddress(PUNICODE_STRING SystemRoutineName) {
         return (PVOID)Data;
     }
     PVOID Function = Provider::FindFunction(Name);
-    if (!MayExist(Name)) {
+    auto Module = ExporterOf(Name);
+    if (!Module) {
         Logger::Log("{YEL}\tMmGetSystemRoutineAddress: %s does not exist{RESET}\n", Name.c_str());
         return nullptr;
     }
-    uint64_t Address = UnicornEmu::AddressOf("hal.dll", Name, Function ? Function : (PVOID)UnimplementedRoutine);
+    uint64_t Address = UnicornEmu::AddressOf(Module, Name, Function);
     Logger::Log("{CYN}\tMmGetSystemRoutineAddress: %s -> 0x%llx%s{RESET}\n", Name.c_str(), Address, Function ? "" : " {YEL}(no handler)");
     return (PVOID)Address;
 }
