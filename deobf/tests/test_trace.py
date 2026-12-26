@@ -3,7 +3,7 @@
 import json
 
 import pytest
-from obfuscate import FIRST, FUNCTIONS, obfuscate
+from obfuscate import FIRST, FUNCTIONS, called_as_meant, obfuscate
 from support import Program, function
 
 from deobf import check_jumps, trace
@@ -25,7 +25,8 @@ def wrong(result):
 @pytest.mark.parametrize("name", FUNCTIONS)
 def test_obfuscated_functions_go_where_resolve_says(tmp_path, name):
     p = Program(tmp_path, obfuscate(20, FIRST)[0])
-    seen, result = runs(p, name)
+    with called_as_meant():
+        seen, result = runs(p, name)
     assert not wrong(result)
     assert any(why in seen["ends"] for why in ("returned", "went where resolve does not know of")), seen["ends"]
 

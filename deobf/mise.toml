@@ -14,7 +14,7 @@ run = "uv pip install triton-library==1.0.0rc4 capstone==5.0.9 pefile==2024.8.26
 
 [tasks.test]
 description = "Run the tests that need no samples (about 20 s)"
-run = "python -m pytest -q -n 9 tests"
+run = "python -m pytest -q -n 9 --dist worksteal tests"
 
 [tasks.baseline]
 description = "Compare what deobf finds in the samples with the accepted baseline (about a minute)"

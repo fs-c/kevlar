@@ -19,4 +19,4 @@ run = [
 [tasks."test:deobf"]
 description = "Run deobf's tests"
 dir = "deobf"
-run = "mise exec -- python -m pytest -q -n 9 tests"
+run = "mise exec -- python -m pytest -q -n 9 --dist worksteal tests"

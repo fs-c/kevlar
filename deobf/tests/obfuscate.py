@@ -59,6 +59,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 FIRST = ("jumps", "select", "hash", "opaque", "chunks", "junk", "masks", "loops", "shared")
@@ -451,6 +452,20 @@ def arguments(rng):
     return {"rcx": a, "rdx": a if rng.random() < 0.15 else small(), "r8": rng.randrange(0x100000000000, 0x700000000000) & ~0xFFF, "r9": rng.choice([5, rng.randrange(32)])}
 
 
+@contextlib.contextmanager
+def called_as_meant():
+    """For what runs a function as any caller could (trace.start): most runs of programs.c would go through a loop of up to
+    2^32 passes until they are given up, or fault. They start with arguments() here, and are given up after fewer blocks."""
+    from deobf import trace
+
+    def start(rng, old=None, start=trace.start):
+        state, seed = start(rng, old)
+        return {**state, **arguments(rng)}, seed
+
+    with mock.patch.object(trace, "start", start), mock.patch.object(trace, "STEPS", 10_000):
+        yield
+
+
 def check(seed, name, directory, transforms=TRANSFORMS, trials=40):
     """Obfuscates, resolves, lifts and runs one function: (mistakes, counts).
 
@@ -511,15 +526,15 @@ def check(seed, name, directory, transforms=TRANSFORMS, trials=40):
 def read_with_points(p, name, seed):
     """What differs in what read prints of a function from what points gives, with the pieces of the protector:
     as someone reads the driver. Points presumes that a hash that no value has is that of none."""
-    from deobf import analysis, check_read, points, read, trace
+    from deobf import analysis, check_read, points, read
 
     path = p.directory / f"{name}.points.json"
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
         points.main(["--multi", "--bits", "20", "--multi-bits", "20", "-o", str(path), str(p.path), str(p.directory / f"{name}.json")])
     jumps, at = json.loads(path.read_text(encoding="utf-8")), p.symbols[name]
-    trace.LONGEST = 0.5  # seconds: some go through loops of 2^32 passes
     pieces = read.fetch(p.image, p.path, analysis.load(p.image, path), p.directory / "pieces")
-    return check_read.check(p.image, path, jumps, at, 40, seed, p.directory, printed=True, pieces=pieces)[1]
+    with called_as_meant():
+        return check_read.check(p.image, path, jumps, at, 40, seed, p.directory, printed=True, pieces=pieces)[1]
 
 
 def reduce(seed, name, transforms):

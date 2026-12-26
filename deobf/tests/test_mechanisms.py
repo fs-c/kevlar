@@ -652,7 +652,7 @@ one:
             raise OutOfTime
 
     monkeypatch.setattr(Clock, "check", check)
-    for after in range(200):
+    for after in range(0, 400, 9):  # of 185 places where it can stop, 44 in a row had the old proof
         checks[0] = after
         first = analysis.load(p.image, path)
         first.go_on({leader: [p.symbols["way"]]})
