@@ -69,7 +69,8 @@ std::string User::LanguageFile(const Library& Module) {
 
 const std::map<uint32_t, std::string>& User::SystemServiceNames() {
     static const auto& Names = *new std::map<uint32_t, std::string>([] {
-        auto Ntdll = PEFile::Open(SystemFile("ntdll.dll"), "ntdll.dll");
+        auto Path = SystemFile("ntdll.dll");
+        auto Ntdll = PEFile::Open(Path, "dll:" + Path); // the drivers' can be of another Windows, which counts differently
         return Ntdll ? ReadSystemCallNumbers(Ntdll->Image(), Ntdll->GetVirtualSize(), Ntdll->GetAllExports()) : std::map<uint32_t, std::string>();
     }());
     return Names;
