@@ -57,6 +57,8 @@ class Image:
 
     def __init__(self, path):
         self.path = path
+        with open(path, "rb"):  # where that fails, pefile raises a mere Exception
+            pass
         pe = pefile.PE(path, fast_load=True)
         if pe.FILE_HEADER.Machine != pefile.MACHINE_TYPE["IMAGE_FILE_MACHINE_AMD64"]:
             raise pefile.PEFormatError("not an x64 program")
@@ -233,6 +235,16 @@ class Image:
             raw = next(self.cs.disasm_lite(self.data[rva : rva + 16], rva, 1), None) if rva >= 0 else None
             self.cache[rva] = raw and Insn(rva, raw[1], self.data[rva : rva + raw[1]], sys.intern(raw[2]), raw[3], self)
         return self.cache[rva]
+
+    def can_end(self, rva, kind):
+        """Whether what is at rva can end a block of a kind that the Resolver has. Of those that end in no jump, call or ret it says yes."""
+        if kind not in ("branch", "jump", "chunk", "ret"):
+            return True
+        if not self.is_code(rva) or (insn := self.insn(rva)) is None:
+            return False
+        if kind == "branch":
+            return is_branch(insn) and insn.mnemonic != "jmp"
+        return insn.mnemonic == {"jump": "jmp", "chunk": "call", "ret": "ret"}[kind] and (kind == "ret" or (direct_target(insn) is None) == (kind == "jump"))
 
 
 def direct_target(insn):

@@ -112,6 +112,22 @@ def write(path, text):
             part.unlink()
 
 
+def is_made(made):
+    """Whether that is all that analysis.made() gives, or None, as in files from before there was that."""
+    todo, kinds = [], {"command": str, "code": str, "stopped": dict, "from": list}
+    if made is not None:
+        if not isinstance(made, dict) or not isinstance(made.get("program"), dict) or not all(isinstance(made["program"].get(key), str) for key in ("name", "sha256", "identity")):
+            return False
+        todo.append(made)
+    while todo:
+        if (one := todo.pop()) is None:
+            continue
+        if not isinstance(one, dict) or "options" not in one or not all(isinstance(one.get(key), kind) for key, kind in kinds.items()):
+            return False
+        todo += one["from"]
+    return True
+
+
 class JumpsFile:
     """What a file has. All addresses are RVAs, as numbers."""
 
@@ -200,7 +216,7 @@ class JumpsFile:
 
     @classmethod
     def load(cls, path, program=None, among=None):
-        """program: the path of the program that it has to be of, if that is known. among: a directory
+        """program: the Image of the program that it has to be of, if that is known. among: a directory
         of files that somebody made at once, of which only one gets a warning."""
         with open(path, encoding="utf-8") as file:
             try:
@@ -209,12 +225,16 @@ class JumpsFile:
                 raise ValueError(f"{path} is no file of jumps: {error}") from None
         if not isinstance(data, dict) or "analysis" not in data or data.get("version") != VERSION:
             raise ValueError(f"{path} is not from this version of resolve: run it again")
+        if not is_made(data.get("made")):
+            raise ValueError(f"{path} is no whole file of jumps: what it says of how it was made is not what a command writes")
         try:
             out = cls(data, path)
         except (AttributeError, KeyError, TypeError, ValueError) as error:
             raise ValueError(f"{path} is no whole file of jumps: {type(error).__name__}: {error}") from None
-        if out.made and program is not None and (of := out.made["program"])["sha256"] != sha256(program):
-            raise ValueError(f"{path} is of another program than {program}: of {of['name']} with the SHA-256 {of['sha256']}")
+        if out.made and program is not None and (of := out.made["program"])["sha256"] != sha256(program.path):
+            raise ValueError(f"{path} is of another program than {program.path}: of {of['name']} with the SHA-256 {of['sha256']}")
+        if not out.made and program is not None and (other := [block for block in out.blocks.values() if not program.can_end(block.site, block.kind)]):
+            raise ValueError(f"{path} is of another program than {program.path}, which has other code at the end of {len(other)} of its {len(out.blocks)} blocks, such as at {other[0].site:#x}")
         doubts = ["does not say what it was made from, nor whether it is complete"] * (not out.made)
         if out.stale is None:
             doubts.append("can have proofs that do not hold any more: `resolve --from` looks at them again")

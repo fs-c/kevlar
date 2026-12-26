@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 
 from . import stopping, store
-from .jumps import VERSION, JumpsFile, sha256, write
+from .jumps import VERSION, JumpsFile, is_made, sha256, write
 from .resolver import Block, Resolver
 from .semantics import Facts
 
@@ -52,7 +52,7 @@ def facts_from(value):
 
 def load(image, path, timeout=500):
     """The Resolver of a file."""
-    return resolver_of(image, JumpsFile.load(path, image.path), timeout)
+    return resolver_of(image, JumpsFile.load(path, image), timeout)
 
 
 def resolver_of(image, file, timeout=500):
@@ -84,7 +84,7 @@ def resolver_of(image, file, timeout=500):
 def comes_from(made, files):
     """Whether a file was made of these, as "from" has them, by the code that there is now, also where there were others on the way."""
     while made["from"] != files:
-        if len(made["from"]) != 1 or (made := made["from"][0]) is None or made["code"] != store.version(made["command"]):
+        if len(made["from"]) != 1 or (made := made["from"][0]) is None or made["command"] not in store.STAGES or made["code"] != store.version(made["command"]):
             return False
     return True
 
@@ -103,7 +103,7 @@ class Files:
         path, want, there = self.directory / name, made(self.image, command, options, *[of] * bool(of)), None
         with contextlib.suppress(OSError, ValueError):
             there = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(there, dict) or not there.keys() & {"analysis", "none"}:  # earlier versions wrote null for none
+        if not isinstance(there, dict) or not there.keys() & {"analysis", "none"} or not is_made(there.get("made")):  # earlier versions wrote null for none
             there = None
         if there is not None and (known := there.get("made")) is not None:
             same = known["program"]["identity"] == self.image.identity
@@ -121,7 +121,7 @@ class Files:
                 write(path, json.dumps({"none": found, "made": want}, indent=1))
                 return None
             found.save(path)
-        return None if there and "none" in there else JumpsFile.load(path, self.image.path, self.directory)
+        return None if there and "none" in there else JumpsFile.load(path, self.image, self.directory)
 
     def notes(self):
         """What is to be said of the files, as sentences."""

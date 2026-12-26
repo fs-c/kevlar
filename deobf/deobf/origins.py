@@ -69,7 +69,8 @@ def main(argv=None):
     parser.add_argument("--all", action="store_true", help="print each branch's origins too")
     args = parser.parse_args(argv)
     try:
-        image, jumps = Image(args.driver), JumpsFile.load(args.jumps, args.driver)
+        image = Image(args.driver)
+        jumps = JumpsFile.load(args.jumps, image)
         jumps.need(args.rva)
         resolver = analysis.resolver_of(image, jumps)
     except (OSError, ValueError, pefile.PEFormatError) as error:

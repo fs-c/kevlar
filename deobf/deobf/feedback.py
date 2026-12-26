@@ -503,7 +503,7 @@ def main(argv=None):
     try:
         image = Image(args.driver)
         names = reading.load_names(args.names)[0]
-        file = JumpsFile.load(args.jumps, args.driver)
+        file = JumpsFile.load(args.jumps, image)
         file.need(args.rva)
         runs = [seen_in(run, args.driver) for run in args.ran]
     except (OSError, ValueError, pefile.PEFormatError) as error:

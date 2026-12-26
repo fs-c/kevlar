@@ -150,7 +150,8 @@ def main(argv=None):
     parser.add_argument("--trusted", action="store_true", help="check the calling convention that lift --trusted goes by instead: the trusted lift with it against the one without")
     args = parser.parse_args(argv)
     try:
-        image, jumps = Image(args.driver), JumpsFile.load(args.jumps, args.driver)
+        image = Image(args.driver)
+        jumps = JumpsFile.load(args.jumps, image)
         jumps.need(args.rva)
         resolver = analysis.resolver_of(image, jumps)
         claims = args.frame_claims and lift.load_claims(args.frame_claims)

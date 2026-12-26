@@ -182,7 +182,8 @@ def main(argv=None):
     parser.add_argument("-o", "--output", **cli.out("where to write JUMPS without the presumptions that a run does not follow"))
     args = parser.parse_args(argv)
     try:
-        image, jumps = Image(args.driver), JumpsFile.load(args.jumps, args.driver)
+        image = Image(args.driver)
+        jumps = JumpsFile.load(args.jumps, image)
         numbers = [int(n, 16) for file in args.values for n in re.findall(r"\b0[xX][0-9a-fA-F]{8}(?![0-9a-fA-F])", file.read_text(encoding="utf-8", errors="replace"))]
     except (OSError, ValueError, pefile.PEFormatError) as error:
         print(error, file=sys.stderr)

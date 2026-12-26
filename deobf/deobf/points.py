@@ -734,7 +734,8 @@ def main(argv=None):
     parser.add_argument("-o", "--output", **cli.out("where to write JUMPS with what it presumes"))
     args = parser.parse_args(argv)
     try:
-        image, jumps = Image(args.driver), JumpsFile.load(args.jumps, args.driver)
+        image = Image(args.driver)
+        jumps = JumpsFile.load(args.jumps, image)
     except (OSError, ValueError, pefile.PEFormatError) as error:
         print(error, file=sys.stderr)
         return cli.BAD_INPUT

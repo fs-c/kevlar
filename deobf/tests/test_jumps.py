@@ -5,7 +5,7 @@ import json
 import pytest
 from support import function
 
-from deobf import check_frame, check_jumps, check_lift, check_read, cli, feedback, jumps, lift, likely, points, read, resolve, trace
+from deobf import analysis, check_frame, check_jumps, check_lift, check_read, cli, feedback, jumps, lift, likely, points, read, resolve, trace
 from deobf.jumps import Jump, JumpsFile
 
 SOME = "test ecx, ecx\n je 1f\n lea rax, [rip + 2f]\n jmp rax\n1: mov eax, 1\n ret\n2: mov eax, 2\n ret"
@@ -34,14 +34,25 @@ def from_before(path):
 
 
 @pytest.mark.parametrize("command", [*COMMANDS, *OTHERS])
-def test_a_file_of_another_program_is_refused(program, tmp_path, capsys, command):
+def test_a_file_of_another_program_is_refused(program, capsys, command):
     path = resolved(program(function("f", SOME)))
-    kept = path.read_bytes()
-    path = tmp_path / "resolved.json"
-    path.write_bytes(kept)
     other = program(function("f", SOME.replace("eax, 2", "eax, 3")))
     assert (COMMANDS | OTHERS)[command](str(other.path), str(path), hex(other.symbols["f"])) == 2
     assert "is of another program" in capsys.readouterr().err
+    # One from before files said so is of another one if that has other code where its blocks end.
+    path = from_before(resolved(program(function("f", SOME))))
+    other = program(function("f", SOME.replace("mov eax, 1", "nop\n mov eax, 1")))
+    assert (COMMANDS | OTHERS)[command](str(other.path), str(path), hex(other.symbols["f"])) == 2
+    assert "which has other code at the end of 2 of its 4 blocks" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("command", [*COMMANDS, *OTHERS])
+def test_a_directory_is_no_program(program, tmp_path, capsys, command):
+    p = program(function("f", SOME))
+    assert (COMMANDS | OTHERS)[command](str(tmp_path), str(resolved(p)), hex(p.symbols["f"])) == 2
+    assert "Is a directory" in capsys.readouterr().err
+    assert (COMMANDS | OTHERS)[command](str(tmp_path / "nothing"), str(resolved(p)), hex(p.symbols["f"])) == 2
+    assert "No such file" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("command", COMMANDS)
@@ -120,6 +131,24 @@ def test_a_file_that_is_not_written_to_the_end_is_not_there(program, monkeypatch
     with pytest.raises(OSError):
         file.save(path)
     assert path.read_bytes() == before and not list(p.directory.glob(".*"))
+
+
+@pytest.mark.parametrize("damage", [lambda made: {}, lambda made: [1], lambda made: "x", lambda made: {**made, "program": {"name": "x"}}, lambda made: {**made, "stopped": ["x"]},
+                                    lambda made: {key: made[key] for key in made if key != "from"}, lambda made: {**made, "from": [{"command": "resolve"}]}],
+                         ids=["nothing", "a list", "a text", "no hash", "stopped", "no from", "from"])
+def test_a_file_whose_origin_is_damaged(program, tmp_path, capsys, damage):
+    """That ended commands with a traceback, or, for {}, kept them from looking which program it is of. One that deobf keeps is made again."""
+    p = program(function("f", SOME))
+    path = resolved(p)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["made"] = damage(data["made"])
+    path.write_text(json.dumps(data), encoding="utf-8")
+    for command in "lift", "read", "feedback":
+        assert COMMANDS[command](str(p.path), str(path), hex(p.symbols["f"])) == 2
+        assert "is no whole file of jumps" in capsys.readouterr().err
+    files = analysis.Files(tmp_path, p.image)
+    made = files.get(path.name, "resolve", {}, lambda **options: resolve.resolve(p.image, [p.symbols["f"]], **options).file)
+    assert made.made["command"] == "resolve" and JumpsFile.load(path, p.image).blocks == made.blocks
 
 
 def test_a_file_that_is_none_of_jumps(program, capsys):

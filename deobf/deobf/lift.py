@@ -1677,7 +1677,8 @@ def main(argv=None):
     parser.add_argument("--no-outline", action="store_true", help="with --opt, leave what only feeds the state and branches in the function")
     args = parser.parse_args(argv)
     try:
-        image, jumps = Image(args.driver), JumpsFile.load(args.jumps, args.driver)
+        image = Image(args.driver)
+        jumps = JumpsFile.load(args.jumps, image)
         jumps.need(args.rva)
         resolver = analysis.resolver_of(image, jumps)
         claims = args.frame_claims and load_claims(args.frame_claims)

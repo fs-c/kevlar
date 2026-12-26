@@ -811,7 +811,7 @@ def main(argv=None):
         image = Image(args.program)
         for run in args.recorded:
             recordings(image, run)
-        jumps = JumpsFile.load(args.jumps, args.program)
+        jumps = JumpsFile.load(args.jumps, image)
         jumps.need(*args.rvas)
         names, _ = reading.load_names(args.names)
     except (OSError, ValueError, pefile.PEFormatError) as error:

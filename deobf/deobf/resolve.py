@@ -150,7 +150,7 @@ def main(argv=None):
     if bool(entries) == bool(args.start):
         parser.error("give RVAs or --all, or --from alone")
     try:
-        start = JumpsFile.load(args.start, args.driver) if args.start else None
+        start = JumpsFile.load(args.start, image) if args.start else None
     except (OSError, ValueError) as error:
         print(error, file=sys.stderr)
         return cli.BAD_INPUT

@@ -30,7 +30,10 @@ import re
 import sys
 from pathlib import Path
 
+import pefile
+
 from . import cli, recorded
+from .image import Image
 from .jumps import JumpsFile, write
 
 TRANSFER = re.compile(r"(?:jmp|call) (r\w+)$")
@@ -161,7 +164,7 @@ def main(argv=None):
     check.add_argument("run", type=Path, help="the output directory of a KEVLAR run with these probes or with --record, or what trace wrote")
     args = parser.parse_args(argv)
     try:
-        jumps = JumpsFile.load(args.jumps, args.command == "compare" and args.image or None)
+        jumps = JumpsFile.load(args.jumps, Image(args.image) if args.command == "compare" and args.image else None)
         if args.command == "probes":
             text, count = probes_of(jumps)
             if args.output:
@@ -173,7 +176,7 @@ def main(argv=None):
                 print(f"{args.jumps} has no jumps to probe", file=sys.stderr)
             return cli.DONE if count else cli.NOTHING
         targets, sides = read_trace(args.run) if args.run.is_file() else observe(args.run, jumps, args.image)
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, pefile.PEFormatError) as error:
         print(error, file=sys.stderr)
         return cli.BAD_INPUT
     result = compare(jumps, targets, sides)

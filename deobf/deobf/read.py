@@ -663,7 +663,7 @@ def read(image, jumps, entry, names, pieces=(), looking=False, largest=None, job
     points, of pieces of the protector that the function calls. largest: blocks of a piece that resolve
     followed, of which those with more are left as calls. jobs: threads that search, which makes no difference to what is found."""
     searched.THREADS = jobs
-    names, found, files = Names(names, image), {}, [jumps, *(JumpsFile.load(file, image.path) for file in pieces)]
+    names, found, files = Names(names, image), {}, [jumps, *(JumpsFile.load(file, image) for file in pieces)]
     for piece in files[1:]:
         for rva in piece.entries:
             found[rva] = Reader(image, analysis.resolver_of(image, piece), piece, rva, names, found)
@@ -720,7 +720,7 @@ Fetched = collections.namedtuple("Fetched", "files notes")
 def fetch(image, resolver, directory, given=(), jobs=1):
     """The files of jumps in a directory of the pieces of the protector that a function calls, and of those
     that these call; made there where it has none; and what is to be said of them, as sentences. given: files that are there without it."""
-    given = {entry for file in given for entry in JumpsFile.load(file, image.path).entries}
+    given = {entry for file in given for entry in JumpsFile.load(file, image).entries}
     out, seen, stack, files = [], set(given), [resolver], analysis.Files(directory, image)
     while stack:
         resolver = stack.pop()
@@ -978,7 +978,8 @@ def main(argv=None):
     parser.add_argument("-o", "--output", **cli.out("where to write the C (stdout)"))
     args = parser.parse_args(argv)
     try:
-        image, jumps = Image(args.driver), JumpsFile.load(args.jumps, args.driver)
+        image = Image(args.driver)
+        jumps = JumpsFile.load(args.jumps, image)
         jumps.need(args.rva)
         names, types = load_names(args.names)
         guessed = [guess for path in args.guesses for guess in guesses.load(path.read_text(encoding="utf-8"))]
