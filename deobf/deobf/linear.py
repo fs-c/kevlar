@@ -65,6 +65,11 @@ def to_signed(v, n):
     return v - 2**n if v >> (n - 1) else v
 
 
+def number(o, n):
+    """The number of n bits that an operand is. One that LLVM says may be any is 0."""
+    return int({"true": 1, "false": 0, "undef": 0, "poison": 0}.get(o, o)) % 2**n
+
+
 def note(sampled, what, block, case):
     """Keeps what a step decided for the values that it tried, without a proof. sampled: {what it is of: {block: {case}}}, or None."""
     if sampled is not None:
@@ -365,7 +370,7 @@ class Expressions:
         if (known := self.texts.get(v)) and known[0] is parsed:
             return known[1:]
         _, operands, n, wide = parsed
-        of = [o if o.startswith("%") else str({"true": 1, "false": 0}[o] if o in ("true", "false") else int(o) % 2**wide) for o in operands]
+        of = [o if o.startswith("%") else str(number(o, wide)) for o in operands]
         self.texts[v] = parsed, self.in_python(v, [f"{{{k}}}" for k in range(len(of))], n, wide), of
         return self.texts[v][1:]
 
@@ -405,8 +410,7 @@ class Expressions:
         values = dict(given)
         for v in operations:
             f, operands, n, wide = self.parse(v)
-            mask = 2**wide - 1
-            values[v] = f(*[values[o] if o.startswith("%") else {"true": 1, "false": 0}.get(o) if o in ("true", "false") else int(o) & mask for o in operands]) & (2**n - 1)
+            values[v] = f(*[values[o] if o.startswith("%") else number(o, wide) for o in operands]) & (2**n - 1)
         return values
 
     def most(self, v):

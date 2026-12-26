@@ -39,7 +39,7 @@ class Question:
 
     def operand(self, o, n):
         if not o.startswith("%"):
-            return self.ast.bv({"true": 1, "false": 0}[o] if o in ("true", "false") else int(o) % 2**n, n)
+            return self.ast.bv(int({"true": 1, "false": 0, "undef": 0, "poison": 0}.get(o, o)) % 2**n, n)
         node = self.nodes[o]  # of an input it is not always known how wide it is
         return node if (wide := node.getBitvectorSize()) == n else self.ast.extract(n - 1, 0, node) if wide > n else self.ast.zx(n - wide, node)
 

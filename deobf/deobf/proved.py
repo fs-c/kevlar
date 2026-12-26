@@ -8,7 +8,7 @@ it was the same for all values tried, as it may be another for few: that is what
 import random
 import re
 
-from .linear import CAST, ICMP, INTRINSIC, OPERATION, SELECT, Expressions
+from .linear import CAST, ICMP, INTRINSIC, OPERATION, SELECT, Expressions, number
 from .locals import DEFINITION, SERIAL, split_function
 from .predicates import Expr, linear, mask
 
@@ -49,7 +49,7 @@ class Translated:
         """An operand, a value or a constant."""
         if v.startswith("%"):
             return self.nodes[v]
-        return self.expr.const({"true": 1, "false": 0}.get(v) if v in ("true", "false") else int(v) % 2**width, width)
+        return self.expr.const(number(v, width), width)
 
     def bit(self, condition):
         """A condition, which is true or false, as one bit."""

@@ -6,7 +6,7 @@ import random
 
 import pytest
 
-from deobf import linear, tables
+from deobf import linear, proved, refuted, tables
 
 LINES = """\
   %a = load i64, ptr %p, align 8
@@ -140,3 +140,28 @@ entry:
     assert changed == 3
     of = linear.Expressions(out.splitlines(), lambda v: True)
     assert [of.value(of.order("%s")[0], "%s", {"%x": 9, "%y": y}) for y in (0, -7 % 2**64, 1)] == [3, 1, 2]
+
+
+@pytest.mark.parametrize("nothing", ["undef", "poison"])
+def test_a_way_on_which_a_value_is_not_defined(nothing):
+    ir = f"""define i64 @f(i64 %x, i64 %y, i1 %c) {{
+entry:
+  br i1 %c, label %one, label %two
+one:
+  %n = and i64 %x, 255
+  br label %two
+two:
+  %p = phi i64 [ %n, %one ], [ {nothing}, %entry ]
+  %a = or i64 %p, 256
+  %b = xor i64 %a, 1024
+  %d = and i64 %b, %y
+  %e = or i64 %d, 4096
+  %r = xor i64 %e, %y
+  ret i64 %r
+}}
+"""
+    assert linear.masks(ir, "f")[1] == 0
+    expressions = linear.Expressions([f"  %a = add i64 {nothing}, %x", "  %b = icmp ult i64 %a, 5", "  %d = add i64 %a, 7"])
+    assert proved.prove(expressions, "%d") == (7, [(1, "%x")])
+    ask = lambda number: refuted.counterexample(expressions, "%b", lambda asked: asked.compares("ult", "%x", number, 64), linear.KNOWN, linear.STACK)
+    assert ask("5") is None and ask("6") == {"%x": 5}
