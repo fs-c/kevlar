@@ -1021,7 +1021,7 @@ def test_a_piece_that_goes_on_in_a_known_function_calls_it(program, tmp_path):
     p = program(COPIES)
     jumps = p.file("f")
     names = {p.symbols["memmove"]: "memmove"}
-    files = read.fetch(p.image, analysis.load(p.image, p.jumps), tmp_path / "pieces")
+    files = read.fetch(p.image, analysis.load(p.image, p.jumps), tmp_path / "pieces").files
     assert [f.name for f in files] == [f"piece-{p.symbols['piece']:x}.points.json"]
     _, ir, _ = read.read(p.image, jumps, p.symbols["f"], names, files)
     text = show.Printer(ir, f"sub_{p.symbols['f']:x}", p.image, names, {}, None).show()
@@ -1996,7 +1996,7 @@ body: push rsi
  ret
 """)
     p.resolve("f")
-    files = read.fetch(p.image, analysis.load(p.image, p.jumps), tmp_path / "pieces")
+    files = read.fetch(p.image, analysis.load(p.image, p.jumps), tmp_path / "pieces").files
     assert [f.name for f in files] == [f"piece-{p.symbols['piece']:x}.points.json"]
 
 
@@ -2010,7 +2010,7 @@ piece: push r9
  ret
 """)
     p.resolve("f")
-    fetch = lambda: read.fetch(p.image, analysis.load(p.image, p.jumps), tmp_path)
+    fetch = lambda: read.fetch(p.image, analysis.load(p.image, p.jumps), tmp_path).files
     assert fetch()
     piece = tmp_path / f"piece-{p.symbols['piece']:x}.json"
     done = piece.read_text(encoding="utf-8")
@@ -2040,7 +2040,7 @@ piece: push r9
  pop r9
  ret
 """
-    made, directory = [], tmp_path / "pieces"
+    made, notes, directory = [], [], tmp_path / "pieces"
     for command, name in ((resolve, "resolve"), (points, "presume")):
         monkeypatch.setattr(command, name, lambda *given, command=command, whole=getattr(command, name), **options: made.append(command) or whole(*given, **options))
 
@@ -2049,7 +2049,7 @@ piece: push r9
         jumps = p.directory / "f.json"
         if not jumps.exists():
             p.resolve("f")
-        files = read.fetch(p.image, analysis.load(p.image, jumps), directory)
+        files, notes[:] = read.fetch(p.image, analysis.load(p.image, jumps), directory)
         assert [f.name for f in files] == [f"piece-{p.symbols['piece']:x}.points.json"]
         return made[:]
 
@@ -2057,8 +2057,7 @@ piece: push r9
     assert fetch(p) == [resolve, points] and not fetch(p)
     (tmp_path / "other").mkdir()
     other = Program(tmp_path / "other", function("f", "sub rsp, 0x28\n call piece\n add rsp, 0x28\n ret") + code.format(4))
-    capsys.readouterr()
-    assert fetch(other) == [resolve, points] and "of another program" in capsys.readouterr().err
+    assert fetch(other) == [resolve, points] and len(notes) == 1 and "of another program" in notes[0]
     with monkeypatch.context() as patched:
         patched.setattr(store, "version", lambda stage: f"new code of {stage}")
         assert fetch(other) == [resolve, points] and not fetch(other)
@@ -2071,7 +2070,7 @@ piece: push r9
     for file in directory.glob("*.json"):
         file.unlink()
     monkeypatch.setattr(points, "presume", lambda *given, whole=points.presume, **options: whole(*given, **options)._replace(unfinished="1 conjuncts were not looked at"))
-    assert not read.fetch(other.image, analysis.load(other.image, other.directory / "f.json"), directory)
+    assert not read.fetch(other.image, analysis.load(other.image, other.directory / "f.json"), directory).files
     assert [file.name for file in directory.iterdir()] == [f"piece-{other.symbols['piece']:x}.json"]
 
 
@@ -2100,7 +2099,7 @@ slot: .quad 0
         return found
 
     monkeypatch.setattr(read, "closed", lambda *given, **options: feedback.go_on(*given, **options).file)  # as if it was
-    fetch = lambda: read.fetch(p.image, analysis.load(p.image, p.directory / "f.json"), tmp_path / "pieces")
+    fetch = lambda: read.fetch(p.image, analysis.load(p.image, p.directory / "f.json"), tmp_path / "pieces").files
     file = JumpsFile.load(fetch()[0])
     assert p.symbols["behind"] in file.blocks and [made["command"] for made in file.made["from"]] == ["feedback"] and len(asked) == 2
     assert fetch() and len(asked) == 2  # which is still the one that is made of the piece

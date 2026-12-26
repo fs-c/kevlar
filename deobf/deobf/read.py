@@ -650,8 +650,17 @@ def shape(ir):
     return re.sub(r"( = (?:add|mul|and|or|xor) .*?i\d+) (%\d+), (%\d+)$", lambda m: " ".join((m[1], *sorted(m.groups()[1:]))), ir, flags=re.M)
 
 
+class Read(cli.Result, collections.namedtuple("Read", "reader ir presumed")):
+    """What read() gives: the Reader, the IR for reading, and the tests presumed."""
+
+    @property
+    def why(self):
+        left, failed = len(re.findall(r"call void @jump_unresolved\(", self.ir)), len(self.reader.failed)
+        return f"{left} jumps are not resolved, {failed} blocks not lifted: what comes after them is missing" if left or failed else None
+
+
 def read(image, jumps, entry, names, pieces=(), looking=False, largest=None):
-    """(the Reader, the IR for reading, the tests presumed). pieces: files of jumps, from resolve or
+    """Reads the function at entry. pieces: files of jumps, from resolve or
     points, of pieces of the protector that the function calls. largest: blocks of a piece that resolve
     followed, of which those with more are left as calls."""
     names, found, files = Names(names, image), {}, [jumps, *(JumpsFile.load(file, image.path) for file in pieces)]
@@ -684,7 +693,7 @@ def read(image, jumps, entry, names, pieces=(), looking=False, largest=None):
     reader.summaries.given_up.update(made["given up"])
     for one in (reader, *found.values()):
         one.split_calls()
-    return reader, named(made["ir"], reader), made["presumed"]
+    return Read(reader, named(made["ir"], reader), made["presumed"])
 
 
 def named(ir, reader):
@@ -705,9 +714,12 @@ def named(ir, reader):
     return "".join(out)
 
 
+Fetched = collections.namedtuple("Fetched", "files notes")
+
+
 def fetch(image, resolver, directory, given=()):
     """The files of jumps in a directory of the pieces of the protector that a function calls, and of those
-    that these call; made there where it has none. given: files that are there without it."""
+    that these call; made there where it has none; and what is to be said of them, as sentences. given: files that are there without it."""
     given = {entry for file in given for entry in JumpsFile.load(file, image.path).entries}
     out, seen, stack, files = [], set(given), [resolver], analysis.Files(directory, image)
     while stack:
@@ -737,8 +749,7 @@ def fetch(image, resolver, directory, given=()):
                 continue
             out.append(searched.path)
             stack.append(found)
-    files.report()
-    return out
+    return Fetched(out, files.notes())
 
 
 def search(image, file, rva, **options):
@@ -925,6 +936,29 @@ def heading(entry, reader, ir, presumed, text=""):
     return "\n".join(out) + "\n"
 
 
+class Written(cli.Result, collections.namedtuple("Written", "text unused read")):
+    """The C of a function, with its heading; why guesses were not used, as sentences; and the Read that it is from."""
+
+    @property
+    def why(self):
+        return self.read.why
+
+
+def written(image, file, rva, *, names=None, types=None, fields=None, views=None, guessed=(), pieces=(), largest=None):
+    """The function at rva in C, by what a JumpsFile says of it. names, types: as load_names() gives them, of more than the imports.
+    fields: of more structures, as structs.load() does. views: {a field that points to anything: the structure that it points to}. guessed: as guesses.load()
+    does. The others are those of read()."""
+    names = {**image.imports, **(names or {})}
+    found = read(image, file, rva, names, pieces, largest=largest)
+    text = show.Printer(found.ir, f"sub_{rva:x}", image, names, types or {}, {**known_fields(), **(fields or {})}, views or {}).show()
+    text, said, unused = guesses.apply(text, rva, guessed)
+    return Written(heading(rva, *found, text) + said + text, unused, found)
+
+
+def known_fields():
+    return {name: field for path in STRUCTS for name, field in structs.load(path.read_text(encoding="utf-8")).items()}
+
+
 def main(argv=None):
     parser = cli.parser("read", __doc__)
     parser.add_argument("driver", **cli.PROGRAM)
@@ -945,36 +979,34 @@ def main(argv=None):
         image, jumps = Image(args.driver), JumpsFile.load(args.jumps, args.driver)
         jumps.need(args.rva)
         names, types = load_names(args.names)
-        names = {**image.imports, **names}
         guessed = [guess for path in args.guesses for guess in guesses.load(path.read_text(encoding="utf-8"))]
-        fields = {k: v for path in (*STRUCTS, *args.structs) for k, v in structs.load(path.read_text(encoding="utf-8")).items()}
-        if args.structs and (unsized := structs.unknown(fields)):
+        fields = {name: field for path in args.structs for name, field in structs.load(path.read_text(encoding="utf-8")).items()}
+        if fields and (unsized := structs.unknown({**known_fields(), **fields})):
             print(f"--structs: no size is known for {', '.join(unsized)}, so a field after one of these that has no offset of its own is at a wrong one", file=sys.stderr)
     except (OSError, ValueError, pefile.PEFormatError) as error:
         print(error, file=sys.stderr)
         return cli.BAD_INPUT
     plugin.need("opt")
     if args.pieces:
-        args.piece += fetch(image, analysis.resolver_of(image, jumps), args.pieces, args.piece)
-    reader, ir, presumed = read(image, jumps, args.rva, names, args.piece, largest=args.largest)
-    text = ir
-    if not args.ir:
-        text = show.Printer(ir, f"sub_{args.rva:x}", image, names, types, fields, dict(v.split("=", 1) for v in args.views)).show()
-        text, said, why = guesses.apply(text, args.rva, guessed)
-        text = heading(args.rva, reader, ir, presumed, text) + said + text
-        for reason in why:
-            print(f"guess not used: {reason}", file=sys.stderr)
+        fetched = fetch(image, analysis.resolver_of(image, jumps), args.pieces, args.piece)
+        args.piece += fetched.files
+        for note in fetched.notes:
+            print(note, file=sys.stderr)
+    if args.ir:  # also where what prints the C fails
+        found = read(image, jumps, args.rva, {**image.imports, **names}, args.piece, largest=args.largest)
+        text, unused = found.ir, ()
+    else:
+        text, unused, found = written(image, jumps, args.rva, names=names, types=types, fields=fields, views=dict(v.split("=", 1) for v in args.views), guessed=guessed, pieces=args.piece,
+                                      largest=args.largest)
+    for reason in unused:
+        print(f"guess not used: {reason}", file=sys.stderr)
     if args.assumed:
-        every = assumptions(args.rva, reader, ir, presumed)
-        args.assumed.write_text("".join(f"{what}\n" + "".join(f"  {case}\n" for case in cases) for what, cases in every), encoding="utf-8")
+        args.assumed.write_text("".join(f"{what}\n" + "".join(f"  {case}\n" for case in cases) for what, cases in assumptions(args.rva, *found)), encoding="utf-8")
     if args.output:
         args.output.write_text(text, encoding="utf-8")
     else:
         sys.stdout.write(text)
-    left = len(re.findall(r"call void @jump_unresolved\(", ir))
-    if left or reader.failed:
-        print(f"{left} jumps are not resolved, {len(reader.failed)} blocks not lifted: what comes after them is missing", file=sys.stderr)
-    return cli.INCOMPLETE if left or reader.failed else cli.DONE
+    return cli.ended(found)
 
 
 def goes_through(image, rva):

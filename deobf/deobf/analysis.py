@@ -3,7 +3,6 @@
 import contextlib
 import inspect
 import json
-import sys
 from pathlib import Path
 
 from . import stopping, store
@@ -132,8 +131,7 @@ class Files:
             found.save(path)
         return None if there and "none" in there else JumpsFile.load(path, self.image.path, self.directory)
 
-    def report(self):
-        if self.old:
-            print(f"{self.directory}: {self.old} files are of an earlier version of deobf, and are used as they are, as they take long to make: delete them to have them made again", file=sys.stderr)
-        if self.again:
-            print(f"{self.directory}: {self.again} files were of another program or version of deobf, and are made again", file=sys.stderr)
+    def notes(self):
+        """What is to be said of the files, as sentences."""
+        return [f"{self.directory}: {self.old} files are of an earlier version of deobf, and are used as they are, as they take long to make: delete them to have them made again"] * bool(self.old) \
+            + [f"{self.directory}: {self.again} files were of another program or version of deobf, and are made again"] * bool(self.again)

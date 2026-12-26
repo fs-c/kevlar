@@ -820,7 +820,9 @@ def main(argv=None):
     plugin.need(*check_lift.TOOLS)
     entries, pieces = args.rvas or jumps.entries, ()
     if args.pieces:
-        pieces = reading.fetch(image, analysis.resolver_of(image, jumps), args.pieces)
+        pieces, notes = reading.fetch(image, analysis.resolver_of(image, jumps), args.pieces)
+        for note in notes:
+            print(note, file=sys.stderr)
     if args.places:
         for at in sorted({at for entry in entries for at in places(image, jumps, entry, names, pieces, args.largest)}):
             print(f'--record "{args.places}+{at:#x} {args.places}+0x10 limit={SHORT}"')
