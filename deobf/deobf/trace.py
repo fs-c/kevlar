@@ -267,7 +267,7 @@ class Run:
             self.inside = behind, self.uc.reg_read(REGISTER["rsp"]) + 8, None if sure else self.saved()
         elif site in known.tailcalls:
             self.inside = known.tailcalls[site], self.uc.reg_read(REGISTER["rsp"]) + 8, None
-        elif site in known.jumps and inside and rva not in known.jumps[site].targets:
+        elif site in known.jumps and rva not in known.jumps[site].targets and (inside or known.jumps[site].status == "partial" and name != "back"):
             self.stop("went where resolve does not know of")
         elif name == "back":
             self.stop("returned")

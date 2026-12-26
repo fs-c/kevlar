@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 from support import function
 
-from deobf import analysis, check_read, read, recorded, show, structs
+from deobf import analysis, check_read, feedback, read, recorded, show, structs
 
 
 def checked(p, name, runs=30, printed=False):
@@ -435,3 +435,12 @@ def test_the_calls_before_an_open_jump_are_checked(program, monkeypatch):
     assert not bad and ends["left open"] == 8, (ends, bad)
     ends, bad, _ = replayed(p, states, change=lambda ir: ir.replace("i64 77", "i64 78"), monkeypatch=monkeypatch)
     assert "argument 1 of call 1" in bad[0], (ends, bad)
+
+
+def test_a_jump_that_can_go_elsewhere_is_left_open_where_it_does(program):
+    """The text goes on where a recorded run did, as its heading says. Random values lead to no code, which counted as a difference."""
+    p = program(function("f", "mov rax, [rcx]\n add rax, [rdx]\nsite: jmp rax\none: mov eax, 1\n ret"))
+    p.resolve("f")
+    jumps = feedback.add(p.image, p.file("f"), {p.symbols["site"]: [p.symbols["one"]]}, basis={p.symbols["site"]: "ran"})[0]
+    found = check_read.check(p.image, jumps, p.symbols["f"], 20)
+    assert found.ends["left open"] and not found.bad and not found.compared and "came to what is left open" in found.why
