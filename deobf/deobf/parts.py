@@ -18,7 +18,7 @@ CONSTANT = re.compile(r"-?\d+$")
 
 class Parts:
     def __init__(self, lines, tag):
-        self.definitions = Expressions(lines).definitions
+        self.definitions = Expressions(lines).texts
         self.home, self.tag, at = {}, tag, "entry"  # {phi: its block}
         for line in lines:
             if m := re.match(r"([\w.$-]+):", line):
@@ -155,7 +155,7 @@ def doubled(ir, name):
     def cut(v, at, bits):
         """(value, from which bit, how many) that some bits of a value are, by way of casts and shifts."""
         while not CONSTANT.match(v):
-            e, wide = expressions.definitions.get(v, ""), expressions.width_of(v)
+            e, wide = expressions.texts.get(v, ""), expressions.width_of(v)
             bits = min(bits, wide - at)
             if bits <= 0:
                 return "0", 0, 0
@@ -322,7 +322,7 @@ def cut(ir, name):
     LLVM does that where a value has one use. A constant shows what is needless: `(u8)(x + 0x3affffffc5)`."""
     before, lines, after = split_function(ir, name)
     expressions, users = Expressions(lines), collections.defaultdict(list)  # {value: [(what it is used for, in)]}
-    definitions = expressions.definitions
+    definitions = expressions.texts
     for line in lines:
         m = DEFINITION.match(line)
         for v in set(re.findall(NAME, m[2] if m else line)):

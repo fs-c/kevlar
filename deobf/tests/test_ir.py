@@ -1,0 +1,93 @@
+"""What ir.py says of a line of LLVM IR, as LLVM and the steps of read write them."""
+
+import pytest
+
+from deobf import ir
+
+LINES = {
+    "add nuw nsw i64 %a, -1": dict(op="add", type="i64", args=("%a", "-1"), flags=("nuw", "nsw"), bits=64, wide=64, sizes=(64, 64)),
+    "icmp samesign ult i8 %a, 4": dict(op="icmp", type="i1", of="i8", how="ult", args=("%a", "4"), flags=("samesign",), bits=1, wide=8),
+    "zext nneg i8 %a to i64": dict(op="zext", type="i64", of="i8", args=("%a",), bits=64, wide=8),
+    "select i1 true, i8 %a, i8 -3": dict(op="select", type="i8", args=("true", "%a", "-3"), sizes=(1, 8, 8)),
+    "tail call noundef range(i32 0, 9) i32 @llvm.umin.i32(i32 %a, i32 8)": dict(op="umin", type="i32", args=("%a", "8"), known=True),
+    "call i32 @llvm.ctpop.i32(i32 %a)": dict(op="call", type="i32", how="llvm.ctpop.i32", args=("%a",), types=("i32",), known=False),
+    'call i64 (...) @"?of@@YA_NXZ"(i64 noundef %a, ptr nonnull getelementptr (i8, ptr @ram, i64 8), <2 x i32> <i32 1, i32 2>)':
+        dict(op="call", how="?of@@YA_NXZ", args=("%a", "getelementptr (i8, ptr @ram, i64 8)", "<i32 1, i32 2>"), types=("i64", "ptr", "<2 x i32>")),
+    "phi i64 [ %a, %one ], [ -1, %two.x ]": dict(op="phi", args=("%a", "-1"), blocks=("one", "two.x"), ways=[("%a", "one"), ("-1", "two.x")], uses=["%a"]),
+    "load volatile i8, ptr %p, align 1, !range !3": dict(op="load", type="i8", args=("%p",), flags=("volatile",), text="load volatile i8, ptr %p, align 1"),
+    "load { i64, i1 }, ptr %p, align 8": dict(op="load", type="{ i64, i1 }", bits=0),
+    "store i64 %a, ptr getelementptr inbounds nuw (i8, ptr @ram, i64 24), align 1": dict(op="store", type="i64", args=("getelementptr inbounds nuw (i8, ptr @ram, i64 24)", "%a")),
+    "getelementptr inbounds nuw i8, ptr %p, i64 %a": dict(op="getelementptr", type="ptr", of="i8", args=("%p", "%a")),
+    "getelementptr inbounds [16 x i32], ptr %p, i64 0, i64 %a": dict(op="getelementptr", of="i32", args=("%p", "%a")),
+    "getelementptr { i64, i8 }, ptr %p, i64 %a, i32 1": dict(op="getelementptr", args=(), uses=["%p", "%a"]),
+    "extractvalue { i64, i1 } %a, 1": dict(op="extractvalue", type="i1", of="{ i64, i1 }", how="1", args=("%a",)),
+    "br i1 %a, label %one, label %two": dict(op="br", args=("%a",), blocks=("one", "two"), uses=["%a"]),
+    "br label %one": dict(op="br", args=(), blocks=("one",)),
+    "switch i8 %a, label %one [ i8 -1, label %two i8 4, label %one ]": dict(op="switch", of="i8", args=("%a", "-1", "4"), blocks=("one", "two", "one"), wide=8),
+    "ret i64 %a": dict(op="ret", type="i64", args=("%a",)),
+    "ret void": dict(op="ret", args=()),
+    "unreachable": dict(op="unreachable", args=(), uses=[]),
+}
+
+
+@pytest.mark.parametrize("text", LINES)
+def test_a_line_is_taken_apart(text):
+    e = ir.instruction(text, "%v")
+    assert {"name": "%v", "text": LINES[text].get("text", text)} == {"name": e.name, "text": e.text}
+    assert LINES[text] == {k: getattr(e, k) for k in LINES[text]}
+
+
+@pytest.mark.parametrize("line", ["entry:", "", "}", "define i64 @f(i64 %a) {", "one:  ; preds = %two"])
+def test_a_line_without_an_instruction(line):
+    assert ir.parse(line) == ir.NOTHING
+
+
+@pytest.mark.parametrize("text, given, wanted", [
+    ("add i8 %a, -1", (0, 255), 255), ("sub i8 3, %a", (3, 5), 254), ("mul i8 %a, %b", (100, 5), 244), ("shl i8 %a, 7", (3, 7), 128), ("lshr i8 %a, 7", (0x80, 7), 1),
+    ("ashr i8 %a, 7", (0x80, 7), 255), ("zext i8 %a to i16", (255,), 255), ("sext i8 %a to i16", (254,), 0xFFFE), ("trunc i16 %a to i8", (0x1234,), 0x34),
+    ("select i1 %c, i8 %a, i8 %b", (1, 2, 3), 2), ("select i1 %c, i8 %a, i8 %b", (0, 2, 3), 3),
+    ("icmp slt i8 %a, %b", (0x80, 1), 1), ("icmp ult i8 %a, %b", (0x80, 1), 0), ("icmp uge i8 %a, %b", (1, 1), 1), ("icmp ugt i8 %a, %b", (1, 1), 0), ("icmp sge i8 %a, %b", (0xFF, 0), 0),
+    ("call i8 @llvm.umax.i8(i8 %a, i8 %b)", (0x80, 1), 0x80), ("call i8 @llvm.smax.i8(i8 %a, i8 %b)", (0x80, 1), 1), ("call i8 @llvm.umin.i8(i8 %a, i8 %b)", (0x80, 1), 1),
+    ("call i8 @llvm.usub.sat.i8(i8 %a, i8 %b)", (1, 2), 0), ("call i8 @llvm.uadd.sat.i8(i8 %a, i8 %b)", (0xFF, 2), 0xFF),
+    ("call i8 @llvm.fshl.i8(i8 %a, i8 %b, i8 %c)", (0x81, 0xC0, 9), 0x03), ("call i8 @llvm.fshr.i8(i8 %a, i8 %b, i8 %c)", (0x81, 0xC0, 1), 0xE0), ("call i8 @llvm.fshr.i8(i8 %a, i8 %b, i8 %c)", (0x81, 0xC0, 0), 0xC0),
+])
+def test_what_an_instruction_computes(text, given, wanted):
+    assert ir.function(ir.instruction(text))(*given) == wanted
+
+
+def test_what_only_a_solver_can_say_has_no_expression():
+    assert ir.node(ir.instruction("udiv i64 %a, %b"), None, None, ()) is None and ir.node(ir.instruction("add <2 x i64> %a, %b"), None, None, ()) is None
+
+
+def test_a_function_has_one_line_for_each_instruction():
+    before, lines, after = ir.split_function("""@ram = external global [0 x i8]
+define i64 @f(i64 %a) {
+  switch i64 %a, label %no [
+    i64 1, label %yes
+    i64 -2, label %yes
+  ]
+
+yes:
+  br label %no
+
+no:
+  %v = phi i64 [ 1, %0 ], [ 2, %yes ]
+  ret i64 %v
+}
+declare void @g()
+""", "f")
+    assert before.startswith("@ram") and after == "declare void @g()\n"
+    assert lines[1] == "  switch i64 %a, label %no [ i64 1, label %yes i64 -2, label %yes ]"
+    blocks = ir.Blocks(lines)
+    assert blocks.after == {"entry": ["no", "yes"], "yes": ["no"], "no": []} and blocks.before == {"no": ["entry", "yes"], "yes": ["entry"]}
+    assert blocks.homes == {"%v": "no"} and blocks.ends["entry"].args == ("%a", "1", "-2")
+
+
+@pytest.mark.parametrize("text, wanted", [("@ram", ("@ram", 0)), ("getelementptr inbounds nuw (i8, ptr @ram, i64 -8)", ("@ram", -8)), ("%p", None), ("null", None)])
+def test_a_place_in_a_global(text, wanted):
+    assert ir.folded(text) == wanted
+
+
+@pytest.mark.parametrize("text, wanted", [("-1", 255), ("300", 44), ("true", 1), ("undef", 0), ("%a", None), ("@ram", None)])
+def test_the_number_that_an_operand_is(text, wanted):
+    assert ir.number(text, 8) == wanted

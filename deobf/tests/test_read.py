@@ -7,6 +7,7 @@ from obfuscate import FIRST, arguments, obfuscate
 from support import Program, function
 
 from deobf import abi, adders, calls, check_read, junk, lift, linear, locals, parts, plugin, prototypes, proved, read, show, structs, summaries
+from deobf.ir import VALUES
 
 SIMPLE = [t for t in FIRST if t not in ("masks", "loops", "shared")]
 # Seeds that rules of read got wrong once: hashes that shared code makes, comparisons within sums. test_obfuscated.py has more.
@@ -311,7 +312,7 @@ def test_what_is_proved(body, wanted):
     assert bool(changed) == bool(wanted) and (not wanted or wanted in ir), ir
 
 
-@pytest.mark.parametrize("name", re.search(r"llvm\\\.\((.*?)\)\\\.i", linear.INTRINSIC.pattern)[1].replace("\\", "").split("|"))
+@pytest.mark.parametrize("name", VALUES)
 def test_proofs_know_what_linear_knows(name):
     """Each function of LLVM that linear can evaluate, translated for a proof, has the same value."""
     of = "i16 %a, i16 %b" + (", i16 5" if name.startswith("fsh") else "")

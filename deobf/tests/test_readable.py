@@ -10,6 +10,7 @@ from support import Program, function
 from test_read import same
 
 from deobf import adders, analysis, check_read, constants, feedback, guesses, hashed, junk, lifetimes, linear, locals, loops, merged, mixed, named, parts, plugin, points, read, refuted, resolve, show, store, structs
+from deobf.ir import BINARY
 from deobf.jumps import Jump, JumpsFile
 
 
@@ -725,7 +726,7 @@ def test_a_counterexample_is_one_that_can_be():
   %below = icmp ult i32 %more, 201
   %not = icmp ult i32 %other, 201""".splitlines()
     of = linear.Expressions(lines, lambda v: True)
-    ask = lambda x, a, most="200": refuted.counterexample(of, x, lambda asked: asked.compares("ult", a, most, 32), linear.KNOWN, linear.STACK)
+    ask = lambda x, a, most="200": refuted.counterexample(of, x, lambda asked: asked.compares("ult", a, most, 32), linear.STACK)
     assert ask("%below", "%x") is None and ask("%not", "%y") is None  # it is the same as y < 200
     assert ask("%not", "%y", "300") == {"%y": 200}
 
@@ -737,7 +738,7 @@ def test_the_solver_is_asked_for_what_the_code_does():
         lines += [f"  {v} = load i{n}, ptr %p" for v in names]
         a, b, c = names
         lines += [f"  %by.{n} = and i{n} {b}, {n - 1}"]  # by more it is not defined
-        lines += [f"  %{op}.{n} = {op} i{n} {a}, {f'%by.{n}' if 'sh' in op else b}" for op in linear.BINARY]
+        lines += [f"  %{op}.{n} = {op} i{n} {a}, {f'%by.{n}' if 'sh' in op else b}" for op in BINARY]
         lines += [f"  %{how}.{n} = icmp {how} i{n} {a}, {b}" for how in linear.COMPARE]
         lines += [f"  %{op}.{n} = tail call i{n} @llvm.{op}.i{n}(i{n} {a}, i{n} {b}, i{n} {c})" for op in ("fshl", "fshr")]
         lines += [f"  %{op}.{n} = tail call i{n} @llvm.{op}.i{n}(i{n} {a}, i{n} {b})" for op in ("umin", "umax", "smin", "smax", "usub.sat", "uadd.sat")]
@@ -745,11 +746,13 @@ def test_the_solver_is_asked_for_what_the_code_does():
     lines += ["  %up = sext i8 %x8 to i32", "  %wide = zext i32 %x32 to i64", "  %less = trunc i64 %x64 to i8"]
     of = linear.Expressions(lines, lambda v: True)
     asked, values = refuted.Question(of), {}
-    inputs = [v for v in of.definitions if of.definitions[v].startswith("load")]
+    inputs = [v for v in of.definitions if of.definitions[v].op == "load"]
     for v in inputs:
         asked.input(v, False)
     operations = [v for v in of.definitions if v not in inputs]
-    assert all(asked.add(v, of.definitions[v], linear.KNOWN) for v in operations) and not asked.limits
+    for v in operations:
+        asked.add(v)
+    assert all(asked.nodes[v] is not None for v in operations) and not asked.limits
     for number in range(60):
         given = {v: rng.choice((rng.getrandbits(64), rng.randrange(70), -rng.randrange(1, 70), 1 << rng.randrange(64))) % 2 ** of.width_of(v) for v in inputs}
         for k, v in asked.variables.items():
@@ -1611,7 +1614,7 @@ def test_a_condition_with_more_than_equations_is_not_taken_for_those():
 def test_expressions_compile_to_what_they_are():
     kinds, rng = [], random.Random(5)
     for n in (8, 32, 64):
-        kinds += [f"{op} i{n} %x{n}, %y{n}" for op in linear.BINARY] + [f"icmp {op} i{n} %x{n}, %y{n}" for op in linear.COMPARE]
+        kinds += [f"{op} i{n} %x{n}, %y{n}" for op in BINARY] + [f"icmp {op} i{n} %x{n}, %y{n}" for op in linear.COMPARE]
         kinds += [f"{op} i{n} %x{n}, 3" for op in ("shl", "lshr", "ashr")] + [f"select i1 %c, i{n} %x{n}, i{n} %y{n}", f"zext i{n} %x{n} to i128", f"sext i{n} %x{n} to i128"]
         kinds += [f"call i{n} @llvm.{op}.i{n}(i{n} %x{n}, i{n} %y{n})" for op in ("umin", "umax", "smin", "smax", "usub.sat", "uadd.sat")]
         kinds += [f"call i{n} @llvm.{op}.i{n}(i{n} %x{n}, i{n} %y{n}, i{n} {by})" for op in ("fshl", "fshr") for by in (0, 5, n + 1)]

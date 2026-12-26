@@ -15,6 +15,7 @@ import itertools
 import random
 import re
 
+from .ir import formula
 from .linear import Expressions, note, to_signed
 from .locals import SERIAL, split_function
 
@@ -28,7 +29,7 @@ def sums(ir, name):
     """(the IR with sums in place of what adds with carries, how many)"""
     before, lines, after = split_function(ir, name)
     expressions, tag, changed = Expressions(lines), next(SERIAL), 0
-    definitions, blocks, home = expressions.definitions, blocks_of(lines), {}
+    definitions, blocks, home = expressions.texts, blocks_of(lines), {}
     for block, numbers in blocks.items():
         for n in numbers:
             if m := re.match(rf"\s+({NAME}) = ", lines[n]):
@@ -91,7 +92,7 @@ def copies(ir, name):
     """(the IR with values in place of the loops that copy them bit by bit, how many)"""
     before, lines, after = split_function(ir, name)
     expressions, tag, changed = Expressions(lines), next(SERIAL), 0
-    definitions, blocks = expressions.definitions, blocks_of(lines)
+    definitions, blocks = expressions.texts, blocks_of(lines)
     for block, numbers in blocks.items():
         edge = next((m for n in numbers if (m := EDGE.match(lines[n]))), None)
         if not edge or edge[2] == edge[3] or block not in (edge[2], edge[3]):
@@ -147,7 +148,7 @@ def each_bit(expressions, value, y, bit, inside, top=2**63):
     `y ^ x & bit`, for all values tried of a bit; x comes from before the loop."""
     if value not in inside:
         return None
-    outside = (set(expressions.definitions) - inside) | {y, bit}
+    outside = (set(expressions.texts) - inside) | {y, bit}
     operations, inputs = expressions.order(value, outside)
     from_before = [v for v in inputs if v not in (y, bit)]
     if not operations or len(from_before) > 1 or any(v in inside or expressions.width_of(v) != 64 for v in from_before):
@@ -171,7 +172,7 @@ def shuffled(ir, name):
     The protector adds the terms of a sum in an order that a hash decides: `if (h) a, b, c = x, y, 0; else
     a, b, c = 0, x, y` and then a + b + c, which is x + y."""
     before, lines, after = split_function(ir, name)
-    definitions, tag, changed = Expressions(lines).definitions, next(SERIAL), 0
+    definitions, tag, changed = Expressions(lines).texts, next(SERIAL), 0
     users, home, block = collections.Counter(re.findall(NAME, " ".join(line.split(" = ", 1)[-1] for line in lines))), {}, "entry"
     for line in lines:
         if m := re.match(r"([\w.$-]+):", line):
@@ -238,7 +239,7 @@ def counted(ir, name):
     how many). For loops that start with numbers, count with nothing else, and end by that."""
     before, lines, after = split_function(ir, name)
     expressions, changed = Expressions(lines, lambda v: True), 0
-    definitions, blocks = expressions.definitions, blocks_of(lines)
+    definitions, blocks = expressions.texts, blocks_of(lines)
     for block, numbers in blocks.items():
         phis = {}  # {counter: (its start, what it is next)}
         for v in (m[1] for n in numbers if (m := re.match(rf"\s+({NAME}) = phi i\d+ ", lines[n]))):
@@ -297,7 +298,7 @@ def ran(ir, name):
     may take part, as in a mask that is made bit by bit: then it is one of two numbers."""
     before, lines, after = split_function(ir, name)
     expressions, changed = Expressions(lines, lambda v: True), 0
-    definitions, blocks = expressions.definitions, blocks_of(lines)
+    definitions, blocks = expressions.texts, blocks_of(lines)
     for block, numbers in blocks.items():
         edge = next((m for n in numbers if (m := EDGE.match(lines[n]))), None)
         if not edge or edge[2] == edge[3] or block not in (edge[2], edge[3]) or any(re.search(r"\b(store|call|load)\b", lines[n]) for n in numbers):
@@ -333,8 +334,8 @@ def last_round(expressions, block, edge, inside, used, given):
     they, or the end of the loop, take more than numbers and what is given."""
     state, nexts = {}, {}
     for v in inside:
-        if expressions.definitions[v].startswith("phi i"):
-            ways = re.findall(r"\[ (.+?), %([\w.$-]+) \]", expressions.definitions[v])
+        if expressions.texts[v].startswith("phi i"):
+            ways = re.findall(r"\[ (.+?), %([\w.$-]+) \]", expressions.texts[v])
             starts = {w for w, p in ways if p != block}
             if len(starts) == 1 and re.fullmatch(r"-?\d+", start := starts.pop()):
                 state[v], nexts[v] = int(start) % 2 ** expressions.width_of(v), next(w for w, p in ways if p == block)
@@ -432,7 +433,7 @@ def rounds(ir, name):
     How a round is written may be hidden as well, as in ((b + the number of its lowest bit) & b | a) - (a & b)."""
     before, lines, after = split_function(ir, name)
     expressions, changed, rng = Expressions(lines, lambda v: True), 0, random.Random(1)
-    definitions = expressions.definitions
+    definitions = expressions.texts
     for block, numbers in blocks_of(lines).items():
         edge = next((m for n in numbers if (m := EDGE.match(lines[n]))), None)
         if not edge or edge[2] == edge[3] or block not in (edge[2], edge[3]):
@@ -475,10 +476,10 @@ def replace(lines, numbers, old, new):
 
 def no_carry(expressions, condition):
     """(a, b, the bits, whether it holds if so) for a condition that no bit of a & b is carried."""
-    m = re.match(rf"icmp (eq|ne) i64 ({NAME}), 0$", expressions.definitions.get(condition, ""))
+    m = re.match(rf"icmp (eq|ne) i64 ({NAME}), 0$", expressions.texts.get(condition, ""))
     v, mask = (m[2], ALL) if m else (None, 0)
     while v:
-        e = expressions.definitions.get(v, "")
+        e = expressions.texts.get(v, "")
         if s := re.match(rf"shl (?:nuw |nsw )*i64 ({NAME}), 1$", e):
             v, mask = s[1], mask >> 1
         elif s := re.match(rf"and i64 ({NAME}), (-?\d+)$", e):
@@ -493,7 +494,7 @@ def no_carry(expressions, condition):
 def loop_start(expressions, lines, blocks, block, a, b, x):
     """(what a starts from, what b does, whether twice that) if a block is such a loop, and nothing
     but x of it is used after it; each is [(value, the block it comes from)]."""
-    definitions = expressions.definitions
+    definitions = expressions.texts
     ways = lambda v: re.findall(r"\[ (.+?), %([\w.$-]+) \]", definitions.get(v, "")) if definitions.get(v, "").startswith("phi i64") else []
     carried = {v for n in blocks[block] if (m := re.match(rf"\s+({NAME}) = and i64 (\S+), (\S+)$", lines[n])) and {m[2], m[3]} == {a, b} for v in [m[1]]}
     for one, other in ((a, b), (b, a)):
@@ -519,9 +520,9 @@ def both_odd(expressions, a, b):
     if any(re.fullmatch(r"-?\d+", v) and int(v) % 2 == 0 for v in (a, b)):
         return False
     probe = "%both.odd"
-    expressions.definitions[probe], expressions.parsed[probe] = "both odd", ((lambda x, y: x & y & 1), [a, b], 64, 64)
+    expressions.definitions[probe] = formula("{0} & {1} & 1", 64, (a, b))
     out = expressions.always(probe) != 0
-    del expressions.definitions[probe], expressions.parsed[probe]
+    del expressions.definitions[probe]
     return out
 
 

@@ -14,10 +14,8 @@ This is a guess, as `points` is one.
 """
 
 import random
-import re
 
-from . import hashed, points, predicates, sets
-from .linear import CAST, ICMP, INTRINSIC, OPERATION, SELECT
+from . import hashed, ir as llvm, points, predicates, sets
 
 # As points --bits and --multi-bits. With several inputs, 2^26 gave the same for all 212 conjuncts compared, of 23
 # functions. Most have no solution, and are searched to the end: 1,100 of one function took five hours of processor time.
@@ -48,10 +46,7 @@ class Expression:
         """The node of a value of that many bits: an i1 is one of 1 bit."""
         key = self.key(v, level)
         if not key[0].startswith("%"):
-            v = key[0]
-            if v in ("true", "false") or re.fullmatch(r"-?\d+", v):
-                return self.expr.const({"true": 1, "false": 0}.get(v) if v in ("true", "false") else int(v), width)
-            return self.expr.const(0, width)  # undef, poison
+            return self.expr.const(llvm.number(key[0], width), width)
         stack = [(key, width)]  # operands first, without recursion: chains are as long as a function
         while stack and key not in self.made:
             (w, at), n = stack[-1]
@@ -66,61 +61,19 @@ class Expression:
                 stack.pop()
         return self.made[key]
 
-    def parts(self, v):
-        return re.sub(r"range\([^)]*\) ", "", self.definitions.get(v, ""))
-
     def operands(self, v):
         """[(operand, bits)] of a value that build() goes into, or [] for an input."""
-        e = self.parts(v)
-        if m := OPERATION.match(e):
-            return [(m[3], int(m[2])), (m[4], int(m[2]))]
-        if m := CAST.match(e):
-            return [(m[3], int(m[2]))]
-        if m := ICMP.match(e):
-            return [(m[3], int(m[2])), (m[4], int(m[2]))]
-        if m := SELECT.match(e):
-            return [(m[1], 1), (m[3], int(m[2])), (m[4], int(m[2]))]
-        if (m := INTRINSIC.match(e)) and (not m[2].startswith("fsh") or self.rotates(m)):
-            return [(p.split()[-1], int(m[1])) for p in m[3].split(", ")]
-        return []
-
-    def rotates(self, m):
-        a, b, by = (p.split()[-1] for p in m[3].split(", "))
-        return a == b or by.isdigit()
+        e = self.definitions[v]
+        rotates = e.op not in ("fshl", "fshr") or e.args[0] == e.args[1] or e.args[2].isdigit()
+        return list(zip(e.args, e.sizes)) if e.known and rotates else []
 
     def build(self, v, width, level):
-        expr, e = self.expr, self.parts(v)
         nodes = [self.node(o, n, level) for o, n in self.operands(v)]
-        bit = lambda condition: expr.make("ite", 1, condition, expr.const(1, 1), expr.const(0, 1))
-        if not nodes:
-            out = expr.make("var", width, (v, level))
-            self.names[out] = v, level
-            return out
-        if m := OPERATION.match(e):
-            return expr.make(m[1], int(m[2]), *nodes)
-        if m := CAST.match(e):
-            n, to = int(m[2]), int(m[4])
-            return expr.make("extract", to, to - 1, 0, nodes[0]) if m[1] == "trunc" else expr.make("zx" if m[1] == "zext" else "sx", to, to - n, nodes[0])
-        if m := ICMP.match(e):
-            return bit(expr.make(m[1], 0, *nodes))
-        if m := SELECT.match(e):
-            return expr.make("ite", int(m[2]), expr.make("eq", 0, nodes[0], expr.const(1, 1)), *nodes[1:])
-        m = INTRINSIC.match(e)
-        n, (a, b, *by) = int(m[1]), nodes
-        less = {"umin": "ult", "umax": "ugt", "smin": "slt", "smax": "sgt"}.get(m[2])
-        if less:
-            return expr.make("ite", n, expr.make(less, 0, a, b), a, b)
-        if m[2] == "usub.sat":
-            return expr.make("ite", n, expr.make("ult", 0, a, b), expr.const(0, n), expr.make("sub", n, a, b))
-        if m[2] == "uadd.sat":
-            total = expr.make("add", n, a, b)
-            return expr.make("ite", n, expr.make("ult", 0, total, a), expr.const(-1, n), total)
-        if a == b:
-            return expr.make("rol" if m[2] == "fshl" else "ror", n, a, by[0])
-        left = expr.value(by[0]) % n if m[2] == "fshl" else n - expr.value(by[0]) % n
-        if left in (0, n):
-            return a if m[2] == "fshl" else b
-        return expr.make("or", n, expr.make("shl", n, a, expr.const(left, n)), expr.make("lshr", n, b, expr.const(n - left, n)))
+        if nodes:
+            return llvm.node(self.definitions[v], self.expr.make, self.expr.const, nodes)
+        out = self.expr.make("var", width, (v, level))
+        self.names[out] = v, level
+        return out
 
 
 class Question:
@@ -203,7 +156,7 @@ class Question:
         expr, rng = self.expression.expr, random.Random(1)
         tries = [{i: rng.getrandbits(expr.width(i)) for i in inputs} for _ in range(points.RELATED)]
         name = lambda i: self.expression.names[i][0] if i in self.expression.names else ""
-        some = [i for i in inputs if not any(o in self.expression.definitions.get(name(i), "") for o in hashed.OPAQUE)]
+        some = [i for i in inputs if not self.expression.definitions[name(i)].how.startswith(hashed.OPAQUE)]
         return len(inputs) > 1 and any(all(points.solution(expr, node, value, i, given) is not None for given in tries) for i in some)
 
     def told(self, hits):

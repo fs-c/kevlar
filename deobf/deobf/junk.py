@@ -118,13 +118,13 @@ TRIES = 4  # values for each
 def asks(expressions, hashes, home, v):
     """Whether a comparison is a question to be asked, although no values were found for which it holds: on some
     way to it, what is left over cancels out, but for hashes that random values never fit, and the rest does not."""
-    m = re.match(r"icmp (?:samesign )?(?:eq|ne) i\d+ (\S+), (\S+)$", expressions.definitions.get(v, ""))
+    m = re.match(r"icmp (?:samesign )?(?:eq|ne) i\d+ (\S+), (\S+)$", expressions.texts.get(v, ""))
     if not m:
         return False
     phis = collections.defaultdict(dict)  # {block: {phi: {where it comes from: what it is}}}
     for i in expressions.order(v)[1]:
         if i in home:
-            phis[home[i]][i] = {source: w for w, source in re.findall(r"\[ (.+?), %([\w.$-]+) \]", hashes.definitions[i])}
+            phis[home[i]][i] = {source: w for w, source in hashes.definitions[i].ways}
     rng, sources = random.Random(1), [sorted(next(iter(ways.values()))) for ways in phis.values()]
     every = itertools.product(*sources) if math.prod(map(len, sources)) <= CHOICES else (tuple(map(rng.choice, sources)) for _ in range(CHOICES))
     for way in {(), *every}:
@@ -250,7 +250,7 @@ class Way:
         elif carried:
             self.lost = True
         # Not where it cancels out: the address that a hash of an argument selects is put together with such.
-        if self.question.hash_of({leaf for leaf in self.question.leaves if any(o in hashes.definitions.get(leaf[0], "") for o in hashed.OPAQUE)}):
+        if self.question.hash_of({leaf for leaf in self.question.leaves if hashes.definitions[leaf[0]].how.startswith(hashed.OPAQUE)}):
             self.question.never, self.ways = "what is left over", {}
 
     def questions(self):

@@ -71,7 +71,7 @@ def asked_again(ir, name):
             blocks[block := m[1]] = []
         elif block and line.strip() and line != "}":
             blocks[block].append(n)
-    ways = lambda v: {p: w for w, p in re.findall(r"\[ (.+?), %([\w.$-]+) \]", expressions.definitions.get(v, ""))} if expressions.definitions.get(v, "").startswith("phi ") else {}
+    ways = lambda v: {p: w for w, p in re.findall(r"\[ (.+?), %([\w.$-]+) \]", expressions.texts.get(v, ""))} if expressions.texts.get(v, "").startswith("phi ") else {}
     for block, numbers in blocks.items():
         edge = numbers and BRANCH.match(lines[numbers[-1]])
         for to, then, holds in ((edge[2], edge[3], 1), (edge[3], edge[2], 0)) if edge else ():
@@ -79,7 +79,7 @@ def asked_again(ir, name):
             last = BRANCH.match(lines[inside[-1]])
             if then == block or not last or to not in (last[2], last[3]) or last[2] == last[3] or not all(re.match(rf"\s+{NAME} = (?:phi |{PURE.pattern})", lines[n]) for n in inside[:-1]):
                 continue
-            test = re.fullmatch(rf"icmp (eq|ne) i\d+ ({NAME}), (-?\d+)", expressions.definitions.get(last[1], ""))
+            test = re.fullmatch(rf"icmp (eq|ne) i\d+ ({NAME}), (-?\d+)", expressions.texts.get(last[1], ""))
             if not test or (test[1] == "eq") != (last[3] == to):
                 continue
             here = {m[1] for n in inside if (m := re.match(rf"\s+({NAME}) = ", lines[n]))}
@@ -136,7 +136,7 @@ def of_another(expressions, block, gone, v, tag):
     for c, ways in block.items():
         if c == v or c in gone or any(number(ways[s]) for s in computed) or not all(number(w) for s, w in ways.items() if s not in computed):
             continue
-        made = [operations(expressions.definitions, block[v][s], ways[s], c, tag) for s in computed]
+        made = [operations(expressions.texts, block[v][s], ways[s], c, tag) for s in computed]
         if not made[0] or any(m != made[0] for m in made):
             continue
         own, root = Expressions(made[0]), re.match(rf"\s+({NAME})", made[0][-1])[1]

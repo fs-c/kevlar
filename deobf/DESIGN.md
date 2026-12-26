@@ -40,7 +40,7 @@ A command is a module with the same name. The steps from a program to a text are
 | Searching what cannot be proven | `points`, `likely` |
 | Going on from the whole function, or from runs | `feedback`, `recorded`, `trace` |
 | The file of jumps, and going on from one | `jumps`, `analysis`, `remembered` |
-| LLVM IR | `lift`, `frame_claims`, `origins`, `plugin` |
+| LLVM IR | `lift`, `ir`, `frame_claims`, `origins`, `plugin` |
 | Reading: the stack as variables | `read`, `locals`, `lifetimes`, `parts`, `large` |
 | Reading: arithmetic | `linear`, `refuted`, `mixed`, `proved`, `adders`, `loops`, `constants` |
 | Reading: hashes, conditions and calls | `hashed`, `searched`, `junk`, `sets`, `tables`, `merged`, `calls` |

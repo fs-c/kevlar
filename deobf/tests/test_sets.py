@@ -57,7 +57,7 @@ def test_a_part_that_hardly_ever_holds_is_not_dropped(body):
     out, _ = rewritten(body)
     left = locals.split_function(out, "sub_1000")[1]
     expressions = linear.Expressions(left, lambda v: True)
-    assert any("77" in expressions.definitions[v] or "123456789" in expressions.definitions[v] for v in expressions.order("%z")[0])
+    assert any("77" in expressions.definitions[v].args or "123456789" in expressions.definitions[v].args for v in expressions.order("%z")[0])
 
 
 @pytest.mark.parametrize("body", [

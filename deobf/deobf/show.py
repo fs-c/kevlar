@@ -11,7 +11,8 @@ import re
 from collections import defaultdict, namedtuple
 
 from . import abi, headers, kinds, lift, named, prototypes, shared, structs as structures
-from .linear import DEFINITION, to_signed
+from .linear import to_signed
+from .locals import DEFINITION
 from .locals import RETURN, split_function
 from .semantics import IMPORTS
 

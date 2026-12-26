@@ -8,7 +8,7 @@ import pytest
 
 import support  # noqa: F401, for how far it searches here
 
-from deobf import junk, linear, locals, plugin, proved, resolver, searched
+from deobf import ir, junk, linear, locals, plugin, proved, resolver, searched
 
 A, B = 0x366FE42BDAD84CA7, 0x6A09E667F3BCC909
 
@@ -63,8 +63,8 @@ def test_a_hash_that_there_is_no_time_for_stays(monkeypatch):
 
 def test_two_values_that_are_compared_can_be_equal():
     """No two small numbers are, where one is xored with a constant."""
-    lines = {"%a": f"xor i64 %rcx, {0x1D3C5B7A99E8D7C6}", "%b": "add i64 %rdx, 12"}
-    question = searched.Question(types.SimpleNamespace(definitions=lines), "%a", "%b", 64)
+    lines = [f"  %a = xor i64 %rcx, {0x1D3C5B7A99E8D7C6}", "  %b = add i64 %rdx, 12"]
+    question = searched.Question(types.SimpleNamespace(definitions=ir.definitions(lines)), "%a", "%b", 64)
     searched.answer([question])
     assert question.never is None and question.result() is None
 
@@ -117,9 +117,7 @@ done:
 
 
 def test_translation_agrees_with_the_evaluator():
-    lines = ("entry:\n" + HASH.replace("%x", "%rcx")).splitlines()
-    definitions = {m[1]: m[2] for line in lines if (m := locals.DEFINITION.match(line))}
-    made = searched.Expression(definitions)
+    made = searched.Expression(ir.definitions(HASH.replace("%x", "%rcx").splitlines()))
     node = made.node("%i", 64)
     (leaf,) = made.expr.inputs(node)
     for x in (0, 1, 5, 2**64 - 1, 0x123456789ABCDEF):

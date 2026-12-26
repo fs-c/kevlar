@@ -6,7 +6,7 @@ import random
 
 import pytest
 
-from deobf import linear, proved, refuted, tables
+from deobf import ir, linear, proved, refuted, tables
 
 LINES = """\
   %a = load i64, ptr %p, align 8
@@ -68,10 +68,9 @@ def test_a_definition_that_changes_is_looked_at_again():
     expressions = linear.Expressions(LINES)
     assert (expressions.width("%few"), expressions.choices("%few")) == (64, [4, -1])
     assert expressions.order("%new") == ((), ("%new",)) and expressions.width("%new") == 64
-    expressions.definitions["%few"] = "zext i8 %n to i64"
+    expressions.definitions["%few"] = ir.instruction("zext i8 %n to i64")
     assert (expressions.width("%few"), expressions.choices("%few")) == (8, None)
-    del expressions.parsed["%new"]
-    expressions.definitions["%new"] = "add i64 %a, 1"
+    expressions.definitions["%new"] = ir.instruction("add i64 %a, 1")
     assert expressions.order("%new") == (("%new",), ("%a",))
 
 
@@ -163,5 +162,5 @@ two:
     assert linear.masks(ir, "f")[1] == 0
     expressions = linear.Expressions([f"  %a = add i64 {nothing}, %x", "  %b = icmp ult i64 %a, 5", "  %d = add i64 %a, 7"])
     assert proved.prove(expressions, "%d") == (7, [(1, "%x")])
-    ask = lambda number: refuted.counterexample(expressions, "%b", lambda asked: asked.compares("ult", "%x", number, 64), linear.KNOWN, linear.STACK)
+    ask = lambda number: refuted.counterexample(expressions, "%b", lambda asked: asked.compares("ult", "%x", number, 64), linear.STACK)
     assert ask("5") is None and ask("6") == {"%x": 5}

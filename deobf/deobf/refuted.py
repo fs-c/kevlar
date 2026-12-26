@@ -6,7 +6,7 @@ the rest. It is asked for values of the inputs for which the two differ, and wha
 those who ask: a mistake here can only leave a condition as it is.
 """
 
-from . import solver
+from . import ir as llvm, solver
 from .solver import SOLVER_STATE
 
 TIMEOUT = 1000  # ms of processor time for each question
@@ -39,68 +39,44 @@ class Question:
 
     def operand(self, o, n):
         if not o.startswith("%"):
-            return self.ast.bv(int({"true": 1, "false": 0, "undef": 0, "poison": 0}.get(o, o)) % 2**n, n)
+            return self.ast.bv(llvm.number(o, n), n)
         node = self.nodes[o]  # of an input it is not always known how wide it is
         return node if (wide := node.getBitvectorSize()) == n else self.ast.extract(n - 1, 0, node) if wide > n else self.ast.zx(n - wide, node)
 
     def compares(self, how, a, b, n):
         """The comparison of two values or numbers of n bits."""
-        return self.holds(how, self.operand(a, n), self.operand(b, n))
+        return self.make(how, 0, self.operand(a, n), self.operand(b, n))
 
     def has(self, v, bit, value):
         """Whether a bit of a value is that."""
         return self.ast.equal(self.ast.extract(bit, bit, self.nodes[v]), self.ast.bv(value, 1))
 
-    def holds(self, how, a, b):
+    def make(self, op, n, *of):
+        """A node of an operation as predicates.Expr has them."""
         ast = self.ast
-        return {"eq": ast.equal, "ne": ast.distinct, **{name: getattr(ast, f"bv{name}") for name in ("ult", "ule", "ugt", "uge", "slt", "sle", "sgt", "sge")}}[how](a, b)
+        if op in ("rol", "ror", "fshl", "fshr"):
+            a, b, by = of if len(of) == 3 else (of[0], *of)
+            both, by = ast.concat([a, b]), ast.zx(n, ast.bvurem(by, ast.bv(n, n)))
+            return ast.extract(2 * n - 1, n, ast.bvshl(both, by)) if op.endswith("l") else ast.extract(n - 1, 0, ast.bvlshr(both, by))
+        return getattr(ast, {"eq": "equal", "ne": "distinct"}.get(op, op if op in ("zx", "sx", "extract", "ite") else f"bv{op}"))(*of)
 
-    def add(self, v, e, matches):
-        """The node of an operation, given what it is defined as. None for one that is not known here."""
-        ast, (operation, cast, icmp, select, intrinsic) = self.ast, matches
-        bit = lambda condition: ast.ite(condition, ast.bv(1, 1), ast.bv(0, 1))
-        if m := operation.match(e):
-            n = int(m[2])
-            make = {"add": ast.bvadd, "sub": ast.bvsub, "mul": ast.bvmul, "and": ast.bvand, "or": ast.bvor, "xor": ast.bvxor, "shl": ast.bvshl, "lshr": ast.bvlshr, "ashr": ast.bvashr}[m[1]]
-            out = make(self.operand(m[3], n), self.operand(m[4], n))
-        elif m := cast.match(e):
-            n, to = int(m[2]), int(m[4])
-            of = self.operand(m[3], n)
-            out = ast.extract(to - 1, 0, of) if m[1] == "trunc" else (ast.sx if m[1] == "sext" else ast.zx)(to - n, of)
-        elif m := icmp.match(e):
-            n = int(m[2])
-            out = bit(self.holds(m[1], self.operand(m[3], n), self.operand(m[4], n)))
-        elif m := select.match(e):
-            n = int(m[2])
-            out = ast.ite(ast.equal(self.operand(m[1], 1), ast.bv(1, 1)), self.operand(m[3], n), self.operand(m[4], n))
-        elif m := intrinsic.match(e):
-            n, kind = int(m[1]), m[2]
-            of = [self.operand(p.split()[-1], n) for p in m[3].split(", ")]
-            if kind in ("fshl", "fshr"):
-                both, by = ast.concat(of[:2]), ast.zx(n, ast.bvurem(of[2], ast.bv(n, n)))
-                out = ast.extract(2 * n - 1, n, ast.bvshl(both, by)) if kind == "fshl" else ast.extract(n - 1, 0, ast.bvlshr(both, by))
-            elif kind in ("umin", "umax", "smin", "smax"):
-                out = ast.ite(self.holds(f"{kind[0]}{'lt' if kind.endswith('min') else 'gt'}", *of), *of)
-            else:
-                total = (ast.bvsub if kind == "usub.sat" else ast.bvadd)(*of)
-                out = ast.ite(ast.bvult(*of), ast.bv(0, n), total) if kind == "usub.sat" else ast.ite(ast.bvult(total, of[0]), ast.bv(2**n - 1, n), total)
-        else:
-            return False
-        self.nodes[v] = out
-        return True
+    def add(self, v):
+        """Adds the node of an operation."""
+        e = self.expressions.definitions[v]
+        self.nodes[v] = llvm.node(e, self.make, lambda k, n: self.ast.bv(k, n), [self.operand(o, n) for o, n in zip(e.args, e.sizes)])
 
 
-def counterexample(expressions, x, seems, matches, stack):
+def counterexample(expressions, x, seems, stack):
     """Values of the inputs of x for which its highest bit is not what it seems to be: seems makes a condition of a
     Question. None if there are none, UNKNOWN if the solver does not find out in time."""
     operations, inputs = expressions.order(x)
-    if len(operations) > MOST or any(v in expressions.taken or v in expressions.turning for v in operations):
+    if len(operations) > MOST or not all(expressions.parse(v).known for v in operations):
         return UNKNOWN
     question = Question(expressions)
     for v in inputs:
-        question.input(v, stack in expressions.definitions.get(v, ""))
-    if not all(question.add(v, expressions.definitions.get(v, ""), matches) for v in operations):
-        return UNKNOWN
+        question.input(v, stack in expressions.definitions[v].text)
+    for v in operations:
+        question.add(v)
     ast, top = question.ast, expressions.width_of(x) - 1
     is_set = ast.equal(ast.extract(top, top, question.nodes[x]) if top else question.nodes[x], ast.bv(1, 1))
     differ = ast.lxor([is_set, seems(question)])

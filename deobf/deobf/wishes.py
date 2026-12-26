@@ -9,15 +9,11 @@ computed from arguments and memory) has some value, and grant() makes some of th
 It says nothing of comparisons that read lost, or presumes to fail.
 """
 
-import re
-
-from .linear import CAST, ICMP, OPERATION
-from .locals import ARGUMENTS as ABOVE, DEFINITION, split_function
+from . import ir as llvm
+from .ir import is_number, parse, split_function
+from .locals import ARGUMENTS as ABOVE
 from .trace import number, pointer
 
-LOAD = re.compile(r"load (?:volatile )?i(\d+), ptr (%[\w.$-]+|getelementptr \(.*?\))")
-RAM = re.compile(r"getelementptr (?:inbounds |nuw |nusw )*\(?i8, ptr (@ram|@arguments|%[\w.$-]+), i64 (%[\w.$-]+|-?\d+)\)?")
-SWITCH = re.compile(r"switch i(\d+) (%[\w.$-]+), label %\S+ \[(.*?)\]", re.S)
 ARGUMENTS = ("%rcx", "%rdx", "%r8", "%r9")
 DEEP = 12  # steps from a place to what its address is computed from
 M64 = 2**64 - 1
@@ -26,21 +22,21 @@ M64 = 2**64 - 1
 class Wishes:
     def __init__(self, ir, name):
         lines = split_function(ir, name)[1]
-        self.definitions = {m[1]: re.sub(r"range\([^)]*\) |\bnoundef |, !.*", "", m[2]) for line in lines if (m := DEFINITION.match(line))}
+        self.definitions = llvm.definitions(lines)
         self.wishes, self.results = [], set()  # [(place, another or a number)], and what results of calls are compared with
         for e in self.definitions.values():
-            if (m := ICMP.match(e)) and int(m[2]) > 1:
-                self.compared(m[3], m[4])
-        for bits, v, cases in SWITCH.findall("\n".join(lines)):
-            for n in re.findall(r"i\d+ (-?\d+),", cases):
-                self.compared(v, n)
+            if e.op == "icmp" and e.wide > 1:
+                self.compared(*e.args)
+        for e in map(parse, lines):
+            for n in e.args[1:] if e.op == "switch" else ():
+                self.compared(e.args[0], n)
 
     def compared(self, a, b):
         places = [self.place(v) for v in (a, b)]
         for place, other, v in ((places[0], places[1], b), (places[1], places[0], a)):
             if place is None:
                 continue
-            value = int(v) if re.fullmatch(r"-?\d+", v) else other
+            value = int(v) if is_number(v) else other
             if place == "result":
                 self.results |= {value} - {None, "result"}
             elif value is not None and value != "result":
@@ -49,55 +45,54 @@ class Wishes:
     def place(self, v):
         """An argument, ("load", its pointer, bits), "result" of a call, or None: where a value comes from."""
         for _ in range(DEEP):
-            e = self.definitions.get(v, "")
+            e = self.definitions[v]
             if v in ARGUMENTS:
                 return v
-            if m := LOAD.match(e):
-                return "load", m[2], int(m[1])
-            if "call i64 (...) @" in e:
+            if e.op == "load" and e.bits:
+                return "load", e.args[0], e.bits
+            if "call i64 (...) @" in e.text:
                 return "result"
-            if m := CAST.match(e):
-                v = m[3]
-            elif (m := OPERATION.match(e)) and m[1] == "and" and re.fullmatch(r"-?\d+", m[4]):
-                v = m[3]
-            else:
+            if e.op not in llvm.CASTS and (e.op != "and" or not is_number(e.args[1])):
                 return None
+            v = e.args[0]
         return None
 
     def value(self, v, state, memory, deep=0):
         """What a value is at the start, or None: loads read what is there then."""
-        if re.fullmatch(r"-?\d+", v):
+        if is_number(v):
             return int(v) & M64
         if v in ARGUMENTS:
             return state[v[1:]]
-        e = self.definitions.get(v, "")
+        e = self.definitions[v]
         if deep > DEEP:
             return None
-        if m := LOAD.match(e):
-            at = self.address(m[2], state, memory, deep + 1)
-            return None if at is None else read(memory, at, int(m[1]) // 8 or 1)
-        if m := CAST.match(e):
-            x = self.value(m[3], state, memory, deep + 1)
-            return None if x is None else x & (1 << min(int(m[2]), int(m[4]))) - 1
-        if (m := OPERATION.match(e)) and m[1] in ("add", "sub", "shl", "mul", "and", "or"):
-            a, b = (self.value(x, state, memory, deep + 1) for x in (m[3], m[4]))
+        if e.op == "load" and e.bits:
+            at = self.address(e.args[0], state, memory, deep + 1)
+            return None if at is None else read(memory, at, e.bits // 8 or 1)
+        if e.op in llvm.CASTS:
+            x = self.value(e.args[0], state, memory, deep + 1)
+            return None if x is None else x & (1 << min(e.wide, e.bits)) - 1
+        if e.op in ("add", "sub", "shl", "mul", "and", "or"):
+            a, b = (self.value(x, state, memory, deep + 1) for x in e.args)
             if a is None or b is None:
                 return None
-            return {"add": lambda: a + b, "sub": lambda: a - b, "shl": lambda: a << b % 64, "mul": lambda: a * b, "and": lambda: a & b, "or": lambda: a | b}[m[1]]() & M64
-        if e.startswith("phi i64 "):  # at the start of a loop, what comes in from before it
-            for x in re.findall(r"\[ (\S+), %", e):
+            return {"add": lambda: a + b, "sub": lambda: a - b, "shl": lambda: a << b % 64, "mul": lambda: a * b, "and": lambda: a & b, "or": lambda: a | b}[e.op]() & M64
+        if e.op == "phi" and e.bits == 64:  # at the start of a loop, what comes in from before it
+            for x in e.args:
                 if (found := self.value(x, state, memory, deep + 3)) is not None:
                     return found
         return None
 
     def address(self, p, state, memory, deep=0):
         """Where a pointer leads to."""
-        e = p if p.startswith("getelementptr") else self.definitions.get(p, "")
-        if m := re.match(r"inttoptr i64 (\S+) to ptr", e):
-            return self.value(m[1], state, memory, deep + 1)
-        if deep > DEEP or not (m := RAM.match(e)):
+        if place := llvm.folded(p):
+            return {"@ram": 0, "@arguments": state["rsp"] + ABOVE}.get(place[0], 0) + place[1] & M64
+        e = self.definitions[p]
+        if e.op == "inttoptr":
+            return self.value(e.args[0], state, memory, deep + 1)
+        if deep > DEEP or e.op != "getelementptr" or e.of != "i8":
             return None
-        base, offset = 0 if m[1] == "@ram" else state["rsp"] + ABOVE if m[1] == "@arguments" else self.address(m[1], state, memory, deep + 1), self.value(m[2], state, memory, deep + 1)
+        base, offset = self.address(e.args[0], state, memory, deep + 1), self.value(e.args[1], state, memory, deep + 1)
         return None if base is None or offset is None else base + offset & M64
 
     def grant(self, rng, state, memory):

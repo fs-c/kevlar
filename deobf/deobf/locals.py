@@ -27,17 +27,15 @@ import math
 import re
 
 from . import prototypes
+from .ir import SERIAL, split_function
 from .semantics import CALLEE_SAVED, GENERAL, XMM
 
-SERIAL = itertools.count()  # for names that no step before gave
 DEFINITION = re.compile(r"^\s+(%[\w.$-]+) = (.*)$")
 FRAME = 0x10000  # bytes below rsp at the entry: what is further down is not taken to be of the stack
 MOST_BEHIND = 0x1000  # bytes that a number after the address of a local is taken to be the size of
 ABOVE = 0x28  # and above it: the return address, and where a function may save its arguments
 STACK = ("%frame", "%scratch")  # both with offsets from rsp at the entry - FRAME
 MARK = "  call void @touches_locals(ptr %frame)"
-NEEDED = ("declare void @touches_locals(ptr captures(none)) nounwind", "declare void @escapes(ptr) nounwind willreturn memory(inaccessiblemem: write)", "@uninitialized = external constant [0 x i8]", "declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)",
-          "declare i64 @at_entry.i64(i64) nounwind willreturn memory(none)", "@arguments = external global [0 x i8]")
 ARGUMENTS = 8  # where those start, above rsp at the entry
 MOST_ARGUMENTS = 32
 RSP = (*GENERAL, "rsp").index("rsp")  # for @at_entry, as lift numbers the registers
@@ -341,21 +339,6 @@ def with_arguments(ir, name):
                         *(f"  %arguments.{n} = getelementptr i8, ptr %arguments, i64 {n}" for n in sorted(offsets, key=int))]
         before += "" if re.search(r"^@ram = ", ir, re.M) else "@ram = external global [0 x i8]\n"
     return "\n".join(line for line in before.splitlines() if not line.startswith("@arguments")) + "\n" + "\n".join(lines) + "\n" + after
-
-
-def split_function(ir, name):
-    """The lines before, of, and after a function. Its first block is `entry`: LLVM may have made one of
-    it and the next, and kept the other's name."""
-    m = re.search(rf"^define [^\n]*@{name}\(.*?^}}\n", ir, re.S | re.M)
-    before = ir[: m.start()]
-    for text in NEEDED:  # LLVM drops what nothing uses
-        if not re.search(r"^(declare [^\n]*)?" + re.escape(re.search(r"@[\w.]+", text)[0]) + r"( =|\()", ir, re.M):
-            before += text + "\n"
-    lines = m.group(0).splitlines()
-    first = next((l[1] for line in lines if (l := re.match(r"([\w.$-]+):", line) or re.match(r"  ()\S", line))), "")
-    if first not in ("", "entry") and "entry:" not in (line[:6] for line in lines):
-        lines = re.sub(rf"(?<=%){re.escape(first)}(?![\w.$-])|^{re.escape(first)}(?=:)", "entry", "\n".join(lines), flags=re.M).split("\n")
-    return before, lines, ir[m.end() :]
 
 
 def lowest(lines, addresses):

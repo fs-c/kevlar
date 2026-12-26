@@ -9,10 +9,9 @@ the code; that it is such a sum at all is tried with random values.
 
 import itertools
 import random
-import re
 
-from .linear import CAST, OPERATION, Expressions, to_signed
-from .locals import DEFINITION, SERIAL, split_function
+from .ir import BINARY, CASTS, NOTHING, SERIAL, instruction, is_number, parse, split_function
+from .linear import SIZES, Expressions, to_signed
 
 LEAST = 7  # operations that are worth it
 MOST = 6  # values
@@ -31,17 +30,15 @@ def region(expressions, root):
             if bitwise and seen[v]:
                 whole.add(v)
             return
-        e = definitions.get(v, "")
-        m, c = OPERATION.match(e), CAST.match(e)
-        of = None
-        if v in whole or len(seen) > DEEPEST:
+        e, of = definitions[v], None
+        if v in whole or len(seen) > DEEPEST or e.bits < 2:
             pass
-        elif m and int(m[2]) > 1 and m[1] in ("and", "or", "xor"):
-            of = m.groups()[2:], True
-        elif m and int(m[2]) > 1 and not bitwise and (m[1] in ("add", "sub") or m[1] in ("mul", "shl") and not m[4].startswith("%")):
-            of = m.groups()[2:] if m[1] in ("add", "sub") else (m[3],), False
-        elif c and c[1] == "trunc" and int(c[4]) > 1:
-            of = (c[3],), bitwise
+        elif e.op in ("and", "or", "xor"):
+            of = e.args, True
+        elif not bitwise and (e.op in ("add", "sub") or e.op in ("mul", "shl") and not e.args[1].startswith("%")):
+            of = e.args if e.op in ("add", "sub") else e.args[:1], False
+        elif e.op == "trunc":
+            of = e.args, bitwise
         if of is None:
             atoms.append(v)
             return
@@ -63,24 +60,22 @@ def sums(ir, name):
     expressions, tag, changed = Expressions(lines, lambda v: True), next(SERIAL), 0
     inside, new = set(), {}
     for line in reversed(lines):  # the whole of a sum before its terms
-        m = DEFINITION.match(line)
-        kind = OPERATION.match(m[2]) if m else None
-        if not kind or m[1] in inside or kind[1] not in ("add", "sub", "or", "xor", "and", "mul") or int(kind[2]) not in (8, 16, 32, 64):
+        e = parse(line)
+        v, n = e.name, e.bits
+        if e.op not in ("add", "sub", "or", "xor", "and", "mul") or v in inside or n not in SIZES:
             continue
-        n = int(kind[2])
-        operations, atoms = region(expressions, m[1])
-        if len(operations) < LEAST or not 0 < len(atoms) <= MOST or not (found := parts(expressions, m[1], operations, atoms, n)):
+        operations, atoms = region(expressions, v)
+        if len(operations) < LEAST or not 0 < len(atoms) <= MOST or not (found := parts(expressions, v, operations, atoms, n)):
             continue
         constant, factors = found
         if 2 * sum(len(s) for s in factors) + 2 > len(operations):
             continue
         inside |= set(operations)
-        new[m[1]] = written(expressions, m[1], n, constant, factors, f"%mixed{tag}.{changed}")
+        new[v] = written(expressions, v, n, constant, factors, f"%mixed{tag}.{changed}")
         changed += 1
     out = []
     for line in lines:
-        m = DEFINITION.match(line)
-        out += new[m[1]] if m and m[1] in new else [line]
+        out += new.get(parse(line).name) or [line]
     return before + "\n".join(out) + "\n" + after, changed
 
 
@@ -88,16 +83,15 @@ def chosen(ir, name):
     """(the IR with y in place of `x == 0 ? 0 : y` where y is the same as x, how many)"""
     before, lines, after = split_function(ir, name)
     expressions, changed, tag = Expressions(lines, lambda v: True), 0, next(SERIAL)
-    for number, line in enumerate(lines):
-        m = re.match(r"  (%[\w.$-]+) = select i1 (%[\w.$-]+), i(\d+) 0, i\d+ (%[\w.$-]+)$", line)
-        test = m and re.match(rf"icmp eq i{m[3]} (%[\w.$-]+), 0$", expressions.definitions.get(m[2], ""))
-        if not test or int(m[3]) not in (8, 16, 32, 64):
+    for k, e in enumerate(map(parse, lines)):
+        test = expressions.definitions[e.args[0]] if e.op == "select" and e.bits in SIZES and e.args[1] == "0" and e.args[2].startswith("%") else NOTHING
+        if test.how != "eq" or test.of != e.type or test.args[1] != "0":
             continue
-        less = f"%less{tag}.{number}"
-        expressions.definitions[less] = f"sub i{m[3]} {test[1]}, {m[4]}"
+        less = f"%less{tag}.{k}"
+        expressions.definitions[less] = instruction(f"sub {e.type} {test.args[0]}, {e.args[2]}")
         operations, atoms = region(expressions, less)
-        if 0 < len(atoms) <= MOST and parts(expressions, less, operations, atoms, int(m[3])) == (0, {}):
-            lines[number] = f"  {m[1]} = add i{m[3]} {m[4]}, 0"
+        if 0 < len(atoms) <= MOST and parts(expressions, less, operations, atoms, e.bits) == (0, {}):
+            lines[k] = f"  {e.name} = add {e.type} {e.args[2]}, 0"
             changed += 1
     return before + "\n".join(lines) + "\n" + after, changed
 
@@ -107,13 +101,12 @@ def parts(expressions, root, operations, atoms, n):
     given_all, ones, rng = expressions.compiled(operations, root, atoms), 2**n - 1, random.Random(1)
     places, turned = {}, []  # {what a value is computed as: its number}; for each value (its number, whether it is the ~ of that)
     for v in atoms:
-        e = expressions.definitions.get(v, "")
-        m = OPERATION.match(e)
-        key, no = e if m or CAST.match(e) else v, 0
-        if m and m[1] == "sub" and re.fullmatch(r"-?\d+", m[3]):  # K - x is ~(x - K - 1)
-            key, no = f"add i{m[2]} {m[4]}, {to_signed((-int(m[3]) - 1) % 2 ** int(m[2]), int(m[2]))}", 1
-        elif m and m[1] == "add":
-            key = f"add i{m[2]} {m[3]}, {m[4]}"
+        e = expressions.definitions[v]
+        key, no = e.text if e.known and e.op in (*BINARY, *CASTS) else v, 0
+        if e.op == "sub" and is_number(e.args[0]):  # K - x is ~(x - K - 1)
+            key, no = f"add {e.type} {e.args[1]}, {to_signed((-int(e.args[0]) - 1) % 2**e.bits, e.bits)}", 1
+        elif e.op == "add":
+            key = f"add {e.type} {', '.join(e.args)}"
         turned.append((places.setdefault(key, len(places)), no))
     of = {k: next((v for v, t in zip(atoms, turned) if t == (k, 0)), None) for k in places.values()}
     for k, v in of.items():

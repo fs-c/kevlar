@@ -10,17 +10,17 @@ independent, so that what is written also holds for combinations that never occu
 
 import functools
 import itertools
-import re
 
-from .linear import CAST, ICMP, INTRINSIC, OPERATION, SELECT, Expressions, to_signed
-from .locals import DEFINITION, SERIAL, split_function
+from . import ir as llvm
+from .ir import SERIAL, is_number, number, parse, split_function
+from .linear import Expressions, to_signed
 
 MOST = 6  # conditions that a value may depend on
 
 
 class Conditions:
     def __init__(self, lines):
-        self.definitions = dict(m.groups() for line in lines if (m := DEFINITION.match(line)))
+        self.definitions = llvm.definitions(lines)
         self.expressions = Expressions(lines, lambda v: True)
         self.atoms = {}  # {value: the values that are conditions which it depends on, None for others}
         self.simple = {}  # {condition: the values it may have}
@@ -35,7 +35,7 @@ class Conditions:
                 stack.pop()
                 continue
             parsed = self.expressions.parse(v)
-            operands = [o for o in parsed[1] if o.startswith("%")] if parsed else []
+            operands = [o for o in parsed.args if o.startswith("%")] if parsed else []
             todo = [o for o in operands if o not in self.atoms and o != v]
             if todo:
                 stack += todo
@@ -45,7 +45,8 @@ class Conditions:
 
     def of(self, v, parsed, operands):
         if parsed is None:
-            if not re.match(r"(phi|freeze) i1 |(load|call) i1\b", self.definitions.get(v, "")):
+            e = self.definitions[v]
+            if e.bits != 1 or e.op not in ("phi", "freeze", "load", "call") or e.flags or e.text.startswith("tail "):
                 return None
             self.simple[v] = 0, 1
             return frozenset({v})
@@ -54,7 +55,7 @@ class Conditions:
             union = frozenset().union(*found)
             if len(union) <= MOST:
                 return union
-        values = self.condition(v, parsed[2])
+        values = self.condition(v, parsed.bits)
         if values is None:
             return None
         self.simple[v] = values
@@ -65,10 +66,9 @@ class Conditions:
         e = self.definitions[v]
         if width == 1:
             return 0, 1
-        m = OPERATION.match(e)
-        if m and m[1] in ("ashr", "lshr") and m[4] == str(int(m[2]) - 1):
-            return 0, 2**width - 1 if m[1] == "ashr" else 1
-        if m and m[1] == "and" and re.fullmatch(r"-?\d+", m[4]) and (bit := int(m[4]) % 2**width) and bit & (bit - 1) == 0:
+        if e.op in ("ashr", "lshr") and e.args[1] == str(width - 1):
+            return 0, 2**width - 1 if e.op == "ashr" else 1
+        if e.op == "and" and is_number(e.args[1]) and (bit := number(e.args[1], width)) and bit & (bit - 1) == 0:
             return 0, bit
         return None
 
@@ -79,11 +79,11 @@ class Conditions:
         table = {}
         for values in itertools.product((0, 1), repeat=len(atoms)):
             table[values] = self.expressions.value(operations, v, {a: self.simple[a][k] for a, k in zip(atoms, values)})
-        for number in reversed(range(len(atoms))):
-            without = lambda values: values[:number] + values[number + 1 :]
-            halves = [{without(values): r for values, r in table.items() if values[number] == k} for k in (0, 1)]
+        for place in reversed(range(len(atoms))):
+            without = lambda values: values[:place] + values[place + 1 :]
+            halves = [{without(values): r for values, r in table.items() if values[place] == k} for k in (0, 1)]
             if halves[0] == halves[1]:
-                table, atoms = halves[0], atoms[:number] + atoms[number + 1 :]
+                table, atoms = halves[0], atoms[:place] + atoms[place + 1 :]
         return table, atoms
 
     def bits(self, a, prefix, out):
@@ -91,9 +91,8 @@ class Conditions:
         e = self.definitions[a]
         if self.expressions.width_of(a) == 1:
             return a
-        m = OPERATION.match(e)
         if f"{prefix}" not in out.names:
-            text = f"icmp slt i{m[2]} {m[3]}, 0" if m[1] in ("ashr", "lshr") else f"icmp ne i{m[2]} {a}, 0"
+            text = f"icmp slt {e.type} {e.args[0]}, 0" if e.op in ("ashr", "lshr") else f"icmp ne {e.type} {a}, 0"
             out.names[prefix] = f"  {prefix} = {text}"
         return prefix
 
@@ -135,11 +134,10 @@ def choices(ir, name):
     before, lines, after = split_function(ir, name)
     conditions, wanted = Conditions(lines), {}
     known = conditions.atoms
-    for line in lines:
-        m = DEFINITION.match(line)
-        if m and known.get(m[1]) is not None and m[1] not in conditions.simple:
+    for e in map(parse, lines):
+        if known.get(e.name) is not None and e.name not in conditions.simple:
             continue  # part of what the values below are computed from
-        for v in re.findall(r"%[\w.$-]+", re.sub(r"label %[\w.$-]+|, %[\w.$-]+ \]", "", m[2] if m else line)):
+        for v in e.uses:
             if known.get(v) and v not in conditions.simple:
                 wanted[v] = None
     found, tag = {}, next(SERIAL)
@@ -155,21 +153,18 @@ def choices(ir, name):
             found[v] = node, atoms
     out = []
     for line in lines:
-        m = DEFINITION.match(line)
-        if m and m[1] in found:
-            node, atoms = found[m[1]]
-            width, added = conditions.expressions.parse(m[1])[2], Added()
-            prefix = f"%if{tag}.{m[1][1:]}"
+        v = parse(line).name
+        if v in found:
+            node, atoms = found[v]
+            width, added = conditions.definitions[v].bits, Added()
+            prefix = f"%if{tag}.{v[1:]}"
             texts, count = [], itertools.count()
 
             def write(node, width):
                 if not isinstance(node, tuple):
                     return ("true" if node else "false") if width == 1 else str(to_signed(node, width))
-                number, yes, no = node
-                if isinstance(number, tuple):
-                    condition = write(number, 1)
-                else:
-                    condition = conditions.bits(atoms[number], f"{prefix}.is.{number}", added)
+                of, yes, no = node
+                condition = write(of, 1) if isinstance(of, tuple) else conditions.bits(atoms[of], f"{prefix}.is.{of}", added)
                 yes, no = write(yes, width), write(no, width)
                 last = f"{prefix}.{next(count)}"
                 texts.append(f"  {last} = select i1 {condition}, i{width} {yes}, i{width} {no}")
@@ -177,6 +172,6 @@ def choices(ir, name):
 
             last = write(node, width)
             out += [*added.names.values(), *texts]
-            line = f"  {m[1]} = select i1 true, i{width} {last}, i{width} {last}"
+            line = f"  {v} = select i1 true, i{width} {last}, i{width} {last}"
         out.append(line)
     return before + "\n".join(out) + "\n" + after, len(found)

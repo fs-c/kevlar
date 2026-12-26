@@ -14,38 +14,33 @@ nothing. decide() says of such a test which it is:
 """
 
 import functools
-import re
 
-from . import predicates
-from .linear import CAST, COMPARE, ICMP, INTRINSIC, OPERATION, SELECT
-from .locals import DEFINITION
+from . import ir as llvm, predicates
+from .ir import is_number, number
 from .predicates import patternless
 
 BIG = 2**32  # a factor of a hash is larger
 FACTORS = 2  # as many make a hash
-OPAQUE = ("@left_by_call.", "@at_entry.")
+OPAQUE = ("left_by_call.", "at_entry.")  # functions that stand for what a register is left with
 MOST = 4  # solutions that are written out
 
 
 class Tests:
     def __init__(self, lines, spare=()):
         self.spare = {f"%{r}" for r in spare}  # registers that are taken to be no arguments
-        self.definitions = dict(m.groups() for line in lines if (m := DEFINITION.match(line)))
+        self.definitions = llvm.definitions(lines)
         self.multiples = {}
-        self.lines = lines
-        for v, e in self.definitions.items():
-            if m := re.match(r"mul (?:nuw |nsw )*i(\d+) (%\S+), (-?\d+)$", e):
-                self.multiples.setdefault((m[2], int(m[1])), []).append(int(m[3]) % 2 ** int(m[1]))
+        for e in self.definitions.values():
+            if e.op == "mul" and is_number(e.args[1]):
+                self.multiples.setdefault((e.args[0], e.bits), []).append(number(e.args[1], e.bits))
 
         # What these gave: they are asked for the same values over and over.
         for name in ("operands", "under", "factors", "from_elsewhere", "sources"):
             setattr(self, name, functools.cache(getattr(self, name)))
 
     def operands(self, v):
-        e = self.definitions.get(v, "")
-        if e.startswith(("phi", "load", "alloca", "getelementptr")) or "call" in e.split("@")[0] and "@llvm." not in e:
-            return []
-        return re.findall(r"%[\w.$-]+", e)
+        e = self.definitions[v]
+        return [] if e.op in ("phi", "load", "alloca", "getelementptr") or e.op == "call" and not e.how.startswith("llvm.") else e.uses
 
     def under(self, *roots, deep=False):
         """(the values that others are computed from in arithmetic, those that it starts from)
@@ -57,7 +52,7 @@ class Tests:
             v = stack.pop()
             if v.startswith("%") and v not in seen:
                 seen.add(v)
-                more = self.operands(v) if deep or v in roots or not self.definitions.get(v, "").startswith("icmp") else []
+                more = self.operands(v) if deep or v in roots or self.definitions[v].op != "icmp" else []
                 stack += more
                 if not more:
                     leaves.add(v)
@@ -65,22 +60,20 @@ class Tests:
 
     def factors(self, *roots, deep=False):
         """How many multiplications by large constants values come from."""
-        out = 0
-        for v in self.under(*roots, deep=deep)[0]:
-            m = re.match(r"mul (?:nuw |nsw )*i64 \S+, (-?\d+)$", self.definitions.get(v, ""))
-            out += bool(m) and BIG <= int(m[1]) % 2**64 <= 2**64 - BIG
-        return out
+        products = [e for v in self.under(*roots, deep=deep)[0] if (e := self.definitions[v]).op == "mul" and e.bits == 64]
+        return sum(is_number(e.args[1]) and BIG <= number(e.args[1]) <= 2**64 - BIG for e in products)
 
     def twisted(self, root):
         """Whether a product of two values is in what a value comes from, as x * rol(x, 32)."""
-        return any(re.match(r"mul (?:nuw |nsw )*i64 %\S+, %", self.definitions.get(v, "")) for v in self.under(root)[0])
+        products = [e for v in self.under(root)[0] if (e := self.definitions[v]).op == "mul" and e.bits == 64]
+        return any(a.startswith("%") and b.startswith("%") for a, b in (e.args for e in products))
 
     def hashed(self, *roots, deep=False):
         return self.factors(*roots, deep=deep) >= FACTORS
 
     def opaque(self, v):
         """Whether a value is what a register was left with."""
-        return v in self.spare or any(o in self.definitions.get(v, "") for o in OPAQUE)
+        return v in self.spare or self.definitions[v].how.startswith(OPAQUE)
 
     def meaningless(self, *roots, deep=False):
         """The values without a meaning that a hash is of."""
@@ -98,8 +91,8 @@ class Tests:
             w = stack.pop()
             if w not in seen:
                 seen.add(w)
-                if (e := self.definitions.get(w, "")).startswith("phi "):
-                    stack += re.findall(r"\[ (.+?), %", e)
+                if (e := self.definitions[w]).op == "phi":
+                    stack += e.args
                 else:
                     out.add(w)
         return out
@@ -109,25 +102,16 @@ class Tests:
     def node(self, expr, v, width, values):
         """The Expr node of a value; values, {node: value}, has those that a comparison can name."""
         if not v.startswith("%"):
-            return expr.const({"true": 1, "false": 0}.get(v) if v in ("true", "false") else int(v), width) if re.fullmatch(r"-?\d+|true|false", v) else self.unknown(expr, v, width, values)
+            return expr.const(number(v, width), width) if v not in ("undef", "poison") else self.unknown(expr, v, width, values)
         if v in self.made:
             return self.made[v]
-        e, out = re.sub(r"range\([^)]*\) ", "", self.definitions.get(v, "")), None
-        names = {"add": "add", "sub": "sub", "mul": "mul", "and": "and", "or": "or", "xor": "xor", "shl": "shl", "lshr": "lshr", "ashr": "ashr"}
-        if (m := OPERATION.match(e)) and int(m[2]) > 1:
-            n = int(m[2])
-            if m[1] == "mul" and (as_one := self.multiple(expr, m[3], m[4], n, values)) is not None:
-                out = as_one
-            elif not (m[1] in ("shl", "lshr", "ashr") and m[4].startswith("%")):
-                out = expr.make(names[m[1]], n, self.node(expr, m[3], n, values), self.node(expr, m[4], n, values))
-        elif (m := CAST.match(e)) and int(m[2]) > 1:
-            n, to = int(m[2]), int(m[4])
-            x = self.node(expr, m[3], n, values)
-            out = expr.make("extract", to, to - 1, 0, x) if m[1] == "trunc" else expr.make("zx" if m[1] == "zext" else "sx", to, to - n, x)
-        elif (m := INTRINSIC.match(e)) and m[2] == "fshl":
-            a, b, by = (p.split()[-1] for p in m[3].split(", "))
-            if a == b and by.isdigit():
-                out = expr.make("rol", int(m[1]), self.node(expr, a, int(m[1]), values), expr.const(int(by), int(m[1])))
+        e, out = self.definitions[v], None
+        # What it asks for is decided for each comparison by itself, and predicates.py solves no shift by what is not known.
+        solved = e.known and e.wide > 1 and (e.op in (*llvm.BINARY, *llvm.CASTS) or e.op == "fshl" and e.args[0] == e.args[1])
+        if e.op == "mul" and solved:
+            out = self.multiple(expr, *e.args, e.bits, values)
+        if out is None and solved and not (e.op in ("shl", "lshr", "ashr", "fshl") and e.args[-1].startswith("%")):
+            out = llvm.node(e, expr.make, expr.const, [self.node(expr, o, n, values) for o, n in zip(e.args, e.sizes)])
         if out is None:
             return self.unknown(expr, v, width, values)
         self.made[v] = out
@@ -143,9 +127,9 @@ class Tests:
     def multiple(self, expr, x, by, n, values):
         """x * by as a shift of another product of x, if it is one: LLVM merges the two steps of
         `y = x * a; y >> 32 | y << 32`, which hides that the second is a function of y."""
-        if not re.fullmatch(r"-?\d+", by):
+        if not is_number(by):
             return None
-        by = int(by) % 2**n
+        by = number(by, n)
         for other in self.multiples.get((x, n), ()):
             if other % 2 and other != by:
                 ratio = by * pow(other, -1, 2**n) % 2**n
@@ -197,8 +181,7 @@ class Tests:
 
     def ways(self, v):
         """[(value, block)] that a phi merges."""
-        e = self.definitions.get(v, "")
-        return re.findall(r"\[ (.+?), %([\w.$-]+) \]", e) if e.startswith("phi") else []
+        return self.definitions[v].ways
 
     def from_elsewhere(self, v):
         return self.carries_hash(v, set())
@@ -214,7 +197,7 @@ class Tests:
         if ways := self.ways(v):
             return any(self.carries_hash(w, seen) for w, _ in ways)
         values, leaves = self.under(v)
-        chosen = [n for w in values if (e := self.definitions.get(w, "")).startswith("select") for n in re.findall(r"i64 (-?\d+)", e)]
+        chosen = [n for w in values if (e := self.definitions[w]).op == "select" and e.bits == 64 for n in e.args[1:]]
         return self.factors(v) > 0 or any(patternless(n, 64) for n in chosen) or any(self.carries_hash(w, seen) for w in leaves if w != v)
 
     def decide(self, a, b, width):

@@ -12,10 +12,9 @@ products that mix its bits, and of single bits, for each case: of another value,
 import bisect
 import itertools
 import random
-import re
 
-from .linear import WRITTEN, Expressions, note, to_signed
-from .locals import DEFINITION, SERIAL, split_function
+from .ir import NOTHING, SERIAL, parse, placed, split_function
+from .linear import SIZES, WRITTEN, Expressions, note, to_signed
 from .predicates import patternless
 
 NEAR = 24  # values that are looked at as the one that a condition is of, from the condition on
@@ -25,24 +24,23 @@ TRIALS = 200
 ALL_OF = 16  # bits of a value of which all numbers are tried
 BITS = 2  # single bits that a condition may be of too: all cases of them are looked at
 LEAST = 2  # operations that it then has more of: two are one with a bit, as they should be
-NUMBER = re.compile(r"(?<![\w%.])-?\d+(?![\w.])")
 
 
 def cuts(expressions, root):
     """[(the only value that a condition is computed from, but for single bits, operations from it on,
     those bits)], the farthest first."""
     out, seen, level = [], {root}, [root]
-    every = [(w, [o for o in expressions.parse(w)[1] if o.startswith("%")]) for w in expressions.order(root)[0]]
+    every = [(w, [o for o in expressions.parse(w).args if o.startswith("%")]) for w in expressions.order(root)[0]]
     while level and len(seen) < NEAR:
         below = []
         for v in level:
-            for o in (expressions.parse(v) or ((), ()))[1]:
+            for o in (expressions.parse(v) or NOTHING).args:
                 if o.startswith("%") and o not in seen:
                     seen.add(o)
                     below.append(o)
         level = below
         for v in below:
-            if expressions.width_of(v) in (8, 16, 32, 64):
+            if expressions.width_of(v) in SIZES:
                 operations, bits, on = [], [], {v}  # on: v, and what is computed from it
                 for w, of in every:
                     if not on.isdisjoint(of):
@@ -60,23 +58,19 @@ def cuts(expressions, root):
 
 def is_bit(expressions, v):
     """Whether a value is 0 or 1."""
-    e = expressions.definitions.get(v, "")
-    if expressions.width_of(v) == 1 or re.match(r"zext (?:nneg )?i1 |and i\d+ \S+, 1$", e):
+    e = expressions.definitions[v]
+    if expressions.width_of(v) == 1 or e.op == "and" and e.args[1] == "1" or e.op == "zext" and e.wide == 1:
         return True
-    if m := re.match(r"lshr (?:exact )?i(\d+) \S+, (\d+)$", e):
-        return int(m[2]) == int(m[1]) - 1
-    m = re.match(r"zext (?:nneg )?i\d+ (%\S+) to", e)
-    return bool(m) and is_bit(expressions, m[1])
+    return e.op == "lshr" and e.args[1] == str(e.bits - 1) or e.op == "zext" and is_bit(expressions, e.args[0])
 
 
 def mixes(e):
     """Whether it is a product as in a hash: of two values, or with a number that has no pattern."""
-    m = re.match(r"mul (?:nuw |nsw )*i(\d+) \S+, (\S+)$", e)
-    return bool(m) and (m[2].startswith("%") or patternless(m[2], int(m[1])))
+    return e.op == "mul" and (e.args[1].startswith("%") or patternless(e.args[1], e.bits))
 
 
 def tried(expressions, operations, n, rng):
-    numbers = {int(c) % 2**n for w in operations for c in NUMBER.findall(expressions.definitions[w])}
+    numbers = {c % 2**n for c in expressions.numbers(operations)}
     numbers |= {-c % 2**n for c in numbers} | {~c % 2**n for c in numbers}
     some = sorted(numbers, key=lambda k: min(k, 2**n - k))[:16]
     near = {(a + b) % 2**n for a, b in itertools.combinations_with_replacement(some, 2)} | numbers | {0}
@@ -221,21 +215,20 @@ SHAPES = {}  # {shape of a condition: what wanted() found, with the numbers of t
 def conditions(ir, name, sampled=None):
     """(the IR with what conditions ask for in place of how, how many)"""
     before, lines, after = split_function(ir, name)
-    expressions, out, changed, tag, block = Expressions(lines, lambda v: True), [], 0, next(SERIAL), "entry"
-    for line in lines:
-        block = m[1] if (m := re.match(r"([\w.$-]+):", line)) else block
-        m = DEFINITION.match(line)
-        if m and re.match(r"icmp |trunc .* to i1$|(and|or|xor) i1 ", m[2]) and len(expressions.order(m[1])[0]) > 1:
-            shape, names = expressions.shape(m[1])
+    expressions, out, changed, tag = Expressions(lines, lambda v: True), [], 0, next(SERIAL)
+    for block, line in placed(lines):
+        e = parse(line)
+        if e.bits == 1 and e.op in ("icmp", "trunc", "and", "or", "xor") and len(expressions.order(e.name)[0]) > 1:
+            shape, names = expressions.shape(e.name)
             if shape not in SHAPES:
-                found = wanted(expressions, m[1])
+                found = wanted(expressions, e.name)
                 SHAPES[shape] = found and (names.index(found[0]), *found[1:3], [names.index(b) for b in found[3]])
             if found := SHAPES[shape]:
                 v, n, cases, bits = names[found[0]], *found[1:3], [names[k] for k in found[3]]
-                prefix = f"%of{tag}.{m[1][1:]}"
+                prefix = f"%of{tag}.{e.name[1:]}"
                 if n > ALL_OF or n < expressions.width_of(v):
                     for case in cases:
-                        note(sampled, "conditions", block, f"{said(case, n)} in place of {len(expressions.order(m[1])[0])} operations")
+                        note(sampled, "conditions", block, f"{said(case, n)} in place of {len(expressions.order(e.name)[0])} operations")
                 if n < expressions.width_of(v):
                     out.append(f"  {prefix}.low = trunc i{expressions.width_of(v)} {v} to i{n}")
                     v = f"{prefix}.low"
@@ -245,7 +238,7 @@ def conditions(ir, name, sampled=None):
                     for k in range(0, len(values), 2):
                         out.append(f"  {prefix}.s{number}.{k} = select i1 {prefix}.b{number}, i1 {values[k + 1]}, i1 {values[k]}")
                     values = [f"{prefix}.s{number}.{k}" for k in range(0, len(values), 2)]
-                line = f"  {m[1]} = xor i1 {values[0]}, false"
+                line = f"  {e.name} = xor i1 {values[0]}, false"
                 changed += 1
         out.append(line)
     return before + "\n".join(out) + "\n" + after, changed

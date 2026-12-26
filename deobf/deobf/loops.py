@@ -31,7 +31,7 @@ class Loop:
 
     def __init__(self, expressions, lines, numbers, block, edge):
         self.expressions, self.block, self.stays = expressions, block, edge[2] == block
-        definitions = expressions.definitions
+        definitions = expressions.texts
         self.inside = {m[1] for n in numbers if (m := re.match(rf"\s+({NAME}) = ", lines[n]))}
         self.phis = {v: {s: w for w, s in re.findall(r"\[ (.+?), %([\w.$-]+) \]", definitions[v])} for v in self.inside if re.match(r"phi i\d+ ", definitions[v])}
         self.width = {v: int(re.match(r"phi i(\d+)", definitions[v])[1]) for v in self.phis}
@@ -60,21 +60,11 @@ class Loop:
                     elif (parsed := expressions.parse(v)) is None:
                         return None
                     else:
-                        stack += [(v, True), *((o, False) for o in parsed[1])]
+                        stack += [(v, True), *((o, False) for o in parsed.args)]
         return operations
 
     def function(self, operations, roots):
-        names = {v: f"x{k}" for k, v in enumerate([*self.phis, *self.outside])}
-        of = lambda o, wide: names[o] if o.startswith("%") else str({"true": 1, "false": 0}[o] if o in ("true", "false") else int(o) % 2**wide)
-        functions, lines = {}, []
-        for number, v in enumerate(operations):
-            f, operands, n, wide = self.expressions.parse(v)
-            functions[f"f{number}"] = f
-            lines.append(f"    v{number} = f{number}({', '.join(of(o, wide) for o in operands)}) & {2**n - 1}")
-            names[v] = f"v{number}"
-        back = ", ".join(of(v, 64) for v in roots)
-        exec("\n".join([f"def function({', '.join(f'x{k}' for k in range(len(self.phis) + len(self.outside)))}):", *lines, f"    return ({back},)"]), functions)
-        return functions["function"]
+        return self.expressions.compiled(operations, tuple(roots), [*self.phis, *self.outside])
 
 
 def in_one(ir, name):
@@ -172,7 +162,7 @@ def solve(loop, asked):
     roots = [*loop.next.values(), loop.test, *used]
     if any(v is None for v in loop.next.values()) or not (operations := loop.run_from(roots)) or len(loop.outside) + len(loop.phis) > MOST:
         return None
-    if any(re.match("icmp|select", loop.expressions.definitions[v]) for v in loop.run_from([*roots[: len(loop.phis)], *used])):
+    if any(re.match("icmp|select", loop.expressions.texts[v]) for v in loop.run_from([*roots[: len(loop.phis)], *used])):
         return None  # what it asks for may be too rare to show
     step, rng, count = loop.function(operations, roots), random.Random(1), len(loop.phis)
     may = {}
@@ -245,7 +235,7 @@ def bit_by_bit(loop, rows, n):
         for bit in loop.fixed:
             if bit == y or not (operations := loop.run_from([loop.next[y]])):
                 continue
-            if any(o in loop.phis and o not in (y, bit) for v in operations for o in loop.expressions.parse(v)[1]):
+            if any(o in loop.phis and o not in (y, bit) for v in operations for o in loop.expressions.parse(v).args):
                 continue
             step = loop.function(operations, [loop.next[y]])
             whole = 2 ** loop.width[bit] - 1
@@ -294,7 +284,7 @@ def write(loop, how, prefix, was, out, needed, n):
     for side, number in (("set", -1), ("clear", 0)):
         names = {y: str(number), bit: "-1"}
         for k, v in enumerate(loop.run_from([loop.next[y]])):
-            text = re.sub(NAME, lambda m: names.get(m[0], m[0]), loop.expressions.definitions[v])
+            text = re.sub(NAME, lambda m: names.get(m[0], m[0]), loop.expressions.texts[v])
             names[v] = f"{prefix}.{side}.{k}"
             out.append(f"  {names[v]} = {re.sub(r', !.*', '', re.sub(r'\b(nuw|nsw|disjoint|exact|nneg|samesign) ', '', text))}")
         out.append(f"  {prefix}.{side} = add i{n} {names.get(loop.next[y], loop.next[y])}, 0")
