@@ -46,6 +46,11 @@ std::string Programs; // empty: none were asked for
 std::vector<std::string> ProgramLines;
 Json::Object Guest, Rest; // the members of the file before and after what only Write knows
 
+std::string EntryText(const Drivers::Driver& D) {
+    auto Status = Gaps::Text("returned 0x%x (%s)", D.Status.load(), NtStatusName(D.Status));
+    return "DriverEntry of " + D.Name + " " + (D.Returned ? Status : "did not return");
+}
+
 std::string DriversJson(const std::vector<std::string>& Dispatch, const std::vector<std::string>& Covered) {
     std::vector<std::string> Items;
     for (auto D : Drivers::All()) {
@@ -181,6 +186,8 @@ void Summary::Prepare(const Options& Options, const std::string& OutputDirectory
 }
 
 void Summary::Collect(const Options& Options, int64_t LoadTime) {
+    for (auto D : Drivers::All())
+        if (D->Given && !D->Succeeded) Problems::Add("driver", EntryText(*D));
     GuestSeconds = (double)(GuestClock::InterruptTime() - LoadTime) / 1e7;
     GuestCycles = GuestClock::Cycles();
     if (!Options.Programs.empty()) Programs = ProgramsJson();
@@ -229,10 +236,7 @@ bool Summary::Write(const Result& Result) {
 
 void Summary::Log(const Result& Result) {
     Logger::Log("{CYN}==== The run ended: %s, after %.1f s (%.1f s for the guest) ===={RESET}\n", Result.End.c_str(), Result.Seconds, GuestSeconds);
-    for (auto D : Drivers::All()) {
-        auto Status = Gaps::Text("returned 0x%x (%s)", D->Status.load(), NtStatusName(D->Status));
-        Logger::Log("{CYN}  DriverEntry of %s %s{RESET}\n", D->Name.c_str(), D->Returned ? Status.c_str() : "did not return");
-    }
+    for (auto D : Drivers::All()) Logger::Log("{CYN}  %s{RESET}\n", EntryText(*D).c_str());
     for (auto& Line : ProgramLines) Logger::Log("{CYN}  %s{RESET}\n", Line.c_str());
     Problems::Log();
     if (!Guest.Empty()) {

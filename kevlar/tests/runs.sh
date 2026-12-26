@@ -99,6 +99,7 @@ state() {
     has "$OUT.log" '--keep-state' '--out'
     cmp -s "$OUT/summary.json" "$OUT.earlier" || fail "the outputs of the earlier run are gone"
     expect 2 --keep-state "$BIN/basic.sys"
+    has "$OUT/summary.json" '"kind":"driver","text":"DriverEntry of basic.sys returned 0xc0000001 (STATUS_UNSUCCESSFUL)"'
     has "$OUT/vfs/C/mine.txt" mine
 
     # A start that fails leaves nothing that the next one would trip over.
