@@ -35,6 +35,7 @@ usage. The other modules are what the commands share:
 | `origins`      | where the conditions of presumed branches come from                           |
 | `locals`       | the stack as local variables, for `read`                                      |
 | `linear`       | sums and comparisons in place of arithmetic that hides them, for `read`       |
+| `refuted`      | values for which a condition is not the comparison that it seems to be, for `linear` |
 | `adders`       | sums and copies in place of loops that go bit by bit, for `read`              |
 | `loops`        | formulas in place of loops that only compute, by running them, for `read`     |
 | `mixed`        | short sums in place of long ones of bitwise expressions, for `read`           |
@@ -902,8 +903,9 @@ What it takes to be so, where `lift` would prove or check it:
 - A comparison of a hash that cannot be solved fails, if the hash is of what a call or the caller
   left in a register, or of an argument that nothing else uses; so does one of a value with a
   64-bit number without a pattern. The output's first lines list where.
-- Arithmetic that gives the same as a sum, or as a comparison, for all values tried is that. So a
-  hash that a condition is mixed with, and that makes no difference to it for any of them, goes.
+- Arithmetic that gives the same as a sum for all values tried is that. For a comparison or a
+  test of a bit, a solver looks for values where it is not, too: only where it finds no answer within a second is that
+  taken for granted. So a hash that a condition is mixed with, and that makes no difference to it, goes.
 - A computed jump goes to one of the targets that were found.
 - The bits above an argument of 32 bits or less on the stack, which nothing writes, are 0.
 - An access whose address is not known does not touch the function's locals, unless one of the

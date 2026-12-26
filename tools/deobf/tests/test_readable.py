@@ -8,7 +8,7 @@ import pytest
 from support import function
 from test_read import same
 
-from deobf import adders, analysis, check_read, constants, guesses, hashed, junk, lifetimes, linear, locals, loops, merged, mixed, named, parts, plugin, read, show, structs
+from deobf import adders, analysis, check_read, constants, guesses, hashed, junk, lifetimes, linear, locals, loops, merged, mixed, named, parts, plugin, read, refuted, show, structs
 
 
 def test_a_table_of_constants_is_in_place_of_its_loads(program):
@@ -660,6 +660,80 @@ def test_a_limit_that_is_one_of_two():  # not i <= 22, which differs only for i 
   %root = or i32 %left, %i""".splitlines()
     how, a, b = linear.comparison(linear.Expressions(lines), "%root", 32)
     assert (how, a, b) == ("ult", "%limit", "%i")
+
+
+def test_a_comparison_that_is_more_than_it_seems():
+    """Of the values that are tried, only -0x1234567 meets it. 0x101234567 does, too."""
+    lines = """  %x = load i64, ptr %p
+  %up = lshr i64 %x, 32
+  %high = trunc i64 %up to i32
+  %low = trunc i64 %x to i32
+  %product = mul i32 %high, %low
+  %root = icmp eq i32 %product, 19088743""".splitlines()
+    assert linear.comparison(linear.Expressions(lines, lambda v: True), "%root", 64) is None
+    others = [*lines[:-1], "  %test = icmp ne i32 %product, 19088743", "  %fifth = and i64 %x, 16", "  %bit = icmp ne i64 %fifth, 0", "  %root = and i1 %bit, %test"]
+    assert linear.one_bit(linear.Expressions(others, lambda v: True), "%root") is None  # nor is it only the bit
+    assert linear.one_bit(linear.Expressions([*others[:-1], "  %root = xor i1 %bit, true"], lambda v: True), "%root") == ("clear", 64, "%x", "4")
+
+
+def test_a_limit_that_is_off_by_one():
+    """As in 0x2ce8, where it came out as < 63: no value that was tried is 63."""
+    lines = """  %last = phi i64 [ -1, %a ], [ %n, %b ]
+  %p = phi i64 [ %q, %a ], [ %r, %b ]
+  %n = add i64 %last, 1
+  %twice = shl i64 %n, 1
+  %size = add i64 %twice, 2
+  %end = add i64 %p, 530
+  %aligned = and i64 %end, -16
+  %start = add i64 %p, 498
+  %back = sub i64 %start, %aligned
+  %left = add i64 %back, %size
+  %root = icmp ult i64 %left, 64""".splitlines()
+    how, n, a, b = linear.condition(linear.Expressions(lines, lambda v: True), "%root")
+    holds = lambda left: linear.COMPARE[how](*(left if v == "%left" else int(v) for v in (a, b)), n)
+    assert "%left" in (a, b) and [left for left in range(256) if holds(left)] == list(range(64))
+
+
+def test_a_counterexample_is_one_that_can_be():
+    """x is not below 200 for all bytes, but for those that the phi can be."""
+    lines = """  %x = phi i32 [ 7, %a ], [ 199, %b ]
+  %y = phi i32 [ 7, %a ], [ 200, %b ]
+  %more = add i32 %x, 1
+  %other = add i32 %y, 1
+  %below = icmp ult i32 %more, 201
+  %not = icmp ult i32 %other, 201""".splitlines()
+    of = linear.Expressions(lines, lambda v: True)
+    ask = lambda x, a, most="200": refuted.counterexample(of, x, lambda asked: asked.compares("ult", a, most, 32), linear.KNOWN, linear.STACK)
+    assert ask("%below", "%x") is None and ask("%not", "%y") is None  # it is the same as y < 200
+    assert ask("%not", "%y", "300") == {"%y": 200}
+
+
+def test_the_solver_is_asked_for_what_the_code_does():
+    rng, lines, casts = random.Random(1), [], []
+    for n in (8, 32, 64):
+        names = f"%x{n}", f"%y{n}", f"%z{n}"
+        lines += [f"  {v} = load i{n}, ptr %p" for v in names]
+        a, b, c = names
+        lines += [f"  %by.{n} = and i{n} {b}, {n - 1}"]  # by more it is not defined
+        lines += [f"  %{op}.{n} = {op} i{n} {a}, {f'%by.{n}' if 'sh' in op else b}" for op in linear.BINARY]
+        lines += [f"  %{how}.{n} = icmp {how} i{n} {a}, {b}" for how in linear.COMPARE]
+        lines += [f"  %{op}.{n} = tail call i{n} @llvm.{op}.i{n}(i{n} {a}, i{n} {b}, i{n} {c})" for op in ("fshl", "fshr")]
+        lines += [f"  %{op}.{n} = tail call i{n} @llvm.{op}.i{n}(i{n} {a}, i{n} {b})" for op in ("umin", "umax", "smin", "smax", "usub.sat", "uadd.sat")]
+        lines += [f"  %select.{n} = select i1 %ult.{n}, i{n} {b}, i{n} -3"]
+    lines += ["  %up = sext i8 %x8 to i32", "  %wide = zext i32 %x32 to i64", "  %less = trunc i64 %x64 to i8"]
+    of = linear.Expressions(lines, lambda v: True)
+    asked, values = refuted.Question(of), {}
+    inputs = [v for v in of.definitions if of.definitions[v].startswith("load")]
+    for v in inputs:
+        asked.input(v, False)
+    operations = [v for v in of.definitions if v not in inputs]
+    assert all(asked.add(v, of.definitions[v], linear.KNOWN) for v in operations) and not asked.limits
+    for number in range(60):
+        given = {v: rng.choice((rng.getrandbits(64), rng.randrange(70), -rng.randrange(1, 70), 1 << rng.randrange(64))) % 2 ** of.width_of(v) for v in inputs}
+        for k, v in asked.variables.items():
+            asked.ctx.setConcreteVariableValue(asked.ctx.getSymbolicVariable(k), given[v])
+        values = of.values_by(operations, given)
+        assert not {v: (values[v], asked.nodes[v].evaluate()) for v in operations if values[v] != asked.nodes[v].evaluate()}
 
 
 def test_what_nothing_was_written_to():

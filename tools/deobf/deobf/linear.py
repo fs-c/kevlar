@@ -21,6 +21,7 @@ import math
 import random
 import re
 
+from . import refuted
 from .locals import DEFINITION, SERIAL, Addresses, split_function
 from .semantics import GENERAL
 
@@ -56,6 +57,7 @@ CAST = re.compile(rf"(zext|sext|trunc) {FLAGS}i(\d+) (\S+) to i(\d+)$")
 ICMP = re.compile(rf"icmp {FLAGS}(\w+) i(\d+) (\S+), (\S+)$")
 SELECT = re.compile(r"select i1 (\S+), i(\d+) (\S+), i\d+ (\S+)$")
 INTRINSIC = re.compile(r"(?:tail )?call i(\d+) @llvm\.(fshl|fshr|umin|umax|smin|smax|usub\.sat|uadd\.sat)\.i\d+\((.*)\)$")
+KNOWN = OPERATION, CAST, ICMP, SELECT, INTRINSIC  # what refuted.py is to understand
 
 
 def to_signed(v, n):
@@ -1117,6 +1119,7 @@ def mask(expressions, v, n, ends, term, new, cut=()):
 NEAR = 160  # sets of values that a comparison is tried with
 MOST_EDGES = 6  # places where a condition changes, for one input and the others fixed
 MOST_VALUES = 24  # that it may be of
+MOST_REFUTED = 12  # comparisons that it seemed to be, after which it is left as it is
 
 
 def condition(expressions, x):
@@ -1211,7 +1214,10 @@ def one_bit(expressions, x):
         n = expressions.width_of(v)
         for how, left in (("set", same[v]), ("clear", other[v])):
             if n > 1 and (left := left % 2**n) and not left & left - 1 and not expressions.choices(v):
-                return how, n, v, str(left.bit_length() - 1)
+                bit, value = left.bit_length() - 1, int(how == "set")
+                other = refuted.counterexample(expressions, x, lambda asked: asked.has(v, bit, value), KNOWN, STACK)
+                if other is None or expressions.value(operations, x, other) == int(other[v] >> bit & 1 == value):
+                    return how, n, v, str(bit)
     return None
 
 
@@ -1323,6 +1329,7 @@ def comparison(expressions, x, n):
         return None
     columns |= {str(to_signed(k, n)): [k] * len(signs) for k in numbers}
     simple = {v: k + 100 * len(expressions.order(v)[0]) for k, v in enumerate(columns)}
+    wrong = 0
     for a, b in sorted(itertools.permutations(columns, 2), key=lambda pair: simple[pair[0]] + simple[pair[1]]):
         if a.startswith("%") or b.startswith("%"):
             for how in ("ult", "slt") if top else ("ult", "slt", "eq"):
@@ -1334,7 +1341,19 @@ def comparison(expressions, x, n):
                     elif same != first:
                         break
                 else:
-                    return how if first else {"ult": "uge", "slt": "sge", "eq": "ne"}[how], a, b
+                    said = how if first else {"ult": "uge", "slt": "sge", "eq": "ne"}[how]
+                    other = refuted.counterexample(expressions, x, lambda asked: asked.compares(said, a, b, n), KNOWN, STACK)
+                    if other is None:
+                        return said, a, b
+                    found = expressions.values_of(operations, other)
+                    number = lambda v: found[v] if v.startswith("%") else int(v) % 2**n
+                    if int(COMPARE[said](number(a), number(b), n)) == found[x] >> top & 1:
+                        return said, a, b  # it is none
+                    if (wrong := wrong + 1) == MOST_REFUTED:
+                        return None
+                    signs.append(found[x] >> top & 1)
+                    for v, column in columns.items():
+                        column.append(number(v))
     return None
 
 
