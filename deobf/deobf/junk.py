@@ -27,7 +27,6 @@ from .linear import Expressions, note
 from .locals import DEFINITION, SERIAL, split_function
 
 RESULT = "result"  # among what is presumed of blocks: that of what the function returns
-OPAQUE = ("@left_by_call.", "@at_entry.")
 
 
 def definitions_of(lines):
@@ -139,7 +138,7 @@ def asks(expressions, hashes, home, v):
 def only_the_rest(expressions, hashes, v, a, b, rng):
     """Whether a - b is the same for all that is left over in it, but not for all of the rest."""
     operations, inputs = expressions.order(v)
-    plain = [i for i in inputs if not any(o in hashes.definitions.get(i, "") for o in OPAQUE) and i not in hashes.only_hashed()]
+    plain = [i for i in inputs if not hashes.opaque(i)]
     if not plain or len(plain) == len(inputs):
         return False
     number = lambda o, values: values[o] if o.startswith("%") else int(o) if number_of(o) else 0
@@ -165,7 +164,7 @@ def of_left_over(expressions, hashes, home, a, b):
         more, found = expressions.order(v)
         operations += [o for o in more if o not in operations]
         inputs += [i for i in found if i not in inputs]
-    junk = {v for v in inputs if any(o in hashes.definitions.get(v, "") for o in OPAQUE) or v in hashes.only_hashed()}
+    junk = {v for v in inputs if hashes.opaque(v)}
     merged = {v: hashes.ways(v) for v in inputs if any(number_of(w) for w, _ in hashes.ways(v))}
     blocks = {home[v]: [source for _, source in ways] for v, ways in merged.items()}
     if not junk or not merged:
@@ -251,7 +250,7 @@ class Way:
         elif carried:
             self.lost = True
         # Not where it cancels out: the address that a hash of an argument selects is put together with such.
-        if self.question.hash_of({leaf for leaf in self.question.leaves if any(o in hashes.definitions.get(leaf[0], "") for o in OPAQUE)}):
+        if self.question.hash_of({leaf for leaf in self.question.leaves if any(o in hashes.definitions.get(leaf[0], "") for o in hashed.OPAQUE)}):
             self.question.never, self.ways = "what is left over", {}
 
     def questions(self):
@@ -368,7 +367,7 @@ def undecided(ir, name):
         if m and hashes.hashed(m[4], m[5]) and hashes.decide(m[4], m[5], int(m[3])) is None:
             registers = ("%rcx", "%rdx", "%r8", "%r9")
             for every in map(hashes.sources, hashes.under(m[4], m[5])[1]):
-                if all(v in registers or any(o in hashes.definitions.get(v, "") for o in OPAQUE) for v in every):
+                if all(v in registers or hashes.opaque(v) for v in every):
                     out |= {v[1:] for v in every if v in registers}
     return out
 
@@ -383,7 +382,7 @@ def arguments(ir, name):
         if e.startswith("phi"):
             # What a callee uses is there on every way: one that hands on what is left over will do.
             return v not in seen and any(opaque(w, (*seen, v)) for w in re.findall(r"\[ (.+?), %", e))
-        return any(o in e for o in OPAQUE) or "@uninitialized" in e or v in ("undef", "poison")
+        return any(o in e for o in hashed.OPAQUE) or "@uninitialized" in e or v in ("undef", "poison")
 
     for line in lines:
         m = re.match(r"(.*call i64 \(\.\.\.\) @\"?([\w.!?$]+)\"?\()(.*)(\).*)$", line)
@@ -439,10 +438,10 @@ def result(ir, name):
         e = definitions.get(v, "")
         if e.startswith("phi"):
             return any(left_over(w, seen) for w in re.findall(r"\[ (%\S+), ", e))
-        if any(o in e for o in OPAQUE):
+        if any(o in e for o in hashed.OPAQUE):
             return True
         _, inputs = expressions.order(v)
-        opaque = [w for w in inputs if any(o in definitions.get(w, "") for o in OPAQUE)]
+        opaque = [w for w in inputs if any(o in definitions.get(w, "") for o in hashed.OPAQUE)]
         return bool(opaque) and not any(reaches(w, opaque) for w in inputs if w not in opaque) and expressions.depends(v, opaque)
 
     def reaches(v, wanted):

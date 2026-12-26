@@ -31,12 +31,11 @@ class Tests:
     def __init__(self, lines, spare=()):
         self.spare = {f"%{r}" for r in spare}  # registers that are taken to be no arguments
         self.definitions = dict(m.groups() for line in lines if (m := DEFINITION.match(line)))
-        self.factor_memo, self.arguments, self.multiples = {}, None, {}
+        self.multiples = {}
         self.lines = lines
         for v, e in self.definitions.items():
             if m := re.match(r"mul (?:nuw |nsw )*i(\d+) (%\S+), (-?\d+)$", e):
                 self.multiples.setdefault((m[2], int(m[1])), []).append(int(m[3]) % 2 ** int(m[1]))
-        self.shifted = {m[1] for e in self.definitions.values() if (m := re.match(r"lshr (?:exact )?i\d+ (%\S+), \d+$", e))}
 
         # What these gave: they are asked for the same values over and over.
         for name in ("operands", "under", "factors", "from_elsewhere", "sources"):
@@ -79,18 +78,9 @@ class Tests:
     def hashed(self, *roots, deep=False):
         return self.factors(*roots, deep=deep) >= FACTORS
 
-    def only_hashed(self):
-        """The arguments that nothing but tests of hashes use."""
-        if self.arguments is None:
-            used = set()
-            for line in self.lines:
-                m = DEFINITION.match(line)
-                e = m[2] if m else line
-                if m and self.operands(m[1]) and not e.startswith("icmp") or e.startswith("icmp") and self.hashed(*re.findall(r"%[\w.$-]+", e)):
-                    continue  # part of what the lines below use, or a test of a hash
-                used |= self.under(*re.findall(r"%[\w.$-]+", e))[1]
-            self.arguments = {a for a in ("%rcx", "%rdx", "%r8", "%r9") if a not in used} | self.spare
-        return self.arguments
+    def opaque(self, v):
+        """Whether a value is what a register was left with."""
+        return v in self.spare or any(o in self.definitions.get(v, "") for o in OPAQUE)
 
     def meaningless(self, *roots, deep=False):
         """The values without a meaning that a hash is of."""
@@ -99,7 +89,7 @@ class Tests:
     def left_over(self, v):
         """Whether a value is what a register was left with: on every way, for one that comes from several."""
         every = self.sources(v)
-        return bool(every) and all(any(o in self.definitions.get(w, "") for o in OPAQUE) or w in self.only_hashed() for w in every)
+        return bool(every) and all(map(self.opaque, every))
 
     def sources(self, v):
         """The values that a phi has on the ways to it, through others, or the value itself."""
