@@ -1,6 +1,6 @@
 """Finds the inputs for which the conditions of two-way branches hold, by searching for them.
 
-Usage: python -m deobf points [--bits N] [--multi-bits M] [--multi] [--jobs N] [-o FILE] DRIVER JUMPS
+Usage: python -m deobf points [--bits N] [--multi-bits M] [--no-multi] [--jobs N] [-o FILE] DRIVER JUMPS
 
 JUMPS is a file from resolve. In the driver looked at, a condition is mostly of the form
 ((H1(x) - K1) | (H2(y) - K2) | ...) == 0, or its negation: each conjunct compares a hash of one
@@ -13,10 +13,10 @@ For each branch, and each computed jump with a condition from resolve --conditio
 the side of its condition that splits into such conjuncts, makes each conjunct a C function of
 its inputs (registers, and 8-byte words of memory, such as stack slots), checks that against
 predicates.Expr on random inputs, and runs it on 2^(N+1) values: with one input, every x with
-|x| < 2^N, as a 64-bit two's complement value (--bits, by default 32: every 32-bit value, zero-
-or sign-extended, which covers NTSTATUS codes); with several, 2^(M+1) values (--multi-bits, by
-default 26), every value of the inputs of a byte or less and the bits left shared out between
-the wider ones, such as |x|, |y| < 2^13. An input is what the conjunct reads: the field at 4 of an
+|x| < 2^N, as a 64-bit two's complement value (--bits, by default 24, which leaves out NTSTATUS codes:
+likely tries these. 32 has every 32-bit value, zero- or sign-extended, and takes 256 times as long); with
+several, 2^(M+1) values (--multi-bits, by default 24), every value of the inputs of a byte or less and the bits left shared out between
+the wider ones, such as |x|, |y| < 2^12. An input is what the conjunct reads: the field at 4 of an
 8-byte word is one of 32 bits, whose values are not near 0 as ones of the word. A conjunct that some values satisfy is a test, such as
 a bit test or x == y, and the values found are printed. One that none satisfies hides a point
 outside them: values as random as the constants of the hash, which the code never has. The
@@ -31,13 +31,14 @@ fails. Blocks from different leaders can end with the same jump: nothing is pres
 check-jumps goes by, "one_way", has the jump only where all of them go one way.
 
 The search covers less of each input when there are several, so a presumption that rests only on
-conjuncts of several inputs is weaker: such branches stay two-way ("may never go to") unless
---multi is given, and "presumed" lists the inputs of the conjunct each presumption rests on.
+conjuncts of several inputs is weaker: with --no-multi, such branches stay two-way ("may never go
+to"). "presumed" lists the inputs of the conjunct each presumption rests on.
 
 Prints a line for each branch with a conjunct that was searched, and counts. What it
 did not search, and why, is on stderr. Exits with 3 if the time ran out.
 """
 
+import argparse
 import collections
 import copy
 import itertools
@@ -616,7 +617,7 @@ class Presumed(cli.Result, collections.namedtuple("Presumed", "file lines counts
     by the reason."""
 
 
-def presume(image, file, *, bits=32, multi_bits=26, multi=False, stop_after=None, callee_patience=None, jobs=1, tell=None, options=None):
+def presume(image, file, *, bits=24, multi_bits=24, multi=True, stop_after=None, callee_patience=None, jobs=1, tell=None, options=None):
     """Searches for the inputs of the conditions in a JumpsFile. The options are those of the command, tell, options and None as for resolve().
     What was not looked at stays as it is."""
     new = file.copy()
@@ -677,10 +678,10 @@ def presume(image, file, *, bits=32, multi_bits=26, multi=False, stop_after=None
             counts["left two-way: random inputs disagree"] += 1
             continue
         # The evidence is weaker when every conjunct without values has several inputs: the
-        # values searched are a smaller part of each. Only --multi presumes through those.
+        # values searched are a smaller part of each. --no-multi does not presume through those.
         never.sort(key=lambda c: len(c["inputs"]))
         if never and len(never[0]["inputs"]) > 1 and not multi:
-            lines[leader] = f"may never go to {found['goes']:#x} (several inputs; --multi presumes it): {'; '.join(described)}"
+            lines[leader] = f"may never go to {found['goes']:#x} (several inputs; not with --no-multi): {'; '.join(described)}"
             counts["left two-way: only conjuncts of several inputs have no values"] += 1
         elif never:
             never_goes[leader] = (found, never[0])
@@ -728,9 +729,9 @@ def main(argv=None):
     parser = cli.parser("points", __doc__)
     parser.add_argument("driver", **cli.PROGRAM)
     parser.add_argument("jumps", **cli.JUMPS)
-    parser.add_argument("--bits", type=int, default=32, metavar="N", help="search numbers of up to N bits, and down to -2^N, for a conjunct of one input (default: %(default)s)")
-    parser.add_argument("--multi-bits", type=int, default=26, metavar="N", help="as --bits, for all inputs of a conjunct of several together (default: %(default)s)")
-    parser.add_argument("--multi", action="store_true", help="also presume through conjuncts of several inputs")
+    parser.add_argument("--bits", type=int, default=24, metavar="N", help="search numbers of up to N bits, and down to -2^N, for a conjunct of one input (default: %(default)s)")
+    parser.add_argument("--multi-bits", type=int, default=24, metavar="N", help="as --bits, for all inputs of a conjunct of several together (default: %(default)s)")
+    parser.add_argument("--multi", action=argparse.BooleanOptionalAction, default=True, help="also presume through conjuncts of several inputs, of which only few values can be tried (yes)")
     parser.add_argument("--stop-after", **cli.STOP_AFTER)
     parser.add_argument("--callee-patience", **cli.CALLEE_PATIENCE)
     parser.add_argument("--jobs", **cli.JOBS)
