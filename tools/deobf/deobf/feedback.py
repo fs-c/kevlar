@@ -236,6 +236,7 @@ def go_on(image, path, found, output, jobs, called=None, seconds=None, callee_pa
     with resolver.in_time():
         resolver.clock.check()  # what is not done here the next time does
         points.settle_presumed(resolver, data)
+    found_before.save()  # along the ways that are presumed, nearly all blocks do something else
     output.write_text(json.dumps(data, indent=1), encoding="utf-8")
     return len(resolver.blocks.keys() - before)
 

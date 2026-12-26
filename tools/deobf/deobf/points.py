@@ -52,7 +52,7 @@ from pathlib import Path
 import pefile
 from triton import AST_NODE, SYMBOLIC
 
-from . import analysis, hashed, predicates
+from . import analysis, hashed, kept, predicates
 from .image import Image
 from .remembered import Remembered
 from .resolver import DONE, Clock, OutOfTime, parallel_map
@@ -607,6 +607,7 @@ def main(argv=None):
     leaders = sorted(set(l for l, s in resolver.sides.items() if len(s) > 1) | set(resolver.two_way()))
     resolver.clock, resolver.callee_patience = Clock(args.stop_after), args.callee_patience
     Remembered.by(resolver)
+    found_before = kept.Found(resolver)
     examined, late = {}, collections.Counter()
     for leader, (found, given_up) in zip(leaders, parallel_map(examine_in_time, resolver, leaders, args.jobs)):
         resolver.given_up.update(given_up)
@@ -706,6 +707,7 @@ def main(argv=None):
                                   **{hex(leader): found["other"] for leader, (found, _) in sorted(never_goes.items())}}
         resolver.clock = Clock()
         settle_presumed(resolver, out)
+        found_before.save()
         if resolver.given_up:
             out["given_up"] = sorted(resolver.given_up)
         args.output.write_text(json.dumps(out, indent=1), encoding="utf-8")
