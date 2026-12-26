@@ -76,6 +76,9 @@ Exit codes of programs are in `summary.json`.
   in the process list and can look it up by id.
 - `--override-status CODE` treats a `DriverEntry` result as success.
 - `--intel` identifies the processor as an Intel model, whatever the host is.
+- `--registry DIR` adds the registry of a Windows: files such as `SOFTWARE` and `SYSTEM`, from
+  `System32\config` or written by `reg save`. They are only read; what the guest changes is in
+  `vreg/`.
 
 `--config FILE` reads options from a file, one per line:
 
@@ -104,11 +107,18 @@ build/kevlar example.sys --program client.exe --dlls /path/to/system32
 ```
 
 - The DLLs of `--dlls DIR` are mapped. `src/user` has the functions that need the system, such
-  as threads, files, the registry and services. Of all others, those of `ntdll.dll`,
-  `kernelbase.dll`, `kernel32.dll` and the C and C++ runtimes run their own code, down to the
-  system calls. Functions of other DLLs, and the loader, heaps, thread pool and event tracing
-  of `ntdll.dll`, are [gaps](#gaps), which return 0. Without a DLL, imports are bound to the
-  functions of `src/user` directly.
+  as threads, files, the registry, services, and timers and waits of the thread pool. Of all
+  others, those of `ntdll.dll`, `kernelbase.dll`, `kernel32.dll`, the C and C++ runtimes and the
+  DLLs for security and cryptography run their own code, down to the system calls. Functions of
+  other DLLs, and the rest of the loader, heaps, thread pool and event tracing of `ntdll.dll`,
+  are [gaps](#gaps), which return 0. Without a DLL, imports are bound to the functions of
+  `src/user` directly.
+- The DLLs that check signatures and certificates need the registry of a Windows (`--registry`),
+  and run their own code with it: `WinVerifyTrust` says what it would there, except for signatures
+  in catalogs, and without asking the network about revocation. Without the registry files, all
+  files are trusted, which is a gap.
+- DLLs hear of processes and threads that start and end, and static thread variables work, also
+  those of DLLs that are loaded later.
 - System calls get their numbers from the `ntdll.dll` of that directory, so they also work from
   the program's own code. They reach the handlers of the `Zw` functions for drivers, or one that
   is for programs only.
@@ -137,7 +147,10 @@ build/kevlar example.sys --program client.exe --dlls /path/to/system32
   filter can refuse. A callback can hold the thread until another program answers the driver, for
   as long as that takes.
 - A service can also be a program, which `StartService` runs in a process of its own. A program
-  of the command line that is a service runs as if the system had started it.
+  of the command line that is a service runs as if the system had started it. The services of
+  Windows do not run: calls to them (RPC) fail as if they were stopped, which is a gap.
+- All programs run as SYSTEM, with its token and privileges, and objects have security
+  descriptors. Only named pipes refuse access because of theirs.
 - What programs write to the console is in the log, line by line, and in `console.txt`. Reading
   from it finds the end of the input. Texts and messages come from the DLLs and their language
   files, `en-US/*.mui` in the DLL directory.
@@ -406,8 +419,10 @@ are (`.clang-format-ignore`). Compiler warnings (`-Wall -Wextra`) are errors unl
   the frames below a thread's start routine are missing.
 - The processes of `--process` and of scenarios are entries in a list. They have no address
   space, PEB or modules; the images a scenario loads exist only in the callbacks' arguments.
-- Programs are x64 only. There are no windows, no console input and no network, and nobody
-  checks access rights: programs run as SYSTEM.
+- Programs are x64 only. There are no windows, no console input and no network. Files and
+  registry keys can be opened whatever their descriptors say.
+- Functions that end in `A` use code page 1252. Without the DLLs of Windows, only that one, 437 and
+  UTF-8 can be converted; others are taken as 1252, which is a gap.
 - What a program writes to a mapped file reaches the file when the view is flushed or unmapped.
 - Protections, guard pages included, apply to user memory and to mappings of MDLs that have
   addresses of their own (user memory, and pages of `MmAllocatePagesForMdl`). All other kernel

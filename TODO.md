@@ -48,8 +48,12 @@ names, RVAs, process IDs or scenario data in `src/` or core tests.
 - Released addresses are only used again by allocations that fit them exactly, never by views.
 - A changed protection costs about 12 us, as Unicorn rebuilds its memory map twice. Enough for
   guard pages; programs that change protections all the time would notice.
-- No loopback sockets, no listing of `C:\Windows\System32`, no TLS callbacks, and DLLs do not
-  hear of new threads. Services in a shared host process do not start.
+- No loopback sockets, and no listing of `C:\Windows\System32`. Services in a shared host process
+  do not start.
+- The thread pool has timers and waits, but no work items, I/O completion, own pools or clean-up
+  groups.
+- No service of Windows runs. The one for catalogs (`CryptSvc`) would be needed to check files that
+  are signed in one, as many of Windows' own are.
 - System calls on files work for files; devices and pipes need the Win32 functions.
 - Registry callbacks are not called.
 - APCs to threads that a driver created stay queued.
