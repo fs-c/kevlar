@@ -12,7 +12,7 @@ from capstone import x86_const as cx
 
 from . import workers
 from .image import Image, direct_target, is_branch, is_chunk_call
-from .jumps import DONE, LATE, weakest
+from .jumps import DONE, LATE, Jump, joined, weakest
 from .semantics import CALLEE_SAVED, ENTRY, FLAGS, GENERAL, LEAVES, STACK, XMM, Facts, Machine, entry_of
 from .solver import AST_NODE, SOLVER_STATE, MemoryAccess
 from .store import worked
@@ -131,6 +131,7 @@ class Resolver:
         self.unknown = {}  # ("ran", "afters" or "patient", key there): what making it added to havocked
         self.uncounted = set()  # those of them that an earlier run made, and that havocked does not have yet
         self.sites_in = {}  # {leader: (its Block, calls_in())}
+        self.ends = {}  # {leader: the point of what ends the block}, of those that merge() took
 
     def inline(self, rva):
         """The instructions of a function without branches or calls (or LEAVES), or None."""
@@ -533,7 +534,7 @@ class Resolver:
             found, hard = set(), []
             for path in paths:
                 targets, status = self.run(path)
-                if status in DONE:
+                if status == "proven":  # one that leaves the function has no targets that would say so
                     found.update(targets)
                     continue
                 key = self.depends_on(path)
@@ -731,14 +732,16 @@ class Resolver:
             paths = self.paths(leader, length)
             if paths is None:
                 break
-            found = set()
+            found = []
             for path in paths:
-                targets, status = self.run(path, index)
-                found.update(targets)
-                if status not in DONE:
+                found.append(Jump(*self.run(path, index)))
+                if (status := found[-1].status) not in DONE:
                     break
             else:
-                return sorted(found), status
+                if (all_ways := joined(found, call=index is not None)).status != "partial":
+                    return all_ways.targets, all_ways.status
+                status = "leaves along some ways"
+                break
         if index is None and (self.leaves(leader) or self.leaves_to_returned(leader) or self.leaves_to_read(leader)):
             return [], "pointer"
         if index is None and (listed := self.from_table(leader, longest)) is not None:
@@ -771,7 +774,7 @@ class Resolver:
             found = set()
             for path in paths:
                 targets, status = self.run(path + suffix[1:], free=free)
-                if status not in DONE:
+                if status != "proven":
                     break
                 found.update(targets)
             else:
@@ -871,7 +874,7 @@ class Resolver:
             leaves, goes_round = (state == SOLVER_STATE.SAT for state in states)
             if leaves:
                 targets, status = self.run(path + [loop] * passes + [leader])
-                if status not in DONE:
+                if status != "proven":
                     return None
                 found.update(targets)
             if not goes_round:
@@ -1621,24 +1624,17 @@ class Resolver:
 
     def sites(self, mnemonic):
         """Targets and status of each computed jump or call, over all blocks that lead there."""
-        out = {}
-        for point, (targets, status) in self.results.items():
+        found = collections.defaultdict(list)
+        for point, jump in self.results.items():
             rva, name = self.point_insn(point)
-            if name != mnemonic:
-                continue
-            entry = out.setdefault(rva, [set(), "proven"])
-            entry[0].update(targets)
-            if status != "proven" and entry[1] in DONE:
-                entry[1] = status
+            if name == mnemonic:
+                found[rva].append(Jump(*jump))
+        out = {site: joined(jumps, call=mnemonic == "call") for site, jumps in sorted(found.items())}
         if mnemonic == "ret":  # one that another block ends with, too, as what goes back to the caller
             for leader, block in self.blocks.items():
-                if block.kind == "ret" and block.site in out and out[block.site][1] == "proven" and not self.has_result(leader):
-                    out[block.site][1] = "returns"
-        for entry in out.values() if mnemonic != "call" else []:
-            # Known from some of the blocks that end there, or along some ways into one.
-            if entry[0] and entry[1] not in (*DONE, "returns"):
-                entry[1] = "partial"
-        return {site: (sorted(t), s) for site, (t, s) in sorted(out.items())}
+                if block.kind == "ret" and block.site in out and out[block.site].status in ("proven", "settled") and not self.has_result(leader):
+                    out[block.site] = out[block.site]._replace(status="returns")
+        return out
 
     def has_result(self, leader):
         """Whether the ret that ends a block may go on within the function, as it does from a chunk. The
@@ -1703,14 +1699,15 @@ class Resolver:
                 found.find(self, jobs)
 
     def merge(self, other):
-        """Adds what another resolver found, from other entries of the same image.
+        """Adds what another resolver found, from other entries of the same image: what holds for all of them.
 
         Blocks merged in keep only their kind, last instruction and successors, not their
         instructions: that would take gigabytes for a whole driver.
         """
+        both = self.blocks.keys() & {leader for leader, *_ in other["blocks"]}
         for leader, facts in other["facts"]:
             facts = facts and Facts(*facts)
-            if leader in self.blocks:  # what holds for both
+            if leader in both:
                 known = self.facts.get(leader)
                 facts = known and facts and known.join(facts)
             self.facts[leader] = facts
@@ -1718,30 +1715,41 @@ class Resolver:
             self.blocks.setdefault(leader, Block(None, kind, site, successors))
         self.exactly.update(other["exactly"])
         self.point_info.update({tuple(point): tuple(info) for point, info in other["points"]})
-        for (leader, index), (targets, status) in other["results"]:
-            old = self.results.get((leader, index))
-            if old:
-                targets = sorted(set(targets) | set(old[0]))
-                status = status if old[1] in DONE or status == "partial" else old[1]
-            self.results[leader, index] = targets, status
-        for leader, targets in other["sides"]:
-            self.sides[leader] = sorted(set(targets) | set(self.sides.get(leader, ())))
+        results = {tuple(point): Jump(*jump) for point, jump in other["results"]}
+        tailcalls = {leader: tuple(call) for leader, call in other["tailcalls"]}
+        ends = {leader: (leader, index) for leader, index in results if self.point_info[leader, index][1] != "call"}
+        for leader in both & (self.ends.keys() | ends.keys()):
+            point = ends.get(leader) or self.ends[leader]
+            missing = Jump((), "returns" if self.blocks[leader].kind == "ret" else LATE)  # a ret goes back to the caller of the function then
+            found = [Jump(*self.results.get(point, missing)), results.pop(point, missing)]
+            if self.tailcalls.get(leader) != tailcalls.get(leader):
+                found = [Jump((), "a call, but not for all entries") if of.pop(leader, None) else jump for of, jump in zip((self.tailcalls, tailcalls), found)]
+            late = LATE in {jump.status for jump in found}  # which --from looks at
+            self.results[point] = joined(found).targets, LATE if late else joined(found).status
+        for point, theirs in results.items():
+            if point in self.results:
+                theirs = joined((Jump(*self.results[point]), theirs), call=True)
+            self.results[point] = tuple(theirs)
+        self.ends |= ends
+        self.tailcalls |= tailcalls
+        for mine, theirs in (self.sides, dict(other["sides"])), (self.conditions, dict(other["conditions"])):
+            for leader in both & (mine.keys() | theirs.keys()):
+                if mine is self.sides and leader in mine and leader in theirs:
+                    theirs[leader] = sorted({*mine[leader], *theirs[leader]})
+                elif mine is self.sides:  # one of them did not come to look at it
+                    mine.pop(leader, None)
+                    theirs.pop(leader, None)
+                elif mine.get(leader) != theirs.get(leader):  # a condition holds if each entry that reaches the block found it
+                    theirs[leader] = None
+            mine.update(theirs)
         self.calls.update(other["calls"])
         self.entries.update(other["entries"])
         self.given_up.update(other["given_up"])
         self.stale |= {tuple(p) if isinstance(p, (list, tuple)) else p for p in other["stale"]}
-        for leader, condition in other["conditions"]:
-            # Entries that reach a block can know different things there: a condition holds if
-            # each entry that reached the block found it.
-            if self.conditions.get(leader, condition) != condition:
-                condition = None
-            self.conditions[leader] = condition
         self.havocked.update(other["havocked"])
-        for leader, (callee, back) in other["tailcalls"]:
-            self.tailcalls[leader] = callee, back
         self.presumed.update(other.get("presumed", ()))
         self.stopped.update(other["stopped"])
-        self.basis.update(other["basis"])
+        self.basis |= {leader: weakest((basis, self.basis.get(leader, basis))) for leader, basis in other["basis"]}
 
     def found(self):
         """What explore() found, in a form that merge() takes and processes can pass."""

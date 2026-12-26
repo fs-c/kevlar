@@ -9,7 +9,8 @@ somebody who reads the file. They are made from the rest, and not read again.
 The "status" of a jump or call says what its targets are: all that there are ("proven" by the resolver, else
 "settled"), some of them ("partial"), the callee of a jump that is a "call", or where a piece of the function was
 called, or its caller ("returns"). One that goes to an "import", or through a "pointer" from outside, leaves the
-function. Any other status is why nothing is known.
+function. A jump that does so along some ways only is "partial", and a call that does a "pointer", with the
+targets of the other ways. Any other status is why nothing is known.
 
 What is not proven has a "basis": what shows that a jump has no other targets, that it is a call, or which its
 "partial" targets are. A result that joins several has the weakest of them. From the strongest:
@@ -68,16 +69,24 @@ def weakest(bases):
 
 
 def joined(jumps, call=False):
-    """What is known of a jump, or a computed call, that several blocks have, from what is known of it in each; None for none."""
-    targets, status = set(), None
-    for jump in jumps:
-        targets |= set(jump.targets)
-        if status is None or jump.status != "proven" and status in DONE:
-            status = jump.status
-    if status is None:
+    """What is known of a jump, or a computed call, from what is known of it in each block that it ends, for each function that has it, or
+    along each way to it, whatever their order; None for none."""
+    jumps = list(jumps)
+    jumps = [jump for jump in jumps if jump.targets or jump.status != "proven"] or jumps  # without ways that are never taken
+    if not jumps:
         return None
-    # Known from some of the blocks that end there, or along some ways into one.
-    return Jump(sorted(targets), "partial" if targets and not call and status not in (*DONE, "returns") else status)
+    targets, found = sorted({target for jump in jumps for target in jump.targets}), {jump.status for jump in jumps}
+    unknown = found - {*DONE}
+    leaves = {jump.status in ("import", "pointer") or jump.status == "call" and not jump.targets for jump in jumps if jump.status in DONE}
+    if unknown == {"returns"}:
+        status = "partial" if True in leaves else "returns"
+    elif unknown:
+        status = "partial" if targets and not call else LATE if LATE in unknown else min(unknown - {"returns", "partial"} or {"partial"})
+    elif len(leaves) > 1:  # the code that has it goes on with the targets, and compares
+        status = "pointer" if call else "partial"
+    else:
+        status = found.pop() if len(found) == 1 else "pointer" if leaves == {True} else "settled"
+    return Jump(targets, status)
 
 
 def write(path, text):

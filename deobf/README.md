@@ -186,7 +186,7 @@ other commands end without.
 | --------------------------- | ---------------------------------------------------------------- |
 | `proven`                    | it goes to one of these targets and nowhere else                 |
 | `import`                    | a call or tail call through the import table                     |
-| `pointer`                   | a tail call through a pointer that is kept in a global or an object, was given as an argument, or that a call returned |
+| `pointer`                   | a tail call through a pointer that is kept in a global or an object, was given as an argument, or that a call returned; or a call that goes outside along some ways, and to the targets along the others |
 | `not code`                  | the only value it can have is outside the driver's code          |
 | `depends on unknown values` | the targets depend on values from before the paths it looked at  |
 | `partial`                   | it goes to one of these targets, or to a place that is not known: some ways into the block prove them (or `feedback` found them), and `lift` compares the address with them. `read` takes them to be all, and says so |

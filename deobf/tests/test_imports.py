@@ -180,3 +180,21 @@ def test_program_that_resolves_its_imports(program, tmp_path):
     done = run()
     assert done.returncode == 0 and f"starts at {p.symbols['main']:#x}; 0 pointers" in done.stdout
     assert "out.exe.pointers.tsv is empty" in done.stderr and "--until" in done.stderr
+
+
+BRANCHES = "test edx, edx\n je both\n nop"
+CARRIES = "mov r9, 0x1111\n sub r8, r9\nagain: mov r10, r8\n xor r10, r9\n and r9, r8\n add r9, r9\n mov r8, r10\n test r9, r9\n jne again"
+POPS = "mov r9, rdx\n and r9, 1\n or r9, 2\nagain: pop rax\n sub r9, 1\n jne again"  # which does not leave at once
+
+
+@pytest.mark.parametrize("order", [(0, 1), (1, 0)], ids=["place last", "import last"])
+@pytest.mark.parametrize("ends, between", [("jmp", BRANCHES), ("jmp", CARRIES), ("jmp", POPS), ("call", BRANCHES)], ids=["jump", "after a loop", "after a loop that is unrolled", "call"])
+def test_a_place_and_an_import_on_two_ways(program, order, ends, between):
+    """The way that was looked at last said for both whether control leaves the function, or the import, which has no targets, was left out."""
+    ways = ["mov r8, qword ptr [rip + slot]", "lea r8, [rip + there]"]
+    end = "add rsp, 0x28\nsite: jmp r8" if ends == "jmp" else "nop\nsite: call r8\n add rsp, 0x28\n ret"
+    p = program(function("f", f"sub rsp, 0x28\n test ecx, ecx\n je second\n {ways[order[0]]}\n jmp to\nsecond: {ways[order[1]]}\nto: {between}\nboth: {end}")
+                + function("there", "mov eax, 1\n ret") + function("direct", "jmp qword ptr [rip + slot]") + SLOTS)
+    assert p.targets(p.resolve("f"), "site") == ({"there"}, "partial" if ends == "jmp" else "pointer")
+    ir, there = p.lifted("f"), p.symbols["there"]
+    assert (f"label %b_{there:x}" in ir and "@jump_unresolved(" in ir) if ends == "jmp" else ("@call_indirect(" in ir)
