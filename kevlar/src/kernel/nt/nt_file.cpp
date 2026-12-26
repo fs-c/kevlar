@@ -12,6 +12,7 @@
 #include "kernel/nt/nt_memory.h"
 #include "kernel/nt/system_devices.h"
 #include "kernel/ob/handle_manager.h"
+#include "kernel/ob/ob_directory.h"
 #include "kernel/ob/ob_object.h"
 #include "user/handlers.h"
 
@@ -417,10 +418,11 @@ NTSTATUS h_ZwClose(HANDLE Handle) {
     } else if (SectionHandleManager::IsSectionHandle(Handle)) {
         SectionHandleManager::FreeHandle(Handle);
     } else if (!HandleManager::GetHandle((uintptr_t)Handle)) {
-        // Thread handles are host handles. Objects in guest memory are not in the host's
-        // table, so this does nothing for them.
+        // Drivers have thread ids as handles of threads, and fixed ones of directories.
         constexpr uint64_t kLastStandardHandle = 0x30; // of the console
-        if (!CloseHandle(Handle) && CalledByProgram() && (uint64_t)Handle > kLastStandardHandle) return STATUS_INVALID_HANDLE;
+        bool Fixed = CalledByProgram() ? (uint64_t)Handle <= kLastStandardHandle
+                                       : UnicornThread::FindById((uint64_t)Handle) || ObjectDirectory::IsHandle(Handle);
+        if (!CloseHandle(Handle) && !Fixed) return STATUS_INVALID_HANDLE;
     }
     return STATUS_SUCCESS;
 }
