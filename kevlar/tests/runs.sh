@@ -235,6 +235,29 @@ scenarios() {
     has "$OUT/summary.json" '"step":"ioctl [^}]*"out":"33221100"' '"client":{[^}]*"exit_code":0}'
 }
 
+# The commands of getting-started.md work as they are there, one block after the other, in a directory that looks like the
+# repository after a build. Blocks with /path/to need files of Windows and are left out. What the text says of them is checked.
+getting_started() {
+    rm -rf "$OUT"
+    mkdir -p "$OUT/build"
+    ln -s "$BIN" "$OUT/build/tests"
+    printf '#!/bin/sh\nexec "%s" --linger 0 "$@"\n' "$KEVLAR" >"$OUT/build/kevlar"
+    chmod +x "$OUT/build/kevlar"
+    cd "$OUT" || exit 1
+    awk '/^```$/ && on { on = 0; if (text !~ /\/path\/to/) print text }
+        on { text = text $0 "\n" }
+        /^```sh$/ { on = 1; text = "" }' "$ROOT/docs/getting-started.md" >commands.sh
+    [ "$(grep -c '^build/kevlar' commands.sh)" = 4 ] || fail "getting-started.md does not have the commands that are checked here"
+    sh -e commands.sh >log 2>&1 || { cat log; fail "a command of getting-started.md failed"; }
+    cat log
+    has log '^Output is in kevlar-out/example.sys$' '^Output is in kevlar-out/example.sys-2$'
+    [ -s kevlar-out/example.sys/image/example.sys ] || fail "there is no image"
+    has kevlar-out/example.sys/kevlar.log 'undelivered *requests to .Device.Example'
+    has kevlar-out/example.sys-2/summary.json '"step":"ioctl [^}]*"out":"33221100"'
+    has kevlar-out/probes.sys/kevlar.log '^.at ProbeCompare. cmp ecx, 0x5A5A: ecx = 0x1 ' 'probes: compare 1'
+    has kevlar-out/system.sys/summary.json '"end":"exit".*"programs":\[{[^}]*"exit_code":42'
+}
+
 # trace STATUS ARGS...: runs kevlar-provenance with ARGS, its output goes to $OUT.trace.
 trace() {
     wanted=$1

@@ -1,0 +1,83 @@
+# You have a driver: do this
+
+Build KEVLAR first ([README](../README.md#building)). The commands here are for the top directory of the repository.
+They use small drivers that are built with KEVLAR's tests, so you can try them as they are. Then put the file of your
+own driver in their place.
+
+## 1. Run it
+
+```sh
+build/kevlar --timeout 120 --json --dump-image build/tests/example.sys
+```
+
+The last line of the log says where the outputs are: `kevlar-out/example.sys`, and `kevlar-out/example.sys-2` after
+the next run. `--out DIR` takes a directory of your choice, a new one for each run.
+
+A real driver looks at the kernel and at other drivers, and needs their files. Put these of a Windows 11 24H2 into one
+directory: `ntoskrnl.exe`, `hal.dll`, `ci.dll` and `ntdll.dll` from `C:\Windows\System32`, and `fltMgr.sys` and
+`Ntfs.sys` from `drivers` below it. Without them, KEVLAR makes do with empty stand-ins, and says so.
+
+```sh
+build/kevlar --timeout 120 --json --dump-image --modules /path/to/modules driver.sys
+```
+
+## 2. Read the outcome
+
+1. **The end of the log**, which is also in `kevlar.log`: how the run ended, then its *problems* and its *gaps*. A
+   problem is something that did not go as you asked. A gap is a place where KEVLAR differs from Windows: if the
+   driver gives up early, look at the gaps right before that.
+2. **`summary.json`**: `driver_entry` is the driver's result. `callbacks` and `dispatch` say what it waits for, and
+   where in the driver: `drv+0x1234` is RVA `0x1234`. `missing_modules` lists files to add to those of `--modules`.
+3. **`coverage.json`**: `frontier` lists the comparisons where the driver turned back. `coverage.drcov` shows in a
+   disassembler what ran. Load it onto `image/example.sys`, the driver as it was in memory at the end.
+
+[Outputs](../kevlar/docs/output.md) describes all files.
+
+## 3. Make something happen
+
+Most drivers wait for requests and for processes. The log of step 1 says so for this one: no request was sent to
+`\Device\Example`. A scenario sends some:
+
+```sh
+cat >events.txt <<'END'
+1     process-start  client.exe pid=0x2000
++0.5  open           \\.\Example by=0x2000
++0.1  ioctl          \\.\Example 0x222004 in=00112233 out=0x100 by=0x2000
+END
+build/kevlar --timeout 120 --json --scenario events.txt build/tests/example.sys
+```
+
+The log and `scenario` in `summary.json` have the outcome of each step, with the bytes that came back. Which control
+codes and processes a driver knows is in its comparisons: look at the frontier again after each run.
+[Scenarios](../kevlar/docs/scenarios.md) has the other events, and scripts that react to the answers.
+
+To see the values at a comparison, or to make it go the other way:
+
+```sh
+build/kevlar --at "ProbeCompare log" --at "ProbeCompare+6 set zf=1" build/tests/probes.sys
+```
+
+A place is an RVA such as `0x1234`, or an exported name as here.
+
+## 4. Run it with its service
+
+```sh
+build/kevlar --timeout 120 --json build/tests/system.sys --program build/tests/device.exe
+```
+
+The program runs once the driver has started, and the run ends when all programs have. A service does not end by
+itself, so keep `--timeout`. `run.programs` in `summary.json` has the exit codes, and `console.txt` the output.
+
+A real program needs the DLLs of a Windows, and its registry files if it checks signatures: `SOFTWARE` and `SYSTEM`
+from `System32\config`.
+
+```sh
+build/kevlar --timeout 120 --json --modules /path/to/modules --dlls /path/to/System32 --registry /path/to/config driver.sys --program service.exe
+```
+
+Windows, sockets and the ports of minifilters do not work: see [limitations](../kevlar/docs/limitations.md).
+
+## 5. Read an obfuscated function
+
+If `dispatch` or `callbacks` lead to code that no disassembler makes sense of, let [deobf](../deobf/README.md) read
+it.
