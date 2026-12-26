@@ -471,7 +471,7 @@ class Frame:
     def meet(known, new):
         """What holds where either holds: the same offset, or None where they differ, or where
         only one may hold an address."""
-        return {k: (known[k] if known.get(k, 0) == new.get(k, 1) else None) for k in known.keys() | new.keys()}
+        return {k: known[k] if k in known and k in new and known[k] == new[k] else None for k in known.keys() | new.keys()}
 
     def end(self, successors):
         """Hands what holds at the end of a block on to the blocks it goes to."""

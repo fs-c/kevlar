@@ -386,6 +386,14 @@ def test_hidden_stack_address(program):
     agrees(p, "f", own_frame=True)
 
 
+def test_an_address_of_the_frame_that_one_way_has_only(program):
+    """That of rsp at the entry, 0 from there, ended the lift with a KeyError; 1 from there was taken for that of the other way, too."""
+    p = program(function("f", "mov [rsp + 8], rcx\n lea r8, [rsp]\n sub rsp, 0x28\n test ecx, ecx\n je 1f\n mov [rsp + 0x18], rcx\n jmp 2f\n1: mov [rsp + 0x20], r8\n2: mov eax, [rsp + 0x30]\n add rsp, 0x28\n ret"))
+    assert "%frame = alloca" in p.lifted("f", own_frame=True)
+    agrees(p, "f", own_frame=True)
+    assert lift.Frame.meet({"rax": 1, "rcx": 8, "rdx": 8}, {"rcx": 8, "rbx": 0, "rdx": 16}) == {"rax": None, "rbx": None, "rcx": 8, "rdx": None}
+
+
 # What resolve must not take to be known.
 
 AFTER = "mov eax, 5\n {0}\n lea rcx, [rip + one]\n lea rdx, [rip + two]\n cmp eax, 5\n cmovne rcx, rdx\nsite: jmp rcx\none: mov eax, 1\n ret\ntwo: mov eax, 2\n ret"
