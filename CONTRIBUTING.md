@@ -4,12 +4,13 @@
 
 - **Nothing about samples goes into git**: no names of drivers, vendors or products, no RVAs, hashes or measurements
   of them, neither in code and tests nor in commit messages. The samples and what is derived from them stay outside.
-  Only `deobf/samples/samples.json` has RVAs: of the functions that the baseline and the benchmark are made of.
+  Only `deobf/samples/samples.json` has some: the hashes of the files, and RVAs of the functions that the baseline and
+  the benchmark are made of.
 - **KEVLAR stays generic.** A driver that needs something gets it because Windows has it, not because that driver
   asks. There is no scenario data, process id or address of a certain driver in `kevlar/src` or in the tests.
 - **Nothing fails silently.** Where KEVLAR differs from Windows, it reports a gap (`Gaps::Report`). The goal is that
-  drivers and programs run without any. What did not go as the user asked is a problem (`Problems::Report`). Outputs that
-  lack something say so.
+  drivers and programs run without any. What did not go as the user asked is a problem (`Problems::Report`). Outputs
+  that lack something say so.
 - **Each fix gets a test** that fails without it.
 - **Each fact has one place**: options are in `--help`, file formats in the header that defines them, and the
   documents link there. `kevlar/tests/docs.py` compares what it can.
@@ -104,17 +105,25 @@ void Kernel::RegisterKeMisc() {
 
 ## deobf
 
-From `deobf/`, once it is [set up](deobf/README.md):
+[`deobf/DESIGN.md`](deobf/DESIGN.md) says what the parts are, and what they rest on. The commands are for `deobf/`,
+once it is [set up](deobf/README.md#setup); without `mise`, take `.venv/bin/python` for `python`.
 
 | Command | What it does |
 | --- | --- |
-| `mise run build` | builds what deobf has in C and C++; the commands below begin with that |
+| `mise run build` | builds what deobf has in C and C++ (`native/`); the next three begin with that |
 | `mise run test` | the tests, without samples |
 | `mise run test:thorough` | also those that take long and find next to nothing more |
 | `mise run baseline` | compares what deobf finds in the samples with the accepted baseline |
+| `python tests/obfuscate.py --seeds 20-29` | obfuscates the functions of `tests/programs.c` as the protector does, and checks what deobf makes of them. For a mistake, it names the fewest transforms that show it |
+| `python tests/speed.py record -o FILE` | measures how much work deobf has with some functions of the samples |
 
-`deobf/native` has what is in C and C++. The Python code never compiles it: it loads what was built, and refuses that if
-the source is another one now.
-
-The baseline needs the samples, which are private: `deobf/samples/README.md` says which files they are, and
-`deobf/tests/baseline.py` how to accept a new one.
+- `tests/test_mechanisms.py` has a small function for each thing that deobf has to get right, `tests/test_read.py` the
+  same for `read`, and `tests/test_instructions.py` the forms of instructions. A test for a known mistake is marked
+  `wrong`, and fails once the mistake is gone.
+- `DEOBF_CODE=DIR python -m pytest tests/test_read.py` runs tests against another copy of the code, such as a worktree
+  of the commit before. A test for a mistake has to fail there.
+- Nobody knows the truth about the samples, so the baseline compares two versions. What is lost counts as a failure
+  until somebody says why it is right: `python tests/baseline.py accept --reason "..." samples/quick.json`. The
+  samples are private; [`deobf/samples/README.md`](deobf/samples/README.md) says which files they are.
+- What takes long is kept between runs, and is found by a hash of the code that makes it: see
+  [Cache](deobf/DESIGN.md#cache) before you add an import.

@@ -9,9 +9,9 @@ record runs resolve, then check-lift and trace on each function that samples/sam
 set, the slowest first, and writes what they found to FILE. quick has many small functions, full
 the slow ones, and huge two that take as long as the largest of full and reach nothing that it
 does not, but from other entries. With --code, it runs the deobf package in DIR, such as
-that of a worktree of another commit. resolve stops its solver by the clock, so what it finds can
-depend on how busy the machine is: record does everything --repeat times (2), and where the
-results differ, the site is unstable, which compare counts but does not judge.
+that of a worktree of another commit. Each function has a limit by the clock (LIMITS), so whether it
+is finished can depend on how busy the machine is: record does everything --repeat times (2), and where
+the results differ, the site is unstable, which compare counts but does not judge.
 
 compare says what NEW lost and gained against OLD. There is no ground truth for the samples, so
   conflict   both are proven and cannot both be right, check-lift finds a new difference, a run
