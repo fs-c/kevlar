@@ -1256,7 +1256,7 @@ class Printer:
                     out.append(f"{key + ' = ' if key.startswith('%') else ''}{op.extra};  // not understood")
             elif op.kind == "call" and not (key.startswith("%") and self.users[key]):
                 if self.strict or op.extra[0] != "touches_locals":  # which the heading counts
-                    out.append(self.called(op) + ";")
+                    out.append(self.called(op) + ";" + "  // to code that is not known, and missing here" * (op.extra[0] == "goes_elsewhere_too"))
             else:
                 text = self.expression(key)[0] if op.kind != "call" else self.called(op)
                 out.append(f"{self.declared(key) if len(self.members[self.one[key]]) == 1 else self.variable(key)} = {text};")

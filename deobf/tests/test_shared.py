@@ -8,7 +8,7 @@ import re
 import pytest
 from support import Program, function
 
-from deobf import analysis, cli, feedback, lift, read
+from deobf import analysis, check_read, cli, feedback, lift, read
 from deobf.jumps import DONE, JumpsFile
 from deobf.resolver import Resolver
 
@@ -53,9 +53,12 @@ def test_what_feedback_shows_is_of_one_function(program, capsys, how):
     assert feedback.still_open(p.image, file, f, partial=True) == [] and feedback.still_open(p.image, file, g, partial=True) == [shared]
     assert ("@jump_unresolved(" in lift_of(p, out, "f")) == (how == "read") and lift_of(p, out, "g").count("call void @jump_unresolved(") == 2
     capsys.readouterr()
-    for name, says in ("f", how == "read"), ("g", True):
-        read.main([str(p.path), str(out), hex(p.symbols[name])])
-        assert ("jumps go only where they do" in capsys.readouterr().out) == says
+    for rva, code in (f, cli.DONE), (g, cli.INCOMPLETE):
+        assert read.main([str(p.path), str(out), hex(rva)]) == code
+        said = capsys.readouterr()
+        assert ("jumps go only where they do" in said.out) == (rva == f and how == "read")
+        assert ("goes_elsewhere_too(" in said.out) == ("that code is missing" in said.out) == ("that code is missing" in said.err) == (rva == g)
+        assert check_read.main(["--runs", "4", str(p.path), str(out), hex(rva)]) == code and (rva == f or "4 left open" in capsys.readouterr().out)
     assert feedback.main([*["--read"] * (how == "read"), "-o", str(out), str(p.path), str(out), hex(g)]) == cli.INCOMPLETE
     assert JumpsFile.load(out).of(f).own(shared).status == "settled"  # still
 

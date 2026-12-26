@@ -78,12 +78,12 @@ def test_the_heading_says_what_was_only_tried(program, monkeypatch):
 
 
 def test_read_goes_on_where_a_jump_is_known_to_go(program):
-    """And says so. What feedback finds is the same, but it also has to see where else the jump could go."""
+    """And says so, there and in the heading. What feedback finds is the same, but it also has to see where else the jump could go."""
     p = program(function("f", "test ecx, ecx\n je .Lother\n lea r8, [rip + there]\n jmp site\n.Lother: mov r8, rdx\nsite: jmp r8\nthere: mov eax, 77\n ret"))
     jumps, f = p.file("f"), p.symbols["f"]
-    reader, ir, presumed = read.read(p.image, jumps, f, {})
-    assert "@jump_unresolved(" not in ir and "77" in ir
-    assert "1 jumps go only where they do along the ways for which that is proven" in read.heading(f, reader, ir, presumed)
+    found, says = read.written(p.image, jumps, f), f"1 jumps can go elsewhere, too, and that code is missing ({p.symbols['site']:#x})"
+    assert "jump_unresolved(" not in found.text and found.text.index(f"goes_elsewhere_too({p.symbols['site']:#x});  //") < found.text.rindex("return 0x4d;")
+    assert found.why == says and f"// {says}.\n" in found.text
     assert "@jump_unresolved(" in read.read(p.image, jumps, f, {}, looking=True)[1]
 
 

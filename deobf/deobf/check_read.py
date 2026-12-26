@@ -65,7 +65,7 @@ ARGUMENTS = ("rcx", "rdx", "r8", "r9")
 UNKNOWN = "went where resolve does not know of"  # how the function's own run ends at a jump that is open
 STOPS = ("jump_unresolved", "unexpected_target", "lift_failed")  # it is not known what comes then
 TRAPS = {"__debugbreak": "int3", "__fastfail": "int", **{f"x86_{name}": name for name in ("int", "int1", "ud2")}}  # a run ends there
-QUIET = ("touches_locals", "x86_df", *(f"x86_{name}" for name in trace.SKIPPED))  # nothing to see in a run
+QUIET = ("touches_locals", "goes_elsewhere_too", "x86_df", *(f"x86_{name}" for name in trace.SKIPPED))  # nothing to see in a run
 HELPERS = tuple(f"x86_{name}" for name in lift.HELPERS)  # instructions with made-up results, which check_lift.RUNTIME gives
 LOOPS = {"strlen": 1, "wcslen": 2}  # {what LLVM makes of a loop: the bytes of a character}
 RUNTIME = """
@@ -315,12 +315,15 @@ class Original(trace.Run):
 
     def finish(self, address):
         """Control left the image."""
-        rsp = self.uc.reg_read(trace.REGISTER["rsp"])
-        self.went(self.known.last(self.block), address - self.image.base)
+        rsp, last = self.uc.reg_read(trace.REGISTER["rsp"]), self.known.last(self.block)
+        self.went(last, address - self.image.base)
         if self.resume is not None:
             return self.after_call()
         if address != trace.BACK and self.end is None:
-            self.leave(address, rsp)
+            if (jump := self.known.jumps.get(last.rva)) is not None and jump.status == "partial":
+                self.end = UNKNOWN
+            else:
+                self.leave(address, rsp)
         self.end = self.end or "returned"
         return address
 

@@ -489,12 +489,14 @@ class Reader(lift.Function):
         return sorted(out) if not (own and out) else None
 
     def compare_targets(self, target, targets, site, status):
-        """Goes to the known targets of a jump that is partial, as to all: that it could go elsewhere is
-        said in the heading. The comparison would be taken for one of a hash of what is left over, that
+        """Goes to the known targets of a jump that is partial, as to all, and says there that it can go elsewhere,
+        with MORE. The comparison would be taken for one of a hash of what is left over, that
         never holds, and all code behind it be dropped."""
         if self.looking or status != "partial":
             super().compare_targets(target, targets, site, status)
             return
+        self.declare(f"declare void @{MORE}(i64) nounwind willreturn memory(inaccessiblemem: write)")
+        self.emit(f"call void @{MORE}(i64 {site})")
         if len(targets) == 1:
             self.emit(f"br label %b_{targets[0]:x}")
         else:
@@ -526,6 +528,7 @@ class Reader(lift.Function):
         super().terminate(leader, block, machine, last)
 
 
+MORE = "goes_elsewhere_too"  # called with the address of a jump, where it goes to its known targets
 RSP = f"@at_entry.i64(i64 {lift.REGISTERS.index('rsp')})"
 
 
@@ -655,7 +658,7 @@ class Read(cli.Result, collections.namedtuple("Read", "reader ir presumed")):
     @property
     def why(self):
         left, failed, lacks = len(re.findall(r"call void @jump_unresolved\(", self.ir)), len(self.reader.failed), self.reader.jumps.lacks()
-        return "; ".join([*[f"{left} jumps are not resolved, {failed} blocks not lifted: what comes after them is missing"] * bool(left or failed),
+        return "; ".join([*[f"{left} jumps are not resolved, {failed} blocks not lifted: what comes after them is missing"] * bool(left or failed), *more_targets(self.ir),
                           *[f"code can be missing, as the jumps are not complete: {'; '.join(lacks)}"] * bool(lacks)]) or None
 
 
@@ -827,8 +830,15 @@ def own_code(image):
 
 ELSEWHERE = "elsewhere"
 SHOWN_BY = {
-    "proven": "along the ways for which that is proven", "lifted": "in the lift of what was known of the function", "read": "in what `read` made of what was known of the function",
+    "read": "in what `read` made of what was known of the function",
     "tried": "for the values tried of what the address is computed from", "ran": "in the runs that `feedback --ran` got", ELSEWHERE: "in what `read` made of another function that has the same code"}
+
+
+def more_targets(ir):
+    """What is to be said of the jumps in the output that are partial, as a sentence, if there are any."""
+    sites = sorted({int(site) for site in re.findall(rf"call void @{MORE}\(i64 (\d+)\)", ir)})
+    where = ", ".join(map(hex, sites[:6])) + ", ..." * (len(sites) > 6)
+    return [f"{len(sites)} jumps can go elsewhere, too, and that code is missing ({where})"] if sites else []
 
 
 def by_basis(reader):
@@ -836,13 +846,13 @@ def by_basis(reader):
     jumps, found = reader.jumps, collections.defaultdict(set)
     for leader in reader.jumps_here():
         end, basis = reader.ends.end(leader), reader.ends.rests_on(leader)
-        if end and (end.status == "partial" or end.status in ("settled", "call") and basis in CHECKED):
+        if end and end.status in ("settled", "call") and basis in CHECKED:
             if end.status == "call" and basis == "read" and reader.entry not in jumps.called_in.get(leader, [reader.entry]):
                 basis = ELSEWHERE
-            found[end.status == "call", "" if end.status == "partial" and basis == "proven" and jumps.stale is None else basis].add(jumps.blocks[leader].site)
+            found[end.status == "call", basis].add(jumps.blocks[leader].site)
     return [(f"{len(sites)} jumps are calls, as they were {SHOWN_BY[basis]}" if call else
-             f"{len(sites)} jumps go only where they do {SHOWN_BY.get(basis, 'along some ways, or in the runs that `feedback --ran` got')}", [hex(site) for site in sorted(sites)])
-            for (call, basis), sites in sorted(found.items(), key=lambda item: (item[0][0], ("", *BASES, ELSEWHERE).index(item[0][1])))]
+             f"{len(sites)} jumps go only where they do {SHOWN_BY[basis]}", [hex(site) for site in sorted(sites)])
+            for (call, basis), sites in sorted(found.items(), key=lambda item: (item[0][0], (*BASES, ELSEWHERE).index(item[0][1])))]
 
 
 SAMPLED = {
@@ -935,6 +945,7 @@ def heading(entry, reader, ir, presumed, text=""):
         out.append(f"// Not lifted: {', '.join(f'{site:#x} ({why})' for site, why in reader.failed)}.")
     if n := len(re.findall(r"call void @jump_unresolved\(", ir)):
         out.append(f"// {n} jumps are not resolved.")
+    out += [f"// {what}." for what in more_targets(ir)]
     return "\n".join(out) + "\n"
 
 

@@ -136,7 +136,9 @@ rest on such a target are checked after each call.
 `resolve` sees a few blocks at a time. `feedback` looks at the whole function: it lifts it, lets LLVM optimize it, and
 reads off which constants reach a jump that is open. `resolve` goes on from these, and so on, until nothing is new.
 The targets need no trust: `lift` compares the address with them, and goes to `@jump_unresolved` if it is another. If
-LLVM shows in the last round that this call is never reached, the jump is `settled`.
+LLVM shows in the last round that this call is never reached, the jump is `settled`. Until then it is `partial`: `read`
+goes to the known targets only, and as other code is missing then, it says so at the place and in the heading, and
+ends as incomplete.
 
 The other sources give more, and prove less. `--read` takes the IR of `read`, with all that it presumes. `--try` runs
 the code before the jump from made-up registers. `--ran` takes what a run did. The targets are the same kind of thing
