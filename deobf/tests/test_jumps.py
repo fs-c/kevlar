@@ -117,6 +117,19 @@ def test_a_file_says_that_it_is_not_complete(program, capsys, options, why):
     assert not JumpsFile.load(path).lacks()
 
 
+def test_read_is_incomplete_where_its_jumps_are(program, capsys):
+    """Its heading said that code can be missing, and its exit code that all was there."""
+    p = program(function("f", SOME))
+    path, call = resolved(p), [str(p.path), str(p.directory / "resolved.json"), hex(p.symbols["f"])]
+    assert read.main(call) == cli.DONE and "Code can be missing" not in capsys.readouterr().out
+    file = JumpsFile.load(path)
+    file.stops("points", "the time ran out")
+    file.save(path)
+    assert read.main(call) == cli.INCOMPLETE
+    said = capsys.readouterr()
+    assert "// Code can be missing" in said.out and "incomplete: code can be missing, as the jumps are not complete: points stopped: the time ran out\n" in said.err
+
+
 def test_a_file_that_is_not_written_to_the_end_is_not_there(program, monkeypatch):
     p = program(function("f", SOME))
     path = resolved(p)

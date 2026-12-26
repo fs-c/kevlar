@@ -654,8 +654,9 @@ class Read(cli.Result, collections.namedtuple("Read", "reader ir presumed")):
 
     @property
     def why(self):
-        left, failed = len(re.findall(r"call void @jump_unresolved\(", self.ir)), len(self.reader.failed)
-        return f"{left} jumps are not resolved, {failed} blocks not lifted: what comes after them is missing" if left or failed else None
+        left, failed, lacks = len(re.findall(r"call void @jump_unresolved\(", self.ir)), len(self.reader.failed), self.reader.jumps.lacks()
+        return "; ".join([*[f"{left} jumps are not resolved, {failed} blocks not lifted: what comes after them is missing"] * bool(left or failed),
+                          *[f"code can be missing, as the jumps are not complete: {'; '.join(lacks)}"] * bool(lacks)]) or None
 
 
 def read(image, jumps, entry, names, pieces=(), looking=False, largest=None, jobs=1):
