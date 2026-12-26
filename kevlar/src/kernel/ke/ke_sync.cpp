@@ -1,12 +1,11 @@
 #include "kernel/handlers.h"
+#include "engine/clock.h"
 #include "engine/gaps.h"
 #include "kernel/ke/ke_sync.h"
 
-#include <immintrin.h>
-
 static UCHAR h_KeAcquireSpinLockRaiseToDpc(PKSPIN_LOCK SpinLock) {
     auto HostLock = UcPtr(SpinLock);
-    while (_InterlockedCompareExchange64((volatile LONG64*)HostLock, 1, 0) != 0) _mm_pause();
+    GuestClock::SpinUntil([&] { return _InterlockedCompareExchange64((volatile LONG64*)HostLock, 1, 0) == 0; });
     return (UCHAR)0x00;
 }
 
@@ -22,7 +21,7 @@ static void h_KeInitializeSpinLock(PKSPIN_LOCK SpinLock) {
 
 static UCHAR h_KeAcquireSpinLockAtDpcLevel(PKSPIN_LOCK SpinLock) {
     auto HostLock = UcPtr(SpinLock);
-    while (_InterlockedCompareExchange64((volatile LONG64*)HostLock, 1, 0) != 0) _mm_pause();
+    GuestClock::SpinUntil([&] { return _InterlockedCompareExchange64((volatile LONG64*)HostLock, 1, 0) == 0; });
     return 0;
 }
 

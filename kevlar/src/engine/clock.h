@@ -4,10 +4,19 @@
 // hardware. Every source of time (RDTSC, QPC, KUSER_SHARED_DATA, timeouts) derives from it, so
 // they agree with each other and with how much code ran, however fast the emulation is.
 //
-// When the guest makes no progress, because all its threads wait, time skips ahead to the
-// earliest deadline of a wait or timer: sleeps take no real time.
+// When all its threads wait, time skips ahead to the earliest deadline of a wait or timer: sleeps
+// take no real time. For this, the clock has to know every thread of the host that can bring the
+// guest forward. Such a thread counts as working from the moment it is asked for (Working,
+// StartThread) until it ends, however long it does not get a processor, except in WaitUntil.
+#include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <functional>
+#include <immintrin.h>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
 #include <unicorn/unicorn.h>
 
 #include "win32/win32.h"
@@ -36,22 +45,72 @@ int64_t Deadline(const LARGE_INTEGER* Timeout);
 
 // Calls Poll until it returns true or the deadline (interrupt time) passes. Poll blocks for at
 // most the given number of milliseconds of real time. Returns Poll's last result.
+//
+// The thread does not count as working in the meantime. So Poll only looks: what there is to do
+// then is done after the wait. Everything that a thread of the guest waits for goes through here,
+// also if it has no deadline, as the others' deadlines do not come before the thread waits as well.
 bool WaitUntil(int64_t Deadline, const std::function<bool(DWORD Ms)>& Poll);
 void SleepUntil(int64_t Deadline);
 
-// While an instance exists, idle time is not skipped: KEVLAR prepares something for the guest, such
-// as the start of a thread that others wait for.
+// Waits for Look to return true, which takes a moment at most, usually: for spin locks.
+template <typename F> void SpinUntil(F Look) {
+    constexpr int kSpins = 1000;
+    for (int I = 0; I < kSpins; I++) {
+        if (Look()) return;
+        _mm_pause();
+    }
+    WaitUntil(kForever, [&](DWORD Ms) {
+        if (Ms) std::this_thread::sleep_for(std::chrono::microseconds(50));
+        return Look();
+    });
+}
+
+// Takes a lock whose owner can wait, or run code of the guest, while it has it.
+template <typename Mutex> std::unique_lock<Mutex> Acquire(Mutex& Lock) {
+    std::unique_lock Guard(Lock, std::try_to_lock);
+    if (!Guard)
+        WaitUntil(kForever, [&](DWORD Ms) {
+            if (Ms) Sleep(Ms);
+            return Guard.try_lock();
+        });
+    return Guard;
+}
+
+// Work for the guest that is under way: while an instance exists, no time is skipped. Who says
+// what it is, for the report if it does not go on.
 class Working {
 public:
-    Working();
+    explicit Working(std::string Who);
     ~Working();
-    Working(const Working&) = delete;
-    Working& operator=(const Working&) = delete;
+    Working(Working&&) noexcept;
+    Working& operator=(Working&&) = delete;
+
+private:
+    friend void Join(Working Token);
+    std::unique_ptr<struct Party> Party_;
 };
 
-// Writes the times to KUSER_SHARED_DATA and the hypervisor's reference TSC page, and skips
-// idle time, every millisecond until Stop().
-void Start(uint8_t* SharedData, uint8_t* ReferenceTscPage);
+// The calling thread does this work from now on, until it ends.
+void Join(Working Token);
+// Runs Main on a new thread that does.
+void StartThread(std::string Who, std::function<void()> Main);
+// Where the name of the handler that the calling thread runs is found, for the same report.
+void NameHandlerBy(const std::atomic<const char*>& Name);
+
+// While an instance exists, the calling thread, which called Join, waits for somebody outside,
+// whose time is real: time is only skipped once the guest made no progress for 10 ms.
+class Listening {
+public:
+    Listening();
+    ~Listening();
+    Listening(const Listening&) = delete;
+    Listening& operator=(const Listening&) = delete;
+};
+
+// Keeps the times in KUSER_SHARED_DATA and the hypervisor's reference TSC page until Stop().
+// Skips time as well if the guest made no progress for LongestWork, although somebody still
+// works: a thread that blocks without WaitUntil, which is an error in KEVLAR and gets into the list of problems.
+void Start(uint8_t* SharedData, uint8_t* ReferenceTscPage, std::chrono::milliseconds LongestWork = std::chrono::seconds(5));
 void Stop();
 
 // The cost of a CPUID instruction: a little different each time, as on real processors.

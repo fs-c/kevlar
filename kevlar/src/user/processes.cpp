@@ -202,15 +202,11 @@ static int CreateProcess(const Char* Application, const Char* CommandLine, const
         "{CYN}\tThe program starts %ls: %ls{RESET}\n", File.empty() ? L"a program that does not exist" : Path.c_str(), From.CommandLine.c_str());
     if (File.empty()) return User::Fail(2, 0);
 
-    User::Process* New;
     User::ImageFiles Image;
     auto Full = Narrow(std::wstring_view(VirtualFs::DosPath(User::NtPathOf(Path))));
     VirtualFs::AddOverlay(L"\\??\\" + Widen(Full), File);
     if (NTSTATUS Status = Image.Open(Full, true); Status < 0) return User::Fail(User::ErrorOf(Status), 0);
-    {
-        GuestClock::Working Loading; // can take longer than other threads wait
-        New = User::Create({ .Program = File, .GuestPath = Full }, From);
-    }
+    auto New = User::Create({ .Program = File, .GuestPath = Full }, From);
     if (!New) return User::Fail(193, 0);
     if (Inherit) User::InheritHandles(Self.Pid, New->Pid);
     auto Thread = User::Start(*New, Flags & kSuspended);

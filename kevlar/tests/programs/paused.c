@@ -60,6 +60,14 @@ void start(void) {
     before = counter;
     for (int i = 0; i < 1000 && counter == before; i++) Sleep(1);
     EXPECT(counter != before);
+    // Suspended again while it is about to go on, it stands still.
+    for (int i = 0; i < 1000; i++) {
+        EXPECT(SuspendThread(thread) == 0);
+        before = counter;
+        for (volatile int wait = 0; wait < 20000; wait++) {}
+        EXPECT(counter == before && ResumeThread(thread) == 1);
+        for (volatile int wait = 0; wait < i * 10; wait++) {}
+    }
     stop = 1;
     EXPECT(CodeOf(thread) == 8);
     ExitProcess(42);

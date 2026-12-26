@@ -118,9 +118,9 @@ std::optional<uint64_t> RunAndWait(uint64_t Routine, const std::array<uint64_t, 
 // own (a thread of a process in the process table) or is suspended: the routine finds that thread and
 // its process current, as code does that Windows runs in another thread's context, such as APCs.
 // The thread gets a fresh kernel stack, which its KTHREAD then names. Args may be more than
-// four; the rest go on the stack. Waits like RunAndWait; calls Started before that.
+// four; the rest go on the stack. Waits like RunAndWait.
 std::optional<uint64_t> RunAsThread(uint64_t Ethread, uint64_t Routine, const std::vector<uint64_t>& Args, DWORD TimeoutMs = 30000);
-std::optional<uint64_t> RunAsApc(uint64_t Ethread, uint64_t Routine, const std::vector<uint64_t>& Args, const std::function<void()>& Started = {});
+std::optional<uint64_t> RunAsApc(uint64_t Ethread, uint64_t Routine, const std::vector<uint64_t>& Args);
 
 // Asks a thread to stop. Again, if it is about to run code at this moment and misses it.
 void RequestStop(ThreadContext* Ctx);

@@ -18,6 +18,7 @@
 #include "win32/win32.h"
 
 #include <algorithm>
+#include <chrono>
 #include <memory>
 #include <mutex>
 #include <vector>
@@ -42,7 +43,7 @@ struct ThreadStartInfo {
     uint64_t StartRoutine;
     std::vector<uint64_t> Args;
     std::function<void()> Before;
-    std::unique_ptr<GuestClock::Working> Setup; // until the thread is ready to run
+    GuestClock::Working Work;
 };
 static auto& BorrowingThreads = *new std::vector<ThreadContext*>; // kept, as their engines are read
 
@@ -106,6 +107,7 @@ static void TakeStartContext(ThreadContext* Ctx, uint64_t& StartRoutine) {
 static DWORD WINAPI RunThread(LPVOID Param) {
     std::unique_ptr<ThreadStartInfo> Info((ThreadStartInfo*)Param);
     auto Ctx = Info->Context;
+    GuestClock::Join(std::move(Info->Work));
     TlsContext = Ctx;
     UnicornMem::InSpace Space(Ctx->ProcessId);
     Coverage::SetCurrentOrigin(Ctx->Origin);
@@ -126,7 +128,6 @@ static DWORD WINAPI RunThread(LPVOID Param) {
     for (size_t I = 4; I < Info->Args.size() && I < 0x18; I++) // after the return address and the home space
         UnicornMem::Write(Ctx->Engine, Rsp + 8 * (I + 1), &Info->Args[I], 8);
     uc_reg_write(Ctx->Engine, UC_X86_REG_RSP, &Rsp);
-    Info->Setup.reset();
 
     // What a program's thread calls belongs to its process.
     std::optional<UnicornThread::AsProcess> Process;
@@ -338,7 +339,6 @@ static ThreadContext* Start(uint64_t StartRoutine, std::vector<uint64_t> Args, P
     UnicornThread::UserStart* User = nullptr) {
     auto CallerEngine = UnicornThread::GetCurrentEngine();
     auto HostOutHandle = (PHANDLE)UnicornMem::UcToHost((uint64_t)OutHandle); // in the caller's process
-    auto Setup = std::make_unique<GuestClock::Working>();
     std::lock_guard Guard(ThreadLock);
 
     auto Ctx = std::make_unique<ThreadContext>();
@@ -379,7 +379,8 @@ static ThreadContext* Start(uint64_t StartRoutine, std::vector<uint64_t> Args, P
 
     Ctx->StartArgument = Args[0];
     Ctx->Running = true;
-    auto Info = new ThreadStartInfo{ Ctx.get(), StartRoutine, std::move(Args), User ? std::move(User->Before) : nullptr, std::move(Setup) };
+    auto Info = new ThreadStartInfo{ Ctx.get(), StartRoutine, std::move(Args), User ? std::move(User->Before) : nullptr,
+        GuestClock::Working("a guest thread") };
     Ctx->HostThread = CreateThread(nullptr, 0, RunThread, Info, 0, nullptr);
     if (BorrowedEthread) {
         BorrowingThreads.push_back(Ctx.get()); // not listed: the thread they act for is not emulated
@@ -401,10 +402,14 @@ ThreadContext* UnicornThread::CreateUser(UserStart Request) {
 
 void UnicornThread::ParkIfSuspended() {
     auto Ctx = TlsContext;
-    if (!Ctx || !Ctx->SuspendCount) return;
-    Ctx->Parked = true;
-    while (Ctx->SuspendCount && !Ctx->StopRequested) Sleep(1);
-    Ctx->Parked = false;
+    while (Ctx && Ctx->SuspendCount && !Ctx->StopRequested) {
+        Ctx->Parked = true;
+        GuestClock::WaitUntil(GuestClock::kForever, [Ctx](DWORD Ms) {
+            if (Ms) Sleep(Ms);
+            return !Ctx->SuspendCount || Ctx->StopRequested;
+        });
+        Ctx->Parked = false; // who suspends it before this takes it for parked, so it has to look once more
+    }
 }
 
 // RunUntilReturn parks the thread once its engine stops. An engine that starts just now takes no
@@ -482,12 +487,15 @@ ThreadContext* UnicornThread::CreateForCaller(uint64_t Routine, const std::array
 }
 
 bool UnicornThread::WaitUntil(const std::function<bool(DWORD Ms)>& Poll, DWORD TimeoutMs) {
-    constexpr DWORD kSlice = 100;
-    for (DWORD Waited = 0; Waited < TimeoutMs;) {
-        if (Poll(std::min(kSlice, TimeoutMs - Waited))) return true;
-        if (!TlsContext || !TlsContext->ForProgram || TlsContext->StopRequested) Waited += kSlice;
-    }
-    return false;
+    using Clock = std::chrono::steady_clock;
+    auto Since = Clock::now();
+    bool Result = false;
+    GuestClock::WaitUntil(GuestClock::kForever, [&](DWORD Ms) {
+        Result = Poll(Ms);
+        if (TlsContext && TlsContext->ForProgram && !TlsContext->StopRequested) Since = Clock::now();
+        return Result || Clock::now() - Since >= std::chrono::milliseconds(TimeoutMs);
+    });
+    return Result;
 }
 
 int& UnicornThread::CallDepth() { return TlsCallDepth; }
@@ -514,11 +522,8 @@ static ThreadContext* Innermost(uint64_t Ethread) {
     return UnicornThread::FindByObject(Ethread);
 }
 
-std::optional<uint64_t> UnicornThread::RunAsApc(
-    uint64_t Ethread, uint64_t Routine, const std::vector<uint64_t>& Args, const std::function<void()>& Started) {
-    auto Ctx = Start(Routine, Args, nullptr, Ethread, { .CalledBy = Innermost(Ethread), .IsApc = true });
-    if (Started) Started();
-    return Await(Ctx, 30000);
+std::optional<uint64_t> UnicornThread::RunAsApc(uint64_t Ethread, uint64_t Routine, const std::vector<uint64_t>& Args) {
+    return Await(Start(Routine, Args, nullptr, Ethread, { .CalledBy = Innermost(Ethread), .IsApc = true }), 30000);
 }
 
 void UnicornThread::RequestStop(ThreadContext* Ctx) {
@@ -528,7 +533,7 @@ void UnicornThread::RequestStop(ThreadContext* Ctx) {
 
 bool UnicornThread::Terminate(ThreadContext* Ctx, DWORD TimeoutMs) {
     RequestStop(Ctx);
-    return WaitForSingleObject(Ctx->HostThread, TimeoutMs) != WAIT_TIMEOUT;
+    return WaitUntil([Ctx](DWORD Ms) { return WaitForSingleObject(Ctx->HostThread, Ms) != WAIT_TIMEOUT; }, TimeoutMs);
 }
 
 void UnicornThread::TerminateAll() {

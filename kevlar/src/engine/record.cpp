@@ -6,7 +6,6 @@
 #include "base/numbers.h"
 #include "base/problems.h"
 #include "base/sha256.h"
-#include "engine/clock.h"
 #include "engine/engine.h"
 #include "engine/engine_internal.h"
 #include "engine/record_format.h"
@@ -207,7 +206,6 @@ void OnAccess(uc_engine* Uc, uc_mem_type Type, uint64_t Address, int Size, int64
 }
 
 Sha256Digest DigestOf(const std::string& File) {
-    GuestClock::Working Reading;
     std::lock_guard Guard(Lock);
     auto [It, New] = Digests.try_emplace(File);
     if (auto Content = New ? ReadWholeFile(File) : std::nullopt) It->second = Sha256(Content->data(), Content->size());

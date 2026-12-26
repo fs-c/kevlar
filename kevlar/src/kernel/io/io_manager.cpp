@@ -1,4 +1,5 @@
 #include "kernel/io/io_manager.h"
+#include "engine/clock.h"
 #include "engine/gaps.h"
 #include "kernel/io/io_device.h"
 #include "kernel/io/io_irp.h"
@@ -230,8 +231,15 @@ IoManager::Result IoManager::Send(const Request& R, std::function<void(const Res
     }
     auto Start = GetTickCount64();
     bool Cancelled = false;
-    while (WaitForSingleObject(Entry->Done, 10) != WAIT_OBJECT_0) {
-        bool Late = R.LimitSeconds && GetTickCount64() - Start > R.LimitSeconds * 1000ULL, Ending = !R.LimitSeconds && User::IsEnding();
+    for (;;) {
+        bool Late = false, Ending = false, Done = false;
+        GuestClock::WaitUntil(GuestClock::kForever, [&](DWORD Ms) {
+            Done = WaitForSingleObject(Entry->Done, Ms) == WAIT_OBJECT_0;
+            Late = R.LimitSeconds && GetTickCount64() - Start > R.LimitSeconds * 1000ULL;
+            Ending = !R.LimitSeconds && User::IsEnding();
+            return Done || Late || Ending || (Later && !Thread->Running);
+        });
+        if (Done) break;
         if (Ending && !Thread->Running && !std::exchange(Cancelled, true)) {
             uint64_t Below = 0, Cancel = DriverIrps::TakeCancelRoutine(Address, Below);
             if (Cancel) UnicornThread::RunAndWait(Cancel, { Below, Address, 0, 0 });

@@ -149,7 +149,10 @@ uint32_t User::WaitFor(uint32_t Count, const HANDLE* Handles, bool All, uint32_t
 }
 
 void User::WaitForEnd() {
-    while (!IsEnding()) Sleep(5);
+    GuestClock::WaitUntil(GuestClock::kForever, [](DWORD Ms) {
+        if (Ms) Sleep(Ms);
+        return IsEnding();
+    });
 }
 
 // ---- strings ----
@@ -580,7 +583,10 @@ static void RegisterThreads() {
     });
     AddHandler("RtlDeleteCriticalSection", [](CriticalSection*) { return 0; });
     AddHandler("RtlEnterCriticalSection", [](CriticalSection* Section) {
-        for (auto Host = UcPtr(Section); !TryEnter(Host) && !User::IsEnding();) Sleep(1);
+        GuestClock::WaitUntil(GuestClock::kForever, [Host = UcPtr(Section)](DWORD Ms) {
+            if (Ms) Sleep(Ms);
+            return TryEnter(Host) || User::IsEnding();
+        });
         return 0;
     });
     AddHandler("RtlTryEnterCriticalSection", [](CriticalSection* Section) { return TryEnter(UcPtr(Section)) ? 1 : 0; });

@@ -1,4 +1,5 @@
 // Files and devices of drivers.
+#include "engine/clock.h"
 #include "engine/engine.h"
 #include "engine/gaps.h"
 #include "env/virtual_fs.h"
@@ -318,10 +319,13 @@ void User::RegisterFiles() {
     });
     AddHandler("GetOverlappedResult", [](HANDLE, Overlapped* Request, uint32_t* Count, int Wait) {
         auto Host = UcPtr(Request);
-        while (__atomic_load_n(&Host->Status, __ATOMIC_ACQUIRE) == kPending) {
-            if (!Wait || IsEnding()) return Fail(996, 0);
-            Sleep(1);
-        }
+        auto IsDone = [&] { return __atomic_load_n(&Host->Status, __ATOMIC_ACQUIRE) != kPending; };
+        if (Wait)
+            GuestClock::WaitUntil(GuestClock::kForever, [&](DWORD Ms) {
+                if (Ms) Sleep(Ms);
+                return IsDone() || IsEnding();
+            });
+        if (!IsDone()) return Fail(996, 0);
         Store(Count, (uint32_t)Host->Transferred);
         return (int32_t)Host->Status >= 0 ? 1 : Fail(ErrorOf((NTSTATUS)Host->Status), 0);
     });

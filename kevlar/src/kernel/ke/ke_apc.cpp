@@ -103,7 +103,7 @@ bool RunKernelRoutine(uint64_t Apc, Content& C, const std::function<std::optiona
     return Result.has_value();
 }
 
-void Deliver(uint64_t Apc, std::unique_ptr<GuestClock::Working> Preparing) {
+void Deliver(uint64_t Apc) {
     auto Taken = Take(Apc);
     if (!Taken) {
         Pending--;
@@ -125,8 +125,7 @@ void Deliver(uint64_t Apc, std::unique_ptr<GuestClock::Working> Preparing) {
     auto Program = UnicornThread::FindByObject(Thread);
     if (Program) UnicornThread::Suspend(Program);
     auto& Values = Taken->Normal;
-    bool KernelResult =
-        RunKernelRoutine(Apc, *Taken, [&](auto& Args) { return UnicornThread::RunAsApc(Thread, Kernel, Args, [&] { Preparing.reset(); }); });
+    bool KernelResult = RunKernelRoutine(Apc, *Taken, [&](auto& Args) { return UnicornThread::RunAsApc(Thread, Kernel, Args); });
     std::optional<uint64_t> NormalResult;
     if (KernelResult && Values[0]) NormalResult = UnicornThread::RunAsApc(Thread, Values[0], { Values[1], Values[2], Values[3] });
     if (Program) UnicornThread::Resume(Program);
@@ -210,10 +209,10 @@ static BOOLEAN h_KeInsertQueueApc(_KAPC* Apc, void* SystemArgument1, void* Syste
     }
     Logger::Log("{CYN}\tKeInsertQueueApc: APC %p to thread %llu, kernel routine %s{RESET}\n", Apc, Tid, UnicornEmu::DescribeAddress(Kernel).c_str());
     Pending++;
-    std::thread([Address, Origin = Coverage::CurrentOrigin(), Preparing = std::make_unique<GuestClock::Working>()]() mutable {
+    GuestClock::StartThread("the delivery of an APC", [Address, Origin = Coverage::CurrentOrigin()] {
         Coverage::SetCurrentOrigin(Origin);
-        Deliver(Address, std::move(Preparing));
-    }).detach();
+        Deliver(Address);
+    });
     return TRUE;
 }
 

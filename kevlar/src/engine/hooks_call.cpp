@@ -40,7 +40,7 @@ static auto& SysModFunctions = *new std::map<uint64_t, SysModFunction>;
 // address that is this close to the start counts as a call of the function.
 static constexpr uint64_t kMaxSkippedBytes = 0x20;
 
-static thread_local const char* HandlerName = nullptr;
+static thread_local std::atomic<const char*> HandlerName = nullptr;
 static thread_local uint64_t HandlerCaller = 0;
 
 const char* UnicornEmu::CurrentHandler() { return HandlerName; }
@@ -226,7 +226,8 @@ static uint64_t Extend(uint64_t Value, Provider::Signature::Narrow Type) {
 
 static uint64_t CallHandler(
     uint64_t Address, const char* Name, PVOID HostFunc, const Provider::Signature& Info, const uint64_t* Args, uint64_t Caller) {
-    auto OuterHandler = HandlerName;
+    [[maybe_unused]] static thread_local const bool Known = (GuestClock::NameHandlerBy(HandlerName), true);
+    auto OuterHandler = HandlerName.load();
     auto OuterCaller = HandlerCaller;
     HandlerName = Name;
     HandlerCaller = Caller;

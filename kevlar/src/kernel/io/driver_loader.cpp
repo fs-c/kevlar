@@ -3,6 +3,7 @@
 
 #include "base/events.h"
 #include "base/json.h"
+#include "engine/clock.h"
 #include "engine/coverage.h"
 #include "engine/probes.h"
 #include "engine/threading.h"
@@ -99,8 +100,12 @@ static void Remove(Drivers::Driver& D) {
 static std::optional<uint64_t> RunInSystem(uint64_t Routine, const std::array<uint64_t, 4>& Args, const std::function<bool()>& Wait) {
     UnicornThread::AsProcess System(0, 0);
     auto Thread = UnicornThread::Create(Routine, Args);
-    while (Thread && Thread->Running && Wait()) Sleep(1);
-    if (!Thread || Thread->Running || strcmp(Thread->Outcome, "returned") != 0) return std::nullopt;
+    if (!Thread) return std::nullopt;
+    GuestClock::WaitUntil(GuestClock::kForever, [&](DWORD Ms) {
+        if (Ms) Sleep(Ms);
+        return !Thread->Running || !Wait();
+    });
+    if (Thread->Running || strcmp(Thread->Outcome, "returned") != 0) return std::nullopt;
     return Thread->Result.load();
 }
 

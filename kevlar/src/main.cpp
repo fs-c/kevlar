@@ -41,6 +41,7 @@
 #include <cstring>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <thread>
 #include <unistd.h>
 #include <utility>
@@ -176,36 +177,43 @@ static Summary::Result RunGuest(const Options& Options, std::vector<Scenario::St
     auto Start = Clock::now(), LastActive = Start;
     auto SecondsSince = [](Clock::time_point Since) { return std::chrono::duration<double>(Clock::now() - Since).count(); };
 
-    // Every DriverEntry returned. Shared with their thread, which is left behind if one is stuck.
-    auto Entered = std::make_shared<std::atomic<bool>>(false);
-    std::thread([Entered, Loaded = Drivers::All()] {
+    // Shared with the thread of DriverEntry, which is left behind if one is stuck.
+    struct Entries {
+        std::atomic<bool> Returned = false;
+        std::optional<GuestClock::Working> Next; // from then on, until the scenario and the programs start
+    };
+    auto State = std::make_shared<Entries>();
+    GuestClock::StartThread("the thread of DriverEntry", [State, Loaded = Drivers::All()] {
         if (!Loaded.empty()) {
             Logger::MarkThreadStart("DriverEntry");
             Events::SetThread(ProcessTable::List().front().Tid); // the System thread
             for (auto D : Loaded) DriverLoader::RunEntry(*D);
             Logger::MarkThreadEnd("DriverEntry");
         }
-        *Entered = true;
-    }).detach();
+        State->Next.emplace("the start of the scenario");
+        State->Returned = true;
+    });
 
     Summary::Result Result;
     bool Started = false;
     for (int LastReport = 0;;) {
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
-        if (*Entered && !Started) {
+        if (State->Returned && !Started) {
             Scenario::Start(std::exchange(Scenario, {}), Options.ClientCommand, Summary::DriverEntryJson(Drivers::First()));
             // On a thread of its own, as it waits for the driver's callbacks.
             if (!Options.Programs.empty()) {
                 StartingPrograms++;
-                std::thread([] {
+                GuestClock::StartThread("the start of the programs", [] {
                     for (auto Program : User::Processes()) User::Start(*Program);
                     StartingPrograms--;
-                }).detach();
+                });
             }
+            State->Next.reset();
             Started = true;
         }
         auto Threads = UnicornThread::Count();
-        bool Active = !*Entered || StartingPrograms || Threads.Running || TimerManager::PendingDpcs() || !Scenario::Finished() || Apcs::Delivering();
+        bool Active =
+            !State->Returned || StartingPrograms || Threads.Running || TimerManager::PendingDpcs() || !Scenario::Finished() || Apcs::Delivering();
         // After that, as a program that ends in between was active.
         if (Started && !Options.Programs.empty() && !StartingPrograms && User::AllEnded()) {
             Result.End = "exit";
@@ -218,7 +226,7 @@ static Summary::Result RunGuest(const Options& Options, std::vector<Scenario::St
             Result.End = "idle";
             break;
         }
-        auto Running = " with " + std::to_string(Threads.Running) + " threads running" + (*Entered ? "" : ", DriverEntry did not return");
+        auto Running = " with " + std::to_string(Threads.Running) + " threads running" + (State->Returned ? "" : ", DriverEntry did not return");
         if (int Signal = StopSignal) {
             Problems::Add("interrupted", "the run was ended by signal " + std::to_string(Signal) + Running);
             Result.End = "interrupted";

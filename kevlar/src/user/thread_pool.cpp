@@ -92,8 +92,8 @@ bool IsAlone(Pool& All) {
 std::optional<Call> Next(Pool& All) {
     auto HasToEnd = [&] { return User::IsEnding() || UnicornEmu::IsLeaving() || IsAlone(All); };
     std::unique_lock Leader(All.Leading, std::defer_lock);
-    while (!Leader.try_lock_for(std::chrono::milliseconds(2)))
-        if (HasToEnd()) return std::nullopt;
+    GuestClock::WaitUntil(GuestClock::kForever, [&](DWORD Ms) { return Leader.try_lock_for(std::chrono::milliseconds(Ms)) || HasToEnd(); });
+    if (!Leader) return std::nullopt;
     while (!HasToEnd()) {
         std::vector<std::pair<uint64_t, HANDLE>> Waits;
         int64_t First = GuestClock::kForever;

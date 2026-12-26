@@ -525,7 +525,7 @@ void RunAt(const Scenario::Step& Step, int64_t Deadline, const char* Source) {
         .Add("step", Json::String(Words));
     auto Name = "line " + std::to_string(Step.Line) + ": " + Words;
     {
-        std::lock_guard Guard(StepLock);
+        auto Guard = GuestClock::Acquire(StepLock);
         Coverage::OriginScope Origin(Coverage::AddOrigin(std::string(Source) + " " + Name));
         RunStep(Step, Outcome);
     }
@@ -579,7 +579,11 @@ void RunClient(int FromClient) {
     FILE* Input = fdopen(FromClient, "r");
     char* Buffer = nullptr;
     size_t Capacity = 0;
-    for (int Number = 1; Input && getline(&Buffer, &Capacity, Input) > 0; Number++) {
+    auto Read = [&] {
+        GuestClock::Listening Listening;
+        return Input && getline(&Buffer, &Capacity, Input) > 0;
+    };
+    for (int Number = 1; Read(); Number++) {
         std::string Text = Buffer;
         auto First = Text.find_first_not_of(" \t\r\n");
         if (First == std::string::npos || Text[First] == '#') continue;
@@ -713,7 +717,7 @@ void Scenario::Start(std::vector<Step> Steps, const std::string& Command, const 
             Logger::Log("{CYN}[client] started: %s{RESET}\n", Client.c_str());
             Tell(ClientEvent("driver_entry", DriverEntry));
             ClientDone = false;
-            std::thread(RunClient, FromClient).detach();
+            GuestClock::StartThread("the client", [FromClient] { RunClient(FromClient); });
         } else {
             std::string Why = strerror(errno);
             Logger::Log("{RED}[client] cannot start %s: %s{RESET}\n", Client.c_str(), Why.c_str());
@@ -723,7 +727,7 @@ void Scenario::Start(std::vector<Step> Steps, const std::string& Command, const 
     if (Steps.empty()) return;
     StepsLeft = Steps.size();
     Done = false;
-    std::thread(Run, std::move(Steps)).detach();
+    GuestClock::StartThread("the scenario", [Steps = std::move(Steps)] { Run(Steps); });
 }
 
 bool Scenario::Finished() { return Done && ClientDone; }

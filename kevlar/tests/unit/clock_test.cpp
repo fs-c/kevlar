@@ -1,11 +1,15 @@
 // The guest's clock: time from instructions, timeouts, skipping idle time.
+#include "base/problems.h"
 #include "engine/clock.h"
 #include "env/kuser_shared_data.h"
 #include "test_util.h"
 
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <future>
+#include <memory>
 #include <set>
 #include <thread>
 #include <vector>
@@ -31,6 +35,30 @@ LARGE_INTEGER Timeout(int64_t Value) {
     LARGE_INTEGER Result;
     Result.QuadPart = Value;
     return Result;
+}
+
+constexpr int64_t kSecond = 10'000'000;
+
+// The clock runs as long as the object exists.
+struct RunningClock {
+    explicit RunningClock(std::chrono::milliseconds LongestWork = std::chrono::seconds(5)) {
+        GuestClock::Initialize();
+        GuestClock::Start(SharedData, ReferencePage, LongestWork);
+    }
+    ~RunningClock() { GuestClock::Stop(); }
+    alignas(8) static inline uint8_t SharedData[0x1000], ReferencePage[0x1000];
+};
+
+// Waits for Flag on a thread of the guest. Whether it was set before the timeout.
+std::future<bool> WaitFor(const std::atomic<bool>& Flag, int64_t Ticks) {
+    auto Result = std::make_shared<std::promise<bool>>();
+    GuestClock::StartThread("a thread that waits", [&Flag, Result, Deadline = GuestClock::InterruptTime() + Ticks] {
+        Result->set_value(GuestClock::WaitUntil(Deadline, [&](DWORD Ms) {
+            Sleep(Ms);
+            return Flag.load();
+        }));
+    });
+    return Result->get_future();
 }
 
 uint64_t ReadSystemTime(const uint8_t* Page, uint32_t Offset) {
@@ -134,6 +162,57 @@ TEST(GuestClock, IdleTimeIsSkipped) {
     uint64_t Tsc = GuestClock::Tsc();
     int64_t FromPage = (int64_t)(((unsigned __int128)Tsc * Scale) >> 64);
     EXPECT_LE(std::llabs(FromPage - (int64_t)(Tsc / kCyclesPer100ns)), 1);
+}
+
+// The scheduler of the host can leave any thread aside for that long.
+TEST(GuestClock, NoTimeIsSkippedWhileAThreadIsLate) {
+    RunningClock Clock;
+    int64_t Start = GuestClock::InterruptTime();
+    static std::atomic<bool> Set = false;
+    GuestClock::StartThread("a late thread", [] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        Set = true;
+    });
+    EXPECT_TRUE(WaitFor(Set, kSecond).get());
+    EXPECT_LT(GuestClock::InterruptTime() - Start, kSecond);
+}
+
+TEST(GuestClock, NoTimeIsSkippedWhileAThreadIsBeingCreated) {
+    RunningClock Clock;
+    static std::atomic<bool> Set = false;
+    std::future<bool> Result;
+    {
+        GuestClock::Working Creating("a thread to come");
+        Result = WaitFor(Set, kSecond);
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        Set = true;
+    }
+    EXPECT_TRUE(Result.get());
+}
+
+TEST(GuestClock, NobodyWaitsForRealTimeToSkip) {
+    RunningClock Clock;
+    auto RealStart = std::chrono::steady_clock::now();
+    static std::atomic<bool> Never = false;
+    constexpr int kSleeps = 500;
+    for (int I = 0; I < kSleeps; I++) EXPECT_FALSE(WaitFor(Never, kSecond).get());
+    EXPECT_LT(std::chrono::steady_clock::now() - RealStart, std::chrono::milliseconds(5) * kSleeps);
+}
+
+TEST(GuestClock, ReportsAThreadThatBlocksWithoutTheClock) {
+    RunningClock Clock(std::chrono::milliseconds(50));
+    static std::atomic<bool> Never = false, Go = false;
+    static std::atomic<const char*> Handler = "KeSomething";
+    std::promise<void> Ended;
+    GuestClock::StartThread("a thread that blocks", [&] {
+        GuestClock::NameHandlerBy(Handler);
+        while (!Go) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        Ended.set_value();
+    });
+    EXPECT_FALSE(WaitFor(Never, kSecond).get()); // the others go on
+    EXPECT_NE(Problems::Json().find("a thread that blocks in KeSomething blocks without the clock"), std::string::npos) << Problems::Json();
+    Go = true;
+    Ended.get_future().get();
 }
 
 TEST(GuestClock, CpuidCostsVary) {

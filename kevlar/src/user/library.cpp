@@ -290,7 +290,6 @@ static uint64_t SlotWithoutDll(const std::string& Dll, const std::string& Name) 
 }
 
 User::Export User::BindImport(const Library& Importer, const std::string& Dll, const std::string& Name) {
-    GuestClock::Working Loading; // reading DLLs can take longer than other threads wait
     std::lock_guard Guard(Lock);
     auto Found = FindInDll(Importer, Dll, Name, 0);
     return Found.In ? Found : User::Export{ SlotWithoutDll(Dll, Name) };

@@ -1,4 +1,5 @@
 // Push lock wake-ups and handle table enumeration.
+#include "engine/clock.h"
 #include "kernel/ke/ke_event.h"
 #include "kernel/handlers.h"
 #include "kernel/ke/ke_misc.h"
@@ -141,11 +142,11 @@ static BOOLEAN h_ExEnumHandleTable(PVOID HandleTable, PVOID EnumHandleProcedure,
         auto Host = Entry ? (uint64_t*)UnicornMem::UcToHost(Entry) : nullptr;
         if (!Host) break;
         std::atomic_ref<uint64_t> Lock(*Host);
-        uint64_t Old = Lock.load();
-        while (Old && !((Old & 1) && Lock.compare_exchange_weak(Old, Old - 1))) {
-            _mm_pause(); // locked by someone else
+        uint64_t Old = 0;
+        GuestClock::SpinUntil([&] { // until nobody else has it locked
             Old = Lock.load();
-        }
+            return !Old || ((Old & 1) && Lock.compare_exchange_strong(Old, Old - 1));
+        });
         if (!Old) continue; // free
         Found = (UnicornEmu::CallGuest((uint64_t)EnumHandleProcedure, { (uint64_t)HandleTable, Entry, Value, (uint64_t)EnumParameter }) & 0xFF) != 0;
         if (Found && Handle)

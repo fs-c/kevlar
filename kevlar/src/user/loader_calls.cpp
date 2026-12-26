@@ -1,5 +1,6 @@
 // What Windows' loader does for threads around their routines: it gives them static thread variables, and tells the DLLs that
 // run their own code, TLS callbacks and the callbacks of FLS slots that threads and the process start and end.
+#include "engine/clock.h"
 #include "engine/engine.h"
 #include "engine/gaps.h"
 #include "engine/threading.h"
@@ -163,7 +164,7 @@ void User::AddTlsBlocks(ThreadContext& Thread) {
 }
 
 const Library* User::InitializeLibraries(Process& P) {
-    std::lock_guard Telling(P.TellLock);
+    auto Telling = GuestClock::Acquire(P.TellLock);
     std::vector<const Library*> New;
     {
         std::unique_lock Guard(P.ModuleLock);
@@ -183,7 +184,7 @@ void User::ProgramStarts(Process& P) { CallTlsCallbacks(*P.Program, kProcessAtta
 
 void User::ThreadStarts() {
     auto& P = *Current();
-    std::lock_guard Telling(P.TellLock);
+    auto Telling = GuestClock::Acquire(P.TellLock);
     for (auto L : Initialized(P, true)) Tell(*L, kThreadAttach);
     CallTlsCallbacks(*P.Program, kThreadAttach);
 }
@@ -191,7 +192,7 @@ void User::ThreadStarts() {
 void User::ThreadLeaves() {
     auto& P = *Current();
     if (P.LiveThreads <= 1) return ProcessLeaves();
-    std::lock_guard Telling(P.TellLock);
+    auto Telling = GuestClock::Acquire(P.TellLock);
     EndValues(~0ULL, UnicornThread::GetCurrent()->ThreadId);
     auto Told = Initialized(P, true);
     for (auto L = Told.rbegin(); L != Told.rend(); ++L) Tell(**L, kThreadDetach);

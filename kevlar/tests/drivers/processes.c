@@ -2,8 +2,6 @@
 // reads and writes both, in every way that drivers have: attached, by copying, with handles, and through MDLs.
 #include "ddk.h"
 
-__declspec(dllimport) NTSTATUS KeDelayExecutionThread(char, BOOLEAN, LONG64*);
-
 #define IOCTL_REGISTER 0x222003
 #define IOCTL_INSPECT 0x222006
 #define IOCTL_LATER 0x222008
@@ -243,8 +241,7 @@ static NTSTATUS Dispatch(PVOID device, PVOID irp) {
 
 static void OnProcess(PVOID process, HANDLE id, UCHAR* info) {
     if (info) return;
-    LONG64 moment = -10000;
-    for (int i = 0; i < 10; i++) KeDelayExecutionThread(0, 0, &moment); // the run waits for this, too
+    for (volatile int i = 0; i < 10000000; i++) {} // the run waits for this, too
     DbgPrint("processes: a process ends with %d\n", PsGetProcessExitStatus(process));
 }
 

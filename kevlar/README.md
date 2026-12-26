@@ -388,7 +388,9 @@ A name can have one handler: KEVLAR stops at the start if there are two. A new f
 declared in `src/kernel/handlers.h` and called in `src/kernel/handlers.cpp`.
 
 Handlers run on the guest thread that made the call. `UnicornEmu::CallGuest()` calls back into
-the driver and `UnicornEmu::RaiseFromHandler()` raises an exception in it.
+the driver and `UnicornEmu::RaiseFromHandler()` raises an exception in it. One that has to
+wait does so with `GuestClock::WaitUntil()`. Otherwise time stands still for everybody, until
+KEVLAR lists it as a problem (`blocks without the clock`).
 
 The sources are compiled with `-fshort-wchar`, as `wchar_t` has two bytes on Windows. The C
 library's wide character functions do not work with that; `src/win32` has replacements.
@@ -483,5 +485,7 @@ and the timeouts of waits and timers all derive from that count, so they agree w
 and with the amount of code that ran, however slowly it was emulated. A timing check sees a
 fast machine.
 
-When no guest thread runs, because all wait, time skips to the next timeout. A driver that
-sleeps for a minute does so in a few milliseconds.
+When all guest threads wait, time skips to the next timeout, so sleeping takes no real time (in
+an endless loop, 10 ms from the 1000th time on). A thread that only gets no processor of the
+host does not count as waiting: how busy the host is makes no difference to the guest. A client
+(`--client`) is outside: once the guest did nothing for 10 ms, time also skips while it thinks.

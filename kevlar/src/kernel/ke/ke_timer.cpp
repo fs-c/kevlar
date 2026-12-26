@@ -26,7 +26,6 @@ struct ArmedTimer {
 };
 
 static void FireTimer(const ArmedTimer& Info) {
-    GuestClock::Working Working; // the DPC runs before a longer wait for it can expire
     if (auto HostTimer = (_KTIMER*)UnicornMem::UcToHost((uint64_t)Info.Timer)) HostTimer->Header.SignalState = 1;
     if (auto Handle = HandleManager::GetHandle((uintptr_t)Info.Timer)) SetEvent((HANDLE)Handle);
     auto HostDpc = (_KDPC*)UnicornMem::UcToHost((uint64_t)Info.Dpc);
@@ -43,26 +42,24 @@ static bool IsCurrent(const ArmedTimer& Info) {
     return It != ArmedTimers.end() && It->second == Info.Generation;
 }
 
-static DWORD WINAPI RunTimer(LPVOID Param) {
-    std::unique_ptr<ArmedTimer> Info((ArmedTimer*)Param);
-    Coverage::SetCurrentOrigin(Info->Origin);
-    for (int64_t Due = Info->Due;; Due += Info->Period) {
+static void RunTimer(const ArmedTimer& Info) {
+    Coverage::SetCurrentOrigin(Info.Origin);
+    for (int64_t Due = Info.Due;; Due += Info.Period) {
         bool Cancelled = GuestClock::WaitUntil(Due, [&](DWORD Ms) {
             if (Ms) Sleep(Ms);
-            return !IsCurrent(*Info);
+            return !IsCurrent(Info);
         });
         {
             std::lock_guard Guard(TimerLock);
-            auto It = ArmedTimers.find(Info->Timer);
-            Cancelled = It == ArmedTimers.end() || It->second != Info->Generation;
-            if (!Cancelled && !Info->Period) ArmedTimers.erase(It);
+            auto It = ArmedTimers.find(Info.Timer);
+            Cancelled = It == ArmedTimers.end() || It->second != Info.Generation;
+            if (!Cancelled && !Info.Period) ArmedTimers.erase(It);
         }
         if (Cancelled) break;
-        FireTimer(*Info);
-        if (!Info->Period) break;
+        FireTimer(Info);
+        if (!Info.Period) break;
     }
-    if (Info->Dpc) PendingDpcCount--;
-    return 0;
+    if (Info.Dpc) PendingDpcCount--;
 }
 
 static BOOLEAN h_KeCancelTimer(_KTIMER* Timer) {
@@ -92,19 +89,18 @@ static BOOLEAN h_KeSetTimerEx(_KTIMER* Timer, LARGE_INTEGER DueTime, LONG Period
     HostTimer->Header.SignalState = 0;
     if (auto Handle = HandleManager::GetHandle((uintptr_t)Timer)) ResetEvent((HANDLE)Handle);
 
-    auto Info =
-        new ArmedTimer{ Timer, Dpc, 0, GuestClock::Deadline(&DueTime), Period > 0 ? Period * 10000LL : 0, Coverage::CurrentOrigin() }; // Period in ms
+    ArmedTimer Info{ Timer, Dpc, 0, GuestClock::Deadline(&DueTime), Period > 0 ? Period * 10000LL : 0, Coverage::CurrentOrigin() }; // Period in ms
     bool WasArmed;
     {
         std::lock_guard Guard(TimerLock);
-        Info->Generation = NextGeneration++;
+        Info.Generation = NextGeneration++;
         WasArmed = ArmedTimers.count(Timer) != 0;
-        ArmedTimers[Timer] = Info->Generation;
+        ArmedTimers[Timer] = Info.Generation;
     }
     if (Dpc) PendingDpcCount++;
     Logger::Log("{CYN}\tKeSetTimer: timer=%p dpc=%p due in %lldms period=%ldms{RESET}\n", Timer, Dpc,
-        (long long)((Info->Due - GuestClock::InterruptTime()) / 10000), (long)std::max<LONG>(Period, 0));
-    CloseHandle(CreateThread(nullptr, 0, RunTimer, Info, 0, nullptr));
+        (long long)((Info.Due - GuestClock::InterruptTime()) / 10000), (long)std::max<LONG>(Period, 0));
+    GuestClock::StartThread("a timer", [Info] { RunTimer(Info); });
     return WasArmed;
 }
 

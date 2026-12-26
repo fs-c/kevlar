@@ -139,9 +139,8 @@ static void CollectNew(const Library* L, const std::vector<const Library*>& Load
 // The DLL, which is in the process afterwards. Why is only for null.
 static const Library* MapModule(Process& P, const std::string& Name, NTSTATUS& Why) {
     Why = STATUS_DLL_NOT_FOUND;
-    std::lock_guard Guard(P.LoadLock);
+    auto Guard = GuestClock::Acquire(P.LoadLock);
     if (auto Loaded = User::FindModule(Name)) return Loaded;
-    std::optional<GuestClock::Working> Loading(std::in_place); // can take longer than other threads wait
     const Library* L = nullptr;
     if (Name.find_first_of("\\/") != std::string::npos) {
         auto NtPath = User::NtPathOf(Widen(Name));
@@ -155,19 +154,16 @@ static const Library* MapModule(Process& P, const std::string& Name, NTSTATUS& W
     User::ImageFiles Files;
     std::vector<const Library*> New;
     CollectNew(L, User::Modules(), New);
-    Loading.reset(); // drivers can wait for other threads here
     for (auto Other : New) {
         NTSTATUS Status = User::IsKnownDll(*Other) ? STATUS_SUCCESS : Files.Open(Other->GuestPath);
         if (Status >= 0) continue;
         Why = Status;
         return nullptr;
     }
-    Loading.emplace();
     size_t Known = User::Modules().size();
     if (!Map(P, L)) return nullptr;
     auto All = User::Modules();
     for (size_t I = Known; I < All.size(); I++) AddLoaderEntry(P, *All[I]);
-    Loading.reset();
     for (size_t I = Known; I < All.size(); I++) AnnounceImage(P, *All[I]);
     return L;
 }
@@ -464,7 +460,10 @@ bool User::AllEnded() {
         if (W.TooLong) continue;
         W.TooLong = Clock::now() - W.Since > std::chrono::seconds(10);
         if (W.TooLong) Logger::Log("{YEL}The threads of %s do not end{RESET}\n", P->Program->Name.c_str());
-        else if (!P->Ended) End(*P, P->ExitCode);
+        else if (!P->Ended) {
+            GuestClock::Working Working("the end of " + P->Program->Name);
+            End(*P, P->ExitCode);
+        }
         Result &= W.TooLong;
     }
     return Result;

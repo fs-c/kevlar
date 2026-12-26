@@ -1,5 +1,6 @@
 // Executive synchronization: fast mutexes, resources, push locks, spin locks and rundown protection.
 #include "kernel/handlers.h"
+#include "engine/clock.h"
 #include "engine/gaps.h"
 #include "kernel/ke/ke_misc.h"
 
@@ -15,8 +16,16 @@ static HANDLE FastMutexHandle(PFAST_MUTEX FastMutex) {
 }
 
 static void h_ExAcquireFastMutexUnsafe(PFAST_MUTEX FastMutex) {
-    while (WaitForSingleObject(FastMutexHandle(FastMutex), 30000) == WAIT_TIMEOUT)
+    using Clock = std::chrono::steady_clock;
+    constexpr auto kReportInterval = std::chrono::seconds(30);
+    auto NextReport = Clock::now() + kReportInterval;
+    GuestClock::WaitUntil(GuestClock::kForever, [&](DWORD Ms) {
+        if (WaitForSingleObject(FastMutexHandle(FastMutex), Ms) != WAIT_TIMEOUT) return true;
+        if (Clock::now() < NextReport) return false;
+        NextReport += kReportInterval;
         Logger::Log("{YEL}\tExAcquireFastMutex: still waiting for %p{RESET}\n", FastMutex);
+        return false;
+    });
     if (auto Host = UcPtr(FastMutex)) {
         Host->Owner = (_KTHREAD*)h_KeGetCurrentThread(); // as the guest sees it
         Host->Count--;
@@ -51,7 +60,7 @@ static void h_ExInitializePushLock(volatile uint64_t* PushLock) {
 
 static void h_ExAcquirePushLockExclusiveEx(volatile uint64_t* PushLock, uint32_t /*Flags*/) {
     auto HostLock = (volatile LONG64*)UcPtr((uint64_t*)PushLock);
-    while (_InterlockedCompareExchange64(HostLock, 1, 0) != 0) _mm_pause();
+    GuestClock::SpinUntil([&] { return _InterlockedCompareExchange64(HostLock, 1, 0) == 0; });
 }
 
 static void h_ExReleasePushLockExclusiveEx(volatile uint64_t* PushLock, uint32_t /*Flags*/) {
@@ -61,7 +70,7 @@ static void h_ExReleasePushLockExclusiveEx(volatile uint64_t* PushLock, uint32_t
 
 static void h_ExAcquireSpinLockExclusiveAtDpcLevel(volatile LONG* SpinLock) {
     volatile LONG* HostLock = UcPtr(SpinLock);
-    while (_InterlockedCompareExchange(HostLock, 1, 0) != 0) _mm_pause();
+    GuestClock::SpinUntil([&] { return _InterlockedCompareExchange(HostLock, 1, 0) == 0; });
 }
 
 static void h_ExReleaseSpinLockExclusiveFromDpcLevel(volatile LONG* SpinLock) {
@@ -110,21 +119,22 @@ static std::optional<std::atomic_ref<uint32_t>> SpinLockOf(EX_SPIN_LOCK* SpinLoc
 static uint64_t h_ExAcquireSpinLockExclusive(EX_SPIN_LOCK* SpinLock) {
     auto Lock = SpinLockOf(SpinLock);
     if (!Lock) return 0;
-    while (Lock->fetch_or(kSpinLockExclusive) & kSpinLockExclusive) _mm_pause();
-    while ((Lock->load() & ~kSpinLockWaiting) != kSpinLockExclusive) {
+    GuestClock::SpinUntil([&] { return !(Lock->fetch_or(kSpinLockExclusive) & kSpinLockExclusive); });
+    GuestClock::SpinUntil([&] {
+        if ((Lock->load() & ~kSpinLockWaiting) == kSpinLockExclusive) return true;
         Lock->fetch_or(kSpinLockWaiting);
-        _mm_pause();
-    }
+        return false;
+    });
     return 0;
 }
 
 static uint64_t h_ExAcquireSpinLockShared(EX_SPIN_LOCK* SpinLock) {
     auto Lock = SpinLockOf(SpinLock);
     if (!Lock) return 0;
-    for (uint32_t Old = Lock->load();; Old = Lock->load()) {
-        if (!(Old & kSpinLockExclusive) && Lock->compare_exchange_weak(Old, (Old + 1) & ~kSpinLockWaiting)) break;
-        _mm_pause();
-    }
+    GuestClock::SpinUntil([&] {
+        uint32_t Old = Lock->load();
+        return !(Old & kSpinLockExclusive) && Lock->compare_exchange_strong(Old, (Old + 1) & ~kSpinLockWaiting);
+    });
     return 0;
 }
 
@@ -198,7 +208,7 @@ static void h_ExWaitForRundownProtectionRelease(_EX_RUNDOWN_REF* RunRef) {
         Cur = Prev;
     }
 
-    while ((*Count & ~1LL) != 0) _mm_pause();
+    GuestClock::SpinUntil([&] { return (*Count & ~1LL) == 0; });
 }
 
 void Kernel::RegisterExSync() {

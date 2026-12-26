@@ -130,28 +130,23 @@ int StartProgram(const std::wstring& Name) {
         return User::Fail(2, 0);
     }
     Logger::Log("{CYN}\tThe service %ls starts: %ls{RESET}\n", Name.c_str(), Line.c_str());
-    User::Process* New;
-    {
-        GuestClock::Working Loading;
-        New = User::Create({ .Program = File, .GuestPath = Narrow(std::wstring_view(Path)) },
-            { .ParentPid = UnicornMem::kSystemSpace, .CommandLine = Line, .Directory = L"C:\\Windows\\System32\\" });
-    }
+    auto New = User::Create({ .Program = File, .GuestPath = Narrow(std::wstring_view(Path)) },
+        { .ParentPid = UnicornMem::kSystemSpace, .CommandLine = Line, .Directory = L"C:\\Windows\\System32\\" });
     if (!New) return User::Fail(193, 0);
     {
         std::lock_guard Guard(HostedLock);
         Starting[New] = Name;
     }
     if (!User::Start(*New)) return User::Fail(User::ErrorOf((NTSTATUS)New->ExitCode.load()), 0);
-    auto Deadline = GuestClock::InterruptTime() + 30 * 10000000LL;
-    while (KeepWaiting()) {
-        {
-            std::lock_guard Guard(HostedLock);
-            if (auto It = HostedServices.find(Lower(Name)); It != HostedServices.end() && It->second.In == New) return 1;
-        }
-        if (New->Ended || GuestClock::InterruptTime() > Deadline) break;
-        Sleep(1);
-    }
-    return User::Fail(1053, 0); // ERROR_SERVICE_REQUEST_TIMEOUT
+    bool Runs = false;
+    GuestClock::WaitUntil(GuestClock::InterruptTime() + 30 * 10000000LL, [&](DWORD Ms) {
+        if (Ms) Sleep(Ms);
+        std::lock_guard Guard(HostedLock);
+        auto It = HostedServices.find(Lower(Name));
+        Runs = It != HostedServices.end() && It->second.In == New;
+        return Runs || New->Ended || !KeepWaiting();
+    });
+    return Runs ? 1 : User::Fail(1053, 0); // ERROR_SERVICE_REQUEST_TIMEOUT
 }
 
 int Start(HANDLE Handle) {
@@ -190,12 +185,13 @@ int ControlProgram(const std::wstring& Name, uint32_t Control) {
     if (Control == 1 && !(Service->Status[2] & 1)) return User::Fail(1052, 0); // it does not accept SERVICE_CONTROL_STOP
     Service->Controls.push_back(Control);
     uint32_t Number = ++Service->Sent;
-    while (Service && Service->Handled < Number && KeepWaiting()) {
-        Guard.unlock();
-        Sleep(1);
-        Guard.lock();
+    Guard.unlock();
+    GuestClock::WaitUntil(GuestClock::kForever, [&](DWORD Ms) {
+        if (Ms) Sleep(Ms);
+        std::lock_guard Guard(HostedLock);
         Service = Find(); // it may be deleted by now
-    }
+        return !Service || Service->Handled >= Number || !KeepWaiting();
+    });
     return 1;
 }
 
@@ -256,26 +252,30 @@ template <typename Char> int RunDispatcher(const uint64_t* Table) {
         if (Mine.size() == 1 && !Asked.empty()) break;
     }
     if (Mine.empty()) return User::Fail(13, 0);
-    for (bool Running = true; Running && KeepWaiting();) {
-        Running = false;
-        for (auto& Name : Mine) {
-            Hosted Service;
-            {
-                std::lock_guard Guard(HostedLock);
-                auto& Known = HostedServices[Name];
-                Service = Known;
-                if (!Known.Controls.empty()) Known.Controls.pop_front();
-            }
-            Running |= Service.Status[1] != kStopped;
-            if (Service.Controls.empty()) continue;
-            uint32_t Code = Service.Controls.front();
-            if (Service.Extended) UnicornEmu::CallGuest(Service.Handler, { Code, 0, 0, Service.Context });
-            else if (Service.Handler) UnicornEmu::CallGuest(Service.Handler, { Code, 0, 0, 0 });
+    while (KeepWaiting()) {
+        std::wstring Name; // of a service with a control for its handler
+        GuestClock::WaitUntil(GuestClock::kForever, [&](DWORD Ms) {
+            if (Ms) Sleep(Ms);
             std::lock_guard Guard(HostedLock);
-            HostedServices[Name].Handled++;
-            Running = true;
+            bool Running = false;
+            for (auto& Each : Mine) {
+                if (!HostedServices[Each].Controls.empty()) Name = Each;
+                Running |= HostedServices[Each].Status[1] != kStopped;
+            }
+            return !Name.empty() || !Running || !KeepWaiting();
+        });
+        if (Name.empty()) break;
+        Hosted Service;
+        {
+            std::lock_guard Guard(HostedLock);
+            Service = HostedServices[Name];
+            HostedServices[Name].Controls.pop_front();
         }
-        if (Running) Sleep(2);
+        uint32_t Code = Service.Controls.front();
+        if (Service.Extended) UnicornEmu::CallGuest(Service.Handler, { Code, 0, 0, Service.Context });
+        else if (Service.Handler) UnicornEmu::CallGuest(Service.Handler, { Code, 0, 0, 0 });
+        std::lock_guard Guard(HostedLock);
+        HostedServices[Name].Handled++;
     }
     return 1;
 }
