@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 from support import function
 
-from deobf import store
+from deobf import cli, store
 
 PACKAGE = Path(store.__file__).parent
 
@@ -139,10 +139,27 @@ def test_work_goes_on_without_a_cache(tmp_path, monkeypatch, capsys):
     for _ in range(2):
         store.save("callees", "a", 1)
         assert store.load("callees", "a") is None and store.result("callees", ("a",), lambda: 2) == 2
-    assert capsys.readouterr().err.count("cannot be used, so nothing is kept") == 1
+    assert capsys.readouterr().err.count("is damaged, so nothing is kept") == 1
     monkeypatch.setitem(store.USED, "failed", False)
     monkeypatch.setenv("DEOBF_CACHE", str(tmp_path / "broken" / store.FILE))  # which is a file
     assert store.load("callees", "a") is None and "cannot be used" in capsys.readouterr().err
+
+
+def test_a_damaged_cache_is_cleared(tmp_path, monkeypatch, capsys):
+    """It ended the command that clears it with a traceback, and all that said something of it with advice that did not help."""
+    path = tmp_path / "cache" / store.FILE
+    for damage in lambda data: data[:4096] + b"\xff" * (len(data) - 4096), lambda data: b"not a database" * 100:
+        for number in range(100):
+            store.save("callees", str(number), number)
+        store.shrink(store.database())
+        store.OPEN.pop("connection").close()
+        store.OPEN.clear()
+        path.write_bytes(damage(path.read_bytes()))
+        for arguments, code in ([], cli.BAD_INPUT), (["clear", "callees"], cli.BAD_INPUT), (["clear"], cli.DONE), ([], cli.DONE):
+            monkeypatch.setitem(store.USED, "failed", False)
+            assert store.main(arguments) == code and ("`cache clear` starts a new one" in capsys.readouterr().err) == (arguments != [] or code != cli.DONE)
+        store.save("callees", "a", 1)
+        assert store.load("callees", "a") == 1
 
 
 def test_no_cache(monkeypatch):

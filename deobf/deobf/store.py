@@ -112,8 +112,9 @@ def connect(path):
 def fails(error):
     """The work goes on without the cache, but says so: it takes longer."""
     if not USED["failed"]:
-        print(f"the cache in {directory()} cannot be used, so nothing is kept: {error}", file=sys.stderr)
-    USED["failed"] = True
+        damaged = type(error) is sqlite3.DatabaseError  # the others are of classes of their own
+        print(f"the cache in {directory()} {'is damaged' if damaged else 'cannot be used'}, so nothing is kept: {error}" + (" (`cache clear` starts a new one)" if damaged else ""), file=sys.stderr)
+    USED["failed"] = error
 
 
 # Keys.
@@ -275,14 +276,32 @@ def main(argv=None):
     parser.add_argument("action", nargs="?", choices=["clear"], help="remove what is there")
     parser.add_argument("stage", nargs="?", choices=list(STAGES), help="remove only what is there of this")
     args = parser.parse_args(argv)
-    if (connection := database()) is None:
-        if args.action:
-            print(f"if it is broken, remove {directory() / FILE}* while no deobf runs", file=sys.stderr)
-        return cli.BAD_INPUT
-    if args.action:  # not by removing the file, which others may be using
-        connection.execute("DELETE FROM entries WHERE stage = ?1 OR ?1 IS NULL", (args.stage,))
-        shrink(connection)
+    try:
+        if (connection := database()) is not None:
+            return clear(connection, args.stage) if args.action else show(connection)
+    except sqlite3.Error as error:
+        fails(error)
+    if args.action and not args.stage and type(USED["failed"]) is sqlite3.DatabaseError:
+        if OPEN:
+            OPEN["connection"].close()
+            OPEN.clear()
+        for path in directory().glob(f"{FILE}*"):
+            path.unlink()
+        print(f"{directory() / FILE} is removed", file=sys.stderr)
         return cli.DONE
+    return cli.BAD_INPUT
+
+
+def clear(connection, stage):
+    """Not by removing the file, which others may be using."""
+    connection.execute("DELETE FROM entries WHERE stage = ?1 OR ?1 IS NULL", (stage,))
+    shrink(connection)
+    if stage is None and (said := connection.execute("PRAGMA quick_check").fetchone()[0]) != "ok":
+        raise sqlite3.DatabaseError(said)
+    return cli.DONE
+
+
+def show(connection):
     print(f"{directory() / FILE}: {size(connection) / 1e6:.1f} MB, at most {LIMIT / 1e6:.0f}")
     for name, entries, given_up, length, seconds in connection.execute(
             "SELECT stage, count(*), count(budget), sum(length(value)), sum(seconds) FROM entries WHERE stage != 'code' GROUP BY stage ORDER BY 4 DESC"):
