@@ -415,8 +415,6 @@ NTSTATUS h_ZwClose(HANDLE Handle) {
     if (!Handle || GuestFile::Close(Handle)) return STATUS_SUCCESS;
     if (VirtualReg::IsHandle(Handle)) {
         VirtualReg::CloseKeyHandle(Handle);
-    } else if (SectionHandleManager::IsSectionHandle(Handle)) {
-        SectionHandleManager::FreeHandle(Handle);
     } else if (!HandleManager::GetHandle((uintptr_t)Handle)) {
         // Drivers have thread ids as handles of threads, and fixed ones of directories.
         constexpr uint64_t kLastStandardHandle = 0x30; // of the console

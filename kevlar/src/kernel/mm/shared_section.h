@@ -1,7 +1,6 @@
 #pragma once
-// Sections whose views show the same memory: those of programs, and those that drivers give a
-// name, so that programs and drivers can open each other's. Other sections of drivers are in
-// kernel/nt/nt_memory.cpp.
+// The sections of programs and drivers, whose views show the same memory. Programs and drivers can
+// open each other's by name.
 #include "kernel/handlers.h"
 
 #include <cstdint>

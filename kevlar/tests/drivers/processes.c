@@ -134,6 +134,20 @@ static ULONG Inspect(CLIENT* me, CLIENT* other) {
     size = 0;
     EXPECT(ZwFreeVirtualMemory(handle, &region, &size, 0x8000) == STATUS_SUCCESS);
     EXPECT(MmCopyVirtualMemory(other->Process, region, PsInitialSystemProcess, &value, 4, 0, &count) < 0);
+
+    // A section without a name, with a view in each of the two.
+    HANDLE section;
+    LONG64 length = 0x1000;
+    ULONG *here = 0, *there = 0;
+    EXPECT(ZwCreateSection(&section, 0xF001F, 0, &length, 4, 0x8000000 /* SEC_COMMIT */, 0) == STATUS_SUCCESS);
+    size = 0;
+    EXPECT(ZwMapViewOfSection(section, (HANDLE)-1, (PVOID*)&here, 0, 0, 0, &size, 2, 0, 4) == STATUS_SUCCESS && !((ULONG64)here >> 47));
+    EXPECT(ZwMapViewOfSection(section, handle, (PVOID*)&there, 0, 0, 0, &size, 2, 0, 4) == STATUS_SUCCESS && !((ULONG64)there >> 47));
+    *here = 0x4321;
+    EXPECT(MmCopyVirtualMemory(other->Process, there, PsInitialSystemProcess, &value, 4, 0, &count) == STATUS_SUCCESS && value == 0x4321);
+    EXPECT(ZwUnmapViewOfSection(handle, there) == STATUS_SUCCESS && ZwUnmapViewOfSection(handle, there) < 0 && *here == 0x4321);
+    EXPECT(MmCopyVirtualMemory(other->Process, there, PsInitialSystemProcess, &value, 4, 0, &count) < 0);
+    EXPECT(ZwUnmapViewOfSection((HANDLE)-1, here) == STATUS_SUCCESS && ZwClose(section) == STATUS_SUCCESS);
     EXPECT(ZwClose(handle) == STATUS_SUCCESS && ZwQueryInformationProcess(handle, 0, basic, sizeof(basic), 0) == STATUS_INVALID_HANDLE);
 
     // The other one's memory, locked while attached, at an address that stays valid.

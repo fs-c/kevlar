@@ -13,7 +13,7 @@ static constexpr uint32_t kInvalidHandle = 0xC0000008, kTypeMismatch = 0xC000002
 
 static std::shared_ptr<SharedSections::Section> SectionOf(HANDLE Handle, uint32_t& Status) {
     auto Object = User::FindObject(Handle);
-    Status = !Object ? kInvalidHandle : Object->Type != Object::Kind::Section ? kTypeMismatch : 0;
+    Status = !Object ? kInvalidHandle : !Object->Section ? kTypeMismatch : 0;
     return Status ? nullptr : Object->Section;
 }
 

@@ -9,79 +9,47 @@
 #include "kernel/ps/ps_process.h"
 #include "user/handlers.h"
 
-#include <algorithm>
-#include <map>
-#include <set>
+using Object = User::Object;
 
-static std::mutex SectionLock;
-static std::map<uint64_t, std::vector<uint8_t>> Sections;
-static std::set<uint64_t> PhysicalMemorySections;
-static uint64_t NextSectionHandle = 0xBEEF0004;
-static std::set<uint64_t> MappedViews;
-
-HANDLE SectionHandleManager::AllocateHandle(std::vector<uint8_t> Contents) {
-    std::lock_guard Guard(SectionLock);
-    uint64_t Handle = NextSectionHandle;
-    NextSectionHandle += 4;
-    Sections[Handle] = std::move(Contents);
-    return (HANDLE)Handle;
-}
-HANDLE SectionHandleManager::AllocatePhysicalMemoryHandle() {
-    auto Handle = AllocateHandle();
-    std::lock_guard Guard(SectionLock);
-    PhysicalMemorySections.insert((uint64_t)Handle);
-    return Handle;
-}
-bool SectionHandleManager::IsPhysicalMemory(HANDLE Handle) {
-    std::lock_guard Guard(SectionLock);
-    return PhysicalMemorySections.contains((uint64_t)Handle);
-}
-bool SectionHandleManager::IsSectionHandle(HANDLE Handle) {
-    std::lock_guard Guard(SectionLock);
-    return Sections.count((uint64_t)Handle) != 0;
-}
-std::vector<uint8_t> SectionHandleManager::GetContents(HANDLE Handle) {
-    std::lock_guard Guard(SectionLock);
-    auto It = Sections.find((uint64_t)Handle);
-    return It == Sections.end() ? std::vector<uint8_t>() : It->second;
-}
-void SectionHandleManager::FreeHandle(HANDLE Handle) {
-    std::lock_guard Guard(SectionLock);
-    Sections.erase((uint64_t)Handle);
-    PhysicalMemorySections.erase((uint64_t)Handle);
-}
-
-// Sections with a name are for programs and other drivers too.
+// Handles are for programs and other drivers too.
 static HANDLE HandleTo(std::shared_ptr<SharedSections::Section> Section) {
-    return User::AddKernelObject({ .Type = User::Object::Kind::Section, .Section = std::move(Section) });
+    return User::AddKernelObject({ .Type = Object::Kind::Section, .Section = std::move(Section) });
 }
 
-static std::shared_ptr<SharedSections::Section> SharedSectionOf(HANDLE Handle) {
+bool IsSectionHandle(HANDLE Handle) {
     auto Object = User::FindObject(Handle);
-    return Object ? Object->Section : nullptr;
-}
-
-static NTSTATUS CreateShared(PHANDLE Out, const std::wstring& Name, uint64_t Size, ULONG Protection, ULONG Attributes, HANDLE File) {
-    std::shared_ptr<SharedSections::Section> Section;
-    NTSTATUS Status = SharedSections::Create(
-        { .Name = User::ObjectName(Name), .File = File, .Size = Size, .Protection = Protection, .Attributes = Attributes }, Section);
-    *Out = Section ? HandleTo(std::move(Section)) : nullptr;
-    Logger::Log("{BLU}\tZwCreateSection: %ls, size=0x%llx file=%p -> %08x section=%p{RESET}\n", Name.c_str(), Size, File, Status, *Out);
-    return Status;
+    return Object && Object->Type == Object::Kind::Section;
 }
 
 // In the process of the handle, or at a kernel address if that runs no program.
-static NTSTATUS MapShared(
+static NTSTATUS Map(
     const std::shared_ptr<SharedSections::Section>& Section, HANDLE Process, uint64_t* Base, uint64_t Offset, uint64_t* ViewSize, ULONG Protection) {
-    uint64_t Pid = ProcessIdFromHandle(Process), Address = Base ? *Base : 0, Size = ViewSize ? *ViewSize : 0;
+    uint64_t Pid = ProcessIdFromHandle(Process), Wanted = Base ? *Base : 0, Address = Wanted, Size = ViewSize ? *ViewSize : 0;
     if (!Pid) return STATUS_INVALID_HANDLE;
     UnicornMem::InSpace Space(Pid);
     NTSTATUS Status = SharedSections::Map(Section, Address, Offset, Size, Protection);
-    Logger::Log(
-        "{BLU}\tZwMapViewOfSection: %ls into process %llu -> %08x, 0x%llx, size 0x%llx{RESET}\n", Section->Name.c_str(), Pid, Status, Address, Size);
+    Logger::Log("{BLU}\tZwMapViewOfSection: %ls into process %llu, offset 0x%llx -> %08x, 0x%llx, size 0x%llx{RESET}\n",
+        Section->Name.empty() ? L"(no name)" : Section->Name.c_str(), Pid, Offset, Status, Address, Size);
     if (Status != STATUS_SUCCESS) return Status;
+    if (!User::Find(Pid) && (Pid != UnicornMem::kSystemSpace || Wanted))
+        Gaps::Report(Gaps::Kind::Ignored, "processes and addresses of section views",
+            Gaps::Text("process %llu, address 0x%llx: every process has the view, at 0x%llx", Pid, Wanted, Address));
     if (Base) *Base = Address;
     if (ViewSize) *ViewSize = Size;
+    return STATUS_SUCCESS;
+}
+
+// Views of physical memory start at a page; the offset and size say what was mapped.
+static NTSTATUS MapPhysicalMemory(uint64_t* Base, LARGE_INTEGER* Offset, uint64_t* ViewSize) {
+    uint64_t Start = Offset ? Offset->QuadPart : 0;
+    uint64_t Size = PAGE_ALIGN_UP((Start & 0xFFF) + (ViewSize && *ViewSize ? *ViewSize : 0x1000));
+    Start &= ~0xFFFULL;
+    uint64_t View = PhysicalMemory::MapView(CurrentEngine(), Start, Size, "ZwMapViewOfSection(\\Device\\PhysicalMemory)");
+    if (!View) return STATUS_INVALID_PARAMETER;
+    if (Base) *Base = View;
+    if (ViewSize) *ViewSize = Size;
+    if (Offset) Offset->QuadPart = Start;
+    Logger::Log("{BLU}\tZwMapViewOfSection: physical memory 0x%llx size=0x%llx -> 0x%llx{RESET}\n", Start, Size, View);
     return STATUS_SUCCESS;
 }
 
@@ -94,28 +62,10 @@ NTSTATUS h_ZwOpenSection(PHANDLE SectionHandle, ACCESS_MASK /*DesiredAccess*/, O
         return STATUS_SUCCESS;
     }
     bool Found = _wcsicmp(Name.c_str(), L"\\Device\\PhysicalMemory") == 0;
-    if (auto HostHandle = UcPtr(SectionHandle)) *HostHandle = Found ? SectionHandleManager::AllocatePhysicalMemoryHandle() : nullptr;
+    if (auto HostHandle = UcPtr(SectionHandle)) *HostHandle = Found ? HandleTo(nullptr) : nullptr;
     NTSTATUS Status = Found ? STATUS_SUCCESS : STATUS_OBJECT_NAME_NOT_FOUND;
     Logger::Log("{CYN}\tZwOpenSection: %ls -> %08x{RESET}\n", Name.c_str(), Status);
     return Status;
-}
-
-static NTSTATUS ReadSectionContents(HANDLE FileHandle, bool AsImage, std::vector<uint8_t>& Contents) {
-    int64_t Size = 0, Start = 0;
-    if (!GetFileSizeEx(FileHandle, &Size)) return STATUS_INVALID_HANDLE;
-    int64_t Position = 0;
-    GetFilePosition(FileHandle, &Position);
-    Contents.resize(Size);
-    DWORD Read = 0;
-    bool Ok = ReadFile(FileHandle, Contents.data(), (DWORD)Size, &Read, &Start) && Read == Size;
-    SetFilePosition(FileHandle, Position); // mapping a file does not move its position
-    if (!Ok) return STATUS_ACCESS_DENIED;
-    if (AsImage) {
-        auto Image = PEFile::Parse(Contents, "section");
-        if (!Image) return STATUS_INVALID_IMAGE_FORMAT;
-        Contents.assign(Image->Image(), Image->Image() + Image->GetVirtualSize());
-    }
-    return STATUS_SUCCESS;
 }
 
 static NTSTATUS h_ZwCreateSection(PHANDLE SectionHandle, ACCESS_MASK /*DesiredAccess*/, OBJECT_ATTRIBUTES* ObjectAttributes,
@@ -127,16 +77,15 @@ static NTSTATUS h_ZwCreateSection(PHANDLE SectionHandle, ACCESS_MASK /*DesiredAc
     if (NTSTATUS Refused = FileHandle ? GuestFile::CreateSection(FileHandle, SectionPageProtection, AllocationAttributes & kSecImage) : 0;
         Refused < 0)
         return Refused; // by a filter
-    if (auto Name = ReadObjectName(ObjectAttributes); !Name.empty())
-        return CreateShared(HostHandle, Name, HostSize ? HostSize->QuadPart : 0, SectionPageProtection, AllocationAttributes, FileHandle);
-    std::vector<uint8_t> Contents;
-    NTSTATUS Status = STATUS_SUCCESS;
-    if (FileHandle) Status = ReadSectionContents(FileHandle, AllocationAttributes & kSecImage, Contents);
-    else if (HostSize && HostSize->QuadPart > 0 && HostSize->QuadPart <= 0x40000000) Contents.resize(HostSize->QuadPart);
-    size_t Size = Contents.size();
-    *HostHandle = Status == STATUS_SUCCESS ? SectionHandleManager::AllocateHandle(std::move(Contents)) : nullptr;
-    Logger::Log("{BLU}\tZwCreateSection: file=%p attributes=0x%x -> %08x section=%p size=0x%zx{RESET}\n", FileHandle, AllocationAttributes, Status,
-        *HostHandle, Size);
+    auto Name = ReadObjectName(ObjectAttributes);
+    uint64_t Size = HostSize ? HostSize->QuadPart : 0;
+    std::shared_ptr<SharedSections::Section> Section;
+    NTSTATUS Status = SharedSections::Create(
+        { .Name = User::ObjectName(Name), .File = FileHandle, .Size = Size, .Protection = SectionPageProtection, .Attributes = AllocationAttributes },
+        Section);
+    *HostHandle = Section ? HandleTo(std::move(Section)) : nullptr;
+    Logger::Log("{BLU}\tZwCreateSection: %ls, size=0x%llx file=%p attributes=0x%x -> %08x section=%p{RESET}\n",
+        Name.empty() ? L"(no name)" : Name.c_str(), Size, FileHandle, AllocationAttributes, Status, *HostHandle);
     return Status;
 }
 
@@ -145,70 +94,22 @@ static NTSTATUS h_ZwMapViewOfSection(HANDLE SectionHandle, HANDLE ProcessHandle,
     auto HostBaseAddress = UcPtr(BaseAddress);
     auto HostViewSize = UcPtr(ViewSize);
     auto HostOffset = UcPtr(SectionOffset);
-    if (auto Section = SharedSectionOf(SectionHandle))
-        return MapShared(Section, ProcessHandle, (uint64_t*)HostBaseAddress, HostOffset ? HostOffset->QuadPart : 0, HostViewSize, Win32Protect);
-    if (!SectionHandleManager::IsSectionHandle(SectionHandle)) {
+    auto Object = User::FindObject(SectionHandle);
+    if (!Object || Object->Type != Object::Kind::Section) {
         Logger::Log("{RED}\tZwMapViewOfSection: %p is not a section{RESET}\n", SectionHandle);
-        return STATUS_INVALID_HANDLE;
+        return Object ? STATUS_OBJECT_TYPE_MISMATCH : STATUS_INVALID_HANDLE;
     }
-
-    uint64_t Offset = HostOffset ? HostOffset->QuadPart : 0;
-    if (SectionHandleManager::IsPhysicalMemory(SectionHandle)) {
-        // Views of physical memory start at a page; the offset and size say what was mapped.
-        uint64_t Size = HostViewSize && *HostViewSize ? *HostViewSize : 0x1000;
-        Size = PAGE_ALIGN_UP((Offset & 0xFFF) + Size);
-        Offset &= ~0xFFFULL;
-        uint64_t View = PhysicalMemory::MapView(CurrentEngine(), Offset, Size, "ZwMapViewOfSection(\\Device\\PhysicalMemory)");
-        if (!View) return STATUS_INVALID_PARAMETER;
-        {
-            std::lock_guard Guard(SectionLock);
-            MappedViews.insert(View);
-        }
-        if (HostBaseAddress) *HostBaseAddress = (PVOID)View;
-        if (HostViewSize) *HostViewSize = Size;
-        if (HostOffset) HostOffset->QuadPart = Offset;
-        Logger::Log("{BLU}\tZwMapViewOfSection: physical memory 0x%llx size=0x%llx -> 0x%llx{RESET}\n", Offset, Size, View);
-        return STATUS_SUCCESS;
-    }
-
-    auto Contents = SectionHandleManager::GetContents(SectionHandle);
-    uint64_t Size = HostViewSize ? *HostViewSize : 0;
-    if (!Contents.empty()) {
-        if (Offset >= Contents.size()) return STATUS_INVALID_PARAMETER;
-        if (!Size || Size > Contents.size() - Offset) Size = Contents.size() - Offset;
-    } else {
-        Size = std::clamp<uint64_t>(Size, 0x1000, 0x100000);
-    }
-
-    uint64_t View = UnicornMem::AllocatePoolWithTag(CurrentEngine(), Size, 'PmVw');
-    auto HostView = UnicornMem::UcToHost(View);
-    if (!HostView) return STATUS_NO_MEMORY;
-    if (!Contents.empty()) memcpy(HostView, Contents.data() + Offset, Size);
-    {
-        std::lock_guard Guard(SectionLock);
-        MappedViews.insert(View);
-    }
-    if (HostBaseAddress) *HostBaseAddress = (PVOID)View;
-    if (HostViewSize) *HostViewSize = Size;
-    Logger::Log("{BLU}\tZwMapViewOfSection: section=%p offset=0x%llx size=0x%llx -> 0x%llx{RESET}\n", SectionHandle, Offset, Size, View);
-    return STATUS_SUCCESS;
+    if (!Object->Section) return MapPhysicalMemory((uint64_t*)HostBaseAddress, HostOffset, HostViewSize);
+    return Map(Object->Section, ProcessHandle, (uint64_t*)HostBaseAddress, HostOffset ? HostOffset->QuadPart : 0, HostViewSize, Win32Protect);
 }
 
 static NTSTATUS h_ZwUnmapViewOfSection(HANDLE ProcessHandle, PVOID BaseAddress) {
-    if (uint64_t Pid = ProcessIdFromHandle(ProcessHandle)) {
-        UnicornMem::InSpace Space(Pid);
-        if (SharedSections::Unmap((uint64_t)BaseAddress)) {
-            Logger::Log("{BLU}\tZwUnmapViewOfSection: process %llu, base=%p{RESET}\n", Pid, BaseAddress);
-            return STATUS_SUCCESS;
-        }
-    }
-    {
-        std::lock_guard Guard(SectionLock);
-        if (!MappedViews.erase((uint64_t)BaseAddress)) return STATUS_NOT_MAPPED_VIEW;
-    }
-    if (!PhysicalMemory::UnmapView(CurrentEngine(), (uint64_t)BaseAddress)) UnicornMem::FreePool(CurrentEngine(), (uint64_t)BaseAddress);
-    Logger::Log("{BLU}\tZwUnmapViewOfSection: base=%p{RESET}\n", BaseAddress);
-    return STATUS_SUCCESS;
+    uint64_t Pid = ProcessIdFromHandle(ProcessHandle);
+    if (!Pid) return STATUS_INVALID_HANDLE;
+    UnicornMem::InSpace Space(Pid);
+    bool Found = SharedSections::Unmap((uint64_t)BaseAddress) || PhysicalMemory::UnmapView(CurrentEngine(), (uint64_t)BaseAddress);
+    Logger::Log("{BLU}\tZwUnmapViewOfSection: process %llu, base=%p%s{RESET}\n", Pid, BaseAddress, Found ? "" : ", which is no view");
+    return Found ? STATUS_SUCCESS : STATUS_NOT_MAPPED_VIEW;
 }
 
 static NTSTATUS h_ZwProtectVirtualMemory(HANDLE ProcessHandle, PVOID* BaseAddress, uint64_t* RegionSize, ULONG NewProtect, PULONG OldProtect) {

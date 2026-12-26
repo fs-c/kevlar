@@ -27,7 +27,7 @@ struct Object {
     bool Overlapped = false;         // device: requests with an OVERLAPPED do not wait
     std::string Name;                // service, system device
     std::shared_ptr<Pipes::End> Pipe;
-    std::shared_ptr<SharedSections::Section> Section;
+    std::shared_ptr<SharedSections::Section> Section; // section: null for \Device\PhysicalMemory
     std::shared_ptr<Security::Token> Token;
     std::vector<uint64_t> Items; // snapshot
     size_t Next = 0;

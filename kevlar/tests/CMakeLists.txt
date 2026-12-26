@@ -128,7 +128,7 @@ kevlar_add_driver_test(silent silent OUTPUT "silent: done" FILE summary.json
     "UEFI variable KevlarVariable" "WMI data blocks" "KdSystemDebugControl command 8" "locks of resources" "SeQueryInformationToken class 7"
     "FltCancellableWaitForSingleObject" "undelivered[^}]*registry callbacks" "invented[^}]*object of a registry key handle"
     "ignored[^}]*other processors in KeIpiGenericCall" "ignored[^}]*kernel addresses given to ProbeForRead"
-    "invented[^}]*object of a directory handle" "invented[^}]*object of a section handle" "ObReferenceObjectByHandle of an unknown handle")
+    "invented[^}]*object of a directory handle" "invented[^}]*object of a section handle" "ignored[^}]*addresses of section views" "ObReferenceObjectByHandle of an unknown handle")
 # Unmapped memory faults in handlers and reads zeroes outside them, every time. Physical
 # addresses of ordinary memory are not invented.
 kevlar_add_driver_test(memory memory OUTPUT "memory: all checks passed.*invented +unmapped memory 0xffff900012346000"

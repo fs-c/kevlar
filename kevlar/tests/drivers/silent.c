@@ -45,6 +45,9 @@ NTSTATUS DriverEntry(PVOID driver, PVOID path) {
     RtlInitUnicodeString(&name, L"\\Driver");
     ZwOpenDirectoryObject(&handles[1], 1, &directory);
     ZwCreateSection(&handles[2], 6, 0, &size, 4 /* PAGE_READWRITE */, 0x8000000 /* SEC_COMMIT */, 0);
+    PVOID view = (PVOID)0x10000000; // where the driver wants it
+    SIZE_T whole = 0;
+    ZwMapViewOfSection(handles[2], (HANDLE)-1, &view, 0, 0, 0, &whole, 2, 0, 4);
     for (int i = 0; i < 4; i++) CALL("ObReferenceObjectByHandle", handles[i], 0, 0, 0, &Out, 0);
     // Registered and gone again before the end.
     CALL("CmRegisterCallback", OnRegistry, 0, &Out);

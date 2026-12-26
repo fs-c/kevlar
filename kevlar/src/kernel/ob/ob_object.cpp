@@ -225,7 +225,7 @@ static NTSTATUS h_ObReferenceObjectByHandle(
         return Finish(STATUS_SUCCESS, Found, "handle");
     }
 
-    bool Section = SectionHandleManager::IsSectionHandle(Handle);
+    bool Section = IsSectionHandle(Handle);
     if (Section || ObjectDirectory::IsHandle(Handle)) {
         const char* Kind = Section ? "section" : "directory";
         Gaps::Report(Gaps::Kind::Invented, Gaps::Text("object of a %s handle", Kind), "without contents");

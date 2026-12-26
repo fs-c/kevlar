@@ -1,5 +1,5 @@
-// Memory: accesses to unmapped addresses with and without exception handlers, and physical
-// addresses of ordinary memory.
+// Memory: accesses to unmapped addresses with and without exception handlers, physical
+// addresses of ordinary memory, and sections.
 #include "ddk.h"
 
 #define UNMAPPED 0xFFFF900012346000ULL
@@ -116,9 +116,54 @@ static NTSTATUS Physical(void) {
     return STATUS_SUCCESS;
 }
 
+static NTSTATUS MapAt(HANDLE section, LONG64 offset, SIZE_T size, ULONG** view, SIZE_T* mapped) {
+    *view = 0;
+    *mapped = size;
+    return ZwMapViewOfSection(section, (HANDLE)-1, (PVOID*)view, 0, 0, &offset, mapped, 2 /* ViewUnmap */, 0, 4 /* PAGE_READWRITE */);
+}
+
+// The views of a section without a name show the same memory, those of a file the file.
+static NTSTATUS Sections(void) {
+    HANDLE section, file, none;
+    ULONG *whole, *part, *other;
+    SIZE_T size;
+    LONG64 length = 0x12000;
+    CHECK(ZwCreateSection(&none, 0xF001F, 0, 0, 4, 0x8000000 /* SEC_COMMIT */, 0) < 0);
+    CHECK(ZwCreateSection(&section, 0xF001F, 0, &length, 4, 0x8000000, 0) == STATUS_SUCCESS);
+    CHECK(MapAt(section, 0, 0, &whole, &size) == STATUS_SUCCESS && size == 0x12000 && !whole[0x11FFC / 4]);
+    CHECK(MapAt(section, 0x10000, 0x1800, &part, &size) == STATUS_SUCCESS && size == 0x2000 && part != whole);
+    CHECK(MapAt(section, 0x1000, 0, &other, &size) == (NTSTATUS)0xC0000220);       // STATUS_MAPPED_ALIGNMENT
+    CHECK(MapAt(section, 0x10000, 0x3000, &other, &size) == (NTSTATUS)0xC000001F); // STATUS_INVALID_VIEW_SIZE
+    CHECK(ZwMapViewOfSection(section, (HANDLE)0x7FFC, (PVOID*)&other, 0, 0, 0, &size, 2, 0, 4) == STATUS_INVALID_HANDLE);
+    whole[0x10010 / 4] = 0x1234;
+    CHECK(part[4] == 0x1234);
+    part[5] = 0x5678;
+    CHECK(ZwClose(section) == STATUS_SUCCESS && MapAt(section, 0, 0, &other, &size) == STATUS_INVALID_HANDLE);
+    CHECK(ZwUnmapViewOfSection((HANDLE)-1, part) == STATUS_SUCCESS && whole[0x10014 / 4] == 0x5678);
+    CHECK(ZwUnmapViewOfSection((HANDLE)-1, part) == (NTSTATUS)0xC0000019); // STATUS_NOT_MAPPED_VIEW
+    CHECK(ZwUnmapViewOfSection((HANDLE)-1, whole) == STATUS_SUCCESS);
+
+    UNICODE_STRING name;
+    RtlInitUnicodeString(&name, L"\\??\\C:\\Windows\\Temp\\section.txt");
+    OBJECT_ATTRIBUTES attributes = ObjectAttributes(&name);
+    IO_STATUS_BLOCK io;
+    ULONG text[2] = { 0x11111111, 0x22222222 };
+    LONG64 start = 0;
+    CHECK(ZwCreateFile(&file, 0xC0100000, &attributes, &io, 0, 0x80, 0, 2 /* FILE_CREATE */, 0x60, 0, 0) == STATUS_SUCCESS);
+    CHECK(ZwWriteFile(file, 0, 0, 0, &io, text, sizeof(text), 0, 0) == STATUS_SUCCESS);
+    CHECK(ZwCreateSection(&section, 0xF001F, 0, 0, 4, 0x8000000, file) == STATUS_SUCCESS);
+    CHECK(MapAt(section, 0, 0, &whole, &size) == STATUS_SUCCESS && size == 0x1000 && whole[1] == 0x22222222 && !whole[2]);
+    whole[0] = 0x33333333;
+    CHECK(ZwUnmapViewOfSection((HANDLE)-1, whole) == STATUS_SUCCESS && ZwClose(section) == STATUS_SUCCESS);
+    CHECK(ZwReadFile(file, 0, 0, 0, &io, text, sizeof(text), &start, 0) == STATUS_SUCCESS && io.Information == sizeof(text));
+    CHECK(text[0] == 0x33333333 && text[1] == 0x22222222 && ZwClose(file) == STATUS_SUCCESS);
+    return STATUS_SUCCESS;
+}
+
 NTSTATUS DriverEntry(PVOID driver, UNICODE_STRING* registryPath) {
     NTSTATUS status = Unmapped();
     if (status >= 0) status = Physical();
+    if (status >= 0) status = Sections();
     if (status >= 0) DbgPrint("memory: all checks passed\n");
     return status;
 }
