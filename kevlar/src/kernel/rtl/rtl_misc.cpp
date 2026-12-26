@@ -1,4 +1,4 @@
-#include "nt/common.h"
+#include "kernel/handlers.h"
 #include "engine/gaps.h"
 #include "kernel/rtl/rtl_misc.h"
 #include "engine/exceptions.h"

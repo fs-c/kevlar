@@ -4,7 +4,7 @@
 // thread: its kernel routine and then its normal routine run in the thread's context (see
 // UnicornThread::RunAsThread). APCs to emulated threads and user-mode APCs stay queued; they are
 // gaps.
-#include "nt/common.h"
+#include "kernel/handlers.h"
 
 #include <string>
 

@@ -1,4 +1,4 @@
-#include "nt/common.h"
+#include "kernel/handlers.h"
 #include "kernel/ex/ex_pool.h"
 
 void* h_ExAllocatePoolWithTag(uint32_t /*PoolType*/, size_t Size, ULONG Tag) {

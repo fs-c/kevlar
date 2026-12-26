@@ -1,6 +1,6 @@
 #pragma once
 // Physical memory: ranges, contiguous allocations and I/O space mappings (see physical_memory.h).
-#include "nt/common.h"
+#include "kernel/handlers.h"
 
 struct RamRange {
     uint64_t Base;

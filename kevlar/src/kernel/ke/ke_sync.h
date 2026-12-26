@@ -1,6 +1,6 @@
 #pragma once
 // Kernel spin locks, mutexes, semaphores and critical or guarded regions.
-#include "nt/common.h"
+#include "kernel/handlers.h"
 
 UCHAR h_KeAcquireSpinLockRaiseToDpc(PKSPIN_LOCK SpinLock);
 void h_KeReleaseSpinLock(PKSPIN_LOCK SpinLock, UCHAR NewIrql);

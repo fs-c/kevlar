@@ -1,5 +1,5 @@
 #pragma once
-// Included by the handlers in kernel/: guest memory access and the emulator's services.
+// Shared by the handlers of kernel and Win32 functions: guest memory access and the emulator's services.
 
 #include "pe/pe_file.h"
 

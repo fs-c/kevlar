@@ -1,7 +1,7 @@
 #include "kernel/nt/crypto_providers.h"
 #include "engine/gaps.h"
 #include "env/virtual_registry.h"
-#include "nt/common.h"
+#include "kernel/handlers.h"
 
 #include <cstring>
 

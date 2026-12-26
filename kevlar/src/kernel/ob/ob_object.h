@@ -1,6 +1,6 @@
 #pragma once
 // The object manager: references, handles, names and object callbacks.
-#include "nt/common.h"
+#include "kernel/handlers.h"
 
 uint64_t h_ObfDereferenceObject(PVOID Obj);
 LONG_PTR h_ObfReferenceObject(PVOID Object);

@@ -1,5 +1,5 @@
 #pragma once
-#include "nt/common.h"
+#include "kernel/handlers.h"
 
 // The EPROCESS of a process and the ETHREAD of a thread, created on first use; 0 if there is
 // no such process or thread (any longer).

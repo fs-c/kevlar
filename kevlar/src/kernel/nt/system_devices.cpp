@@ -1,5 +1,5 @@
 #include "kernel/nt/system_devices.h"
-#include "nt/common.h"
+#include "kernel/handlers.h"
 #include "engine/gaps.h"
 #include "kernel/nt/crypto_providers.h"
 

@@ -2,7 +2,7 @@
 // The user-mode memory of processes: what is behind the Zw*VirtualMemory functions, MmCopyVirtualMemory
 // and the Win32 functions of programs. Programs keep their own books (user/memory.cpp); drivers
 // can have memory in any other process too.
-#include "nt/common.h"
+#include "kernel/handlers.h"
 
 namespace ProcessMemory {
 

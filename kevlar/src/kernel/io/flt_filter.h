@@ -1,6 +1,6 @@
 #pragma once
 // The filter manager's routines (Flt*). See kernel/io/flt_manager.h for what reaches filters.
-#include "nt/common.h"
+#include "kernel/handlers.h"
 
 NTSTATUS h_FltRegisterFilter(PVOID Driver, PVOID Registration, PVOID* RetFilter);
 NTSTATUS h_FltStartFiltering(PVOID Filter);

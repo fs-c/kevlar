@@ -1,6 +1,6 @@
 #pragma once
 // Sections and virtual memory of processes (Zw*Section, Zw*VirtualMemory).
-#include "nt/common.h"
+#include "kernel/handlers.h"
 
 namespace SectionHandleManager {
 // A section with the given contents. Views of an empty section are zeroed memory.

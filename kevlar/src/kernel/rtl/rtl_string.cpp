@@ -1,4 +1,4 @@
-#include "nt/common.h"
+#include "kernel/handlers.h"
 #include "kernel/rtl/rtl_string.h"
 
 NTSTATUS h_RtlInitUnicodeString(PUNICODE_STRING DestinationString, PCWSTR SourceString) {

@@ -3,7 +3,7 @@
 #include "engine/engine.h"
 #include "engine/memory.h"
 #include "exports/static_export_provider.h"
-#include "nt/common.h"
+#include "kernel/handlers.h"
 
 #include <cstddef>
 #include <map>

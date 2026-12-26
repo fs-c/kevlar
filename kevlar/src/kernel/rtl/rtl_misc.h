@@ -1,6 +1,6 @@
 #pragma once
 // Run-time library functions: versions, times, GUIDs, images, unwinding and raising exceptions.
-#include "nt/common.h"
+#include "kernel/handlers.h"
 
 uint64_t h_RtlRandomEx(PULONG Seed);
 NTSTATUS h_RtlGetVersion(RTL_OSVERSIONINFOW* LpVersionInformation);

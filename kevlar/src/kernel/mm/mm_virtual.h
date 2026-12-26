@@ -1,6 +1,6 @@
 #pragma once
 // Virtual memory functions: address checks, copies, system routine lookup and mappings.
-#include "nt/common.h"
+#include "kernel/handlers.h"
 
 typedef struct MmCopyAddress {
     union {

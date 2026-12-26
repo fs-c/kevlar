@@ -1,4 +1,4 @@
-#include "nt/common.h"
+#include "kernel/handlers.h"
 #include "kernel/callback_lists.h"
 #include "engine/gaps.h"
 #include "env/virtual_registry.h"

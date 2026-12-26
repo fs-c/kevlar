@@ -7,7 +7,7 @@
 // that the registry starts at boot, are listed too; as their modules are missing, their objects
 // are made up when a driver first opens one, which is reported as a gap. Every lookup of a name
 // finds the same object; names that are not listed are not found.
-#include "nt/common.h"
+#include "kernel/handlers.h"
 
 namespace ObjectDirectory {
 bool IsHandle(HANDLE Handle);

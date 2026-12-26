@@ -15,7 +15,7 @@
 #include "kernel/nt/nt_query.h"
 #include "kernel/ob/ob_directory.h"
 #include "kernel/ps/ps_process.h"
-#include "nt/common.h"
+#include "kernel/handlers.h"
 #include "nt/ntoskrnl_struct.h"
 #include "win32/win32.h"
 

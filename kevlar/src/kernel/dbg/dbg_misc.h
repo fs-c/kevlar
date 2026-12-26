@@ -1,6 +1,6 @@
 #pragma once
 // Kernel debugger functions (DbgPrompt, KdChangeOption, KdSystemDebugControl): no debugger is attached.
-#include "nt/common.h"
+#include "kernel/handlers.h"
 
 ULONG h_DbgPrompt(PCCH Prompt, PCH Response, ULONG Length);
 NTSTATUS h_KdChangeOption(ULONG Option, ULONG InBufferBytes, PVOID InBuffer, ULONG OutBufferBytes, PVOID OutBuffer, PULONG OutBufferNeeded);

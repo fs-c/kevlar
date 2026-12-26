@@ -1,7 +1,7 @@
 #pragma once
 // Shared by the handlers of Win32 functions. They run on the guest thread's host thread, so
 // blocking there blocks only that thread.
-#include "nt/common.h"
+#include "kernel/handlers.h"
 #include "kernel/mm/shared_section.h"
 #include "user/pipes.h"
 #include "user/process.h"

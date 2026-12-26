@@ -1,6 +1,6 @@
 #pragma once
 // Who programs are, and who may use what: tokens, privileges and security descriptors. All programs run as SYSTEM.
-#include "nt/common.h"
+#include "kernel/handlers.h"
 
 #include <cstdint>
 #include <optional>

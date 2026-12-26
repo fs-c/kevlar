@@ -1,6 +1,6 @@
 #pragma once
 // Access token queries.
-#include "nt/common.h"
+#include "kernel/handlers.h"
 
 extern TOKEN_PRIVILEGES KernelToken[31];
 

@@ -1,6 +1,6 @@
 #pragma once
 // Counted strings (UNICODE_STRING, STRING): initialization, copies, comparison and conversion.
-#include "nt/common.h"
+#include "kernel/handlers.h"
 
 NTSTATUS h_RtlInitUnicodeString(PUNICODE_STRING DestinationString, PCWSTR SourceString);
 void h_RtlInitAnsiString(STRING* DestinationString, const char* SourceString);

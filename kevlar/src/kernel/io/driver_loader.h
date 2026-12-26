@@ -2,7 +2,7 @@
 // Loads drivers and runs their DriverEntry: those of the command line before anything else runs,
 // as at boot, and those that a service names when someone starts it.
 #include "env/drivers.h"
-#include "nt/common.h"
+#include "kernel/handlers.h"
 
 #include <functional>
 #include <string>

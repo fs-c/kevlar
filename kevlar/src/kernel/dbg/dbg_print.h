@@ -1,6 +1,6 @@
 #pragma once
 // DbgPrint and DbgPrintEx, written to the log.
-#include "nt/common.h"
+#include "kernel/handlers.h"
 
 NTSTATUS h_DbgPrintEx(ULONG ComponentId, ULONG Level, PCSTR Format, ...);
 

@@ -1,6 +1,6 @@
 #pragma once
 // Pool allocations (ExAllocatePool*, ExFreePool*).
-#include "nt/common.h"
+#include "kernel/handlers.h"
 
 void* h_ExAllocatePoolWithTag(uint32_t PoolType, size_t Size, ULONG Tag);
 void* h_ExAllocatePool(uint32_t PoolType, size_t Size);

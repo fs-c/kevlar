@@ -12,7 +12,7 @@
 #include "engine/clock.h"
 #include "engine/threading.h"
 #include "exports/provider.h"
-#include "nt/common.h"
+#include "kernel/handlers.h"
 #include "nt/nt_status.h"
 #include "pe/pe_file.h"
 #include "user/process.h"

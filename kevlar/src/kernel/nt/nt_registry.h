@@ -1,6 +1,6 @@
 #pragma once
 // Registry access (Zw*Key), on the virtual registry.
-#include "nt/common.h"
+#include "kernel/handlers.h"
 
 NTSTATUS h_ZwOpenKey(PHANDLE KeyHandle, ACCESS_MASK DesiredAccess, OBJECT_ATTRIBUTES* ObjectAttributes);
 NTSTATUS h_ZwFlushKey(HANDLE KeyHandle);

@@ -1,4 +1,4 @@
-#include "nt/common.h"
+#include "kernel/handlers.h"
 #include "kernel/mm/mm_pool.h"
 #include "kernel/mm/physical_memory.h"
 #include "kernel/ex/ex_pool.h"

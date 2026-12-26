@@ -1,6 +1,6 @@
 #pragma once
 // Executive functions without a better place: callback objects, time zones and firmware.
-#include "nt/common.h"
+#include "kernel/handlers.h"
 
 typedef struct CallbackObject {
     ULONG Signature;

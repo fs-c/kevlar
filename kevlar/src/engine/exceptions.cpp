@@ -6,7 +6,7 @@
 #include "engine/memory.h"
 #include "engine/threading.h"
 #include "engine/unwind.h"
-#include "nt/common.h"
+#include "kernel/handlers.h"
 #include "nt/nt_define.h"
 #include "nt/nt_status.h"
 #include "user/process.h"

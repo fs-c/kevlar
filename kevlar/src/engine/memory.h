@@ -74,7 +74,7 @@ void UnmapAlias(uc_engine* Uc, uint64_t UcAddr, uint64_t Size);
 // ---- protections ----
 // Every page has one of the PAGE_ constants, or kReserved. Kernel memory allows everything unless a
 // driver changes that. The engines enforce it (hooks_memory.cpp), and UcPtr() and its relatives
-// (nt/common.h) do for handlers, which can reach what the guest can read.
+// (kernel/handlers.h) do for handlers, which can reach what the guest can read.
 
 constexpr uint32_t kReserved = 0; // no memory yet: MEM_RESERVE
 

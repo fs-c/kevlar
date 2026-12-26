@@ -9,7 +9,7 @@
 #include "engine/gaps.h"
 #include "engine/memory.h"
 #include "engine/threading.h"
-#include "nt/common.h"
+#include "kernel/handlers.h"
 #include "user/handlers.h"
 
 #include <atomic>

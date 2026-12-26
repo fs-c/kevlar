@@ -1,7 +1,7 @@
 #pragma once
 // Requests that drivers make and pass on: IRPs of their own, calls to other drivers' devices,
 // device stacks and completion routines.
-#include "nt/common.h"
+#include "kernel/handlers.h"
 
 namespace DriverIrps {
 
