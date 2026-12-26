@@ -121,8 +121,8 @@ def test_feedback_says_when_its_time_ran_out(program, capsys):
     p.resolve("f")
     for more, code in ([], cli.DONE), (["--stop-after", "1e-9"], cli.INCOMPLETE):
         assert feedback.main(["--read", *more, "-o", str(p.directory / "out.json"), str(p.path), str(p.jumps), hex(p.symbols["f"])]) == code
-        said = capsys.readouterr().out
-        assert ("stopped before the end, after 1e-09 s: 0 jumps and calls and 2 known blocks were not looked at" in said) == ("there can be more" in said.splitlines()[-1]) == bool(more)
+        said, last = capsys.readouterr()
+        assert ("stopped before the end, after 1e-09 s: 0 jumps and calls and 2 known blocks were not looked at" in said) == ("incomplete: resolve did not come to its end" in last) == bool(more)
 
 
 @pytest.mark.parametrize("more", [[], ["--calls"]], ids=["one", "several"])

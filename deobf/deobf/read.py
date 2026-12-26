@@ -759,10 +759,10 @@ def search(image, file, rva, jobs, **options):
 
     for _ in range(PIECE_ROUNDS):
         found = points.presume(image, file, jobs=jobs, **options)
-        if found.unfinished or not feedback.not_followed(found.file):
+        if found.incomplete or not feedback.not_followed(found.file):
             break
         file = feedback.go_on(image, found.file, rva, read=True, callee_patience=PATIENCE, rounds=PIECE_ROUNDS, jobs=jobs).file
-    return None if found.unfinished else found.file
+    return None if found.incomplete else found.file
 
 
 def closed(image, file, rva, **options):
@@ -770,7 +770,7 @@ def closed(image, file, rva, **options):
     from . import feedback  # which reads
 
     went = feedback.go_on(image, file, rva, **options)
-    return "some of its jumps stay open" if went.open or went.why else went.file  # but not for those that read has no way to
+    return "some of its jumps stay open" if went.open or went.stopped else went.file  # but not for those that read has no way to
 
 
 def load_names(paths):

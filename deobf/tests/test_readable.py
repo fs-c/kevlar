@@ -2069,7 +2069,7 @@ piece: push r9
     # One that is not whole is not there, as where a process was killed.
     for file in directory.glob("*.json"):
         file.unlink()
-    monkeypatch.setattr(points, "presume", lambda *given, whole=points.presume, **options: whole(*given, **options)._replace(unfinished="1 conjuncts were not looked at"))
+    monkeypatch.setattr(points, "presume", lambda *given, whole=points.presume, **options: whole(*given, **options)._replace(why="1 conjuncts were not looked at"))
     assert not read.fetch(other.image, analysis.load(other.image, other.directory / "f.json"), directory).files
     assert [file.name for file in directory.iterdir()] == [f"piece-{other.symbols['piece']:x}.json"]
 

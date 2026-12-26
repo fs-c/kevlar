@@ -51,12 +51,13 @@ from pathlib import Path
 
 import pefile
 
-from . import abi, analysis, check_jumps, cli, conditions, lift, linear, locals, plugin, points, progress, recorded, remembered, resolve, trace, workers
+from . import abi, analysis, check_jumps, cli, conditions, lift, linear, locals, plugin, points, progress, recorded, remembered, resolve, stopping, trace, workers
 from . import read as reading
 from .image import Image
 from .jumps import CHECKED, Jump, JumpsFile
 from .resolver import Clock, parallel_map
 from .semantics import GENERAL, IMPORTS
+from .stopping import OutOfTime
 
 MOST = 16  # targets of one jump
 FEW = 4  # targets that a jump may show when what is before it is tried
@@ -382,7 +383,16 @@ def to_add(jumps, blocks, runs):
     return found, called, wrong
 
 
-Went = collections.namedtuple("Went", "file open hidden partial unknown failed why")
+class Went(cli.Result, collections.namedtuple("Went", "file open hidden partial unknown failed stopped")):
+    """What go_on() found. file: the JumpsFile; open: the sites of jumps that are open; hidden: of those that nothing in what it looked at leads
+    to; partial: of those that may have more targets, which only rounds show; unknown: {site: where it may return to} of the rets of which that is not known;
+    failed: [(leader, why)] of what was not lifted; stopped: why it ended before all was looked at, or None."""
+
+    @property
+    def why(self):
+        return "; ".join([*[self.stopped] * bool(self.stopped), *(f"{len(some)} {what}" for some, what in (
+            (self.open, "jumps are left open"), (self.partial, "jumps may have more targets, which rounds would show"),
+            (self.hidden, "open jumps are where nothing leads to, by what is known"), (self.failed, "blocks were not lifted")) if some)]) or None
 
 
 def go_on(image, file, rva, *, read=False, names=None, runs=(), tries=0, rounds=10, stop_after=None, in_all=None, callee_patience=None, jobs=1, tell=None, save=None, options=None):
@@ -390,11 +400,7 @@ def go_on(image, file, rva, *, read=False, names=None, runs=(), tries=0, rounds=
 
     The options are those of the command, tell and options as for resolve(). names: {rva: name} of more than the imports. runs: of what
     seen_in() gives. in_all: seconds of processor time after which no other round begins, stop_after being for each time that resolve goes on. save: called with the JumpsFile
-    after each step, as the next one can take long.
-
-    Gives the JumpsFile; the sites of jumps that are open; of those that nothing in what it looked at leads to; of those that may have
-    more targets, which only rounds show; {site: where it may return to} of the rets of which that is not known; [(leader, why)] of what was not lifted; and
-    why it ended before all was looked at, or None."""
+    after each step, as the next one can take long."""
     new, tell, save = file.copy(), tell or (lambda text: None), save or (lambda file: None)
     new.made = analysis.made(image, "feedback", analysis.given(go_on, vars()) if options is None else options, file)
     names = {**{at: name for at, name in image.imports.items() if name}, **(names or {})}
@@ -428,16 +434,22 @@ def go_on(image, file, rva, *, read=False, names=None, runs=(), tries=0, rounds=
             tell(f"{site:#x} went to {' '.join(map(hex, sorted(targets)))}, but is proven not to, by the ways to it that are known (there can be others, and other functions can use the same code)")
     count = None
     while tries and count != 0 and not whole.ran_out():
-        if not (found := try_open(image, new, tries, jobs)):
+        try:
+            found = try_open(image, new, tries, jobs)
+        except OutOfTime:
+            break
+        if not found:
             break
         for site, targets in sorted(found.items()):
             tell(f"tried: {site:#x} goes to {', '.join(f'{t:#x} ({n}x)' for t, n in sorted(targets.items()))}")
         count = step({site: sorted(targets) for site, targets in found.items()}, {}, dict.fromkeys(found, "tried"))
         tell(f"{count} new blocks from what was tried")
     for number in range(1, rounds + 1):
-        if whole.ran_out():
-            return went("the time ran out", still_open(image, new, rva))
-        left, blocks, failed, called, only_tried = look_reading(image, new, rva, names) if read else (*look(image, new, rva), {}, set())
+        try:
+            whole.check()
+            left, blocks, failed, called, only_tried = look_reading(image, new, rva, names) if read else (*look(image, new, rva), {}, set())
+        except OutOfTime:
+            return went(stopping.why(), still_open(image, new, rva))
         found, jumps, basis = {}, new.jumps(), lambda site: "tried" if site in only_tried else "read" if read else "lifted"
         for site, (callee, back) in sorted(called.items()):
             left.pop(site)
@@ -470,7 +482,8 @@ def go_on(image, file, rva, *, read=False, names=None, runs=(), tries=0, rounds=
             if new.blocks[leader].site in called:
                 new.called_in[leader] = {*new.called_in.get(leader, ()), rva}
     left = still_open(image, new, rva)
-    return went(f"it was still finding targets after {rounds} rounds", left) if rounds else went(None, left, partial=still_open(image, new, rva, partial=True))
+    why = stopping.why() if whole.ran_out() else f"it was still finding targets after {rounds} rounds" if rounds else None
+    return went(why, left, partial=() if rounds else still_open(image, new, rva, partial=True))
 
 
 def main(argv=None):
@@ -497,21 +510,9 @@ def main(argv=None):
     except (OSError, ValueError, pefile.PEFormatError) as error:
         print(error, file=sys.stderr)
         return cli.BAD_INPUT
-    last = [file]  # what was written last
-
-    def save(new):
-        last[0] = new
-        new.save(args.output)
-
     options = analysis.chosen(parser, args, "driver", "jumps", "rva", "output", "jobs")
-    try:
-        went = go_on(image, file, args.rva, read=args.read, names=names, runs=runs, tries=args.tries, rounds=args.rounds, stop_after=args.stop_after,
-                     callee_patience=args.callee_patience, jobs=args.jobs, tell=lambda text: print(text, flush=True), save=save, options=options)
-    except KeyboardInterrupt:
-        last[0].stops("feedback", "it was interrupted")
-        save(last[0])
-        print(f"stopped: {args.output} has what was found before this round", file=sys.stderr)
-        return cli.INCOMPLETE
+    went = go_on(image, file, args.rva, read=args.read, names=names, runs=runs, tries=args.tries, rounds=args.rounds, stop_after=args.stop_after,
+                 callee_patience=args.callee_patience, jobs=args.jobs, tell=lambda text: print(text, flush=True), save=lambda new: new.save(args.output), options=options)
     print(f"left open: {' '.join(map(hex, went.open)) or 'none'}")
     if went.partial:
         print(f"these may have more targets, which rounds would show: {' '.join(map(hex, went.partial))}")
@@ -521,6 +522,4 @@ def main(argv=None):
         print(f"also open, but {'what read makes' if args.read else 'the lift'} of the function has no way to them: {' '.join(map(hex, went.hidden))}")
     if went.failed:
         print("not lifted: " + ", ".join(f"{leader:#x} ({why})" for leader, why in went.failed))
-    if went.why:
-        print(f"there can be more, as {went.why}")
-    return cli.INCOMPLETE if went.open or went.partial or went.hidden or went.failed or went.why else cli.DONE
+    return cli.ended(went)

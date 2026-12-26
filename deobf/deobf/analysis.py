@@ -20,7 +20,7 @@ def chosen(parser, args, *but):
 def given(function, values):
     """The options that a function was called with that are not as they are by default, for made(). values: its vars(), before others are
     added. Those that say only how it is done, or that are no plain values, are not among them."""
-    options = [p for p in inspect.signature(function).parameters.values() if p.kind is p.KEYWORD_ONLY and p.name not in ("jobs", "interrupt")]
+    options = [p for p in inspect.signature(function).parameters.values() if p.kind is p.KEYWORD_ONLY and p.name != "jobs"]
     return {p.name: values[p.name] for p in options if values[p.name] != p.default and isinstance(values[p.name], (bool, int, float, str))}
 
 

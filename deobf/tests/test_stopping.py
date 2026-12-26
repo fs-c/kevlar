@@ -1,8 +1,8 @@
 """What Ctrl-C and SIGTERM do: the first one ends a command with what there is, the second one at once."""
 
+import itertools
 import json
 import os
-import re
 import signal
 import subprocess
 import sys
@@ -12,10 +12,13 @@ import time
 import pytest
 from support import function
 from test_commands import CHOICE, TWO_WAY
+from test_feedback import COUNTED
 from test_likely import BOTH, presume
+from test_points import HASHED
 
 from deobf import __main__ as entry
-from deobf import check_frame, check_lift, check_read, cli, frame_claims, lift, likely, plugin, read, stopping, trace, workers
+from deobf import check_frame, check_lift, check_read, cli, feedback, frame_claims, lift, likely, plugin, points, read, resolver, stopping, trace, workers
+from deobf.jumps import JumpsFile
 
 
 @pytest.fixture(autouse=True)
@@ -23,12 +26,12 @@ def quickly(monkeypatch):
     monkeypatch.setattr(stopping, "AT_ONCE", 0)
 
 
-def signalled(module, name, monkeypatch, number=signal.SIGINT):
-    """Has the process that the test runs in get a signal where a function is called, also in a fork, the first time."""
-    here, real, sent = os.getpid(), getattr(module, name), []
+def signalled(module, name, monkeypatch, number=signal.SIGINT, calls=1):
+    """Has the process that the test runs in get a signal where a function is called, also in a fork, as often as calls says."""
+    here, real, sent, called = os.getpid(), getattr(module, name), [], itertools.count(1)
 
     def wrapped(*arguments, **options):
-        if not sent and not stopping.asked():
+        if next(called) >= calls and not sent and not stopping.asked():
             sent.append(os.kill(here, number))
             until = time.time() + 5
             while not stopping.asked() and time.time() < until:
@@ -76,6 +79,41 @@ def test_the_first_signal_ends_a_command_with_what_there_is(program, monkeypatch
     elif more:
         found = json.loads(out.read_text(encoding="utf-8"))
         assert says in (found["stopped"] if command == "trace" else found["made"]["stopped"]["likely"])
+
+
+LATER = """sub rsp, 0x28
+ lea rax, [rip + back]
+ push rax
+ mov rax, [rip + there]
+ jmp rax
+back: add rax, 3
+ add rsp, 0x28
+ ret"""
+
+
+@pytest.mark.parametrize("command, module, name, calls", [
+    ("resolve", resolver.Resolver, "refine", 1), ("resolve --calls", resolver.Resolver, "resolve", 2), ("resolve --calls --jobs 2", resolver.Resolver, "resolve", 2), ("resolve --exact --jobs 2", resolver.Resolver, "exact_sides", 1),
+    ("points --bits 16", points, "examine", 2), ("points --bits 16 --jobs 2", points, "examine", 2), ("points --bits 16", plugin, "run", 1),
+    ("feedback --read", feedback, "look_reading", 2), ("feedback", plugin, "opt", 1), ("feedback --try 5", feedback, "tried", 1), ("feedback --read --rounds 1", resolver.Resolver, "go_on", 1),
+], ids=str)
+def test_what_was_found_until_a_signal_is_written(program, monkeypatch, capfd, command, module, name, calls):
+    """Of these only resolve did that, with one entry."""
+    never = f"mov eax, ecx\n {HASHED}\n mov r11, 0x123456789ABCDEF\n cmp rax, r11\n je 4f\n call g\n lea rdx, [rip + 4f]\n jmp rdx\n4: call g\n mov rax, rbx"  # which points presumes
+    monkeypatch.setattr(resolver, "PATIENT_TIMEOUT", 50)
+    p = program(COUNTED.format("nop") if "--try" in command else function("f", LATER) + ".data\nthere: .quad 0\n" if command.startswith("feedback")
+                else TWO_WAY.replace("mov rax, rbx", never) + function("g", CHOICE))
+    out, jumps, f = p.directory / "out", p.directory / "jumps.json", hex(p.symbols["f"])
+    entry.main(["resolve", "-o", str(jumps), str(p.path), f])
+    before = len(JumpsFile.load(jumps).blocks)
+    out.write_text("before", encoding="utf-8")
+    capfd.readouterr()
+    signalled(module, name, monkeypatch, calls=calls)
+    command, *options = command.split()
+    assert entry.main([command, *options, "-o", str(out), str(p.path), *([] if command == "resolve" else [str(jumps)]), *([] if command == "points" else [f])]) == 130
+    said, file = capfd.readouterr(), JumpsFile.load(out)
+    assert "Ctrl-C ended it" in file.stopped["resolve" if module is resolver.Resolver else command] and "Traceback" not in said.err, (file.stopped, said)
+    assert "Ctrl-C ended it" in said.err.replace("stopping, with", "") and file.lacks()
+    assert len(file.blocks) >= (1 if command == "resolve" else before) and (name != "look_reading" or p.symbols["back"] in file.blocks)
 
 
 def test_a_check_that_was_ended_after_it_found_a_difference(monkeypatch, capfd):

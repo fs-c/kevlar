@@ -53,13 +53,13 @@ from pathlib import Path
 
 import pefile
 
-from . import analysis, cli, hashed, plugin, predicates, progress, remembered, store
+from . import analysis, cli, hashed, plugin, predicates, progress, remembered, stopping, store
 from .image import Image
 from .jumps import JumpsFile
 from .resolver import DONE, Clock, OutOfTime, parallel_map
 from .semantics import STACK, test_node
 from .solver import AST_NODE, SYMBOLIC
-from .workers import Killed
+from .workers import KILLED, Killed
 
 SAMPLES = 8  # random inputs on which the C has to compute what Expr does
 MAX_HITS = 4  # inputs found per conjunct and thread
@@ -273,9 +273,11 @@ def describe(domain, widths):
 
 HARNESS = r"""
 #include <pthread.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/prctl.h>
 typedef unsigned __int128 u128;
 %(functions)s
 static int (*const holds[])(const u128 *) = { %(holds)s };
@@ -330,6 +332,7 @@ static u128 value(int i, const u128 *v) {
 }
 
 int main(int argc, char **argv) {
+  prctl(PR_SET_PDEATHSIG, SIGKILL);  /* not to go on for hours for nobody */
   if (argc == 3) {  /* "check loops": the conjuncts whose loop does not find an input by its value */
     uint64_t random = 88172645463325252ULL;
     for (current = 0; current < N; current++)
@@ -408,7 +411,12 @@ def search(conjuncts, threads, clock=None):
     for some in itertools.batched(todo.items(), AT_ONCE):
         began = time.time()
         with tempfile.TemporaryDirectory() as directory, progress.doing(f"searching the inputs of {len(some)} of {len(todo)} conditions"):
-            found = searched_afresh([c for _, c in some], threads, Path(directory), clock)
+            try:
+                found = searched_afresh([c for _, c in some], threads, Path(directory), clock)
+            except OutOfTime:
+                if clock is None:
+                    raise
+                found = [None] * len(some)
         found, took = {key: hits for (key, _), hits in zip(some, found) if hits is not None}, time.time() - began
         for key, hits in found.items():
             store.save("searches", key, hits, took / len(found))
@@ -463,7 +471,7 @@ def searched_afresh(conjuncts, threads, directory, clock=None):
         f"{i} " + " ".join(f"{x >> 64} {x & predicates.mask(64)}" for x in xs) + "\n"
         for i, c in enumerate(conjuncts) for xs, _ in c["samples"]
     )
-    values = iter(subprocess.run([program, "values"], input=lines, capture_output=True, text=True, check=True).stdout.split("\n"))
+    values = iter(stopping.run([program, "values"], input=lines, capture_output=True, text=True, check=True).stdout.split("\n"))
     for i, c in enumerate(conjuncts):
         for xs, want in c["samples"]:
             high, low = map(int, next(values).split())
@@ -471,16 +479,13 @@ def searched_afresh(conjuncts, threads, directory, clock=None):
             if got != want:
                 raise BuildError(f"the C of conjunct {i} gives {got:#x} for {[hex(x) for x in xs]}, Expr {want:#x}")
     # The loops are compiled on their own: each has to find inputs by the values that the function has there.
-    if wrong := subprocess.run([program, "check", "loops"], capture_output=True, text=True, check=True).stdout.split():
+    if wrong := stopping.run([program, "check", "loops"], capture_output=True, text=True, check=True).stdout.split():
         raise BuildError(f"the loops of conjuncts {' '.join(wrong)} miss inputs that they should find")
     hits = [None] * len(conjuncts)
-    try:
-        out = subprocess.run([program], capture_output=True, check=True, preexec_fn=limited(clock)).stdout
-    except subprocess.CalledProcessError as error:
-        if error.returncode != -signal.SIGXCPU:
-            raise
-        out = error.stdout
-    for line in out.decode().split("\n")[:-1]:  # one for each that was searched to the end
+    done = stopping.run([program], capture_output=True, partly=clock is not None, preexec_fn=limited(clock))
+    if done.returncode not in (0, -signal.SIGXCPU) and not stopping.asked():
+        done.check_returncode()
+    for line in done.stdout.decode().split("\n")[:-1]:  # one for each that was searched to the end
         index, *found = line.split()
         hits[int(index)] = sorted({tuple(int(h, 16) << 64 | int(l, 16) for h, l in (v.split(":") for v in tuple_.split(","))) for tuple_ in found})
     return hits
@@ -602,15 +607,15 @@ def settle_presumed(resolver, file):
             file.settled[point[0]] = targets
 
 
-Presumed = collections.namedtuple("Presumed", "file lines counts looked_at searched skipped unfinished")
+class Presumed(cli.Result, collections.namedtuple("Presumed", "file lines counts looked_at searched skipped why")):
+    """What presume() found. file: the JumpsFile with what it presumes; lines: {leader: what was found of its condition}; counts: a Counter
+    of these; looked_at: how many branches and jumps it looked at; searched: for how many distinct conjuncts; skipped: a Counter of what it did not search,
+    by the reason."""
 
 
 def presume(image, file, *, bits=32, multi_bits=26, multi=False, stop_after=None, callee_patience=None, jobs=1, tell=None, options=None):
     """Searches for the inputs of the conditions in a JumpsFile. The options are those of the command, tell and options as for resolve().
-
-    Gives a JumpsFile with what it presumes; {leader: a line on what was found of its condition}; a Counter of these; how many branches and
-    jumps it looked at, and for how many distinct conjuncts it searched; a Counter of what it did not search, by why; and
-    what was not finished, as a sentence, or None."""
+    What was not looked at stays as it is."""
     new = file.copy()
     new.made = analysis.made(image, "points", analysis.given(presume, vars()) if options is None else options, file)
     plugin.need("clang")
@@ -620,9 +625,9 @@ def presume(image, file, *, bits=32, multi_bits=26, multi=False, stop_after=None
     found_before = remembered.by(resolver)
     examined, late, missing = {}, collections.Counter(), set()  # missing: what there was no time for
     with progress.doing(f"looking at {len(leaders)} two-way branches and jumps"):
-        looked_at = parallel_map(examine_in_time, resolver, leaders, jobs)
+        looked_at = parallel_map(examine_in_time, resolver, leaders, jobs, partly=True)
     for leader, result in zip(leaders, looked_at):
-        found, given_up = (Killed, ()) if result is Killed else result
+        found, given_up = (result, ()) if result in (Killed, OutOfTime) else result
         resolver.given_up.update(given_up)
         late["branches and jumps"] += found in (OutOfTime, Killed)
         if found in (OutOfTime, Killed):
@@ -703,14 +708,17 @@ def presume(image, file, *, bits=32, multi_bits=26, multi=False, stop_after=None
         elif c["domain"] is None:
             skipped["parts of conditions, with too many inputs for --multi-bits"] += 1
     skipped["computed jumps, as they are open"] = sum(status not in DONE and len(targets) != 2 for targets, status in resolver.jump_results().values())
-    unfinished = " and ".join(f"{n} {what}" for what, n in late.items() if n)
-    unfinished = f"{unfinished} were not looked at" if unfinished else None
+    missing = " and ".join(f"{n} {what}" for what, n in late.items() if n)
+    why = f"{KILLED if any(one is Killed for one in looked_at) else stopping.why()}: {missing} were not looked at" if missing else None
     resolver.clock = Clock()
-    settle_presumed(resolver, new)
+    with resolver.in_time():
+        settle_presumed(resolver, new)
+    if resolver.out_of_time and not why:
+        why = f"{stopping.why()}: not all jumps were looked at again along the ways that are left"
     found_before.save()
     new.given_up = set(resolver.given_up)
-    new.stops("points", unfinished)
-    return Presumed(new, lines, counts, len(examined), len(found_for), skipped, unfinished)
+    new.stops("points", why)
+    return Presumed(new, lines, counts, len(examined), len(found_for), skipped, why)
 
 
 def main(argv=None):
@@ -738,8 +746,6 @@ def main(argv=None):
         return cli.INTERNAL
     for leader, line in sorted(found.lines.items()):
         print(f"{leader:#x}: {line}")
-    if found.unfinished:
-        print(f"not finished: {found.unfinished}, and stay as they are", file=sys.stderr)
     print(f"{found.looked_at} two-way branches and jumps, {found.searched} distinct conjuncts searched, 2^{args.bits + 1} "
           f"values each, 2^{args.multi_bits + 1} for several inputs: {dict(found.counts)}", file=sys.stderr)
     if any(found.skipped.values()):
@@ -748,4 +754,4 @@ def main(argv=None):
         print(f"{len(found.file.given_up)} callees took too long to look at, and are taken to follow the calling convention: {' '.join(map(hex, sorted(found.file.given_up)))}", file=sys.stderr)
     if args.output:
         found.file.save(args.output)
-    return cli.INCOMPLETE if found.unfinished else cli.DONE
+    return cli.ended(found)

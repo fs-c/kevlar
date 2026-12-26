@@ -42,11 +42,11 @@ def test_conditions_are_presumed_in_another_file(program, capsys):
     file = resolve.resolve(p.image, [p.symbols["f"]]).file
     before = file.text()
     found = points.presume(p.image, file, bits=12)
-    assert file.text() == before and list(found.file.presumed) == [p.symbols["f"]] and found.unfinished is None
+    assert file.text() == before and list(found.file.presumed) == [p.symbols["f"]] and not found.incomplete
     assert found.counts["presumed one-way"] == found.searched == found.looked_at == 1 and "never goes to" in found.lines[p.symbols["f"]]
     assert found.file.made["command"] == "points" and found.file.made["options"] == {"bits": 12} and found.file.made["from"][0]["command"] == "resolve"
     late = points.presume(p.image, file, bits=12, stop_after=1e-9)
-    assert not late.file.presumed and late.unfinished in late.file.stopped["points"] and capsys.readouterr() == ("", "")
+    assert not late.file.presumed and late.incomplete and late.why in late.file.stopped["points"] and capsys.readouterr() == ("", "")
 
 
 HIDDEN_CALL = """sub rsp, 0x28
@@ -71,25 +71,8 @@ def test_feedback_says_why_it_ended(program, capsys):
         went = feedback.go_on(p.image, file, f, read=True, **options)
         assert why in went.why and why in went.file.stopped["feedback"] and went.file.made["options"] == {"read": True, **options}
     # That time is for resolve, too.
-    assert feedback.go_on(p.image, file, f, read=True, stop_after=1e-9).why == "resolve did not come to its end"
+    assert feedback.go_on(p.image, file, f, read=True, stop_after=1e-9).stopped == "resolve did not come to its end"
     assert capsys.readouterr() == ("", "")
-
-
-def test_a_run_of_feedback_that_is_interrupted(program, monkeypatch, capsys):
-    p = program(function("f", HIDDEN_CALL) + ".data\nthere: .quad 0\n")
-    p.resolve("f")
-    out, rounds, look = p.directory / "out.json", [], feedback.look_reading
-
-    def interrupted(*given):
-        rounds.append(1)
-        if len(rounds) == 2:
-            raise KeyboardInterrupt
-        return look(*given)
-
-    monkeypatch.setattr(feedback, "look_reading", interrupted)
-    assert feedback.main(["--read", "-o", str(out), str(p.path), str(p.jumps), hex(p.symbols["f"])]) == cli.INCOMPLETE
-    file = JumpsFile.load(out)
-    assert p.symbols["back"] in file.blocks and file.stopped == {"feedback": "it was interrupted"} and "stopped: " in capsys.readouterr().err
 
 
 def test_a_piece_is_closed_by_what_feedback_says(program, tmp_path, monkeypatch, capsys):

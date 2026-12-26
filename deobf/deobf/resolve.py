@@ -33,7 +33,7 @@ commands (see analysis.py).
 
 Most functions take seconds, but one with many hashes or loops can take hours, and then what is
 known so far is mostly enough to go on with. --stop-after stops each entry after S seconds, and
-Ctrl-C stops at once: both still write that file, with the jumps that were not looked at as "out of
+Ctrl-C all of them: both still write that file, with the jumps that were not looked at as "out of
 time". --from goes on from such a file, with its entries. A solver query that is running ends
 first, which --timeout limits. What points presumed in such a file stays. In a file from before files had "stale" (see jumps.py),
 all proofs are looked at again.
@@ -49,10 +49,7 @@ Exits with 3 if a jump or call is left open, if it was stopped, or if the code r
 """
 
 import collections
-import contextlib
-import signal
 import sys
-import threading
 
 import pefile
 
@@ -60,24 +57,6 @@ from . import analysis, cli, plugin, points, progress, remembered
 from .image import Image
 from .jumps import JumpsFile
 from .resolver import DONE, Clock, Resolver, explore_all
-
-
-@contextlib.contextmanager
-def stopped_by_interrupt(resolver):
-    """Ctrl-C ends the search in time to write what it found; a second one ends the program."""
-    def stop(*_):
-        resolver.clock.stop()
-        signal.signal(signal.SIGINT, before)
-        print("stopping: again to leave without writing what was found", file=sys.stderr, flush=True)
-
-    if threading.current_thread() is not threading.main_thread():
-        yield
-        return
-    before = signal.signal(signal.SIGINT, stop)
-    try:
-        yield
-    finally:
-        signal.signal(signal.SIGINT, before)
 
 
 def not_looked_at(file):
@@ -88,16 +67,25 @@ def not_looked_at(file):
     return f"{late} jumps and calls and {missing} known blocks were not looked at"
 
 
-Resolved = collections.namedtuple("Resolved", "file resolver")
+class Resolved(cli.Result, collections.namedtuple("Resolved", "file resolver")):
+    """What resolve() found: a JumpsFile, and the Resolver that it is from."""
+
+    @property
+    def why(self):
+        file, stopped = self.file, self.resolver.why_stopped()
+        blocks = collections.Counter(block.kind for block in file.blocks.values())
+        left = sum(jump.status not in (*DONE, "returns") for jump in [*file.jumps().values(), *file.indirect_calls.values()])
+        return "; ".join([
+            *[stopped] * bool(stopped), *[f"{left} jumps and calls are left open"] * bool(left), *[f"{len(file.failed)} entries failed"] * bool(file.failed),
+            *[f"{blocks[kind]} blocks {what}" for kind, what in (("bad code", "run into bytes that are no code"), ("too long", "are too long to follow")) if blocks[kind]]]) or None
 
 
 def resolve(image, entries=(), start=None, *, calls=False, apart=False, exact=False, conditions=False, presume=False, presume_multi=False, timeout=500,
-            limit=0, stop_after=None, patience=None, callee_patience=None, jobs=1, interrupt=False, tell=None, options=None):
+            limit=0, stop_after=None, patience=None, callee_patience=None, jobs=1, tell=None, options=None):
     """Follows the code from some entries, or goes on from start, a JumpsFile: (the JumpsFile of all that is known then, the Resolver).
 
-    The options are those of the command. apart: to look at each entry on its own, as with calls or several jobs. interrupt: whether
-    Ctrl-C ends the search, with what was found until then. tell: called with a line of text where an entry is done, or something was found.
-    options: what the file is to say that it was made with, if not these."""
+    The options are those of the command. apart: to look at each entry on its own, as with calls or several jobs. tell: called
+    with a line of text where an entry is done, or something was found. options: what the file is to say that it was made with, if not these."""
     made = analysis.made(image, "resolve", analysis.given(resolve, vars()) if options is None else options, *[start] * bool(start))
     tell = tell or (lambda text: None)
     apart = not start and (apart or calls or jobs > 1 and len(entries) > 1)
@@ -116,7 +104,7 @@ def resolve(image, entries=(), start=None, *, calls=False, apart=False, exact=Fa
             resolver.stale = resolver.results.keys() | resolver.sides.keys()
             conditions |= bool(start.conditions)
         found_before = remembered.by(resolver, entries)
-        with stopped_by_interrupt(resolver) if interrupt else contextlib.nullcontext(), progress.doing(lambda: f"{len(resolver.blocks)} blocks"):
+        with progress.doing(lambda: f"{len(resolver.blocks)} blocks"):
             resolver.go_on({}, jobs) if start else resolver.explore(entries)
             resolver.finish(exact, conditions, jobs)
         found_before.save()
@@ -165,10 +153,11 @@ def main(argv=None):
     except (OSError, ValueError) as error:
         print(error, file=sys.stderr)
         return cli.BAD_INPUT
-    file, resolver = resolve(
+    found = resolve(
         image, entries, start, calls=args.calls, apart=args.all, exact=args.exact, conditions=args.conditions, presume=args.presume, presume_multi=args.presume_multi, timeout=args.timeout,
-        limit=args.limit, stop_after=args.stop_after, patience=args.patience, callee_patience=args.callee_patience, jobs=args.jobs, interrupt=True,
+        limit=args.limit, stop_after=args.stop_after, patience=args.patience, callee_patience=args.callee_patience, jobs=args.jobs,
         tell=lambda text: print(text, file=sys.stderr, flush=True), options=analysis.chosen(parser, args, "driver", "rva", "output", "start", "quiet", "jobs"))
+    file, resolver = found
     if args.output:
         file.save(args.output)
     jumps, calls = resolver.sites("jmp"), resolver.sites("call")
@@ -206,5 +195,4 @@ def main(argv=None):
     if resolver.failed:
         print(f"{len(resolver.failed)} entries failed: " + ", ".join(f"{e:#x} ({m})" for e, m in sorted(resolver.failed.items())))
     print(f"{len(resolver.calls)} called functions, instructions treated as unknown: {dict(resolver.havocked)}")
-    left = resolver.failed or bad or long or resolver.out_of_time or "limit" in resolver.stopped or any(s not in (*DONE, "returns") for _, s in [*jumps.values(), *calls.values()])
-    return cli.INCOMPLETE if left else cli.DONE
+    return cli.ended(found)

@@ -1797,8 +1797,9 @@ def call_in_fork(function, resolver, item):
     return out, kept.found_here() if kept is not None else {}
 
 
-def parallel_map(function, resolver, items, jobs):
-    """function(resolver, item) for each item, in jobs processes that are forks of this one, or workers.Killed."""
+def parallel_map(function, resolver, items, jobs, partly=False):
+    """function(resolver, item) for each item, in jobs processes that are forks of this one, or workers.Killed. partly: with OutOfTime for
+    those for which there was no time, which is raised else."""
     if jobs <= 1:
         return [function(resolver, item) for item in items]
     results = []
@@ -1807,7 +1808,7 @@ def parallel_map(function, resolver, items, jobs):
         results.append(result)
         if found:
             resolver.remembered.found_there(found)
-    if any(result is OutOfTime for result in results):
+    if not partly and any(result is OutOfTime for result in results):
         raise OutOfTime
     return results
 
@@ -1844,8 +1845,8 @@ def explore_all(image, entries, timeout, limit, jobs, follow_calls, options, tel
     done, todo, started, lost = set(), list(entries), time.time(), 0
     with workers.pool(jobs) as pool:
         running, entry_of_future = set(), {}
-        while todo or running:
-            while todo and len(running) < jobs * 4:
+        while running or todo and not stopping.asked():
+            while todo and len(running) < jobs * 4 and not stopping.asked():
                 entry = todo.pop(0)  # in the order given
                 if entry not in done:
                     done.add(entry)
@@ -1872,4 +1873,6 @@ def explore_all(image, entries, timeout, limit, jobs, follow_calls, options, tel
                 tell(f"{len(done) - len(running)} of {len(done) + len(todo)} entries, {len(resolver.blocks)} blocks, {time.time() - started:.0f}s")
     if lost:
         workers.tell(lost, len(done), "entries")
+    if late := len(set(todo) - done):
+        resolver.stopped["time"] = f"{stopping.why()}: {late} of {len(done) + late} entries were not looked at"
     return resolver
