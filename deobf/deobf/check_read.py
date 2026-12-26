@@ -764,6 +764,8 @@ def recordings(image, run):
     """What a run of KEVLAR recorded of the image."""
     if not (found := recorded.find(run, image.path)):
         raise ValueError(f"{run} has no record-*.bin, as KEVLAR writes with --record")
+    if only := [recording.path for recording in found if recording.only_jumps]:
+        raise ValueError(f"{only[0]} only has jumps: record without \"jumps\" for what calls gave")
     return found
 
 

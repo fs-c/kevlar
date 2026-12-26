@@ -1,8 +1,10 @@
 """That `check-read` finds what is wrong in the code for reading, and the mistakes that it found."""
 
+import hashlib
 import json
 import re
 import struct
+from pathlib import Path
 
 import pytest
 from support import function
@@ -67,7 +69,7 @@ def test_a_callee_that_keeps_rax_gives_no_result(program):
 
 @pytest.mark.parametrize("last", ["jmp rax", "jmp [rip + slot]"], ids=["register", "memory"])
 def test_a_piece_that_ends_in_a_function_outside(program, tmp_path, last):
-    """From 0xc9bc of the service: what a piece of the protector jumps to returns to where the piece was called."""
+    """What a piece of the protector jumps to returns to where the piece was called."""
     piece = f"""
 .section .prot,"xr"
 piece: push r9
@@ -315,7 +317,7 @@ def test_what_is_in_a_local_that_a_call_gets_with_its_size(program, monkeypatch)
 
 
 def test_the_address_of_a_function_with_a_name(program):
-    """From 0x13e5: it was taken to be what is stored there."""
+    """It was taken to be what is stored there."""
     from deobf import compiled
     text = "u64 sub_10(u64 rcx)\n{\n    return rcx == DispatchRead ? 1 : g_Pointer;\n}\n"
     code, _ = compiled.source(text, 0x10, 0x140000000, names={0x1ECA: "DispatchRead", 0x2A000: "g_Pointer"}, code={0x1ECA})
@@ -421,6 +423,9 @@ def test_the_command_follows_a_recording(program, capsys):
     for file in run.glob("record-*.bin"):
         file.unlink()
     assert check_read.main([str(p.path), str(p.jumps), "--recorded", str(run)]) == 2 and "no record-*.bin" in capsys.readouterr().err
+    header = recorded.HEADER.pack(recorded.MAGIC, 1, recorded.HEADER.size, recorded.ONLY_JUMPS, 0, 4, 4, 0xFFFFF80100000000, len(p.image.data), hashlib.sha256(Path(p.path).read_bytes()).digest(), p.path.name.encode())
+    (run / "record-4.bin").write_bytes(header)
+    assert check_read.main([str(p.path), str(p.jumps), "--recorded", str(run)]) == 2 and "only has jumps" in capsys.readouterr().err
 
 
 def test_the_calls_before_an_open_jump_are_checked(program, monkeypatch):
