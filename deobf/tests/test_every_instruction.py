@@ -2,6 +2,7 @@
 
 import itertools
 
+import pytest
 from capstone import CS_ARCH_X86, CS_MODE_64, Cs
 from support import function
 
@@ -60,3 +61,14 @@ def test_a_block_that_cannot_be_lifted_is_listed(program):
     whole.lift()
     assert len(jumps.blocks) == 4 and [why for _, why in whole.failed] == ["Triton cannot run fld qword ptr [rdx]"]
     assert entry.main(["lift", "-o", str(p.directory / "f.ll"), str(p.path), str(p.jumps), hex(p.symbols["f"])]) == cli.INCOMPLETE
+
+
+@pytest.mark.parametrize("line", [".byte 0xf2\n jmp there", "lea rax, [rip + there]\n .byte 0x3e\n jmp rax", ".byte 0xf2\n je there\n jmp there", "call other\n jmp there\nother: .byte 0xf3\n ret"])
+def test_prefixes_of_jumps_and_rets_change_nothing(program, line):
+    """`bnd jmp`, `notrack jmp`, `bnd je` and `repz ret` were taken to go on with what follows them."""
+    p = program(function("f", f"{line}\n ud2\nthere: mov eax, 7\n ret"))
+    found = p.resolve("f", calls=True)
+    assert "0x3e" not in line or found["jumps"]
+    assert all(p.targets(found, name) in (None, ({"there"}, "proven")) for name in p.symbols)
+    assert "ud2" not in {insn.mnemonic for leader in p.file("f").blocks for insn in analysis.resolver_of(p.image, p.file("f")).block(leader).insns}
+    assert "i64 7" in p.lifted("f") and "@lift_failed(ptr %state" not in p.lifted("f")

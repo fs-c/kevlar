@@ -13,6 +13,9 @@ from capstone import CS_ARCH_X86, CS_MODE_64, Cs
 from capstone import x86_const as cx
 
 
+IGNORED = re.compile("^(bnd |notrack |repz (?=ret))+")  # prefixes of jumps, calls and rets that do not change where these go
+
+
 def byte_range(address, size):
     """The addresses of the bytes of an access, which wrap around like the processor's."""
     return [(address + offset) & 0xFFFFFFFFFFFFFFFF for offset in range(size)]
@@ -233,7 +236,7 @@ class Image:
     def insn(self, rva):
         if rva not in self.cache:
             raw = next(self.cs.disasm_lite(self.data[rva : rva + 16], rva, 1), None) if rva >= 0 else None
-            self.cache[rva] = raw and Insn(rva, raw[1], self.data[rva : rva + raw[1]], sys.intern(raw[2]), raw[3], self)
+            self.cache[rva] = raw and Insn(rva, raw[1], self.data[rva : rva + raw[1]], sys.intern(IGNORED.sub("", raw[2])), raw[3], self)
         return self.cache[rva]
 
     def can_end(self, rva, kind):
