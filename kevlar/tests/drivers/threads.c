@@ -1,7 +1,11 @@
 // Threads, events, timers with DPCs and callbacks.
 #include "ddk.h"
 
+__declspec(dllimport) extern PVOID PsProcessType, PsThreadType; // POBJECT_TYPE
 __declspec(dllimport) NTSTATUS PsRemoveCreateThreadNotifyRoutine(void (*)(HANDLE, HANDLE, BOOLEAN));
+__declspec(dllimport) NTSTATUS KeWaitForMultipleObjects(ULONG, PVOID*, int Type, int, char, BOOLEAN, LONG64*, PVOID);
+__declspec(dllimport) NTSTATUS KeDelayExecutionThread(char, BOOLEAN, LONG64*);
+__declspec(dllimport) long KeReadStateEvent(KEVENT*);
 
 static KEVENT Started, Finish, DpcRan;
 static volatile ULONG64 Result;
@@ -31,6 +35,55 @@ static void Worker(PVOID context) {
 static void Dpc(KDPC* dpc, PVOID context, PVOID argument1, PVOID argument2) { KeSetEvent(context, 0, 0); }
 
 static ULONG64 Callback(ULONG64 argument) { return argument * 2; }
+
+// Events that the driver wrote itself have no handle or name that KEVLAR would know them by.
+static void WriteEvent(KEVENT* event, UCHAR type, long signaled) {
+    *(UCHAR*)event = type;
+    ((long*)event)[1] = signaled;
+}
+static long Signaled(KEVENT* event) { return ((long*)event)[1]; }
+
+static KEVENT Written;
+static void SignalLater(PVOID context) {
+    LONG64 soon = -100000;
+    KeDelayExecutionThread(0, 0, &soon);
+    KeSetEvent(&Written, 0, 0);
+    PsTerminateSystemThread(STATUS_SUCCESS);
+}
+
+// Waits for several objects, of which some only have a dispatcher header: a thread that runs, and an
+// event that the driver wrote. The index is the one in the array, and only that object's signal is taken.
+static NTSTATUS CheckWaits(PVOID running) {
+    enum { WaitAll, WaitAny };
+    LONG64 soon = -100000;
+    static KEVENT first, second;
+    PVOID objects[] = { running, &Written, &first, &second };
+    WriteEvent(&Written, 1, 0);
+    KeInitializeEvent(&first, 1, 0);
+    KeInitializeEvent(&second, 1, 0);
+    CHECK(KeWaitForMultipleObjects(4, objects, WaitAny, 0, 0, 0, &soon, 0) == STATUS_TIMEOUT);
+    KeSetEvent(&first, 0, 0);
+    KeSetEvent(&second, 0, 0);
+    CHECK(KeWaitForMultipleObjects(4, objects, WaitAny, 0, 0, 0, &soon, 0) == 2);
+    CHECK(!KeReadStateEvent(&first) && KeReadStateEvent(&second));
+    WriteEvent(&Written, 1, 1);
+    CHECK(KeWaitForMultipleObjects(4, objects, WaitAny, 0, 0, 0, &soon, 0) == 1);
+    CHECK(!Signaled(&Written) && KeReadStateEvent(&second));
+    CHECK(KeWaitForMultipleObjects(2, objects + 1, WaitAll, 0, 0, 0, &soon, 0) == STATUS_TIMEOUT);
+
+    // All of them, or none: a signal is not taken while another object is missing.
+    WriteEvent(&Written, 1, 1);
+    CHECK(KeWaitForMultipleObjects(2, objects + 1, WaitAll, 0, 0, 0, &soon, 0) == STATUS_TIMEOUT && Signaled(&Written));
+    KeSetEvent(&first, 0, 0);
+    CHECK(KeWaitForMultipleObjects(3, objects + 1, WaitAll, 0, 0, 0, &soon, 0) == STATUS_SUCCESS);
+    CHECK(!Signaled(&Written) && !KeReadStateEvent(&first) && !KeReadStateEvent(&second));
+
+    HANDLE handle;
+    CHECK(PsCreateSystemThread(&handle, 0x1FFFFF, 0, 0, 0, SignalLater, 0) == STATUS_SUCCESS);
+    CHECK(KeWaitForMultipleObjects(2, objects, WaitAny, 0, 0, 0, 0, 0) == 1);
+    ZwClose(handle);
+    return STATUS_SUCCESS;
+}
 
 NTSTATUS DriverEntry(PVOID driver, UNICODE_STRING* registryPath) {
     LONG64 soon = -100000, seconds = -100000000; // 10 ms, 10 s
@@ -66,6 +119,7 @@ NTSTATUS DriverEntry(PVOID driver, UNICODE_STRING* registryPath) {
     // DriverEntry runs in the system thread. NtCurrentThread() is -2; a null handle is no thread.
     PVOID current = 0;
     CHECK(PsGetCurrentThread() == systemThread);
+    if (CheckWaits(systemThread) != STATUS_SUCCESS) return STATUS_UNSUCCESSFUL;
     CHECK(ObReferenceObjectByHandle((HANDLE)-2, 0, 0, 0, &current, 0) == STATUS_SUCCESS && current == systemThread);
     CHECK(ZwQueryInformationThread((HANDLE)-2, 1, times, sizeof(times), &returned) == STATUS_SUCCESS && times[0]);
     CHECK(ZwQueryInformationThread(0, 9, &start, sizeof(start), &returned) == STATUS_INVALID_HANDLE);

@@ -4,7 +4,9 @@
 #include "win32/handles.h"
 
 #include <chrono>
-#include <string>
+#include <optional>
+#include <span>
+#include <vector>
 
 enum DispatcherType : UCHAR { NotificationEventObject = 0, SynchronizationEventObject = 1, SynchronizationTimerObject = 9 };
 
@@ -42,26 +44,6 @@ LONG h_KeSetEvent(_KEVENT* Event, LONG /*Increment*/, BOOLEAN /*Wait*/) { return
 LONG h_KeResetEvent(_KEVENT* Event) { return ChangeEvent(Event, false); }
 void h_KeClearEvent(_KEVENT* Event) { h_KeResetEvent(Event); }
 
-// Waits for host objects on behalf of the guest, with a timeout in guest time. Long waits show
-// up in the log, as they are often deadlocks.
-static NTSTATUS WaitForHostObjects(const char* Api, PVOID Object, const std::vector<HANDLE>& Handles, bool WaitAll, PLARGE_INTEGER Timeout) {
-    constexpr auto kReportInterval = std::chrono::seconds(30);
-    auto Start = std::chrono::steady_clock::now(), NextReport = Start + kReportInterval;
-    DWORD Result = WAIT_TIMEOUT;
-    GuestClock::WaitUntil(GuestClock::Deadline(UcPtr(Timeout)), [&](DWORD Ms) {
-        Result = WaitForMultipleObjects((DWORD)Handles.size(), Handles.data(), WaitAll, Ms);
-        if (Result == WAIT_TIMEOUT && std::chrono::steady_clock::now() >= NextReport) {
-            NextReport += kReportInterval;
-            auto Seconds = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - Start).count();
-            Logger::Log("{YEL}\t%s: still waiting for %p after %llds{RESET}\n", Api, Object, (long long)Seconds);
-        }
-        return Result != WAIT_TIMEOUT;
-    });
-    if (Result == WAIT_TIMEOUT) return STATUS_TIMEOUT;
-    if (Result == WAIT_FAILED) return STATUS_INVALID_HANDLE;
-    return WaitAll ? STATUS_SUCCESS : (NTSTATUS)(Result - WAIT_OBJECT_0);
-}
-
 // A satisfied wait resets synchronization events and timers.
 static void ConsumeSignal(PVOID Object) {
     auto Header = (_DISPATCHER_HEADER*)UcPtr(Object);
@@ -83,70 +65,71 @@ static const char* DispatcherTypeName(UCHAR Type) {
     }
 }
 
-// Objects without a host object are waited for through their dispatcher header, which threads,
-// processes and objects that the driver set up itself have. A thread or process object stays
-// unsignaled while it runs.
-static NTSTATUS WaitForHeader(PVOID Object, PLARGE_INTEGER Timeout) {
-    auto Header = (_DISPATCHER_HEADER*)UcPtr(Object);
-    if (!Header) {
-        Gaps::Report(Gaps::Kind::Invented, "wait for an unmapped object", Gaps::Text("%p, returning success", Object));
-        return STATUS_SUCCESS;
+// Waits for objects on behalf of the guest, with a timeout in guest time. Threads, processes and
+// objects that the driver set up itself have no host object; they are waited for through their
+// dispatcher header, which stays unsignaled while a thread or process runs. Long waits show up in
+// the log, as they are often deadlocks.
+static NTSTATUS Wait(const char* Api, std::span<const PVOID> Objects, bool All, PLARGE_INTEGER Timeout) {
+    std::vector<HANDLE> Hosts; // of the objects, null if there is none
+    std::vector<HANDLE> Known; // those that there are
+    for (PVOID Object : Objects) {
+        Hosts.push_back((HANDLE)HandleManager::GetHandle((uintptr_t)Object));
+        if (Hosts.back()) Known.push_back(Hosts.back());
+        else if (!UcPtr(Object))
+            Gaps::Report(Gaps::Kind::Invented, "wait for an unmapped object", Gaps::Text("%p, which counts as signaled", Object));
     }
-    auto Signaled = [Header] { return ((volatile _DISPATCHER_HEADER*)Header)->SignalState > 0; };
-    int64_t Deadline = GuestClock::Deadline(UcPtr(Timeout));
-    auto TimeoutText =
-        Deadline == GuestClock::kForever ? std::string("none") : std::to_string((Deadline - GuestClock::InterruptTime()) / 10000) + "ms";
-    bool Done = GuestClock::WaitUntil(Deadline, [&](DWORD Ms) {
-        if (Signaled()) return true;
+    auto HeaderSignaled = [&](size_t I) {
+        auto Header = (volatile _DISPATCHER_HEADER*)UcPtr(Objects[I]);
+        return !Header || Header->SignalState > 0;
+    };
+    // The result of the wait if it is over; this takes the signal of host objects.
+    auto PollAll = [&]() -> std::optional<NTSTATUS> {
+        for (size_t I = 0; I < Hosts.size(); I++)
+            if (!Hosts[I] && !HeaderSignaled(I)) return std::nullopt;
+        DWORD Result = Known.empty() ? WAIT_OBJECT_0 : WaitForMultipleObjects((DWORD)Known.size(), Known.data(), TRUE, 0);
+        if (Result == WAIT_TIMEOUT) return std::nullopt;
+        return Result == WAIT_FAILED ? STATUS_INVALID_HANDLE : STATUS_SUCCESS;
+    };
+    auto PollAny = [&]() -> std::optional<NTSTATUS> {
+        for (size_t I = 0; I < Hosts.size(); I++) {
+            DWORD Result = Hosts[I] ? WaitForSingleObject(Hosts[I], 0) : HeaderSignaled(I) ? WAIT_OBJECT_0 : WAIT_TIMEOUT;
+            if (Result == WAIT_FAILED) return STATUS_INVALID_HANDLE;
+            if (Result != WAIT_TIMEOUT) return (NTSTATUS)(Result - WAIT_OBJECT_0 + I); // STATUS_WAIT_0 or STATUS_ABANDONED_WAIT_0
+        }
+        return std::nullopt;
+    };
+
+    constexpr auto kReportInterval = std::chrono::seconds(30);
+    auto Start = std::chrono::steady_clock::now(), NextReport = Start + kReportInterval;
+    std::optional<NTSTATUS> Status;
+    GuestClock::WaitUntil(GuestClock::Deadline(UcPtr(Timeout)), [&](DWORD Ms) {
+        Status = All ? PollAll() : PollAny();
+        if (Status) return true;
         if (Ms) Sleep(Ms);
+        if (std::chrono::steady_clock::now() >= NextReport) {
+            NextReport += kReportInterval;
+            auto Seconds = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - Start).count();
+            Logger::Log("{YEL}\t%s: still waiting for %p after %llds{RESET}\n", Api, Objects[0], (long long)Seconds);
+        }
         return false;
     });
-    Logger::Log("{GRY}\tKeWaitForSingleObject: %s %p, timeout %s -> %s{RESET}\n", DispatcherTypeName(Header->Type), Object, TimeoutText.c_str(),
-        Done ? "signaled" : "timeout");
-    if (!Done) return STATUS_TIMEOUT;
-    ConsumeSignal(Object);
-    return STATUS_SUCCESS;
+    for (size_t I = 0; Status && I < Objects.size(); I++)
+        if (All ? *Status == STATUS_SUCCESS : *Status == (NTSTATUS)I) ConsumeSignal(Objects[I]);
+    for (size_t I = 0; I < Objects.size(); I++) {
+        auto Header = Hosts[I] ? nullptr : (_DISPATCHER_HEADER*)UcPtr(Objects[I]);
+        if (Header)
+            Logger::Log("{GRY}\t%s: %s %p -> %08x{RESET}\n", Api, DispatcherTypeName(Header->Type), Objects[I], Status.value_or(STATUS_TIMEOUT));
+    }
+    return Status.value_or(STATUS_TIMEOUT);
 }
 
 NTSTATUS h_KeWaitForSingleObject(PVOID Object, void* /*WaitReason*/, void* /*WaitMode*/, BOOLEAN /*Alertable*/, PLARGE_INTEGER Timeout) {
-    auto Handle = HandleManager::GetHandle((uintptr_t)Object);
-    if (!Handle) return WaitForHeader(Object, Timeout);
-    NTSTATUS Status = WaitForHostObjects("KeWaitForSingleObject", Object, { (HANDLE)Handle }, true, Timeout);
-    if (Status == STATUS_SUCCESS) ConsumeSignal(Object);
-    return Status;
+    return Wait("KeWaitForSingleObject", { &Object, 1 }, true, Timeout);
 }
 
 NTSTATUS h_KeWaitForMultipleObjects(ULONG Count, PVOID Object[], uint32_t WaitType, _KWAIT_REASON /*WaitReason*/, uint32_t /*WaitMode*/,
     BOOLEAN /*Alertable*/, PLARGE_INTEGER Timeout, _KWAIT_BLOCK* /*WaitBlockArray*/) {
     constexpr uint32_t kWaitAll = 0;
-    auto HostObjects = UcPtr(Object);
-    if (!HostObjects || Count == 0 || Count > 64) return STATUS_INVALID_PARAMETER;
-    std::vector<HANDLE> Handles;
-    for (ULONG I = 0; I < Count; I++) {
-        auto Handle = HandleManager::GetHandle((uintptr_t)HostObjects[I]);
-        if (Handle) {
-            Handles.push_back((HANDLE)Handle);
-            continue;
-        }
-        auto Header = (_DISPATCHER_HEADER*)UcPtr(HostObjects[I]);
-        bool Signaled = !Header || Header->SignalState > 0;
-        Logger::Log("{YEL}\tKeWaitForMultipleObjects: %p is not a known object; it %s{RESET}\n", HostObjects[I],
-            Signaled ? "counts as signaled" : "is not signaled");
-        if (Signaled && WaitType != kWaitAll) return (NTSTATUS)I;
-        if (!Signaled && WaitType == kWaitAll) { // waited for before the others
-            NTSTATUS Status = WaitForHeader(HostObjects[I], Timeout);
-            if (Status != STATUS_SUCCESS) return Status;
-        }
-    }
-    if (Handles.empty()) {
-        if (WaitType == kWaitAll) return STATUS_SUCCESS;
-        GuestClock::SleepUntil(GuestClock::Deadline(UcPtr(Timeout)));
-        return STATUS_TIMEOUT;
-    }
-    NTSTATUS Status = WaitForHostObjects("KeWaitForMultipleObjects", HostObjects[0], Handles, WaitType == kWaitAll, Timeout);
-    if (Status >= 0 && Status < (NTSTATUS)Count) {
-        for (ULONG I = 0; I < Count; I++)
-            if (WaitType == kWaitAll || (NTSTATUS)I == Status) ConsumeSignal(HostObjects[I]);
-    }
-    return Status;
+    if (Count == 0 || Count > 64) return STATUS_INVALID_PARAMETER;
+    return Wait("KeWaitForMultipleObjects", { UcBuffer(Object, Count * sizeof(PVOID)), Count }, WaitType == kWaitAll, Timeout);
 }
