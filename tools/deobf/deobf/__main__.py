@@ -8,6 +8,7 @@ Commands:
   check-frame  check that a function's own stack frame computes what the shared one does (check_frame.py)
   frame-claims find where a function's own frame accesses go that lift cannot tell, by running it (frame_claims.py)
   points       search for the inputs that conditions compare hashes of (points.py)
+  likely       try numbers that code compares with on what points presumes (likely.py)
   feedback     go on resolving from the targets that LLVM finds in the lift (feedback.py)
   origins      where the conditions of presumed branches come from (origins.py)
   trace        run functions, and write where their jumps went (trace.py)
@@ -20,7 +21,7 @@ Commands:
 import importlib
 import sys
 
-COMMANDS = {"resolve": "resolve", "lift": "lift", "read": "read", "check-lift": "check_lift", "check-frame": "check_frame", "frame-claims": "frame_claims", "check-jumps": "check_jumps", "points": "points", "feedback": "feedback", "origins": "origins", "trace": "trace", "check-read": "check_read"}
+COMMANDS = {"resolve": "resolve", "lift": "lift", "read": "read", "check-lift": "check_lift", "check-frame": "check_frame", "frame-claims": "frame_claims", "check-jumps": "check_jumps", "points": "points", "likely": "likely", "feedback": "feedback", "origins": "origins", "trace": "trace", "check-read": "check_read"}
 
 
 def main():

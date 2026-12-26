@@ -474,6 +474,26 @@ hashed as `H(x - c) == H(0)`. For the others, no immediate of the block is a sol
 only in the constant compared with. Finding it would take a search of all 2^64 inputs per
 conjunct, and proving that it is the only solution as much again.
 
+### likely
+
+`--bits 24 --multi-bits 24` is quick, but takes `status == 0xC0000004` to never hold, and `read`
+then writes a function without what it does for that error: it looks right, and random inputs do not
+show it. `likely` tries such numbers on what `points` presumed, in a few seconds:
+
+```sh
+mise exec -- python -m deobf likely --jobs 16 --values ../../src/nt/nt_status.cpp -o likely.json ../../build/driver.sys points.json
+```
+
+```
+0x4b7ff0, in block 0x4a242a: goes to 0x4b9a93 for [rsp+0x138] = 0xc0000004
+154 presumptions, 1 fail
+```
+
+It runs each block with a presumed branch by itself, with its inputs set to NTSTATUS codes, the ends of
+ranges, pointers and the like, and to the numbers in the files that `--values` names. `-o` writes the
+file without the presumptions that fail. `points` makes them again, so `likely` comes after it. In the
+driver looked at, 24 of 80 functions had at least one.
+
 ## feedback
 
 `resolve` looks at up to 6 blocks at a time, so a jump whose target depends on values from further
