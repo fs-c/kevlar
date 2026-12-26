@@ -1,5 +1,6 @@
 // System services that programs use and drivers do not: the ones below the functions of kernelbase.dll, which run their
 // own code. What drivers use too has its handlers in kernel/.
+#include "base/files.h"
 #include "engine/clock.h"
 #include "engine/engine.h"
 #include "engine/exceptions.h"
@@ -16,8 +17,6 @@
 
 #include <algorithm>
 #include <cstring>
-#include <fstream>
-#include <iterator>
 #include <optional>
 
 using User::Object;
@@ -406,8 +405,7 @@ static uint64_t MapSystemFile(const std::string& Name, uint32_t* Size) {
     std::lock_guard Guard(Lock);
     auto& [Address, Length] = Known[{ User::Current()->Pid, Name }];
     if (!Address) {
-        std::ifstream File(User::SystemFile(Name), std::ios::binary);
-        std::vector<char> Bytes((std::istreambuf_iterator<char>(File)), {});
+        auto Bytes = ReadWholeFile(User::SystemFile(Name)).value_or(std::vector<uint8_t>{});
         Address = Bytes.empty() ? 0 : User::AllocatePages(0, Bytes.size(), PAGE_READONLY);
         Length = (uint32_t)Bytes.size();
         if (Address) memcpy(UnicornMem::UcToHost(Address), Bytes.data(), Bytes.size());

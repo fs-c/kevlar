@@ -1,3 +1,4 @@
+#include "base/files.h"
 #include "env/drivers.h"
 
 #include "base/numbers.h"
@@ -10,8 +11,6 @@
 #include "pe/pe_file.h"
 #include "win32/text.h"
 
-#include <iterator>
-#include <fstream>
 #include <algorithm>
 #include <array>
 #include <cstring>
@@ -113,17 +112,12 @@ Driver* Drivers::FindFile(const std::string& Name) {
     return nullptr;
 }
 
-static std::string Content(const std::string& File) {
-    std::ifstream In(File, std::ios::binary);
-    return { std::istreambuf_iterator<char>(In), std::istreambuf_iterator<char>() };
-}
-
 Driver* Drivers::StandInFor(const std::string& File, const std::string& Name) {
-    std::string Wanted;
+    std::optional<std::vector<uint8_t>> Wanted;
     for (auto D : All()) {
         if (!D->Given || D->Unloaded) continue;
-        if (Wanted.empty()) Wanted = Content(File);
-        if (_stricmp(D->Name.c_str(), Name.c_str()) == 0 || (!Wanted.empty() && Content(D->File) == Wanted)) return D;
+        if (!Wanted) Wanted = ReadWholeFile(File);
+        if (_stricmp(D->Name.c_str(), Name.c_str()) == 0 || (Wanted && ReadWholeFile(D->File) == Wanted)) return D;
     }
     return nullptr;
 }

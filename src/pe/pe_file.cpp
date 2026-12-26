@@ -1,11 +1,11 @@
+#include "base/files.h"
 #include "pe/pe_file.h"
 
 #include "base/logger.h"
 #include "win32/win32.h"
 
 #include <algorithm>
-#include <fstream>
-#include <iterator>
+#include <mutex>
 
 static constexpr uint64_t kMaxImageSize = 1ULL << 30;
 
@@ -86,6 +86,7 @@ void PEFile::ParseExports() {
     }
 }
 
+static std::mutex ModulesLock;
 static std::unordered_map<std::string, std::unique_ptr<PEFile>> LoadedModules;
 
 static std::string ModuleKey(std::string Name) {
@@ -96,22 +97,23 @@ static std::string ModuleKey(std::string Name) {
 PEFile* PEFile::Open(const std::string& Path, const std::string& Name) {
     if (auto Loaded = FindModule(Name)) return Loaded;
 
-    std::ifstream In(Path, std::ios::binary);
-    if (!In) {
+    auto File = ReadWholeFile(Path);
+    if (!File) {
         Logger::Log("{RED}Cannot open %s{RESET}\n", Path.c_str());
         return nullptr;
     }
-    std::vector<uint8_t> File((std::istreambuf_iterator<char>(In)), std::istreambuf_iterator<char>());
     std::string Error;
-    auto Pe = Parse(File, Name, &Error);
+    auto Pe = Parse(*File, Name, &Error);
     if (!Pe) {
         Logger::Log("{RED}Cannot load %s: %s{RESET}\n", Path.c_str(), Error.c_str());
         return nullptr;
     }
-    return (LoadedModules[ModuleKey(Name)] = std::move(Pe)).get();
+    std::lock_guard Guard(ModulesLock);
+    return LoadedModules.try_emplace(ModuleKey(Name), std::move(Pe)).first->second.get(); // another thread can have been faster
 }
 
 PEFile* PEFile::FindModule(const std::string& Name) {
+    std::lock_guard Guard(ModulesLock);
     auto It = LoadedModules.find(ModuleKey(Name));
     return It == LoadedModules.end() ? nullptr : It->second.get();
 }

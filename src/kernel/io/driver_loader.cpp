@@ -1,3 +1,4 @@
+#include "base/files.h"
 #include "kernel/io/driver_loader.h"
 
 #include "base/events.h"
@@ -13,7 +14,6 @@
 #include "pe/pe_file.h"
 
 #include <algorithm>
-#include <fstream>
 #include <mutex>
 
 std::vector<uint32_t> DriverLoader::SuccessStatuses;
@@ -24,13 +24,12 @@ static constexpr NTSTATUS kAlreadyLoaded = 0xC000010E, kInvalidImage = 0xC000007
 static std::mutex LoadLock; // one driver is loaded at a time; DriverEntry runs without it, as it can load others
 
 Drivers::Driver* DriverLoader::Load(const std::string& File, const DriverIdentity& Identity, NTSTATUS& Status) {
-    std::ifstream In(File, std::ios::binary);
-    std::vector<uint8_t> Content((std::istreambuf_iterator<char>(In)), std::istreambuf_iterator<char>());
+    auto Content = ReadWholeFile(File);
     std::string Error;
-    std::shared_ptr<PEFile> Pe = In.is_open() ? PEFile::Parse(Content, Narrow(Identity.FileName), &Error) : nullptr;
+    std::shared_ptr<PEFile> Pe = Content ? PEFile::Parse(*Content, Narrow(Identity.FileName), &Error) : nullptr;
     if (!Pe) {
-        Logger::Log("{RED}Cannot load %s: %s{RESET}\n", File.c_str(), In.is_open() ? Error.c_str() : "cannot open it");
-        Status = In.is_open() ? kInvalidImage : STATUS_OBJECT_NAME_NOT_FOUND;
+        Logger::Log("{RED}Cannot load %s: %s{RESET}\n", File.c_str(), Content ? Error.c_str() : "cannot open it");
+        Status = Content ? kInvalidImage : STATUS_OBJECT_NAME_NOT_FOUND;
         return nullptr;
     }
     Status = kNoResources;

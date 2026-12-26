@@ -1,3 +1,5 @@
+#include "base/files.h"
+#include "engine/clock.h"
 #include "user/library.h"
 
 #include "base/logger.h"
@@ -17,8 +19,6 @@
 #include <cstring>
 #include <deque>
 #include <filesystem>
-#include <fstream>
-#include <iterator>
 #include <map>
 #include <mutex>
 #include <set>
@@ -89,8 +89,7 @@ const Provider::Function* User::HandlerOf(const std::string& Dll, const std::str
 // functions. Its section .apiset holds a header, entries with a name each, and their values:
 // the DLL, or several for certain importers, of which the first is for all others.
 static std::vector<uint8_t> ReadApiSetSection() {
-    std::ifstream File(FindFile(SystemDirectory, "apisetschema.dll"), std::ios::binary);
-    std::vector<uint8_t> Bytes((std::istreambuf_iterator<char>(File)), {});
+    auto Bytes = ReadWholeFile(FindFile(SystemDirectory, "apisetschema.dll").string()).value_or(std::vector<uint8_t>{});
     auto Read = [&](uint64_t At) {
         uint32_t Value = 0;
         if (At + 4 <= Bytes.size()) memcpy(&Value, Bytes.data() + At, 4);
@@ -267,6 +266,7 @@ static uint64_t SlotWithoutDll(const std::string& Dll, const std::string& Name, 
 }
 
 User::Export User::BindImport(const Library& Importer, const std::string& Dll, const std::string& Name) {
+    GuestClock::Working Loading; // reading DLLs can take longer than other threads wait
     std::lock_guard Guard(Lock);
     auto Found = FindInDll(Importer, Dll, Name, 0);
     return Found.In ? Found : User::Export{ SlotWithoutDll(Dll, Name, false) };

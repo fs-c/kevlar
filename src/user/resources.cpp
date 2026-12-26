@@ -1,11 +1,10 @@
 // Resources of modules: in the module itself, or in its language file ("en-US\<module>.mui").
+#include "base/files.h"
 #include "engine/memory.h"
 #include "user/handlers.h"
 #include "win32/pe_image.h"
 
 #include <algorithm>
-#include <fstream>
-#include <iterator>
 #include <optional>
 
 using User::Store;
@@ -24,8 +23,7 @@ static std::map<std::pair<uint64_t, const User::Library*>, LanguageFile> Languag
 
 // The sections of an image at their addresses. Language files can be 32-bit images, which PEFile does not take.
 static std::vector<char> ReadImage(const std::string& Path) {
-    std::ifstream Stream(Path, std::ios::binary);
-    std::vector<char> File((std::istreambuf_iterator<char>(Stream)), {});
+    auto File = ReadWholeFile(Path).value_or(std::vector<uint8_t>{});
     auto Read = [&]<typename T>(uint64_t At, T Value) {
         if (At + sizeof(T) <= File.size()) memcpy(&Value, File.data() + At, sizeof(T));
         return Value;
