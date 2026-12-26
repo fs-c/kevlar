@@ -32,7 +32,7 @@ class Loop:
     def __init__(self, expressions, lines, numbers, block, edge):
         self.expressions, self.block, self.stays = expressions, block, edge[2] == block
         definitions = expressions.texts
-        self.inside = {m[1] for n in numbers if (m := re.match(rf"\s+({NAME}) = ", lines[n]))}
+        self.inside = dict.fromkeys(m[1] for n in numbers if (m := re.match(rf"\s+({NAME}) = ", lines[n])))
         self.phis = {v: {s: w for w, s in re.findall(r"\[ (.+?), %([\w.$-]+) \]", definitions[v])} for v in self.inside if re.match(r"phi i\d+ ", definitions[v])}
         self.width = {v: int(re.match(r"phi i(\d+)", definitions[v])[1]) for v in self.phis}
         self.starts = {v: {str(k) for s, w in ways.items() if s != block for k in (w.startswith("%") and expressions.choices(w) or [w])} for v, ways in self.phis.items()}
@@ -119,7 +119,7 @@ def formulas_of(ir, name, sampled):
             continue
         loop = Loop(expressions, lines, numbers, block, edge)
         after_it = [n for other, those in blocks.items() if other != block for n in those]
-        used = sorted({v for n in after_it for v in re.findall(NAME, lines[n])} & loop.inside)
+        used = sorted({v for n in after_it for v in re.findall(NAME, lines[n])} & loop.inside.keys())
         if not used or not loop.phis or any(re.search(r" = phi (?!i\d)", lines[n]) for n in numbers) or not (found := solve(loop, {v: low_bits(v, [lines[n] for n in after_it]) for v in used})):
             continue
         note(sampled, "loops", block, "a formula for what it gives")

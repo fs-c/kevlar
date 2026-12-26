@@ -2,7 +2,10 @@
 
 import random
 import json
+import os
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -1706,6 +1709,29 @@ done:
     assert said == {"loops": {"head": {"a formula for what it gives"}}}
     out = plugin.optimize(out, outline=False)
     assert changed == 1 and "phi" not in out and re.search(r"and i64 %x, 127", out), out
+
+
+def test_a_formula_is_the_same_in_each_run():
+    """The order of a set of texts is another one in each process."""
+    ir = """define i32 @f(i32 %x, i32 %y, i32 %z) {
+entry:
+  br label %b
+b:
+  %some = phi i32 [ %x, %entry ], [ %or, %b ]
+  %other = phi i32 [ %y, %entry ], [ %carried, %b ]
+  %third = phi i32 [ %z, %entry ], [ %or, %b ]
+  %or = xor i32 %some, %other
+  %and = and i32 %some, %other
+  %carried = shl i32 %and, 1
+  %is = icmp eq i32 %and, 0
+  br i1 %is, label %out, label %b
+out:
+  ret i32 %or
+}
+"""
+    code = f"from deobf import loops; print(*loops.formulas({ir!r}, 'f'))"
+    runs = {subprocess.run([sys.executable, "-c", code], env={**os.environ, "PYTHONPATH": str(Path(loops.__file__).parents[1]), "PYTHONHASHSEED": str(seed)}, capture_output=True, text=True, check=True).stdout for seed in range(4)}
+    assert len(runs) == 1 and "%loop" in runs.pop()
 
 
 def test_a_choice_that_makes_no_difference():
