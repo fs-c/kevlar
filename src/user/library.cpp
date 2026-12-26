@@ -8,7 +8,9 @@
 #include "engine/kernel_image.h"
 #include "engine/memory.h"
 #include "engine/unwind.h"
+#include "env/host_path.h"
 #include "env/virtual_fs.h"
+#include "env/virtual_registry.h"
 #include "pe/pe_file.h"
 #include "win32/pe_image.h"
 #include "win32/text.h"
@@ -43,8 +45,6 @@ static std::string Lower(std::string Text) {
     return Text;
 }
 
-void User::SetSystemDirectory(const std::string& HostPath) { SystemDirectory = HostPath; }
-
 // Requires the lock. Empty if there is no such file.
 static fs::path FindFile(const fs::path& Directory, const std::string& Name) {
     auto [It, New] = FileNames.try_emplace(Directory.string());
@@ -53,6 +53,21 @@ static fs::path FindFile(const fs::path& Directory, const std::string& Name) {
         for (auto& File : fs::directory_iterator(Directory, Error)) It->second[Lower(File.path().filename().string())] = File.path();
     auto Found = It->second.find(Name);
     return Found == It->second.end() ? fs::path() : Found->second;
+}
+
+void User::SetSystemDirectory(const std::string& HostPath) {
+    std::lock_guard Guard(Lock);
+    SystemDirectory = HostPath;
+    auto Show = [](const std::wstring& Path, const fs::path& File) {
+        std::error_code Error;
+        if (fs::is_regular_file(File, Error) && !VirtualFs::Query(Path)) VirtualFs::AddOverlay(Path, File.string());
+    };
+    FindFile(SystemDirectory, "");
+    for (auto& [Name, File] : FileNames[SystemDirectory.string()]) Show(L"\\??\\C:\\Windows\\System32\\" + Widen(File.filename().string()), File);
+    // What texts are compared with is not in System32, but it can have been copied there.
+    auto Sorting = ResolveIgnoringCase(fs::absolute(SystemDirectory).lexically_normal() / "..", { "Globalization", "Sorting" });
+    for (auto& Directory : { Sorting, SystemDirectory })
+        Show(L"\\??\\C:\\Windows\\Globalization\\Sorting\\SortDefault.nls", FindFile(Directory, "sortdefault.nls"));
 }
 
 std::string User::SystemFile(const std::string& Name) {
@@ -177,8 +192,12 @@ std::vector<User::Import> User::ImportsOf(const uint8_t* Image, uint64_t Size) {
 // DLLs of Windows that need nothing but the kernel, the PEB and what has a handler. The others would need services of
 // Windows, or its graphics.
 static bool RunsOwnCode(const std::string& Module) {
-    return Module == "ntdll.dll" || Module == "kernelbase.dll" || Module == "kernel32.dll" || Module == "ucrtbase.dll" || Module == "msvcrt.dll" ||
-           Module.starts_with("vcruntime") || Module.starts_with("msvcp");
+    static const std::set<std::string> kNames = { "ntdll.dll", "kernelbase.dll", "kernel32.dll", "ucrtbase.dll", "msvcrt.dll", "advapi32.dll",
+        "sechost.dll", "ntmarta.dll", "cryptbase.dll", "bcrypt.dll", "bcryptprimitives.dll" };
+    // The registry says which functions they use, and has the certificates that are trusted.
+    static const std::set<std::string> kNeedRegistry = { "crypt32.dll", "wintrust.dll", "msasn1.dll", "cryptsp.dll", "rsaenh.dll", "imagehlp.dll" };
+    return kNames.contains(Module) || (kNeedRegistry.contains(Module) && VirtualReg::IsOfWindows()) || Module.starts_with("vcruntime") ||
+           Module.starts_with("msvcp");
 }
 
 // The loader and the thread pool of ntdll would need the set-up of a process that KEVLAR does itself.

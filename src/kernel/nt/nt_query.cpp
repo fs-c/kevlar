@@ -10,6 +10,10 @@
 #include "kernel/io/flt_manager.h"
 #include "kernel/mm/process_memory.h"
 #include "kernel/ps/ps_process.h"
+#include "pe/pe_file.h"
+#include "user/process.h"
+
+#include <filesystem>
 
 // Guest copies of process names. They outlive the query, as the caller may keep the list.
 static uint64_t AllocateGuestText(const std::wstring& Text) {
@@ -97,15 +101,48 @@ NTSTATUS h_NtQuerySystemInformation(
     return Result.Status;
 }
 
+// SECTION_IMAGE_INFORMATION: from the headers of an image.
+static std::vector<uint8_t> ImageInformation(const User::Library& L) {
+    auto Image = L.Pe->Image();
+    auto Headers = (PIMAGE_NT_HEADERS)(Image + ((PIMAGE_DOS_HEADER)Image)->e_lfanew);
+    auto& Optional = Headers->OptionalHeader;
+    std::vector<uint8_t> Out;
+    auto Add = [&](auto Value) { Out.insert(Out.end(), (uint8_t*)&Value, (uint8_t*)&Value + sizeof(Value)); };
+    Add(L.Base + L.Pe->GetEP());
+    Add(0ULL); // ZeroBits
+    Add((uint64_t)Optional.SizeOfStackReserve);
+    Add((uint64_t)Optional.SizeOfStackCommit);
+    Add((uint32_t)Optional.Subsystem);
+    Add((uint16_t)Optional.MinorSubsystemVersion);
+    Add((uint16_t)Optional.MajorSubsystemVersion);
+    Add((uint16_t)Optional.MajorOperatingSystemVersion);
+    Add((uint16_t)Optional.MinorOperatingSystemVersion);
+    Add((uint16_t)Headers->FileHeader.Characteristics);
+    Add((uint16_t)Optional.DllCharacteristics);
+    Add((uint16_t)Headers->FileHeader.Machine);
+    Add((uint8_t)(Optional.SizeOfCode != 0));
+    Add((uint8_t)0); // ImageFlags
+    Add((uint32_t)Optional.LoaderFlags);
+    Add((uint32_t)std::filesystem::file_size(L.HostPath));
+    Add((uint32_t)Optional.CheckSum);
+    return Out;
+}
+
 NTSTATUS h_NtQueryInformationProcess(
     HANDLE ProcessHandle, PROCESSINFOCLASS ProcessInformationClass, PVOID ProcessInformation, ULONG ProcessInformationLength, PULONG ReturnLength) {
-    constexpr int kBasicInformation = 0, kImageFileName = 0x1B;
+    constexpr int kBasicInformation = 0, kDebugPort = 7, kDefaultHardErrorMode = 12, kWow64Information = 26, kImageFileName = 27,
+                  kDebugObjectHandle = 30, kDebugFlags = 31, kImageInformation = 37, kConsoleHostProcess = 49, kEnclaveInformation = 86;
+    constexpr size_t kEnclaveInformationSize = 0xB0;
     constexpr ULONG kEmptyNameSize = 64;
+    constexpr NTSTATUS kPortNotSet = 0xC0000353;
     int Class = (int)ProcessInformationClass;
     uint64_t Pid = ProcessIdFromHandle(ProcessHandle);
     auto Process = UcPtr((_EPROCESS*)(Pid ? GetProcessObject(Pid) : 0));
+    auto Program = User::Find(Pid);
 
-    std::vector<uint8_t> Data(ProcessInformationLength); // other classes: zeroes
+    std::vector<uint8_t> Data;
+    NTSTATUS Status = Pid ? STATUS_SUCCESS : STATUS_INVALID_HANDLE;
+    auto Set = [&](auto Value) { Data.assign((uint8_t*)&Value, (uint8_t*)&Value + sizeof(Value)); };
     if (Class == kBasicInformation && Process) {
         uint64_t Fields[6] = { (uint32_t)Process->ExitStatus, (uint64_t)Process->Peb, (1ULL << std::min(GuestProcessorCount(), 63u)) - 1, 8, Pid,
             (uint64_t)Process->InheritedFromUniqueProcessId };
@@ -122,10 +159,24 @@ NTSTATUS h_NtQueryInformationProcess(
             Name->Buffer = (PWSTR)((uint64_t)ProcessInformation + sizeof(UNICODE_STRING));
             memcpy(Data.data() + sizeof(UNICODE_STRING), Path.data(), Bytes);
         }
-    } else if (ProcessHandle == (HANDLE)-1 && Data.size() >= sizeof(DWORD)) {
-        Data[0] = 1;
+    } else if (Class == kDebugPort || Class == kWow64Information) {
+        Set(0ULL);
+    } else if (Class == kDefaultHardErrorMode || Class == kDebugFlags) { // of a process that is not being debugged
+        Set(1);
+    } else if (Class == kDebugObjectHandle) {
+        Set(0ULL);
+        if (Pid) Status = kPortNotSet;
+    } else if (Class == kConsoleHostProcess && Program) {
+        Set(Program->ConsoleHost.load());
+    } else if (Class == kImageInformation && Program && Program->Program) {
+        Data = ImageInformation(*Program->Program);
+    } else if (Class == kEnclaveInformation) { // it runs in none
+        Data.resize(kEnclaveInformationSize);
+    } else if (Pid) {
+        Gaps::Report(Gaps::Kind::Unimplemented, Gaps::Text("NtQueryInformationProcess class %d", Class), "returning zeroes");
+        Data.resize(ProcessInformationLength);
     }
-    NTSTATUS Status = !Pid ? STATUS_INVALID_HANDLE : ProcessInformationLength < Data.size() ? STATUS_INFO_LENGTH_MISMATCH : STATUS_SUCCESS;
+    if (Status == STATUS_SUCCESS && ProcessInformationLength < Data.size()) Status = STATUS_INFO_LENGTH_MISMATCH;
     if (auto HostRetLen = UcPtr(ReturnLength)) *HostRetLen = (ULONG)Data.size();
     if (Status == STATUS_SUCCESS && ProcessInformation) memcpy(UcBuffer(ProcessInformation, Data.size()), Data.data(), Data.size());
     Logger::Log("{CYN}\tNtQueryInformationProcess: process %llu, class=0x%x len=%u -> %08x{RESET}\n", Pid, Class, ProcessInformationLength, Status);
@@ -169,6 +220,7 @@ NTSTATUS QueryFileInformation(HANDLE FileHandle, int FileInformationClass, ULONG
         Append(Info->Size);
         Append((uint64_t)Info->Attributes);
         break;
+    case 55: return STATUS_INVALID_PARAMETER; // FileRemoteProtocolInformation: the file is not on another computer
     default:
         Gaps::Report(Gaps::Kind::Unimplemented, Gaps::Text("NtQueryInformationFile class %d", FileInformationClass), "returning zeroes");
         Out.assign(Length, 0);

@@ -1,4 +1,5 @@
 // Tokens, registry, folders; and stand-ins for signatures and the network.
+#include "engine/engine.h"
 #include "engine/gaps.h"
 #include "env/virtual_registry.h"
 #include "user/handlers.h"
@@ -131,7 +132,41 @@ static void RegisterNetwork() {
     AddHandler("WSAGetLastError", [] { return User::GetLastError(); });
 }
 
+// ---- calls to services of Windows (RPC) ----
+
+// None of them runs. Callers know that from an exception, which most turn into an error code.
+static uint64_t CallService(const uint64_t* StubDescription, const std::string& What) {
+    constexpr uint32_t kServerUnavailable = 1722;
+    uint32_t Interface[5] = {}; // after the size of the structure: a GUID, and the version
+    if (auto Client = *UcPtr(StubDescription)) memcpy(Interface, UcBuffer((const uint8_t*)Client + 4, sizeof(Interface)), sizeof(Interface));
+    GUID Id;
+    memcpy(&Id, Interface, sizeof(Id));
+    Gaps::Report(Gaps::Kind::Missing,
+        Gaps::Text("RPC interface %08x-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x", Id.Data1, Id.Data2, Id.Data3, Id.Data4[0], Id.Data4[1],
+            Id.Data4[2], Id.Data4[3], Id.Data4[4], Id.Data4[5], Id.Data4[6], Id.Data4[7]),
+        What + ": no service offers it");
+    UnicornEmu::RaiseFromHandler(kServerUnavailable);
+    return 0;
+}
+
+static void RegisterRpc() {
+    AddHandler("rpcrt4.dll!NdrClientCall2", [](const uint64_t* StubDescription, void*) { return CallService(StubDescription, "a call"); });
+    // The first field of MIDL_STUBLESS_PROXY_INFO is the address of the description.
+    AddHandler("rpcrt4.dll!NdrClientCall3", [](const uint64_t* ProxyInfo, uint32_t Procedure) {
+        return CallService((const uint64_t*)*UcPtr(ProxyInfo), "call " + std::to_string(Procedure));
+    });
+    // Whether an exception is one that a caller of a service should handle: all but errors of the program itself.
+    AddHandler("rpcrt4.dll!I_RpcExceptionFilter", [](uint32_t Code) {
+        auto Own = { 0xC0000005u, 0x80000002u, 0x80000003u, 0xC0000006u, 0xC0000096u, 0xC000001Du, 0xC0000194u, 0xC00000FDu, 0x80000001u,
+            0xC00000AAu };
+        return std::find(Own.begin(), Own.end(), Code) == Own.end() ? 1 : 0; // EXCEPTION_EXECUTE_HANDLER, _CONTINUE_SEARCH
+    });
+    for (auto Name : { "rpcrt4.dll!RpcBindingFree", "rpcrt4.dll!RpcStringFreeW" })
+        AddHandler(Name, [](uint64_t* What) { return Store(What, 0ULL), 0; });
+}
+
 void User::RegisterAdvapi() {
+    RegisterRpc();
     AddStandIn("OpenProcessToken", [](HANDLE, uint32_t, HANDLE* Out) {
         Store(Out, AddObject({ .Type = Object::Kind::Token }));
         return 1;

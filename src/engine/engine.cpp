@@ -109,7 +109,10 @@ static uc_engine* OpenEngine() {
         Logger::Log("{RED}uc_open failed: %s{RESET}\n", uc_strerror(Err));
         return nullptr;
     }
-    // First: the other settings initialize the engine, which allocates the code buffer at
+    // ADCX and ADOX, which the cryptography of Windows uses as CPUID announces them, are not in the usual model (Haswell).
+    Err = (uc_err)uc_ctl_set_cpu_model(Uc, UC_CPU_X86_BROADWELL);
+    if (Err != UC_ERR_OK) Logger::Log("{YEL}Cannot set the CPU model: %s{RESET}\n", uc_strerror(Err));
+    // Before the others: they initialize the engine, which allocates the code buffer at
     // its default size (1 GiB) for every engine.
     Err = (uc_err)uc_ctl_set_tcg_buffer_size(Uc, kTcgBufferSize);
     if (Err != UC_ERR_OK) Logger::Log("{YEL}Cannot set the code buffer size: %s{RESET}\n", uc_strerror(Err));

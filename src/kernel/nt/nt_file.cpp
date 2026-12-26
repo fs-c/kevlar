@@ -10,6 +10,7 @@
 #include "kernel/io/io_device.h"
 #include "kernel/io/io_manager.h"
 #include "kernel/nt/nt_memory.h"
+#include "kernel/nt/system_devices.h"
 #include "kernel/ob/handle_manager.h"
 #include "kernel/ob/ob_object.h"
 #include "user/handlers.h"
@@ -205,6 +206,10 @@ NTSTATUS OpenGuestFile(const char* Api, PHANDLE FileHandle, OBJECT_ATTRIBUTES* O
         Status = IoManager::Send({ .Device = Device, .File = Object, .ByKernel = !CalledByProgram() }).Status;
         if (Status >= 0) Handle = User::AddObject({ .Type = User::Object::Kind::Device, .Device = Device, .File = Object });
         Information = 1; // FILE_OPENED
+    } else if (auto Name = SystemDevices::Find(Opening.Path)) {
+        Status = STATUS_SUCCESS;
+        Handle = User::AddObject({ .Type = User::Object::Kind::SystemDevice, .Name = *Name });
+        Information = 1;
     } else if (HANDLE Root = ReadObjectRoot(ObjectAttributes); Root && VirtualFs::GetPath(Root).empty()) {
         Status = STATUS_INVALID_HANDLE;
     } else {
@@ -383,6 +388,18 @@ NTSTATUS h_ZwDeviceIoControlFile(HANDLE FileHandle, HANDLE Event, PVOID ApcRouti
         Request.In = { .Guest = (uint64_t)InputBuffer, .Size = InputBufferLength };
         Request.Out = { .Guest = (uint64_t)OutputBuffer, .Size = OutputBufferLength };
         return SendToDevice(*Device, Request, IoStatusBlock);
+    }
+    if (auto Object = User::FindObject(FileHandle); Object && Object->Type == User::Object::Kind::SystemDevice) {
+        uint32_t Written = 0;
+        NTSTATUS Status = SystemDevices::Control(Object->Name,
+            { .Code = IoControlCode,
+                .In = (uint64_t)InputBuffer,
+                .Out = (uint64_t)OutputBuffer,
+                .InSize = InputBufferLength,
+                .OutSize = OutputBufferLength },
+            Written);
+        WriteIoStatus(IoStatusBlock, Status, Written);
+        return Status;
     }
     WriteIoStatus(IoStatusBlock, STATUS_SUCCESS, 0);
     Gaps::Report(Gaps::Kind::Unimplemented, "ZwDeviceIoControlFile",

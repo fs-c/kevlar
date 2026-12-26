@@ -185,7 +185,12 @@ static NTSTATUS WriteKeyInformation(const std::wstring& Path, uint32_t InfoClass
         Out.Append(Name);
         return Out.Finish(Buffer, Length, ResultLength);
     }
-    if (InfoClass > 2) {
+    if (InfoClass == 7) { // KeyHandleTagsInformation: whether the 32-bit registry was asked for
+        Out.Add(0);
+        Out.EndOfFixedPart();
+        return Out.Finish(Buffer, Length, ResultLength);
+    }
+    if (InfoClass > 2 && InfoClass != 4) {
         Gaps::Report(Gaps::Kind::Unimplemented, Gaps::Text("ZwQueryKey class %u", InfoClass), "returning STATUS_INVALID_PARAMETER");
         return STATUS_INVALID_PARAMETER;
     }
@@ -198,8 +203,10 @@ static NTSTATUS WriteKeyInformation(const std::wstring& Path, uint32_t InfoClass
         Out.Append(Name);
         return Out.Finish(Buffer, Length, ResultLength);
     }
-    Out.Add(0xFFFFFFFF);  // ClassOffset: no class
-    Out.Add(0);           // ClassLength
+    if (InfoClass != 4) {
+        Out.Add(0xFFFFFFFF); // ClassOffset: no class
+        Out.Add(0);          // ClassLength
+    }
     if (InfoClass == 1) { // KeyNodeInformation
         Out.Add(NameBytes);
         Out.EndOfFixedPart();
@@ -207,7 +214,7 @@ static NTSTATUS WriteKeyInformation(const std::wstring& Path, uint32_t InfoClass
         return Out.Finish(Buffer, Length, ResultLength);
     }
 
-    // KeyFullInformation
+    // KeyFullInformation and KeyCachedInformation
     auto Keys = VirtualReg::ListKeys(Path);
     auto Values = VirtualReg::ListValues(Path);
     size_t LongestKey = 0, LongestValue = 0, LargestData = 0;
@@ -216,7 +223,11 @@ static NTSTATUS WriteKeyInformation(const std::wstring& Path, uint32_t InfoClass
         LongestValue = std::max(LongestValue, Value.size() * sizeof(wchar_t));
         if (auto Read = VirtualReg::ReadValue(Path, Value)) LargestData = std::max(LargestData, Read->Data.size());
     }
-    for (size_t Field : { Keys.size(), LongestKey, (size_t)0, Values.size(), LongestValue, LargestData }) Out.Add((uint32_t)Field);
+    Out.Add((uint32_t)Keys.size());
+    Out.Add((uint32_t)LongestKey);
+    if (InfoClass == 2) Out.Add(0); // MaxClassLen
+    for (size_t Field : { Values.size(), LongestValue, LargestData }) Out.Add((uint32_t)Field);
+    if (InfoClass == 4) Out.Add(NameBytes);
     Out.EndOfFixedPart();
     return Out.Finish(Buffer, Length, ResultLength);
 }
@@ -234,4 +245,50 @@ NTSTATUS h_ZwEnumerateKey(HANDLE KeyHandle, ULONG Index, uint32_t KeyInformation
     auto Keys = VirtualReg::ListKeys(Path);
     if (Index >= Keys.size()) return STATUS_NO_MORE_ENTRIES;
     return WriteKeyInformation(Path + L"\\" + Keys[Index], KeyInformationClass, KeyInformation, Length, ResultLength);
+}
+
+// The entries are { UNICODE_STRING* Name; ULONG DataLength, DataOffset, Type; }. The data of the values follows one another.
+NTSTATUS h_ZwQueryMultipleValueKey(HANDLE KeyHandle, PVOID ValueEntries, ULONG EntryCount, PVOID Buffer, PULONG BufferLength, PULONG RequiredLength) {
+    struct Entry {
+        UNICODE_STRING* Name;
+        ULONG DataLength, DataOffset, Type;
+    };
+    constexpr ULONG kMaxEntries = 0x10000;
+    auto Path = VirtualReg::GetPath(KeyHandle);
+    if (Path.empty()) return STATUS_INVALID_HANDLE;
+    if (EntryCount > kMaxEntries) return STATUS_INSUFFICIENT_RESOURCES;
+    auto Entries = UcBuffer((Entry*)ValueEntries, EntryCount * sizeof(Entry));
+    auto Room = UcPtr(BufferLength);
+    ULONG Size = 0;
+    bool Fits = true;
+    for (ULONG I = 0; I < EntryCount; I++) {
+        auto Value = VirtualReg::ReadValue(Path, ReadUnicodeString(Entries[I].Name));
+        if (!Value) return STATUS_OBJECT_NAME_NOT_FOUND;
+        Size = (Size + 3) & ~3u;
+        auto Length = (ULONG)Value->Data.size();
+        Fits = Fits && Size + Length <= *Room;
+        if (Fits) {
+            if (Length) memcpy(UcBuffer((uint8_t*)Buffer + Size, Length), Value->Data.data(), Length);
+            Entries[I].DataLength = Length;
+            Entries[I].DataOffset = Size;
+            Entries[I].Type = Value->Type;
+        }
+        Size += Length;
+    }
+    if (Fits) *Room = Size;
+    if (auto Host = UcPtr(RequiredLength)) *Host = Size;
+    return Fits ? STATUS_SUCCESS : STATUS_BUFFER_OVERFLOW;
+}
+
+NTSTATUS h_ZwNotifyChangeKey(HANDLE KeyHandle, HANDLE /*Event*/, PVOID /*ApcRoutine*/, PVOID /*ApcContext*/, PVOID /*IoStatusBlock*/,
+    ULONG /*CompletionFilter*/, BOOLEAN /*WatchTree*/, PVOID /*Buffer*/, ULONG /*BufferSize*/, BOOLEAN Asynchronous) {
+    auto Path = VirtualReg::GetPath(KeyHandle);
+    if (Path.empty()) return STATUS_INVALID_HANDLE;
+    if (!Asynchronous) {
+        Gaps::Report(
+            Gaps::Kind::Unimplemented, "waiting for a change of a registry key", Gaps::Text("%ls: returning STATUS_NOT_SUPPORTED", Path.c_str()));
+        return STATUS_NOT_SUPPORTED;
+    }
+    Gaps::Report(Gaps::Kind::Undelivered, "changes of registry keys", Gaps::Text("%ls: nobody is told", Path.c_str()));
+    return STATUS_PENDING;
 }

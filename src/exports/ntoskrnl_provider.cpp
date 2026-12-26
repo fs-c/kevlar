@@ -451,6 +451,10 @@ void NtoskrnlProvider::Initialize() {
     Provider::AddFuncImpl("NtSetValueKey", h_ZwSetValueKey);
     Provider::AddFuncImpl("ZwDeleteKey", h_ZwDeleteKey);
     Provider::AddFuncImpl("NtDeleteKey", h_ZwDeleteKey);
+    Provider::AddFuncImpl("ZwQueryMultipleValueKey", h_ZwQueryMultipleValueKey);
+    Provider::AddFuncImpl("NtQueryMultipleValueKey", h_ZwQueryMultipleValueKey);
+    Provider::AddFuncImpl("ZwNotifyChangeKey", h_ZwNotifyChangeKey);
+    Provider::AddFuncImpl("NtNotifyChangeKey", h_ZwNotifyChangeKey);
     Provider::AddFuncImpl("ZwEnumerateKey", h_ZwEnumerateKey);
     Provider::AddFuncImpl("NtEnumerateKey", h_ZwEnumerateKey);
     Provider::AddFuncImpl("ZwEnumerateValueKey", h_ZwEnumerateValueKey);

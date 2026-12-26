@@ -12,6 +12,7 @@
 #include "kernel/io/flt_manager.h"
 #include "kernel/nt/nt_file.h"
 #include "kernel/nt/nt_memory.h"
+#include "kernel/ps/ps_process.h"
 #include "user/security.h"
 #include "user/system_calls.h"
 #include "win32/handles.h"
@@ -178,6 +179,7 @@ static const wchar_t* TypeOf(HANDLE Handle) {
         case Object::Kind::Thread: return L"Thread";
         case Object::Kind::Token: return L"Token";
         case Object::Kind::Device:
+        case Object::Kind::SystemDevice:
         case Object::Kind::Pipe:
         case Object::Kind::Socket: return L"File";
         default: return L"Section";
@@ -357,6 +359,71 @@ static uint32_t SetContext(HANDLE Handle, const CONTEXT* Guest) {
     return kSuccess;
 }
 
+// The kernel reads them from one value of the registry: a header of 20 bytes, whose second field is the size of what follows,
+// and entries { u16 size, name size, type, data size; u32 flags, reserved; name; data }.
+static uint32_t QueryLicenseValue(UNICODE_STRING* Name, uint32_t* Type, void* Data, uint32_t Room, uint32_t* Size) {
+    constexpr size_t kHeader = 20, kEntryHeader = 16;
+    auto Wanted = ReadUnicodeString(Name);
+    auto Policy = VirtualReg::ReadValue(L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Control\\ProductOptions", L"ProductPolicy")
+                      .value_or(VirtualReg::Value{});
+    auto Field = [&](size_t At) { return (size_t)(At + 2 <= Policy.Data.size() ? Policy.Data[At] | Policy.Data[At + 1] << 8 : 0); };
+    for (size_t At = kHeader; Field(At) >= kEntryHeader && At + Field(At) <= Policy.Data.size(); At += Field(At)) {
+        size_t NameSize = Field(At + 2), DataSize = Field(At + 6);
+        if (kEntryHeader + NameSize + DataSize > Field(At)) break;
+        std::wstring Found((const wchar_t*)(Policy.Data.data() + At + kEntryHeader), NameSize / sizeof(wchar_t));
+        if (_wcsicmp(Found.c_str(), Wanted.c_str()) != 0) continue;
+        Store(Type, (uint32_t)Field(At + 4));
+        Store(Size, (uint32_t)DataSize);
+        if (Room < DataSize) return kTooSmall;
+        if (DataSize) memcpy(UcBuffer(Data, DataSize), Policy.Data.data() + At + kEntryHeader + NameSize, DataSize);
+        return kSuccess;
+    }
+    if (Policy.Data.empty()) Gaps::Report(Gaps::Kind::Missing, Gaps::Text("license value %ls", Wanted.c_str()), "the registry has none");
+    return kNotFound;
+}
+
+// Events for traces. Nobody records any, so they are written to nowhere, as on a computer where no trace runs.
+static void RegisterTracing() {
+    static constexpr auto kRegister = [](uint64_t* Handle) {
+        static std::atomic<uint64_t> Next = 0x1000;
+        Store(Handle, Next += 0x10);
+        return 0u;
+    };
+    AddService("EtwEventRegister", [](void*, void*, void*, uint64_t* Handle) { return kRegister(Handle); });
+    AddService("EtwRegisterTraceGuidsW",
+        [](void*, void*, void*, uint32_t, void*, const wchar_t*, const wchar_t*, uint64_t* Handle) { return kRegister(Handle); });
+    for (auto Name : { "EtwEventUnregister", "EtwUnregisterTraceGuids", "EtwEventSetInformation", "EtwEventEnabled", "EtwEventProviderEnabled",
+             "EtwEventWrite", "EtwEventWriteTransfer", "EtwEventWriteEx", "EtwEventWriteString" })
+        AddService(Name, [] { return 0u; });
+}
+
+// The thread pool. DLLs of Windows create timers and waits as they start: to report what they used, and to notice settings
+// that change. Nothing is called here.
+static void RegisterThreadPool() {
+    static constexpr auto kCreate = [](uint64_t* Out, uint64_t Callback) {
+        uint64_t Item = User::HeapAllocate(0x168);
+        if (Item) memcpy(UcBuffer((void*)Item, 8), &Callback, 8);
+        Store(Out, Item);
+        return Item ? kSuccess : 0xC0000017;
+    };
+    static constexpr auto kReport = [](const char* What, const uint64_t* Item) {
+        Gaps::Report(Gaps::Kind::Undelivered, What, UnicornEmu::DescribeAddress(*UcPtr(Item)) + " is not called");
+    };
+    for (auto Name : { "TpAllocTimer", "TpAllocWait" })
+        AddService(Name, [](uint64_t* Out, uint64_t Callback, void*, void*) { return kCreate(Out, Callback); });
+    AddService("TpSetTimer", [](const uint64_t* Timer, const int64_t* When, uint32_t, uint32_t) {
+        if (When) kReport("timers of the thread pool", Timer); // null stops it
+    });
+    static constexpr auto kWait = [](const uint64_t* Wait, HANDLE Object) {
+        if (Object) kReport("waits of the thread pool", Wait);
+        return 0u; // whether there was one before
+    };
+    AddService("TpSetWait", [](const uint64_t* Wait, HANDLE Object, const int64_t*) { kWait(Wait, Object); });
+    AddService("TpSetWaitEx", [](const uint64_t* Wait, HANDLE Object, const int64_t*, void*) { return kWait(Wait, Object); });
+    for (auto Name : { "TpWaitForTimer", "TpWaitForWait" }) AddService(Name, [](void*, uint32_t) {});
+    for (auto Name : { "TpReleaseTimer", "TpReleaseWait" }) AddService(Name, [](uint64_t Item) { User::HeapRelease(Item); });
+}
+
 static void RegisterSettings() {
     // CSRSS: nothing in KEVLAR stands for it. What it shares with processes is in the PEB.
     AddService("CsrClientConnectToServer", [](const wchar_t*, uint32_t, void*, uint32_t, uint8_t* FromServer) {
@@ -367,11 +434,28 @@ static void RegisterSettings() {
         Gaps::Report(Gaps::Kind::Unimplemented, Gaps::Text("CSRSS request 0x%x", Number), "returns STATUS_NOT_SUPPORTED");
         return kNotSupported;
     });
-    AddService("NtQueryLicenseValue", [](UNICODE_STRING* Name, uint32_t*, void*, uint32_t, uint32_t*) {
-        Gaps::Report(Gaps::Kind::Unimplemented, Gaps::Text("license value %ls", ReadUnicodeString(Name).c_str()), "not found");
-        return kNotFound;
+    AddService("NtQueryLicenseValue", QueryLicenseValue);
+    AddService("NtQueryWnfStateData", [](const uint64_t* Name, void*, void*, uint32_t* ChangeStamp, void*, uint32_t* Size) {
+        Gaps::Report(Gaps::Kind::Invented, "states that other programs publish", Gaps::Text("WNF 0x%llx: never published", *UcPtr(Name)));
+        Store(ChangeStamp, 0u);
+        Store(Size, 0u);
+        return kSuccess;
     });
-    AddService("NtSetInformationProcess", [](HANDLE, uint32_t Class, void*, uint32_t) {
+    // Features of Windows that are switched on and off while it runs: they stay as they are. ntdll.dll's own code for that relies
+    // on what its loader sets up.
+    AddService("RtlRegisterFeatureConfigurationChangeNotification", [](void*, void*, uint64_t* ChangeStamp, uint64_t* Registration) {
+        if (ChangeStamp) Store(ChangeStamp, 0ULL);
+        Store(Registration, 1ULL);
+        return kSuccess;
+    });
+    AddService("RtlUnregisterFeatureConfigurationChangeNotification", [](void*) {});
+    AddService("NtSetInformationProcess", [](HANDLE Handle, uint32_t Class, void* Data, uint32_t Size) {
+        constexpr uint32_t kConsoleHostProcess = 49;
+        if (auto Target = User::Find(ProcessIdFromHandle(Handle)); Class == kConsoleHostProcess && Target) {
+            if (Size != 8) return kLengthMismatch;
+            Target->ConsoleHost = *UcPtr((const uint64_t*)Data);
+            return kSuccess;
+        }
         Gaps::Report(Gaps::Kind::Ignored, Gaps::Text("NtSetInformationProcess class %u", Class), "returns success");
         return kSuccess;
     });
@@ -400,6 +484,10 @@ static void RegisterSettings() {
         Store(Frequency, GuestClock::kQpcFrequency);
         return kSuccess;
     });
+    // Heaps have tags only if a debugger asked for them.
+    AddService("RtlCreateTagHeap", [](void*, uint32_t, const wchar_t*, const wchar_t*) { return 0u; });
+    AddService("RtlDisownModuleHeapAllocation", [](void*, void*) { return kSuccess; });            // matters when the module is unloaded
+    AddService("NtGetCurrentProcessorNumberEx", [](uint32_t* Out) { return Store(Out, 0u), 0u; }); // as the KPCR of every thread has it
     AddService("NtQuerySystemTime", [](int64_t* Out) {
         Store(Out, GuestClock::SystemTime());
         return kSuccess;
@@ -412,5 +500,7 @@ void User::RegisterNtdll() {
     Security::RegisterHandlers();
     RegisterObjects();
     RegisterLanguages();
+    RegisterTracing();
+    RegisterThreadPool();
     RegisterSettings();
 }

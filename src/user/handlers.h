@@ -19,13 +19,13 @@ namespace User {
 
 // Objects the host's handle table does not know.
 struct Object {
-    enum class Kind { Process, Thread, Device, Pipe, Snapshot, Service, ServiceManager, Token, Search, Socket, Section, Other } Type;
+    enum class Kind { Process, Thread, Device, SystemDevice, Pipe, Snapshot, Service, ServiceManager, Token, Search, Socket, Section, Other } Type;
     uint64_t Pid = 0, Tid = 0;       // process, thread
     ThreadContext* Thread = nullptr; // if it is emulated
     Process* Target = nullptr;       // process: if it runs a program
     uint64_t Device = 0, File = 0;   // device: guest addresses
     bool Overlapped = false;         // device: requests with an OVERLAPPED do not wait
-    std::string Name;                // service
+    std::string Name;                // service, system device
     std::shared_ptr<Pipes::End> Pipe;
     std::shared_ptr<SharedSections::Section> Section;
     std::shared_ptr<Security::Token> Token;

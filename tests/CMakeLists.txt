@@ -193,7 +193,7 @@ function(kevlar_add_program file)
     COMMAND_EXPAND_LISTS VERBATIM)
   set(Programs ${Programs} "${Output}" PARENT_SCOPE)
 endfunction()
-foreach(Program threads device watched pointers known asker faults files paused direct locks guarded sentry kept ring rounds rights)
+foreach(Program threads device watched pointers known asker faults files paused direct locks guarded sentry kept ring rounds rights queries)
   kevlar_add_program(${Program}.exe SOURCE ${Program})
 endforeach()
 kevlar_add_program(shared.dll SOURCE shared DLL)
@@ -291,6 +291,8 @@ kevlar_add_program_test(tells tells "" 42 NOT_OUTPUT "FAILED|unimplemented|undel
   FILE console.txt MATCHES "^Ptp\n.*\.PP\.TT\.tt\.TT\.tt\.TT\.tt\.TT\.tt\.pp\n$")
 # Tokens, privileges and descriptors of objects.
 kevlar_add_program_test(rights rights "" 42 NOT_OUTPUT "unimplemented|ignored")
+# System services that Windows' DLLs call.
+kevlar_add_program_test(queries queries "" 42 NOT_OUTPUT "NtQueryInformationProcess class")
 # System calls of the program, with the numbers from an ntdll.dll.
 kevlar_add_program_test(direct direct "" 42 ARGS --dlls "${CMAKE_CURRENT_BINARY_DIR}/dlls"
   BEFORE "unimplemented SYSCALL NtNoSuchService")

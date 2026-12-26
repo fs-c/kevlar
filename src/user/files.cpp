@@ -5,6 +5,7 @@
 #include "kernel/io/flt_manager.h"
 #include "kernel/io/io_device.h"
 #include "kernel/io/io_manager.h"
+#include "kernel/nt/system_devices.h"
 #include "kernel/nt/nt_file.h"
 #include "kernel/ps/ps_process.h"
 #include "user/handlers.h"
@@ -243,6 +244,13 @@ void User::RegisterFiles() {
     AddHandler("DeviceIoControl",
         [](HANDLE Handle, uint32_t Code, void* In, uint32_t InSize, void* Out, uint32_t OutSize, uint32_t* Returned, Overlapped* Request) {
             auto Object = FindObject(Handle);
+            if (Object && Object->Type == Object::Kind::SystemDevice) {
+                uint32_t Written = 0;
+                NTSTATUS Status = SystemDevices::Control(
+                    Object->Name, { .Code = Code, .In = (uint64_t)In, .Out = (uint64_t)Out, .InSize = InSize, .OutSize = OutSize }, Written);
+                Store(Returned, Written);
+                return Status >= 0 ? 1 : Fail(ErrorOf(Status), 0);
+            }
             if (!Object || Object->Type != Object::Kind::Device) return Fail(6, 0);
             return SendToDevice(*Object,
                 { .Major = IoManager::kDeviceControl,

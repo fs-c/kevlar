@@ -1,6 +1,7 @@
 // Registry files of a Windows, and what the guest sees of them.
 #include "env/registry_hive.h"
 #include "env/virtual_registry.h"
+#include "kernel/nt/crypto_providers.h"
 #include "nt/nt_define.h"
 #include "test_util.h"
 
@@ -263,4 +264,55 @@ TEST_F(HivesTest, NeedsFiles) {
     EXPECT_FALSE(VirtualReg::IsOfWindows());
     WriteTextFile(Dir / "bad/SYSTEM", "nothing");
     EXPECT_FALSE(VirtualReg::AddHives(Dir / "bad"));
+}
+
+// ---- providers of cryptography ----
+
+struct CryptoProvidersTest : HiveTest {
+    void SetUp() override { ASSERT_TRUE(VirtualReg::Initialize(Dir.Path)); }
+    void Provider(const std::wstring& Name, const std::wstring& File) {
+        ASSERT_TRUE(VirtualReg::WriteString(Root + L"Providers\\" + Name + L"\\UM", L"Image", 1, File));
+    }
+    void Function(const std::wstring& Interface, const std::wstring& Name, std::wstring Providers) {
+        for (auto& C : Providers)
+            if (C == L',') C = 0;
+        auto Key = Root + L"Configuration\\Local\\Default\\" + Interface + L"\\" + Name;
+        ASSERT_TRUE(VirtualReg::WriteString(Key, L"Providers", 7, Providers));
+    }
+    // The files that programs are told to load.
+    std::vector<std::string> Files(const CryptoProviders::Query& Query) {
+        Bytes Out;
+        std::vector<std::string> Names;
+        if (CryptoProviders::Resolve(Query, Out) != STATUS_SUCCESS) return Names;
+        auto At = [&](uint64_t Offset) {
+            uint64_t Value = 0;
+            if (Offset + 8 <= Out.size()) memcpy(&Value, &Out[Offset], 8);
+            return Value;
+        };
+        for (uint64_t I = 0; I < (uint32_t)At(0); I++) {
+            uint64_t Image = At(At(At(8) + 8 * I) + 40), Name = At(Image); // CRYPT_PROVIDER_REF.pUM->pszImage
+            Names.push_back(Narrow((const wchar_t*)&Out[Name]));
+        }
+        return Names;
+    }
+    const std::wstring Root = L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Control\\Cryptography\\";
+};
+
+TEST_F(CryptoProvidersTest, AreThoseOfTheRegistry) {
+    Provider(L"First", L"first.dll");
+    Provider(L"Second", L"second.dll");
+    Function(L"00000002", L"SHA256", L"First,Second,Third");
+    Function(L"00000001", L"AES", L"Second");
+    using Names = std::vector<std::string>;
+    EXPECT_EQ(Files({ .Function = L"SHA256", .Interface = 2 }), Names{ "first.dll" });
+    EXPECT_EQ(Files({ .Function = L"sha256", .Interface = 2, .AllProviders = true }), (Names{ "first.dll", "second.dll" })); // Third has no file
+    EXPECT_EQ(Files({ .Function = L"SHA256", .Provider = L"second" }), Names{ "second.dll" });
+    EXPECT_EQ(Files({ .Function = L"AES" }), Names{ "second.dll" }); // of any interface
+    EXPECT_EQ(Files({ .Function = L"AES", .Interface = 2 }), Names{});
+    EXPECT_EQ(Files({ .Function = L"SHA256", .Interface = 2, .Mode = 2 }), Names{}); // for the kernel
+}
+
+TEST_F(CryptoProvidersTest, AreThoseOfWindowsWithoutAConfiguration) {
+    EXPECT_EQ(Files({ .Function = L"SHA256", .Interface = 2 }), std::vector<std::string>{ "bcryptprimitives.dll" });
+    EXPECT_TRUE(Files({}).empty());
 }
