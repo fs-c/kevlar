@@ -13,6 +13,7 @@
 
 #include <array>
 #include <atomic>
+#include <compare>
 #include <mutex>
 #include <shared_mutex>
 #include <string>
@@ -196,6 +197,14 @@ inline bool IsDriverAddress(uint64_t Addr) { return Addr - DRIVER_BASE_UC < DRIV
 std::string DisassembleAt(uc_engine* Uc, uint64_t Addr);
 // "drv+0x1234" in the first driver, "other.sys+0x1234", "ntoskrnl.exe+0x1234" or the plain address.
 std::string DescribeAddress(uint64_t Addr);
+// An address together with the process whose memory it is in, to describe it after the run. Pid is 0 for kernel memory.
+struct Location {
+    uint64_t Address = 0, Pid = 0;
+    auto operator<=>(const Location&) const = default;
+};
+Location LocationOf(uint64_t Addr); // for the process that the calling thread sees
+// Their descriptions, most frequent first. Processes that run the same code count as one.
+std::vector<std::pair<std::string, uint64_t>> DescribeByCount(const std::map<Location, uint64_t>& Counts);
 // For data: also names allocations and kernel structures ("ETHREAD+0x90", "KUSER_SHARED_DATA+0x8").
 std::string DescribeData(uint64_t Addr);
 // The export of a system module at or just below Addr ("ntoskrnl.exe!PsProcessType+0x8"); "" if none.

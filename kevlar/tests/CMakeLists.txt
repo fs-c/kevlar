@@ -241,9 +241,11 @@ kevlar_add_program_test(rounds rounds "" 42
   ARGS --record "rounds.exe!Round rounds.exe!Round 3" --record "rounds.exe!Round rounds.exe!Never limit=20 jumps" --record "rounds.exe!Never 0x10"
   BEFORE "from rounds.exe.0x[0-9a-f]+ until rounds.exe.0x[0-9a-f]+ runs 3 times.*rounds.exe of process 4096 is at 0x140000000.*record. 20 instructions of thread 4100 to [^ ]*record-4100-2.bin .its limit.*record. 27 instructions of thread 4100 to [^ ]*record-4100.bin"
   OUTPUT "no thread got to rounds.exe!Never")
-# Two processes have the same addresses, but not the same memory; DLLs are loaded at the start and later.
+# Two processes have the same addresses, but not the same memory; DLLs are loaded at the start and later. The summary
+# names the places in the program, and counts them for both together.
 kevlar_add_program_test(twins twins "" 11 ARGS --program-args 1 --program "${CMAKE_CURRENT_BINARY_DIR}/twins.exe" --program-args 2
-  FILE summary.json MATCHES "\"exit_code\":11}" "\"exit_code\":12}")
+  FILE summary.json MATCHES "\"exit_code\":11}" "\"exit_code\":12}"
+    "\"fn\":\"CreateThread\",[^:]*:2,.*\"at\":\"twins.exe.0x[0-9a-f]*\",\"count\":2}")
 # A driver reads and writes both processes: attached, by copying, with handles and through MDLs.
 kevlar_add_driver_test(processes processes
   ARGS --program "${CMAKE_CURRENT_BINARY_DIR}/known.exe" --program-args 1 --program "${CMAKE_CURRENT_BINARY_DIR}/known.exe" --program-args 2

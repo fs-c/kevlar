@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <map>
 #include <mutex>
+#include <span>
 #include <unordered_map>
 #include <vector>
 
@@ -18,14 +19,15 @@ struct FunctionStats {
     uint64_t Count = 0;
     bool Handled = true;
     Provider::Signature::Result Kind = Provider::Signature::Result::Unknown;
-    std::map<uint64_t, uint64_t> Results, Callers;
-    std::map<std::pair<uint64_t, uint64_t>, uint64_t> ByCallerAndResult;
+    std::map<uint64_t, uint64_t> Results;
+    std::map<UnicornEmu::Location, uint64_t> Callers;
+    std::map<std::pair<UnicornEmu::Location, uint64_t>, uint64_t> ByCallerAndResult;
 };
 
 std::mutex Lock;
 std::unordered_map<std::string, FunctionStats> Functions;
 std::map<std::string, std::map<std::string, uint64_t>> Categories;
-std::map<std::string, std::map<uint64_t, uint64_t>> AddressCategories;
+std::map<std::string, std::map<UnicornEmu::Location, uint64_t>> AddressCategories;
 
 template <class Map> std::vector<std::pair<typename Map::key_type, uint64_t>> MostFrequent(const Map& Counts) {
     std::vector<std::pair<typename Map::key_type, uint64_t>> Sorted(Counts.begin(), Counts.end());
@@ -47,14 +49,15 @@ uint64_t Stats::RecordCall(const std::string& Function, uint64_t Caller, uint64_
     if (Kind == Provider::Signature::Result::None) Result = 0;
     else if (Kind == Provider::Signature::Result::Status) Result = (uint32_t)Result;
     else if (Kind == Provider::Signature::Result::Boolean) Result = (uint8_t)Result;
+    auto Where = UnicornEmu::LocationOf(Caller);
     std::lock_guard Guard(Lock);
     auto& Entry = Functions[Function];
     Entry.Count++;
     Entry.Handled = Handled;
     Entry.Kind = Kind;
     if (Kind != Provider::Signature::Result::None) Entry.Results[Result]++;
-    Entry.Callers[Caller]++;
-    return ++Entry.ByCallerAndResult[{ Caller, Result }];
+    Entry.Callers[Where]++;
+    return ++Entry.ByCallerAndResult[{ Where, Result }];
 }
 
 void Stats::Count(const std::string& Category, const std::string& Key, uint64_t Amount) {
@@ -73,12 +76,13 @@ std::string Stats::CallsJson() {
     for (auto& [Name, Stats] : Sorted) {
         std::vector<std::string> Results, Callers;
         for (auto& [Result, Count] : MostFrequent(Stats.Results)) Results.push_back(ResultJson(Result, Stats.Kind, Count));
-        for (auto& [Caller, Count] : MostFrequent(Stats.Callers))
-            Callers.push_back(Json::Object().Add("at", Json::String(UnicornEmu::DescribeAddress(Caller))).Add("count", Json::Number(Count)).Str());
+        auto Described = UnicornEmu::DescribeByCount(Stats.Callers);
+        for (auto& [Caller, Count] : std::span(Described).first(std::min(Described.size(), kMaxListed)))
+            Callers.push_back(Json::Object().Add("at", Json::String(Caller)).Add("count", Json::Number(Count)).Str());
         Json::Object Object;
         Object.Add("fn", Json::String(Name)).Add("count", Json::Number(Stats.Count)).Add("handled", Json::Bool(Stats.Handled));
         if (Stats.Kind != Provider::Signature::Result::None) Object.Add("results", Json::Array(Results));
-        Object.Add("callers", Json::Array(Callers)).Add("distinct_callers", Json::Number((uint64_t)Stats.Callers.size()));
+        Object.Add("callers", Json::Array(Callers)).Add("distinct_callers", Json::Number((uint64_t)Described.size()));
         Items.push_back(Object.Str());
     }
     return Json::Array(Items);
@@ -86,14 +90,14 @@ std::string Stats::CallsJson() {
 
 void Stats::CountAt(const char* Category, uint64_t Address) {
     std::lock_guard Guard(Lock);
-    AddressCategories[Category][Address]++;
+    AddressCategories[Category][UnicornEmu::LocationOf(Address)]++;
 }
 
 std::string Stats::CountsJson() {
     std::lock_guard Guard(Lock);
     auto Merged = Categories;
     for (auto& [Category, Counts] : AddressCategories)
-        for (auto& [Address, Count] : Counts) Merged[Category]["at " + UnicornEmu::DescribeAddress(Address)] += Count;
+        for (auto& [Address, Count] : UnicornEmu::DescribeByCount(Counts)) Merged[Category]["at " + Address] += Count;
     Json::Object Object;
     for (auto& [Category, Counts] : Merged) {
         std::vector<std::string> Items;

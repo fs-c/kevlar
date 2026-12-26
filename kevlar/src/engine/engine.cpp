@@ -12,6 +12,7 @@
 #include "user/library.h"
 #include "user/process.h"
 
+#include <algorithm>
 #include <unordered_set>
 
 namespace UnicornEmu {
@@ -267,6 +268,20 @@ std::string UnicornEmu::DescribeData(uint64_t Addr) {
         }
     }
     return DescribeAddress(Addr);
+}
+
+UnicornEmu::Location UnicornEmu::LocationOf(uint64_t Addr) { return { Addr, Addr && UnicornMem::IsUserAddress(Addr) ? UnicornMem::Space() : 0 }; }
+
+std::vector<std::pair<std::string, uint64_t>> UnicornEmu::DescribeByCount(const std::map<Location, uint64_t>& Counts) {
+    std::vector<std::pair<std::string, uint64_t>> Result;
+    for (auto& [Location, Count] : Counts) {
+        UnicornMem::InSpace Space(Location.Pid);
+        auto Text = DescribeAddress(Location.Address);
+        if (!Result.empty() && Result.back().first == Text) Result.back().second += Count; // the same address in another process
+        else Result.emplace_back(Text, Count);
+    }
+    std::stable_sort(Result.begin(), Result.end(), [](auto& A, auto& B) { return A.second > B.second; });
+    return Result;
 }
 
 std::string UnicornEmu::DescribeAddress(uint64_t Addr) {

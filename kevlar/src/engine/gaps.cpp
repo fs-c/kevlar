@@ -23,7 +23,7 @@ struct Gap {
     uint64_t Count = 0;
     std::string FirstDetail;
     std::string Handler; // where it was first reported
-    std::map<uint64_t, uint64_t> Callers;
+    std::map<UnicornEmu::Location, uint64_t> Callers;
 };
 
 std::mutex Lock;
@@ -61,6 +61,7 @@ void Gaps::Report(Kind Kind, const std::string& Key, const std::string& Detail, 
     if (!At) At = UnicornEmu::CurrentCaller();
     if (At == kNoCode) At = 0;
     auto Handler = UnicornEmu::CurrentHandler();
+    auto Location = UnicornEmu::LocationOf(At);
     uint64_t Count;
     {
         std::lock_guard Guard(Lock);
@@ -71,7 +72,7 @@ void Gaps::Report(Kind Kind, const std::string& Key, const std::string& Detail, 
             Gap.Handler = Handler ? Handler : "";
         }
         Count = ++Gap.Count;
-        Gap.Callers[At]++;
+        Gap.Callers[Location]++;
     }
     if (Count > kLoggedPerKey) return;
     auto Where = At ? UnicornEmu::DescribeAddress(At) : std::string();
@@ -88,15 +89,11 @@ void Gaps::Report(Kind Kind, const std::string& Key, const std::string& Detail, 
 std::string Gaps::Json() {
     std::vector<std::string> Items;
     for (auto& [Key, Gap] : Sorted()) {
-        std::vector<std::pair<uint64_t, uint64_t>> Callers(Gap.Callers.begin(), Gap.Callers.end());
-        std::stable_sort(Callers.begin(), Callers.end(), [](auto& A, auto& B) { return A.second > B.second; });
+        auto Callers = UnicornEmu::DescribeByCount(Gap.Callers);
         if (Callers.size() > kListedCallers) Callers.resize(kListedCallers);
         std::vector<std::string> At;
-        for (auto& [Address, Count] : Callers)
-            At.push_back(Json::Object()
-                    .Add("at", Address ? Json::String(UnicornEmu::DescribeAddress(Address)) : "null")
-                    .Add("count", Json::Number(Count))
-                    .Str());
+        for (auto& [Where, Count] : Callers)
+            At.push_back(Json::Object().Add("at", Where == "0x0" ? "null" : Json::String(Where)).Add("count", Json::Number(Count)).Str());
         Json::Object Object;
         Object.Add("kind", Json::String(KindName(Gap.Kind))).Add("key", Json::String(Key)).Add("count", Json::Number(Gap.Count));
         if (!Gap.FirstDetail.empty()) Object.Add("example", Json::String(Gap.FirstDetail));
