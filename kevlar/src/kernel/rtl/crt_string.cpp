@@ -145,3 +145,34 @@ wchar_t* h_wcsncat(wchar_t* Dest, const wchar_t* Src, size_t Count) {
     Host[Length + Source.size()] = 0;
     return Dest;
 }
+
+void Kernel::RegisterCrtString() {
+    AddHandler("_vsnwprintf", h__vsnwprintf);
+    AddHandler("ProbeForRead", h_ProbeForRead);
+    AddHandler("ProbeForWrite", h_ProbeForWrite);
+    AddHandler("vswprintf_s", h_vswprintf_s);
+    AddHandler("swprintf_s", h_swprintf_s);
+    AddHandler("wcscpy_s", h_wcscpy_s);
+    AddHandler("wcscat_s", h_wcscat_s);
+    AddHandler("_wcsnicmp", h__wcsnicmp);
+    AddHandler("_wcsicmp", h__wcsicmp);
+    AddHandler("_stricmp", h__stricmp);
+    AddHandler("_strnicmp", h__strnicmp);
+    AddHandler("wcslen", h_wcslen);
+    AddHandler("strlen", h_strlen);
+    AddHandler("wcsrchr", h_wcsrchr);
+    AddHandler("wcschr", h_wcschr);
+    AddHandler("strrchr", h_strrchr);
+    AddHandler("wcscmp", h_wcscmp);
+    AddHandler("strcmp", h_strcmp);
+    AddHandler("wcsncmp", h_wcsncmp);
+    AddHandler("strncmp", h_strncmp);
+    AddHandler("wcsstr", h_wcsstr);
+    AddHandler("strstr", h_strstr);
+    AddHandler("towupper", h_towupper);
+    AddHandler("towlower", h_towlower);
+    AddHandler("toupper", h_toupper);
+    AddHandler("tolower", h_tolower);
+    AddHandler("_wcslwr", h__wcslwr);
+    AddHandler("wcsncat", h_wcsncat);
+}

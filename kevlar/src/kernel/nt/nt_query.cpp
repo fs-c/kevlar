@@ -245,3 +245,18 @@ NTSTATUS h_ZwTraceControl(
     if (auto Host = UcPtr(ReturnLength)) *Host = 0;
     return STATUS_SUCCESS;
 }
+
+void Kernel::RegisterNtQuery() {
+    AddHandler("NtQueryInformationProcess", h_NtQueryInformationProcess);
+    AddHandler("ZwQueryFullAttributesFile", h_ZwQueryFullAttributesFile);
+    AddHandler("NtQueryFullAttributesFile", h_ZwQueryFullAttributesFile);
+    AddHandler("ZwQuerySystemInformation", h_NtQuerySystemInformation);
+    AddHandler("NtQuerySystemInformation", h_NtQuerySystemInformation);
+    AddHandler("ZwQueryInformationFile", h_NtQueryInformationFile);
+    AddHandler("NtQueryInformationFile", h_NtQueryInformationFile);
+    AddHandler("ZwQueryVirtualMemory", h_ZwQueryVirtualMemory);
+    AddHandler("ZwTraceControl", h_ZwTraceControl);
+    AddHandler("NtTraceControl", h_ZwTraceControl);
+    AddHandler("NtQueryVirtualMemory", h_ZwQueryVirtualMemory);
+    AddHandler("ZwQueryInformationProcess", h_NtQueryInformationProcess);
+}

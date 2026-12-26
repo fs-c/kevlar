@@ -4,7 +4,7 @@
 #include "engine/memory.h"
 #include "engine/clock.h"
 #include "env/kuser_shared_data.h"
-#include "exports/ntoskrnl_provider.h"
+#include "env/kernel_structs.h"
 
 uint8_t* HyperspaceBlock = nullptr;
 uint8_t* HypervisorSharedPageBlock = nullptr;

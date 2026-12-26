@@ -362,3 +362,29 @@ PVOID h_IoGetLowerDeviceObject(_DEVICE_OBJECT* DeviceObject) {
         if (auto HostDevice = Host<_DEVICE_OBJECT>(Device); HostDevice && HostDevice->AttachedDevice == DeviceObject) return (PVOID)Device;
     return nullptr;
 }
+
+void Kernel::RegisterIoIrp() {
+    AddHandler("IopInvalidDeviceRequest", h_IopInvalidDeviceRequest);
+    AddHandler("IofCallDriver", h_IofCallDriver);
+    AddHandler("IoAllocateIrp", h_IoAllocateIrp);
+    AddHandler("IoAllocateIrpEx", h_IoAllocateIrpEx);
+    AddHandler("IoFreeIrp", h_IoFreeIrp);
+    AddHandler("IoInitializeIrp", h_IoInitializeIrp);
+    AddHandler("IoReuseIrp", h_IoReuseIrp);
+    AddHandler("IoCancelIrp", h_IoCancelIrp);
+    AddHandler("IoAcquireCancelSpinLock", h_IoAcquireCancelSpinLock);
+    AddHandler("IoReleaseCancelSpinLock", h_IoReleaseCancelSpinLock);
+    AddHandler("IoBuildDeviceIoControlRequest", h_IoBuildDeviceIoControlRequest);
+    AddHandler("IoBuildSynchronousFsdRequest", h_IoBuildSynchronousFsdRequest);
+    AddHandler("IoBuildAsynchronousFsdRequest", h_IoBuildAsynchronousFsdRequest);
+    AddHandler("IoSetCompletionRoutineEx", h_IoSetCompletionRoutineEx);
+    AddHandler("IoGetDeviceObjectPointer", h_IoGetDeviceObjectPointer);
+    AddHandler("IoGetRelatedDeviceObject", h_IoGetRelatedDeviceObject);
+    AddHandler("IoGetAttachedDevice", h_IoGetAttachedDevice);
+    AddHandler("IoGetLowerDeviceObject", h_IoGetLowerDeviceObject);
+    AddHandler("IoAttachDeviceToDeviceStack", h_IoAttachDeviceToDeviceStack);
+    AddHandler("IoAttachDeviceToDeviceStackSafe", h_IoAttachDeviceToDeviceStackSafe);
+    AddHandler("IoAttachDevice", h_IoAttachDevice);
+    AddHandler("IoDetachDevice", h_IoDetachDevice);
+    AddHandler("PoCallDriver", h_IofCallDriver);
+}

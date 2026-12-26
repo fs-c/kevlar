@@ -200,3 +200,31 @@ void h_ExWaitForRundownProtectionRelease(_EX_RUNDOWN_REF* RunRef) {
 
     while ((*Count & ~1LL) != 0) _mm_pause();
 }
+
+void Kernel::RegisterExSync() {
+    AddHandler("ExAcquireSpinLockShared", h_ExAcquireSpinLockShared);
+    AddHandler("ExReleaseSpinLockShared", h_ExReleaseSpinLockShared);
+    AddHandler("ExAcquireSpinLockExclusive", h_ExAcquireSpinLockExclusive);
+    AddHandler("ExReleaseSpinLockExclusive", h_ExReleaseSpinLockExclusive);
+    AddHandler("ExpInterlockedPopEntrySList", h_ExpInterlockedPopEntrySList);
+    AddHandler("ExWaitForRundownProtectionRelease", h_ExWaitForRundownProtectionRelease);
+    AddHandler("ExAcquireFastMutex", h_ExAcquireFastMutex);
+    AddHandler("ExReleaseFastMutex", h_ExReleaseFastMutex);
+    AddHandler("ExAcquireResourceExclusiveLite", h_ExAcquireResourceExclusiveLite);
+    AddHandler("ExAcquireResourceSharedLite", h_ExAcquireResourceSharedLite);
+    AddHandler("ExReleaseResourceLite", h_ExReleaseResourceLite);
+    AddHandler("ExInitializeResourceLite", h_ExInitializeResourceLite);
+    AddHandler("ExDeleteResourceLite", h_ExDeleteResourceLite);
+    AddHandler("ExIsResourceAcquiredSharedLite", h_ExIsResourceAcquiredSharedLite);
+    AddHandler("ExIsResourceAcquiredExclusiveLite", h_ExIsResourceAcquiredExclusiveLite);
+    AddHandler("ExInitializeRundownProtection", h_ExInitializeRundownProtection);
+    AddHandler("ExAcquireRundownProtection", h_ExAcquireRundownProtection);
+    AddHandler("ExReleaseRundownProtection", h_ExReleaseRundownProtection);
+    AddHandler("ExAcquireFastMutexUnsafe", h_ExAcquireFastMutexUnsafe);
+    AddHandler("ExReleaseFastMutexUnsafe", h_ExReleaseFastMutexUnsafe);
+    AddHandler("ExInitializePushLock", h_ExInitializePushLock);
+    AddHandler("ExAcquirePushLockExclusiveEx", h_ExAcquirePushLockExclusiveEx);
+    AddHandler("ExReleasePushLockExclusiveEx", h_ExReleasePushLockExclusiveEx);
+    AddHandler("ExAcquireSpinLockExclusiveAtDpcLevel", h_ExAcquireSpinLockExclusiveAtDpcLevel);
+    AddHandler("ExReleaseSpinLockExclusiveFromDpcLevel", h_ExReleaseSpinLockExclusiveFromDpcLevel);
+}

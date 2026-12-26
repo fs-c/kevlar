@@ -18,7 +18,9 @@ static std::unordered_map<std::string, DataExport> Data;
 
 void Provider::AddFunction(const char* Name, PVOID Handler, Signature Info) {
     std::unique_lock Guard(Lock);
-    Functions[Name] = { Handler, Info };
+    if (Functions.try_emplace(Name, Function{ Handler, Info }).second) return;
+    fprintf(stderr, "There are two handlers for %s\n", Name);
+    abort();
 }
 
 bool Provider::AddDataImpl(const char* Name, const void* Value, size_t Size) {

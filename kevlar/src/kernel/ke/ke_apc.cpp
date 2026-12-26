@@ -265,3 +265,9 @@ std::string Apcs::Json() {
                 .Str());
     return Json::Array(Items);
 }
+
+void Kernel::RegisterKeApc() {
+    AddHandler("KeInitializeApc", h_KeInitializeApc);
+    AddHandler("KeInsertQueueApc", h_KeInsertQueueApc);
+    AddHandler("KeRemoveQueueApc", h_KeRemoveQueueApc);
+}

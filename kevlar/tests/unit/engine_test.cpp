@@ -420,6 +420,12 @@ TEST_F(CallTest, HandlersThatThrowAreGaps) {
     EXPECT_NE(Json.find(R"("callers":[{"at":"0xdeadc0de00000000","count":1}])"), std::string::npos) << Json;
 }
 
+TEST(Provider, ANameHasOneHandler) {
+    auto Handler = +[]() -> NTSTATUS { return 0; };
+    Provider::AddFuncImpl("KevlarOnce", Handler);
+    EXPECT_DEATH(Provider::AddFuncImpl("KevlarOnce", Handler), "two handlers for KevlarOnce");
+}
+
 // ---- the patched Unicorn ----
 
 TEST(Unicorn, CountsInstructions) {

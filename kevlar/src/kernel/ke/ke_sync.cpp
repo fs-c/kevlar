@@ -109,3 +109,22 @@ void h_KeCapturePersistentThreadState(PVOID Thread, ULONG BugCheckCode, ULONG /*
 void h_KeLeaveCriticalRegionThread(_KTHREAD* Thread) {
     if (auto Host = UcPtr(Thread)) Host->KernelApcDisable++;
 }
+
+void Kernel::RegisterKeSync() {
+    AddHandler("KeInitializeGuardedMutex", h_KeInitializeGuardedMutex);
+    AddHandler("KeAcquireSpinLockRaiseToDpc", h_KeAcquireSpinLockRaiseToDpc);
+    AddHandler("KeReleaseSpinLock", h_KeReleaseSpinLock);
+    AddHandler("KeInitializeMutex", h_KeInitializeMutex);
+    AddHandler("KeReleaseMutex", h_KeReleaseMutex);
+    AddHandler("KeEnterCriticalRegion", h_KeEnterCriticalRegion);
+    AddHandler("KeLeaveCriticalRegion", h_KeLeaveCriticalRegion);
+    AddHandler("KeEnterGuardedRegion", h_KeEnterGuardedRegion);
+    AddHandler("KeLeaveGuardedRegion", h_KeLeaveGuardedRegion);
+    AddHandler("KeInitializeSpinLock", h_KeInitializeSpinLock);
+    AddHandler("KeAcquireSpinLockAtDpcLevel", h_KeAcquireSpinLockAtDpcLevel);
+    AddHandler("KeReleaseSpinLockFromDpcLevel", h_KeReleaseSpinLockFromDpcLevel);
+    AddHandler("KeLeaveCriticalRegionThread", h_KeLeaveCriticalRegionThread);
+    AddHandler("KeInitializeSemaphore", h_KeInitializeSemaphore);
+    AddHandler("KeReleaseSemaphore", h_KeReleaseSemaphore);
+    AddHandler("KeCapturePersistentThreadState", h_KeCapturePersistentThreadState);
+}

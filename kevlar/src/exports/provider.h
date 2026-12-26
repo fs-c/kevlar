@@ -29,7 +29,7 @@ struct Function {
     Signature Info;
 };
 
-void AddFunction(const char* Name, PVOID Handler, Signature Info = {});
+void AddFunction(const char* Name, PVOID Handler, Signature Info = {}); // once for each name
 
 template <typename R> constexpr Signature::Result ResultOf() {
     using Result = Signature::Result;

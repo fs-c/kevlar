@@ -3,7 +3,6 @@
 
 #include "pe/pe_file.h"
 
-#include "exports/ntoskrnl_provider.h"
 #include "exports/provider.h"
 #include "exports/static_export_provider.h"
 
@@ -150,4 +149,46 @@ inline std::string DescribeCaller() {
     if (!Uc || uc_reg_read(Uc, UC_X86_REG_RSP, &Rsp) != UC_ERR_OK || !Rsp) return "?";
     if (!UnicornMem::Read(Uc, Rsp, &Ret, sizeof(Ret))) return "?";
     return UnicornEmu::DescribeAddress(Ret);
+}
+
+template <typename F> void AddHandler(const char* Name, F Handler) { Provider::AddFuncImpl(Name, +Handler); }
+
+namespace Kernel {
+
+void RegisterHandlers(); // calls the functions below, which are in the files that they are named after
+void RegisterDbgBugcheck();
+void RegisterDbgMisc();
+void RegisterDbgPrint();
+void RegisterExEvent();
+void RegisterExMisc();
+void RegisterExPool();
+void RegisterExPushlock();
+void RegisterExSync();
+void RegisterDriverLoader();
+void RegisterFltFilter();
+void RegisterHal();
+void RegisterIoDevice();
+void RegisterIoIrp();
+void RegisterKeApc();
+void RegisterKeEvent();
+void RegisterKeMisc();
+void RegisterKeSync();
+void RegisterKeTimer();
+void RegisterMmMdl();
+void RegisterMmPool();
+void RegisterMmVirtual();
+void RegisterNtFile();
+void RegisterNtMemory();
+void RegisterNtQuery();
+void RegisterNtRegistry();
+void RegisterCmCallback();
+void RegisterObDirectory();
+void RegisterObObject();
+void RegisterPsProcess();
+void RegisterSeToken();
+void RegisterCrtString();
+void RegisterRtlMisc();
+void RegisterRtlRegistry();
+void RegisterRtlString();
+
 }

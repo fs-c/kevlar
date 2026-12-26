@@ -381,3 +381,29 @@ NTSTATUS h_IoValidateDeviceIoControlAccess(void* /*Irp*/, ULONG RequiredAccess) 
     Gaps::Report(Gaps::Kind::Ignored, "IoValidateDeviceIoControlAccess", Gaps::Text("access 0x%x is granted to everyone", RequiredAccess));
     return STATUS_SUCCESS;
 }
+
+void Kernel::RegisterIoDevice() {
+    AddHandler("IoGetDeviceInterfaces", h_IoGetDeviceInterfaces);
+    AddHandler("IoDeleteSymbolicLink", h_IoDeleteSymbolicLink);
+    AddHandler("IoCreateFileEx", h_IoCreateFileEx);
+    AddHandler("IoCreateDevice", h_IoCreateDevice);
+    AddHandler("IoCreateDeviceSecure", h_IoCreateDeviceSecure);
+    AddHandler("IoValidateDeviceIoControlAccess", h_IoValidateDeviceIoControlAccess);
+    AddHandler("IoIsSystemThread", h_IoIsSystemThread);
+    AddHandler("IoWMIOpenBlock", h_IoWMIOpenBlock);
+    AddHandler("IoWMIQueryAllData", h_IoWMIQueryAllData);
+    AddHandler("IofCompleteRequest", h_IofCompleteRequest);
+    AddHandler("IoCreateSymbolicLink", h_IoCreateSymbolicLink);
+    AddHandler("IoDeleteDevice", h_IoDeleteDevice);
+    AddHandler("IoGetTopLevelIrp", h_IoGetTopLevelIrp);
+    AddHandler("IoQueryFileDosDeviceName", h_IoQueryFileDosDeviceName);
+    AddHandler("IoGetAttachedDeviceReference", h_IoGetAttachedDeviceReference);
+    AddHandler("IoRegisterPlugPlayNotification", h_IoRegisterPlugPlayNotification);
+    AddHandler("IoRegisterShutdownNotification", h_IoRegisterShutdownNotification);
+    AddHandler("IoUnregisterPlugPlayNotificationEx", h_IoUnregisterPlugPlayNotificationEx);
+    AddHandler("IoThreadToProcess", h_IoThreadToProcess);
+    AddHandler("IoAllocateWorkItem", h_IoAllocateWorkItem);
+    AddHandler("IoFreeWorkItem", h_IoFreeWorkItem);
+    AddHandler("IoQueueWorkItem", h_IoQueueWorkItem);
+    AddHandler("IoInitializeWorkItem", h_IoInitializeWorkItem);
+}

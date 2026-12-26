@@ -313,3 +313,32 @@ NTSTATUS h_ZwNotifyChangeKey(HANDLE KeyHandle, HANDLE EventHandle, PVOID ApcRout
         [&](DWORD Ms) { return WaitForSingleObject(Done.get(), Ms) == WAIT_OBJECT_0 || (User::Current() && User::IsEnding()); });
     return (NTSTATUS)kEnumerate;
 }
+
+void Kernel::RegisterNtRegistry() {
+    AddHandler("ZwOpenKey", h_ZwOpenKey);
+    AddHandler("NtOpenKey", h_ZwOpenKey);
+    AddHandler("ZwFlushKey", h_ZwFlushKey);
+    AddHandler("NtFlushKey", h_ZwFlushKey);
+    AddHandler("ZwQueryValueKey", h_ZwQueryValueKey);
+    AddHandler("NtQueryValueKey", h_ZwQueryValueKey);
+    AddHandler("ZwQueryKey", h_ZwQueryKey);
+    AddHandler("NtQueryKey", h_ZwQueryKey);
+    AddHandler("ZwSetValueKey", h_ZwSetValueKey);
+    AddHandler("NtSetValueKey", h_ZwSetValueKey);
+    AddHandler("ZwDeleteKey", h_ZwDeleteKey);
+    AddHandler("NtDeleteKey", h_ZwDeleteKey);
+    AddHandler("ZwQueryMultipleValueKey", h_ZwQueryMultipleValueKey);
+    AddHandler("NtQueryMultipleValueKey", h_ZwQueryMultipleValueKey);
+    AddHandler("ZwNotifyChangeKey", h_ZwNotifyChangeKey);
+    AddHandler("NtNotifyChangeKey", h_ZwNotifyChangeKey);
+    AddHandler("ZwEnumerateKey", h_ZwEnumerateKey);
+    AddHandler("NtEnumerateKey", h_ZwEnumerateKey);
+    AddHandler("ZwEnumerateValueKey", h_ZwEnumerateValueKey);
+    AddHandler("NtEnumerateValueKey", h_ZwEnumerateValueKey);
+    AddHandler("ZwDeleteValueKey", h_ZwDeleteValueKey);
+    AddHandler("NtDeleteValueKey", h_ZwDeleteValueKey);
+    AddHandler("ZwCreateKey", h_ZwCreateKey);
+    AddHandler("NtCreateKey", h_ZwCreateKey);
+    AddHandler("ZwOpenKeyEx", h_ZwOpenKeyEx);
+    AddHandler("NtOpenKeyEx", h_ZwOpenKeyEx);
+}

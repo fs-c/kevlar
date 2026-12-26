@@ -21,3 +21,9 @@ NTSTATUS h_KdSystemDebugControl(int Command, PVOID /*InputBuffer*/, ULONG InputB
     if (OutputBuffer) memset(UcBuffer(OutputBuffer, OutputBufferLength), 0, OutputBufferLength);
     return 0;
 }
+
+void Kernel::RegisterDbgMisc() {
+    AddHandler("DbgPrompt", h_DbgPrompt);
+    AddHandler("KdChangeOption", h_KdChangeOption);
+    AddHandler("KdSystemDebugControl", h_KdSystemDebugControl);
+}

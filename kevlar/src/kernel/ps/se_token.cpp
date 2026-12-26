@@ -45,3 +45,5 @@ NTSTATUS h_SeQueryInformationToken(PACCESS_TOKEN Token, TOKEN_INFORMATION_CLASS 
     *HostTokenInfo = nullptr;
     return 0;
 }
+
+void Kernel::RegisterSeToken() { AddHandler("SeQueryInformationToken", h_SeQueryInformationToken); }

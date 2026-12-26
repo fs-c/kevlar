@@ -133,3 +133,14 @@ NTSTATUS h_KeWaitForMultipleObjects(ULONG Count, PVOID Object[], uint32_t WaitTy
     if (Count == 0 || Count > 64) return STATUS_INVALID_PARAMETER;
     return Wait("KeWaitForMultipleObjects", { UcBuffer(Object, Count * sizeof(PVOID)), Count }, WaitType == kWaitAll, Timeout);
 }
+
+void Kernel::RegisterKeEvent() {
+    AddHandler("KeClearEvent", h_KeClearEvent);
+    AddHandler("KeWaitForMutexObject", h_KeWaitForSingleObject);
+    AddHandler("KeWaitForMultipleObjects", h_KeWaitForMultipleObjects);
+    AddHandler("KeSetEvent", h_KeSetEvent);
+    AddHandler("KeInitializeEvent", h_KeInitializeEvent);
+    AddHandler("KeWaitForSingleObject", h_KeWaitForSingleObject);
+    AddHandler("KeResetEvent", h_KeResetEvent);
+    AddHandler("KeReadStateEvent", h_KeReadStateEvent);
+}

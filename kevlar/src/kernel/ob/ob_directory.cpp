@@ -377,3 +377,10 @@ NTSTATUS h_ZwQueryDirectoryObject(
     Logger::Log("{CYN}\tZwQueryDirectoryObject: handle=%p len=%u entries=%zu next=%zu{RESET}\n", DirectoryHandle, Length, Last - First, Last);
     return Last < Entries.size() && !ReturnSingleEntry ? STATUS_MORE_ENTRIES : STATUS_SUCCESS;
 }
+
+void Kernel::RegisterObDirectory() {
+    AddHandler("ZwOpenDirectoryObject", h_NtOpenDirectoryObject);
+    AddHandler("NtOpenDirectoryObject", h_NtOpenDirectoryObject);
+    AddHandler("ZwQueryDirectoryObject", h_ZwQueryDirectoryObject);
+    AddHandler("NtQueryDirectoryObject", h_ZwQueryDirectoryObject);
+}

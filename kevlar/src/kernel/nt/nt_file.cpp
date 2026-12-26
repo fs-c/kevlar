@@ -515,3 +515,26 @@ NTSTATUS h_NtQueryDirectoryFileEx(HANDLE FileHandle, HANDLE Event, PVOID ApcRout
     return QueryDirectoryHandle(
         "NtQueryDirectoryFileEx", FileHandle, IoStatusBlock, FileInformation, Length, FileInformationClass, QueryFlags & 2, FileName, QueryFlags & 1);
 }
+
+void Kernel::RegisterNtFile() {
+    AddHandler("ZwDeviceIoControlFile", h_ZwDeviceIoControlFile);
+    AddHandler("NtDeviceIoControlFile", h_ZwDeviceIoControlFile);
+    AddHandler("ZwClose", h_ZwClose);
+    AddHandler("NtClose", h_ZwClose);
+    AddHandler("ZwQueryDirectoryFile", h_NtQueryDirectoryFile);
+    AddHandler("NtQueryDirectoryFile", h_NtQueryDirectoryFile);
+    AddHandler("ZwQueryDirectoryFileEx", h_NtQueryDirectoryFileEx);
+    AddHandler("NtQueryDirectoryFileEx", h_NtQueryDirectoryFileEx);
+    AddHandler("ZwCreateFile", h_NtCreateFile);
+    AddHandler("NtCreateFile", h_NtCreateFile);
+    AddHandler("ZwReadFile", h_NtReadFile);
+    AddHandler("NtReadFile", h_NtReadFile);
+    AddHandler("ZwWriteFile", h_NtWriteFile);
+    AddHandler("NtWriteFile", h_NtWriteFile);
+    AddHandler("ZwFlushBuffersFile", h_ZwFlushBuffersFile);
+    AddHandler("NtFlushBuffersFile", h_ZwFlushBuffersFile);
+    AddHandler("ZwOpenFile", h_ZwOpenFile);
+    AddHandler("NtOpenFile", h_ZwOpenFile);
+    AddHandler("ZwSetInformationFile", h_ZwSetInformationFile);
+    AddHandler("NtSetInformationFile", h_ZwSetInformationFile);
+}

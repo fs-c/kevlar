@@ -1,4 +1,5 @@
 #include "kernel/dbg/dbg_print.h"
+#include "engine/gaps.h"
 #include "win32/format.h"
 
 static void LogGuestText(const char* Source, PCSTR Format, va_list Ap, size_t NamedArgs) {
@@ -28,4 +29,16 @@ NTSTATUS h_DbgPrint(PCSTR Format, ...) {
     LogGuestText("[DbgPrint]", Format, Ap, 1);
     va_end(Ap);
     return STATUS_SUCCESS;
+}
+
+static uint64_t h_DbgSetDebugPrintCallback(uint64_t Callback, uint64_t Enable) {
+    Logger::Log("{GRY}\tDbgSetDebugPrintCallback: callback=0x%llx enable=%llu{RESET}\n", Callback, Enable);
+    if (Enable) Gaps::Report(Gaps::Kind::Undelivered, "debug print callbacks", "output of DbgPrint does not go there");
+    return 0;
+}
+
+void Kernel::RegisterDbgPrint() {
+    AddHandler("DbgPrintEx", h_DbgPrintEx);
+    AddHandler("DbgPrint", h_DbgPrint);
+    AddHandler("DbgSetDebugPrintCallback", h_DbgSetDebugPrintCallback);
 }

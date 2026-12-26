@@ -150,7 +150,6 @@ namespace User {
 void CompleteRequest(Overlapped* Guest, uint64_t Status, uint64_t Transferred);
 }
 
-template <typename F> void AddHandler(const char* Name, F Handler) { Provider::AddFuncImpl(Name, +Handler); }
 // For runs without the DLL that has the function: with it, its own code runs.
 template <typename F> void AddStandIn(const char* Name, F Handler) {
     User::StandIns().insert(Name);

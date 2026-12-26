@@ -21,3 +21,9 @@ NTSTATUS h_CmUnRegisterCallback(LARGE_INTEGER Cookie) {
 NTSTATUS h_CmRegisterCallback(PVOID Function, PVOID Context, PLARGE_INTEGER Cookie) {
     return h_CmRegisterCallbackEx(Function, nullptr, nullptr, Context, Cookie, nullptr);
 }
+
+void Kernel::RegisterCmCallback() {
+    AddHandler("CmRegisterCallbackEx", h_CmRegisterCallbackEx);
+    AddHandler("CmUnRegisterCallback", h_CmUnRegisterCallback);
+    AddHandler("CmRegisterCallback", h_CmRegisterCallback);
+}

@@ -44,3 +44,11 @@ NTSTATUS h_ExGetFirmwareEnvironmentVariable(
 }
 
 ULONG h_ExGetFirmwareType() { return 2; }
+
+void Kernel::RegisterExMisc() {
+    AddHandler("ExGetFirmwareEnvironmentVariable", h_ExGetFirmwareEnvironmentVariable);
+    AddHandler("ExGetFirmwareType", h_ExGetFirmwareType);
+    AddHandler("ExRegisterCallback", h_ExRegisterCallback);
+    AddHandler("ExCreateCallback", h_ExCreateCallback);
+    AddHandler("ExSystemTimeToLocalTime", h_ExSystemTimeToLocalTime);
+}

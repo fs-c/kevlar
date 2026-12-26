@@ -341,7 +341,7 @@ repeats is written twice and then counted: `(the last 10 lines repeated 94 more 
 | `src/base`         | logging, `events.jsonl`, JSON                                        |
 | `src/engine`       | the emulator: CPU state, hooks, memory, threads, exceptions          |
 | `src/env`          | what the guest finds: processes, files, registry, modules, structures |
-| `src/exports`      | which handler implements which kernel function; exported variables   |
+| `src/exports`      | the table of handlers by name; exported variables                    |
 | `src/kernel`       | the handlers, by kernel component (`ke`, `mm`, `io`, ...); callbacks |
 | `src/nt`           | Windows kernel types and status codes                                |
 | `src/pe`           | PE images                                                            |
@@ -354,19 +354,24 @@ repeats is written twice and then counted: `(the last 10 lines repeated 94 more 
 
 ### Adding a kernel function
 
-Write a handler in the matching file below `src/kernel` and register it in
-`src/exports/ntoskrnl_provider.cpp`:
+Write a handler in the matching file below `src/kernel` and register it at the end of that file:
 
 ```cpp
-NTSTATUS h_KeExample(PULONG Value) {
+static NTSTATUS h_KeExample(PULONG Value) {
     auto HostValue = UcPtr(Value); // arguments are guest addresses
     if (!HostValue) return STATUS_INVALID_PARAMETER;
     *HostValue = 42;
     return STATUS_SUCCESS;
 }
 
-Provider::AddFuncImpl("KeExample", h_KeExample);
+void Kernel::RegisterKeMisc() {
+    AddHandler("KeExample", h_KeExample);
+    // ...
+}
 ```
+
+A name can have one handler: KEVLAR stops at the start if there are two. A new file's function is
+declared in `src/kernel/handlers.h` and called in `src/kernel/handlers.cpp`.
 
 Handlers run on the guest thread that made the call. `UnicornEmu::CallGuest()` calls back into
 the driver and `UnicornEmu::RaiseFromHandler()` raises an exception in it.

@@ -151,3 +151,9 @@ BOOLEAN h_ExEnumHandleTable(PVOID HandleTable, PVOID EnumHandleProcedure, PVOID 
     h_KeLeaveCriticalRegion();
     return Found;
 }
+
+void Kernel::RegisterExPushlock() {
+    AddHandler("ExfUnblockPushLock", h_ExfUnblockPushLock);
+    AddHandler("ExpUnblockPushLock", h_ExpUnblockPushLock);
+    AddHandler("ExEnumHandleTable", h_ExEnumHandleTable);
+}

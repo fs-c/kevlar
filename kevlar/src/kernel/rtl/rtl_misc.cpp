@@ -182,3 +182,39 @@ PVOID h_RtlPcToFileHeader(PVOID PcValue, PVOID* BaseOfImage) {
     if (auto HostBase = UcPtr(BaseOfImage)) *HostBase = (PVOID)Base;
     return (PVOID)Base;
 }
+
+// The second number of the BASE_MCB, which drivers can fill in themselves. KeReadStateEvent and others are the same code.
+static uint32_t h_FsRtlNumberOfRunsInBaseMcb(uint32_t* Mcb) { return UcPtr(Mcb)[1]; }
+
+static void h_RtlGetDefaultCodePage(PUSHORT AnsiCodePage, PUSHORT OemCodePage) {
+    auto HostAnsi = UcPtr(AnsiCodePage);
+    auto HostOem = UcPtr(OemCodePage);
+    if (HostAnsi) *HostAnsi = 1252;
+    if (HostOem) *HostOem = 437;
+}
+
+void Kernel::RegisterRtlMisc() {
+    AddHandler("RtlRandomEx", h_RtlRandomEx);
+    AddHandler("RtlGetVersion", h_RtlGetVersion);
+    AddHandler("__C_specific_handler", Exceptions::CSpecificHandler);
+    AddHandler("RtlUnwindEx", Exceptions::UnwindEx);
+    AddHandler("RtlUnwind", Exceptions::Unwind);
+    AddHandler("RtlRestoreContext", Exceptions::RestoreContext);
+    AddHandler("RtlRaiseException", Exceptions::Raise);
+    AddHandler("ExRaiseStatus", h_ExRaiseStatus);
+    AddHandler("RtlRaiseStatus", h_ExRaiseStatus);
+    AddHandler("ExRaiseAccessViolation", h_ExRaiseAccessViolation);
+    AddHandler("ExRaiseDatatypeMisalignment", h_ExRaiseDatatypeMisalignment);
+    AddHandler("RtlTimeToTimeFields", h_RtlTimeToTimeFields);
+    AddHandler("RtlTimeFieldsToTime", h_RtlTimeFieldsToTime);
+    AddHandler("FsRtlNumberOfRunsInBaseMcb", h_FsRtlNumberOfRunsInBaseMcb);
+    AddHandler("RtlGetDefaultCodePage", h_RtlGetDefaultCodePage);
+    AddHandler("RtlLookupFunctionEntry", h_RtlLookupFunctionEntry);
+    AddHandler("RtlVirtualUnwind", h_RtlVirtualUnwind);
+    AddHandler("RtlCaptureContext", h_RtlCaptureContext);
+    AddHandler("RtlImageNtHeader", h_RtlImageNtHeader);
+    AddHandler("RtlGUIDFromString", h_RtlGUIDFromString);
+    AddHandler("RtlStringFromGUID", h_RtlStringFromGUID);
+    AddHandler("RtlWalkFrameChain", h_RtlWalkFrameChain);
+    AddHandler("RtlPcToFileHeader", h_RtlPcToFileHeader);
+}

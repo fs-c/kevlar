@@ -192,3 +192,8 @@ NTSTATUS h_ZwUnloadDriver(PUNICODE_STRING DriverServiceName) {
     Logger::Log("{CYN}\tZwUnloadDriver: %ls -> %08x{RESET}\n", Key.c_str(), Status);
     return Status;
 }
+
+void Kernel::RegisterDriverLoader() {
+    AddHandler("ZwLoadDriver", h_ZwLoadDriver);
+    AddHandler("ZwUnloadDriver", h_ZwUnloadDriver);
+}

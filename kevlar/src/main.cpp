@@ -19,7 +19,7 @@
 #include "env/process_table.h"
 #include "env/virtual_fs.h"
 #include "env/virtual_registry.h"
-#include "exports/ntoskrnl_provider.h"
+#include "kernel/handlers.h"
 #include "exports/static_export_provider.h"
 #include "engine/trace.h"
 #include "kernel/callback_lists.h"
@@ -109,7 +109,7 @@ static bool PrepareGuest(const Options& Options, const std::string& OutputDirect
     if (!UnicornEmu::Initialize()) return false;
 
     Environment::InitializeSystemModules(Options.ModuleDirectory);
-    NtoskrnlProvider::Initialize();
+    Kernel::RegisterHandlers();
     NtoskrnlExport::Initialize();
     UnicornEmu::PatchSystemModuleExports();
     UnicornEmu::BuildSysModFuncCache();

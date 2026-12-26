@@ -113,3 +113,20 @@ static PVOID CreateFor(const char* Api, PUNICODE_STRING Name, bool Manual, PHAND
 
 PVOID h_IoCreateNotificationEvent(PUNICODE_STRING Name, PHANDLE Handle) { return CreateFor("IoCreateNotificationEvent", Name, true, Handle); }
 PVOID h_IoCreateSynchronizationEvent(PUNICODE_STRING Name, PHANDLE Handle) { return CreateFor("IoCreateSynchronizationEvent", Name, false, Handle); }
+
+void Kernel::RegisterExEvent() {
+    AddHandler("IoCreateNotificationEvent", h_IoCreateNotificationEvent);
+    AddHandler("IoCreateSynchronizationEvent", h_IoCreateSynchronizationEvent);
+    AddHandler("ZwCreateEvent", h_ZwCreateEvent);
+    AddHandler("NtCreateEvent", h_ZwCreateEvent);
+    AddHandler("ZwOpenEvent", h_ZwOpenEvent);
+    AddHandler("NtOpenEvent", h_ZwOpenEvent);
+    AddHandler("ZwSetEvent", h_ZwSetEvent);
+    AddHandler("NtSetEvent", h_ZwSetEvent);
+    AddHandler("ZwResetEvent", h_ZwResetEvent);
+    AddHandler("NtResetEvent", h_ZwResetEvent);
+    AddHandler("ZwClearEvent", h_ZwClearEvent);
+    AddHandler("NtClearEvent", h_ZwClearEvent);
+    AddHandler("ZwWaitForSingleObject", h_ZwWaitForSingleObject);
+    AddHandler("NtWaitForSingleObject", h_ZwWaitForSingleObject);
+}

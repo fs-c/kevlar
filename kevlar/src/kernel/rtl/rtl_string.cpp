@@ -207,3 +207,21 @@ NTSTATUS h_RtlMultiByteToUnicodeN(
     Logger::Log("{GRY}\tRtlMultiByteToUnicodeN: %s{RESET}\n", std::string(HostIn, strnlen(HostIn, BytesInMultiByteString)).c_str());
     return STATUS_SUCCESS;
 }
+
+void Kernel::RegisterRtlString() {
+    AddHandler("RtlDuplicateUnicodeString", h_RtlDuplicateUnicodeString);
+    AddHandler("RtlCompareString", h_RtlCompareString);
+    AddHandler("RtlInitUnicodeString", h_RtlInitUnicodeString);
+    AddHandler("RtlMultiByteToUnicodeN", h_RtlMultiByteToUnicodeN);
+    AddHandler("RtlInitAnsiString", h_RtlInitAnsiString);
+    AddHandler("RtlFreeAnsiString", h_RtlFreeAnsiString);
+    AddHandler("RtlCopyUnicodeString", h_RtlCopyUnicodeString);
+    AddHandler("RtlAppendUnicodeToString", h_RtlAppendUnicodeToString);
+    AddHandler("RtlAppendUnicodeStringToString", h_RtlAppendUnicodeStringToString);
+    AddHandler("RtlEqualUnicodeString", h_RtlEqualUnicodeString);
+    AddHandler("RtlCompareUnicodeString", h_RtlCompareUnicodeString);
+    AddHandler("RtlFreeUnicodeString", h_RtlFreeUnicodeString);
+    AddHandler("RtlAnsiStringToUnicodeString", h_RtlAnsiStringToUnicodeString);
+    AddHandler("RtlUnicodeStringToAnsiString", h_RtlUnicodeStringToAnsiString);
+    AddHandler("RtlInitString", h_RtlInitAnsiString);
+}

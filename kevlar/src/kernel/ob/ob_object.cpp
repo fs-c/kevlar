@@ -327,3 +327,25 @@ NTSTATUS h_ZwMakeTemporaryObject(HANDLE Handle) {
     Gaps::Report(Gaps::Kind::Ignored, "ZwMakeTemporaryObject", Gaps::Text("handle=%p: the name can stay once it is closed", Handle));
     return STATUS_SUCCESS;
 }
+
+void Kernel::RegisterObObject() {
+    AddHandler("ObfReferenceObject", h_ObfReferenceObject);
+    AddHandler("ObReferenceObject", h_ObfReferenceObject);
+    AddHandler("ObfDereferenceObject", h_ObfDereferenceObject);
+    AddHandler("ObDereferenceObject", h_ObfDereferenceObject);
+    AddHandler("IoDeleteController", h_ObfDereferenceObject);
+    AddHandler("PsDereferencePrimaryToken", h_ObfDereferenceObject);
+    AddHandler("ObReferenceObjectByHandle", h_ObReferenceObjectByHandle);
+    AddHandler("ObRegisterCallbacks", h_ObRegisterCallbacks);
+    AddHandler("ObUnRegisterCallbacks", h_ObUnRegisterCallbacks);
+    AddHandler("ObGetFilterVersion", h_ObGetFilterVersion);
+    AddHandler("ObOpenObjectByPointer", h_ObOpenObjectByPointer);
+    AddHandler("ObQueryNameString", h_ObQueryNameString);
+    AddHandler("ObGetObjectType", h_ObGetObjectType);
+    AddHandler("ObDereferenceObjectDeferDelete", h_ObDereferenceObjectDeferDelete);
+    AddHandler("ObDereferenceObjectWithTag", h_ObDereferenceObjectWithTag);
+    AddHandler("ObOpenObjectByName", h_ObOpenObjectByName);
+    AddHandler("ObReferenceObjectByName", h_ObReferenceObjectByName);
+    AddHandler("ObOpenObjectByPointerWithTag", h_ObOpenObjectByPointerWithTag);
+    AddHandler("ZwMakeTemporaryObject", h_ZwMakeTemporaryObject);
+}

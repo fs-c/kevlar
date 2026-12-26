@@ -126,3 +126,14 @@ void h_KeInitializeDpc(PVOID Dpc, PVOID DeferredRoutine, PVOID DeferredContext) 
 }
 
 void h_KeFlushQueuedDpcs() { Gaps::Report(Gaps::Kind::Ignored, "KeFlushQueuedDpcs", "DPCs that run now can go on after it"); }
+
+void Kernel::RegisterKeTimer() {
+    AddHandler("KeReadStateTimer", h_KeReadStateTimer);
+    AddHandler("KeCancelTimer", h_KeCancelTimer);
+    AddHandler("KeSetTimer", h_KeSetTimer);
+    AddHandler("KeInitializeTimer", h_KeInitializeTimer);
+    AddHandler("KeInitializeDpc", h_KeInitializeDpc);
+    AddHandler("KeFlushQueuedDpcs", h_KeFlushQueuedDpcs);
+    AddHandler("KeInitializeTimerEx", h_KeInitializeTimerEx);
+    AddHandler("KeSetTimerEx", h_KeSetTimerEx);
+}

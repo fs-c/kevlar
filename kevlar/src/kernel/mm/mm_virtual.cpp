@@ -138,3 +138,18 @@ PVOID h_MmMapVideoDisplay(uint64_t PhysicalAddress, SIZE_T NumberOfBytes, uint32
 }
 
 void h_MmUnmapVideoDisplay(PVOID BaseAddress, SIZE_T /*NumberOfBytes*/) { PhysicalMemory::UnmapView(CurrentEngine(), (uint64_t)BaseAddress); }
+
+void Kernel::RegisterMmVirtual() {
+    AddHandler("MmCopyMemory", h_MmCopyMemory);
+    AddHandler("MmGetSystemRoutineAddress", h_MmGetSystemRoutineAddress);
+    AddHandler("MmIsAddressValid", h_MmIsAddressValid);
+    AddHandler("MmUnmapViewOfSection", h_MmUnmapViewOfSection);
+    AddHandler("MmCopyVirtualMemory", h_MmCopyVirtualMemory);
+    AddHandler("MmGetVirtualForPhysical", h_MmGetVirtualForPhysical);
+    AddHandler("MmAllocateContiguousNodeMemory", h_MmAllocateContiguousNodeMemory);
+    AddHandler("MmFreeContiguousMemory", h_MmFreeContiguousMemory);
+    AddHandler("MmMapIoSpace", h_MmMapIoSpace);
+    AddHandler("MmUnmapIoSpace", h_MmUnmapIoSpace);
+    AddHandler("MmMapVideoDisplay", h_MmMapVideoDisplay);
+    AddHandler("MmUnmapVideoDisplay", h_MmUnmapVideoDisplay);
+}

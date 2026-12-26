@@ -45,3 +45,9 @@ NTSTATUS h_RtlQueryRegistryValues(ULONG RelativeTo, PCWSTR Path, PVOID /*QueryTa
         Gaps::Text("%ls, returning STATUS_OBJECT_NAME_NOT_FOUND", ReadRelativePath(RelativeTo, Path).c_str()));
     return STATUS_OBJECT_NAME_NOT_FOUND;
 }
+
+void Kernel::RegisterRtlRegistry() {
+    AddHandler("RtlWriteRegistryValue", h_RtlWriteRegistryValue);
+    AddHandler("RtlDeleteRegistryValue", h_RtlDeleteRegistryValue);
+    AddHandler("RtlQueryRegistryValues", h_RtlQueryRegistryValues);
+}

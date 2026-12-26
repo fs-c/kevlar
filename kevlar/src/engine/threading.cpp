@@ -9,7 +9,7 @@
 #include "engine/trace.h"
 #include "engine/clock.h"
 #include "env/process_table.h"
-#include "exports/ntoskrnl_provider.h"
+#include "env/kernel_structs.h"
 #include "kernel/ob/handle_manager.h"
 #include "nt/ntoskrnl_struct.h"
 #include "user/library.h"

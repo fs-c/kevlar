@@ -333,3 +333,28 @@ NTSTATUS h_ZwDuplicateObject(HANDLE SourceProcessHandle, HANDLE SourceHandle, HA
     if (auto Host = UcPtr(TargetHandle)) *Host = New;
     return STATUS_SUCCESS;
 }
+
+void Kernel::RegisterNtMemory() {
+    AddHandler("ZwOpenSection", h_ZwOpenSection);
+    AddHandler("ZwProtectVirtualMemory", h_ZwProtectVirtualMemory);
+    AddHandler("ZwLockVirtualMemory", h_ZwLockVirtualMemory);
+    AddHandler("ZwUnlockVirtualMemory", h_ZwUnlockVirtualMemory);
+    AddHandler("ZwFlushInstructionCache", h_ZwFlushInstructionCache);
+    AddHandler("ZwAllocateVirtualMemory", h_ZwAllocateVirtualMemory);
+    AddHandler("ZwFreeVirtualMemory", h_ZwFreeVirtualMemory);
+    AddHandler("ZwReadVirtualMemory", h_ZwReadVirtualMemory);
+    AddHandler("ZwWriteVirtualMemory", h_ZwWriteVirtualMemory);
+    AddHandler("ZwDuplicateObject", h_ZwDuplicateObject);
+    AddHandler("ZwMapViewOfSection", h_ZwMapViewOfSection);
+    AddHandler("NtMapViewOfSection", h_ZwMapViewOfSection);
+    AddHandler("ZwUnmapViewOfSection", h_ZwUnmapViewOfSection);
+    AddHandler("NtUnmapViewOfSection", h_ZwUnmapViewOfSection);
+    AddHandler("ZwCreateSection", h_ZwCreateSection);
+    AddHandler("NtCreateSection", h_ZwCreateSection);
+    AddHandler("NtProtectVirtualMemory", h_ZwProtectVirtualMemory);
+    AddHandler("NtAllocateVirtualMemory", h_ZwAllocateVirtualMemory);
+    AddHandler("NtFreeVirtualMemory", h_ZwFreeVirtualMemory);
+    AddHandler("NtReadVirtualMemory", h_ZwReadVirtualMemory);
+    AddHandler("NtWriteVirtualMemory", h_ZwWriteVirtualMemory);
+    AddHandler("NtDuplicateObject", h_ZwDuplicateObject);
+}

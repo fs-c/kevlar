@@ -476,3 +476,79 @@ NTSTATUS h_ZwTerminateProcess(HANDLE ProcessHandle, NTSTATUS ExitStatus) {
     }
     return STATUS_SUCCESS;
 }
+
+static uint64_t h_PsReferenceProcessFilePointer(uint64_t Process, uint64_t OutFilePointer) {
+    Gaps::Report(Gaps::Kind::Invented, "file objects of processes", Gaps::Text("process 0x%llx: one without a name", Process));
+    auto HostOut = UcPtr((PVOID*)OutFilePointer);
+    if (HostOut) {
+        uint64_t FakeFileObj = UnicornMem::AllocateVariable(UnicornThread::GetCurrentEngine(), 0x100, "FakeFileObject");
+        auto HostFile = (uint8_t*)UnicornMem::UcToHost(FakeFileObj);
+        if (HostFile) {
+            memset(HostFile, 0, 0x100);
+            *(uint16_t*)(HostFile + 0) = 5;
+            *(uint16_t*)(HostFile + 2) = 0xD8;
+        }
+        *HostOut = (PVOID)FakeFileObj;
+    }
+    return 0;
+}
+
+void Kernel::RegisterPsProcess() {
+    AddHandler("PsRemoveLoadImageNotifyRoutine", h_PsRemoveLoadImageNotifyRoutine);
+    AddHandler("PsSetCreateProcessNotifyRoutineEx", h_PsSetCreateProcessNotifyRoutineEx);
+    AddHandler("PsSetCreateProcessNotifyRoutine", h_PsSetCreateProcessNotifyRoutine);
+    AddHandler("PsSetCreateThreadNotifyRoutineEx", h_PsSetCreateThreadNotifyRoutineEx);
+    AddHandler("PsRemoveCreateThreadNotifyRoutine", h_PsRemoveCreateThreadNotifyRoutine);
+    AddHandler("PsReferencePrimaryToken", h_PsReferencePrimaryToken);
+    AddHandler("PsIsProtectedProcess", h_PsIsProtectedProcess);
+    AddHandler("PsGetCurrentThreadProcessId", h_PsGetCurrentThreadProcessId);
+    AddHandler("IoGetCurrentThreadProcessId", h_PsGetCurrentThreadProcessId);
+    AddHandler("PsGetCurrentThreadId", h_PsGetCurrentThreadId);
+    AddHandler("IoGetCurrentThreadId", h_PsGetCurrentThreadId);
+    AddHandler("PsGetCurrentProcess", h_PsGetCurrentProcess);
+    AddHandler("IoGetCurrentProcess", h_PsGetCurrentProcess);
+    AddHandler("PsGetProcessId", h_PsGetProcessId);
+    AddHandler("PsGetProcessWow64Process", h_PsGetProcessWow64Process);
+    AddHandler("PsLookupProcessByProcessId", h_PsLookupProcessByProcessId);
+    AddHandler("PsGetProcessCreateTimeQuadPart", h_PsGetProcessCreateTimeQuadPart);
+    AddHandler("PsLookupThreadByThreadId", h_PsLookupThreadByThreadId);
+    AddHandler("PsCreateSystemThread", h_PsCreateSystemThread);
+    AddHandler("PsTerminateSystemThread", h_PsTerminateSystemThread);
+    AddHandler("PsSetCreateThreadNotifyRoutine", h_PsSetCreateThreadNotifyRoutine);
+    AddHandler("PsSetLoadImageNotifyRoutine", h_PsSetLoadImageNotifyRoutine);
+    AddHandler("PsSetLoadImageNotifyRoutineEx", h_PsSetLoadImageNotifyRoutine);
+    AddHandler("PsGetCurrentProcessId", h_PsGetCurrentThreadProcessId);
+    AddHandler("PsGetThreadId", h_PsGetThreadId);
+    AddHandler("PsGetThreadProcessId", h_PsGetThreadProcessId);
+    AddHandler("PsGetThreadProcess", h_PsGetThreadProcess);
+    AddHandler("PsAcquireProcessExitSynchronization", h_PsAcquireProcessExitSynchronization);
+    AddHandler("PsReleaseProcessExitSynchronization", h_PsReleaseProcessExitSynchronization);
+    AddHandler("PsGetProcessInheritedFromUniqueProcessId", h_PsGetProcessInheritedFromUniqueProcessId);
+    AddHandler("PsGetProcessPeb", h_PsGetProcessPeb);
+    AddHandler("PsReferenceProcessFilePointer", h_PsReferenceProcessFilePointer);
+    AddHandler("PsGetProcessImageFileName", h_PsGetProcessImageFileName);
+    AddHandler("PsIsSystemThread", h_PsIsSystemThread);
+    AddHandler("PsSetCreateProcessNotifyRoutineEx2", h_PsSetCreateProcessNotifyRoutineEx2);
+    AddHandler("ZwOpenProcess", h_ZwOpenProcess);
+    AddHandler("NtOpenProcess", h_ZwOpenProcess);
+    AddHandler("PsGetThreadTeb", h_PsGetThreadTeb);
+    AddHandler("PsGetCurrentThreadTeb", h_PsGetCurrentThreadTeb);
+    AddHandler("PsSuspendProcess", h_PsSuspendProcess);
+    AddHandler("PsResumeProcess", h_PsResumeProcess);
+    AddHandler("PsGetProcessSectionBaseAddress", h_PsGetProcessSectionBaseAddress);
+    AddHandler("PsGetProcessExitStatus", h_PsGetProcessExitStatus);
+    AddHandler("PsGetProcessWin32Process", h_PsGetProcessWin32Process);
+    AddHandler("ZwQueryInformationThread", h_ZwQueryInformationThread);
+    AddHandler("NtQueryInformationThread", h_ZwQueryInformationThread);
+    AddHandler("ZwOpenThread", h_ZwOpenThread);
+    AddHandler("NtOpenThread", h_ZwOpenThread);
+    AddHandler("ZwSuspendThread", h_ZwSuspendThread);
+    AddHandler("NtSuspendThread", h_ZwSuspendThread);
+    AddHandler("ZwResumeThread", h_ZwResumeThread);
+    AddHandler("NtResumeThread", h_ZwResumeThread);
+    AddHandler("ZwTerminateProcess", h_ZwTerminateProcess);
+    AddHandler("NtTerminateProcess", h_ZwTerminateProcess);
+    AddHandler("PsGetContextThread", h_PsGetContextThread);
+    AddHandler("PsGetProcessSessionId", h_PsGetProcessSessionId);
+    AddHandler("PsReferenceSiloContext", h_PsReferenceSiloContext);
+}

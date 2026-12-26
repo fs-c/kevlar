@@ -47,3 +47,11 @@ PVOID h_MmMapIoSpaceEx(uint64_t PhysicalAddress, SIZE_T NumberOfBytes, ULONG Pro
     Logger::Log("{BLU}\tMmMapIoSpaceEx: pa=0x%llx size=0x%zx protect=0x%x -> 0x%llx{RESET}\n", PhysicalAddress, NumberOfBytes, Protect, View);
     return (PVOID)View;
 }
+
+void Kernel::RegisterMmPool() {
+    AddHandler("MmMapIoSpaceEx", h_MmMapIoSpaceEx);
+    AddHandler("MmAllocateContiguousMemorySpecifyCache", h_MmAllocateContiguousMemorySpecifyCache);
+    AddHandler("MmAllocateContiguousMemory", h_MmAllocateContiguousMemory);
+    AddHandler("MmGetPhysicalMemoryRanges", h_MmGetPhysicalMemoryRanges);
+    AddHandler("MmGetPhysicalAddress", h_MmGetPhysicalAddress);
+}

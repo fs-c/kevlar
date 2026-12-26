@@ -174,3 +174,12 @@ BOOLEAN h_KeRegisterBugCheckReasonCallback(PVOID CallbackRecord, PVOID CallbackR
 BOOLEAN h_KeDeregisterBugCheckReasonCallback(PVOID CallbackRecord) {
     return Callbacks::Unregister(Callbacks::Kind::BugCheck, (uint64_t)CallbackRecord);
 }
+
+void Kernel::RegisterDbgBugcheck() {
+    AddHandler("KeBugCheckEx", h_KeBugCheckEx);
+    AddHandler("KeBugCheck", h_KeBugCheck);
+    AddHandler("__security_check_cookie", h___security_check_cookie);
+    AddHandler("__report_gsbufferoverrun", h___report_gsbufferoverrun);
+    AddHandler("KeRegisterBugCheckReasonCallback", h_KeRegisterBugCheckReasonCallback);
+    AddHandler("KeDeregisterBugCheckReasonCallback", h_KeDeregisterBugCheckReasonCallback);
+}

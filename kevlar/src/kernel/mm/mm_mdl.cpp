@@ -309,3 +309,18 @@ void h_MmFreePagesFromMdl(PMDL Mdl) {
     HostMdl->MappedSystemVa = nullptr;
     HostMdl->ByteCount = 0;
 }
+
+void Kernel::RegisterMmMdl() {
+    AddHandler("IoAllocateMdl", h_IoAllocateMdl);
+    AddHandler("IoFreeMdl", h_IoFreeMdl);
+    AddHandler("MmProbeAndLockPages", h_MmProbeAndLockPages);
+    AddHandler("MmProtectMdlSystemAddress", h_MmProtectMdlSystemAddress);
+    AddHandler("MmUnlockPages", h_MmUnlockPages);
+    AddHandler("MmBuildMdlForNonPagedPool", h_MmBuildMdlForNonPagedPool);
+    AddHandler("MmMapLockedPagesSpecifyCache", h_MmMapLockedPagesSpecifyCache);
+    AddHandler("MmUnmapLockedPages", h_MmUnmapLockedPages);
+    AddHandler("MmGetSystemAddressForMdlSafe", h_MmGetSystemAddressForMdlSafe);
+    AddHandler("MmAllocatePagesForMdl", h_MmAllocatePagesForMdl);
+    AddHandler("MmAllocatePagesForMdlEx", h_MmAllocatePagesForMdlEx);
+    AddHandler("MmFreePagesFromMdl", h_MmFreePagesFromMdl);
+}

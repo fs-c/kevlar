@@ -3,7 +3,6 @@
 #include "engine/engine.h"
 #include "engine/clock.h"
 #include "env/kuser_shared_data.h"
-#include "exports/ntoskrnl_provider.h"
 
 static void InitListHead(LIST_ENTRY& Head, uint64_t Address) { Head.Flink = Head.Blink = (PLIST_ENTRY)Address; }
 

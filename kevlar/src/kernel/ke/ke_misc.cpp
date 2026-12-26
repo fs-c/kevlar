@@ -125,3 +125,28 @@ uint64_t h_KeQueryActiveProcessorCountEx(uint16_t GroupNumber) {
 void h_KeQuerySystemTimePrecise(PLARGE_INTEGER CurrentTime) {
     if (auto HostTime = UcPtr(CurrentTime)) HostTime->QuadPart = GuestClock::SystemTime();
 }
+
+void Kernel::RegisterKeMisc() {
+    AddHandler("KeDelayExecutionThread", h_KeDelayExecutionThread);
+    AddHandler("KeAreAllApcsDisabled", h_KeAreAllApcsDisabled);
+    AddHandler("KeAreApcsDisabled", h_KeAreApcsDisabled);
+    AddHandler("KeQueryTimeIncrement", h_KeQueryTimeIncrement);
+    AddHandler("KeIpiGenericCall", h_KeIpiGenericCall);
+    AddHandler("KeGetCurrentIrql", h_KeGetCurrentIrql);
+    AddHandler("KeRaiseIrqlToDpcLevel", h_KeRaiseIrqlToDpcLevel);
+    AddHandler("KfRaiseIrql", h_KfRaiseIrql);
+    AddHandler("KeLowerIrql", h_KeLowerIrql);
+    AddHandler("KfLowerIrql", h_KfLowerIrql);
+    AddHandler("KeQueryPerformanceCounter", h_KeQueryPerformanceCounter);
+    AddHandler("KeGetCurrentThread", h_KeGetCurrentThread);
+    AddHandler("PsGetCurrentThread", h_KeGetCurrentThread);
+    AddHandler("KeStackAttachProcess", h_KeStackAttachProcess);
+    AddHandler("KeUnstackDetachProcess", h_KeUnstackDetachProcess);
+    AddHandler("KeAttachProcess", h_KeAttachProcess);
+    AddHandler("KeDetachProcess", h_KeDetachProcess);
+    AddHandler("KeIsAttachedProcess", h_KeIsAttachedProcess);
+    AddHandler("KeTestAlertThread", h_KeTestAlertThread);
+    AddHandler("KeAlertThread", h_KeAlertThread);
+    AddHandler("KeQueryActiveProcessorCountEx", h_KeQueryActiveProcessorCountEx);
+    AddHandler("KeQuerySystemTimePrecise", h_KeQuerySystemTimePrecise);
+}

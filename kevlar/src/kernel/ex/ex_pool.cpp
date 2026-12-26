@@ -51,3 +51,13 @@ PVOID h_ExAllocatePoolZero(uint32_t /*PoolType*/, size_t NumberOfBytes) {
         return nullptr;
     }
 }
+
+void Kernel::RegisterExPool() {
+    AddHandler("ExAllocatePoolWithTag", h_ExAllocatePoolWithTag);
+    AddHandler("ExAllocatePool", h_ExAllocatePool);
+    AddHandler("ExFreePoolWithTag", h_ExFreePoolWithTag);
+    AddHandler("ExFreePool", h_ExFreePool);
+    AddHandler("ExAllocatePool2", h_ExAllocatePool2);
+    AddHandler("ExAllocatePool3", h_ExAllocatePool3);
+    AddHandler("ExAllocatePoolZero", h_ExAllocatePoolZero);
+}
