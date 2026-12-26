@@ -141,11 +141,11 @@ def from_outside(image, definitions, value):
     return given
 
 
-def look_reading(image, file, rva, names, jobs=1, patience=None):
+def look_reading(image, file, rva, names, jobs=1, patience=None, callee_patience=None):
     """As look, but of the IR that read makes; and {site: (the RVA of the callee, None for one outside,
-    where it returns to)} of the jumps that are calls; and what there was no time for, as sentences. jobs, patience: as for read()."""
+    where it returns to)} of the jumps that are calls; and what there was no time for, as sentences. The others: as for read()."""
     tried = set()
-    reader, ir, _ = reading.read(image, file, rva, names, looking=True, jobs=jobs, patience=patience)
+    reader, ir, _ = reading.read(image, file, rva, names, looking=True, jobs=jobs, patience=patience, callee_patience=callee_patience)
     definitions = dict(abi.DEFINITION.findall(ir))
     lines = locals.split_function(ir, f"sub_{rva:x}")[1]
     expressions, homes, jumps_from, at = linear.Expressions(lines, lambda v: True), {}, {}, "entry"
@@ -447,7 +447,7 @@ def go_on(image, file, rva, *, read=False, names=None, runs=(), tries=0, rounds=
             whole.check()
             # Half of the time for the searches, or none would be left for what they show.
             patience = None if whole.left() is None else whole.left() / 2
-            left, blocks, failed, called, only_tried, untried = look_reading(image, new, rva, names, jobs, patience) if read else (*look(image, new, rva), {}, set(), [])
+            left, blocks, failed, called, only_tried, untried = look_reading(image, new, rva, names, jobs, patience, callee_patience) if read else (*look(image, new, rva), {}, set(), [])
         except OutOfTime:
             return went(stopping.why(), still_open(image, new, rva))
         found, jumps, basis = {}, new.jumps(), lambda site: "tried" if site in only_tried else "read" if read else "lifted"

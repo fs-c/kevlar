@@ -84,9 +84,9 @@ class Pointers:
 class Reader(lift.Function):
     """A lift that takes calls to follow the calling convention, and says only what matters by it."""
 
-    def __init__(self, image, resolver, jumps, entry, names, pieces=None):
+    def __init__(self, image, resolver, jumps, entry, names, pieces=None, callee_patience=CALLEE_PATIENCE):
         """pieces: {rva: the Reader of a piece of the protector}, for calls to show what these do."""
-        resolver.callee_patience = CALLEE_PATIENCE
+        resolver.callee_patience = callee_patience
         super().__init__(image, resolver, jumps, entry)
         self.pieces, self.inside = pieces or {}, False  # inside: written as a piece, into what calls it
         self.large = {}  # {rva: large.Piece} of the pieces in its own blocks that are left as calls
@@ -219,7 +219,7 @@ class Reader(lift.Function):
             if (leader := stack.pop()) not in graph:
                 graph[leader] = tuple(self.successors(leader))
                 stack += graph[leader]
-        depends = self.image, self.jumps.text(), self.entry, most, sorted(graph.items()), self.resolver.timeout, CALLEE_PATIENCE
+        depends = self.image, self.jumps.text(), self.entry, most, sorted(graph.items()), self.resolver.timeout, self.resolver.callee_patience
         self.large = {piece.start: piece for piece in store.result("large", depends, lambda: large.find(self.resolver, self.successors, most, self.entry, self.jumps),
                                                                    sure=lambda: not self.summaries.failed)}
         self.results = self.own_results()  # not by what these put back
@@ -667,18 +667,20 @@ class Read(cli.Result, collections.namedtuple("Read", "reader ir presumed")):
                           *[f"code can be missing, as the jumps are not complete: {'; '.join(lacks)}"] * bool(lacks), *self.reader.not_tried()]) or None
 
 
-def read(image, jumps, entry, names, pieces=(), looking=False, largest=None, jobs=1, patience=None):
+def read(image, jumps, entry, names, pieces=(), looking=False, largest=None, jobs=1, patience=None, callee_patience=None):
     """Reads the function at entry. pieces: files of jumps, from resolve or
     points, of pieces of the protector that the function calls. largest: blocks of a piece that resolve
     followed, of which those with more are left as calls. jobs: threads that search, which makes no difference to what is found.
-    patience: seconds of processor time for these searches: tests that need more stay as comparisons of hashes."""
+    patience: seconds of processor time for these searches: tests that need more stay as comparisons of hashes. callee_patience: the same for what
+    each callee keeps, CALLEE_PATIENCE if not given."""
+    callee_patience = CALLEE_PATIENCE if callee_patience is None else callee_patience
     searched.THREADS, searched.CLOCK = jobs, None if patience is None else Clock(patience)
     searched.UNTRIED.clear()
     names, found, files = Names(names, image), {}, [jumps, *(JumpsFile.load(file, image) for file in pieces)]
     for piece in files[1:]:
         for rva in piece.entries:
-            found[rva] = Reader(image, analysis.resolver_of(image, piece), piece, rva, names, found)
-    reader = Reader(image, analysis.resolver_of(image, jumps), jumps, entry, names, found)
+            found[rva] = Reader(image, analysis.resolver_of(image, piece), piece, rva, names, found, callee_patience)
+    reader = Reader(image, analysis.resolver_of(image, jumps), jumps, entry, names, found, callee_patience)
     reader.looking = looking
     if largest is not None:
         reader.leave_large(largest)
@@ -695,7 +697,7 @@ def read(image, jumps, entry, names, pieces=(), looking=False, largest=None, job
         return {"ir": ir, "presumed": presumed, "untried": len(searched.UNTRIED), "names": dict(names.asked), "thunks": reader.names.thunks, "given up": sorted(reader.summaries.given_up),
                 **{what: getattr(reader, what) for what in ("pointers", "tails", "constant", "returns", "sampled", "failed")}}
 
-    depends = image, plugin.version(), [file.text() for file in files], entry, looking, largest, CALLEE_PATIENCE, searched.BITS, searched.SEVERAL
+    depends = image, plugin.version(), [file.text() for file in files], entry, looking, largest, callee_patience, searched.BITS, searched.SEVERAL
     with progress.doing(f"reading {entry:#x}"):
         made = store.result("read", depends, make, lambda made: all(names.matters(rva) == name for rva, name in made["names"].items()), lambda: not reader.summaries.failed and not searched.UNTRIED)
     for what in ("pointers", "tails", "constant", "returns", "sampled", "failed", "untried"):
@@ -964,12 +966,12 @@ class Written(cli.Result, collections.namedtuple("Written", "text unused read"))
         return self.read.why
 
 
-def written(image, file, rva, *, names=None, types=None, fields=None, views=None, guessed=(), pieces=(), largest=None, jobs=1, patience=None):
+def written(image, file, rva, *, names=None, types=None, fields=None, views=None, guessed=(), pieces=(), largest=None, jobs=1, patience=None, callee_patience=None):
     """The function at rva in C, by what a JumpsFile says of it. names, types: as load_names() gives them, of more than the imports.
     fields: of more structures, as structs.load() does. views: {a field that points to anything: the structure that it points to}. guessed: as guesses.load()
     does. The others are those of read()."""
     names = {**image.imports, **(names or {})}
-    found = read(image, file, rva, names, pieces, largest=largest, jobs=jobs, patience=patience)
+    found = read(image, file, rva, names, pieces, largest=largest, jobs=jobs, patience=patience, callee_patience=callee_patience)
     text = show.Printer(found.ir, f"sub_{rva:x}", image, names, types or {}, {**known_fields(), **(fields or {})}, views or {}).show()
     text, said, unused = guesses.apply(text, rva, guessed)
     return Written(heading(rva, *found, text) + said + text, unused, found)

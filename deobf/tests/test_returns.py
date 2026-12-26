@@ -4,7 +4,7 @@ and what follows for the callers of a function that may go to a place that is no
 import pytest
 from support import function
 
-from deobf import abi, analysis, lift, read, store
+from deobf import abi, analysis, feedback, lift, read, store
 from deobf.image import Image
 from deobf.jumps import JumpsFile
 from deobf.remembered import Remembered
@@ -228,6 +228,23 @@ def test_a_callee_that_takes_too_long_is_taken_as_unknown(program, monkeypatch):
     assert written.summaries.preserved(p.symbols["g"]) == resolver.summaries.preserved(p.symbols["g"])
     assert p.symbols["g"] in written.summaries.assumed and written.summaries.reads(p.symbols["g"]) is None
     assert not written.summaries.preserves(p.symbols["g"])[0] and not written.summaries.writes_only_own_frame(p.symbols["g"])[0]
+
+
+def test_reading_takes_no_longer_for_a_callee_than_it_may(program, monkeypatch):
+    """`feedback --read --callee-patience 10` took two minutes for each of them."""
+    p = program(function("f", "push rcx\n sub rsp, 0x20\n call g\n add rsp, 0x20\n pop rcx\n mov rax, [rcx]\n jmp rax") + function("g", "ret"))
+    p.resolve("f")
+    explore, seen, f = Summaries.explore, set(), p.symbols["f"]
+    monkeypatch.setattr(Summaries, "explore", lambda self, *given, **options: seen.add(self.patience) or explore(self, *given, **options))
+    monkeypatch.setattr(store, "load", lambda *_, **options: None)
+    read.written(p.image, p.file("f"), f, callee_patience=7)
+    assert seen == {7}
+    seen.clear()
+    feedback.go_on(p.image, p.file("f"), f, read=True, callee_patience=8, rounds=1)
+    assert seen == {8}
+    seen.clear()
+    read.written(p.image, p.file("f"), f)
+    assert seen == {read.CALLEE_PATIENCE}
 
 
 def test_that_a_callee_takes_too_long_is_kept(program, monkeypatch):
