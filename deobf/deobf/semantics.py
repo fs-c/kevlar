@@ -7,10 +7,10 @@ import contextlib
 import random
 
 from capstone import x86_const as cx
-from triton import AST_NODE, CPUSIZE, EXCEPTION, MODE, SOLVER_STATE, SYMBOLIC, Instruction, MemoryAccess
 
 from . import predicates, solver
 from .image import byte_range, is_chunk_call
+from .solver import AST_NODE, CPUSIZE, EXCEPTION, MODE, SOLVER_STATE, SYMBOLIC, Instruction, MemoryAccess
 
 MAX_TARGETS = 8
 MAX_TABLE = 512  # elements of a jump table

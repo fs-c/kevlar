@@ -51,13 +51,13 @@ import time
 from pathlib import Path
 
 import pefile
-from triton import AST_NODE, SYMBOLIC
 
 from . import analysis, cli, hashed, plugin, predicates, progress, remembered, store
 from .image import Image
 from .jumps import JumpsFile, Settled
 from .resolver import DONE, Clock, OutOfTime, parallel_map
 from .semantics import STACK, test_node
+from .solver import AST_NODE, SYMBOLIC
 from .workers import Killed
 
 SAMPLES = 8  # random inputs on which the C has to compute what Expr does

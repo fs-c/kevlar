@@ -1,13 +1,15 @@
-"""Questions to the solver, each with a limit of processor time: with Triton's own, which goes by the clock on the
-wall, a busy machine gives up more, and what is found depends on what else runs."""
+"""Triton, for all other modules, and the questions to its solver, each with a limit of processor time: with Triton's own,
+which goes by the clock on the wall, a busy machine gives up more, and what is found depends on what else runs."""
 
 import ctypes
 from pathlib import Path
 
-import triton
-from triton import ARCH, SOLVER, TritonContext
+from .termination import LIBRARY  # before Triton, so that no other module may import that
 
-from .termination import LIBRARY
+import triton
+from triton import ARCH, AST_NODE, CPUSIZE, EXCEPTION, MODE, SOLVER, SOLVER_STATE, SYMBOLIC, Instruction, MemoryAccess, TritonContext  # noqa: F401
+
+from .cli import Unusable
 
 NEVER = 2**31 - 1  # ms: Triton only gives Bitwuzla a callback, which termination.c replaces, where it has a limit
 
@@ -28,14 +30,16 @@ def ask(ctx, query, ms):
 
 
 def connect():
-    """Has termination.c know Bitwuzla's function, and makes sure that it is called in its place."""
-    bitwuzla, = (Path(triton.__file__).parent / "triton_library.libs").glob("libbitwuzla-*")
-    LIBRARY.solver_use(ctypes.cast(ctypes.CDLL(str(bitwuzla)).bitwuzla_set_termination_callback, ctypes.c_void_p))
+    """Has termination.c know Bitwuzla's function, and makes sure that it is called in its place: a question would have no limit at all else."""
+    where = Path(triton.__file__).parent / "triton_library.libs"
+    if len(found := list(where.glob("libbitwuzla-*"))) != 1:
+        raise Unusable(f"{where} does not have Bitwuzla as the version of Triton has that `mise run setup` installs, so that its questions cannot be limited")
+    LIBRARY.solver_use(ctypes.cast(ctypes.CDLL(str(found[0])).bitwuzla_set_termination_callback, ctypes.c_void_p))
     ctx = context()
     ast = ctx.getAstContext()
     ctx.getModel(ast.equal(ast.variable(ctx.newSymbolicVariable(64)), ast.bv(1, 64)))
-    if not LIBRARY.solver_taken():  # its questions would have no limit at all
-        raise ImportError("Triton does not call bitwuzla_set_termination_callback of termination.c: import deobf before triton")
+    if not LIBRARY.solver_taken():
+        raise Unusable("Triton does not ask termination.c when to stop, so that its questions cannot be limited: import deobf.solver before triton")
 
 
 connect()

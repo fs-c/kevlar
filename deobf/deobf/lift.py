@@ -56,13 +56,13 @@ from pathlib import Path
 
 import pefile
 from capstone import x86_const as cx
-from triton import AST_NODE, MODE, SOLVER_STATE, Instruction, MemoryAccess
 
 from . import abi, analysis, cli, plugin, predicates
 from .image import Image, direct_target
 from .jumps import CHECKED, JumpsFile
 from .remembered import Remembered
 from .semantics import CALLEE_SAVED, FLAGS, GENERAL, IMPORTS, LEAVES, Machine, SELECTORS, UNKNOWN_RESULTS, XMM, repeats, special_move, test_node
+from .solver import AST_NODE, MODE, SOLVER_STATE, Instruction, MemoryAccess
 
 REGISTERS = GENERAL + ["rsp", "gs"] + XMM + FLAGS
 STATE_SLOT = 16  # bytes per register in the state

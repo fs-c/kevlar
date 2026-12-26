@@ -9,12 +9,12 @@ from concurrent.futures import FIRST_COMPLETED, wait
 
 from capstone import CS_AC_WRITE
 from capstone import x86_const as cx
-from triton import AST_NODE, SOLVER_STATE, MemoryAccess
 
 from . import workers
 from .image import Image, direct_target, is_branch, is_chunk_call
 from .jumps import DONE, LATE, weakest
 from .semantics import CALLEE_SAVED, ENTRY, FLAGS, GENERAL, LEAVES, STACK, XMM, Facts, Machine, entry_of
+from .solver import AST_NODE, SOLVER_STATE, MemoryAccess
 from .store import worked
 
 MAX_BLOCK = 20000  # instructions, but for direct jumps: the entry of a program can be a chain of 65536. Hashes in a row take some thousand

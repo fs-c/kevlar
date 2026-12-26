@@ -34,7 +34,7 @@ values() has the targets where only the result of the comparison is left (Machin
 
 import random
 
-from triton import AST_NODE
+from .solver import AST_NODE
 
 MAX_KERNEL = 10  # solutions of one step that are enumerated: 2^MAX_KERNEL
 MAX_SOLUTIONS = 1 << 12

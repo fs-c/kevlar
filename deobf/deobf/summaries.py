@@ -38,12 +38,12 @@ import collections
 import sys
 
 from capstone import x86_const as cx
-from triton import AST_NODE
 
 from . import abi
 from .image import direct_target
 from .resolver import DONE, Clock, OutOfTime, Resolver
 from .semantics import CALLEE_SAVED, FLAGS, GENERAL, KEPT, LEAVES, STACK, XMM, Machine, entry_of
+from .solver import AST_NODE
 
 REGISTER_NAMES = GENERAL + ["rsp", "gs"] + XMM + FLAGS  # as lift.REGISTERS
 

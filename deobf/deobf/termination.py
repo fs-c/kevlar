@@ -1,21 +1,18 @@
-"""termination.c, loaded before Triton is: only then does Triton call its function in place of Bitwuzla's. See solver.py."""
+"""termination.c, built and loaded before Triton is: only then does Triton call its function in place of Bitwuzla's. See solver.py."""
 
 import ctypes
-import os
-import subprocess
+import hashlib
 from pathlib import Path
 
-from .plugin import ROOT
+from . import plugin
 
 
 def build():
-    """The path of the library built from termination.c, built if it is older than its source."""
-    source, built = Path(__file__).with_name("termination.c"), ROOT / ".build" / "termination.so"
-    if not built.exists() or built.stat().st_mtime < source.stat().st_mtime:
-        built.parent.mkdir(exist_ok=True)
-        part = built.with_suffix(f".{os.getpid()}")
-        subprocess.run(["clang", "-shared", "-fPIC", "-O2", "-o", part, source], check=True)
-        part.replace(built)  # at once, for others that look
+    """The path of the library built from termination.c, which has the hash of that in its name."""
+    source = Path(__file__).with_name("termination.c")
+    built = plugin.ROOT / ".build" / f"termination-{hashlib.sha256(source.read_bytes()).hexdigest()[:16]}.so"
+    if not built.exists():
+        plugin.library(built, ["clang", "-shared", "-fPIC", "-O2", source], f"{source} does not build")
     return built
 
 

@@ -1,8 +1,7 @@
 """What decides the computed jumps that have two targets."""
 
-from triton import SOLVER_STATE
-
 from .resolver import parallel_map
+from .solver import SOLVER_STATE
 from .workers import KILLED, Killed
 from .semantics import test_node
 

@@ -6,9 +6,8 @@ the rest. It is asked for values of the inputs for which the two differ, and wha
 those who ask: a mistake here can only leave a condition as it is.
 """
 
-from triton import SOLVER_STATE
-
 from . import solver
+from .solver import SOLVER_STATE
 
 TIMEOUT = 1000  # ms of processor time for each question
 MOST = 200  # operations of what is asked about

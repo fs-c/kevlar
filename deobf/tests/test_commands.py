@@ -10,7 +10,9 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from support import function
@@ -359,6 +361,39 @@ def test_a_pass_is_built_for_the_version_that_loads_it(llvm, tmp_path, monkeypat
     (tmp_path / "bin" / "clang++").write_text("#!/bin/sh\necho 24.1.0\ntest $# = 1 || { echo 'no such header' >&2; exit 1; }\n", encoding="utf-8")
     with pytest.raises(cli.Unusable, match="does not build with the headers of LLVM 24.1.0:\nno such header"):
         plugin.sinks()
+
+
+def python(code, **environment):
+    """What another process says of it: (exit code, stdout, stderr)."""
+    done = subprocess.run([sys.executable, "-c", code], cwd=plugin.ROOT, env={**os.environ, "PYTHONPATH": str(plugin.ROOT), **environment}, capture_output=True, text=True)
+    return done.returncode, done.stdout, done.stderr
+
+
+def test_the_limit_of_the_solver_is_built_once(tmp_path):
+    """Without it the solver would go by the clock on the wall, so that there is no other way. Commands without a solver go on."""
+    (tmp_path / "bin").mkdir()
+    run = "import pathlib, sys\nfrom deobf import __main__, plugin\nplugin.ROOT = pathlib.Path({!r})\nsys.exit(__main__.main({!r}.split()))"
+    without = {"PATH": str(tmp_path / "bin")}
+    code, _, said = python(run.format(str(tmp_path), "resolve --help"), **without)
+    assert code == cli.BAD_INPUT and said == "clang is not in PATH: this needs the tools of LLVM 23\n"
+    assert python(run.format(str(tmp_path), "check-jumps --help"), **without)[0] == cli.DONE and not list((tmp_path / ".build").iterdir())
+    clang = tmp_path / "bin" / "clang"
+    clang.write_text("#!/bin/sh\necho 23.1.5\ntest $# = 1 || { echo 'no such header' >&2; exit 1; }\n", encoding="utf-8")
+    clang.chmod(0o755)
+    code, _, said = python(run.format(str(tmp_path), "resolve --help"), **without)
+    assert code == cli.BAD_INPUT and "termination.c does not build:\nno such header" in said and not list((tmp_path / ".build").iterdir())
+    with ThreadPoolExecutor(4) as several:  # at once
+        assert {code for code, *_ in several.map(python, [run.format(str(tmp_path), "resolve --help")] * 4)} == {cli.DONE}
+    assert len(list((tmp_path / ".build").iterdir())) == 1
+    assert python(run.format(str(tmp_path), "resolve --help"), **without)[0] == cli.DONE
+
+
+def test_triton_is_only_taken_from_the_solver():
+    """Who imports it before would have it ask Bitwuzla without a limit."""
+    code, _, said = python("import triton\nimport deobf.resolver")
+    assert code and "import deobf.solver before triton" in said
+    of = [path.name for path in (plugin.ROOT / "deobf").glob("*.py") if re.search(r"^\s*(import|from) triton", path.read_text(encoding="utf-8"), re.M)]
+    assert of == ["solver.py"]
 
 
 def test_the_launcher_works_from_any_directory(tmp_path):

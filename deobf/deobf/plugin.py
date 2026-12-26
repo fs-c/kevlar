@@ -1,4 +1,4 @@
-"""LLVM's tools, and the pass plugins in passes/, built on demand into .build/ with clang++ and llvm-config."""
+"""LLVM's tools, and what is built with them on demand, into .build/: the pass plugins in passes/, with clang++ and llvm-config."""
 
 import functools
 import os
@@ -55,17 +55,22 @@ def build(name):
     if not built.exists() or built.stat().st_mtime < source.stat().st_mtime:
         if (headers := tool("llvm-config")[1]) != version:
             raise Unusable(f"opt is of LLVM {version}, and llvm-config of {headers}: the passes have to be built for the version that opt has")
-        built.parent.mkdir(exist_ok=True)
         flags = run(["llvm-config", "--cxxflags"], capture_output=True, text=True, check=True).stdout.split()
-        part = built.with_suffix(f".{os.getpid()}")
-        try:
-            done = run(["clang++", "-shared", "-fPIC", "-O2", *flags, "-o", part, source], capture_output=True, text=True)
-            if done.returncode:
-                raise Unusable(f"{source} does not build with the headers of LLVM {version}:\n{done.stderr[:2000]}")
-            part.replace(built)  # at once, for others that look
-        finally:
-            part.unlink(missing_ok=True)
+        library(built, ["clang++", "-shared", "-fPIC", "-O2", *flags, source], f"{source} does not build with the headers of LLVM {version}")
     return built
+
+
+def library(built, command, fails):
+    """Has a compiler write a library. fails: what to say if it cannot."""
+    built.parent.mkdir(exist_ok=True)
+    part = built.with_suffix(f".{os.getpid()}")
+    try:
+        done = run([*command, "-o", part], capture_output=True, text=True)
+        if done.returncode:
+            raise Unusable(f"{fails}:\n{done.stderr[:2000]}")
+        part.replace(built)  # at once, for others that look
+    finally:
+        part.unlink(missing_ok=True)
 
 
 def sinks():

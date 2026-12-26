@@ -13,12 +13,12 @@ import pytest
 from obfuscate import obfuscate
 from support import Program, function
 from test_read import SIMPLE
-from triton import MemoryAccess
 
-from deobf import analysis, cli, lift, read, resolve
+from deobf import analysis, cli, lift, read, resolve, solver
 from deobf.image import Image
 from deobf.resolver import PATIENT_TIMEOUT, Clock, OutOfTime, Resolver
 from deobf.semantics import FLAGS, GENERAL, STACK, XMM, Machine
+from deobf.solver import SOLVER_STATE, MemoryAccess
 
 
 def wrong(why):
@@ -740,10 +740,6 @@ def test_a_clock_counts_processor_time(monkeypatch):
 
 def test_the_solver_gets_its_time_on_a_busy_machine():
     """Its limit is of processor time: while others have the processor, it runs on."""
-    from triton import SOLVER_STATE
-
-    from deobf import solver
-
     others = [subprocess.Popen(["taskset", "-c", str(min(os.sched_getaffinity(0))), sys.executable, "-c", "while True: pass"]) for _ in range(3)]
     mine = os.sched_getaffinity(0)
     try:
@@ -764,9 +760,6 @@ def test_the_solver_gets_its_time_on_a_busy_machine():
 
 
 def test_work_counts_that_of_processes_it_waited_for():
-    import subprocess
-    import sys
-
     from deobf.resolver import worked
 
     before = worked()

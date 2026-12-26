@@ -8,12 +8,13 @@ the driver's code does; `check-frame` checks the stack frame that `lift` gives t
 `read` writes a function as C-like code for reading, which is not proved to be the same.
 
 The commands but `check-jumps` need packages, which `mise.toml` installs into `.venv` here, apart
-from what the project needs; `check-jumps` only needs Python. These also need LLVM 23, the version that deobf was
-tried with (it warns of others), in `PATH`:
+from what the project needs; `check-jumps` only needs Python. They also need the `clang` of LLVM 23, the version that
+deobf was tried with (it warns of others), in `PATH`: once, to build `termination.c` into `.build/`, which limits the
+solver. These need more of it:
 
 | Command                                                      | What it runs                                       |
 | ------------------------------------------------------------ | -------------------------------------------------- |
-| `points`, `resolve --presume`                                | `clang`                                            |
+| `points`, `resolve --presume`                                | `clang` each time                                  |
 | `read`                                                       | `opt`, and `clang` for some functions              |
 | `feedback`, but for `--rounds 0`                             | `opt`, and with `--read` also `clang`              |
 | `lift --opt`, `lift --trusted`, `origins`                    | `opt`                                              |
@@ -36,6 +37,7 @@ usage. The other modules are what the commands share:
 | Module         | What it has                                                                   |
 | -------------- | ----------------------------------------------------------------------------- |
 | `image`        | the driver's image and its instructions                                       |
+| `solver`       | Triton, and the questions to its solver, each with a limit of processor time  |
 | `semantics`    | running instructions with Triton, and our semantics where Triton's are wrong  |
 | `resolver`     | exploring the code: blocks, targets, sides of branches, facts                 |
 | `conditions`   | what decides a computed jump with two targets                                 |
