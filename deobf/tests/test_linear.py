@@ -117,3 +117,26 @@ def test_a_sum_of_values_that_come_from_one_input():
     for values in itertools.permutations(["%low", "%high"]):
         assert linear.Expressions(lines).sum("%sum", values) == (7, {"%low": 3, "%high": 5})
     assert linear.Expressions(lines).sum("%sum", ("%low",)) is None
+
+
+def test_a_sum_is_not_taken_for_that_of_another_comparison():
+    """Both comparisons are of the same operations, and only what they compare of these differs."""
+    ir = """define i64 @f(i64 %x, i64 %y) {
+entry:
+  %u = add i64 %x, 5
+  %w = add i64 %u, 7
+  %a = xor i64 %w, %y
+  %b = and i64 %w, %y
+  %c = shl i64 %b, 1
+  %d = add i64 %a, %c
+  %p = icmp eq i64 %u, %d
+  %q = icmp eq i64 %w, %d
+  %r = select i1 %p, i64 1, i64 2
+  %s = select i1 %q, i64 3, i64 %r
+  ret i64 %s
+}
+"""
+    out, changed = linear.simplify(ir, "f")
+    assert changed == 3
+    of = linear.Expressions(out.splitlines(), lambda v: True)
+    assert [of.value(of.order("%s")[0], "%s", {"%x": 9, "%y": y}) for y in (0, -7 % 2**64, 1)] == [3, 1, 2]

@@ -260,7 +260,7 @@ class Expressions:
         names = {v: f"%{number}" for number, v in enumerate((*inputs, *operations))}
         text = [f"{self.width(v)} {self.most(v)} {self.choices(v)} {STACK in self.definitions.get(v, '')}" for v in inputs]
         for v in operations:
-            e = f"chain {self.parsed[v][1]}" if v.startswith("%chain.") else f"taken {self.parse(v)[2]} {self.taken[v]}" if v in self.taken else self.definitions[v]
+            e = f"{self.definitions[v]} {self.parsed[v][1]}" if v.startswith(("%chain.", "%equal.")) else f"taken {self.parse(v)[2]} {self.taken[v]}" if v in self.taken else self.definitions[v]
             text.append(re.sub(r"%[\w.$-]+", lambda m: names.get(m[0], m[0]), e))
         return "\n".join(text), list(names)
 
