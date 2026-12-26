@@ -107,3 +107,13 @@ def test_values_that_can_be_no_sum_are_not_tried_with_others():
     assert expressions.small("%twice") == expressions.small("%square") == ["%w"]
     assert list(expressions.chosen("%twice", ["%w"])) == [("%w",)] and expressions.sum("%twice", ("%w",)) == (0, {"%a": 6, "%w": 6})
     assert not list(expressions.chosen("%square", ["%w"])) and expressions.sum("%square", ("%w",)) is None
+
+
+def test_a_sum_of_values_that_come_from_one_input():
+    """What is not computed from an input alone: one of them is 5 where it is 0, and changing it mostly changes both."""
+    lines = ["  %a = load i64, ptr %p, align 8", "  %more = add i64 %a, 5", "  %l = trunc i64 %more to i4", "  %low = zext i4 %l to i64",
+             "  %up = lshr i64 %a, 4", "  %h = trunc i64 %up to i16", "  %high = zext i16 %h to i64",
+             "  %x = mul i64 %low, 3", "  %y = mul i64 %high, 5", "  %z = add i64 %x, %y", "  %sum = add i64 %z, 7"]
+    for values in itertools.permutations(["%low", "%high"]):
+        assert linear.Expressions(lines).sum("%sum", values) == (7, {"%low": 3, "%high": 5})
+    assert linear.Expressions(lines).sum("%sum", ("%low",)) is None

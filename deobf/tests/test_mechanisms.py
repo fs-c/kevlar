@@ -169,6 +169,14 @@ def test_what_the_solver_finds_the_next_time_was_not_given_up(program):
     assert resolver.unsolved == {(two, None, "facts")} and resolver.ran and not resolver.unsolved_in
 
 
+@pytest.mark.parametrize("last, status", [("lea rax, [rip + to0]", "proven"), ("mov rax, rdx", "partial")])
+def test_many_ways_show_where_a_jump_goes(program, last, status):
+    """All of them, or all but one."""
+    names = [f"to{number}" for number in range(8)]
+    p = program(function("f", "".join(f"lea rax, [rip + {name}]\n dec ecx\n je site\n " for name in names) + f"{last}\n dec ecx\n je site\n ret\nsite: jmp rax\n" + "".join(f"{name}: mov eax, {number}\n ret\n" for number, name in enumerate(names))))
+    assert p.targets(p.resolve("f"), "site") == (set(names), status)
+
+
 def test_what_exact_products_say_counts(program, monkeypatch):
     """It is asked last, with the most time."""
     p = program(function("f", "test ecx, ecx\n je 1f\n mov eax, 1\n1: ret"))
