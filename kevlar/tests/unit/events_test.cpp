@@ -82,6 +82,29 @@ TEST(Gaps, CountsByKeyAndCaller) {
     EXPECT_EQ(Gaps::Text("%d %s", 5, "x"), "5 x");
 }
 
+TEST(Gaps, AcceptedOnesDoNotCount) {
+    for (auto Text : { "", "missing", "missing ", "Missing a", "nothing a", "missing-a" }) EXPECT_FALSE(Gaps::ParseAccepted(Text)) << Text;
+    Gaps::Report(Gaps::Kind::Missing, "test gap C", "", Gaps::kNoCode);
+    Gaps::Report(Gaps::Kind::Ignored, "test gap D*", "", Gaps::kNoCode);
+    auto IsAccepted = [](const std::string& Accepted, const std::string& Key) {
+        auto Gap = Gaps::ParseAccepted(Accepted);
+        Gaps::Accept({ Gap.value() });
+        return Gaps::Json().find("\"key\":\"" + Key + "\",\"count\":1,\"accepted\":true") != std::string::npos;
+    };
+    for (auto Text : { "missing test gap C", "missing  test gap C", "missing test*", "missing *", "missing test gap C*" })
+        EXPECT_TRUE(IsAccepted(Text, "test gap C")) << Text;
+    for (auto Text : { "missing test gap", "missing gap C", "ignored test gap C", "missing test gap C " })
+        EXPECT_FALSE(IsAccepted(Text, "test gap C")) << Text;
+    EXPECT_TRUE(IsAccepted("ignored test gap D*", "test gap D*"));
+    EXPECT_TRUE(Gaps::Any());
+    std::vector<Gaps::Accepted> All;
+    for (auto Kind : { "unimplemented", "invented", "ignored", "undelivered", "missing", "failed" })
+        All.push_back(*Gaps::ParseAccepted(Kind + std::string(" *")));
+    Gaps::Accept(All);
+    EXPECT_FALSE(Gaps::Any());
+    Gaps::Accept({});
+}
+
 TEST(Gaps, WhatWasNotReachedIsNone) {
     auto Before = Gaps::Json();
     for (int I = 0; I < 2; I++) Gaps::NotReached("callback", "test", "registered with X but never called", 0x1000);

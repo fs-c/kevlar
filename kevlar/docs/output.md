@@ -60,7 +60,7 @@ start), `crashed` or `running`.
 Problems are what you have to know before you trust the results: a step of a scenario that could not run, a program
 that crashed, a place that no thread came to, an output that is not complete. The log lists them at its end. Each has
 a `kind` that scripts can rely on ([`problems.h`](../src/base/problems.h) has all), a `text`, and a `count`. With
-`--strict`, the exit code is 4 if there are any.
+`--strict`, the exit code is 4 if there are any, or gaps that were not accepted.
 
 ## Gaps
 
@@ -76,8 +76,9 @@ first few times of each, and a list of all at its end, the most frequent first.
 | `missing` | a file or module that the run lacks, once a driver or program needs it: it imports from it, opens it or reads it |
 | `failed` | a mistake in KEVLAR: a handler threw an exception. It is a problem, too |
 
-In `summary.json`, each has a `key`, an `example` and its `callers`. Most gaps do no harm: those in front of the place
-where a driver gives up matter.
+In `summary.json`, each has a `key`, an `example` and its `callers`, and `accepted` if `--accept-gap` names it. Those
+right before the place where a driver gives up matter most, but the goal is to have
+[none left](../README.md#no-gaps-left).
 
 ## events.jsonl
 

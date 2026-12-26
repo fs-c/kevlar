@@ -7,8 +7,9 @@
   Only `deobf/samples/samples.json` has RVAs: of the functions that the baseline and the benchmark are made of.
 - **KEVLAR stays generic.** A driver that needs something gets it because Windows has it, not because that driver
   asks. There is no scenario data, process id or address of a certain driver in `kevlar/src` or in the tests.
-- **Nothing fails silently.** Where KEVLAR differs from Windows, it reports a gap (`Gaps::Report`). What did not go as
-  the user asked is a problem (`Problems::Add`). Outputs that lack something say so.
+- **Nothing fails silently.** Where KEVLAR differs from Windows, it reports a gap (`Gaps::Report`). The goal is that
+  drivers and programs run without any. What did not go as the user asked is a problem (`Problems::Report`). Outputs that
+  lack something say so.
 - **Each fix gets a test** that fails without it.
 - **Each fact has one place**: options are in `--help`, file formats in the header that defines them, and the
   documents link there. `kevlar/tests/docs.py` compares what it can.

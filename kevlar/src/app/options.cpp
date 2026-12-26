@@ -170,8 +170,17 @@ static const std::vector<OptionSpec>& Specs() {
                 if (Status) O.OverriddenStatuses.push_back((uint32_t)*Status);
                 return Status && *Status <= UINT32_MAX;
             } },
-        { "--strict", nullptr, "exit with 4 if there is anything in the list of problems that ends the log (\"problems\" in summary.json)",
+        { "--strict", nullptr, "exit with 4 if there are problems, or gaps that are not accepted: the lists that end the log",
             [](Options& O, const std::string&) { return O.Strict = true; } },
+        { "--accept-gap", "\"KIND KEY\"",
+            "a gap that is known to make no difference, by what the list says, such as \"missing ci.dll\"; a * at its end stands for any rest; "
+            "repeatable",
+            [](Options& O, const std::string& V) {
+                auto Gap = Gaps::ParseAccepted(V);
+                if (Gap) O.AcceptedGaps.push_back(*Gap);
+                else Problem = "KIND KEY as in the list of gaps, such as \"missing ci.dll\"";
+                return Gap.has_value();
+            } },
         { .Help = "What is written" },
         { "--out", "DIR",
             "logs, guest file system and registry (default: a new one for each run, kevlar-out/<first driver or program>, then with -2, -3, ...; "

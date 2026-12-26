@@ -1,7 +1,7 @@
 #!/bin/sh
 # Runs of kevlar that end in other ways than by themselves, see kevlar_add_run_test() in CMakeLists.txt. The argument is one
-# of the functions below. From the environment: KEVLAR, PROVENANCE, MODULES, BIN with the test drivers and programs, ROOT with the
-# documents, CMAKE, and OUT, a directory for the outputs.
+# of the functions below. From the environment: KEVLAR, PROVENANCE, MODULES, BIN with the test drivers and programs, ROOT, the
+# repository, CMAKE, and OUT, a directory for the outputs.
 : "${OUT:?}"
 
 fail() {
@@ -368,9 +368,9 @@ ids() {
 +0 thread-start 0x10000 tid=0x3000
 +0 thread-start 0x1008
 END
-    expect 0 --strict --process watcher.exe --process game.exe:0x3004 --scenario "$OUT/ids.scenario" --program "$BIN/rounds.exe" "$BIN/basic.sys"
+    expect 0 --process watcher.exe --process game.exe:0x3004 --scenario "$OUT/ids.scenario" --program "$BIN/rounds.exe" "$BIN/basic.sys"
     has "$OUT.log" 'process-start: pid 4096' 'process-start: pid 65536' 'process watcher.exe, id 65540'
-    has "$OUT/summary.json" '"path":"[^"]*rounds.exe","pid":4104' # the first free one, so that steps can refer to it
+    has "$OUT/summary.json" '"problems":\[\]' '"path":"[^"]*rounds.exe","pid":4104' # the first free one, so that steps can refer to it
 }
 
 # Copies of the host's files, and of a prepared or earlier state.
@@ -431,8 +431,9 @@ config() {
     has "$OUT.log" 'cannot read .*/conf: Is a directory'
     expect 1 --scenario "$OUT/conf" "$BIN/basic.sys"
     has "$OUT.log" 'start: cannot read .*/conf: Is a directory'
-    expect 0 --strict --config "$OUT/conf/run.conf"
+    expect 0 --config "$OUT/conf/run.conf"
     has "$OUT.log" "^in $PWD\$"
+    has "$OUT/summary.json" '"problems":\[\]'
 }
 
 # A build says whether its sources are those of the commit, new files included.
@@ -473,13 +474,13 @@ scenarios() {
     block '# time  action' >"$OUT/example.scenario"
     block '#!/bin/sh' >"$OUT/client.sh"
     [ -s "$OUT/example.scenario" ] && [ -s "$OUT/client.sh" ] || fail "the examples are not in scenarios.md"
-    expect 0 --strict --scenario "$OUT/example.scenario" "$BIN/example.sys"
+    expect 0 --scenario "$OUT/example.scenario" "$BIN/example.sys"
     has "$OUT.log" 'process-exit: 0 callbacks' '^.scenario. done'
-    has "$OUT/summary.json" '"step":"ioctl [^}]*"out":"33221100"'
+    has "$OUT/summary.json" '"step":"ioctl [^}]*"out":"33221100"' '"problems":\[\]'
     ! grep '^\[scenario .*: status 0x[^0]' "$OUT.log" || fail "a request failed"
 
-    expect 0 --strict --client "sh $OUT/client.sh" "$BIN/example.sys"
-    has "$OUT/summary.json" '"step":"ioctl [^}]*"out":"33221100"' '"client":{[^}]*"exit_code":0}'
+    expect 0 --client "sh $OUT/client.sh" "$BIN/example.sys"
+    has "$OUT/summary.json" '"problems":\[\]' '"step":"ioctl [^}]*"out":"33221100"' '"client":{[^}]*"exit_code":0}'
 }
 
 # The commands of getting-started.md work as they are there, one block after the other, in a directory that looks like the
@@ -531,6 +532,35 @@ needed() {
     echo "no image" >"$OUT.modules/ci.dll"
     expect 0 --modules "$OUT.modules" "$BIN/basic.sys"
     has "$OUT/summary.json" '"kind":"request","text":"--modules: [^"]*/ci.dll cannot be used'
+}
+
+# What --strict counts, and what it leaves out.
+gaps() {
+    expect 4 --strict "$BIN/example.sys"
+    has "$OUT/summary.json" '"end":"idle","exit_code":4' '"problems":\[\]' '"kind":"missing","key":"ntoskrnl.exe"' \
+        '"not_reached":\[{"kind":"request","key":"[^"]*Example","count":1,"example":"no request was sent, also not through '
+    hasnt "$OUT/summary.json" '"accepted"'
+    has "$OUT.log" '^1 gaps, ' '^Never caused (a scenario or a program can):$' '^  requests: .Device.Example$'
+
+    # Those that are known. What was not reached does not count.
+    expect 0 --strict --accept-gap "missing ntoskrnl.exe" --accept-gap "ignored raised*" "$BIN/example.sys"
+    has "$OUT/summary.json" '"key":"ntoskrnl.exe","count":1,"accepted":true,'
+    has "$OUT.log" '^1 accepted gaps:$' '^ *1  missing  *ntoskrnl.exe$' '^Accepted gaps that did not occur: ignored raised\*$'
+    hasnt "$OUT.log" '^[0-9]* gaps, '
+    cat >"$OUT.conf" <<END
+driver     $BIN/system.sys
+scenario   $ROOT/kevlar/tests/drivers/system.scenario
+strict
+accept-gap "missing nt*"    # there are no files of a Windows for this test
+accept-gap "ignored critical and guarded regions" # nothing sends APCs here
+END
+    expect 4 --config "$OUT.conf"
+    has "$OUT.log" '^1 gaps, ' '^  *2  invented  *driver object without its module$' '^3 accepted gaps:$'
+    [ "$(grep -n '^1 gaps, ' "$OUT.log" | cut -d: -f1)" -lt "$(grep -n '^3 accepted' "$OUT.log" | cut -d: -f1)" ] || fail "the accepted gaps come first"
+    echo 'accept-gap "invented driver object without its module"' >>"$OUT.conf"
+    expect 0 --config "$OUT.conf"
+    hasnt "$OUT.log" 'did not occur'
+    expect 4 --strict --accept-gap "missing *" --at "0x10 log" "$BIN/example.sys" # problems still count
 }
 
 # trace STATUS ARGS...: runs kevlar-provenance with ARGS, its output goes to $OUT.trace.

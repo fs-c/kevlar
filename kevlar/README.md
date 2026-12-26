@@ -29,7 +29,8 @@ A run ends when `DriverEntry` returned, all threads ended and no timer is pendin
 ended; or at `--timeout`. The first Ctrl-C (or `SIGTERM`) ends it with all its outputs too, the second one at once.
 
 The log ends with a list of *problems*: what did not go as it was asked for, such as a scenario step that failed or a
-program that crashed. They do not change the exit code, unless `--strict` is given.
+program that crashed. After them come the [*gaps*](docs/output.md#gaps): where KEVLAR differed from Windows. Neither
+changes the exit code, unless `--strict` is given.
 
 | Exit code | Meaning |
 | --- | --- |
@@ -37,7 +38,7 @@ program that crashed. They do not change the exit code, unless `--strict` is giv
 | 1 | the run could not start |
 | 2 | a `DriverEntry` failed or did not return |
 | 3 | KEVLAR crashed |
-| 4 | with `--strict`: there are problems |
+| 4 | with `--strict`: there are problems, or gaps that were not accepted |
 | 5 | an output is missing or incomplete, such as on a full disk |
 | 130, 143 | ended by Ctrl-C or `SIGTERM` |
 
@@ -69,6 +70,7 @@ give the guest files of your own, use `--file` or `--seed`.
 | send it requests, start processes, open handles | `--scenario`, `--client` |
 | go on although `DriverEntry` fails | `--override-status` |
 | be sure that it ends | `--timeout` |
+| have a script notice what went wrong | `--strict`, `--accept-gap` |
 | have all calls and messages as JSON | `--json` |
 | see why it takes a branch | `--at`, `--trace-routine` |
 | get the unpacked image | `--dump-image` |
@@ -113,9 +115,31 @@ build/kevlar example.sys --program client.exe --dlls /path/to/System32
 - **Exceptions** reach vectored handlers, `__try` and `catch` blocks, and the filter for unhandled ones. Without a
   handler, the program ends with the code of the exception, which is a problem of the run.
 
-## Looking closer
+## No gaps left
 
-A driver that takes a wrong turn often does so right after a [gap](docs/output.md#gaps): look at these first. Then:
+What a run shows can be relied on once it has no [gaps](docs/output.md#gaps). A driver that takes a wrong turn often
+does so right after one. To get rid of them:
+
+1. **Supply what is missing**: the files that `missing` gaps and `missing_modules` name, with `--modules`, `--dlls`,
+   `--registry` or `--file`.
+2. **Implement what is `unimplemented`**: [adding a kernel function](../CONTRIBUTING.md#adding-a-kernel-function) is
+   often a few lines. `failed` is a mistake in KEVLAR.
+3. **Accept what makes no difference**, once you know why it does not, with `--accept-gap "KIND KEY"`. A configuration
+   file has room for the reason:
+
+```conf
+driver      example.sys
+strict
+accept-gap  "ignored raised IRQLs"    # nothing else runs that it would have to keep out
+```
+
+With `--strict`, a run then fails as soon as there is a new one. The log also names accepted gaps that did not occur, so
+that they can go.
+
+What drivers registered for and nothing in the run caused is no gap. The end of the log and `not_reached` in
+`summary.json` list it: a [scenario or client](docs/scenarios.md) can make it happen.
+
+## Looking closer
 
 - `--at "PLACE log"` shows an instruction with the values of its operands each time it runs. It can also set registers
   and flags (`set zf=1 rcx=5`), go on elsewhere (`jump PLACE`), or return from a function that was just called

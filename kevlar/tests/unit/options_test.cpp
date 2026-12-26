@@ -189,6 +189,17 @@ TEST(Options, OnlyTheCommandOfAClientIsRelative) {
     for (auto Command : { "/bin/c.sh ./a", "python3 ./c.py", "A=b/c ./c.sh", "$HOME/c.sh", "~/c.sh", "c.sh" }) EXPECT_EQ(Client(Command), Command);
 }
 
+TEST(Options, GapsAreAcceptedByName) {
+    auto Options = Parse({ "--accept-gap", "missing ci.dll", "--accept-gap", "ignored raised*", "x.sys" });
+    ASSERT_TRUE(Options);
+    ASSERT_EQ(Options->AcceptedGaps.size(), 2u);
+    EXPECT_EQ(Options->AcceptedGaps[1].Kind, Gaps::Kind::Ignored);
+    EXPECT_EQ(Options->AcceptedGaps[1].Key, "raised");
+    std::string Error;
+    EXPECT_FALSE(Parse({ "--accept-gap", "ci.dll", "x.sys" }, &Error));
+    EXPECT_NE(Error.find("KIND KEY"), std::string::npos) << Error;
+}
+
 TEST(Options, ConfigErrorsNameTheLine) {
     TempDir Dir;
     for (auto Line : { "bogus", "timeout x", "config a.conf", "timeout", "help", "driver \"a.sys" }) {

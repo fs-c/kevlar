@@ -8,7 +8,9 @@
 //
 // What a run only did not get to is no gap: see NotReached().
 #include <cstdint>
+#include <optional>
 #include <string>
+#include <vector>
 
 namespace Gaps {
 
@@ -33,6 +35,17 @@ void Report(Kind Kind, const std::string& Key, const std::string& Detail = "", u
 // printf-style text for keys and details, with the conversions of Logger::Log (%ls for guest text).
 std::string Text(const char* Format, ...);
 
+// Gaps that the user knows and accepts. They stay in the lists, marked as accepted.
+struct Accepted {
+    Gaps::Kind Kind;
+    std::string Key;
+    bool Rest = false; // Key is only how the keys begin
+};
+// "KIND KEY", where a * at the end of KEY stands for any rest. Nothing if that is no kind, or without a key.
+std::optional<Accepted> ParseAccepted(const std::string& Text);
+void Accept(std::vector<Accepted> Gaps);
+
+bool Any();         // that are not accepted
 std::string Json(); // for summary.json
 void LogTable();    // writes the table of gaps to the log
 

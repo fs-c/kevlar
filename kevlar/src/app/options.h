@@ -1,5 +1,6 @@
 #pragma once
 // The command line and configuration files (--config), parsed into Options.
+#include "engine/gaps.h"
 #include "engine/probes.h"
 #include "engine/record.h"
 #include "env/drivers.h"
@@ -48,7 +49,8 @@ struct Options {
     bool IntelCpu = false;
     bool MsrFallback = false;
     bool Seh = true;
-    bool Strict = false;                  // an exit code of its own if there are problems
+    bool Strict = false; // an exit code of its own if there are problems or gaps
+    std::vector<Gaps::Accepted> AcceptedGaps;
     std::string Help;                     // the text that was asked for instead of a run
     std::vector<std::string> CommandLine; // as given
 };

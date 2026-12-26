@@ -25,7 +25,8 @@ build/kevlar --timeout 120 --json --dump-image --modules /path/to/modules driver
 
 1. **The end of the log**, which is also in `kevlar.log`: how the run ended, then its *problems* and its *gaps*. A
    problem is something that did not go as you asked. A gap is a place where KEVLAR differs from Windows: if the
-   driver gives up early, look at the gaps right before that.
+   driver gives up early, look at the gaps right before that. The goal is to have
+   [none left](../kevlar/README.md#no-gaps-left).
 2. **`summary.json`**: `driver_entry` is the driver's result. `callbacks` and `dispatch` say what it waits for, and
    where in the driver: `drv+0x1234` is RVA `0x1234`. `missing_modules` lists files to add to those of `--modules`.
 3. **`coverage.json`**: `frontier` lists the comparisons where the driver turned back. `coverage.drcov` shows in a

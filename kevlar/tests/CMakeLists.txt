@@ -354,7 +354,7 @@ function(kevlar_add_run_test)
 endfunction()
 kevlar_add_run_test(old_outputs others_files shared killed interrupted interrupted_early interrupted_late interrupted_twice unread crashed
   timed_out incomplete incomplete_end incomplete_summary problems state links own_inputs own_directory ids files refused config version pointers
-  scenarios getting_started provenance needed)
+  scenarios getting_started provenance needed gaps)
 if(Python3_EXECUTABLE)
   kevlar_add_run_test(recordings docs)
 endif()

@@ -10,6 +10,7 @@
 #include "engine/clock.h"
 #include "engine/coverage.h"
 #include "engine/engine.h"
+#include "engine/gaps.h"
 #include "engine/image_dump.h"
 #include "engine/memory.h"
 #include "engine/probes.h"
@@ -92,6 +93,7 @@ static void ApplyEngineOptions(const Options& Options, const std::string& Output
     Coverage::SetEnabled(Options.Coverage);
     User::SetConsoleFile(OutputDirectory + "/console.txt");
     UnicornEmu::DiagnosticHooksEnabled = Options.Diagnostics;
+    Gaps::Accept(Options.AcceptedGaps);
     Trace::Routines = Options.TracedRoutines;
     Probes::Set(Options.AtProbes);
     DriverLoader::SuccessStatuses = Options.OverriddenStatuses;
@@ -275,7 +277,7 @@ static int ExitCodeOf(const Options& Options, const Summary::Result& Result) {
     // The drivers of the command line have to start. Whoever starts another one hears of it.
     for (auto D : Drivers::All())
         if (D->Given && !D->Succeeded) return kExitDriverFailed;
-    return Options.Strict && Problems::Any() ? kExitProblems : kExitSuccess;
+    return Options.Strict && (Problems::Any() || Gaps::Any()) ? kExitProblems : kExitSuccess;
 }
 
 // Writes what is written last and ends the process. Guest threads can still be blocked in a handler, so static destructors

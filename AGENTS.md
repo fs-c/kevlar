@@ -21,11 +21,12 @@ Without `mise`, from `deobf/`: `.venv/bin/python -m pytest -q -n 8 --dist workst
   minutes for a large function. Run them in the background, and with their limits.
 - Leave out `--out`, or give a new directory each time: a run replaces what an earlier one wrote there.
   `kevlar-out/latest` is the newest without it.
-- Look at `summary.json` (`run`, `problems`, `gaps`) instead of the whole log: [outputs](kevlar/docs/output.md).
+- Look at `summary.json` (`run`, `problems`, `gaps`) instead of the whole log: [outputs](kevlar/docs/output.md). The
+  goal for a driver or program is [no gaps](kevlar/README.md#no-gaps-left).
 
 ## Exit codes that are no crash
 
-- `kevlar`: 2 if a `DriverEntry` failed, 4 for problems with `--strict`: [all](kevlar/README.md#running).
+- `kevlar`: 2 if a `DriverEntry` failed, 4 for problems and gaps with `--strict`: [all](kevlar/README.md#running).
 - deobf: 1 if a check found a difference, 3 if jumps are left open or a limit was reached. `--help` of each command
   has all.
 

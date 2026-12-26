@@ -11,12 +11,13 @@
 #include <algorithm>
 #include <map>
 #include <mutex>
-#include <vector>
 
 namespace {
 
 constexpr uint64_t kLoggedPerKey = 3;
 constexpr size_t kListedCallers = 10;
+constexpr Gaps::Kind kKinds[] = { Gaps::Kind::Unimplemented, Gaps::Kind::Invented, Gaps::Kind::Ignored, Gaps::Kind::Undelivered, Gaps::Kind::Missing,
+    Gaps::Kind::Failed };
 
 struct Gap {
     Gaps::Kind Kind;
@@ -33,7 +34,16 @@ struct Unreached {
 
 std::mutex Lock;
 std::map<std::string, Gap> All; // by key
+std::vector<Gaps::Accepted> AcceptedGaps;
 std::vector<Unreached> NeverReached;
+
+bool Matches(const Gaps::Accepted& Accepted, const std::string& Key, const Gap& Gap) {
+    return Accepted.Kind == Gap.Kind && (Accepted.Rest ? Key.starts_with(Accepted.Key) : Key == Accepted.Key);
+}
+
+bool IsAccepted(const std::string& Key, const Gap& Gap) {
+    return std::any_of(AcceptedGaps.begin(), AcceptedGaps.end(), [&](auto& Accepted) { return Matches(Accepted, Key, Gap); });
+}
 
 std::vector<std::pair<std::string, Gap>> Sorted() {
     std::lock_guard Guard(Lock);
@@ -103,6 +113,7 @@ std::string Gaps::Json() {
             At.push_back(Json::Object().Add("at", Where == "0x0" ? "null" : Json::String(Where)).Add("count", Json::Number(Count)).Str());
         Json::Object Object;
         Object.Add("kind", Json::String(KindName(Gap.Kind))).Add("key", Json::String(Key)).Add("count", Json::Number(Gap.Count));
+        if (IsAccepted(Key, Gap)) Object.Add("accepted", Json::Bool(true));
         if (!Gap.FirstDetail.empty()) Object.Add("example", Json::String(Gap.FirstDetail));
         if (!Gap.Handler.empty()) Object.Add("handler", Json::String(Gap.Handler));
         Object.Add("callers", Json::Array(At));
@@ -111,12 +122,42 @@ std::string Gaps::Json() {
     return Json::Array(Items);
 }
 
+std::optional<Gaps::Accepted> Gaps::ParseAccepted(const std::string& Text) {
+    auto Space = Text.find(' '), Start = Space == std::string::npos ? Space : Text.find_first_not_of(' ', Space);
+    if (Start == std::string::npos) return std::nullopt;
+    for (auto Kind : kKinds) {
+        if (Text.substr(0, Space) != KindName(Kind)) continue;
+        Accepted Result{ Kind, Text.substr(Start), Text.ends_with('*') };
+        if (Result.Rest) Result.Key.pop_back();
+        return Result;
+    }
+    return std::nullopt;
+}
+
+void Gaps::Accept(std::vector<Accepted> Gaps) { AcceptedGaps = std::move(Gaps); }
+
+bool Gaps::Any() {
+    std::lock_guard Guard(Lock);
+    return std::any_of(All.begin(), All.end(), [](auto& Entry) { return !IsAccepted(Entry.first, Entry.second); });
+}
+
 void Gaps::LogTable() {
     auto Ranked = Sorted();
-    if (Ranked.empty()) return;
-    Logger::Log("{CYN}%zu gaps, most frequent first (details in summary.json):{RESET}\n", Ranked.size());
-    for (auto& [Key, Gap] : Ranked)
-        Logger::Log("{YEL}  %8llu  %-13s %s{RESET}\n", (unsigned long long)Gap.Count, Gaps::KindName(Gap.Kind), Key.c_str());
+    auto Accepted = std::stable_partition(Ranked.begin(), Ranked.end(), [](auto& Entry) { return !IsAccepted(Entry.first, Entry.second); });
+    auto Log = [](const char* Color, const std::pair<std::string, Gap>& Entry) {
+        Logger::Log("%s  %8llu  %-13s %s{RESET}\n", Color, (unsigned long long)Entry.second.Count, KindName(Entry.second.Kind), Entry.first.c_str());
+    };
+    if (Accepted != Ranked.begin())
+        Logger::Log("{CYN}%zu gaps, most frequent first (details in summary.json):{RESET}\n", (size_t)(Accepted - Ranked.begin()));
+    for (auto Entry = Ranked.begin(); Entry != Accepted; ++Entry) Log("{YEL}", *Entry);
+    if (Accepted != Ranked.end()) Logger::Log("{CYN}%zu accepted gaps:{RESET}\n", (size_t)(Ranked.end() - Accepted));
+    for (auto Entry = Accepted; Entry != Ranked.end(); ++Entry) Log("{GRY}", *Entry);
+
+    std::string Unused;
+    for (auto& Gap : AcceptedGaps)
+        if (std::none_of(Ranked.begin(), Ranked.end(), [&](auto& Entry) { return Matches(Gap, Entry.first, Entry.second); }))
+            Unused += (Unused.empty() ? "" : ", ") + std::string(KindName(Gap.Kind)) + " " + Gap.Key + (Gap.Rest ? "*" : "");
+    if (!Unused.empty()) Logger::Log("{YEL}Accepted gaps that did not occur: %s{RESET}\n", Unused.c_str());
 }
 
 void Gaps::NotReached(const std::string& Kind, const std::string& Key, const std::string& Detail, uint64_t At) {
