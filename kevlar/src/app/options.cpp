@@ -172,7 +172,7 @@ static const std::vector<OptionSpec>& Specs() {
             } },
         { "--dump-image", nullptr, "write the drivers' images as they are at the end to image/, as PE files for disassemblers",
             [](Options& O, const std::string&) { return O.DumpImage = true; } },
-        { "--diag", nullptr, "trace handlers, instructions and memory reads (very slow)",
+        { "--diag", nullptr, "log calls, reads of kernel structures, registers at exceptions and the last instructions before a failure (very slow)",
             [](Options& O, const std::string&) { return O.Diagnostics = true; } },
         { "--help", nullptr, "show this text", [](Options& O, const std::string&) { return O.Help = true; } },
     };
