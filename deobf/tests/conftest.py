@@ -1,8 +1,8 @@
 """Runs the tests against the package next to them, or the one in $DEOBF_CODE, such as that of
 a worktree of an older commit: a test for a mistake that was fixed has to fail there.
 
-Tests marked as thorough run with --thorough, or where a test is named (FILE::TEST): they take long, and reach nothing
-that the others do not. See test_obfuscated.py for how they were chosen."""
+Tests marked as thorough run with --thorough, or where a test is named (FILE::TEST): they take long, and reach next
+to nothing that the others do not. See test_obfuscated.py for how they were chosen."""
 
 import importlib.util
 import os
@@ -20,7 +20,7 @@ def pytest_addoption(parser):
 
 
 def pytest_configure(config):
-    config.addinivalue_line("markers", "thorough: takes long, and reaches nothing that the others do not")
+    config.addinivalue_line("markers", "thorough: takes long, and reaches next to nothing that the others do not")
 
 
 def pytest_collection_modifyitems(config, items):

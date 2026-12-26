@@ -1,10 +1,9 @@
-"""What `trace` sees of functions that run, and what `check-jumps` says of it."""
+"""What `trace` sees of functions that run, and what `check-jumps` says of it: of the obfuscated ones, see test_obfuscated.py."""
 
 import json
 
 import pytest
-from obfuscate import FIRST, FUNCTIONS, called_as_meant, obfuscate
-from support import Program, function
+from support import function
 
 from deobf import check_jumps, trace
 
@@ -20,15 +19,6 @@ def runs(p, name, count=60, **changed):
 
 def wrong(result):
     return result["wrong_targets"] + result["wrong_one_way"]
-
-
-@pytest.mark.parametrize("name", FUNCTIONS)
-def test_obfuscated_functions_go_where_resolve_says(tmp_path, name):
-    p = Program(tmp_path, obfuscate(20, FIRST)[0])
-    with called_as_meant():
-        seen, result = runs(p, name)
-    assert not wrong(result)
-    assert any(why in seen["ends"] for why in ("returned", "went where resolve does not know of")), seen["ends"]
 
 
 COMPUTED = """test rcx, rcx

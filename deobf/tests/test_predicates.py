@@ -187,7 +187,7 @@ class Both:
             self.pool.append(node)
 
 
-@pytest.mark.parametrize("seed", range(4))
+@pytest.mark.parametrize("seed", [0, 1, *(pytest.param(seed, marks=pytest.mark.thorough) for seed in (2, 3))])
 def test_rules_keep_the_value(seed):
     """What the rules make of random expressions, what linear() takes for a constant, and what
     settled() does, against the expression as it was written."""

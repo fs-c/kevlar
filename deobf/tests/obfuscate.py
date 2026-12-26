@@ -469,10 +469,11 @@ def called_as_meant():
 def check(seed, name, directory, transforms=TRANSFORMS, trials=40):
     """Obfuscates, resolves, lifts and runs one function: (mistakes, counts).
 
-    A mistake is a run that went where resolve proved that it cannot, code that computes something
-    else than as compiled, or a lift that does, also the one for reading. That resolve leaves a jump open, or finds more
-    targets than there are, is no mistake, but counted.
+    A mistake is a run that went where resolve proved that it cannot, also one of `trace`, code that computes
+    something else than as compiled, or a lift that does, also the one for reading. That resolve leaves a jump
+    open, or finds more targets than there are, is no mistake, but counted.
     """
+    from deobf import check_jumps, trace
     from support import Program, check_lift, outcome_differs, run_function, start_state
 
     assembly, truth = obfuscate(seed, transforms)
@@ -493,7 +494,7 @@ def check(seed, name, directory, transforms=TRANSFORMS, trials=40):
         if differs:
             mistakes.append(f"obfuscated code (a mistake of obfuscate.py): {differs}")
             break
-    counts = {"computed": 0, "proven": 0, "exact": 0, "one way": len(one_way), "not reached": 0, "ran": ran}
+    counts = {"computed": 0, "proven": 0, "exact": 0, "one way": len(one_way), "not reached": 0, "ran": ran, "read": 0}
     for site, labels in truth.items():
         if not site.startswith(f"{name}_"):
             continue
@@ -511,6 +512,11 @@ def check(seed, name, directory, transforms=TRANSFORMS, trials=40):
         allowed = {one_way[site]} if site in one_way else set(jump["targets"]) if jump and jump["status"] == "proven" else seen
         if not seen <= allowed:
             mistakes.append(f"{p.label(site)} went to {[p.label(t) for t in seen - allowed]}, which resolve ruled out")
+    with called_as_meant():
+        seen = trace.trace(p.image, found, p.symbols[name], 60, 20, seed)
+    counts["traced"] = seen["ends"].get("returned", 0)
+    result = check_jumps.compare(found, seen["targets"], seen["sides"])
+    mistakes += [f"trace: {wrong}" for wrong in result["wrong_targets"] + result["wrong_one_way"]][:3]
     differs, _ = p.runs_as_lifted(name, trials=8, arguments=arguments, seed=seed)
     left_open = [d for d in differs if d.endswith("in jump_unresolved")]
     counts["lift complete"] = int(not left_open)
@@ -518,13 +524,14 @@ def check(seed, name, directory, transforms=TRANSFORMS, trials=40):
     if all(jump["status"] in ("proven", "returns") for jump in jumps.values()):  # read has no run past an open jump
         if f"{name}_piece" not in p.symbols:  # without what a piece does, conditions on that are missing, as read says
             mistakes += [f"read: {d}" for d in p.runs_as_read(name, trials=20, arguments=arguments, seed=seed)[0]][:3]
-        counts["read"] = 1
-        mistakes += [f"with points: {d}" for d in read_with_points(p, name, seed)][:3]
+        ends, bad = read_with_points(p, name, seed)
+        counts["read"] = ends["same"]
+        mistakes += [f"with points: {d}" for d in bad][:3]
     return mistakes, counts
 
 
 def read_with_points(p, name, seed):
-    """What differs in what read prints of a function from what points gives, with the pieces of the protector:
+    """({how runs ended: count}, [what differs]) in what read prints of a function from what points gives, with the pieces of the protector:
     as someone reads the driver. Points presumes that a hash that no value has is that of none."""
     from deobf import analysis, check_read, points, read
 
@@ -534,7 +541,7 @@ def read_with_points(p, name, seed):
     jumps, at = json.loads(path.read_text(encoding="utf-8")), p.symbols[name]
     pieces = read.fetch(p.image, p.path, analysis.load(p.image, path), p.directory / "pieces")
     with called_as_meant():
-        return check_read.check(p.image, path, jumps, at, 40, seed, p.directory, printed=True, pieces=pieces)[1]
+        return check_read.check(p.image, path, jumps, at, 40, seed, p.directory, printed=True, pieces=pieces)
 
 
 def reduce(seed, name, transforms):

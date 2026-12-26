@@ -3,15 +3,15 @@
 import re
 
 import pytest
-from obfuscate import FIRST, FUNCTIONS, arguments, obfuscate
+from obfuscate import FIRST, arguments, obfuscate
 from support import Program, function
 
 from deobf import abi, adders, calls, check_read, junk, lift, linear, locals, parts, plugin, prototypes, proved, read, show, structs, summaries
 
 SIMPLE = [t for t in FIRST if t not in ("masks", "loops", "shared")]
-CASES = [(seed, name, SIMPLE) for seed in range(3) for name in FUNCTIONS]
-# Seeds that rules of read got wrong once: hashes that shared code makes, comparisons within sums.
-CASES += [(seed, name, FIRST) for seed, name in ((5, "scan"), (7, "divide"), (4, "choose"), (0, "rewrite"), (1, "caller"), (13, "scan"), (13, "divide"), (15, "divide"), (18, "weigh"), (18, "caller"))]
+# Seeds that rules of read got wrong once: hashes that shared code makes, comparisons within sums. test_obfuscated.py has more.
+SEEDS = [(5, "scan"), (7, "divide"), (4, "choose"), (0, "rewrite"), (1, "caller"), (13, "scan"), (15, "divide"), (18, "weigh"), (18, "caller")]
+QUICK = {(7, "divide"), (13, "scan")}  # as in test_obfuscated.py
 
 
 def same(p, name, **options):
@@ -19,9 +19,9 @@ def same(p, name, **options):
     assert ran and not differ, differ
 
 
-@pytest.mark.parametrize("seed, name, transforms", [pytest.param(*c, id=f"{c[1]}-{c[0]}-{len(c[2])}") for c in CASES])
-def test_obfuscated(tmp_path, seed, name, transforms):
-    same(Program(tmp_path, obfuscate(seed, transforms)[0]), name, trials=20, arguments=arguments, seed=seed)
+@pytest.mark.parametrize("seed, name", [pytest.param(*s, marks=[] if s in QUICK else [pytest.mark.thorough]) for s in SEEDS])
+def test_obfuscated(tmp_path, seed, name):
+    same(Program(tmp_path, obfuscate(seed, FIRST)[0]), name, trials=20, arguments=arguments, seed=seed)
 
 
 def test_choose_is_as_in_the_source(tmp_path):

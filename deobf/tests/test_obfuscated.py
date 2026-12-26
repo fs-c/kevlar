@@ -15,12 +15,25 @@ CASES = [(seed, name, SIMPLE) for seed in range(6) for name in FUNCTIONS]
 CASES += [(seed, name, FIRST) for seed, name in ALL]
 CASES += [(seed, name, [t for t in FIRST if t != "loops"]) for seed, name in WITHOUT_LOOPS]
 CASES += [(seed, name, TRANSFORMS) for seed, name in LATER]
+# Quicker ones than those above that reach the same.
+CASES += [(302, "choose", SIMPLE), (307, "checksum", SIMPLE), (302, "scan", FIRST), (301, "scan", TRANSFORMS)]
+
+# What runs without --thorough: WITHOUT_LOOPS, and the fewest seconds of the others that reach what no other test does, by the lines
+# and branches of deobf that coverage.py says (all but three branches, which took a minute). A seed that finds a mistake belongs here,
+# too, unless a small function in another file finds it as well, which is better.
+QUICK = {"rewrite-0-6", "rewrite-1-6", "choose-5-6", "choose-302-6", "checksum-307-6", "choose-1-8", "divide-3-8", "choose-6-8", "choose-7-8",
+         "scan-302-9", "divide-102-9", "weigh-201-20", "scan-202-20", "checksum-202-20", "caller-216-20", "scan-301-20"}
 
 
-@pytest.mark.parametrize("seed, name, transforms", [pytest.param(*case, id=f"{case[1]}-{case[0]}-{len(case[2])}") for case in CASES])
+def case(seed, name, transforms):
+    label = f"{name}-{seed}-{len(transforms)}"
+    return pytest.param(seed, name, transforms, id=label, marks=[] if label in QUICK else [pytest.mark.thorough])
+
+
+@pytest.mark.parametrize("seed, name, transforms", [case(*c) for c in CASES])
 def test_obfuscated(tmp_path, seed, name, transforms):
     mistakes, counts = check(seed, name, tmp_path, transforms)
     assert not mistakes
-    assert counts["ran"]
+    assert counts["ran"] and counts["traced"] and counts["read"], counts
     # Not a mistake, but these are all found: fewer is a loss.
     assert counts["exact"] == counts["computed"], counts
