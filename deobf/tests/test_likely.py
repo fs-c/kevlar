@@ -29,10 +29,10 @@ def presume(p, name, inputs, target, leaders):
 
 
 def test_an_error_code_that_was_not_searched_for(program, capsys):
-    """From 0x6688, that asks again while it gets STATUS_INFO_LENGTH_MISMATCH: none of the numbers below 2^24 is that."""
+    """Of a function that asks again while it gets STATUS_INFO_LENGTH_MISMATCH: none of the numbers below 2^24 is that."""
     p = program(function("f", BOTH))
     path, out = presume(p, "f", ["rcx"], 0x123456789ABCDEF0, None), p.directory / "out.json"
-    assert likely.main(["-o", str(out), str(p.path), str(path)]) == 1
+    assert likely.main(["-o", str(out), str(p.path), str(path)]) == 0 and likely.main([str(p.path), str(path)]) == 1
     assert "rcx = 0xc0000004" in capsys.readouterr().out
     data = json.loads(out.read_text(encoding="utf-8"))
     assert not data.get("presumed") and not data.get("presumed_blocks") and hex(p.symbols["site"]) not in data["one_way"]

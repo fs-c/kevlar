@@ -31,5 +31,5 @@ def test_from_a_program_to_a_text(program, tmp_path, monkeypatch):
     for line in steps.splitlines():
         command, *arguments = shlex.split(line)[1:]
         ended[command] = entry.main([command, *(hex(p.symbols["f"]) if argument == "0x1400" else argument for argument in arguments)])
-    assert ended == {"resolve": cli.DONE, "points": cli.DONE, "likely": cli.DIFFERS, "read": cli.DONE}
+    assert ended == {"resolve": cli.DONE, "points": cli.DONE, "likely": cli.DONE, "read": cli.DONE}
     assert "return rcx == 0x40000000 ? 7 : rcx + 3;" in Path("1400.c").read_text(encoding="utf-8")

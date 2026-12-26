@@ -69,9 +69,9 @@ Each step but the last writes a file of jumps, which the next one goes on from:
   finds anything new. If the function already has hundreds of blocks, begin with `points`: most open jumps are behind
   branches that are never taken, and `feedback` takes long with all of these.
 - `likely` comes last, as `points` presumes again what it took back. Without it, a text can lack what the function
-  does for one error code, and look right. It ends with 1 if it took something back, and with 4 if there was nothing
-  to try. `points --bits 32`, the default, finds such codes itself where a condition is of one value, but searches 256
-  times as long.
+  does for one error code, and look right. It ends with 4 if there was nothing to try, and without `-o`, when it only
+  looks, with 1 if one fails. `points --bits 32`, the default, finds such codes itself where a condition is of one
+  value, but searches 256 times as long.
 - Some functions take hours. Ctrl-C ends `resolve`, `points` and `feedback` with what they have, as `--stop-after S`
   does, and `resolve --from FILE` goes on from there. Often one callee takes most of the time: `--callee-patience S`
   gives up on it after S seconds.

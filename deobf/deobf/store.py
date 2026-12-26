@@ -62,7 +62,7 @@ STAGES = {
     "resolve": Stage((*CALLEES, "analysis", "conditions", "resolve"), (*KEEPING, "linear", "locals", "plugin"), SOLVER),
     "points": Stage((*CALLEES, "analysis", "linear", "locals", "prototypes", "refuted", "structs"), (*KEEPING, "conditions", "plugin"), (*SOLVER, "kernel.h")),
     "feedback": Stage(FEEDBACK, (*KEEPING, "guesses", "resolve", "show"), (*SOLVER, "kernel.h", "../native/Sinks.cpp")),
-    "likely": Stage((*FEEDBACK, "likely"), (*KEEPING, "guesses", "resolve", "show"), (*SOLVER, "kernel.h", "../native/Sinks.cpp")),
+    "likely": Stage((*FEEDBACK, "likely", "named"), (*KEEPING, "guesses", "resolve", "show"), (*SOLVER, "kernel.h", "../native/Sinks.cpp")),
     "code": Stage(),  # the hashes of modules without comments
 }
 PACKAGES = ("capstone", "triton-library")

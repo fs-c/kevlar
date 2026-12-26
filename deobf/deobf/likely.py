@@ -13,7 +13,7 @@ that the hash is of where it is one of 32 bits, pointers, and for several inputs
 adds the numbers of 32 bits that a text file has, such as all codes of nt_status.h. Prints each branch that then goes
 where points says it never does. -o writes JUMPS without these presumptions, as feedback goes on from: points finds
 them again, so this comes last. A branch that stays may still go the other way, for a number that is not tried.
-Exits with 1 if a presumption failed, and with 4 if there is none, or if no run came to any of the branches.
+Without -o, exits with 1 if a presumption failed. Exits with 4 if there is none, or if no run came to any of the branches.
 """
 
 import random
@@ -30,13 +30,11 @@ from unicorn import x86_const as ux
 from . import analysis, cli, stopping, trace, workers
 from .image import Image
 from .jumps import JumpsFile
+from .named import STATUS
 from .semantics import GENERAL
 
-CODES = [0xC0000001, 0xC0000002, 0xC0000003, 0xC0000004, 0xC0000005, 0xC0000008, 0xC000000D, 0xC000000F, 0xC0000010, 0xC0000011, 0xC0000017,
-         0xC0000018, 0xC0000022, 0xC0000023, 0xC0000024, 0xC0000033, 0xC0000034, 0xC0000035, 0xC000003A, 0xC0000043, 0xC000004B, 0xC0000056,
-         0xC000007A, 0xC000007B, 0xC000009A, 0xC00000A3, 0xC00000B5, 0xC00000BB, 0xC00000EF, 0xC000010A, 0xC0000120, 0xC0000135, 0xC0000139,
-         0xC000014C, 0xC0000184, 0xC0000190, 0xC0000206, 0xC0000225, 0xC0000272, 0xC0000428, 0xC01C0004, 0x80000002, 0x80000005, 0x80000006,
-         0x8000001A, 0x40000000, 0x80000000, 0x7FFFFFFF, 0xFFFFFFFF, 0x102, 0x103, 0x104, 0x5A4D, 0x4550]
+CODES = [*STATUS, 0xC000004B, 0xC0000056, 0xC000007A, 0xC000007B, 0xC00000B5, 0xC0000135, 0xC0000139, 0xC000014C, 0xC0000184, 0xC0000190, 0xC0000272,
+         0xC0000428, 0xC01C0004, 0x80000002, 0x40000000, 0x80000000, 0x7FFFFFFF, 0xFFFFFFFF, 0x104, 0x5A4D, 0x4550]
 ENDS = [0, 1, 2, 3, 4, 5, 8, 0x10, 0x20, 0x40, 0x100, 0x1000, 0x7FFFFFFEFFFF, 0x7FFFFFFF0000, 0x7FFFFFFFFFFF, 0xFFFF800000000000, 0xFFFFF80000000000, 2**63, 2**64 - 1]
 SEVERAL = 120  # choices for a condition of several inputs
 POINTERS = 6  # for one of one
@@ -198,4 +196,5 @@ def main(argv=None):
         print(f"not tried, as no run came from the block to the jump: {' '.join(f'{site:#x} (in {leader:#x})' for site, leader in result.untried)}", file=sys.stderr)
     if not result.checked and not result.incomplete:
         print("nothing was checked" + ("" if result.untried else f": {args.jumps} has no presumptions, as points writes them"), file=sys.stderr)
-    return cli.ended(result, differs=result.failing, compared=result.checked)
+    # With an output, what fails is taken back there, and nothing is left that differs.
+    return cli.ended(result, differs=result.failing and not args.output, compared=result.checked)
