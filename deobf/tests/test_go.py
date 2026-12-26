@@ -21,10 +21,31 @@ OPEN, CLOSED = READ.removeprefix("f:\n "), "test ecx, ecx\n je 1f\n mov eax, 1\n
 HASHED = "mov rax, 0x9E3779B97F4A7C15\n imul rcx, rax\n mov rax, 0x123456789ABCDEF\n cmp rcx, rax\n je 1f\n mov eax, 1\n ret\n1: mov eax, 2\n ret"
 
 
+class Clock:
+    """In place of the clock on the wall: it only goes on where a test has it go on, so that a busy machine changes nothing."""
+
+    now = 0
+
+    def monotonic(self):
+        return self.now
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+    def until_asked(self):
+        """What takes all the time that it has."""
+        while not stopping.asked():
+            self.now += 1
+
+
 @pytest.fixture(autouse=True)
-def quickly(monkeypatch):
+def clock(monkeypatch):
+    clock = Clock()
+    for module in stopping, go:
+        monkeypatch.setattr(module, "time", clock)
     monkeypatch.setattr(stopping, "AT_ONCE", 0)
     monkeypatch.setattr(points, "SEARCHED", {})
+    return clock
 
 
 def goes(p, *arguments, names=("f",)):
@@ -44,7 +65,7 @@ def test_an_obfuscated_function_is_read_and_checked(program, capsys):
     assert one["checks"]["text"]["compared"] > 50 and not one["checks"]["text"]["differ"] and one["asked"] == at
     text, file = (out / one["text"]).read_text(encoding="utf-8"), JumpsFile.load(out / one["jumps"], p.image)
     assert f"sub_{p.symbols['choose']:x}(" in text and len(file.ways(p.symbols["choose"])) == one["blocks"] and not (out / folder.RECORD).exists()
-    steps = [match[1] for line in said.out.splitlines() if (match := re.match(rf"{at} ([\w-]+): .* \(\d:\d\d left\)$", line))]
+    steps = [match[1] for line in said.out.splitlines() if (match := re.match(rf"{at} ([\w-]+): .* \(10:00 left\)$", line))]
     assert steps == ["resolve", "points", "read", "check-read"], said.out  # with no jump open, there is nothing for feedback to do
     assert f"\n{at} is complete\n" in said.out and str(out / one["text"]) in said.out
     # The same command goes on from there, and finds nothing more.
@@ -121,16 +142,15 @@ def test_ctrl_c_in_each_step(program, monkeypatch, capfd, module, name):
     assert found[hex(p.symbols["f"])]["rests_on"] == ({"presumed": 1} if closed else {}) and "Ctrl-C" not in str(found)
 
 
-def test_the_budget_ends_it_with_a_text(program, monkeypatch, capsys):
+def test_the_budget_ends_it_with_a_text(program, monkeypatch, clock):
     p, real = program(function("f", HASHED)), points.presume
 
     def slow(*arguments, **options):
-        while not stopping.asked():
-            time.sleep(0.05)
+        clock.until_asked()
         return real(*arguments, **options)
 
     monkeypatch.setattr(points, "presume", slow)
-    code, found, out = goes(p, "--budget", "6s")
+    code, found, out = goes(p)
     one = found[hex(p.symbols["f"])]
     assert code == cli.INCOMPLETE and one["state"] == "incomplete" and "the budget is used up" in " ".join(one["why"]) and (out / one["text"]).exists()
     assert one["checks"]["text"]["compared"]  # there is time left for that
@@ -144,23 +164,22 @@ def test_a_text_that_cannot_be_checked(program, capsys):
         code, found, out = goes(p)
         one, said = found[hex(p.symbols["f"])], capsys.readouterr().out
         assert code == cli.INCOMPLETE and one["why"] == [f"the text could not be checked: {why}"] and one["next"] == ["no step finds more: this is all that deobf can do"], one
-        assert f" check-read: it could not be checked: {why} (9:" in said and f"  checks   none: {why}\n" in said and "differ" not in said
+        assert f" check-read: it could not be checked: {why} (10:00 left)\n" in said and f"  checks   none: {why}\n" in said and "differ" not in said
         assert one["checks"]["text"] == {"runs": 100, "compared": 0, "differ": 0, "blocks": 0, "ran": 0, "unchecked": why}
     assert entry.main(["status", str(out)]) == cli.DONE and f"  none: {why}  " in capsys.readouterr().out
 
 
-def test_a_call_that_found_no_more_says_so(program, monkeypatch, capsys):
+def test_a_call_that_found_no_more_says_so(program, monkeypatch, clock):
     """It said that the same command goes on, however often that did not find more."""
     p, f = program(function("f", HASHED)), None
 
     def slow(*arguments, **options):
-        while not stopping.asked():
-            time.sleep(0.05)
+        clock.until_asked()
         stopping.heed()
 
     monkeypatch.setattr(points, "presume", slow)
     for number in range(2):
-        _, found, _ = goes(p, "--budget", "3s")
+        _, found, _ = goes(p)
         before, f = f, found[hex(p.symbols["f"])]
         assert f["state"] == "incomplete" and ("goes on from here" in f["next"][0], "a longer --budget" in f["next"][0]) == ((True, False), (False, True))[number], f
     assert (before["why"], before["blocks"]) == (f["why"], f["blocks"]) and len(f["why"]) == len({*f["why"]}) and all(len(why) < 100 for why in f["why"])
@@ -169,19 +188,19 @@ def test_a_call_that_found_no_more_says_so(program, monkeypatch, capsys):
 PIECE = '.section .prot,"xr"\npiece: push r9\n lea rcx, [rcx + rcx*2]\n pop r9\n ret\n'
 
 
-def test_there_is_a_text_before_all_pieces_are_there(program, monkeypatch, capsys):
+def test_there_is_a_text_before_all_pieces_are_there(program, monkeypatch, clock):
     """These took all of the time that was left for it."""
     p, real = program(function("f", "sub rsp, 0x28\n call piece\n lea rax, [rcx + 1]\n add rsp, 0x28\n ret") + PIECE), resolve.resolve
 
     def slow(image, entries, *arguments, **options):
-        while entries == [p.symbols["piece"]]:
+        if entries == [p.symbols["piece"]]:
+            clock.until_asked()
             stopping.heed()
-            time.sleep(0.05)
         return real(image, entries, *arguments, **options)
 
     with monkeypatch.context() as patched:
         patched.setattr(resolve, "resolve", slow)
-        code, found, out = goes(p, "--budget", "5s")
+        code, found, out = goes(p)
     one, piece = found[hex(p.symbols["f"])], f"// What sub_{p.symbols['piece']:x} (at"
     assert code == cli.INCOMPLETE and one["why"] == ["there was no time to look at all that it calls: some pieces of the protector show as calls"], one
     assert "the same command goes on from here" in one["next"][0] and piece in (out / one["text"]).read_text(encoding="utf-8")

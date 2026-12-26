@@ -8,6 +8,7 @@ import subprocess
 import sys
 import textwrap
 import time
+import types
 
 import pytest
 from support import function
@@ -53,12 +54,12 @@ def test_a_budget_ends_what_runs_in_it_by_the_clock_on_the_wall():
     """Also what looks at no Clock, and other programs, and one that is inside of another one ends no later than that."""
     assert stopping.left() is None and not ran_out()
     with stopping.within(3600):
+        assert 3500 < stopping.left() <= 3600 and not ran_out() and not resolver.Clock(3600).ran_out()
+        began = time.monotonic()
         with stopping.within(0.3):
-            began = time.monotonic()
-            assert 0 < stopping.left() <= 0.3 and not ran_out() and not resolver.Clock(3600).ran_out()
             with pytest.raises(stopping.OutOfTime):
                 stopping.run(["sleep", "60"])
-            assert 0.2 < time.monotonic() - began < 5 and stopping.left() == 0 and ran_out() == "the budget is used up" and resolver.Clock(3600).ran_out()
+            assert 0.3 <= time.monotonic() - began < 50 and stopping.left() == 0 and ran_out() == "the budget is used up" and resolver.Clock(3600).ran_out()
             with stopping.within(3600), stopping.within(None):
                 assert ran_out() == "the budget is used up"
             results = list(workers.each(lambda item: item, [1, 2], 2, "items"))  # its forks go by it, too
@@ -261,11 +262,13 @@ def test_a_program_that_a_command_waits_for_ends_with_it(tmp_path, monkeypatch, 
     assert ran.communicate(timeout=20)[0] in ("ended\nsome\n\n", "ended\n\n") and gone(pid)
 
 
-def test_what_a_program_runs_ends_with_it(tmp_path):
+def test_what_a_program_runs_ends_with_it(tmp_path, monkeypatch):
     """clang runs itself again for each file, and that went on for as long as it took."""
-    with stopping.within(0.5), pytest.raises(stopping.OutOfTime):
-        stopping.run(["sh", "-c", 'sleep 60 & echo $! > "$0"; wait', str(tmp_path / "pid")])
-    assert gone(int((tmp_path / "pid").read_text()))
+    pid = tmp_path / "pid"
+    monkeypatch.setattr(stopping, "time", types.SimpleNamespace(monotonic=lambda: int(pid.exists() and pid.read_text().endswith("\n"))))  # its time is over once the other one runs
+    with stopping.within(1), pytest.raises(stopping.OutOfTime):
+        stopping.run(["sh", "-c", 'sleep 60 & echo $! > "$0"; wait', str(pid)])
+    assert gone(int(pid.read_text()))
 
 
 def test_a_program_gets_all_of_its_input():
