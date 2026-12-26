@@ -903,6 +903,8 @@ def test_a_loop_of_numbers_is_run():  # 255 + 1, with carries
     assert changed == 1 and "%r = add i64 256, %rcx" in out and "br i1 true, label %out, label %b" in out
     assert adders.ran(FUNCTION.format(RAN.replace("[ 255, %entry ]", "[ %rdx, %entry ]")), "sub_1000")[1] == 0
     assert adders.ran(FUNCTION.format(RAN.replace("i64 %both, 0", "i64 %both, 3")), "sub_1000")[1] == 0  # goes on for ever
+    after = RAN.replace("%b ]", "%b ]\n  %late = phi i64 [ 4, %entry ], [ undef, %b ]", 1).replace("%r = add i64", "%s = add i64 %late, 1\n  %r = add i64")
+    assert adders.ran(FUNCTION.format(after), "sub_1000")[1] == 1  # with what is not defined after its first round
 
 
 LEFT_ABOVE = """  %first = call i64 @sub_2000(i64 %rcx)

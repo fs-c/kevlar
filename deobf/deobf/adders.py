@@ -15,7 +15,7 @@ import itertools
 import random
 import re
 
-from .ir import formula
+from .ir import formula, number
 from .linear import Expressions, note, to_signed
 from .locals import SERIAL, split_function
 
@@ -349,7 +349,7 @@ def last_round(expressions, block, edge, inside, used, given):
 
     def at(w):
         if not w.startswith("%"):
-            return int({"true": 1, "false": 0}.get(w, w))
+            return number(w)
         values = {**state, **given}
         return values[w] if w in values else expressions.value(expressions.order(w, values)[0], w, values)
 
