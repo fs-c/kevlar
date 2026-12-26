@@ -12,7 +12,6 @@ not lifted: what comes after those is missing.
 
 import collections
 import copy
-import os
 import re
 import sys
 from pathlib import Path
@@ -659,10 +658,11 @@ class Read(cli.Result, collections.namedtuple("Read", "reader ir presumed")):
         return f"{left} jumps are not resolved, {failed} blocks not lifted: what comes after them is missing" if left or failed else None
 
 
-def read(image, jumps, entry, names, pieces=(), looking=False, largest=None):
+def read(image, jumps, entry, names, pieces=(), looking=False, largest=None, jobs=1):
     """Reads the function at entry. pieces: files of jumps, from resolve or
     points, of pieces of the protector that the function calls. largest: blocks of a piece that resolve
-    followed, of which those with more are left as calls."""
+    followed, of which those with more are left as calls. jobs: threads that search, which makes no difference to what is found."""
+    searched.THREADS = jobs
     names, found, files = Names(names, image), {}, [jumps, *(JumpsFile.load(file, image.path) for file in pieces)]
     for piece in files[1:]:
         for rva in piece.entries:
@@ -717,7 +717,7 @@ def named(ir, reader):
 Fetched = collections.namedtuple("Fetched", "files notes")
 
 
-def fetch(image, resolver, directory, given=()):
+def fetch(image, resolver, directory, given=(), jobs=1):
     """The files of jumps in a directory of the pieces of the protector that a function calls, and of those
     that these call; made there where it has none; and what is to be said of them, as sentences. given: files that are there without it."""
     given = {entry for file in given for entry in JumpsFile.load(file, image.path).entries}
@@ -735,7 +735,7 @@ def fetch(image, resolver, directory, given=()):
             if any(jump.status not in (*DONE, "returns") for jump in jumps.jumps().values()):
                 # Often its opaque predicates keep the way to such a jump from being taken.
                 jumps = files.get(f"piece-{rva:x}.closed.json", "feedback", {"read": True, "callee_patience": PATIENCE, "rounds": PIECE_ROUNDS},
-                                  lambda **options: closed(image, jumps, rva, **options), of=jumps, once=len(jumps.blocks) > LARGEST_OPEN)
+                                  lambda **options: closed(image, jumps, rva, jobs=jobs, **options), of=jumps, once=len(jumps.blocks) > LARGEST_OPEN)
                 if jumps is None:
                     continue
             found = analysis.resolver_of(image, jumps)
@@ -744,7 +744,7 @@ def fetch(image, resolver, directory, given=()):
                 if rva in image.led_to():
                     continue  # a function: no compiler restores what callees may change
             searched = files.get(f"piece-{rva:x}.points.json", "points", {"multi": True, "bits": 24, "multi_bits": 24},  # without, its opaque predicates would show in what calls it
-                                 lambda **options: search(image, jumps, rva, **options), of=jumps)
+                                 lambda **options: search(image, jumps, rva, jobs=jobs, **options), of=jumps)
             if searched is None:
                 continue
             out.append(searched.path)
@@ -752,16 +752,16 @@ def fetch(image, resolver, directory, given=()):
     return Fetched(out, files.notes())
 
 
-def search(image, file, rva, **options):
+def search(image, file, rva, jobs, **options):
     """What points presumes of a piece, or None where a process was killed. Where that shows a jump to go to code that resolve
     has not seen, feedback goes on from there."""
     from . import feedback  # which reads
 
     for _ in range(PIECE_ROUNDS):
-        found = points.presume(image, file, jobs=len(os.sched_getaffinity(0)), **options)
+        found = points.presume(image, file, jobs=jobs, **options)
         if found.unfinished or not feedback.not_followed(found.file):
             break
-        file = feedback.go_on(image, found.file, rva, read=True, callee_patience=PATIENCE, rounds=PIECE_ROUNDS).file
+        file = feedback.go_on(image, found.file, rva, read=True, callee_patience=PATIENCE, rounds=PIECE_ROUNDS, jobs=jobs).file
     return None if found.unfinished else found.file
 
 
@@ -944,12 +944,12 @@ class Written(cli.Result, collections.namedtuple("Written", "text unused read"))
         return self.read.why
 
 
-def written(image, file, rva, *, names=None, types=None, fields=None, views=None, guessed=(), pieces=(), largest=None):
+def written(image, file, rva, *, names=None, types=None, fields=None, views=None, guessed=(), pieces=(), largest=None, jobs=1):
     """The function at rva in C, by what a JumpsFile says of it. names, types: as load_names() gives them, of more than the imports.
     fields: of more structures, as structs.load() does. views: {a field that points to anything: the structure that it points to}. guessed: as guesses.load()
     does. The others are those of read()."""
     names = {**image.imports, **(names or {})}
-    found = read(image, file, rva, names, pieces, largest=largest)
+    found = read(image, file, rva, names, pieces, largest=largest, jobs=jobs)
     text = show.Printer(found.ir, f"sub_{rva:x}", image, names, types or {}, {**known_fields(), **(fields or {})}, views or {}).show()
     text, said, unused = guesses.apply(text, rva, guessed)
     return Written(heading(rva, *found, text) + said + text, unused, found)
@@ -973,6 +973,7 @@ def main(argv=None):
     parser.add_argument("--guesses", type=Path, action="append", default=[], metavar="FILE", help="names that were made up from reading the output, see guesses.py; repeatable")
     parser.add_argument("--ir", action="store_true", help="write the LLVM IR instead")
     parser.add_argument("--assumed", type=cli.output, metavar="FILE", help="write what the output takes for granted to FILE, case by case")
+    parser.add_argument("--jobs", **cli.JOBS)
     parser.add_argument("-o", "--output", **cli.out("where to write the C (stdout)"))
     args = parser.parse_args(argv)
     try:
@@ -988,16 +989,16 @@ def main(argv=None):
         return cli.BAD_INPUT
     plugin.need("opt")
     if args.pieces:
-        fetched = fetch(image, analysis.resolver_of(image, jumps), args.pieces, args.piece)
+        fetched = fetch(image, analysis.resolver_of(image, jumps), args.pieces, args.piece, args.jobs)
         args.piece += fetched.files
         for note in fetched.notes:
             print(note, file=sys.stderr)
     if args.ir:  # also where what prints the C fails
-        found = read(image, jumps, args.rva, {**image.imports, **names}, args.piece, largest=args.largest)
+        found = read(image, jumps, args.rva, {**image.imports, **names}, args.piece, largest=args.largest, jobs=args.jobs)
         text, unused = found.ir, ()
     else:
         text, unused, found = written(image, jumps, args.rva, names=names, types=types, fields=fields, views=dict(v.split("=", 1) for v in args.views), guessed=guessed, pieces=args.piece,
-                                      largest=args.largest)
+                                      largest=args.largest, jobs=args.jobs)
     for reason in unused:
         print(f"guess not used: {reason}", file=sys.stderr)
     if args.assumed:

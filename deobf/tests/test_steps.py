@@ -2,10 +2,13 @@
 
 import json
 
+import pytest
 from support import function
 from test_likely import BOTH, presume
+from test_read import HASH
 
-from deobf import analysis, cli, feedback, guesses, likely, points, read, resolve
+from deobf import __main__ as entry
+from deobf import analysis, cli, feedback, guesses, likely, points, read, resolve, searched, workers
 from deobf.jumps import JumpsFile
 
 HASHED = "mov rax, 0x9E3779B97F4A7C15\n imul rcx, rax\n mov rax, 0x123456789ABCDEF\n cmp rcx, rax\n je 1f\n mov eax, 1\n ret\n1: mov eax, 2\n ret"
@@ -132,3 +135,24 @@ def test_presumptions_are_tried_without_a_word(program, capsys):
     found = likely.check(p.image, file)
     assert [(site, inputs) for site, _, inputs in found.failing] == [(p.symbols["site"], {"rcx": 0xC0000004})] and found.checked == 1 and not found.incomplete
     assert file.presumed and not found.file.presumed and found.file.made["command"] == "likely" and capsys.readouterr() == ("", "")
+
+
+SEARCHED = f"mov rax, rbx\n rol rax, 32\n imul rax, rbx\n {HASH.format('rax')} movabs r10, 0x1234567890ABCDEF\n cmp rax, r10\n je 1f\n lea rax, [rbx + 2]\n jmp 9f\n1: mov eax, 1"
+
+
+@pytest.mark.parametrize("jobs", [1, 3])
+@pytest.mark.parametrize("command", ["read --pieces", "read", "check-read --pieces", "resolve --presume", "resolve --calls --presume", "points", "likely", "trace"])
+def test_no_more_works_at_a_time_than_was_asked_for(program, monkeypatch, command, jobs):
+    """read and resolve --presume took all processors for their searches, unasked."""
+    piece = "\n.section .prot,\"xr\"\npiece: push r9\n lea rcx, [rcx + rcx * 2]\n pop r9\n ret\n"
+    p = program(function("f", "push rbx\n sub rsp, 0x20\n mov rbx, rcx\n call piece\n " + SEARCHED + "\n9: add rsp, 0x20\n pop rbx\n ret") + piece)
+    entry.main(["resolve", "-o", str(path := p.directory / "jumps.json"), str(p.path), f := hex(p.symbols["f"])])
+    used, search, pool = [], points.search, workers.pool
+    monkeypatch.setattr(points, "search", lambda conjuncts, threads, clock=None: used.append(threads) or search(conjuncts, threads, clock))
+    monkeypatch.setattr(workers, "pool", lambda jobs, **options: used.append(jobs) or pool(jobs, **options))
+    monkeypatch.setattr(searched, "BITS", 16)
+    name, *options = command.split()
+    more = ["--pieces", str(p.directory / "pieces")] if "--pieces" in options else options + ["-o", str(p.directory / "out")]
+    more += {"check-read": ["--runs", "2"], "trace": ["--runs", "2"], "points": ["--bits", "16"]}.get(name, [])
+    assert entry.main([name, *more, *["--jobs", str(jobs)] * (jobs > 1), str(p.path), *([f] if name == "resolve" else [str(path)] + [f] * (name in ("read", "check-read", "trace")))]) in (cli.DONE, cli.NOTHING, cli.INCOMPLETE)
+    assert all(number <= jobs for number in used) and (name not in ("read", "points") or jobs in used), used

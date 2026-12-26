@@ -50,7 +50,6 @@ Exits with 3 if a jump or call is left open, if it was stopped, or if the code r
 
 import collections
 import contextlib
-import os
 import signal
 import sys
 import threading
@@ -101,10 +100,11 @@ def resolve(image, entries=(), start=None, *, calls=False, apart=False, exact=Fa
     options: what the file is to say that it was made with, if not these."""
     made = analysis.made(image, "resolve", analysis.given(resolve, vars()) if options is None else options, *[start] * bool(start))
     tell = tell or (lambda text: None)
+    apart = not start and (apart or calls or jobs > 1 and len(entries) > 1)
     if presume := presume or presume_multi:
         plugin.need("clang")
-        presume = {"bits": 32, "multi_bits": 26, "multi": presume_multi, "threads": max(1, (os.cpu_count() or 1) // jobs)}
-    if not start and (apart or calls or jobs > 1 and len(entries) > 1):
+        presume = {"bits": 32, "multi_bits": 26, "multi": presume_multi, "threads": 1 if apart else jobs}
+    if apart:
         sizes = image.functions()  # the largest first, so that the last ones to finish are small
         more = {"presume": presume or None, "exact": exact, "conditions": conditions, "patience": patience, "callee_patience": callee_patience, "stop_after": stop_after}
         resolver = explore_all(image, sorted(entries, key=lambda e: -sizes.get(e, 0)), timeout, limit, jobs, calls, more, tell)
@@ -137,7 +137,7 @@ def main(argv=None):
     parser.add_argument("driver", **cli.PROGRAM)
     parser.add_argument("rva", nargs="*", type=cli.rva, help="where functions start, in hex, relative to the image base")
     parser.add_argument("--all", action="store_true", help="also every function in the exception directory (.pdata)")
-    parser.add_argument("--jobs", type=cli.count, default=1, metavar="N", help="look at N entries at once; with one entry, for --exact, --conditions and --presume only")
+    parser.add_argument("--jobs", **{**cli.JOBS, "help": "entries to look at at a time, each in a process of its own; with one entry, as many for --exact and --conditions, and threads for --presume (1)"})
     parser.add_argument("-o", "--output", "--json", **cli.out("where to write what was found, for the other commands"))
     parser.add_argument("--calls", action="store_true", help="also follow calls to the functions they go to")
     parser.add_argument("--exact", action="store_true", help="look again with exact products at what can go more than one way: slow, drops ways that do not exist")

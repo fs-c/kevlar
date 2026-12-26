@@ -820,7 +820,7 @@ def main(argv=None):
     plugin.need(*check_lift.TOOLS)
     entries, pieces = args.rvas or jumps.entries, ()
     if args.pieces:
-        pieces, notes = reading.fetch(image, analysis.resolver_of(image, jumps), args.pieces)
+        pieces, notes = reading.fetch(image, analysis.resolver_of(image, jumps), args.pieces, jobs=args.jobs)
         for note in notes:
             print(note, file=sys.stderr)
     if args.places:

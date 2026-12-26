@@ -13,7 +13,6 @@ points.py would: with one input every number of 32 bits, zero- and sign-extended
 This is a guess, as `points` is one.
 """
 
-import os
 import random
 import re
 
@@ -23,6 +22,7 @@ from .linear import CAST, ICMP, INTRINSIC, OPERATION, SELECT
 # As points --bits and --multi-bits. With several inputs, 2^26 gave the same for all 212 conjuncts compared, of 23
 # functions. Most have no solution, and are searched to the end: 1,100 of one function took five hours of processor time.
 BITS, SEVERAL = 32, 22
+THREADS = 1  # that search: read.read() sets it
 MOST = points.MAX_HITS - 1  # values that are written out: the search stops at one more, so that there may be others
 TRIES = 16  # values for what a conjunct changes with
 LEAST_WIDTH = 48  # of what is compared: shorter ones are satisfied by chance
@@ -235,7 +235,7 @@ def answer(questions):
     asking = list(questions)
     while asking:
         asked = [(q, c) for q in asking if (c := q.ask())]
-        found = points.search([c for _, c in asked], max(1, len(os.sched_getaffinity(0)) - 2))
+        found = points.search([c for _, c in asked], THREADS)
         for (q, _), hits in zip(asked, found):
             q.told(hits)
         asking = [q for q, _ in asked if q.open and q.never is None]

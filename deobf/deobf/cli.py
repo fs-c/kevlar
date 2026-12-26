@@ -81,7 +81,7 @@ PROGRAM = {"help": "the driver, program or DLL"}
 JUMPS = {"type": Path, "help": "what resolve found in it, also as points, likely or feedback wrote it"}
 RVA = {"type": rva, "help": "where the function starts, in hex, relative to the image base"}
 RVAS = {"nargs": "*", "type": rva, "metavar": "RVA", "help": "where functions start, in hex, relative to the image base (all entries of JUMPS)"}
-JOBS = {"type": count, "default": 1, "metavar": "N", "help": "processes at a time (1)"}
+JOBS = {"type": count, "default": 1, "metavar": "N", "help": "processes at a time, or threads where it searches numbers (1)"}  # nothing uses more unasked
 SEED = {"type": int, "default": 1, "metavar": "N", "help": "of the made-up registers and memory: the same one gives the same runs (1)"}
 
 
