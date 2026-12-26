@@ -147,18 +147,20 @@ own_directory() {
     [ "$(ls -d kevlar-out/*/summary.json | wc -l)" = 6 ] || fail "there are not 6 directories with outputs"
 }
 
-# Processes and threads without ids do not take those that later steps name.
+# Processes and threads without ids do not take those that steps of the scenario use.
 ids() {
     mkdir -p "$OUT"
     cat >"$OUT/ids.scenario" <<'END'
 0  process-start first.exe
 +0 process-start second.exe pid=0x1000 tid=0x1004
 +0 thread-start 0x1000
-+0 process-start third.exe pid=0x2000 tid=0x2004
-+0 thread-start 0x2000 tid=0x3000
++0 process-start third.exe pid=0x10000 tid=0x10008
++0 thread-start 0x10000 tid=0x3000
++0 thread-start 0x1008
 END
-    expect 0 --strict --process watcher.exe --process game.exe:0x3004 --scenario "$OUT/ids.scenario" "$BIN/basic.sys"
-    has "$OUT.log" 'process-start: pid 4096' 'process watcher.exe, id 65536'
+    expect 0 --strict --process watcher.exe --process game.exe:0x3004 --scenario "$OUT/ids.scenario" --program "$BIN/rounds.exe" "$BIN/basic.sys"
+    has "$OUT.log" 'process-start: pid 4096' 'process-start: pid 65536' 'process watcher.exe, id 65540'
+    has "$OUT/summary.json" '"path":"[^"]*rounds.exe","pid":4104' # the first free one, so that steps can refer to it
 }
 
 # Copies of the host's files, and of a prepared or earlier state.

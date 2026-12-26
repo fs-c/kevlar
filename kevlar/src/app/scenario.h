@@ -28,6 +28,7 @@
 //
 // Each step's outcome is logged, written to events.jsonl ("scenario") and listed in
 // summary.json.
+#include <cstdint>
 #include <map>
 #include <optional>
 #include <string>
@@ -46,6 +47,9 @@ struct Step {
 // Checks actions and their arguments. Sets error to "line N: ..." if the text is invalid.
 std::optional<std::vector<Step>> Parse(const std::string& Text, std::string& Error);
 std::optional<std::vector<Step>> ParseFile(const std::string& Path, std::string& Error);
+
+// The ids that steps give to processes and threads. Those that they only refer to are of processes that others make.
+std::vector<uint64_t> IdsOf(const std::vector<Step>& Steps);
 
 // The actions, with their arguments, for --help scenario.
 std::string Help();

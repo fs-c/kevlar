@@ -10,6 +10,7 @@ const ProcessTable::Process kSystem = { "System", 4, 8 };
 std::mutex Lock;
 std::vector<ProcessTable::Process> Processes = { kSystem };
 std::set<uint64_t> Retired; // ids of programs' processes and threads that ended: others can still have handles to them
+std::set<uint64_t> Reserved;
 
 bool HasThread(const ProcessTable::Process& P, uint64_t Tid) {
     return P.Tid == Tid || std::find(P.OtherThreads.begin(), P.OtherThreads.end(), Tid) != P.OtherThreads.end();
@@ -18,6 +19,9 @@ bool HasThread(const ProcessTable::Process& P, uint64_t Tid) {
 bool IsUsed(uint64_t Id) { // the caller holds the lock
     return std::any_of(Processes.begin(), Processes.end(), [&](auto& P) { return P.Pid == Id || HasThread(P, Id); });
 }
+
+// Whether it can be assigned, as far as it is not used.
+bool IsForAll(uint64_t Id) { return !Retired.contains(Id) && !Reserved.contains(Id); }
 
 std::optional<uint64_t> ParseId(std::string_view Text) {
     int Base = 10;
@@ -68,7 +72,7 @@ bool ProcessTable::Add(std::vector<Process> NewProcesses, std::string& Error, st
     for (auto& Process : NewProcesses) {
         for (uint64_t* Id : { &Process.Pid, &Process.Tid }) {
             if (*Id) continue;
-            while (Retired.contains(Next) || !Used.insert(Next).second) Next += 4;
+            while (!IsForAll(Next) || !Used.insert(Next).second) Next += 4;
             *Id = Next;
         }
     }
@@ -80,6 +84,11 @@ bool ProcessTable::Add(std::vector<Process> NewProcesses, std::string& Error, st
     return true;
 }
 
+void ProcessTable::Reserve(std::vector<uint64_t> Ids) {
+    std::lock_guard Guard(Lock);
+    Reserved.insert(Ids.begin(), Ids.end());
+}
+
 bool ProcessTable::IsIdUsed(uint64_t Id) {
     std::lock_guard Guard(Lock);
     return IsUsed(Id);
@@ -88,7 +97,7 @@ bool ProcessTable::IsIdUsed(uint64_t Id) {
 uint64_t ProcessTable::FreeId() {
     std::lock_guard Guard(Lock);
     uint64_t Id = 0x2000;
-    while (IsUsed(Id)) Id += 4;
+    while (Reserved.contains(Id) || IsUsed(Id)) Id += 4;
     return Id;
 }
 
@@ -98,7 +107,7 @@ uint64_t ProcessTable::AddThread(uint64_t Pid, uint64_t Tid, uint64_t First) {
     if (It == Processes.end() || Tid % 4) return 0;
     if (!Tid) {
         Tid = First;
-        while (Retired.contains(Tid) || IsUsed(Tid)) Tid += 4;
+        while (!IsForAll(Tid) || IsUsed(Tid)) Tid += 4;
     } else if (IsUsed(Tid)) {
         return 0;
     }
@@ -150,4 +159,5 @@ void ProcessTable::Reset() {
     std::lock_guard Guard(Lock);
     Processes = { kSystem };
     Retired.clear();
+    Reserved.clear();
 }

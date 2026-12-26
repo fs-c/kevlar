@@ -160,6 +160,7 @@ static bool ReadScenario(const std::string& Path, std::vector<Scenario::Step>& O
     auto Steps = Scenario::ParseFile(Path, Error);
     if (!Steps) return Refuse(Error + " (--help scenario lists the actions)");
     Out = std::move(*Steps);
+    ProcessTable::Reserve(Scenario::IdsOf(Out));
     return true;
 }
 

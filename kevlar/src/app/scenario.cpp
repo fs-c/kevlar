@@ -693,6 +693,14 @@ std::optional<std::vector<Scenario::Step>> Scenario::ParseFile(const std::string
     return Steps;
 }
 
+std::vector<uint64_t> Scenario::IdsOf(const std::vector<Step>& Steps) {
+    std::vector<uint64_t> Result;
+    for (auto& Step : Steps)
+        for (auto Key : { "pid", "tid" })
+            if (uint64_t Id = Get(Step, Key, 0)) Result.push_back(Id);
+    return Result;
+}
+
 std::string Scenario::Help() {
     std::string Text;
     for (auto& Spec : Specs()) Text += std::string("  ") + Spec.Name + " " + Spec.Arguments + "\n";
