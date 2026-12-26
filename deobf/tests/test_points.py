@@ -6,12 +6,13 @@ import json
 import math
 import random
 import re
+import types
 
 import pytest
 
 from support import function
 
-from deobf import analysis, cli, feedback, lift, points, predicates, read, resolve
+from deobf import analysis, cli, feedback, lift, plugin, points, predicates, read, resolve
 from deobf.jumps import JumpsFile
 from deobf.resolver import Clock
 
@@ -120,6 +121,20 @@ def test_a_search_that_ends_early_says_what_it_did_not_finish(tmp_path):
     clock = Clock()
     clock.stop()
     assert points.searched_afresh([quick], 2, tmp_path, clock) == [None]
+
+
+def test_a_compiler_that_the_limit_ends_leaves_nothing_behind(tmp_path, monkeypatch, capfd):
+    """clang takes that for a crash of its own: it printed pages, and wrote a report and what it had to the directory for temporary files."""
+    clang, ran_out = tmp_path / "clang", iter((False, True))
+    clang.write_text('#!/bin/sh\necho "PLEASE submit a bug report" >&2\n: > "$TMPDIR/points-1.o"\nkill -XCPU $$\n')
+    clang.chmod(0o755)
+    (tmp_path / "temporary").mkdir()
+    (tmp_path / "search").mkdir()
+    monkeypatch.setenv("TMPDIR", str(tmp_path / "temporary"))
+    monkeypatch.setattr(plugin, "tool", lambda name: (str(clang), "23.0.0"))
+    clock = types.SimpleNamespace(left=lambda: 60, ran_out=lambda: next(ran_out))
+    assert points.searched_afresh([conjunct([64], [7], 16)], 2, tmp_path / "search", clock) == [None]
+    assert capfd.readouterr() == ("", "") and not list((tmp_path / "temporary").iterdir())
 
 
 def test_only_what_was_searched_to_the_end_is_kept(monkeypatch):

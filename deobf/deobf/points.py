@@ -43,6 +43,7 @@ import collections
 import copy
 import itertools
 import math
+import os
 import random
 import resource
 import signal
@@ -465,11 +466,13 @@ def searched_afresh(conjuncts, threads, directory, clock=None):
     (directory / "points.c").write_text(source_of(conjuncts, threads), encoding="utf-8")
     program = directory / "points"
     try:
-        plugin.run(["clang", *COMPILED, "-o", program, directory / "points.c"], check=True, preexec_fn=limited(clock))
+        # If the limit ends it, clang takes that for a crash: it would say so, write a report, and leave what it has in the directory for temporary files.
+        plugin.run(["clang", *COMPILED, "-fno-crash-diagnostics", "-o", program, directory / "points.c"],
+                   check=True, capture_output=True, text=True, preexec_fn=limited(clock), env={**os.environ, "TMPDIR": str(directory)})
     except subprocess.CalledProcessError as error:
         if clock and clock.ran_out():
             return [None] * len(conjuncts)
-        raise BuildError(f"the search does not build: {error}") from error
+        raise BuildError(f"the search does not build: {error}\n{error.stderr}") from error
     # The C has to compute what Expr does, or what it finds means nothing.
     lines = "".join(
         f"{i} " + " ".join(f"{x >> 64} {x & predicates.mask(64)}" for x in xs) + "\n"
