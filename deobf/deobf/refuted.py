@@ -12,6 +12,7 @@ from . import solver
 
 TIMEOUT = 1000  # ms of processor time for each question
 MOST = 200  # operations of what is asked about
+UNKNOWN = "unknown"  # what counterexample() gives where the solver does not find out
 KERNEL_STACK = 0xFFFFF80000000008  # as Expressions.drawn_from() has the addresses of a stack: up to 2^44 above, and as aligned
 
 
@@ -92,19 +93,19 @@ class Question:
 
 def counterexample(expressions, x, seems, matches, stack):
     """Values of the inputs of x for which its highest bit is not what it seems to be: seems makes a condition of a
-    Question. None if there are none, or if the solver does not find out in time."""
+    Question. None if there are none, UNKNOWN if the solver does not find out in time."""
     operations, inputs = expressions.order(x)
     if len(operations) > MOST or any(v in expressions.taken or v in expressions.turning for v in operations):
-        return None
+        return UNKNOWN
     question = Question(expressions)
     for v in inputs:
         question.input(v, stack in expressions.definitions.get(v, ""))
     if not all(question.add(v, expressions.definitions.get(v, ""), matches) for v in operations):
-        return None
+        return UNKNOWN
     ast, top = question.ast, expressions.width_of(x) - 1
     is_set = ast.equal(ast.extract(top, top, question.nodes[x]) if top else question.nodes[x], ast.bv(1, 1))
     differ = ast.lxor([is_set, seems(question)])
     model, state = solver.ask(question.ctx, ast.land([differ, *question.limits]) if question.limits else differ, TIMEOUT)
     if state != SOLVER_STATE.SAT:
-        return None
+        return None if state == SOLVER_STATE.UNSAT else UNKNOWN
     return {**dict.fromkeys(inputs, 0), **{question.variables[k]: value.getValue() for k, value in model.items()}}

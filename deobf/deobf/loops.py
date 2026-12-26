@@ -14,7 +14,7 @@ What holds for all values tried is taken to be so.
 import random
 import re
 
-from .linear import Expressions, possible, to_signed
+from .linear import Expressions, note, possible, to_signed
 from .locals import SERIAL, split_function
 
 NAME = r"%[\w.$-]+"
@@ -105,16 +105,16 @@ def in_one(ir, name):
     return (before + "\n".join(line for line in "\n".join(lines).split("\n") if line) + "\n" + after) if changed else ir
 
 
-def formulas(ir, name):
+def formulas(ir, name, sampled=None):
     """(the IR with formulas in place of what loops give, how many loops)"""
     for start in dict.fromkeys((in_one(ir, name), ir)):
-        out, changed = formulas_of(start, name)
+        out, changed = formulas_of(start, name, sampled)
         if changed:
             return out, changed
     return ir, 0
 
 
-def formulas_of(ir, name):
+def formulas_of(ir, name, sampled):
     """formulas() for the loops of one block."""
     before, lines, after = split_function(ir, name)
     expressions, tag, changed = Expressions(lines, lambda v: True), next(SERIAL), 0
@@ -132,6 +132,7 @@ def formulas_of(ir, name):
         used = sorted({v for n in after_it for v in re.findall(NAME, lines[n])} & loop.inside)
         if not used or not loop.phis or any(re.search(r" = phi (?!i\d)", lines[n]) for n in numbers) or not (found := solve(loop, {v: low_bits(v, [lines[n] for n in after_it]) for v in used})):
             continue
+        note(sampled, "loops", block, "a formula for what it gives")
         added, names, was = [], {}, {}
         first = next(n for n in numbers if re.match(rf"\s+{NAME} = phi ", lines[n]))
         for number, v in enumerate(loop.phis):  # what they were at the start

@@ -15,13 +15,14 @@ import random
 import re
 
 from .hashed import patternless
-from .linear import Expressions, to_signed
+from .linear import WRITTEN, Expressions, note, to_signed
 from .locals import DEFINITION, SERIAL, split_function
 
 NEAR = 24  # values that are looked at as the one that a condition is of, from the condition on
 MOST = 400  # operations between the two: the lowest bit that is set (bsf) is 200
 FEW = 3  # values that are written out
 TRIALS = 200
+ALL_OF = 16  # bits of a value of which all numbers are tried
 BITS = 2  # single bits that a condition may be of too: all cases of them are looked at
 LEAST = 2  # operations that it then has more of: two are one with a bit, as they should be
 NUMBER = re.compile(r"(?<![\w%.])-?\d+(?![\w.])")
@@ -156,7 +157,7 @@ def asks(holds, hold, order, n):
     """("in", numbers, whether it is so for these), or an operator of icmp with one, or "range" with the
     first and the one after the last, or None where it is none of these: of a condition, by the numbers to
     try. holds: whether it is so for a number; hold: for each of a list."""
-    order = list(range(2**n)) if n <= 16 else order
+    order = list(range(2**n)) if n <= ALL_OF else order
     results = hold(order)
     true, false = [x for x, so in zip(order, results) if so], [x for x, so in zip(order, results) if not so]
     # A number that was tried can stand for many that were not: `(u32)x == 5` is so for 5 and 2**32 more.
@@ -205,14 +206,24 @@ def write(prefix, v, n, asked, out):
     return prefix
 
 
+def said(asked, n):
+    """What asks() says, for a reader."""
+    how, numbers, positive = asked
+    numbers = [str(to_signed(x, n)) for x in numbers]
+    if how == "in":
+        return f"{'==' if positive else '!='} {' or '.join(numbers)}" if numbers else f"always {str(not positive).lower()}"
+    return f"{'' if positive else 'not '}{f'from {numbers[0]} to before {numbers[1]}' if how == 'range' else f'{WRITTEN[how]} {numbers[0]}'}"
+
+
 SHAPES = {}  # {shape of a condition: what wanted() found, with the numbers of the values}
 
 
-def conditions(ir, name):
+def conditions(ir, name, sampled=None):
     """(the IR with what conditions ask for in place of how, how many)"""
     before, lines, after = split_function(ir, name)
-    expressions, out, changed, tag = Expressions(lines, lambda v: True), [], 0, next(SERIAL)
+    expressions, out, changed, tag, block = Expressions(lines, lambda v: True), [], 0, next(SERIAL), "entry"
     for line in lines:
+        block = m[1] if (m := re.match(r"([\w.$-]+):", line)) else block
         m = DEFINITION.match(line)
         if m and re.match(r"icmp |trunc .* to i1$|(and|or|xor) i1 ", m[2]) and len(expressions.order(m[1])[0]) > 1:
             shape, names = expressions.shape(m[1])
@@ -222,6 +233,9 @@ def conditions(ir, name):
             if found := SHAPES[shape]:
                 v, n, cases, bits = names[found[0]], *found[1:3], [names[k] for k in found[3]]
                 prefix = f"%of{tag}.{m[1][1:]}"
+                if n > ALL_OF or n < expressions.width_of(v):
+                    for case in cases:
+                        note(sampled, "conditions", block, f"{said(case, n)} in place of {len(expressions.order(m[1])[0])} operations")
                 if n < expressions.width_of(v):
                     out.append(f"  {prefix}.low = trunc i{expressions.width_of(v)} {v} to i{n}")
                     v = f"{prefix}.low"

@@ -67,6 +67,16 @@ def test_the_way_that_proves_a_target_is_kept(program):
     assert "@jump_unresolved(" in ir and f"label %b_{p.symbols['there']:x}" in ir
 
 
+def test_the_heading_says_what_was_only_tried(program, monkeypatch):
+    """It said nothing of conditions that were written shorter as that is the same for all values tried."""
+    p = program(function("f", "lea rax, [rcx - 4]\n test rax, -5\n je 1f\n mov eax, 1\n ret\n1: mov eax, 2\n ret"))
+    monkeypatch.setattr(store, "WORTH", 0)
+    for _ in range(2):  # the second one takes what was kept
+        reader, ir, presumed = read.read(p.image, p.file("f"), p.symbols["f"], {})
+        found = dict(read.assumptions(p.symbols["f"], reader, ir, presumed))
+        assert found["1 conditions that were written shorter ask for the same: they do for all values tried"] == [f"{p.symbols['f']:#x}: == 4 or 8 in place of 3 operations"], found
+
+
 def test_read_goes_on_where_a_jump_is_known_to_go(program):
     """And says so. What feedback finds is the same, but it also has to see where else the jump could go."""
     p = program(function("f", "test ecx, ecx\n je .Lother\n lea r8, [rip + there]\n jmp site\n.Lother: mov r8, rdx\nsite: jmp r8\nthere: mov eax, 77\n ret"))

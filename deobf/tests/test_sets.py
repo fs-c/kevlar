@@ -38,6 +38,13 @@ def test_value_that_a_condition_asks_for(body, wanted):
     assert agrees(body, out, [0, 1, 2, 4, 5, 7, 8, 9, 12, 63, 64, 2**63, 2**64 - 1, 2**64 - 6])
 
 
+def test_what_was_only_tried_is_noted():
+    """Not where all values of the condition were tried."""
+    for n, noted in (64, {"conditions": {"entry": {"== 4 or 8 in place of 3 operations"}}}), (8, {}):
+        body = f"  %rcx = load i64, ptr @ram\n{OF_TWO}".replace("i64", f"i{n}")
+        assert sets.conditions(f"define i1 @f() {{\nentry:\n{body}\n  ret i1 %z\n}}\n", "f", said := {})[1] and said == noted
+
+
 def test_nothing_is_rewritten_as_itself():
     assert rewritten("  %z = icmp slt i64 %rcx, 0") == (rewritten("  %z = icmp slt i64 %rcx, 0")[0], 0)
 

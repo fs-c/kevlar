@@ -46,6 +46,7 @@ BINARY = {
     "or": lambda a, b, n: a | b, "xor": lambda a, b, n: a ^ b, "shl": lambda a, b, n: a << b if b < n else 0, "lshr": lambda a, b, n: a >> b if b < n else 0,
     "ashr": lambda a, b, n: to_signed(a, n) >> min(b, n - 1),
 }
+WRITTEN = {"eq": "==", "ne": "!=", "ult": "u<", "ule": "u<=", "ugt": "u>", "uge": "u>=", "slt": "<", "sle": "<=", "sgt": ">", "sge": ">=", "set": "a bit that is set:", "clear": "a bit that is clear:"}
 COMPARE = {
     "eq": lambda a, b, n: a == b, "ne": lambda a, b, n: a != b, "ult": lambda a, b, n: a < b, "ule": lambda a, b, n: a <= b, "ugt": lambda a, b, n: a > b,
     "uge": lambda a, b, n: a >= b, "slt": lambda a, b, n: to_signed(a, n) < to_signed(b, n), "sle": lambda a, b, n: to_signed(a, n) <= to_signed(b, n),
@@ -62,6 +63,12 @@ KNOWN = OPERATION, CAST, ICMP, SELECT, INTRINSIC  # what refuted.py is to unders
 
 def to_signed(v, n):
     return v - 2**n if v >> (n - 1) else v
+
+
+def note(sampled, what, block, case):
+    """Keeps what a step decided for the values that it tried, without a proof. sampled: {what it is of: {block: {case}}}, or None."""
+    if sampled is not None:
+        sampled.setdefault(what, {}).setdefault(block, set()).add(case)
 
 
 def bounded(lines):
@@ -168,6 +175,7 @@ class Expressions:
         self.homes = {}  # {phi, or another value: its block}
         self.taken = {}  # {phi: the way that it is taken to come from}
         self.taken_width = None  # of those that are no phis
+        self.tried = set()  # conditions that were written shorter as that is the same for all values tried, without a proof
         self.parsed = {}
         self.last = None, None, None  # (the orders when it was asked for, the value, what every() gave)
         self.texts = {}  # {value: (what it is parsed as, its text() for that)}
@@ -807,7 +815,7 @@ MASKS = {}  # {(shape of an expression, ...): the lines that masks() has for it,
 SUMS = {}  # {shape of an expression: the sum that it is, of the numbers of its values, or None}
 
 
-def simplify(ir, name):
+def simplify(ir, name, sampled=None):
     """(the IR with sums in place of what hides them, how many)"""
     before, lines, after = split_function(ir, name)
     expressions, wanted = Expressions(lines), []
@@ -887,6 +895,8 @@ def simplify(ir, name):
             line = f"  {m[1]} = getelementptr i8, ptr {last}, i64 {total if total < 2**63 else total - 2**64}"
         elif m and (m[1] in found or equal.get(m[1]) in found):
             constant, factors = found[m[1] if m[1] in found else equal[m[1]]]
+            if not factors:
+                note(sampled, "conditions", where[m[1]], f"a value is always {constant}")
             n = expressions.width_of(m[1]) if m[1] in found else 64
             last = str(to_signed(constant, n))
             for number, (v, factor) in enumerate(factors.items()):
@@ -1130,14 +1140,15 @@ def condition(expressions, x):
         return None
     shape, names = expressions.shape(x)
     if shape not in CONDITIONS:
-        CONDITIONS[shape] = None
+        CONDITIONS[shape] = None, False
         if found := one_bit(expressions, x):
-            CONDITIONS[shape] = found[0], found[1], names.index(found[2]), found[3]
+            CONDITIONS[shape] = (found[0], found[1], names.index(found[2]), found[3]), x in expressions.tried
         for n in sorted({expressions.width_of(v) for v in names} - {1}) if not found else ():
             if n <= 64 and (found := comparison(expressions, x, n)):
-                CONDITIONS[shape] = found[0], n, *(names.index(v) if v.startswith("%") else v for v in found[1:])
+                CONDITIONS[shape] = (found[0], n, *(names.index(v) if v.startswith("%") else v for v in found[1:])), x in expressions.tried
                 break
-    found = CONDITIONS[shape]
+    found, only_tried = CONDITIONS[shape]
+    expressions.tried |= {x} if only_tried else set()
     return found and (*found[:2], *(names[v] if isinstance(v, int) else v for v in found[2:]))
 
 
@@ -1216,12 +1227,13 @@ def one_bit(expressions, x):
             if n > 1 and (left := left % 2**n) and not left & left - 1 and not expressions.choices(v):
                 bit, value = left.bit_length() - 1, int(how == "set")
                 other = refuted.counterexample(expressions, x, lambda asked: asked.has(v, bit, value), KNOWN, STACK)
-                if other is None or expressions.value(operations, x, other) == int(other[v] >> bit & 1 == value):
+                if other in (None, refuted.UNKNOWN) or expressions.value(operations, x, other) == int(other[v] >> bit & 1 == value):
+                    expressions.tried |= {x} if other is not None else set()
                     return how, n, v, str(bit)
     return None
 
 
-CONDITIONS = {}  # {shape of a condition: what condition() found, by the numbers of the values}
+CONDITIONS = {}  # {shape of a condition: (what condition() found, by the numbers of the values, whether it was only tried)}
 LEAST_CONDITION, MOST_CONDITION = 5, 400  # operations
 VIA = "%via"
 
@@ -1245,6 +1257,7 @@ def by_way(expressions, x, homes):
             out[block] = bool(int(root) >> (n - 1) & 1)
         elif found := comparison(expressions, root, n):
             out[block] = found
+            expressions.tried |= {x} if root in expressions.tried else set()
         else:
             return None
     return homes[phis[0]], out
@@ -1345,9 +1358,13 @@ def comparison(expressions, x, n):
                     other = refuted.counterexample(expressions, x, lambda asked: asked.compares(said, a, b, n), KNOWN, STACK)
                     if other is None:
                         return said, a, b
+                    if other is refuted.UNKNOWN:
+                        expressions.tried.add(x)
+                        return said, a, b
                     found = expressions.values_of(operations, other)
                     number = lambda v: found[v] if v.startswith("%") else int(v) % 2**n
                     if int(COMPARE[said](number(a), number(b), n)) == found[x] >> top & 1:
+                        expressions.tried.add(x)
                         return said, a, b  # it is none
                     if (wrong := wrong + 1) == MOST_REFUTED:
                         return None
@@ -1357,11 +1374,11 @@ def comparison(expressions, x, n):
     return None
 
 
-def comparisons(ir, name):
+def comparisons(ir, name, sampled=None):
     """(the IR with comparisons in place of the arithmetic of their flags, how many)"""
     before, lines, after = split_function(ir, name)
     expressions, found, out, tag, changed = Expressions(lines, lambda v: True), {}, [], next(SERIAL), 0
-    homes, at, late, phis, conditions, made = {}, "entry", {}, {}, {}, set()
+    homes, at, late, phis, conditions, made, block = {}, "entry", {}, {}, {}, set(), "entry"
     for line in lines:
         if m := re.match(r"([\w.$-]+):", line):
             at = m[1]
@@ -1372,9 +1389,12 @@ def comparisons(ir, name):
             v = m[1] or m[2]
             if v not in conditions and (how := condition(expressions, v)):
                 conditions[v] = how
+    says = lambda x, how, b: note(sampled, "conditions", block, f"{WRITTEN.get(how, how)}{'' if b.startswith('%') else f' {b}'} in place of {len(expressions.order(x)[0])} operations") if x in expressions.tried else None
     for line in lines:
+        block = m[1] if (m := re.match(r"([\w.$-]+):", line)) else block
         if (m := DEFINITION.match(line)) and m[1] in conditions:
             how, n, a, b = conditions[m[1]]
+            says(m[1], how, b)
             if how in ("set", "clear"):
                 out.append(f"  %bit{tag}.{m[1][1:]} = and i{n} {a}, {to_signed(1 << int(b), n)}")
                 how, a, b = "ne" if how == "set" else "eq", f"%bit{tag}.{m[1][1:]}", "0"
@@ -1403,6 +1423,8 @@ def comparisons(ir, name):
                         values.append(f"[ {sign}.{len(values)}, %{source} ]")
                 phis.setdefault(block, []).append(f"  {sign} = phi i1 {', '.join(values)}")
                 found[x] = sign
+        if found[x] is not None:
+            says(x, *(("a comparison for each way to it", "%") if isinstance(found[x], str) else found[x][::2]))
         if isinstance(found[x], str):
             v = m[1] if m else shift[1]
             out.append(f"  {v} = xor i1 {found[x]}, {str(not negative).lower()}" if m else f"  {v} = zext i1 {found[x]} to i{n}")

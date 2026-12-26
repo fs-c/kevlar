@@ -23,7 +23,7 @@ import random
 import re
 
 from . import hashed, searched
-from .linear import Expressions
+from .linear import Expressions, note
 from .locals import DEFINITION, SERIAL, split_function
 
 RESULT = "result"  # among what is presumed of blocks: that of what the function returns
@@ -34,7 +34,7 @@ def definitions_of(lines):
     return dict(m.groups() for line in lines if (m := DEFINITION.match(line)))
 
 
-def tests(ir, name, presumed, spare=()):
+def tests(ir, name, presumed, spare=(), sampled=None):
     """(the IR with what the tests of hashes ask for, how many); adds to presumed, {block: values}."""
     before, lines, after = split_function(ir, name)
     out, changed, block, tag = [], 0, "entry", next(SERIAL)
@@ -68,7 +68,8 @@ def tests(ir, name, presumed, spare=()):
         never = failing and (found and found[0] != "is" or asked[m[1]].never())
         if never and (m[2] == "eq") in (tried := {bool(x) for x in everywhere.outcomes(m[1], set(everywhere.order(m[1])[1]) - hashes.meaningless(m[1], deep=True))}):
             if len(tried) == 1:
-                out.append(f"  {m[1]} = xor i1 false, {str(tried.pop()).lower()}")
+                out.append(f"  {m[1]} = xor i1 false, {(value := str(tried.pop()).lower())}")
+                note(sampled, "conditions", block, f"always {value}")
                 changed += 1
             else:
                 out.append(line)

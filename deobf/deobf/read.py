@@ -12,6 +12,7 @@ not lifted: what comes after those is missing.
 
 import collections
 import contextlib
+import copy
 import io
 import os
 import re
@@ -98,7 +99,7 @@ class Reader(lift.Function):
         self.looking = False  # for feedback, which needs to know what is on top of the stack at an open jump
         self.pointers, self.tails, self.site_of_jump = {}, {}, None  # what pointers() and left_to() found in the IR before
         self.constant = {}  # what constant_calls() did
-        self.partly = {}  # {site of a jump that is taken to go only where it is known to: how many places}
+        self.sampled = {}  # {what: {block: {case}}} that the output says as it was so for all values tried, see linear.note()
         self.returns = []  # the sites of `ret` with an address that resolve does not know
         self.results = self.own_results()  # the registers it gives results in, if it has a convention of its own
 
@@ -498,7 +499,6 @@ class Reader(lift.Function):
         if self.looking or status != "partial":
             super().compare_targets(target, targets, site, status)
             return
-        self.partly[site] = len(targets)
         if len(targets) == 1:
             self.emit(f"br label %b_{targets[0]:x}")
         else:
@@ -533,27 +533,30 @@ class Reader(lift.Function):
 RSP = f"@at_entry.i64(i64 {lift.REGISTERS.index('rsp')})"
 
 
-def simplify(ir, entry, callees=None, image=None):
+def simplify(ir, entry, callees=None, image=None, sampled=None):
     """(the IR for reading after LLVM, {block: what the tests in it that are taken to fail are of})
 
     Registers for arguments that hashes are of may be no arguments, but what the caller left. They
-    are taken to be that if then nothing uses them in the end.
+    are taken to be that if then nothing uses them in the end. sampled: takes what the output says for the values
+    tried only, see linear.note().
     """
+    sampled = {} if sampled is None else sampled
     name = f"sub_{entry:x}"
-    base, presumed, doubts = consistent(plugin.optimize(plugin.clocks(ir), outline=False), name, callees, image)
+    base, presumed, doubts = consistent(plugin.optimize(plugin.clocks(ir), outline=False), name, callees, image, sampled)
     spare = junk.undecided(base, name)
     while spare:
-        also = {b: set(v) for b, v in presumed.items()}
-        out = finish(settle(base, name, also, spare, callees=callees, image=image), name, also, spare)
+        also, more = {b: set(v) for b, v in presumed.items()}, copy.deepcopy(sampled)
+        out = finish(settle(base, name, also, spare, callees=callees, image=image, sampled=more), name, also, spare, more)
         body = "\n".join(line for line in locals.split_function(out, name)[1] if not line.startswith("define"))
         used = {r for r in spare if re.search(rf"%{r}\b", body)}
         if not used:
+            sampled |= more
             return out, also
         spare = spare - used
-    return finish(base, name, presumed, ()), presumed
+    return finish(base, name, presumed, (), sampled), presumed
 
 
-def consistent(start, name, callees=None, image=None):
+def consistent(start, name, callees=None, image=None, sampled=None):
     """(the IR after settle(), the tests presumed, the Doubts left): once with every address that is
     not understood taken to be elsewhere, then again for as long as some turn out to be of the frame."""
     facts, buffers, corrected, pointed = {}, [], set(), set()
@@ -562,12 +565,14 @@ def consistent(start, name, callees=None, image=None):
     watch, saved = locals.watched(start, name, RSP), locals.saved_at(start, name, RSP)
     for number in range(ATTEMPTS):
         presumed, doubts = {}, locals.Doubts(facts)
-        ir = settle(locals.known(start, name, facts, buffers, watch, pointed), name, presumed, (), doubts, callees, image)
+        if sampled is not None:
+            sampled.clear()
+        ir = settle(locals.known(start, name, facts, buffers, watch, pointed), name, presumed, (), doubts, callees, image, sampled)
         # With the buffers that calls get apart from what else is on the stack, more of that is known after a call.
         ir, apart = locals.split(ir, name, RSP, last=False)
         pointed |= locals.pointed_to(locals.split_function(ir, name)[1], RSP)
         if apart:
-            ir = settle(plugin.optimize(ir, outline=False), name, presumed, (), doubts, callees, image)
+            ir = settle(plugin.optimize(ir, outline=False), name, presumed, (), doubts, callees, image, sampled)
         found, buffers = buffers, [(first, next((at for at in saved if first < at < last), last)) for first, last in locals.joined([*buffers, *locals.buffers_of(ir, name)])]
         ir, wrong = locals.verdicts(ir, name, facts, watch, doubts)
         # One that comes to another place, now that more is known, is there; one that does so again is taken to vary.
@@ -580,13 +585,13 @@ def consistent(start, name, callees=None, image=None):
     return ir, presumed, doubts
 
 
-def settle(ir, name, presumed, spare, doubts=None, callees=None, image=None):
+def settle(ir, name, presumed, spare, doubts=None, callees=None, image=None, sampled=None):
     """The IR after the steps that make room for each other, until none changes it."""
     steps = (lambda ir: locals.to_frame(ir, name, RSP, doubts), lambda ir: locals.reloads(ir, name, RSP), lambda ir: parts.lanes(ir, name), lambda ir: parts.cut(ir, name), lambda ir: parts.joined(ir, name), lambda ir: parts.doubled(ir, name), lambda ir: parts.narrow(ir, name),
-             lambda ir: sets.conditions(ir, name), lambda ir: junk.tests(ir, name, presumed, spare), lambda ir: tables.choices(ir, name),
+             lambda ir: sets.conditions(ir, name, sampled), lambda ir: junk.tests(ir, name, presumed, spare, sampled), lambda ir: tables.choices(ir, name),
              lambda ir: calls.apart(ir, name, callees or {}), lambda ir: merged.phis(ir, name), lambda ir: merged.asked_again(ir, name), lambda ir: adders.rounds(ir, name), lambda ir: adders.sums(ir, name),
-             lambda ir: adders.copies(ir, name), lambda ir: adders.shuffled(ir, name), lambda ir: linear.simplify(ir, name), lambda ir: linear.masks(ir, name), lambda ir: linear.larger(ir, name), lambda ir: linear.under(ir, name), lambda ir: mixed.chosen(ir, name), lambda ir: mixed.sums(ir, name),
-             lambda ir: loops.formulas(ir, name), lambda ir: adders.ran(ir, name), lambda ir: adders.unused(ir, name), lambda ir: adders.counted(ir, name), *((lambda ir: constants.loads(ir, name, image),) if image else ()))
+             lambda ir: adders.copies(ir, name), lambda ir: adders.shuffled(ir, name), lambda ir: linear.simplify(ir, name, sampled), lambda ir: linear.masks(ir, name), lambda ir: linear.larger(ir, name), lambda ir: linear.under(ir, name), lambda ir: mixed.chosen(ir, name), lambda ir: mixed.sums(ir, name),
+             lambda ir: loops.formulas(ir, name, sampled), lambda ir: adders.ran(ir, name), lambda ir: adders.unused(ir, name, sampled), lambda ir: adders.counted(ir, name), *((lambda ir: constants.loads(ir, name, image),) if image else ()))
     seen, idle, settled = set(), set(), set()
     for _ in range(ROUNDS):
         before, ir = ir, run(ir, steps * ROUNDS, len(steps), seen, idle)
@@ -600,10 +605,10 @@ def settle(ir, name, presumed, spare, doubts=None, callees=None, image=None):
     return ir
 
 
-def finish(ir, name, presumed, spare):
+def finish(ir, name, presumed, spare, sampled=None):
     """The IR with local variables in place of the frame, and without what they leave of no use."""
-    steps = (lambda ir: locals.split(ir, name, RSP), lambda ir: constants.unrolled(ir, name), lambda ir: locals.unread(ir, name), lambda ir: lifetimes.apart(ir, name), lambda ir: merged.phis(ir, name), lambda ir: merged.asked_again(ir, name), lambda ir: linear.simplify(ir, name), lambda ir: linear.masks(ir, name), lambda ir: linear.under(ir, name), lambda ir: junk.tests(ir, name, presumed, spare),
-             lambda ir: junk.arguments(ir, name), lambda ir: junk.unset(ir, name), lambda ir: junk.result(ir, name), lambda ir: junk.low_byte(ir, name, presumed), lambda ir: junk.choices(ir, name), lambda ir: sets.conditions(ir, name), lambda ir: tables.choices(ir, name), lambda ir: linear.comparisons(ir, name),
+    steps = (lambda ir: locals.split(ir, name, RSP), lambda ir: constants.unrolled(ir, name), lambda ir: locals.unread(ir, name), lambda ir: lifetimes.apart(ir, name), lambda ir: merged.phis(ir, name), lambda ir: merged.asked_again(ir, name), lambda ir: linear.simplify(ir, name, sampled), lambda ir: linear.masks(ir, name), lambda ir: linear.under(ir, name), lambda ir: junk.tests(ir, name, presumed, spare, sampled),
+             lambda ir: junk.arguments(ir, name), lambda ir: junk.unset(ir, name), lambda ir: junk.result(ir, name), lambda ir: junk.low_byte(ir, name, presumed), lambda ir: junk.choices(ir, name), lambda ir: sets.conditions(ir, name, sampled), lambda ir: tables.choices(ir, name), lambda ir: linear.comparisons(ir, name, sampled),
              lambda ir: proved.simplify(ir, name))
     ir = run(ir, steps * 3, len(steps))
     # Where no step had anything to do, as in a function that only stores to an address that it gets, the
@@ -662,21 +667,21 @@ def read(image, jumps, entry, names, pieces=(), looking=False, largest=None):
         reader.leave_large(largest)
 
     def make():
-        ir, presumed = simplify(reader.for_reading(), entry, Pointers(names), image)
+        ir, presumed = simplify(reader.for_reading(), entry, Pointers(names), image, reader.sampled)
         for number in range(PASSES):  # again, now that it is known what the computed calls call, and so take
             known = {**reader.pointers, **pointers(image, ir)}, {**reader.tails, **left_to(image, ir)}, {**reader.constant, **constant_calls(image, ir)}
             if known == (reader.pointers, reader.tails, reader.constant):
                 break
             reader.pointers, reader.tails, reader.constant = known
             with progress.doing(f"with what is known of its calls, for the {number + 2}. time"):
-                ir, presumed = simplify(reader.for_reading(), entry, Pointers(names), image)
+                ir, presumed = simplify(reader.for_reading(), entry, Pointers(names), image, reader.sampled)
         return {"ir": ir, "presumed": presumed, "names": dict(names.asked), "thunks": reader.names.thunks, "given up": sorted(reader.summaries.given_up),
-                **{what: getattr(reader, what) for what in ("pointers", "tails", "constant", "returns", "partly", "failed")}}
+                **{what: getattr(reader, what) for what in ("pointers", "tails", "constant", "returns", "sampled", "failed")}}
 
     depends = image, plugin.version(), [file.text() for file in files], entry, looking, largest, CALLEE_PATIENCE, searched.BITS, searched.SEVERAL
     with progress.doing(f"reading {entry:#x}"):
         made = store.result("read", depends, make, lambda made: all(names.matters(rva) == name for rva, name in made["names"].items()), lambda: not reader.summaries.failed)
-    for what in ("pointers", "tails", "constant", "returns", "partly", "failed"):
+    for what in ("pointers", "tails", "constant", "returns", "sampled", "failed"):
         setattr(reader, what, made[what])
     reader.names = Names(names, image, thunks=made["thunks"])
     reader.summaries.given_up.update(made["given up"])
@@ -839,6 +844,11 @@ def by_basis(reader):
             for (call, basis), sites in sorted(found.items(), key=lambda item: (item[0][0], ("", *BASES).index(item[0][1])))]
 
 
+SAMPLED = {
+    "conditions": "conditions that were written shorter ask for the same: they do for all values tried",
+    "loops": "loops end, and what they compute is what they did for all values tried"}
+
+
 def assumptions(entry, reader, ir, presumed):
     """[(what the output takes to be so, [each case])]"""
     one, several = ([line for _, n, line in tried(reader.jumps) if (n > 1) == more] for more in (False, True))
@@ -851,6 +861,9 @@ def assumptions(entry, reader, ir, presumed):
     if blocks := [b.replace("b_", "0x") for b in presumed if b != junk.RESULT]:
         out.append((f"tests in {len(blocks)} blocks fail: they are of a hash of what a register or the stack is left with (a rule of thumb)", blocks))
     out += by_basis(reader)
+    for what, says in SAMPLED.items():
+        if cases := [f"{f'{entry:#x}' if block == 'entry' else block.replace('b_', '0x').split('.')[0]}: {case}" for block, those in sorted(reader.sampled.get(what, {}).items()) for case in sorted(those)]:
+            out.append((f"{len(cases)} {says}", cases))
     if junk.RESULT in presumed:
         out.append(("the result is one byte, and what is above it is what a register is left with", []))
     if re.search(r"call i64 \(\.\.\.\) @", ir):

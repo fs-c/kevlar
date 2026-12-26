@@ -696,6 +696,26 @@ def test_a_limit_that_is_off_by_one():
     assert "%left" in (a, b) and [left for left in range(256) if holds(left)] == list(range(64))
 
 
+def test_a_comparison_without_a_proof_is_noted(monkeypatch):
+    """The heading of what read writes says how many there are."""
+    ir = """define i1 @f(i64 %a, i64 %b) {
+entry:
+  %d = sub i64 %a, %b
+  %x = xor i64 %d, %a
+  %y = xor i64 %a, %b
+  %z = and i64 %x, %y
+  %s = xor i64 %z, %d
+  %c = icmp slt i64 %s, 0
+  ret i1 %c
+}
+"""
+    assert linear.comparisons(ir, "f", said := {})[1] and not said  # a solver shows it
+    linear.CONDITIONS.clear()
+    monkeypatch.setattr(refuted, "TIMEOUT", 0)
+    monkeypatch.setattr(refuted, "MOST", 0)
+    assert linear.comparisons(ir, "f", said)[1] and said == {"conditions": {"entry": {"< in place of 5 operations"}}}
+
+
 def test_a_counterexample_is_one_that_can_be():
     """x is not below 200 for all bytes, but for those that the phi can be."""
     lines = """  %x = phi i32 [ 7, %a ], [ 199, %b ]
@@ -887,9 +907,10 @@ end:
 
 
 def test_a_loop_whose_numbers_nothing_uses_is_left_out():
-    out, changed = adders.unused(UNUSED, "f")
+    out, changed = adders.unused(UNUSED, "f", said := {})
     text = plugin.optimize(out, outline=False)
     assert changed == 1 and "ret i64 %b" in text and "br " not in text, text
+    assert said == {"loops": {"loop": {"left out, as nothing uses what it computes"}}}  # and it is taken to end
     assert adders.unused(UNUSED.replace("[ %b, %loop ]", "[ %x, %loop ]"), "f")[1] == 0  # used
     assert adders.unused(UNUSED.replace("%both = and i64 %x, %y", "%both = load i64, ptr %p"), "f")[1] == 0  # may wait
     assert adders.unused(UNUSED.replace("br i1 %done, label %end, label %more", "br label %more"), "f")[1] == 0  # never ends
@@ -1568,7 +1589,8 @@ done:
   ret i64 %out
 }
 """
-    out, changed = loops.formulas(ir, "f")
+    out, changed = loops.formulas(ir, "f", said := {})
+    assert said == {"loops": {"head": {"a formula for what it gives"}}}
     out = plugin.optimize(out, outline=False)
     assert changed == 1 and "phi" not in out and re.search(r"and i64 %x, 127", out), out
 

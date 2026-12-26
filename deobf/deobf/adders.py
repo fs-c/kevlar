@@ -15,7 +15,7 @@ import itertools
 import random
 import re
 
-from .linear import Expressions, to_signed
+from .linear import Expressions, note, to_signed
 from .locals import SERIAL, split_function
 
 NAME = r"%[\w.$-]+"
@@ -359,7 +359,7 @@ def last_round(expressions, block, edge, inside, used, given):
     return None
 
 
-def unused(ir, name):
+def unused(ir, name, sampled=None):
     """(the IR without the loops that only compute what nothing after them uses, how many). That such a
     loop ends is taken for granted; one that reads memory may wait for something, and stays."""
     before, lines, after = split_function(ir, name)
@@ -398,6 +398,7 @@ def unused(ir, name):
             else:
                 for n, line in moved.items():
                     lines[n] = line
+                note(sampled, "loops", head, "left out, as nothing uses what it computes")
                 gone = {n for b in loop for n in blocks[b]}
                 at = min(blocks[head])
                 lines[at] = f"{head}:\n  br label %{to}"
