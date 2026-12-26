@@ -84,9 +84,10 @@ template <typename T> T Fail(uint32_t Error, T Result) {
 uint32_t ErrorOf(NTSTATUS Status);
 
 std::wstring TextOf(const wchar_t* Guest);
-std::wstring TextOf(const char* Guest);
-std::wstring NtPathOf(std::wstring Path); // "\??\C:\..."
-std::wstring CurrentDirectory();          // without a backslash at the end, except of a drive's root
+std::wstring TextOf(const char* Guest);     // in code page 1252, as for all functions that end in A
+std::string AnsiOf(std::wstring_view Text); // the other way around
+std::wstring NtPathOf(std::wstring Path);   // "\??\C:\..."
+std::wstring CurrentDirectory();            // without a backslash at the end, except of a drive's root
 void SetCurrentDirectory(const std::wstring& Path);
 // The host's file of a program: from the guest's files, or the DLL directory for System32. Empty
 // if there is none.

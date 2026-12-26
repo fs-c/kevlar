@@ -11,6 +11,7 @@
 #include "kernel/ps/ps_process.h"
 #include "user/handlers.h"
 #include "user/pipes.h"
+#include "win32/code_pages.h"
 #include "win32/pe_image.h"
 
 #include <algorithm>
@@ -76,7 +77,8 @@ uint32_t User::ErrorOf(NTSTATUS Status) {
 }
 
 std::wstring User::TextOf(const wchar_t* Guest) { return Guest ? std::wstring(UcString(Guest)) : std::wstring(); }
-std::wstring User::TextOf(const char* Guest) { return Guest ? Widen(UcString(Guest)) : std::wstring(); }
+std::wstring User::TextOf(const char* Guest) { return Guest ? CodePages::FromAnsi(UcString(Guest)) : std::wstring(); }
+std::string User::AnsiOf(std::wstring_view Text) { return CodePages::ToAnsi(Text); }
 
 // Takes "." and ".." out of "C:\\x\\..\\y", and double backslashes; what is above the root is the root.
 static std::wstring Normalize(const std::wstring& Path) {
@@ -171,37 +173,44 @@ static std::wstring MapCase(std::wstring Text, uint32_t Flags) {
     return Text;
 }
 
-// Narrow text is UTF-8 here, whatever its code page is.
-template <typename Char> static void ReportCodePage(uint32_t Page, std::basic_string_view<Char> Text) {
-    if (Page != 65001 && std::any_of(Text.begin(), Text.end(), [](Char C) { return (std::make_unsigned_t<Char>)C >= 0x80; }))
-        Gaps::Report(Gaps::Kind::Invented, Gaps::Text("characters of code page %u", Page), "taken as UTF-8");
+// The code page that a program means. For one that KEVLAR has no table of, that is reported.
+static uint32_t CodePage(uint32_t Wanted) {
+    if (auto Known = CodePages::Resolve(Wanted)) return *Known;
+    Gaps::Report(Gaps::Kind::Invented, Gaps::Text("characters of code page %u", Wanted), "taken as 1252");
+    return CodePages::kAnsi;
 }
 
+// All of these are for runs without the DLLs of Windows, which do this with Windows' own tables.
 static void RegisterStrings() {
-    AddHandler("MultiByteToWideChar", [](uint32_t Page, uint32_t, const char* Text, int Count, wchar_t* Out, int Size) {
+    AddStandIn("MultiByteToWideChar", [](uint32_t Page, uint32_t Flags, const char* Text, int Count, wchar_t* Out, int Size) {
+        constexpr uint32_t kFailIfInvalid = 8;
         size_t Length = Count < 0 ? UcString(Text).size() + 1 : (size_t)Count;
         std::string_view Source(UcBuffer(Text, Length), Length);
-        ReportCodePage(Page, Source);
-        return CopyOut(Widen(Source), Out, Size);
+        Page = CodePage(Page);
+        auto Result = CodePages::Decode(Page, Source);
+        if ((Flags & kFailIfInvalid) && CodePages::Encode(Page, Result) != Source) return User::Fail(1113, 0);
+        return CopyOut(Result, Out, Size);
     });
-    AddHandler("WideCharToMultiByte", [](uint32_t Page, uint32_t, const wchar_t* Text, int Count, char* Out, int Size) {
-        auto Source = Take(Text, Count);
-        ReportCodePage(Page, std::wstring_view(Source));
-        return CopyOut(Narrow(std::wstring_view(Source)), Out, Size);
-    });
-    AddHandler("LCMapStringW", [](uint32_t, uint32_t Flags, const wchar_t* Text, int Count, wchar_t* Out, int Size) {
+    AddStandIn("WideCharToMultiByte",
+        [](uint32_t Page, uint32_t /*Flags*/, const wchar_t* Text, int Count, char* Out, int Size, const char* Default, int* UsedDefault) {
+            bool AllKnown = true;
+            auto Result = CodePages::Encode(CodePage(Page), Take(Text, Count), Default ? *UcPtr(Default) : '?', &AllKnown);
+            if (UsedDefault) Store(UsedDefault, AllKnown ? 0 : 1);
+            return CopyOut(Result, Out, Size);
+        });
+    AddStandIn("LCMapStringW", [](uint32_t, uint32_t Flags, const wchar_t* Text, int Count, wchar_t* Out, int Size) {
         return CopyOut(MapCase(Take(Text, Count), Flags), Out, Size);
     });
-    AddHandler("LCMapStringEx", [](const wchar_t*, uint32_t Flags, const wchar_t* Text, int Count, wchar_t* Out, int Size) {
+    AddStandIn("LCMapStringEx", [](const wchar_t*, uint32_t Flags, const wchar_t* Text, int Count, wchar_t* Out, int Size) {
         return CopyOut(MapCase(Take(Text, Count), Flags), Out, Size);
     });
     AddHandler("ntdll.dll!RtlUpcaseUnicodeChar", [](wchar_t C) { return (uint32_t)ToUpper(C); });
     AddHandler("ntdll.dll!RtlDowncaseUnicodeChar", [](wchar_t C) { return (uint32_t)ToLower(C); });
-    AddHandler("CompareStringW", [](uint32_t, uint32_t Flags, const wchar_t* A, int CountA, const wchar_t* B, int CountB) {
+    AddStandIn("CompareStringW", [](uint32_t, uint32_t Flags, const wchar_t* A, int CountA, const wchar_t* B, int CountB) {
         auto Left = MapCase(Take(A, CountA), Flags & 1 ? 0x100 : 0), Right = MapCase(Take(B, CountB), Flags & 1 ? 0x100 : 0);
         return Left < Right ? 1 : Left == Right ? 2 : 3;
     });
-    AddHandler("GetStringTypeW", [](uint32_t Type, const wchar_t* Text, int Count, uint16_t* Out) {
+    AddStandIn("GetStringTypeW", [](uint32_t Type, const wchar_t* Text, int Count, uint16_t* Out) {
         auto Source = Take(Text, Count);
         auto Host = UcBuffer(Out, Source.size() * sizeof(*Out));
         for (wchar_t C : Source) {
@@ -213,12 +222,12 @@ static void RegisterStrings() {
         }
         return 1;
     });
-    AddHandler("GetACP", [] { return 1252u; });
-    AddHandler("GetOEMCP", [] { return 437u; });
-    AddHandler("IsValidCodePage", [](uint32_t Page) { return Page == 1252 || Page == 437 || Page == 65001 ? 1 : 0; });
-    AddHandler("GetCPInfo", [](uint32_t, uint8_t* Info) {
+    AddStandIn("GetACP", [] { return 1252u; });
+    AddStandIn("GetOEMCP", [] { return 437u; });
+    AddStandIn("IsValidCodePage", [](uint32_t Page) { return Page > 3 && CodePages::Resolve(Page) ? 1 : 0; });
+    AddStandIn("GetCPInfo", [](uint32_t Page, uint8_t* Info) {
         memset(UcBuffer(Info, 20), 0, 20);
-        Store(Info, 1u); // MaxCharSize
+        Store(Info, CodePage(Page) == CodePages::kUtf8 ? 4u : 1u); // MaxCharSize
         Store(Info + 4, (uint8_t)'?');
         return 1;
     });

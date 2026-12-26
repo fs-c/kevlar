@@ -1,4 +1,5 @@
-// What Windows' DLLs ask the system for: itself, the registry in one go, licenses, and the device of the kernel's cryptography.
+// What Windows' DLLs ask the system for: itself, the registry in one go, licenses, texts in code pages, and the device of the
+// kernel's cryptography.
 #include "win32.h"
 
 #define EXPECT(condition)                                                                                                                            \
@@ -94,9 +95,24 @@ static void OfDevice(void) {
     EXPECT(NtOpenFile(&device, 0x100001, &attributes, status, 7, 0x20) < 0);
 }
 
+static void OfText(void) {
+    static const unsigned char bytes[] = { 0x80, 0xE4, 0 };
+    unsigned short wide[4];
+    char narrow[4];
+    int unknown = 0;
+    EXPECT(MultiByteToWideChar(0, 0, bytes, -1, 0, 0) == 3 && MultiByteToWideChar(0, 0, bytes, -1, wide, 4) == 3);
+    EXPECT(wide[0] == 0x20AC && wide[1] == 0xE4 && !wide[2]);
+    EXPECT(MultiByteToWideChar(65001, 8, bytes, 2, wide, 4) == 0 && GetLastError() == 1113);
+    EXPECT(MultiByteToWideChar(437, 0, bytes, 1, wide, 4) == 1 && wide[0] == 0xC7);
+    wide[1] = 0x416;
+    EXPECT(WideCharToMultiByte(0, 0, wide, 2, narrow, 4, "#", &unknown) == 2 && narrow[0] == (char)0xC7 && narrow[1] == '#' && unknown);
+    EXPECT(WideCharToMultiByte(0, 0, wide, 2, narrow, 1, 0, 0) == 0 && GetLastError() == 122);
+}
+
 void start(void) {
     OfProcess();
     OfRegistry();
+    OfText();
     OfDevice();
     ExitProcess(42);
 }

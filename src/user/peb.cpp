@@ -88,7 +88,7 @@ bool User::CreatePeb(Process& P) {
     auto Directory = P.From.Directory.empty() ? Path.substr(0, Path.find_last_of(L'\\') + 1) : P.From.Directory;
     if (!Directory.ends_with(L'\\')) Directory += L'\\';
     P.Heap = HeapAllocate(0x100);
-    P.CommandLineA = CopyString(Narrow(std::wstring_view(CommandLine)));
+    P.CommandLineA = CopyString(AnsiOf(CommandLine));
     P.CommandLineW = CopyString(CommandLine);
     std::wstring Block = P.From.Environment;
     static constexpr const wchar_t* kUsual[] = { L"ALLUSERSPROFILE=C:\\ProgramData",

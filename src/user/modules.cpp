@@ -116,7 +116,7 @@ void User::RegisterModules() {
     AddHandler("GetModuleFileNameA", [](uint64_t Base, char* Out, uint32_t Size) {
         std::wstring Path;
         if (!User::ModuleFileName(Base, Path) || !Size) return 0u;
-        auto Text = Narrow(std::wstring_view(Path));
+        auto Text = AnsiOf(Path);
         bool Fits = Text.size() < Size;
         User::CopyText(Out, Text.substr(0, Fits ? Text.size() : Size - 1));
         User::SetLastError(Fits ? 0 : 122);

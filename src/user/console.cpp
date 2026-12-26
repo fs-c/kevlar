@@ -55,7 +55,7 @@ template <typename Char> static uint32_t GetTitle(Char* Out, uint32_t Size) {
     std::basic_string<Char> Title;
     {
         std::lock_guard Guard(P.ConsoleLock);
-        if constexpr (sizeof(Char) == 1) Title = Narrow(std::wstring_view(P.ConsoleTitle));
+        if constexpr (sizeof(Char) == 1) Title = User::AnsiOf(P.ConsoleTitle);
         else Title = P.ConsoleTitle;
     }
     User::SetLastError(0);

@@ -153,7 +153,7 @@ template <typename Char> static uint32_t LoadText(uint64_t Module, uint32_t Id, 
     }
     std::wstring Text(UcBuffer((wchar_t*)At, 2 * Length), Length);
     std::basic_string<Char> Result;
-    if constexpr (sizeof(Char) == 1) Result = Narrow(std::wstring_view(Text));
+    if constexpr (sizeof(Char) == 1) Result = User::AnsiOf(Text);
     else Result = std::move(Text);
     Result.resize(std::min<size_t>(Result.size(), Room - 1));
     User::CopyText(Out, Result);

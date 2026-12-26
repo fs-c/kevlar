@@ -220,7 +220,7 @@ static NTSTATUS ChangeDirectory(const std::wstring& Path) {
 // The usual rule for texts: the length, or the room that it needs with its terminator.
 template <typename Char> static uint32_t CopyDirectory(uint32_t Room, Char* Out) {
     std::basic_string<Char> Text;
-    if constexpr (sizeof(Char) == 1) Text = Narrow(std::wstring_view(User::CurrentDirectory()));
+    if constexpr (sizeof(Char) == 1) Text = User::AnsiOf(User::CurrentDirectory());
     else Text = User::CurrentDirectory();
     if (Text.size() >= Room) return (uint32_t)Text.size() + 1;
     User::CopyText(Out, Text);
