@@ -38,7 +38,7 @@ to and from @ram: that is the Windows x64 ABI's assumption, which the default do
 check-frame tests the rest. By default the frame is in @ram. rep movs and rep stos with a known
 count are one memmove or memset, as DF is clear.
 
-After -O2, --opt runs the pass deobf-sinks (passes/Sinks.cpp, built on demand into .build/):
+After -O2, --opt runs the pass deobf-sinks (native/Sinks.cpp):
 what only feeds the stores of registers to the state, or a branch's condition, moves into
 functions of its own, `@regs_BLOCK_N(ptr %state, ...)` and `i1 @check_BLOCK(...)`, so that the
 function shows what it does, and the hash junk that the registers and conditions carry is one
@@ -1682,7 +1682,7 @@ def main(argv=None):
         print(error, file=sys.stderr)
         return cli.BAD_INPUT
     if args.opt:
-        plugin.need("opt")
+        plugin.need("opt", *[plugin.SINKS] * (not args.no_outline))
     function = Function(image, resolver, jumps, args.rva)
     function.equalities = not args.keep_hashes
     function.lend_frame = args.lend_frame

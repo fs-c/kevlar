@@ -51,12 +51,13 @@ def test_a_stage_declares_what_it_imports(name):
 
 @pytest.mark.parametrize("name", STAGES)
 def test_a_stage_declares_the_files_that_it_reads(name):
-    """Those that lie beside the code: their names are in it."""
+    """Those that lie beside the code: their names are in it. And what termination.py loads is built from one."""
     stage = STAGES[name]
     said = {node.value for module in stage.modules for node in ast.walk(tree_of(module)) if isinstance(node, ast.Constant) and isinstance(node.value, str)}
     data = {path for path in PACKAGE.rglob("*") if path.is_file() and path.suffix not in (".py", ".pyc")}
     declared = {(PACKAGE / file).resolve() for file in stage.files}
     assert {path for path in data if path.name in said} <= declared and all(path.is_file() for path in declared)
+    assert "termination" not in stage.modules or PACKAGE.parent / "native" / "termination.c" in declared
 
 
 def test_a_comment_does_not_change_the_version_of_a_stage(tmp_path, monkeypatch):

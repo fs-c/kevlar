@@ -108,9 +108,13 @@ From `deobf/`, once it is [set up](deobf/README.md):
 
 | Command | What it does |
 | --- | --- |
+| `mise run build` | builds what deobf has in C and C++; the commands below begin with that |
 | `mise run test` | the tests, without samples |
 | `mise run test:thorough` | also those that take long and find next to nothing more |
 | `mise run baseline` | compares what deobf finds in the samples with the accepted baseline |
+
+`deobf/native` has what is in C and C++. The Python code never compiles it: it loads what was built, and refuses that if
+the source is another one now.
 
 The baseline needs the samples, which are private: `deobf/samples/README.md` says which files they are, and
 `deobf/tests/baseline.py` how to accept a new one.

@@ -17,6 +17,10 @@ run = [
 ]
 
 [tasks."test:deobf"]
-description = "Run deobf's tests"
+description = "Build deobf's libraries and run its tests"
 dir = "deobf"
-run = "mise exec -- python -m pytest -q -n 9 --dist worksteal tests"
+run = [
+  "cmake -S native -B .build",
+  "cmake --build .build",
+  "mise exec -- python -m pytest -q -n 9 --dist worksteal tests",
+]

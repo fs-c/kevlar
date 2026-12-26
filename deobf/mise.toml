@@ -4,24 +4,33 @@
 [tools]
 python = "3.12"
 uv = "latest"
+cmake = "latest"
 
 [env]
 _.python.venv = { path = ".venv", create = true }
 
+[tasks.build]
+description = "Build what deobf has in C and C++ (native/) into .build/: its commands only load that"
+run = ["cmake -S native -B .build", "cmake --build .build"]
+
 [tasks.setup]
-description = "Install the Python packages of the deobf tools into deobf/.venv"
+description = "Install the Python packages of the deobf tools into deobf/.venv, and build"
+depends = ["build"]
 run = "uv pip install triton-library==1.0.0rc4 capstone==5.0.9 pefile==2024.8.26 unicorn==2.1.4 pytest==9.2.0 pytest-xdist==3.9.0"
 
 [tasks.test]
 description = "Run the tests that need no samples (about half a minute)"
+depends = ["build"]
 run = "python -m pytest -q -n 9 --dist worksteal tests"
 
 [tasks."test:thorough"]
 description = "Run them all, also those that take long and reach next to nothing that the others do not (about two minutes)"
+depends = ["build"]
 run = "python -m pytest -q -n 9 --dist worksteal --thorough tests"
 
 [tasks.baseline]
 description = "Compare what deobf finds in the samples with the accepted baseline (about a minute)"
+depends = ["build"]
 run = """
 python tests/baseline.py record -o samples/quick.json
 python tests/baseline.py compare samples/baselines/quick.json samples/quick.json

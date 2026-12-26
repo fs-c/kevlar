@@ -283,7 +283,7 @@ struct Sinks : PassInfoMixin<Sinks> {
 } // namespace
 
 extern "C" LLVM_ATTRIBUTE_WEAK PassPluginLibraryInfo llvmGetPassPluginInfo() {
-  return {LLVM_PLUGIN_API_VERSION, "deobf-sinks", "1", [](PassBuilder &PB) {
+  return {LLVM_PLUGIN_API_VERSION, "deobf-sinks", BUILT_FROM, [](PassBuilder &PB) {
             PB.registerPipelineParsingCallback([](StringRef name, ModulePassManager &MPM, ArrayRef<PassBuilder::PipelineElement>) {
               if (name != "deobf-sinks")
                 return false;

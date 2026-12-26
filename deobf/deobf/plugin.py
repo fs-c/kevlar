@@ -1,7 +1,7 @@
-"""LLVM's tools, and what is built with them on demand, into .build/: the pass plugins in passes/, with clang++ and llvm-config."""
+"""LLVM's tools, and the libraries that `mise run build` makes of native/: passes for opt, and what limits the solver (termination.py)."""
 
 import functools
-import os
+import hashlib
 import re
 import shutil
 import subprocess
@@ -11,7 +11,9 @@ from pathlib import Path
 from .cli import Unusable
 
 ROOT = Path(__file__).resolve().parent.parent
-TRIED, OLDEST = 23, 22  # versions of LLVM: the one the tests ran with, and the first with llvm/Plugins/PassPlugin.h, for passes/
+TRIED, OLDEST = 23, 22  # versions of LLVM: the one the tests ran with, and the first that the passes can be built for (native/CMakeLists.txt)
+SINKS, ORIGINS = "Sinks.cpp", "Origins.cpp"  # the passes
+BUILT_FROM = re.compile(rb"deobf:([0-9a-f]{64}):([0-9.]*)\0")  # what CMakeLists.txt has each library say: the hash of its source, and the version of LLVM
 # Where KUSER_SHARED_DATA, for the kernel and for programs, has the time and the ticks.
 SHARED_PAGES, CLOCKS = {0xFFFFF78000000000, 0x7FFE0000}, {*range(0x0, 0x4), *range(0x8, 0x20), *range(0x320, 0x330)}
 CLOCK = re.compile(r"(= load )(i\d+, ptr getelementptr (?:inbounds |nuw |nusw )*\(i8, ptr @ram, i64 (-?\d+)\))")
@@ -38,9 +40,9 @@ def others(version):
 
 
 def need(*names):
-    """Raises Unusable if one of these tools is missing: at the start of a command, before what takes long."""
+    """Raises Unusable if one of these tools or passes is missing: at the start of a command, before what takes long."""
     for name in names:
-        tool(name)
+        (library if name in (SINKS, ORIGINS) else tool)(name)
 
 
 def run(command, **options):
@@ -48,34 +50,19 @@ def run(command, **options):
     return subprocess.run([tool(command[0])[0], *command[1:]], **options)
 
 
-def build(name):
-    """The path of the plugin built from passes/NAME.cpp for the version of opt, built if it is older than its source."""
-    version = tool("opt")[1]
-    source, built = ROOT / "passes" / f"{name}.cpp", ROOT / ".build" / f"{name.lower()}-llvm-{version}.so"
-    if not built.exists() or built.stat().st_mtime < source.stat().st_mtime:
-        if (headers := tool("llvm-config")[1]) != version:
-            raise Unusable(f"opt is of LLVM {version}, and llvm-config of {headers}: the passes have to be built for the version that opt has")
-        flags = run(["llvm-config", "--cxxflags"], capture_output=True, text=True, check=True).stdout.split()
-        library(built, ["clang++", "-shared", "-fPIC", "-O2", *flags, source], f"{source} does not build with the headers of LLVM {version}")
-    return built
-
-
-def library(built, command, fails):
-    """Has a compiler write a library. fails: what to say if it cannot."""
-    built.parent.mkdir(exist_ok=True)
-    part = built.with_suffix(f".{os.getpid()}")
-    try:
-        done = run([*command, "-o", part], capture_output=True, text=True)
-        if done.returncode:
-            raise Unusable(f"{fails}:\n{done.stderr[:2000]}")
-        part.replace(built)  # at once, for others that look
-    finally:
-        part.unlink(missing_ok=True)
-
-
-def sinks():
-    """The plugin with the pass deobf-sinks."""
-    return build("Sinks")
+@functools.cache
+def library(source):
+    """The path of the library built from a file in native/. Raises Unusable if there is none, or one that does not fit: what an
+    older one gives would be kept as that of the source that is there now (store.STAGES)."""
+    path, build = (ROOT / ".build" / source).with_suffix(".so"), f"`mise run build` in {ROOT}"
+    if not path.exists():
+        raise Unusable(f"{path} is missing: {build} makes it, or says what that needs")
+    built = BUILT_FROM.search(path.read_bytes())
+    if built is None or built[1].decode() != hashlib.sha256((ROOT / "native" / source).read_bytes()).hexdigest():
+        raise Unusable(f"{path} was built from another version of {source}: {build} makes it anew")
+    if built[2] and (version := built[2].decode()) != tool("opt")[1]:
+        raise Unusable(f"{path} was built for LLVM {version}, and opt is of {tool('opt')[1]}: {build} makes one for that, or says what it needs")
+    return path
 
 
 @functools.cache
@@ -109,5 +96,5 @@ def optimize(ir, outline=True):
     passes = ["-O2", "--vectorize-slp=false", "--vectorize-loops=false"]
     out = opt(passes, ir)
     if outline:
-        out = opt([f"-load-pass-plugin={sinks()}", "-passes=deobf-sinks"], out)
+        out = opt([f"-load-pass-plugin={library(SINKS)}", "-passes=deobf-sinks"], out)
     return out

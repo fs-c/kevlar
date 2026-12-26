@@ -14,7 +14,8 @@ hold for code, commits and tests: read that before you change anything.
 | `cd deobf && mise run test` | a minute |
 | `cd deobf && mise run test:thorough`, `mise run baseline` | minutes |
 
-Without `mise`, from `deobf/`: `.venv/bin/python -m pytest -q -n 8 --dist worksteal tests`. For one test, add
+Without `mise`, from `deobf/`: `cmake -S native -B .build && cmake --build .build`, once and after each change of `deobf/native`,
+then `.venv/bin/python -m pytest -q -n 8 --dist worksteal tests`. For one test, add
 `-k NAME`; for one of KEVLAR's, `-R NAME` to `ctest`.
 
 - A run of KEVLAR on a real driver can go on for ever: always give `--timeout`. The commands of deobf can take many

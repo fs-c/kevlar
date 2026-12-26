@@ -13,6 +13,7 @@ import subprocess
 import sys
 import zlib
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import pytest
 from support import function
@@ -310,8 +311,7 @@ def test_what_was_cut_off_is_not_kept(program, monkeypatch, command, cut):
 def llvm(tmp_path, monkeypatch):
     """Has only the tools in PATH that it is called with, each of a version: ones that say it and do no more."""
     def install(**versions):
-        for cached in plugin.tool, plugin.others, plugin.version:
-            cached.cache_clear()
+        forget()
         shutil.rmtree(tmp_path / "bin", ignore_errors=True)
         (tmp_path / "bin").mkdir()
         for name, version in versions.items():
@@ -320,9 +320,12 @@ def llvm(tmp_path, monkeypatch):
             path.chmod(0o755)
         monkeypatch.setenv("PATH", str(tmp_path / "bin"))
 
+    def forget():
+        for cached in plugin.tool, plugin.others, plugin.version, plugin.library:
+            cached.cache_clear()
+
     yield install
-    for cached in plugin.tool, plugin.others, plugin.version:
-        cached.cache_clear()
+    forget()
 
 
 @pytest.mark.parametrize("command, missing", [("points", "clang"), ("read", "opt"), ("lift --opt", "opt"), ("feedback", "opt"), ("origins", "opt"),
@@ -344,48 +347,105 @@ def test_another_version_of_llvm_is_told_once(llvm, capsys):
     assert "LLVM 21.1.8 is installed" in old and "passes need 22" in old and "LLVM 24.0.0 is installed" in new and "passes" not in new
 
 
-def test_a_pass_is_built_for_the_version_that_loads_it(llvm, tmp_path, monkeypatch, capsys):
-    """An older one stayed after an update of LLVM, which then could not load it, and two processes wrote to one file."""
+@pytest.fixture
+def built(tmp_path, monkeypatch):
+    """A copy of native/ and of what was built of it, where the commands look for it."""
+    shutil.copytree(plugin.ROOT / "native", tmp_path / "native")
+    (tmp_path / ".build").mkdir()
+    for library in (plugin.ROOT / ".build").glob("*.so"):
+        shutil.copy(library, tmp_path / ".build")
     monkeypatch.setattr(plugin, "ROOT", tmp_path)
-    (tmp_path / "passes").mkdir()
-    (tmp_path / "passes" / "Sinks.cpp").write_text("", encoding="utf-8")
-    for version in "23.1.5", "23.2.0":
-        llvm(opt=version, config=version, clangxx=version)
-        (tmp_path / "bin" / "clang++").write_text(f"#!/bin/sh\necho {version}\nfor last; do test \"$before\" = -o && echo {version} > \"$last\"; before=$last; done\n", encoding="utf-8")
-        assert plugin.sinks().read_text(encoding="utf-8") == f"{version}\n" and version in plugin.sinks().name
-    assert len(list((tmp_path / ".build").iterdir())) == 2
-    llvm(opt="24.1.0", config="23.1.5", clangxx="23.1.5")
-    with pytest.raises(cli.Unusable, match="opt is of LLVM 24.1.0, and llvm-config of 23.1.5"):
-        plugin.sinks()
-    llvm(opt="24.1.0", config="24.1.0", clangxx="24.1.0")
-    (tmp_path / "bin" / "clang++").write_text("#!/bin/sh\necho 24.1.0\ntest $# = 1 || { echo 'no such header' >&2; exit 1; }\n", encoding="utf-8")
-    with pytest.raises(cli.Unusable, match="does not build with the headers of LLVM 24.1.0:\nno such header"):
-        plugin.sinks()
+    plugin.library.cache_clear()
+    yield tmp_path
+    plugin.library.cache_clear()
+
+
+@pytest.mark.parametrize("command, source", [("lift --opt", "Sinks.cpp"), ("check-frame", "Sinks.cpp"), ("frame-claims", "Sinks.cpp"), ("origins", "Origins.cpp")])
+def test_a_pass_that_is_not_built(program, built, monkeypatch, capsys, command, source):
+    """The commands that need it say so before they do anything."""
+    p = program(TWO_WAY)
+    p.resolve("f")
+    (library := (built / ".build" / source).with_suffix(".so")).unlink()
+    run = lambda *options: entry.main([*command.split(), *options, str(p.path), str(p.jumps), hex(p.symbols["f"])])
+    with monkeypatch.context() as patched:
+        patched.setattr(lift.Function, "__init__", lambda *_: pytest.fail("it began"))
+        assert run() == cli.BAD_INPUT
+    assert capsys.readouterr().err == f"{library} is missing: `mise run build` in {built} makes it, or says what that needs\n"
+    assert command != "lift --opt" or run("--no-outline") == cli.DONE
+
+
+def test_a_library_that_does_not_fit(built, llvm):
+    version = plugin.tool("opt")[1]
+    assert plugin.library(plugin.SINKS) == built / ".build" / "Sinks.so"
+    llvm(opt="24.1.0")
+    assert plugin.library("termination.c")  # which is for any
+    with pytest.raises(cli.Unusable, match=rf"^\S+Sinks.so was built for LLVM {version}, and opt is of 24.1.0: `mise run build` in \S+ makes one for that, or says what it needs$"):
+        plugin.library(plugin.SINKS)
+    llvm(opt=version)
+    with (built / "native" / "Sinks.cpp").open("a", encoding="utf-8") as file:
+        file.write("// changed\n")
+    with pytest.raises(cli.Unusable, match=r"^\S+Sinks.so was built from another version of Sinks.cpp: `mise run build` in \S+ makes it anew$"):
+        plugin.library(plugin.SINKS)
+    (built / ".build" / "Origins.so").write_bytes(b"")  # that is being written
+    with pytest.raises(cli.Unusable, match="another version of Origins.cpp"):
+        plugin.library(plugin.ORIGINS)
+
+
+@pytest.mark.skipif(shutil.which("cmake") is None, reason="cmake is not in PATH")
+def test_the_build(built, tmp_path):
+    """What it writes is of the source that is there, and of nothing else. Without an LLVM for the passes, there is the rest."""
+    shutil.rmtree(built / ".build")
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "opt").write_text("#!/bin/sh\necho 'LLVM version 21.1.8'\n", encoding="utf-8")
+    (tmp_path / "bin" / "opt").chmod(0o755)
+    environment = {**os.environ, "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}"}
+
+    def build():
+        plugin.library.cache_clear()
+        run = lambda *command: subprocess.run(["cmake", *command], cwd=built, env=environment, capture_output=True, text=True, check=True)
+        said = run("-S", "native", "-B", ".build").stderr
+        run("--build", ".build")
+        return " ".join(said.split())
+
+    said = build()
+    assert "opt is of LLVM 21.1.8, and they need 22 or newer. `lift --opt`, `check-frame`, `frame-claims` and `origins` will not work" in said
+    first = plugin.library("termination.c").stat()
+    assert [path.name for path in (built / ".build").glob("*.so")] == ["termination.so"]
+    build()
+    assert plugin.library("termination.c").stat() == first
+    old = (built / "native" / "termination.c").stat()
+    with (built / "native" / "termination.c").open("a", encoding="utf-8") as file:
+        file.write("/* changed */\n")
+    os.utime(built / "native" / "termination.c", (old.st_atime, old.st_mtime))  # as that of a copy
+    build()
+    assert plugin.library("termination.c").stat() != first
 
 
 def python(code, **environment):
     """What another process says of it: (exit code, stdout, stderr)."""
-    done = subprocess.run([sys.executable, "-c", code], cwd=plugin.ROOT, env={**os.environ, "PYTHONPATH": str(plugin.ROOT), **environment}, capture_output=True, text=True)
+    at = Path(plugin.__file__).parent.parent
+    done = subprocess.run([sys.executable, "-c", code], cwd=at, env={**os.environ, "PYTHONPATH": str(at), **environment}, capture_output=True, text=True)
     return done.returncode, done.stdout, done.stderr
 
 
-def test_the_limit_of_the_solver_is_built_once(tmp_path):
-    """Without it the solver would go by the clock on the wall, so that there is no other way. Commands without a solver go on."""
-    (tmp_path / "bin").mkdir()
-    run = "import pathlib, sys\nfrom deobf import __main__, plugin\nplugin.ROOT = pathlib.Path({!r})\nsys.exit(__main__.main({!r}.split()))"
-    without = {"PATH": str(tmp_path / "bin")}
-    code, _, said = python(run.format(str(tmp_path), "resolve --help"), **without)
-    assert code == cli.BAD_INPUT and said == "clang is not in PATH: this needs the tools of LLVM 23\n"
-    assert python(run.format(str(tmp_path), "check-jumps --help"), **without)[0] == cli.DONE and not list((tmp_path / ".build").iterdir())
-    clang = tmp_path / "bin" / "clang"
-    clang.write_text("#!/bin/sh\necho 23.1.5\ntest $# = 1 || { echo 'no such header' >&2; exit 1; }\n", encoding="utf-8")
-    clang.chmod(0o755)
-    code, _, said = python(run.format(str(tmp_path), "resolve --help"), **without)
-    assert code == cli.BAD_INPUT and "termination.c does not build:\nno such header" in said and not list((tmp_path / ".build").iterdir())
-    with ThreadPoolExecutor(4) as several:  # at once
-        assert {code for code, *_ in several.map(python, [run.format(str(tmp_path), "resolve --help")] * 4)} == {cli.DONE}
-    assert len(list((tmp_path / ".build").iterdir())) == 1
-    assert python(run.format(str(tmp_path), "resolve --help"), **without)[0] == cli.DONE
+def test_no_command_builds_anything(program, built):
+    """Not when it is imported either, and several at once only load what is there. A compiler that is started fails."""
+    p = program(TWO_WAY)
+    (built / "bin").mkdir()
+    for name in "clang", "clang++", "cc", "c++", "gcc", "g++", "cmake", "make", "ninja", "llvm-config":
+        (built / "bin" / name).write_text(f"#!/bin/sh\necho > {built}/started\nexit 1\n", encoding="utf-8")
+        (built / "bin" / name).chmod(0o755)
+    (built / "bin" / "opt").symlink_to(plugin.tool("opt")[0])
+    run = lambda command: python(f"import pathlib, sys\nfrom deobf import __main__, plugin\nplugin.ROOT = pathlib.Path({str(built)!r})\nsys.exit(__main__.main({command!r}.split()))", PATH=str(built / "bin"))
+    files = lambda: {path: path.stat().st_mtime_ns for path in (built / ".build").iterdir()}
+    before, given = files(), f"{p.path} {p.directory}/f.json {p.symbols['f']:x}"
+    with ThreadPoolExecutor(4) as several:
+        assert [code for code, *_ in several.map(run, [f"resolve -o {p.directory}/{name}.json {p.path} {p.symbols['f']:x}" for name in "fghi"])] == [cli.DONE] * 4
+        assert [code for code, *_ in several.map(run, [f"{command} {given}" for command in ("lift --opt", "origins", "read")])] == [cli.DONE] * 3
+    (built / ".build" / "termination.so").unlink()
+    assert run("resolve --help")[::2] == (cli.BAD_INPUT, f"{built}/.build/termination.so is missing: `mise run build` in {built} makes it, or says what that needs\n")
+    assert [run(command)[0] for command in ("--help", "check-jumps --help", "cache")] == [cli.DONE] * 3
+    assert files() == {path: at for path, at in before.items() if path.name != "termination.so"} and not (built / "started").exists()
 
 
 def test_triton_is_only_taken_from_the_solver():

@@ -40,8 +40,8 @@ cmake --build build
 build/kevlar --help
 ```
 
-deobf needs LLVM, and [mise](https://mise.jdx.dev), which installs Python and the packages:
-[`deobf/README.md`](deobf/README.md) has the details.
+deobf needs LLVM, a C and C++ compiler, and [mise](https://mise.jdx.dev), which installs Python and the packages. `setup`
+also builds the little that deobf has in C and C++: [`deobf/README.md`](deobf/README.md) has the details.
 
 ```sh
 cd deobf

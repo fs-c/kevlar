@@ -7,21 +7,23 @@ function to LLVM IR along the jumps, and `check-lift` checks that the lifted cod
 the driver's code does; `check-frame` checks the stack frame that `lift` gives the function.
 `read` writes a function as C-like code for reading, which is not proved to be the same.
 
-The commands but `check-jumps` need packages, which `mise.toml` installs into `.venv` here, apart
-from what the project needs; `check-jumps` only needs Python. They also need the `clang` of LLVM 23, the version that
-deobf was tried with (it warns of others), in `PATH`: once, to build `termination.c` into `.build/`, which limits the
-solver. These need more of it:
+`check-jumps` and `cache` only need Python. The other commands need packages, which `mise run setup` installs into `.venv` here,
+apart from what the project needs, and a library that limits the solver, which it builds from `native/`: that takes a C
+compiler, `make` and CMake, which mise installs. No command builds anything of deobf itself. After an update of deobf or of
+LLVM, `mise run build` does that; a command says so if it has to.
+
+These commands also run tools of LLVM, which have to be in `PATH`. deobf was tried with version 23, and warns of others:
 
 | Command                                                      | What it runs                                       |
 | ------------------------------------------------------------ | -------------------------------------------------- |
-| `points`, `resolve --presume`                                | `clang` each time                                  |
+| `points`, `resolve --presume`                                | `clang`                                            |
 | `read`                                                       | `opt`, and `clang` for some functions              |
 | `feedback`, but for `--rounds 0`                             | `opt`, and with `--read` also `clang`              |
 | `lift --opt`, `lift --trusted`, `origins`                    | `opt`                                              |
 | `check-read`, `check-lift`, `check-frame`, `frame-claims`    | `opt`, `clang`, `ld.lld` and `llvm-nm`             |
 
-`lift --opt`, `check-frame`, `frame-claims` and `origins` have passes of their own, in `passes/`, which are built when first
-used, with `clang++`, `llvm-config` and LLVM's headers (22 or newer):
+`lift --opt`, `check-frame`, `frame-claims` and `origins` also need passes for that `opt`, which `mise run build` makes if it finds
+a C++ compiler and the headers of the same LLVM, 22 or newer. It says so if it does not, and builds the rest.
 
 ```sh
 cd deobf
@@ -45,7 +47,7 @@ usage. The other modules are what the commands share:
 | `predicates`   | conditions as expression DAGs: conjuncts, solving affine steps, C for them    |
 | `abi`          | what says that a function follows the calling convention, for `lift --trusted` |
 | `summaries`    | proving what a callee keeps: rsp, gs, DF, registers, the caller's stack       |
-| `plugin`       | building and running the LLVM passes in `passes/`                             |
+| `plugin`       | LLVM's tools, and the libraries built from `native/`                          |
 | `origins`      | where the conditions of presumed branches come from                           |
 | `locals`       | the stack as local variables, for `read`                                      |
 | `linear`       | sums and comparisons in place of arithmetic that hides them, for `read`       |
@@ -635,7 +637,7 @@ jumps, which it found to go nowhere, brings new ones to light.
 ## origins
 
 Where the condition of each presumed branch comes from: lifts the function, runs `-O2`, and
-then the LLVM pass `deobf-origins` (`passes/Origins.cpp`), which follows the condition back
+then the LLVM pass `deobf-origins` (`native/Origins.cpp`), which follows the condition back
 through values, phis and memory (with MemorySSA and alias analysis: a load reads every store
 that may write there and what was there before) to what the function does not compute itself.
 
@@ -723,8 +725,7 @@ The condition of each branch is computed by a function of its own, `i1 @cond_LEA
 takes the values it reads and touches nothing else, so that a decompiler shows it as one call.
 Conditions that compute the same thing from their arguments share one function.
 
-After `-O2`, `--opt` runs `deobf-sinks`, an LLVM pass in `passes/Sinks.cpp` that `lift` builds
-into `.build/` with `clang++` and `llvm-config` the first time. Most junk that is left only
+After `-O2`, `--opt` runs `deobf-sinks`, an LLVM pass in `native/Sinks.cpp`. Most junk that is left only
 feeds a sink: the registers stored to the state at calls and returns, or a branch's condition.
 Whatever has no side effect, cannot trap, reads no memory and is used only by such sinks moves
 into a function of its own: the stores in a row become `call @regs_BLOCK_N(ptr %state, ...)`,

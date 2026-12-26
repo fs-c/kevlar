@@ -157,7 +157,7 @@ def main(argv=None):
     except (OSError, ValueError, pefile.PEFormatError) as error:
         print(error, file=sys.stderr)
         return cli.BAD_INPUT
-    plugin.need(*TOOLS)
+    plugin.need(*TOOLS, plugin.SINKS)
     function = lift.Function(image, resolver, jumps, args.rva)
     if claims:
         function.frame_claims = claims

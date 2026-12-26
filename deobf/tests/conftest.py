@@ -22,6 +22,17 @@ def pytest_configure(config):
     config.addinivalue_line("markers", "thorough: takes long, and reaches next to nothing that the others do not")
 
 
+def pytest_sessionstart():
+    """Says once what each file would else fail with. An older deobf, in $DEOBF_CODE, builds what it needs itself."""
+    from deobf import cli, plugin
+
+    if hasattr(plugin, "BUILT_FROM"):
+        try:
+            plugin.library("termination.c")
+        except cli.Unusable as error:
+            pytest.exit(str(error), cli.BAD_INPUT)
+
+
 def pytest_collection_modifyitems(config, items):
     if config.getoption("--thorough") or any("::" in argument for argument in config.args):
         return

@@ -4,6 +4,8 @@
 #include <stdint.h>
 #include <time.h>
 
+const char solver_built_from[] = BUILT_FROM; /* for plugin.py */
+
 static void (*set_callback)(void *, int32_t (*)(void *), void *);
 static _Thread_local int64_t end;
 static int taken;

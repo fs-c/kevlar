@@ -69,7 +69,7 @@ def main(argv=None):
     except (OSError, ValueError, pefile.PEFormatError) as error:
         print(error, file=sys.stderr)
         return cli.BAD_INPUT
-    plugin.need(*TOOLS)
+    plugin.need(*TOOLS, plugin.SINKS)
     out = None
     for _ in range(ROUNDS):
         known = out

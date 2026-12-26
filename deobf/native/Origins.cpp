@@ -312,7 +312,7 @@ struct Origins : PassInfoMixin<Origins> {
 }  // namespace
 
 extern "C" LLVM_ATTRIBUTE_WEAK PassPluginLibraryInfo llvmGetPassPluginInfo() {
-  return {LLVM_PLUGIN_API_VERSION, "deobf-origins", "1", [](PassBuilder &PB) {
+  return {LLVM_PLUGIN_API_VERSION, "deobf-origins", BUILT_FROM, [](PassBuilder &PB) {
             PB.registerPipelineParsingCallback([](StringRef name, ModulePassManager &MPM, ArrayRef<PassBuilder::PipelineElement>) {
               if (name != "deobf-origins")
                 return false;
