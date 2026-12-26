@@ -1,12 +1,15 @@
 """Imports: which slots deobf takes for them, and what unpack.py finds for a program that
 resolves its own."""
 
+import re
 import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 from support import function
 
+from deobf import cli, origins, read, resolve
 from deobf.image import Image
 
 UNPACK = Path(__file__).resolve().parents[1] / "unpack.py"
@@ -40,6 +43,32 @@ def test_names_of_imports_are_read(program):
     assert "KERNEL32.DLL!Sleep (import)" in out
     out = subprocess.run([sys.executable, "-m", "deobf", "lift", p.path, p.jumps, hex(p.symbols["f"])], cwd=UNPACK.parent, capture_output=True, text=True).stdout
     assert any("@call_indirect(" in line and line.endswith("; KERNEL32.DLL!Sleep") for line in out.splitlines()), out
+
+
+def test_imports_without_names_are_told(program, capsys):
+    """With an empty file, calls lost their names without a word."""
+    p = program(function("f", "call qword ptr [rip + slot]\n ret") + SLOTS)
+    path, slot = Path(f"{p.path}.pointers.tsv"), p.symbols["slot"]
+    assert capsys.readouterr().err == f"2 import slots, 0 have names: {path} is missing (unpack.py writes such a file)\n"
+    for text, said in ("", "is empty"), (f"{slot + 0x100000:#x}\tNTDLL.DLL!NtClose\n", "names none of them"):
+        path.write_text(text, encoding="utf-8")
+        Image(str(p.path)), Image(str(p.path))
+        assert capsys.readouterr().err == f"2 import slots, 0 have names: {path} {said}\n"
+    path.write_text(f"# from a run\n{slot:#x}\tNTDLL.DLL!NtClose\n", encoding="utf-8")
+    assert Image(str(p.path)).imports[slot] == "NTDLL.DLL!NtClose" and not capsys.readouterr().err
+
+
+@pytest.mark.parametrize("line", ["0x1000 NTDLL.DLL!NtClose", "NTDLL.DLL!NtClose\t0x1000", "0x1000\t", "0x1000"])
+def test_a_line_that_names_nothing_is_an_error(program, capsys, line):
+    p = program(function("f", "ret"))
+    names, wrong = p.directory / "names.tsv", ", line 3 is not "
+    names.write_text(f"# names\n0x2000\tg\tHANDLE h\n{line}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=re.escape(f"{names}{wrong}")):
+        read.load_names([names])
+    path = Path(f"{p.path}.pointers.tsv")
+    names.rename(path)
+    for command in (resolve, ["--quiet", str(p.path), "0x1000"]), (origins, [str(p.path), str(p.path), "0x1000"]):
+        assert command[0].main(command[1]) == cli.BAD_INPUT and f"{path}{wrong}" in capsys.readouterr().err
 
 
 # Finds NtProtectVirtualMemory in ntdll and its number, as the functions of system calls lie in
@@ -150,3 +179,4 @@ def test_program_that_resolves_its_imports(program, tmp_path):
     assert done.returncode == 1 and "interrupt 0x29" in done.stderr
     done = run()
     assert done.returncode == 0 and f"starts at {p.symbols['main']:#x}; 0 pointers" in done.stdout
+    assert "out.exe.pointers.tsv is empty" in done.stderr and "--until" in done.stderr

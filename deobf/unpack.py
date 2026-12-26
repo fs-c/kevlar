@@ -20,7 +20,7 @@ sections lie in the file where they lie in memory, at the image base of PROGRAM,
 point where the stub jumped to. FILE.pointers.tsv lists the values in it that point to imported
 functions: RVA, module and function. Where most of them lie in a row, that is the import
 address table that the headers of FILE name. A stub may leave the imports to the program (a
-protector under the packer resolves its own, for one): then there are no pointers, and the
+protector under the packer resolves its own, for one): then there are no pointers, which it says, and the
 import slots hold what the program had there.
 
 For a program that resolves its own imports, --until RVA goes on from there to an instruction of
@@ -422,6 +422,9 @@ def main():
     args.output.write_bytes(image)
     Path(f"{args.output}.pointers.tsv").write_text("".join(f"{rva:#x}\t{module}!{name}\n" for rva, module, name in pointers), encoding="utf-8")
     print(f"the program starts at {stub.reached:#x}; {len(pointers)} pointers to imported functions; {time.time() - started:.0f}s")
+    if not pointers:
+        why = "the stub left the imports to the program, and --until RVA goes on to where that has resolved them" if args.until is None else f"the program had no address of a function anywhere when it came to {args.until:#x}"
+        print(f"{args.output}.pointers.tsv is empty, so that calls of imports will have no names: {why}", file=sys.stderr)
     return 0
 
 

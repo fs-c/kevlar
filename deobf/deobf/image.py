@@ -1,6 +1,7 @@
 """The program's image and its instructions."""
 
 import functools
+import multiprocessing
 import re
 import struct
 import sys
@@ -14,6 +15,18 @@ from capstone import x86_const as cx
 def byte_range(address, size):
     """The addresses of the bytes of an access, which wrap around like the processor's."""
     return [(address + offset) & 0xFFFFFFFFFFFFFFFF for offset in range(size)]
+
+
+def names_in(path, form):
+    """[(RVA, NAME, the other fields)] of the lines of a file of names. form: what a line is, to say so of one that is not."""
+    out = []
+    for number, line in enumerate(Path(path).read_text(encoding="utf-8").splitlines(), 1):
+        if line.strip() and not line.startswith("#"):
+            rva, *fields = line.split("\t")
+            if not re.fullmatch(r"\s*(0[xX])?[0-9a-fA-F]+\s*", rva) or not fields or not fields[0].strip():
+                raise ValueError(f"{path}, line {number} is not {form}, with tabs between them: {line}")
+            out.append((int(rva, 16), fields[0].strip(), fields[1:]))
+    return out
 
 
 class Insn:
@@ -39,6 +52,8 @@ STACK_PROBE = (
 
 
 class Image:
+    said = set()  # the programs that something was said of
+
     def __init__(self, path):
         pe = pefile.PE(path, fast_load=True)
         if pe.FILE_HEADER.Machine != pefile.MACHINE_TYPE["IMAGE_FILE_MACHINE_AMD64"]:
@@ -76,11 +91,10 @@ class Image:
             for entry in module.imports:
                 name = entry.name.decode("latin1") if entry.name else f"#{entry.ordinal}"
                 found[entry.address - self.base] = f"{module.dll.decode('latin1')}!{name}"
-        if pointers.exists():
-            for line in pointers.read_text(encoding="utf-8").splitlines():
-                rva, name = line.split("\t")
-                if self.is_constant(int(rva, 16)):
-                    found[int(rva, 16)] = name
+        listed = names_in(pointers, "RVA, MODULE!NAME") if pointers.exists() else []
+        for rva, name, _ in listed:
+            if self.is_constant(rva):
+                found[rva] = name
         quad = lambda rva: struct.unpack_from("<Q", self.data, rva)[0] if 0 <= rva <= len(self.data) - 8 else 0
         unresolved = lambda rva: 0 < (value := quad(rva)) < len(self.data) and self.is_constant(value) and not self.flags(value - self.base)
         for low, high, flags in self.sections:
@@ -96,7 +110,17 @@ class Image:
                 while unresolved(first) and self.is_constant(first):
                     found.setdefault(first)
                     first += 8
+        slots = [name for slot, name in found.items() if name or quad(slot)]
+        if None in slots and not (listed and any(slots)) or pointers.exists() and not slots:
+            why = "names none of them" if listed else "is empty" if pointers.exists() else "is missing (unpack.py writes such a file)"
+            self.say(f"{len(slots)} import slots, {len(slots) - slots.count(None)} have names: {pointers} {why}")
         return found
+
+    def say(self, text):
+        """To the user, once: not from each of the processes, nor each time that a command runs another one."""
+        if text not in self.said and multiprocessing.parent_process() is None:
+            self.said.add(text)
+            print(text, file=sys.stderr)
 
     def import_of(self, insn):
         """The name of the import that a call or jump loads its target from, or None."""

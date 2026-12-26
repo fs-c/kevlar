@@ -24,7 +24,7 @@ import pefile
 from capstone import x86_const as cx
 
 from . import abi, adders, analysis, calls, cli, constants, guesses, junk, kept, large, lifetimes, lift, linear, locals, loops, merged, mixed, parts, plugin, points, prototypes, proved, resolve, sets, show, structs, tables
-from .image import Image, direct_target
+from .image import Image, direct_target, names_in
 from .remembered import Remembered
 from .resolver import Block
 from .semantics import CALLEE_SAVED, FLAGS, GENERAL, IMPORTS
@@ -723,12 +723,10 @@ def load_names(paths):
     of a global is such as `DRIVER_OBJECT *`, that of a function is that of its parameters."""
     out, types = {}, {}
     for path in paths:
-        for line in Path(path).read_text(encoding="utf-8").splitlines():
-            if line.strip() and not line.startswith("#"):
-                rva, name, *more = line.split("\t")
-                out[int(rva, 16)] = name
-                if more and more[0].strip():
-                    types[int(rva, 16)] = more[0].strip()
+        for rva, name, more in names_in(path, "0xRVA, NAME and maybe TYPE"):
+            out[rva] = name
+            if more and more[0].strip():
+                types[rva] = more[0].strip()
     return out, types
 
 
