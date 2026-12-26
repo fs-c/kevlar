@@ -8,6 +8,8 @@ import pytest
 from support import function
 
 from deobf import analysis, check_jumps, feedback, kept, linear, trace
+from deobf.resolver import MAX_CHAIN, MAX_ROUNDS, PATIENT_TIMEOUT, Clock, Resolver
+from deobf.semantics import Machine
 
 HIDDEN = """sub rsp, 0x28
  lea rax, [rip + back]
@@ -228,6 +230,111 @@ def test_a_proof_holds_for_the_ways_in_that_were_known(program, capsys):
     feedback.main(["--ran", str(run), "--rounds", "0", "-o", str(out), str(p.path), str(path), hex(p.symbols["f"])])
     assert json.loads(out.read_text())["jumps"][last] == {"targets": [one, two], "status": "partial"}
     assert "is proven not to" not in capsys.readouterr().out
+
+
+def ran(p, targets):
+    """A file of trace that says where jumps went: {label: labels}."""
+    path = p.directory / "ran.json"
+    went = {hex(p.symbols[site]): {hex(p.symbols[to]): 1 for to in tos} for site, tos in targets.items()}
+    path.write_text(json.dumps({"kind": "deobf trace", "targets": went, "returned": {}, "functions": {}, "sides": {}}))
+    return path
+
+
+def test_a_run_is_followed_before_facts_are_found(program, monkeypatch):
+    """Finding what is known in each block takes minutes for thousands of blocks, so not after each jump that a run shows."""
+    steps = 6
+    p = program(function("f", "\n".join(f"s{n}: mov rax, [rcx + {8 * n}]\n add rax, [rdx]\nj{n}: jmp rax" for n in range(steps)) + f"\ns{steps}: xor eax, eax\n lea r8, [rip + one]\nlast: jmp r8\none: ret"))
+    p.resolve("f")
+    path, out, times, whole = p.directory / "f.json", p.directory / "out.json", [], Resolver.find_facts
+    monkeypatch.setattr(Resolver, "find_facts", lambda self: (times.append(len(self.blocks)), whole(self))[1])
+    run = ran(p, {f"j{n}": [f"s{n + 1}"] for n in range(steps)})
+    feedback.main(["--ran", str(run), "--rounds", "0", "-o", str(out), str(p.path), str(path), hex(p.symbols["f"])])
+    data = json.loads(out.read_text())
+    assert [data["jumps"][hex(p.symbols[f"j{n}"])] for n in range(steps)] == [{"targets": [p.symbols[f"s{n + 1}"]], "status": "partial"} for n in range(steps)]
+    assert data["jumps"][hex(p.symbols["last"])] == {"targets": [p.symbols["one"]], "status": "proven"}
+    assert times and min(times) > steps, times
+
+
+def test_facts_are_kept_as_long_as_they_show_new_code(program, monkeypatch):
+    """Each step has a jump that only the Facts show the target of, and behind it is the next: that is more often than the rounds
+    after which it is taken that the Facts do not settle."""
+    steps = MAX_ROUNDS + 4
+    away = lambda n: "".join(f"b{n}_{k}: test r9d, r9d\n je b{n}_{k + 1}\n inc r10\n" for k in range(MAX_CHAIN + 1)) + f"b{n}_{MAX_CHAIN + 1}: "
+    code = "".join(f"s{n}: lea r11, [rip + s{n + 1}]\n{away(n)}\nlast{n}: jmp r11\n" for n in range(steps))
+    p = program(function("f", "mov rax, [rcx]\n add rax, [rdx]\nsite: jmp rax\none: jmp s0\n" + code + f"s{steps}: ret"))
+    p.resolve("f")
+    path, out, forgot = p.directory / "f.json", p.directory / "out.json", []
+    monkeypatch.setattr(Resolver, "forget_facts", lambda self, pending: forgot.append(len(self.blocks)))
+    feedback.main(["--ran", str(ran(p, {"site": ["one"]})), "--rounds", "0", "-o", str(out), str(p.path), str(path), hex(p.symbols["f"])])
+    data = json.loads(out.read_text())
+    assert [data["jumps"].get(hex(p.symbols[f"last{n}"])) for n in range(steps)] == [{"targets": [p.symbols[f"s{n + 1}"]], "status": "proven"} for n in range(steps)]
+    assert not forgot
+
+
+@pytest.mark.parametrize("jobs, went, wanted", [(1, "one", "proven"), (2, "one", "proven"), (1, "three", "partial")])
+def test_the_side_that_no_run_took_is_found(program, monkeypatch, jobs, went, wanted):
+    """The solver needs longer for the jump at site than it gets while the runs are followed. Not where the run went elsewhere than it says."""
+    targets = Machine.targets
+
+    def slow(machine, node):
+        found, status = targets(machine, node)
+        return (found, "solver gave up") if status == "proven" and len(found) == 2 and machine.timeout <= PATIENT_TIMEOUT else (found, status)
+
+    monkeypatch.setattr(Machine, "targets", slow)
+    monkeypatch.setattr(Machine, "few_targets", lambda machine, node: None)
+    p = program(function("f", "mov rax, [rcx]\n add rax, [rdx]\nopen: jmp rax\nstart: lea rax, [rip + one]\n lea rdx, [rip + two]\n test r9, r9\n cmovne rax, rdx\nsite: jmp rax\n"
+                         "one: mov eax, 1\n ret\ntwo: mov rbx, [rcx + 8]\n mov eax, 2\n ret\nthree: mov eax, 3\n ret"))
+    p.resolve("f")
+    path, out = p.directory / "f.json", p.directory / "out.json"
+    feedback.main(["--ran", str(ran(p, {"open": ["start"], "site": [went]})), "--rounds", "0", "--jobs", str(jobs), "-o", str(out), str(p.path), str(path), hex(p.symbols["f"])])
+    data = json.loads(out.read_text())
+    assert data["jumps"][hex(p.symbols["site"])] == {"targets": sorted(p.symbols[t] for t in (["one", "two"] if wanted == "proven" else [went])), "status": wanted}
+    assert any(block[0] == p.symbols["two"] for block in data["analysis"]["blocks"]) == (wanted == "proven")
+
+
+def test_what_was_found_until_the_time_ran_out_is_kept(program, monkeypatch, capsys):
+    """Of the jumps that no path of BRIEF blocks proves, the first is looked at in time."""
+    whole, targets, tries = Resolver.in_full, Machine.targets, []
+
+    def slow(machine, node):
+        found, status = targets(machine, node)
+        return (found, "solver gave up") if status == "proven" and len(found) == 2 and machine.timeout <= PATIENT_TIMEOUT else (found, status)
+
+    def in_full(resolver, point):
+        tries.append(point)
+        if len(tries) == 3:  # open is the first
+            resolver.clock = Clock(1e-9)
+        return whole(resolver, point)
+
+    monkeypatch.setattr(Machine, "targets", slow)
+    monkeypatch.setattr(Machine, "few_targets", lambda machine, node: None)
+    monkeypatch.setattr(Resolver, "in_full", in_full)
+    step = "s{0}: lea rax, [rip + s{1}]\n lea rdx, [rip + other{0}]\n test r1{0}, r1{0}\n cmovne rax, rdx\nj{0}: jmp rax\nother{0}: mov eax, {0}\n ret\n"
+    p = program(function("f", "mov rax, [rcx]\n add rax, [rdx]\nopen: jmp rax\n" + step.format(1, 2) + step.format(2, 3) + "s3: ret"))
+    p.resolve("f")
+    path, out = p.directory / "f.json", p.directory / "out.json"
+    feedback.main(["--ran", str(ran(p, {"open": ["s1"], "j1": ["s2"], "j2": ["s3"]})), "--rounds", "0", "-o", str(out), str(p.path), str(path), hex(p.symbols["f"])])
+    jumps = json.loads(out.read_text())["jumps"]
+    assert jumps[hex(p.symbols["j1"])] == {"targets": sorted([p.symbols["s2"], p.symbols["other1"]]), "status": "proven"}
+    assert jumps[hex(p.symbols["j2"])] == {"targets": [p.symbols["s3"]], "status": "partial"}
+    assert "1 jumps went to one place in all runs, and were not looked at for others" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("holds", [False, True], ids=["one of an older file", "one that holds"])
+def test_a_proof_that_a_run_contradicts_is_looked_at_again(program, capsys, holds):
+    """A file of a resolve that was stopped can have a proof that nothing shows any more. One that
+    holds stays: the run was of another function that uses the same code."""
+    p = program(function("f", ("lea rax, [rip + one]\n" if holds else "mov rax, [rcx]\n add rax, [rdx]\n") + "site: " + READ.partition("add rax, [rdx]\n")[2]))
+    p.resolve("f")
+    path, out, site, one, two = p.directory / "f.json", p.directory / "out.json", hex(p.symbols["site"]), p.symbols["one"], p.symbols["two"]
+    data = json.loads(path.read_text())
+    data["jumps"][site] = {"targets": [one], "status": "proven"}
+    data["analysis"]["results"] = [[point, [[one], "proven"]] for point, _ in data["analysis"]["results"]]
+    path.write_text(json.dumps(data))
+    feedback.main(["--ran", str(ran(p, {"site": ["one", "two"]})), "--rounds", "0", "-o", str(out), str(p.path), str(path), hex(p.symbols["f"])])
+    printed = capsys.readouterr().out
+    assert json.loads(out.read_text())["jumps"][site] == ({"targets": [one], "status": "proven"} if holds else {"targets": [one, two], "status": "partial"})
+    assert ("is proven not to" in printed) == holds and ("not by what is known now" in printed) != holds
 
 
 def test_a_run_of_a_program_shows_targets(program, capsys):

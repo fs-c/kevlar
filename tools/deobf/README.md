@@ -530,7 +530,14 @@ of a driver or a program with `--record`, before anything is lifted. Where a jum
 the jumps behind it that the run went through, too; a jump into the kernel after which that came back to
 the function is a call. For a function that `resolve` does not get into, as its first jumps depend on
 something that it does not know, that is the quickest way to more of it. The jumps stay `partial`: a run
-says where one went, not that it goes nowhere else. What contradicts a proof is printed.
+says where one went, not that it goes nowhere else. What contradicts a proof is looked at again: it is
+open if nothing shows it any more, as in a file of a `resolve` that was stopped, and else printed.
+All that the run went through is followed first, with one short try for each jump, and only then does `resolve` look
+at what is known in the blocks, once: for thousands of blocks that takes minutes, and `--stop-after` should leave time for it.
+A jump that ran is tried along two blocks at most until then. In the end those that went to only one place in all runs are
+tried in full, in `--jobs` processes, as the others are ways that no run took, and what is found there is followed, too. For 366
+such jumps of 5,849 blocks, that took 23 minutes with 8 processes on a busy machine, and showed 122 more targets; for a function
+of 86 blocks it is less than a minute. Where `--stop-after` ends it, what was found until then is kept.
 
 ```sh
 kevlar --config scenario.conf --record "0x958c 0xffffff0" --out run driver.sys  # to its end: nothing is at 0xffffff0

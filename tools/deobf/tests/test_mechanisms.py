@@ -1,6 +1,7 @@
 """One small function for each thing that deobf has to get right. Mark one that it
 gets wrong with wrong(WHY): that is strict, so that fixing it says so here."""
 
+import collections
 import json
 
 import pefile
@@ -733,3 +734,19 @@ def test_work_counts_that_of_processes_it_waited_for():
     before = worked()
     subprocess.run([sys.executable, "-c", "import time\nwhile time.process_time() < 0.3: pass"], check=True)
     assert worked() - before >= 0.25
+
+
+def test_a_block_is_looked_at_once_the_ways_into_it_are(program, monkeypatch):
+    """Otherwise each block behind a long and a short way is looked at for both, and what follows, too."""
+    steps = 8
+    code = "\n".join(f"test ecx, {1 << n}\n je m{n}\n mov r{8 + n % 3}d, {n}\n test edx, {1 << n}\n je m{n}\n mov r{8 + n % 3}d, {n + 9}\nm{n}: mov eax, {n}" for n in range(steps))
+    p, looks = program(function("f", code + "\nhead: dec rcx\n jne head\n ret")), collections.Counter()
+    whole = Resolver.facts_after
+    resolver = Resolver(p.image, 500)
+    resolver.explore([p.symbols["f"]])
+    monkeypatch.setattr(Resolver, "facts_after", lambda self, leader: (looks.update([leader]), whole(self, leader))[1])
+    resolver.find_facts()
+    head = p.symbols["head"]
+    assert set(looks) == set(resolver.blocks) and max(n for leader, n in looks.items() if leader != head) == 1, looks
+    order = resolver.in_order(resolver.reached)
+    assert all(order[a] < order[b] for a in resolver.blocks for b in resolver.successors(a) if a != b)

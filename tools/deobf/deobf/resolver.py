@@ -2,6 +2,7 @@
 
 import collections
 import contextlib
+import heapq
 import multiprocessing
 import os
 import sys
@@ -19,12 +20,14 @@ DONE = ("proven", "import", "pointer")
 MAX_BLOCK = 20000  # instructions, but for direct jumps: the entry of a program can be a chain of 65536. Hashes in a row take some thousand
 MAX_INLINE = 60
 MAX_CHAIN = 6
+BRIEF = 2  # the same of a jump of which a run showed where it goes: hardly any needs more, and those that no path proves take the longest
 MAX_PASSES = 256  # passes of a loop that induct() unrolls before it can leave
 MAX_SOLVED = 72  # passes that run_loop() asks the solver about: a mask or a carry is gone after 64
 MAX_SOLVED_AGAIN = 16  # the same, for a loop that went round more often once: it counts
 MAX_ROUNDS = 8  # of finding Facts and looking again with them
 HOME = 0x28  # from rsp at the entry to the arguments on the stack
 PATIENT_TIMEOUT = 5000  # ms, to show that a jump has no more targets than those found
+LAST_TIMEOUT = 20000  # ms, for the same where a run showed only one target: on a busy machine, PATIENT_TIMEOUT is too short for some, and this is done once
 MAX_PATIENT = 4  # ways into a block that get as long
 EXACT_TIMEOUT = 10000  # ms, for each side of a branch with exact products
 
@@ -110,6 +113,11 @@ class Resolver:
         self.given_up = set()  # those callees: taken to follow the calling convention, as unknown ones are
         self.out_of_time = False  # whether it did
         self.partial = {}  # leader of a block whose jump resolve() cannot settle: the targets known (settle_partly)
+        self.went = {}  # site of a jump: where it went in runs (feedback), which resolve() takes if it cannot settle it
+        self.patient_timeout = PATIENT_TIMEOUT
+        self.tried = {}  # point of a jump that ran: (the Facts that try_in_full() tried it with, what that proved or None)
+        self.only_follow = False  # whether explore() only follows the code: without Facts, and with short tries of what is hard
+        self.new_code = False  # whether explore() stopped as the Facts led to new code, for the runs to be followed there first
         self.settled_with = {}  # point: the Facts that settle used last, None where no entry reached it
         self.ran = {}  # what run() depends on: what it gave
         self.hints = {}  # the same: what else can settle it, "time" (patiently) or a "table" (from_table)
@@ -509,7 +517,7 @@ class Resolver:
                     return None
                 for key, path in hard:
                     if key not in self.patient:
-                        machine, node = self.run_once(path, "none", timeout=PATIENT_TIMEOUT)
+                        machine, node = self.run_once(path, "none", timeout=self.patient_timeout)
                         self.patient[key] = machine.targets(node)
                     targets, status = self.patient[key]
                     if status != "proven":
@@ -682,6 +690,11 @@ class Resolver:
         """Targets of a point, with paths of up to longest blocks if one block is not enough."""
         leader, index = point
         index = index if self.block(leader).insns[index].mnemonic == "call" else None
+        went = self.went.get(self.block(leader).site, ()) if index is None and self.block(leader).kind == "jump" and (longest > 1 or self.only_follow) else ()
+        if went and (tried := self.tried.get(point)) and tried[1] and tried[0] == self.facts.get(leader):
+            return tried[1], "proven"
+        if (went or self.only_follow) and self.results.get(point, (None, None))[1] != "proven":  # a proof is not given up for being too long
+            longest = min(longest, 1 if went and self.only_follow else BRIEF)
         status = None
         for length in range(1, longest + 1):
             paths = self.paths(leader, length)
@@ -699,6 +712,8 @@ class Resolver:
             return [], "pointer"
         if index is None and (listed := self.from_table(leader, longest)) is not None:
             return listed, "proven"
+        if went:
+            self.partial[leader] = sorted({*went, *self.partial.get(leader, ())})
         if index is None and leader in self.partial:
             return self.partial[leader], "partial"
         if index is None:
@@ -1036,7 +1051,7 @@ class Resolver:
         self.entries.update(entries)
         for entry in entries:
             self.add(None, entry)
-        pending, rounds = {point for point, (_, status) in self.results.items() if status == LATE}, 0
+        pending, rounds, self.new_code = {point for point, (_, status) in self.results.items() if status == LATE}, 0, False
         self.following = Clock(self.patience, work=True)
         while True:
             while self.queue and not (self.limit and len(self.blocks) >= self.limit):
@@ -1058,12 +1073,15 @@ class Resolver:
             for point in sorted(pending):
                 self.settle(point, pending)
             if not self.queue and (len(self.blocks), len(pending)) == before:
-                if not self.propagate or rounds == MAX_ROUNDS or not self.refine(pending):
+                if not self.propagate or self.only_follow or rounds == MAX_ROUNDS or not self.refine(pending):
                     if self.presume_pending(pending):
                         continue
-                    if not self.settle_partly(pending):
+                    if self.only_follow or not self.settle_partly(pending):
                         break
                     rounds = 0  # there is new code to find Facts for
+                elif self.went and any(leader not in self.blocks for leader in self.queue):
+                    self.new_code = True
+                    break
                 else:
                     rounds += 1
         if rounds == MAX_ROUNDS:
@@ -1115,7 +1133,8 @@ class Resolver:
         """Goes on from what a loaded Resolver has, with targets of some computed jumps that
         feedback found, by leader. The leaders of the blocks that are new or whose Facts changed:
         what was found with the Facts of the others still holds. called: {leader: (the
-        callee, None for one outside, where it returns to)} of the jumps that feedback found to be calls."""
+        callee, None for one outside, where it returns to)} of the jumps that feedback found to be calls.
+        With only_follow, it only follows the code: what the new ways into known blocks change is left for the next time."""
         facts = dict(self.facts)
         for leader in list(self.blocks):  # where a limit stopped it
             for target in self.successors(leader):
@@ -1140,14 +1159,75 @@ class Resolver:
         changed = {leader for leader in self.blocks if leader not in facts or self.facts.get(leader) != facts[leader]}
         # refine leaves alone what exact products settled: with weaker Facts that is open again.
         again = self.exactly & (changed | self.stale | {point[0] for point in self.stale if isinstance(point, tuple)})
-        if again and not self.out_of_time:
+        if again and not self.only_follow and not self.out_of_time:
             self.exactly -= again
             self.explore([])
             self.settle_exactly(jobs, again)
             changed = {leader for leader in self.blocks if leader not in facts or self.facts.get(leader) != facts[leader]}
-        if not self.out_of_time:
+        if not self.only_follow and not self.out_of_time:
             self.stale = set()
         return changed
+
+    def try_in_full(self, jobs=1):
+        """Looks for more targets of the jumps that went to only one place in all runs, which resolve() tried briefly: the
+        others are ways that no run took. That takes seconds for each, so it is for when the Facts are found. True if there is a new target.
+        Where the time runs out, what was proven until then is kept."""
+        self.tried = {point: tried for point, tried in self.tried.items() if tried[0] == self.facts.get(point[0])}
+        points, new, late = self.tried_briefly(), False, False
+        found = parallel_map(Resolver.in_full, self, points, jobs)
+        clock, self.clock = self.clock, Clock()  # to take it takes no time, and is to be done if there is none left
+        try:
+            for point, proven in zip(points, found):
+                leader, known = point[0], set(self.results[point][0])
+                if proven == LATE:
+                    late = True
+                    continue
+                if proven and not known <= set(proven):
+                    proven = None  # it went where this says that it cannot
+                self.tried[point] = self.facts.get(leader), proven
+                if proven:
+                    self.partial.pop(leader, None)
+                    self.results.pop(point)
+                    self.settle(point, set())
+                    new |= bool(set(proven) - known)
+        finally:
+            self.clock = clock
+        if late:
+            raise OutOfTime
+        return new
+
+    def tried_briefly(self):
+        """The points of the jumps that went to one place in all runs, and may go elsewhere: try_in_full() did not look at them with these Facts."""
+        return sorted(point for point, (targets, status) in self.results.items() if status == "partial" and len(targets) == 1
+                      and self.went.get(self.block(point[0]).site) and point[0] not in self.tailcalls
+                      and (point not in self.tried or self.tried[point][0] != self.facts.get(point[0])))
+
+    def in_full(self, point):
+        """The targets of a jump, if they are proven without what runs show, None if not, or LATE."""
+        was = self.went, self.partial, self.presuming, self.patient, self.patient_timeout
+        self.went, self.partial, self.presuming = {}, {leader: targets for leader, targets in self.partial.items() if leader != point[0]}, False
+        self.patient, self.patient_timeout = {key: found for key, found in self.patient.items() if found[1] == "proven"}, LAST_TIMEOUT
+        try:
+            targets, status = self.resolve(point)
+            return targets if status == "proven" else None
+        except OutOfTime:
+            return LATE
+        finally:
+            self.went, self.partial, self.presuming, self.patient, self.patient_timeout = was
+
+    def doubt(self, sites):
+        """Looks again at jumps that are proven, but went elsewhere in a run. True if one is open now.
+        Not at those of exact products, which this would not find: the run can be of another function."""
+        found = False
+        for leader, block in self.blocks.items():
+            point = leader, len(self.block(leader).insns) - 1
+            if block.site in sites and block.kind == "jump" and leader not in self.tailcalls and leader not in self.exactly and self.results.get(point, (None, None))[1] == "proven":
+                known, now = self.results[point], self.resolve(point)
+                if now[1] not in DONE:
+                    self.partial[leader] = sorted({*known[0], *now[0]})
+                    self.results[point] = self.partial[leader], "partial"
+                    found = True
+        return found
 
     def not_looked_at(self):
         """The points and leaders of conditional jumps whose result was found with other Facts than there are
@@ -1207,9 +1287,13 @@ class Resolver:
         # A loop that run_loop runs gives its exit what it gives from the ways into it: out.
         end, out = {}, {}
         way = lambda p, t: out[p] if p in out and t != p else end[p]
-        queue = collections.deque(sorted(self.entries & self.blocks.keys()))
+        # In the order of the flow: what leads to a block is mostly settled before it is looked at, and loops run once.
+        order = self.in_order(reached)
+        queue = sorted(order[leader] for leader in self.entries & reached)
+        waiting, at = set(queue), {number: leader for leader, number in order.items()}
         while queue:
-            leader = queue.popleft()
+            waiting.remove(number := heapq.heappop(queue))
+            leader = at[number]
             if leader in self.entries:
                 facts = ENTRY
             else:
@@ -1235,8 +1319,26 @@ class Resolver:
                     changed |= out.get(leader) != left
                     out[leader] = left
             if changed:
-                queue += [t for t in self.successors(leader) if t in self.blocks]
+                for number in {order[t] for t in self.successors(leader) if t in self.blocks} - waiting:
+                    waiting.add(number)
+                    heapq.heappush(queue, number)
         self.facts = start
+
+    def in_order(self, reached):
+        """{leader: number} of these blocks, so that each is after all that lead to it, but for the ways back of loops."""
+        done, seen = [], set()
+        for entry in sorted(self.entries & reached, reverse=True):
+            stack = [] if entry in seen else [(entry, iter(sorted(self.successors(entry))))]
+            seen.add(entry)
+            while stack:
+                leader, rest = stack[-1]
+                if (target := next((t for t in rest if t in reached and t not in seen), None)) is None:
+                    done.append(leader)
+                    stack.pop()
+                else:
+                    seen.add(target)
+                    stack.append((target, iter(sorted(self.successors(target)))))
+        return {leader: number for number, leader in enumerate(reversed(done))}
 
     def facts_after(self, leader):
         """The Facts at the end of a block, from those at its start. Looked up where nothing that

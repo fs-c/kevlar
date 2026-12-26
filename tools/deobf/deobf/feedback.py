@@ -206,27 +206,50 @@ def open_returns(image, path, rva):
 
 def go_on(image, path, found, output, jobs, called=None, seconds=None, callee_patience=None, runs=()):
     """Adds {site: targets} to a file's analysis, lets resolve go on, and writes the result. runs: what seen_in()
-    gives; what they show of jumps that are open is added until that is all."""
+    gives; what they show of jumps that are open is added until that is all, and only then are the Facts found,
+    which takes minutes for some thousand blocks."""
     old = json.loads(path.read_text(encoding="utf-8"))
     resolver = analysis.load(image, path)
     resolver.clock, resolver.callee_patience = Clock(seconds), callee_patience
     Remembered.by(resolver)
     found_before = kept.Found(resolver)
     before = set(resolver.blocks)
-    more, called, changed, first = not_followed(resolver, old), called or {}, set(), True
-    while (found or called or first) and not resolver.out_of_time:
+    for site, went in ((site, {t for t in went if isinstance(t, int)}) for targets, _ in runs for site, went in targets.items()):
+        resolver.went.setdefault(site, set()).update(went)
+    with resolver.in_time():
+        if (doubted := to_add(old, runs)[2]) and resolver.doubt(doubted):
+            opened = {site for site, (_, status) in resolver.sites("jmp").items() if site in doubted and status == "partial"}
+            print(f"proven, but not by what is known now, and went elsewhere: {' '.join(map(hex, sorted(opened)))}", flush=True)
+            for site in opened:
+                old["jumps"][hex(site)]["status"] = "partial"
+    more, called, changed = not_followed(resolver, old), called or {}, set()
+    facts = not runs  # whether a round finds them
+    while not resolver.out_of_time:
         leaders = {block.site: leader for leader, block in resolver.blocks.items() if block.kind == "jump" or goes_on(resolver, leader)}
+        resolver.only_follow = not facts
         changed |= resolver.go_on(more | {leaders[site]: targets for site, targets in found.items() if site in leaders}, jobs,
                                   {leaders[site]: where for site, where in called.items() if site in leaders})
-        more, first = {}, False
+        more = {}
         # By presumptions, too. A proof is for the ways in that were known: with another one it is open again.
         again = {resolver.blocks[leader].site for leader in changed if leader in resolver.blocks}
         settled = {site: jump for site, jump in old["jumps"].items() if jump["status"] == "proven" and int(site, 16) not in again}
         now = {hex(site): {"targets": targets, "status": status} for kind in ("jmp", "ret") for site, (targets, status) in resolver.sites(kind).items()}
         blocks = [(leader, block.kind, block.site, ()) for leader, block in resolver.blocks.items()]
         found, called, _ = to_add({"jumps": now | settled, "analysis": {"blocks": blocks}}, runs)
-        if runs and (found or called):
-            print(f"the runs show targets of {len(found)} more jumps, and {len(called)} that are calls: {len(resolver.blocks.keys() - before)} new blocks until now", flush=True)
+        if runs:
+            print(f"{len(resolver.blocks.keys() - before)} new blocks until now" + ("" if facts else ", before looking at what is known in them")
+                  + (f"; the runs show targets of {len(found)} more jumps, and {len(called)} that are calls" if found or called else ""), flush=True)
+        if not found and not called and not resolver.new_code and facts:
+            with resolver.in_time():
+                if runs and resolver.try_in_full(jobs):
+                    print("jumps that ran have targets where no run went: following those", flush=True)
+                    facts = False
+                    continue
+            break
+        facts = not runs or not (found or called or resolver.new_code)
+    resolver.only_follow = False
+    if brief := resolver.tried_briefly():
+        print(f"{len(brief)} jumps went to one place in all runs, and were not looked at for others, as the time ran out", flush=True)
     if old.get("conditions") and not resolver.out_of_time:
         with resolver.in_time():
             conditions.find(resolver, jobs, changed)
