@@ -141,11 +141,11 @@ def from_outside(image, definitions, value):
     return given
 
 
-def look_reading(image, file, rva, names, jobs=1):
+def look_reading(image, file, rva, names, jobs=1, patience=None):
     """As look, but of the IR that read makes; and {site: (the RVA of the callee, None for one outside,
-    where it returns to)} of the jumps that are calls."""
+    where it returns to)} of the jumps that are calls; and what there was no time for, as sentences. jobs, patience: as for read()."""
     tried = set()
-    reader, ir, _ = reading.read(image, file, rva, names, looking=True, jobs=jobs)
+    reader, ir, _ = reading.read(image, file, rva, names, looking=True, jobs=jobs, patience=patience)
     definitions = dict(abi.DEFINITION.findall(ir))
     lines = locals.split_function(ir, f"sub_{rva:x}")[1]
     expressions, homes, jumps_from, at = linear.Expressions(lines, lambda v: True), {}, {}, "entry"
@@ -173,7 +173,7 @@ def look_reading(image, file, rva, names, jobs=1):
             tried |= {site} if found else set()
         known = left.get(site, set())
         left[site] = None if found is None or known is None else known | found
-    return left, reader.blocks(), reader.failed, called, tried
+    return left, reader.blocks(), reader.failed, called, tried, reader.not_tried()
 
 
 def not_followed(file):
@@ -445,7 +445,9 @@ def go_on(image, file, rva, *, read=False, names=None, runs=(), tries=0, rounds=
     for number in range(1, rounds + 1):
         try:
             whole.check()
-            left, blocks, failed, called, only_tried = look_reading(image, new, rva, names, jobs) if read else (*look(image, new, rva), {}, set())
+            # Half of the time for the searches, or none would be left for what they show.
+            patience = None if whole.left() is None else whole.left() / 2
+            left, blocks, failed, called, only_tried, untried = look_reading(image, new, rva, names, jobs, patience) if read else (*look(image, new, rva), {}, set(), [])
         except OutOfTime:
             return went(stopping.why(), still_open(image, new, rva))
         found, jumps, basis = {}, new.jumps(), lambda site: "tried" if site in only_tried else "read" if read else "lifted"
@@ -474,7 +476,7 @@ def go_on(image, file, rva, *, read=False, names=None, runs=(), tries=0, rounds=
             if read and closed and number < rounds:
                 tell(f"round {number}: {closed} jumps closed")
                 continue  # which can show code that was behind them
-            return went(None, open_sites, sorted(set(still_open(image, new, rva)) - set(open_sites)), (), unknown, failed)
+            return went("; ".join(untried) or None, open_sites, sorted(set(still_open(image, new, rva)) - set(open_sites)), (), unknown, failed)
         tell(f"round {number}: resolve went on: {step(found, called, {site: basis(site) for site in [*found, *called]})} new blocks")
         for leader in new.ways(rva).keys() & new.tailcalls.keys():
             if new.blocks[leader].site in called:

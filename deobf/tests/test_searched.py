@@ -8,7 +8,7 @@ import pytest
 
 import support  # noqa: F401, for how far it searches here
 
-from deobf import junk, linear, locals, plugin, proved, searched
+from deobf import junk, linear, locals, plugin, proved, resolver, searched
 
 A, B = 0x366FE42BDAD84CA7, 0x6A09E667F3BCC909
 
@@ -45,6 +45,20 @@ def decided(body, returns):
 def test_point_of_a_hash(compared, want):
     out, presumed = decided(HASH.replace("%x", "%rcx") + f"  %z = icmp eq i64 %i, {compared - 2**64 if compared >> 63 else compared}\n  %y = zext i1 %z to i64\n  %r = add i64 %rcx, %y\n", "ret i64 %r")  # used also, or it is taken for no argument
     assert want in out if want else "ret i64 %rcx" in out and presumed
+
+
+def test_a_hash_that_there_is_no_time_for_stays(monkeypatch):
+    """Nothing is known of it: it was not looked at, which is not that no value was found."""
+    clock = resolver.Clock()
+    clock.stop()
+    body = HASH.replace("%x", "%rcx") + f"  %z = icmp eq i64 %i, {(hashed(1234) ^ 1 << 63) - (1 << 63)}\n  %y = zext i1 %z to i64\n  %r = add i64 %rcx, %y\n"  # a number of no other test: what is known is used
+    with monkeypatch.context() as patched:
+        patched.setattr(searched, "CLOCK", clock)
+        patched.setattr(searched, "UNTRIED", set())
+        out, presumed = decided(body, "ret i64 %r")
+        assert "mul" in out and not presumed and len(searched.UNTRIED) == 1
+    out, _ = decided(body, "ret i64 %r")
+    assert "mul" not in out and "icmp eq i64 %rcx, 1234" in out
 
 
 def test_two_values_that_are_compared_can_be_equal():

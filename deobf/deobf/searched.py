@@ -22,7 +22,8 @@ from .linear import CAST, ICMP, INTRINSIC, OPERATION, SELECT
 # As points --bits and --multi-bits. With several inputs, 2^26 gave the same for all 212 conjuncts compared, of 23
 # functions. Most have no solution, and are searched to the end: 1,100 of one function took five hours of processor time.
 BITS, SEVERAL = 32, 22
-THREADS = 1  # that search: read.read() sets it
+THREADS, CLOCK = 1, None  # that search, and what limits it: read.read() sets these
+UNTRIED = set()  # what there was no time for: nothing is known of these, so the tests stay
 MOST = points.MAX_HITS - 1  # values that are written out: the search stops at one more, so that there may be others
 TRIES = 16  # values for what a conjunct changes with
 LEAST_WIDTH = 48  # of what is compared: shorter ones are satisfied by chance
@@ -207,7 +208,9 @@ class Question:
 
     def told(self, hits):
         node, value, inputs = self.open.pop(0)
-        if hits and self.of_upper_bits(node) is not None:
+        if hits is None:
+            self.found.append(None)
+        elif hits and self.of_upper_bits(node) is not None:
             self.found.append(None)  # the bits below are not compared: it is no one number
         elif not hits and (points.relates(self.expression.expr, *self.asked) or self.fits(*self.asked)):
             self.found.append(None)
@@ -235,7 +238,8 @@ def answer(questions):
     asking = list(questions)
     while asking:
         asked = [(q, c) for q in asking if (c := q.ask())]
-        found = points.search([c for _, c in asked], THREADS)
-        for (q, _), hits in zip(asked, found):
+        found = points.search([c for _, c in asked], THREADS, CLOCK)
+        for (q, c), hits in zip(asked, found):
+            UNTRIED.update([(c["c"], c["target"])] * (hits is None))
             q.told(hits)
         asking = [q for q, _ in asked if q.open and q.never is None]

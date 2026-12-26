@@ -46,7 +46,7 @@ def add(p, path, found, called=None, basis=None):
 
 
 def looked(p, name, names):
-    return feedback.look_reading(p.image, p.file(name), p.symbols[name], {p.symbols[at]: text for at, text in names.items()})
+    return feedback.look_reading(p.image, p.file(name), p.symbols[name], {p.symbols[at]: text for at, text in names.items()})[:5]
 
 
 def test_a_jump_that_is_a_call(program):

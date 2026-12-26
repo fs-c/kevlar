@@ -111,6 +111,17 @@ def test_hash_that_cannot_be_solved_is_searched(program, point):  # x * rol(x, 3
         assert "mul" not in ir and presumed and " br " not in ir
 
 
+def test_a_text_that_there_was_little_time_for_says_so(program):
+    """The searches can take hours, and without a limit there was no text until they were through."""
+    hashed = "mov rax, rcx\n rol rax, 32\n imul rax, rcx\n" + HASH.format("rax")
+    p = program(function("f", f"{hashed} movabs r10, 0xFEDCBA987654321\n cmp rax, r10\n je .L\n lea rax, [rcx + 2]\n ret\n.L: mov eax, 1\n ret"))  # a number of no other test
+    p.resolve("f")
+    some, whole = (read.written(p.image, p.file("f"), p.symbols["f"], patience=patience) for patience in (0, None))
+    assert some.why == "there was no time to try all values for 1 hashes: the tests of these are left, and code that they never lead to"
+    assert "// There was no time to try all values" in some.text and "*" in some.text.split("{", 1)[1]
+    assert not whole.incomplete and "*" not in whole.text.split("{", 1)[1]  # what is left out is not kept
+
+
 FUNCTION = "define i64 @sub_1000(i64 %rcx, i64 %rdx, i64 %r8, i64 %r9) {{\nentry:\n{}\n  ret i64 %out\n}}\n"
 
 

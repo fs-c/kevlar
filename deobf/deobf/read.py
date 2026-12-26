@@ -22,7 +22,7 @@ from capstone import x86_const as cx
 from . import abi, adders, analysis, calls, cli, constants, guesses, junk, large, lifetimes, lift, linear, locals, loops, merged, mixed, parts, plugin, points, progress, prototypes, proved, resolve, searched, sets, show, store, structs, tables
 from .image import Image, direct_target, names_in
 from .jumps import BASES, CHECKED, DONE, JumpsFile, write
-from .resolver import Block
+from .resolver import Block, Clock
 from .semantics import CALLEE_SAVED, FLAGS, GENERAL, IMPORTS
 
 HIDDEN = {"__security_check_cookie", "__chkstk"}  # calls that say nothing of what the function is for, and keep all registers
@@ -97,6 +97,7 @@ class Reader(lift.Function):
         self.constant = {}  # what constant_calls() did
         self.sampled = {}  # {what: {block: {case}}} that the output says as it was so for all values tried, see linear.note()
         self.returns = []  # the sites of `ret` with an address that resolve does not know
+        self.untried = 0  # hashes that there was no time to try all values for
         self.results = self.own_results()  # the registers it gives results in, if it has a convention of its own
 
     def own_results(self):
@@ -107,6 +108,10 @@ class Reader(lift.Function):
         if not restored & kept:
             return []
         return sorted(set(GENERAL) - kept - {"rsp"}, key=GENERAL.index)
+
+    def not_tried(self):
+        """That there was too little time for the searches, as sentences."""
+        return [f"there was no time to try all values for {self.untried} hashes: the tests of these are left, and code that they never lead to"] if self.untried else []
 
     def opaque(self, t, what, *arguments):
         """A value that nothing is known of, and that LLVM drops where nothing needs it."""
@@ -659,14 +664,16 @@ class Read(cli.Result, collections.namedtuple("Read", "reader ir presumed")):
     def why(self):
         left, failed, lacks = len(re.findall(r"call void @jump_unresolved\(", self.ir)), len(self.reader.failed), self.reader.jumps.lacks()
         return "; ".join([*[f"{left} jumps are not resolved, {failed} blocks not lifted: what comes after them is missing"] * bool(left or failed), *more_targets(self.ir),
-                          *[f"code can be missing, as the jumps are not complete: {'; '.join(lacks)}"] * bool(lacks)]) or None
+                          *[f"code can be missing, as the jumps are not complete: {'; '.join(lacks)}"] * bool(lacks), *self.reader.not_tried()]) or None
 
 
-def read(image, jumps, entry, names, pieces=(), looking=False, largest=None, jobs=1):
+def read(image, jumps, entry, names, pieces=(), looking=False, largest=None, jobs=1, patience=None):
     """Reads the function at entry. pieces: files of jumps, from resolve or
     points, of pieces of the protector that the function calls. largest: blocks of a piece that resolve
-    followed, of which those with more are left as calls. jobs: threads that search, which makes no difference to what is found."""
-    searched.THREADS = jobs
+    followed, of which those with more are left as calls. jobs: threads that search, which makes no difference to what is found.
+    patience: seconds of processor time for these searches: tests that need more stay as comparisons of hashes."""
+    searched.THREADS, searched.CLOCK = jobs, None if patience is None else Clock(patience)
+    searched.UNTRIED.clear()
     names, found, files = Names(names, image), {}, [jumps, *(JumpsFile.load(file, image) for file in pieces)]
     for piece in files[1:]:
         for rva in piece.entries:
@@ -685,13 +692,13 @@ def read(image, jumps, entry, names, pieces=(), looking=False, largest=None, job
             reader.pointers, reader.tails, reader.constant = known
             with progress.doing(f"with what is known of its calls, for the {number + 2}. time"):
                 ir, presumed = simplify(reader.for_reading(), entry, Pointers(names), image, reader.sampled)
-        return {"ir": ir, "presumed": presumed, "names": dict(names.asked), "thunks": reader.names.thunks, "given up": sorted(reader.summaries.given_up),
+        return {"ir": ir, "presumed": presumed, "untried": len(searched.UNTRIED), "names": dict(names.asked), "thunks": reader.names.thunks, "given up": sorted(reader.summaries.given_up),
                 **{what: getattr(reader, what) for what in ("pointers", "tails", "constant", "returns", "sampled", "failed")}}
 
     depends = image, plugin.version(), [file.text() for file in files], entry, looking, largest, CALLEE_PATIENCE, searched.BITS, searched.SEVERAL
     with progress.doing(f"reading {entry:#x}"):
-        made = store.result("read", depends, make, lambda made: all(names.matters(rva) == name for rva, name in made["names"].items()), lambda: not reader.summaries.failed)
-    for what in ("pointers", "tails", "constant", "returns", "sampled", "failed"):
+        made = store.result("read", depends, make, lambda made: all(names.matters(rva) == name for rva, name in made["names"].items()), lambda: not reader.summaries.failed and not searched.UNTRIED)
+    for what in ("pointers", "tails", "constant", "returns", "sampled", "failed", "untried"):
         setattr(reader, what, made[what])
     reader.names = Names(names, image, thunks=made["thunks"])
     reader.summaries.given_up.update(made["given up"])
@@ -945,7 +952,7 @@ def heading(entry, reader, ir, presumed, text=""):
         out.append(f"// Not lifted: {', '.join(f'{site:#x} ({why})' for site, why in reader.failed)}.")
     if n := len(re.findall(r"call void @jump_unresolved\(", ir)):
         out.append(f"// {n} jumps are not resolved.")
-    out += [f"// {what}." for what in more_targets(ir)]
+    out += [f"// {what[0].upper()}{what[1:]}." for what in [*more_targets(ir), *reader.not_tried()]]
     return "\n".join(out) + "\n"
 
 
@@ -957,12 +964,12 @@ class Written(cli.Result, collections.namedtuple("Written", "text unused read"))
         return self.read.why
 
 
-def written(image, file, rva, *, names=None, types=None, fields=None, views=None, guessed=(), pieces=(), largest=None, jobs=1):
+def written(image, file, rva, *, names=None, types=None, fields=None, views=None, guessed=(), pieces=(), largest=None, jobs=1, patience=None):
     """The function at rva in C, by what a JumpsFile says of it. names, types: as load_names() gives them, of more than the imports.
     fields: of more structures, as structs.load() does. views: {a field that points to anything: the structure that it points to}. guessed: as guesses.load()
     does. The others are those of read()."""
     names = {**image.imports, **(names or {})}
-    found = read(image, file, rva, names, pieces, largest=largest, jobs=jobs)
+    found = read(image, file, rva, names, pieces, largest=largest, jobs=jobs, patience=patience)
     text = show.Printer(found.ir, f"sub_{rva:x}", image, names, types or {}, {**known_fields(), **(fields or {})}, views or {}).show()
     text, said, unused = guesses.apply(text, rva, guessed)
     return Written(heading(rva, *found, text) + said + text, unused, found)
