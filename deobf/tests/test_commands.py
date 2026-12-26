@@ -141,11 +141,11 @@ FAULTS = "mov rax, 0x800000000000\n mov rax, [rax]\n ret"  # no address of x64
 def test_a_check_of_read_that_compared_nothing(program, capsys):
     """That all runs faulted, or that the function was declined, looked like a success."""
     p = program(function("f", FAULTS) + function("g", "vmcall\n mov eax, 1\n ret") + function("h", "mov eax, 1\n ret"))
-    for name, why in ("f", "0 runs compared, 0 differ, 5 faulted"), ("g", "5 not checked: it uses vmcall"):
+    for name, why in ("f", "5 of 5 runs faulted"), ("g", "it uses vmcall"):
         p.resolve(name)
         assert check_read.main(["--runs", "5", str(p.path), str(p.jumps)]) == cli.NOTHING
         said = capsys.readouterr()
-        assert why in said.out.splitlines()[-1] and f"nothing was compared of {p.symbols[name]:#x}" in said.err, said
+        assert said.out.splitlines() == [f"{p.symbols[name]:#x}: could not be checked: {why}", f"nothing could be checked: {why}"] and f"nothing was compared of {p.symbols[name]:#x}" in said.err, said
     jumps, both = p.directory / "both.json", [hex(p.symbols[name]) for name in ("f", "h")]
     resolve.main(["--json", str(jumps), str(p.path), *both])
     capsys.readouterr()
@@ -160,7 +160,7 @@ def test_the_last_line_of_a_check_of_read(program, capsys):
     p.resolve("f")
     assert check_read.main(["--runs", "4", str(p.path), str(p.jumps)]) == cli.INCOMPLETE
     last = capsys.readouterr().out.splitlines()[-1]
-    assert re.fullmatch(r"0 runs compared, 0 differ, \d faulted, [1-4] left open; \d of \d blocks were entered by no run", last), last
+    assert re.fullmatch(r"nothing could be checked: (\d of 4 runs faulted, )?[1-4] of 4 runs came to what is left open(, \d of 4 runs faulted)?; \d of \d blocks were entered by no run", last), last
 
 
 def test_a_comparison_with_a_run_that_has_none_of_the_jumps(program, capsys):

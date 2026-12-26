@@ -58,7 +58,7 @@ def test_what_feedback_shows_is_of_one_function(program, capsys, how):
         said = capsys.readouterr()
         assert ("jumps go only where they do" in said.out) == (rva == f and how == "read")
         assert ("goes_elsewhere_too(" in said.out) == ("that code is missing" in said.out) == ("that code is missing" in said.err) == (rva == g)
-        assert check_read.main(["--runs", "4", str(p.path), str(out), hex(rva)]) == code and (rva == f or "4 left open" in capsys.readouterr().out)
+        assert check_read.main(["--runs", "4", str(p.path), str(out), hex(rva)]) == code and (rva == f or "4 of 4 runs came to what is left open" in capsys.readouterr().out)
     assert feedback.main([*["--read"] * (how == "read"), "-o", str(out), str(p.path), str(out), hex(g)]) == cli.INCOMPLETE
     assert JumpsFile.load(out).of(f).own(shared).status == "settled"  # still
 

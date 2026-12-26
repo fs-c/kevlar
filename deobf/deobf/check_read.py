@@ -693,6 +693,9 @@ def points_to_frames(want, got, address, frame, local):
     return word(want) in frame and local(word(got))
 
 
+DECLINED = "not checked: "
+
+
 class Checked(cli.Result, collections.namedtuple("Checked", "ends bad missed blocks stopped")):
     """What check() found. ends: a Counter of how runs ended; bad: [what differs]; missed: the blocks of what read wrote that no run came to, of so
     many blocks; stopped: why there were fewer runs than asked for, or None."""
@@ -700,6 +703,14 @@ class Checked(cli.Result, collections.namedtuple("Checked", "ends bad missed blo
     @property
     def compared(self):
         return self.ends["same"] + self.ends["differ"]
+
+    @property
+    def unchecked(self):
+        """Why no run could be compared, or None if one was."""
+        if self.compared:
+            return None
+        of = lambda n, how: how.removeprefix(DECLINED) if how.startswith(DECLINED) else f"{n} of {self.ends.total()} runs {'came to what is left open' if how == 'left open' else how}"
+        return ", ".join(of(n, how) for how, n in self.ends.items() if n) or self.stopped or "there was no run"
 
     @property
     def why(self):
@@ -714,7 +725,7 @@ def check(image, jumps, entry, runs=100, seed=1, directory=None, **options):
         try:
             return compared(image, jumps, entry, runs, seed, Path(directory), **options)
         except Unchecked as error:
-            return Checked(collections.Counter({f"not checked: {error}": runs}), [], [], 0, None)
+            return Checked(collections.Counter({f"{DECLINED}{error}": runs}), [], [], 0, None)
 
 
 def compared(image, jumps, entry, runs, seed, directory, printed=False, names=None, pieces=(), largest=None, replays=(), jobs=1):
@@ -854,18 +865,19 @@ def main(argv=None):
         results.append(result)
         if not isinstance(result, tuple):
             continue
-        entry, (ends, bad, missed, of, _) = result
+        entry, found = result
+        ends, bad, missed, of, _ = found
         total.update(ends)
         unseen, blocks = unseen + len(missed), blocks + of
         nothing += [] if {"same", "differ", "left open"} & ends.keys() else [entry]
-        print(f"{entry:#x}: " + ", ".join(f"{n} {why}" for why, n in ends.items()) + (f"; {of - len(missed)} of its {of} blocks ran" if of else ""))
+        print(f"{entry:#x}: " + (f"could not be checked: {found.unchecked}" if found.unchecked else ", ".join(f"{n} {why}" for why, n in ends.items())) + (f"; {of - len(missed)} of its {of} blocks ran" if of else ""))
         if args.verbose and missed:
             print("  did not run: " + " ".join(re.sub(r"^b_(?=[0-9a-f]+)", "0x", name) for name in missed))
         for line in bad[:5]:
             print(f"  {line}")
     compared, others = total["same"] + total["differ"], {why: n for why, n in total.items() if why not in ("same", "differ", "left open", "faulted")}
-    print(f"{compared} runs compared, {total['differ']} differ, {total['faulted']} faulted, {total['left open']} left open" + "".join(f", {n} {why}" for why, n in others.items())
-          + f"; {unseen} of {blocks} blocks were entered by no run")
+    print((f"{compared} runs compared, {total['differ']} differ, {total['faulted']} faulted, {total['left open']} left open" + "".join(f", {n} {why}" for why, n in others.items())
+           if compared or not total else f"nothing could be checked: {Checked(total, [], [], 0, None).unchecked}") + f"; {unseen} of {blocks} blocks were entered by no run" * bool(blocks or compared))
     without = f"nothing was compared of {' '.join(map(hex, nothing))}"
     if nothing and not compared:
         print(without, file=sys.stderr)
