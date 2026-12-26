@@ -406,13 +406,19 @@ void User::ThreadEnded(ThreadContext& Thread) {
 }
 
 void User::End(Process& P, uint32_t ExitCode, bool TellDlls) {
+    auto Self = UnicornThread::GetCurrent();
+    bool IsMine = Self && Self->User && Self->ProcessId == P.Pid;
+    uint64_t Nobody = 0;
+    if (IsMine && TellDlls) P.LastThread.compare_exchange_strong(Nobody, Self->ThreadId);
     SetExitCode(P, ExitCode, "");
     if (!P.LiveThreads && !P.Ended.exchange(true)) SetEvent(P.EndEvent);
-    auto Self = UnicornThread::GetCurrent();
+    // The thread that tells the DLLs has to finish that, unless somebody else terminates the process meanwhile.
+    uint64_t Spared = IsMine || !Self ? P.LastThread.load() : 0;
     for (auto Thread : UnicornThread::List())
-        if (Thread->User && Thread->ProcessId == P.Pid && Thread->Running && Thread != Self) UnicornThread::RequestStop(Thread);
-    if (!Self || !Self->User || Self->ProcessId != P.Pid) return;
-    if (TellDlls) {
+        if (Thread->User && Thread->ProcessId == P.Pid && Thread->Running && Thread != Self && Thread->ThreadId != Spared)
+            UnicornThread::RequestStop(Thread);
+    if (!IsMine) return;
+    if (P.LastThread == Self->ThreadId && TellDlls) {
         for (int Ms = 0; P.LiveThreads > 1 && Ms < 200; Ms++) Sleep(1); // on Windows the others are gone by then
         ProcessLeaves();
     }

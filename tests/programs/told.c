@@ -25,7 +25,8 @@ int start(void* module, DWORD reason, void* reserved) {
     return 0;
 #endif
     if (reason == 0) { // the process ends
-        DWORD written;
+        DWORD written, since = GetTickCount();
+        while (GetTickCount() - since < 30) {} // nobody stops the thread meanwhile
         seen[length] = '\n';
         WriteFile(GetStdHandle(-11), seen, length + 1, &written, 0);
     }

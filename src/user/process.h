@@ -99,6 +99,7 @@ struct Process {
     std::atomic<bool> HasPipe = false;                      // its first named pipe exists: the one for PipeMessages
 
     std::atomic<bool> Ending = false, Ended = false; // it ends: waits return early; all its threads did, and the drivers know
+    std::atomic<uint64_t> LastThread = 0;            // the one that ends the process, and tells its DLLs
     std::atomic<bool> Leaving = false;               // its DLLs are told that it ends
     std::atomic<uint32_t> ExitCode = 0;
     HANDLE EndEvent = nullptr; // of the host: set once it ended
