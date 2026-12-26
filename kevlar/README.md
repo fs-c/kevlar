@@ -329,9 +329,9 @@ repeats is written twice and then counted: `(the last 10 lines repeated 94 more 
   imports of the file. Load `coverage.drcov` onto it, as the module names match.
   `image/<driver>.pointers.tsv` lists every value in the image that points to a kernel function
   or export, including the ones the driver looked up itself.
-- `--diag` logs every call with its arguments, reads of kernel structures, and the last
-  instructions before a failure. Expect it to be an order of magnitude slower; a large driver
-  may not get through `DriverEntry`.
+- `--diag` logs every call with its arguments, reads of kernel structures and system modules, the
+  registers at every exception, and the last instructions before a failure. Expect it to be an
+  order of magnitude slower; a large driver may not get through `DriverEntry`.
 
 ## Layout
 
@@ -347,7 +347,6 @@ repeats is written twice and then counted: `(the last 10 lines repeated 94 more 
 | `src/pe`           | PE images                                                            |
 | `src/user`         | programs: processes, DLLs, the Win32 functions that need the system  |
 | `src/win32`        | the Win32 functions that handlers use, implemented on POSIX          |
-| `src/diagnostics`  | event recording for `--diag`                                         |
 | `tests/unit`       | unit tests                                                           |
 | `tests/drivers`    | small drivers that are compiled and run by the tests                 |
 | `tests/programs`   | the same for programs                                                |

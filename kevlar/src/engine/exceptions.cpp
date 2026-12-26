@@ -2,7 +2,6 @@
 
 #include "base/logger.h"
 #include "engine/stats.h"
-#include "diagnostics/diag_center.h"
 #include "engine/engine_internal.h"
 #include "engine/memory.h"
 #include "engine/threading.h"
@@ -265,42 +264,6 @@ static bool UnwindToTarget(uc_engine* Uc, const CONTEXT& Start, bool InCaller, H
     return false;
 }
 
-static void RecordException(const CONTEXT& Context, const GuestException& Exception) {
-    if (!DIAG_IS_ENABLED()) return;
-    auto& Diag = DiagCenter::Instance();
-    SehEvent Event = {};
-    uint64_t ModuleBase = 0;
-    uint32_t ModuleRva = 0;
-    Diag.ResolveVaToModule(Context.Rip, ModuleBase, ModuleRva, Event.ModuleName, sizeof(Event.ModuleName));
-    Event.Base.Sequence = DIAG_SEQ;
-    Event.Base.Rip = Context.Rip;
-    Event.Base.ModuleBase = ModuleBase;
-    Event.Base.ModuleRva = ModuleRva;
-    Event.ExceptionCode = Exception.Code;
-    Event.FaultAddress = Exception.Parameters[1];
-    Event.FirstChance = 1;
-    Event.GprAX = Context.Rax;
-    Event.GprBX = Context.Rbx;
-    Event.GprCX = Context.Rcx;
-    Event.GprDX = Context.Rdx;
-    Event.GprSI = Context.Rsi;
-    Event.GprDI = Context.Rdi;
-    Event.GprSP = Context.Rsp;
-    Event.GprBP = Context.Rbp;
-    Event.GprR8 = Context.R8;
-    Event.GprR9 = Context.R9;
-    Event.GprR10 = Context.R10;
-    Event.GprR11 = Context.R11;
-    Event.GprR12 = Context.R12;
-    Event.GprR13 = Context.R13;
-    Event.GprR14 = Context.R14;
-    Event.GprR15 = Context.R15;
-    Event.Eflags = Context.EFlags;
-    Event.Hints = (uint8_t)Diag.ComputePeProbeHint(Event.FaultAddress);
-    snprintf(Event.Reason, sizeof(Event.Reason), "%s", NtStatusName(Exception.Code));
-    DIAG_SEH(Event);
-}
-
 bool Exceptions::Dispatch(uc_engine* Uc, const GuestException& Exception) {
     if (!UnicornEmu::SehDispatchEnabled) return false;
     CONTEXT Start;
@@ -309,7 +272,7 @@ bool Exceptions::Dispatch(uc_engine* Uc, const GuestException& Exception) {
     Logger::Log("{MAG}Exception 0x%08x (%s) at %s{RESET}\n", Exception.Code, NtStatusName(Exception.Code),
         UnicornEmu::DescribeAddress(Exception.Rip).c_str());
     Stats::Count("exceptions", std::string(NtStatusName(Exception.Code)) + " at " + UnicornEmu::DescribeAddress(Exception.Rip));
-    RecordException(Start, Exception);
+    if (UnicornEmu::DiagnosticHooksEnabled) UnicornEmu::LogRegisters(Start);
 
     HandlerArguments Arguments = {};
     Arguments.Context = Start;

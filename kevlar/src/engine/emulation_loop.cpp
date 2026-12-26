@@ -257,28 +257,31 @@ void UnicornEmu::InstallCodeTrace(uc_engine* Uc) {
     uc_hook_add(Uc, &Hook, UC_HOOK_CODE, (void*)OnTracedInstruction, nullptr, DRIVER_BASE_UC, DRIVER_BASE_UC + DRIVERS_RANGE_SIZE - 1);
 }
 
-void UnicornEmu::LogCpuState(uc_engine* Uc) {
-    static const struct {
+void UnicornEmu::LogRegisters(const CONTEXT& Context) {
+    const struct {
         const char* Name;
-        int Register;
-    } kRegisters[] = { { "RAX", UC_X86_REG_RAX }, { "RBX", UC_X86_REG_RBX }, { "RCX", UC_X86_REG_RCX }, { "RDX", UC_X86_REG_RDX },
-        { "RSI", UC_X86_REG_RSI }, { "RDI", UC_X86_REG_RDI }, { "RSP", UC_X86_REG_RSP }, { "RBP", UC_X86_REG_RBP }, { "R8 ", UC_X86_REG_R8 },
-        { "R9 ", UC_X86_REG_R9 }, { "R10", UC_X86_REG_R10 }, { "R11", UC_X86_REG_R11 }, { "R12", UC_X86_REG_R12 }, { "R13", UC_X86_REG_R13 },
-        { "R14", UC_X86_REG_R14 }, { "R15", UC_X86_REG_R15 } };
-    uint64_t Rip = ReadReg(Uc, UC_X86_REG_RIP), Rsp = ReadReg(Uc, UC_X86_REG_RSP);
-    std::string Text = "{GRY}  RIP=" + DescribeAddress(Rip) + " RFLAGS=" + std::to_string(ReadReg(Uc, UC_X86_REG_RFLAGS));
-    for (size_t I = 0; I < std::size(kRegisters); I++) {
+        uint64_t Value;
+    } Registers[] = { { "RAX", Context.Rax }, { "RBX", Context.Rbx }, { "RCX", Context.Rcx }, { "RDX", Context.Rdx }, { "RSI", Context.Rsi },
+        { "RDI", Context.Rdi }, { "RSP", Context.Rsp }, { "RBP", Context.Rbp }, { "R8 ", Context.R8 }, { "R9 ", Context.R9 }, { "R10", Context.R10 },
+        { "R11", Context.R11 }, { "R12", Context.R12 }, { "R13", Context.R13 }, { "R14", Context.R14 }, { "R15", Context.R15 } };
+    std::string Text = "{GRY}  RIP=" + DescribeAddress(Context.Rip) + " RFLAGS=" + std::to_string(Context.EFlags);
+    for (size_t I = 0; I < std::size(Registers); I++) {
         char Part[40];
-        snprintf(
-            Part, sizeof(Part), "%s%s=%016llx", I % 4 ? " " : "\n  ", kRegisters[I].Name, (unsigned long long)ReadReg(Uc, kRegisters[I].Register));
+        snprintf(Part, sizeof(Part), "%s%s=%016llx", I % 4 ? " " : "\n  ", Registers[I].Name, (unsigned long long)Registers[I].Value);
         Text += Part;
     }
     Logger::Log("%s{RESET}\n", Text.c_str());
+}
+
+void UnicornEmu::LogCpuState(uc_engine* Uc) {
+    CONTEXT Context;
+    Exceptions::CaptureContext(Uc, Context);
+    LogRegisters(Context);
 
     Logger::Log("{GRY}  Code addresses on the stack:{RESET}\n");
     for (uint64_t Offset = 0, Found = 0; Offset < 0x1000 && Found < 16; Offset += 8) {
         uint64_t Value = 0;
-        if (!UnicornMem::Read(Uc, Rsp + Offset, &Value, sizeof(Value))) break;
+        if (!UnicornMem::Read(Uc, Context.Rsp + Offset, &Value, sizeof(Value))) break;
         if (!IsDriverAddress(Value) && Value - SYSMOD_BASE_UC >= SYSMOD_RANGE_SIZE && !User::ModuleAt(Value)) continue;
         Logger::Log("{GRY}    [rsp+0x%llx] %s{RESET}\n", Offset, DescribeAddress(Value).c_str());
         Found++;

@@ -1,6 +1,5 @@
 // Logs what the driver reads from kernel structures, the system modules and its own image.
 #include "base/logger.h"
-#include "diagnostics/diag_center.h"
 #include "env/drivers.h"
 #include "engine/engine_internal.h"
 #include "engine/memory.h"
@@ -60,12 +59,6 @@ struct ReadAccess {
     }
 };
 
-static void FillBase(DiagEventBase& Base, uint64_t Rip) {
-    Base.Sequence = DIAG_SEQ;
-    Base.Rip = Rip;
-    Base.AccessType = AccessRead;
-}
-
 static void OnDriverObjectRead(uc_engine* Uc, uc_mem_type, uint64_t Addr, int Size, int64_t, void*) {
     static std::atomic<int> Count = 0;
     if (++Count > kMaxLoggedObjectReads) return;
@@ -96,14 +89,6 @@ static void OnSharedDataRead(uc_engine* Uc, uc_mem_type, uint64_t Addr, int Size
     uint64_t Offset = Addr - KUSD_BASE_UC;
     auto Name = FieldName(kSharedDataFields, Offset);
     Logger::Log("{GRY}[read] KUSER_SHARED_DATA+0x%llx (%s) = 0x%llx by %s{RESET}\n", Offset, Name, Read.Value, Read.Reader.c_str());
-    KusdReadEvent Event = {};
-    FillBase(Event.Base, Read.Rip);
-    Event.Address = Addr;
-    Event.Offset = (uint32_t)Offset;
-    Event.Size = (uint32_t)Size;
-    Event.Value = Read.Value;
-    strncpy(Event.FieldName, Name, sizeof(Event.FieldName) - 1);
-    DIAG_KUSD_READ(Event);
 }
 
 static void OnHypervisorPageRead(uc_engine* Uc, uc_mem_type, uint64_t Addr, int Size, int64_t, void*) {
@@ -113,14 +98,6 @@ static void OnHypervisorPageRead(uc_engine* Uc, uc_mem_type, uint64_t Addr, int 
     uint64_t Offset = Addr - HYPERVISOR_SHARED_PAGE_BASE_UC;
     auto Name = FieldName(kHypervisorPageFields, Offset);
     Logger::Log("{GRY}[read] hypervisor shared page+0x%llx (%s) = 0x%llx by %s{RESET}\n", Offset, Name, Read.Value, Read.Reader.c_str());
-    HvspReadEvent Event = {};
-    FillBase(Event.Base, Read.Rip);
-    Event.Address = Addr;
-    Event.Offset = (uint32_t)Offset;
-    Event.Size = (uint32_t)Size;
-    Event.Value = Read.Value;
-    strncpy(Event.FieldName, Name, sizeof(Event.FieldName) - 1);
-    DIAG_HVSP_READ(Event);
 }
 
 // ---- system modules ----
@@ -177,17 +154,9 @@ static void OnModuleRead(uc_engine* Uc, uc_mem_type, uint64_t Addr, int Size, in
         return;
     }
     if (++Count > kMaxLoggedModuleReads) return;
-    Logger::Log("{GRY}[read] %s+0x%llx (size %d) = 0x%llx by %s{RESET}\n", Module.Name.c_str(), Rva, Size, Read.Value, Read.Reader.c_str());
-
-    NtosReadEvent Event = {};
-    FillBase(Event.Base, Rip);
-    Event.TargetVa = Addr;
-    Event.TargetRva = (uint32_t)Rva;
-    Event.Size = (uint32_t)Size;
-    Event.Value = Read.Value;
-    DiagCenter::Instance().ResolveVaToPeSection(Addr, Event.Section, sizeof(Event.Section));
-    DiagCenter::Instance().ResolveVaToSymbol(Addr, Event.Symbol, sizeof(Event.Symbol));
-    DIAG_NTOS_READ(Event);
+    auto Export = UnicornEmu::ExportNear(Addr);
+    Logger::Log("{GRY}[read] %s+0x%llx (%s, size %d) = 0x%llx by %s{RESET}\n", Module.Name.c_str(), Rva, Export.empty() ? "?" : Export.c_str(), Size,
+        Read.Value, Read.Reader.c_str());
 }
 
 // ---- the images of the drivers ----
@@ -207,15 +176,6 @@ static void OnDriverSelfRead(uc_engine* Uc, uc_mem_type, uint64_t Addr, int Size
     else
         Logger::Log("{GRY}[read] %s header+0x%llx (size %d) = 0x%llx by %s{RESET}\n", Driver == Drivers::At(Read.Rip) ? "own" : Driver->Name.c_str(),
             Rva, Size, Read.Value, Read.Reader.c_str());
-
-    DrvSelfReadEvent Event = {};
-    FillBase(Event.Base, Read.Rip);
-    Event.TargetVa = Addr;
-    Event.TargetRva = (uint32_t)Rva;
-    Event.Size = (uint32_t)Size;
-    Event.Value = Read.Value;
-    strncpy(Event.Section, IsImport ? "imports" : "header", sizeof(Event.Section) - 1);
-    DIAG_DRV_SELF_READ(Event);
 }
 
 static void HookReads(uc_engine* Uc, const char* Name, void* Callback, uint64_t Base, uint64_t Size, void* UserData = nullptr) {

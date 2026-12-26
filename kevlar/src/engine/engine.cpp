@@ -1,7 +1,6 @@
 #include "engine/engine.h"
 
 #include "base/logger.h"
-#include "diagnostics/diag_center.h"
 #include "engine/engine_internal.h"
 #include "engine/instruction_emulator.h"
 #include "engine/memory.h"
@@ -159,7 +158,6 @@ bool UnicornEmu::Initialize() {
     InstallHooks(PrimaryEngine);
 
     GuestClock::Initialize();
-    if (DiagnosticHooksEnabled) DiagCenter::Instance().Initialize();
 
     Logger::Log("{GRN}Emulator initialized{RESET}\n");
     return true;
@@ -167,10 +165,7 @@ bool UnicornEmu::Initialize() {
 
 // Guest threads that could not be stopped may still use the engines and the memory, so both
 // are left to the operating system.
-void UnicornEmu::Shutdown() {
-    GuestClock::Stop();
-    if (DiagCenter::Instance().IsEnabled()) DiagCenter::Instance().Shutdown();
-}
+void UnicornEmu::Shutdown() { GuestClock::Stop(); }
 
 uc_engine* UnicornEmu::CreateEngine() {
     auto Uc = OpenEngine();

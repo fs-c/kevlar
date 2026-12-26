@@ -10,7 +10,6 @@
 #include "base/logger.h"
 #include "engine/gaps.h"
 #include "engine/stats.h"
-#include "diagnostics/diag_center.h"
 #include "engine/engine_internal.h"
 #include "engine/memory.h"
 #include "nt/nt_define.h"
@@ -82,30 +81,6 @@ bool UnicornEmu::EndTransientStep(uc_engine* Uc) {
     return !GuestTrapFlag;
 }
 
-static void RecordUnmappedRead(uint64_t Rip, uint64_t Addr, int Size) {
-    if (!DIAG_IS_ENABLED()) return;
-    auto& Diag = DiagCenter::Instance();
-    UnmappedReadEvent Event = {};
-    Event.Base.Sequence = DIAG_SEQ;
-    Event.Base.Rip = Rip;
-    Event.Base.AccessType = AccessRead;
-    uint64_t ModuleBase = 0;
-    uint32_t ModuleRva = 0;
-    Diag.ResolveVaToModule(Rip, ModuleBase, ModuleRva, Event.ModuleName, sizeof(Event.ModuleName));
-    Event.Base.ModuleBase = ModuleBase;
-    Event.Base.ModuleRva = ModuleRva;
-    Event.FaultAddress = Addr;
-    Event.Size = (uint32_t)Size;
-    Event.CandidateBase4k = Addr & ~0xFFFULL;
-    Event.CandidateBase64k = Addr & ~0xFFFFULL;
-    Event.Offset4k = (uint32_t)(Addr & 0xFFF);
-    Event.Offset64k = (uint32_t)(Addr & 0xFFFF);
-    Event.Hint = (DiagProbeType)Diag.ComputePeProbeHint(Addr);
-    Event.LazyMapped = 1;
-    Diag.ResolveVaToRegionName(Addr, Event.RegionName, sizeof(Event.RegionName));
-    DIAG_UNMAPPED_READ(Event);
-}
-
 static void RaiseGuardViolation(uc_engine* Uc, uint64_t Rip, uint64_t Addr, GuestException::AccessType Type) {
     auto Exception = GuestException::AccessViolation(Rip, Addr, Type);
     Exception.Code = (uint32_t)STATUS_GUARD_PAGE_VIOLATION;
@@ -149,7 +124,6 @@ static bool HandleDataAccess(uc_engine* Uc, GuestException::AccessType Type, uin
 }
 
 bool UnicornEmu::Hooks::OnMemReadUnmapped(uc_engine* Uc, uc_mem_type, uint64_t Addr, int Size, int64_t, void*) {
-    if (!UnicornMem::IsTracked(Addr)) RecordUnmappedRead(ReadReg(Uc, UC_X86_REG_RIP), Addr, Size);
     return HandleDataAccess(Uc, GuestException::kRead, Addr, Size);
 }
 

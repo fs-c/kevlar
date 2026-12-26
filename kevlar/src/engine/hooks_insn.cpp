@@ -1,7 +1,6 @@
 // CPUID and RDTSC(P), and the alignment check that Unicorn lacks.
 #include "base/logger.h"
 #include "engine/stats.h"
-#include "diagnostics/diag_center.h"
 #include "engine/cpuid.h"
 #include "engine/engine_internal.h"
 #include "engine/insn_emulator_internal.h"
@@ -11,38 +10,6 @@
 
 // Returned by instruction hooks.
 static constexpr int kSkipInstruction = 1;
-
-static void RecordCpuid(uint64_t Rip, uint32_t Leaf, uint32_t SubLeaf, const CpuidResult& Host, const CpuidResult& Guest) {
-    if (!DIAG_IS_ENABLED()) return;
-    CpuidEvent Event = {};
-    Event.Base.Sequence = DIAG_SEQ;
-    Event.Base.Rip = Rip;
-    uint64_t ModuleBase = 0;
-    uint32_t ModuleRva = 0;
-    DiagCenter::Instance().ResolveVaToModule(Rip, ModuleBase, ModuleRva, Event.ModuleName, sizeof(Event.ModuleName));
-    Event.Base.ModuleBase = ModuleBase;
-    Event.Base.ModuleRva = ModuleRva;
-    Event.Leaf = Leaf;
-    Event.SubLeaf = SubLeaf;
-    Event.PreEax = Host.Eax;
-    Event.PreEbx = Host.Ebx;
-    Event.PreEcx = Host.Ecx;
-    Event.PreEdx = Host.Edx;
-    Event.PostEax = Guest.Eax;
-    Event.PostEbx = Guest.Ebx;
-    Event.PostEcx = Guest.Ecx;
-    Event.PostEdx = Guest.Edx;
-    Event.ChangedBits[0] = Host.Eax != Guest.Eax;
-    Event.ChangedBits[1] = Host.Ebx != Guest.Ebx;
-    Event.ChangedBits[2] = Host.Ecx != Guest.Ecx;
-    Event.ChangedBits[3] = Host.Edx != Guest.Edx;
-    Event.HypervisorPresent = Leaf == 1 && Guest.Ecx >> 31;
-    memcpy(Event.VendorStr, &Guest.Ebx, 4);
-    memcpy(Event.VendorStr + 4, &Guest.Edx, 4);
-    memcpy(Event.VendorStr + 8, &Guest.Ecx, 4);
-    strncpy(Event.LeafName, CpuidLeafName(Leaf), sizeof(Event.LeafName) - 1);
-    DIAG_CPUID(Event);
-}
 
 int UnicornEmu::Hooks::OnCpuid(uc_engine* Uc, void*) {
     auto Leaf = (uint32_t)ReadReg(Uc, UC_X86_REG_RAX), SubLeaf = (uint32_t)ReadReg(Uc, UC_X86_REG_RCX);
@@ -57,9 +24,8 @@ int UnicornEmu::Hooks::OnCpuid(uc_engine* Uc, void*) {
 
     if (DiagnosticHooksEnabled) {
         uint64_t Rip = ReadReg(Uc, UC_X86_REG_RIP);
-        Logger::Log("{GRY}CPUID 0x%x.%u (%s) at %s: %08x %08x %08x %08x, host %08x %08x %08x %08x{RESET}\n", Leaf, SubLeaf, CpuidLeafName(Leaf),
-            DescribeAddress(Rip).c_str(), Guest.Eax, Guest.Ebx, Guest.Ecx, Guest.Edx, Host.Eax, Host.Ebx, Host.Ecx, Host.Edx);
-        RecordCpuid(Rip, Leaf, SubLeaf, Host, Guest);
+        Logger::Log("{GRY}CPUID 0x%x.%u at %s: %08x %08x %08x %08x, host %08x %08x %08x %08x{RESET}\n", Leaf, SubLeaf, DescribeAddress(Rip).c_str(),
+            Guest.Eax, Guest.Ebx, Guest.Ecx, Guest.Edx, Host.Eax, Host.Ebx, Host.Ecx, Host.Edx);
     }
     return kSkipInstruction;
 }

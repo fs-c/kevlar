@@ -81,7 +81,10 @@ get_property(Drivers GLOBAL PROPERTY KEVLAR_DRIVERS)
 add_custom_target(kevlar_test_drivers ALL DEPENDS ${Drivers})
 
 kevlar_add_driver_test(basic basic OUTPUT "hello from the guest: 42 wide")
-kevlar_add_driver_test(basic_diag basic ARGS --diag OUTPUT "DbgPrint")
+# Calls, reads and registers in the log, and the last instructions of a driver that fails.
+kevlar_add_driver_test(diag exceptions ARGS --diag
+  OUTPUT "[[]read] import ntoskrnl.exe!ExRaiseStatus by drv[^\n]*\n>> ExRaiseStatus .c0000022, [^\n]*\n.*RIP=drv")
+kevlar_add_driver_test(diag_failure status ARGS --diag EXIT_CODE 2 OUTPUT "Last of 2 driver instructions:\n    drv.0x1000 ")
 kevlar_add_driver_test(basic_modreads basic ARGS --modreads --msr-fallback --intel)
 kevlar_add_driver_test(process basic ARGS --process game.exe:4096:4100 OUTPUT "game.exe")
 kevlar_add_driver_test(threads threads OUTPUT "idle, 3 threads finished")

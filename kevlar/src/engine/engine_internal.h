@@ -1,5 +1,5 @@
 #pragma once
-// Shared by the files in engine/ and the diagnostics.
+// Shared by the files in engine/.
 
 #include "engine/engine.h"
 #include "engine/exceptions.h"
@@ -22,7 +22,8 @@ void SetKernelEntryPoints(uc_engine* Uc, uint64_t KernelBase, const KernelEntryP
 void SetupMsrs(uc_engine* Uc);
 void SetMsr(uc_engine* Uc, uint32_t Id, uint64_t Value);
 
-void InstallCodeTrace(uc_engine* Uc);     // remembers the last instructions for LogCpuState()
+void InstallCodeTrace(uc_engine* Uc); // remembers the last instructions for LogCpuState()
+void LogRegisters(const CONTEXT& Context);
 void InstallSseAlignCheck(uc_engine* Uc); // Unicorn does not raise #GP for misaligned operands
 
 // Raises an exception in the guest once the calling hook returned. If no handler accepts it,

@@ -2,7 +2,6 @@
 #include "kernel/nt/nt_file.h"
 #include "kernel/nt/nt_query.h"
 #include "engine/gaps.h"
-#include "diagnostics/diag_center.h"
 #include "engine/engine_internal.h"
 #include "env/system_info.h"
 #include "env/process_table.h"
@@ -27,45 +26,6 @@ static uint64_t AllocateGuestText(const std::wstring& Text) {
         if (auto Host = UnicornMem::UcToHost(Address)) memcpy(Host, Text.c_str(), Size);
     }
     return Address;
-}
-
-static void RecordQuery(uint32_t InfoClass, uint64_t Buffer, ULONG Length, const SystemInfo::Result& Result) {
-    if (InfoClass == 0x0B) {
-        ModuleQueryEvent Ev = {};
-        Ev.Base.Sequence = DIAG_SEQ;
-        Ev.Base.AccessType = AccessApi;
-        Ev.BufferAddr = Buffer;
-        Ev.BufferLen = Length;
-        Ev.RequiredLen = (uint32_t)Result.Data.size();
-        Ev.FinalStatus = Result.Status;
-        Ev.ModuleCountBefore = Ev.ModuleCountAfter = (uint32_t)Environment::SystemModules().size();
-        DIAG_MODULE_QUERY(Ev);
-    } else if (InfoClass == 0x5A) {
-        BootEnvReadEvent Ev = {};
-        Ev.Base.Sequence = DIAG_SEQ;
-        Ev.Base.AccessType = AccessApi;
-        Ev.BufferAddr = Buffer;
-        Ev.BufferLen = Length;
-        Ev.FirmwareType = 2;
-        Ev.BootFlags = 1;
-        DIAG_BOOTENV_READ(Ev);
-    } else if (InfoClass == 0x67 || InfoClass == 0xA4) {
-        CiReadEvent Ev = {};
-        Ev.Base.Sequence = DIAG_SEQ;
-        Ev.Base.AccessType = AccessApi;
-        Ev.BufferAddr = Buffer;
-        Ev.BufferLen = Length;
-        Ev.Options = 1;
-        DIAG_CI_READ(Ev);
-    } else if (InfoClass == 0xC5) {
-        HvspReadEvent Ev = {};
-        Ev.Base.Sequence = DIAG_SEQ;
-        Ev.Base.AccessType = AccessApi;
-        Ev.Address = Ev.Value = HYPERVISOR_SHARED_PAGE_BASE_UC;
-        Ev.Size = 8;
-        strncpy(Ev.FieldName, "HypervisorSharedUserVa", sizeof(Ev.FieldName) - 1);
-        DIAG_HVSP_READ(Ev);
-    }
 }
 
 NTSTATUS h_NtQuerySystemInformation(
@@ -97,7 +57,6 @@ NTSTATUS h_NtQuerySystemInformation(
 
     Logger::Log("{CYN}\tNtQuerySystemInformation: class=0x%x (%s) len=0x%x required=0x%x -> %08x caller=%s{RESET}\n", SystemInformationClass,
         SystemInfo::ClassName(SystemInformationClass), SystemInformationLength, Required, Result.Status, DescribeCaller().c_str());
-    if (DIAG_IS_ENABLED() && Result.Status == STATUS_SUCCESS) RecordQuery(SystemInformationClass, SystemInformation, SystemInformationLength, Result);
     return Result.Status;
 }
 
