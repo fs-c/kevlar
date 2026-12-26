@@ -2,7 +2,7 @@
 
 Usage: python -m deobf points [--bits N] [--multi-bits M] [--multi] [--jobs N] [-o FILE] DRIVER JUMPS
 
-JUMPS is a file from resolve --json. In the driver looked at, a condition is mostly of the form
+JUMPS is a file from resolve. In the driver looked at, a condition is mostly of the form
 ((H1(x) - K1) | (H2(y) - K2) | ...) == 0, or its negation: each conjunct compares a hash of one
 value with a constant. The hashes are built from steps such as t * rol(t, 32), so a solver
 cannot invert them, and they are not one-to-one, so the condition cannot be proved impossible
@@ -600,15 +600,15 @@ def settle_presumed(resolver, out):
 
 def main(argv=None):
     parser = cli.parser("points", __doc__)
-    parser.add_argument("driver")
-    parser.add_argument("jumps", type=Path)
+    parser.add_argument("driver", **cli.PROGRAM)
+    parser.add_argument("jumps", **cli.JUMPS)
     parser.add_argument("--bits", type=int, default=32, metavar="N", help="search numbers of up to N bits, and down to -2^N, for a conjunct of one input (default: %(default)s)")
     parser.add_argument("--multi-bits", type=int, default=26, metavar="N", help="as --bits, for all inputs of a conjunct of several together (default: %(default)s)")
     parser.add_argument("--multi", action="store_true", help="also presume through conjuncts of several inputs")
     parser.add_argument("--stop-after", type=float, metavar="S", help="look at branches and search for S seconds of processor time at most, of all threads together; what is not done then stays two-way")
     parser.add_argument("--callee-patience", type=float, metavar="S", help="as for resolve")
-    parser.add_argument("--jobs", type=int, default=1)
-    parser.add_argument("-o", "--output", type=Path)
+    parser.add_argument("--jobs", **cli.JOBS)
+    parser.add_argument("-o", "--output", **cli.out("where to write JUMPS with what it presumes"))
     args = parser.parse_args(argv)
     try:
         image = Image(args.driver)

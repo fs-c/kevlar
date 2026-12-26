@@ -2,7 +2,7 @@
 
 Usage: python -m deobf lift [--opt] [--no-outline] [--own-frame] [--lend-frame] [--keep-hashes] [--trusted FILE] [-o FILE] DRIVER JUMPS RVA
 
-JUMPS is a file from resolve --json that covers the function at RVA, or from points -o. A branch
+JUMPS is a file from resolve that covers the function at RVA, or from points -o. A branch
 that points presumes to go one way is still a branch on its condition, but its other side goes
 to a block presumed_LEADER that calls @presumption_failed(LEADER) and returns: where the
 presumption does not hold, the lifted code says so and stops. Each block is run
@@ -1627,12 +1627,12 @@ def name_imports(ir, image):
 
 def main(argv=None):
     parser = cli.parser("lift", __doc__)
-    parser.add_argument("driver")
-    parser.add_argument("jumps", type=Path)
-    parser.add_argument("rva", type=lambda v: int(v, 16))
-    parser.add_argument("-o", "--output", type=Path)
-    parser.add_argument("--opt", action="store_true")
-    parser.add_argument("--trusted", type=Path, metavar="FILE", help="also write the lift that takes the presumptions to hold, unchecked, to FILE")
+    parser.add_argument("driver", **cli.PROGRAM)
+    parser.add_argument("jumps", **cli.JUMPS)
+    parser.add_argument("rva", **cli.RVA)
+    parser.add_argument("-o", "--output", **cli.out("where to write the IR (stdout)"))
+    parser.add_argument("--opt", action="store_true", help="optimize the IR with LLVM")
+    parser.add_argument("--trusted", type=cli.output, metavar="FILE", help="also write the lift that takes the presumptions to hold, unchecked, to FILE")
     parser.add_argument("--keep-hashes", action="store_true", help="leave conditions as they are, where solving their hashes would make them equalities")
     parser.add_argument("--own-frame", action="store_true", help="give the function a frame of its own: assumes the Windows x64 ABI at calls")
     parser.add_argument("--frame-claims", type=Path, metavar="FILE", help="with --own-frame, take where accesses and values of the stack whose place lift cannot tell go from FILE (frame-claims), checked unless trusted")

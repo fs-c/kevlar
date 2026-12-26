@@ -50,3 +50,17 @@ def output(text):
     if path.is_dir() or not path.parent.is_dir():
         raise argparse.ArgumentTypeError(f"{path} is a directory" if path.is_dir() else f"there is no directory {path.parent}")
     return path
+
+
+# What add_argument() is given for the same argument of several commands.
+PROGRAM = {"help": "the driver, program or DLL"}
+JUMPS = {"type": Path, "help": "what resolve found in it, also as points, likely or feedback wrote it"}
+RVA = {"type": rva, "help": "where the function starts, in hex, relative to the image base"}
+RVAS = {"nargs": "*", "type": rva, "metavar": "RVA", "help": "where functions start, in hex, relative to the image base (all entries of JUMPS)"}
+JOBS = {"type": count, "default": 1, "metavar": "N", "help": "processes at a time (1)"}
+SEED = {"type": int, "default": 1, "metavar": "N", "help": "of the made-up registers and memory: the same one gives the same runs (1)"}
+
+
+def out(what, **options):
+    """What add_argument() is given for -o."""
+    return {"type": output, "metavar": "FILE", "help": what, **options}

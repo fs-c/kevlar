@@ -2,7 +2,7 @@
 
 Usage: python -m deobf trace [--runs N] [--seconds S] [--seed N] [--jobs N] -o RUN.json PROGRAM JUMPS [RVA...]
 
-Runs each function that JUMPS, a file from resolve --json, starts from (or those at the RVAs)
+Runs each function that JUMPS, a file from resolve, starts from (or those at the RVAs)
 from random registers and memory, and writes the targets that the computed jumps and calls of
 JUMPS went to, and the sides that conditional jumps took. `check-jumps compare` compares that
 with what resolve found, as it does with a run in KEVLAR.
@@ -28,7 +28,6 @@ import random
 import struct
 import sys
 import time
-from pathlib import Path
 
 import pefile
 from unicorn import UC_HOOK_BLOCK, UC_HOOK_CODE, UC_HOOK_MEM_UNMAPPED, UC_PROT_ALL, UC_PROT_READ, UC_PROT_WRITE, Uc, UcError
@@ -366,14 +365,14 @@ def merge(found):
 
 def main(argv=None):
     parser = cli.parser("trace", __doc__)
-    parser.add_argument("program")
-    parser.add_argument("jumps", type=Path)
-    parser.add_argument("rvas", nargs="*", type=lambda v: int(v, 16), metavar="RVA")
+    parser.add_argument("program", **cli.PROGRAM)
+    parser.add_argument("jumps", **cli.JUMPS)
+    parser.add_argument("rvas", **cli.RVAS)
     parser.add_argument("--runs", type=int, default=200, help="of each function (200)")
     parser.add_argument("--seconds", type=float, default=30, help="of processor time, after which no run of a function starts any more (30)")
-    parser.add_argument("--seed", type=int, default=1)
-    parser.add_argument("--jobs", type=int, default=1)
-    parser.add_argument("-o", "--output", type=Path, required=True)
+    parser.add_argument("--seed", **cli.SEED)
+    parser.add_argument("--jobs", **cli.JOBS)
+    parser.add_argument("-o", "--output", **cli.out("where to write where the runs went", required=True))
     args = parser.parse_args(argv)
     try:
         image = Image(args.program)

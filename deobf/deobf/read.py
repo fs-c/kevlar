@@ -842,9 +842,9 @@ def heading(entry, reader, ir, presumed, text=""):
 
 def main(argv=None):
     parser = cli.parser("read", __doc__)
-    parser.add_argument("driver")
-    parser.add_argument("jumps", type=Path)
-    parser.add_argument("rva", type=lambda v: int(v, 16))
+    parser.add_argument("driver", **cli.PROGRAM)
+    parser.add_argument("jumps", **cli.JUMPS)
+    parser.add_argument("rva", **cli.RVA)
     parser.add_argument("--names", type=Path, action="append", default=[], metavar="FILE", help="names of functions and globals, `0xRVA<TAB>NAME[<TAB>TYPE]` a line, as KEVLAR's --dump-image writes them; repeatable")
     parser.add_argument("--structs", type=Path, action="append", default=[], metavar="FILE", help="C structures with the offsets of their fields, like kevlar/src/nt/ntoskrnl_struct.h; repeatable")
     parser.add_argument("--piece", type=Path, action="append", default=[], metavar="FILE", help="jumps, as JUMPS, of a piece of the protector that the function calls, to show what it does in place of the call; repeatable")
@@ -853,8 +853,8 @@ def main(argv=None):
     parser.add_argument("--as", dest="views", action="append", default=[], metavar="FIELD=STRUCT", help="what a field that points to anything points to here, as SystemBuffer=REQUEST, with REQUEST from a file of --structs; repeatable")
     parser.add_argument("--guesses", type=Path, action="append", default=[], metavar="FILE", help="names that were made up from reading the output, see guesses.py; repeatable")
     parser.add_argument("--ir", action="store_true", help="write the LLVM IR instead")
-    parser.add_argument("--assumed", type=Path, metavar="FILE", help="write what the output takes for granted to FILE, case by case")
-    parser.add_argument("-o", "--output", type=Path)
+    parser.add_argument("--assumed", type=cli.output, metavar="FILE", help="write what the output takes for granted to FILE, case by case")
+    parser.add_argument("-o", "--output", **cli.out("where to write the C (stdout)"))
     args = parser.parse_args(argv)
     try:
         image = Image(args.driver)

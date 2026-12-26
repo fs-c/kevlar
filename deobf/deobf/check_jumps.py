@@ -8,7 +8,7 @@ a KEVLAR run of a driver, or of a program with --record. In a run of both, the j
 the driver, unless --image FILE says which file they are of.
 
 probes is for KEVLAR. It writes a KEVLAR config file (--config) with a probe that logs each jump of JUMPS, a file
-from resolve --json: the computed jumps and calls to registers and the conditional jumps
+from resolve: the computed jumps and calls to registers and the conditional jumps
 it found to go only one way. Run KEVLAR with it and --json, as in
 
     kevlar --config probes.conf --json --out RUN driver.sys
@@ -176,14 +176,14 @@ def print_text(result):
 def main(argv=None):
     parser = cli.parser("check-jumps", __doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    probes = commands.add_parser("probes", **cli.EPILOG)
-    probes.add_argument("jumps", type=Path)
-    probes.add_argument("-o", "--output", type=Path)
-    check = commands.add_parser("compare", **cli.EPILOG)
-    check.add_argument("--json", action="store_true")
+    probes = commands.add_parser("probes", help="write probes for a run in KEVLAR", **cli.EPILOG)
+    probes.add_argument("jumps", **cli.JUMPS)
+    probes.add_argument("-o", "--output", **cli.out("where to write the probes, a file for KEVLAR's --config (stdout)"))
+    check = commands.add_parser("compare", help="compare JUMPS with where a run went", **cli.EPILOG)
+    check.add_argument("--json", action="store_true", help="print the result as JSON")
     check.add_argument("--image", type=Path, metavar="FILE", help="the driver or program that JUMPS are of, for a run with several")
-    check.add_argument("jumps", type=Path)
-    check.add_argument("run", type=Path)
+    check.add_argument("jumps", **cli.JUMPS)
+    check.add_argument("run", type=Path, help="the output directory of a KEVLAR run with these probes or with --record, or what trace wrote")
     args = parser.parse_args(argv)
     try:
         jumps = json.loads(args.jumps.read_text(encoding="utf-8"))

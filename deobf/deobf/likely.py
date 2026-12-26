@@ -165,11 +165,11 @@ def main(argv=None):
     from . import feedback  # needs LLVM
 
     parser = cli.parser("likely", __doc__)
-    parser.add_argument("driver")
-    parser.add_argument("jumps", type=Path)
+    parser.add_argument("driver", **cli.PROGRAM)
+    parser.add_argument("jumps", **cli.JUMPS)
     parser.add_argument("--values", type=Path, action="append", default=[], metavar="FILE", help="also try each number such as 0xc0000004 in a text file; repeatable")
-    parser.add_argument("--jobs", type=int, default=1)
-    parser.add_argument("-o", "--output", type=Path)
+    parser.add_argument("--jobs", **cli.JOBS)
+    parser.add_argument("-o", "--output", **cli.out("where to write JUMPS without the presumptions that a run does not follow"))
     args = parser.parse_args(argv)
     try:
         image, jumps = Image(args.driver), json.loads(args.jumps.read_text(encoding="utf-8"))

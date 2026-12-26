@@ -63,9 +63,9 @@ def trace(ir):
 
 def main(argv=None):
     parser = cli.parser("origins", __doc__)
-    parser.add_argument("driver")
-    parser.add_argument("jumps", type=Path)
-    parser.add_argument("rva", type=lambda s: int(s, 0))
+    parser.add_argument("driver", **cli.PROGRAM)
+    parser.add_argument("jumps", **cli.JUMPS)
+    parser.add_argument("rva", **cli.RVA)
     parser.add_argument("--all", action="store_true", help="print each branch's origins too")
     args = parser.parse_args(argv)
     try:

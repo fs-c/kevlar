@@ -54,13 +54,13 @@ def probes(logged, count):
 
 def main(argv=None):
     parser = cli.parser("frame-claims", __doc__)
-    parser.add_argument("driver")
-    parser.add_argument("jumps", type=Path)
-    parser.add_argument("rva", type=lambda v: int(v, 16))
-    parser.add_argument("--trials", type=int, default=32)
-    parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("driver", **cli.PROGRAM)
+    parser.add_argument("jumps", **cli.JUMPS)
+    parser.add_argument("rva", **cli.RVA)
+    parser.add_argument("--trials", type=cli.count, default=32, metavar="N", help="runs of the function in each round (32)")
+    parser.add_argument("--seed", **cli.SEED)
     parser.add_argument("--lend-frame", action="store_true", help="lift the own frame with lift --lend-frame")
-    parser.add_argument("-o", "--output", type=Path)
+    parser.add_argument("-o", "--output", **cli.out("where to write the claims, for --frame-claims (stdout)"))
     args = parser.parse_args(argv)
     try:
         image = Image(args.driver)

@@ -1,5 +1,7 @@
 """What the commands say of how they ended: their exit codes, and what they did not do."""
 
+import argparse
+import importlib
 import json
 import os
 import re
@@ -14,7 +16,7 @@ from test_imports import SLOTS
 from test_likely import presume
 
 from deobf import __main__ as entry
-from deobf import check_frame, check_jumps, check_lift, check_read, cli, conditions, feedback, frame_claims, lift, likely, plugin, points, read, resolve, resolver, trace, workers
+from deobf import check_frame, check_jumps, check_lift, check_read, cli, conditions, feedback, frame_claims, lift, likely, origins, plugin, points, read, resolve, resolver, trace, workers
 
 OPEN = "mov rax, [rcx]\n add rax, [rdx]\n jmp rax"
 CLOSED = "lea rax, [rip + one]\n jmp rax\none: mov eax, 1\n ret"
@@ -320,3 +322,40 @@ def test_the_launcher_works_from_any_directory(tmp_path):
     assert ran("resolve", "--help").returncode == 0 and "exit codes" in ran("--help").stdout
     done = ran("resolve", "no.sys", "0x1000")
     assert done.returncode == cli.BAD_INPUT and "no.sys" in done.stderr
+
+
+def arguments_of(name, monkeypatch):
+    """[(command, argument)] of all that a command takes."""
+    parsers, parse = [], argparse.ArgumentParser.parse_args
+    with monkeypatch.context() as patched, pytest.raises(SystemExit):
+        patched.setattr(argparse.ArgumentParser, "parse_args", lambda parser, *given: parsers.append(parser) or parse(parser, ["--help"]))
+        importlib.import_module(f"deobf.{entry.COMMANDS[name]}").main([])
+    for parser in parsers:
+        for action in parser._actions:
+            if isinstance(action, argparse._SubParsersAction):
+                parsers += action.choices.values()
+            else:
+                yield parser.prog, action
+
+
+@pytest.mark.parametrize("name", entry.COMMANDS)
+def test_help_says_what_each_argument_is(name, monkeypatch, capsys):
+    """24 of them had none. What several commands take has the same name in all."""
+    for command, action in arguments_of(name, monkeypatch):
+        assert action.help, (command, action.option_strings or action.dest)
+        assert "--output" in action.option_strings or "-o" not in action.option_strings
+
+
+def test_the_same_argument_is_read_the_same(program, capsys):
+    """origins took an RVA without 0x for a decimal number, or for none."""
+    p = program(TWO_WAY)
+    rva, out = f"{p.symbols['f']:x}", p.directory / "jumps.json"
+    for option in "-o", "--output", "--json":
+        out.unlink(missing_ok=True)
+        assert resolve.main([option, str(out), str(p.path), rva]) == cli.DONE and out.exists()
+    assert origins.main([str(p.path), str(out), rva]) == cli.DONE
+    capsys.readouterr()
+    for wrong, said in (["-o", str(p.directory / "no" / "out.json")], "there is no directory"), (["-o", str(p.directory)], "is a directory"), (["--jobs", "0"], "0 is less than 1"):
+        with pytest.raises(SystemExit) as ended:
+            points.main([*wrong, str(p.path), str(out)])
+        assert ended.value.code == cli.BAD_INPUT and said in capsys.readouterr().err

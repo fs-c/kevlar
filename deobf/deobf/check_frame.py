@@ -140,11 +140,11 @@ def calls(program, uc):
 
 def main(argv=None):
     parser = cli.parser("check-frame", __doc__)
-    parser.add_argument("driver")
-    parser.add_argument("jumps", type=Path)
-    parser.add_argument("rva", type=lambda v: int(v, 16))
-    parser.add_argument("--trials", type=int, default=32)
-    parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("driver", **cli.PROGRAM)
+    parser.add_argument("jumps", **cli.JUMPS)
+    parser.add_argument("rva", **cli.RVA)
+    parser.add_argument("--trials", type=cli.count, default=32, metavar="N", help="runs of the function (32)")
+    parser.add_argument("--seed", **cli.SEED)
     parser.add_argument("--keep", type=Path, help="write the builds to this directory")
     parser.add_argument("--lend-frame", action="store_true", help="lift the own frame with lift --lend-frame")
     parser.add_argument("--frame-claims", type=Path, metavar="FILE", help="lift the own frame with these claims (lift --frame-claims)")

@@ -783,12 +783,12 @@ def checked(work):
 
 def main(argv=None):
     parser = cli.parser("check-read", __doc__)
-    parser.add_argument("program")
-    parser.add_argument("jumps", type=Path)
-    parser.add_argument("rvas", nargs="*", type=lambda v: int(v, 16), metavar="RVA")
+    parser.add_argument("program", **cli.PROGRAM)
+    parser.add_argument("jumps", **cli.JUMPS)
+    parser.add_argument("rvas", **cli.RVAS)
     parser.add_argument("--runs", type=int, default=100, help="of each function (100)")
-    parser.add_argument("--seed", type=int, default=1)
-    parser.add_argument("--jobs", type=int, default=1)
+    parser.add_argument("--seed", **cli.SEED)
+    parser.add_argument("--jobs", **cli.JOBS)
     parser.add_argument("--printed", action="store_true", help="compile the code that read prints, instead of its IR")
     parser.add_argument("--names", type=Path, action="append", default=[], metavar="FILE", help="names of functions and globals, as for read; repeatable")
     parser.add_argument("--pieces", type=Path, metavar="DIR", help="as for read: runs what pieces of the protector do, instead of taking them for calls")

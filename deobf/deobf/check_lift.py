@@ -589,12 +589,12 @@ def try_unit(symbol):
 
 def main(argv=None):
     parser = cli.parser("check-lift", __doc__)
-    parser.add_argument("driver")
-    parser.add_argument("jumps", type=Path)
-    parser.add_argument("rva", type=lambda v: int(v, 16))
-    parser.add_argument("--trials", type=int, default=8)
-    parser.add_argument("--seed", type=int, default=1)
-    parser.add_argument("--jobs", type=int, default=1)
+    parser.add_argument("driver", **cli.PROGRAM)
+    parser.add_argument("jumps", **cli.JUMPS)
+    parser.add_argument("rva", **cli.RVA)
+    parser.add_argument("--trials", type=cli.count, default=8, metavar="N", help="runs of each unit (8)")
+    parser.add_argument("--seed", **cli.SEED)
+    parser.add_argument("--jobs", **cli.JOBS)
     parser.add_argument("--keep", type=Path, help="write the units and builds to this directory")
     args = parser.parse_args(argv)
     try:

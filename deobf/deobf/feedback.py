@@ -35,7 +35,7 @@ the call is back, and the next round finds it. Where the last round shows that t
 always one of the targets, the jump is written as proven ("lifted": true, for a later run to
 look at again).
 
-JUMPS is a file from resolve --json or points -o. FILE is written as points -o writes it: with
+JUMPS is a file from resolve or points -o. FILE is written as points -o writes it: with
 the presumptions of JUMPS, which are of blocks and stay (lift checks them). Blocks that are new
 were not looked at by points. A jump that is open in FILE, but that nothing in the optimized code
 leads to, is told apart from the others: what leads there is taken not to happen. Exits with 3 if a jump of the function
@@ -394,9 +394,9 @@ def to_add(data, runs):
 
 def main(argv=None):
     parser = cli.parser("feedback", __doc__)
-    parser.add_argument("driver")
-    parser.add_argument("jumps", type=Path)
-    parser.add_argument("rva", type=lambda v: int(v, 16))
+    parser.add_argument("driver", **cli.PROGRAM)
+    parser.add_argument("jumps", **cli.JUMPS)
+    parser.add_argument("rva", **cli.RVA)
     parser.add_argument("--read", action="store_true", help="find them in what read makes of the function: good for reading only")
     parser.add_argument("--names", type=Path, action="append", default=[], metavar="FILE", help="names of functions and globals, as for read; repeatable")
     parser.add_argument("--ran", type=Path, action="append", default=[], metavar="RUN", help="also take the targets that a run went to: a file of trace, or the output of a KEVLAR run with --record; repeatable")
@@ -404,8 +404,8 @@ def main(argv=None):
     parser.add_argument("--rounds", type=int, default=10, help="of lifting and going on, at most (10)")
     parser.add_argument("--stop-after", type=float, metavar="S", help="let resolve go on for S seconds of processor time at most each time")
     parser.add_argument("--callee-patience", type=float, metavar="S", help="as for resolve")
-    parser.add_argument("--jobs", type=int, default=1)
-    parser.add_argument("-o", "--output", type=Path, required=True)
+    parser.add_argument("--jobs", **cli.JOBS)
+    parser.add_argument("-o", "--output", **cli.out("where to write JUMPS with what it found, after each round", required=True))
     args = parser.parse_args(argv)
     try:
         image = Image(args.driver)

@@ -1,9 +1,9 @@
 """Finds where the computed jumps and calls of an obfuscated driver go.
 
-Usage: python -m deobf resolve [--all] [--calls] [--exact] [--conditions] [--jobs N] [--json FILE]
+Usage: python -m deobf resolve [--all] [--calls] [--exact] [--conditions] [--jobs N] [-o FILE]
                                [--quiet] [--timeout MS] [--limit N] [--patience S] [--callee-patience S] [--stop-after S]
                                [--presume] [--presume-multi] DRIVER [RVA...]
-       python -m deobf resolve --from FILE [--json FILE] [...] DRIVER
+       python -m deobf resolve --from FILE [-o FILE] [...] DRIVER
 
 Follows the code from each RVA, and with --all from each function in the exception directory
 (.pdata). At a jump or call to a register or to memory, it runs the basic block that computes
@@ -28,12 +28,12 @@ value, and the instructions that compute the address from it drop out.
 explores from that many entries at once, in separate processes; code that several entries reach
 is then looked at once for each. With one entry, --jobs does --exact and --conditions in that
 many. --quiet leaves out the line for each jump and call, --limit stops after N blocks from one
-entry (with --all, --calls or --jobs) or in all. --json writes what was found for the other
+entry (with --all, --calls or --jobs) or in all. -o writes what was found for the other
 commands (see analysis.py).
 
 Most functions take seconds, but one with many hashes or loops can take hours, and then what is
 known so far is mostly enough to go on with. --stop-after stops each entry after S seconds, and
-Ctrl-C stops at once: both still write --json, with the jumps that were not looked at as "out of
+Ctrl-C stops at once: both still write that file, with the jumps that were not looked at as "out of
 time". --from goes on from such a file, with its entries. A solver query that is running ends
 first, which --timeout limits.
 
@@ -91,11 +91,11 @@ def not_looked_at(resolver):
 
 def main(argv=None):
     parser = cli.parser("resolve", __doc__)
-    parser.add_argument("driver")
-    parser.add_argument("rva", nargs="*", type=lambda v: int(v, 16), help="where functions start, in hex, relative to the image base")
+    parser.add_argument("driver", **cli.PROGRAM)
+    parser.add_argument("rva", nargs="*", type=cli.rva, help="where functions start, in hex, relative to the image base")
     parser.add_argument("--all", action="store_true", help="also every function in the exception directory (.pdata)")
-    parser.add_argument("--jobs", type=int, default=1, metavar="N", help="look at N entries at once; with one entry, for --exact, --conditions and --presume only")
-    parser.add_argument("--json", metavar="FILE", help="write what was found, for the other commands")
+    parser.add_argument("--jobs", type=cli.count, default=1, metavar="N", help="look at N entries at once; with one entry, for --exact, --conditions and --presume only")
+    parser.add_argument("-o", "--output", "--json", **cli.out("where to write what was found, for the other commands"))
     parser.add_argument("--calls", action="store_true", help="also follow calls to the functions they go to")
     parser.add_argument("--exact", action="store_true", help="look again with exact products at what can go more than one way: slow, drops ways that do not exist")
     parser.add_argument("--conditions", action="store_true", help="find what decides between the two targets of a jump, for lift: slow")
@@ -103,7 +103,7 @@ def main(argv=None):
     parser.add_argument("--timeout", type=int, default=500, metavar="MS", help="of processor time for each question to the solver (500)")
     parser.add_argument("--limit", type=int, default=0, metavar="N", help="stop after N blocks")
     parser.add_argument("--stop-after", type=float, metavar="S", help="stop looking at an entry after S seconds of processor time, and keep what was found until then")
-    parser.add_argument("--from", dest="start", metavar="FILE", help="go on from a file of --json that is not complete")
+    parser.add_argument("--from", dest="start", metavar="FILE", help="go on from a file of -o that is not complete")
     parser.add_argument("--patience", type=float, metavar="S", help="follow no more targets that only some ways into a jump prove (partial) after S seconds of processor time from an entry")
     parser.add_argument("--callee-patience", type=float, metavar="S", help="look at what a callee does for S seconds of processor time at most; then take it to follow the calling convention, which lift checks")
     parser.add_argument("--presume", action="store_true", help="presume targets that resolve cannot prove (points.presume_jump)")
@@ -138,8 +138,8 @@ def main(argv=None):
         with stopped_by_interrupt(resolver):
             resolver.go_on({}, args.jobs) if args.start else resolver.explore(entries)
             resolver.finish(**options, jobs=args.jobs)
-    if args.json:
-        analysis.save(resolver, args.json)
+    if args.output:
+        analysis.save(resolver, args.output)
     jumps, calls = resolver.sites("jmp"), resolver.sites("call")
     if not args.quiet:
         for site, (targets, status) in [*jumps.items(), *calls.items()]:
@@ -150,7 +150,7 @@ def main(argv=None):
     if resolver.limited:
         print(f"stopped at --limit {args.limit}: there are more blocks")
     if resolver.out_of_time:
-        print(f"stopped before the end: {not_looked_at(resolver)}" + (f"; --from {args.json} goes on" if args.json else ""))
+        print(f"stopped before the end: {not_looked_at(resolver)}" + (f"; --from {args.output} goes on" if args.output else ""))
     print(f"{len(resolver.blocks)} blocks, they end with: {dict(kinds)}")
     print(f"{len(jumps)} computed jumps by number of targets: {count(jumps)}")
     print(f"{len(calls)} computed calls by number of targets: {count(calls)}")
