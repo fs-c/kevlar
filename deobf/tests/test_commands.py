@@ -85,17 +85,16 @@ def test_a_file_that_cannot_be_read(program, capsys, command):
 
 @pytest.mark.parametrize("code, ends", [(OPEN, cli.INCOMPLETE), (CLOSED, cli.DONE)], ids=["open", "closed"])
 def test_a_jump_that_is_left_open(program, capsys, code, ends):
-    """read and lift exited with 0, whatever was missing in what they wrote."""
+    """read and lift exited with 0, whatever was missing in what they wrote. All say in their last line what is."""
     p = program(function("f", code))
     jumps, rva = p.directory / "jumps.json", hex(p.symbols["f"])
-    assert resolve.main(["--json", str(jumps), str(p.path), rva]) == ends
-    capsys.readouterr()
+    last = lambda: (capsys.readouterr().err.splitlines() or [""])[-1]
+    assert resolve.main(["--json", str(jumps), str(p.path), rva]) == ends and last() == ("incomplete: 1 jumps and calls are left open" if ends else "")
     assert lift.main([str(p.path), str(jumps), rva]) == ends
-    assert f"{int(ends != cli.DONE)} jumps are left open" in capsys.readouterr().err
-    assert read.main([str(p.path), str(jumps), rva]) == ends
-    assert ("1 jumps are not resolved" in capsys.readouterr().err) == (ends != cli.DONE)
+    assert last() == "incomplete: 1 jumps are left open" if ends else "0 jumps are left open" in last()
+    assert read.main([str(p.path), str(jumps), rva]) == ends and last().startswith("incomplete: 1 jumps are not resolved") == bool(ends)
     # Without rounds it said the same for both.
-    assert feedback.main(["--rounds", "0", "-o", str(p.directory / "out.json"), str(p.path), str(jumps), rva]) == ends
+    assert feedback.main(["--rounds", "0", "-o", str(p.directory / "out.json"), str(p.path), str(jumps), rva]) == ends and last() == ("incomplete: 1 jumps are left open" if ends else "")
 
 
 def test_a_jump_to_an_import_is_not_open(program, capsys):

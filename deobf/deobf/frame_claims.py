@@ -79,11 +79,10 @@ def main(argv=None):
             print("nothing was probed: the frame escapes even with every claim", file=sys.stderr)
             return cli.NOTHING
         if known and all(out[key] == known[key] for key in ("accesses", "in_frame")):
-            steady = True
+            why = None
             break
     else:
-        steady = False
-        print(f"the claims still change after {ROUNDS} rounds", file=sys.stderr)
+        why = f"the claims still change after {ROUNDS} rounds"
     text = json.dumps(out, indent=1) + "\n"
     if args.output:
         write(args.output, text)
@@ -95,7 +94,7 @@ def main(argv=None):
     if not out["runs"]:
         print("there are no claims: no run came to its end", file=sys.stderr)
         return cli.NOTHING
-    return cli.DONE if steady else cli.INCOMPLETE
+    return cli.finished(why)
 
 
 def probe(image, resolver, jumps, args, known):

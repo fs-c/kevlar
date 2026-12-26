@@ -1720,5 +1720,5 @@ def main(argv=None):
         sys.stdout.write(ir)
     reasons = collections.Counter(reason for _, reason in function.failed)
     print(f"{len(function.blocks())} blocks, {len(function.failed)} not lifted: {dict(reasons)}; {len(left)} jumps are left open{': ' if left else ''}{' '.join(map(hex, sorted(left)))}", file=sys.stderr)
-    return cli.INCOMPLETE if function.failed or left else cli.DONE
+    return cli.finished("; ".join(f"{len(some)} {what}" for some, what in ((left, "jumps are left open"), (function.failed, "blocks were not lifted")) if some) or None)
 
