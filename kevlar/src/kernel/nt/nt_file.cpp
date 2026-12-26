@@ -412,7 +412,8 @@ NTSTATUS h_ZwClose(HANDLE Handle) {
     Logger::Log("{CYN}\tZwClose: handle=%p{RESET}\n", Handle);
     if (User::CloseObject(Handle)) return STATUS_SUCCESS; // of the current program, or an open device
     if (!CalledByProgram() && CloseObjectHandle(Handle)) return STATUS_SUCCESS;
-    if (!Handle || GuestFile::Close(Handle)) return STATUS_SUCCESS;
+    if (!Handle) return STATUS_INVALID_HANDLE;
+    if (GuestFile::Close(Handle)) return STATUS_SUCCESS;
     if (VirtualReg::IsHandle(Handle)) {
         VirtualReg::CloseKeyHandle(Handle);
     } else if (!HandleManager::GetHandle((uintptr_t)Handle)) {
@@ -420,7 +421,13 @@ NTSTATUS h_ZwClose(HANDLE Handle) {
         constexpr uint64_t kLastStandardHandle = 0x30; // of the console
         bool Fixed = CalledByProgram() ? (uint64_t)Handle <= kLastStandardHandle
                                        : UnicornThread::FindById((uint64_t)Handle) || ObjectDirectory::IsHandle(Handle);
-        if (!CloseHandle(Handle) && !Fixed) return STATUS_INVALID_HANDLE;
+        if (!CloseHandle(Handle) && !Fixed) {
+            // A mistake of the driver, as closing one twice, or a handle that the emulation does not know.
+            if (!CalledByProgram())
+                Gaps::Report(
+                    Gaps::Kind::Unimplemented, "ZwClose of an unknown handle", Gaps::Text("handle=%p, returning STATUS_INVALID_HANDLE", Handle));
+            return STATUS_INVALID_HANDLE;
+        }
     }
     return STATUS_SUCCESS;
 }

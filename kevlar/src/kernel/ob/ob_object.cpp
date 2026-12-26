@@ -211,12 +211,14 @@ static NTSTATUS h_ObReferenceObjectByHandle(
         Logger::Log("{GRN}\tObReferenceObjectByHandle: %s %p -> 0x%llx (%08x){RESET}\n", What, Handle, Found, Status);
         return Status;
     };
-    if (Handle == (HANDLE)-1) return Finish(STATUS_SUCCESS, (uint64_t)UnicornThread::GetCurrentEthread()->Tcb.ApcState.Process, "current process");
-    if (Handle == (HANDLE)-2) return Finish(STATUS_SUCCESS, UnicornThread::GetCurrentEthreadAddress(), "current thread");
+    uint64_t Found = 0;
+    if (Handle == (HANDLE)-1) Found = (uint64_t)UnicornThread::GetCurrentEthread()->Tcb.ApcState.Process;
+    if (Handle == (HANDLE)-2) Found = UnicornThread::GetCurrentEthreadAddress();
     bool FromUser = (AccessMode & 0xFF) != 0; // a KPROCESSOR_MODE
-    if (auto Status = ReferenceForProgram(Handle, DesiredAccess, (uint64_t)ObjectType, FromUser, HostObject, HandleInformation)) return *Status;
+    if (!Found)
+        if (auto Status = ReferenceForProgram(Handle, DesiredAccess, (uint64_t)ObjectType, FromUser, HostObject, HandleInformation)) return *Status;
 
-    uint64_t Found = ObjectFromHandle(Handle);
+    if (!Found) Found = ObjectFromHandle(Handle);
     if (auto Thread = Found ? nullptr : UnicornThread::FindById((uint64_t)Handle)) Found = Thread->EthreadUcAddr; // of PsCreateSystemThread
     if (!Found && IsFileHandle(Handle)) Found = FilterManager::EnsureFileObject(Handle);
     if (Found) {

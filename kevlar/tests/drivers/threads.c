@@ -112,7 +112,7 @@ NTSTATUS DriverEntry(PVOID driver, UNICODE_STRING* registryPath) {
     CHECK(PsRemoveCreateThreadNotifyRoutine(OnThread) == STATUS_SUCCESS);
     PVOID none = thread;
     CHECK(ObReferenceObjectByHandle(handle, 0, PsProcessType, 0, &none, 0) == STATUS_OBJECT_TYPE_MISMATCH && !none);
-    CHECK(ZwClose(handle) == STATUS_SUCCESS && ZwClose((HANDLE)0x7FFC) == STATUS_INVALID_HANDLE);
+    CHECK(ZwClose(handle) == STATUS_SUCCESS && ZwClose((HANDLE)0x7FFC) == STATUS_INVALID_HANDLE && ZwClose(0) == STATUS_INVALID_HANDLE);
     none = thread;
     CHECK(ObReferenceObjectByHandle((HANDLE)0x7FFC, 0, PsThreadType, 0, &none, 0) == STATUS_INVALID_HANDLE && !none);
 
@@ -131,6 +131,10 @@ NTSTATUS DriverEntry(PVOID driver, UNICODE_STRING* registryPath) {
     CHECK(PsGetCurrentThread() == systemThread);
     if (CheckWaits(systemThread) != STATUS_SUCCESS) return STATUS_UNSUCCESSFUL;
     CHECK(ObReferenceObjectByHandle((HANDLE)-2, 0, 0, 0, &current, 0) == STATUS_SUCCESS && current == systemThread);
+    CHECK(ObReferenceObjectByHandle((HANDLE)-2, 0, PsThreadType, 0, &current, 0) == STATUS_SUCCESS && current == systemThread);
+    CHECK(ObReferenceObjectByHandle((HANDLE)-1, 0, PsProcessType, 0, &current, 0) == STATUS_SUCCESS && current);
+    CHECK(ObReferenceObjectByHandle((HANDLE)-1, 0, PsThreadType, 0, &current, 0) == STATUS_OBJECT_TYPE_MISMATCH && !current);
+    CHECK(ObReferenceObjectByHandle((HANDLE)-2, 0, PsProcessType, 0, &current, 0) == STATUS_OBJECT_TYPE_MISMATCH && !current);
     CHECK(ZwQueryInformationThread((HANDLE)-2, 1, times, sizeof(times), &returned) == STATUS_SUCCESS && times[0]);
     CHECK(ZwQueryInformationThread(0, 9, &start, sizeof(start), &returned) == STATUS_INVALID_HANDLE);
     CHECK(ObOpenObjectByPointerWithTag(systemThread, 0, 0, 0, 0, 0, 'tseT', &systemHandle) == STATUS_SUCCESS && systemHandle);
