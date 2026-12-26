@@ -266,7 +266,7 @@ static std::string UsageText() {
         Text += Left + Wrap(Spec.Help, kIndent);
     }
     Text += "\n" + Wrap("A PLACE is an RVA (0x1234 or drv+0x1234) or EXPORT[+OFFSET] in the first driver, and other.sys+0x1234 or "
-                        "other.sys!EXPORT[+OFFSET] in other drivers, in programs and in DLLs.",
+                        "other.sys!EXPORT[+OFFSET] in other drivers; for --record also in programs and their DLLs.",
                        0);
     Text += "\n" + Wrap("A file for --config has one option per line, with or without the dashes: driver a.sys. A # at the start of a word, "
                         "outside of \"quotes\", starts a comment. Quotes around a whole value are not part of it. Relative paths are relative to "
