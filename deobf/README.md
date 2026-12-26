@@ -125,7 +125,7 @@ runs each function (`trace`): a jump that goes where `resolve` rules it out is a
 
 ```sh
 mise run baseline
-python tests/baseline.py accept --reason "vmcall changes registers" .build/quick.json
+python tests/baseline.py accept --reason "vmcall changes registers" samples/quick.json
 ```
 
 `record --set full` looks at the slow functions, up to 782 blocks, which takes minutes, and

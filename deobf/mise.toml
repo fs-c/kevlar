@@ -23,6 +23,6 @@ run = "python -m pytest -q -n 9 --dist worksteal --thorough tests"
 [tasks.baseline]
 description = "Compare what deobf finds in the samples with the accepted baseline (about a minute)"
 run = """
-python tests/baseline.py record -o .build/quick.json
-python tests/baseline.py compare samples/baselines/quick.json .build/quick.json
+python tests/baseline.py record -o samples/quick.json
+python tests/baseline.py compare samples/baselines/quick.json samples/quick.json
 """
