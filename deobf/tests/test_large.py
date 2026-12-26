@@ -169,14 +169,14 @@ def test_a_run_that_begins_again_goes_the_same_way(program, tmp_path, monkeypatc
     """It did not: the target of a jump was chosen by the address that the run before had chosen, which hardly
     left a choice: these are even, or all the same but for a multiple of 16."""
     p = program(LARGE.replace("one: mov", "one: wbinvd\n mov", 1).replace("two: lea", "two: wbinvd\n lea", 1))
-    jumps, went, real = p.file("f"), {}, check_read.Original.go
+    jumps, went, real = p.file("f"), {}, check_read.together
 
-    def go(self, entry):
-        out = real(self, entry)
-        went.setdefault(self.world, []).append(dict(self.world.results))
+    def together(want, got, entry):
+        out = real(want, got, entry)
+        went.setdefault(want.world, []).append(dict(want.world.results))
         return out
 
-    monkeypatch.setattr(check_read.Original, "go", go)
+    monkeypatch.setattr(check_read, "together", together)
     check_read.check(p.image, jumps, p.symbols["f"], 12, 1, tmp_path, largest=2)
     assert any(len(ways) > 1 and ways[0] for ways in went.values())
     assert all(way.items() <= ways[-1].items() for ways in went.values() for way in ways)

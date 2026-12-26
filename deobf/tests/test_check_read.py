@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 from support import function
 
-from deobf import analysis, check_read, feedback, read, recorded, show, structs
+from deobf import analysis, check_read, feedback, locals, read, recorded, show, structs
 
 
 def checked(p, name, runs=30, printed=False):
@@ -302,8 +302,8 @@ def test_a_ret_that_is_taken_to_return(program, tmp_path):
     assert ends["same"] > 10 and not bad, (ends, bad)
 
 
-def test_what_is_in_a_local_that_a_call_gets_with_its_size(program, monkeypatch):
-    p = program(function("f", "sub rsp, 0x48\n mov byte ptr [rsp + 0x30], 5\n mov byte ptr [rsp + 0x31], cl\n lea rcx, [rsp + 0x30]\n mov edx, 2\n call other\n add rsp, 0x48\n ret") + function("other", ".rept 30\n add rdx, [rcx]\n .endr\n jmp more\nmore:\n mov rax, rdx\n ret"))
+def test_what_is_in_a_local_that_a_call_gets(program, monkeypatch):
+    p = program(function("f", "sub rsp, 0x48\n mov byte ptr [rsp + 0x30], 5\n mov byte ptr [rsp + 0x31], cl\n lea rcx, [rsp + 0x30]\n call other\n add rsp, 0x48\n ret") + function("other", ".rept 30\n add rdx, [rcx]\n .endr\n jmp more\nmore:\n mov rax, rdx\n ret"))
     assert not checked(p, "f")[1]
     was = read.read
 
@@ -314,6 +314,91 @@ def test_what_is_in_a_local_that_a_call_gets_with_its_size(program, monkeypatch)
 
     monkeypatch.setattr(read, "read", wrong)
     assert "1 bytes behind argument 1 of call 1" in checked(p, "f")[1][0]
+
+
+def with_struct(ask):
+    """A function that gives a struct to a callee, and then another one behind it. In between, it asks for what is at 0x30 in the first."""
+    callee = "sub rsp, 0x28\n call [rip + slot]\n add rsp, 0x28\n ret"
+    f = f"""push rbx
+ mov rbx, rdx
+ sub rsp, 0x80
+ mov rax, [rip + slot]
+ xor rax, rsp
+ mov [rsp + 0x70], rax
+ {'mov' if 'rbx' in ask else 'and'} qword ptr [rsp + 0x50], {'rbx' if 'rbx' in ask else 0}
+ lea rcx, [rsp + 0x20]
+ call one
+ {ask}
+ lea rcx, [rsp + 0x40]
+ call two
+ mov rcx, [rsp + 0x70]
+ xor rcx, rsp
+ call cookie
+ mov eax, 7
+ add rsp, 0x80
+ pop rbx
+ ret
+9: mov eax, 1
+ add rsp, 0x80
+ pop rbx
+ ret"""
+    return function("f", f) + "".join(function(name, callee) for name in ("one", "two", "cookie")) + ".data\nslot: .quad 0x7ff812345678\n"
+
+
+FIELD = "cmp qword ptr [rsp + 0x50], 0\n je 9f"
+COPY = "lea rsi, [rsp + 0x50]\n lea rdi, [rsp + 0x60]\n mov ecx, 8\n rep movsb"
+COPIED = COPY + "\n mov rcx, [rsp + 0x60]\n mov [rbx], rcx"
+
+
+def test_a_callee_sets_what_it_is_given(program):
+    """Without that, what the function does if the field is not 0 did not run."""
+    p = program(with_struct(FIELD))
+    p.resolve("f")
+    found = check_read.check(p.image, p.file("f"), p.symbols["f"], 30, 1, p.directory)
+    assert found.ends["same"] == 30 and found.blocks == 2 and not found.missed and not found.unsure, found
+
+
+@pytest.mark.parametrize("ask, written, differs", [
+    (FIELD, True, False),
+    (FIELD.replace("0x50", "0x58"), False, True),
+    ("mov rcx, [rsp + 0x50]\n mov [rbx], rcx", True, False),
+    (COPY, False, False),
+    (COPIED, True, False),
+    (COPIED.replace("0x50", "0x58"), False, True),
+], ids=["a field that the function sets, too", "a field that only the callee sets", "a variable of the function",
+        "a copy that is not used", "a copy of what the function sets, too", "a copy of what only the callee sets"])
+def test_what_is_read_behind_a_local_that_is_too_short(program, monkeypatch, ask, written, differs):
+    """The callee writes there in neither, so all else is the same."""
+    monkeypatch.setattr(locals, "asked", lambda *_: frozenset())
+    p = program(with_struct(ask))
+    p.resolve("f")
+    found = check_read.check(p.image, p.file("f"), p.symbols["f"], 30, 1, p.directory)
+    assert bool(found.unsure) == written and bool(found.bad) == differs, found
+
+
+@pytest.mark.parametrize("body, said", [
+    ("lea rcx, [rsp + 0x40]\n call one\n mov dword ptr [rsp + 0x70], 5\n lea rcx, [rsp + 0x20]\n call one", "nothing here reads"),
+    ("lea rcx, [rsp + 0x20]\n call one\n mov dword ptr [rsp + 0x70], 5\n mov ecx, 1\n call one", "nothing here reads"),
+    ("and dword ptr [rsp + 0x30], 0\n lea rcx, [rsp + 0x40]\n call one\n cmp dword ptr [rsp + 0x30], 0\n je 9f", "the same in all runs"),
+], ids=["a field that is set", "a field that is set, of an address that was kept", "a field before what is given"])
+def test_what_only_callees_have_a_use_for(program, monkeypatch, body, said):
+    """The text has it in no local that a callee gets, and LLVM leaves it out."""
+    p = program(function("f", f"sub rsp, 0xa8\n {body}\n mov eax, 7\n add rsp, 0xa8\n ret\n9: mov eax, 1\n add rsp, 0xa8\n ret") + function("one", "sub rsp, 0x28\n call [rip + slot]\n add rsp, 0x28\n ret") + ".data\nslot: .quad 0x7ff812345678\n")
+    p.resolve("f")
+    check = lambda name: check_read.check(p.image, p.file("f"), p.symbols["f"], 30, 1, p.directory / name)
+    found = check("now")
+    assert found.ends["same"] == 30 and not found.unsure, found
+    monkeypatch.setattr(locals, "asked", lambda *_: frozenset())
+    found = check("before")
+    assert len(found.unsure) == 1 and said in found.unsure[0] and found.why, found
+
+
+def test_what_glue_leaves_on_the_stack_is_for_nobody(program):
+    """No callee has an address of the frame."""
+    p = program(function("f", "sub rsp, 0xa8\n mov [rsp + 0x70], rcx\n xor ecx, ecx\n call [rip + slot]\n add rsp, 0xa8\n ret") + ".data\nslot: .quad 0x7ff812345678\n")
+    p.resolve("f")
+    found = check_read.check(p.image, p.file("f"), p.symbols["f"], 30, 1, p.directory)
+    assert found.ends["same"] == 30 and not found.unsure, found
 
 
 def test_the_address_of_a_function_with_a_name(program):

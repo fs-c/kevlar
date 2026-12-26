@@ -11,8 +11,12 @@ and memory (as `trace` does), and compares
   - the registers that it gives results in,
   - what it left in memory, but for its own stack frame.
 A callee does not run. Both get the same made-up values from it, in rax and in each register that it
-may change; it writes no memory. What read says is left over from a call or from the caller is that
-in both, too.
+may change, and in half of the runs in the local variables that it gets. What read says is left over
+from a call or from the caller is that in both, too.
+
+Where such a variable ends is only a guess of read, and code gets lost if that is too early. So this looks at how
+the function's own code uses its stack around the calls (stack_use.py). What must be a part of it, but is not in the
+text, counts as a difference. Where it only may be one, this says so.
 
 Half of the runs start with values that the function compares something with (wishes.py), and most of
 these from an earlier run that came to new code: hardly any random one meets a comparison. What did not run at all was not checked, so it says how many of the
@@ -25,13 +29,13 @@ few calls. --places prints the options for such a run.
 A run says nothing where the function's own code faults or takes too long, and only what the calls get
 that come before it where it goes on past a jump that resolve left open. Tests of hashes that read presumes to fail do fail for random values,
 so this does not check them. Prints what differs, and how many runs compared. Exits with 1 if something does, with 3 if
-runs came to a jump that is open, or if nothing of one of the functions was compared, and with 4 if nothing was of any.
+runs came to a jump that is open, if it is not known where a variable ends, or if nothing of one of the functions was
+compared, and with 4 if nothing was of any.
 """
 
 import bisect
 import collections
 import contextlib
-import itertools
 import random
 import re
 import struct
@@ -41,15 +45,15 @@ import tempfile
 from pathlib import Path
 
 import pefile
-from unicorn import UC_ARCH_X86, UC_MODE_64, UC_HOOK_BLOCK, UC_HOOK_MEM_WRITE, UC_PROT_ALL, UC_PROT_READ, UC_PROT_WRITE, Uc, UcError
+from unicorn import UC_ARCH_X86, UC_MODE_64, UC_HOOK_BLOCK, UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE, UC_PROT_ALL, UC_PROT_READ, UC_PROT_WRITE, Uc, UcError
 from unicorn import x86_const as ux
 
-from . import analysis, check_lift, cli, compiled, junk, lift, locals, plugin, recorded, show, stopping, trace, wishes, workers
+from . import analysis, check_lift, cli, compiled, junk, lift, locals, plugin, prototypes, recorded, show, stack_use, stopping, trace, wishes, workers
 from . import read as reading
 from .check_lift import EFLAGS, PAGE, SPECIAL, load_elf
 from .image import Image, byte_range, direct_target
 from .jumps import JumpsFile
-from .semantics import GENERAL, IMPORTS, XMM
+from .semantics import CALLEE_SAVED, GENERAL, IMPORTS, XMM
 
 # Where the compiled code, its stack and the functions that the IR calls are (16 bytes apart: nothing is
 # mapped there): at numbers that no function comes to by itself, as it does to 0x10000069.
@@ -68,6 +72,7 @@ STOPS = ("jump_unresolved", "unexpected_target", "lift_failed")  # it is not kno
 TRAPS = {"__debugbreak": "int3", "__fastfail": "int", **{f"x86_{name}": name for name in ("int", "int1", "ud2")}}  # a run ends there
 QUIET = ("touches_locals", "goes_elsewhere_too", "x86_df", *(f"x86_{name}" for name in trace.SKIPPED))  # nothing to see in a run
 HELPERS = tuple(f"x86_{name}" for name in lift.HELPERS)  # instructions with made-up results, which check_lift.RUNTIME gives
+FILLS = ("memcpy", "memmove", "memset")
 LOOPS = {"strlen": 1, "wcslen": 2}  # {what LLVM makes of a loop: the bytes of a character}
 RUNTIME = """
 @uninitialized = constant [{} x i8] c"{}"
@@ -99,6 +104,7 @@ class World:
     def __init__(self, seed, likely=(), replay=None, odd=0, again=0):
         self.seed, self.likely = seed, sorted(likely)  # likely: results that the function looks for
         self.replay, self.odd, self.again = replay, odd, again
+        self.writes = random.Random(f"{seed} writes").choice((0, 0, 0.5, 1)) if odd or not replay else 0  # how many callees write to the locals that they get
         self.turns = []  # [(number of a call, the seed from there on)]
         self.begin()
 
@@ -233,7 +239,7 @@ def mapped(run, page):
 
 def fills(run, name, given):
     """Does what a callee does that fills memory; the others do nothing."""
-    if name not in ("memcpy", "memmove", "memset") or len(given) < 3 or not 0 < given[2] <= LARGEST:
+    if name not in FILLS or len(given) < 3 or not 0 < given[2] <= LARGEST:
         return
     to, source, size = given[:3]
     data = bytes([source & 0xFF]) * size if name == "memset" else bytes(run.memory.read(run.uc, source + n) for n in range(size))
@@ -242,20 +248,51 @@ def fills(run, name, given):
     for page in range(to & ~(PAGE - 1), to + size, PAGE):
         mapped(run, page)
     run.uc.mem_write(to, data)
-    run.written.update(byte_range(to, size))
+    run.wrote(to, size)
 
 
-def passed(run, given, own, written=None):
-    """{number of an argument: the bytes behind it} of what a call gets with its size after it: of the caller's own stack,
-    which is somewhere else in each run. None for a byte that was not written before. With more than one such address, the
-    number after one may be what to put into another, or the other is where the first ends."""
-    out = {}
-    if sum(at in own for at in given[:4]) != 1:
-        return out
-    for n, (at, size) in enumerate(itertools.pairwise(given[:4])):
-        if at in own and at + (size := size & 0xFFFFFFFF) <= own.stop and 0 < size <= PAGE:
-            out[n] = [run.memory.read(run.uc, a) if written is None or a in written else None for a in range(at, at + size)]
+def together(want, got, entry):
+    """Runs both, one call after the other, with callees that write the same to the locals that both give them, as far as these go in
+    what read wrote. Gives how what calls get there differs."""
+    first, then, out = want.by_calls(entry), got.by_calls(), []
+    while next(first, None) and next(then, None):
+        number, (name, given), frame = len(want.calls), got.calls[-1], want.frame
+        given = given[2:] if name == "call_pointer" else given
+        frame.call(name, want.resume[1] + 8 * max(len(given), 4))
+        rng = want.world.chance(number, "writes")
+        for n, (at, real) in enumerate(zip(given, want.calls[-1][2])):
+            frame.known = frame.known or real in frame.own
+            if name in FILLS or real not in frame.own or not STACK <= at < STACK + 0x100000:
+                continue
+            (start, end), place, size = frame.gives(real), real - frame.rsp, prototypes.BEHIND.get((name, n))
+            if want.left_by is None:  # of a large piece, read knows what it takes and changes
+                out += in_local(want, got, real, at, range(start - place, end - place), f"argument {n + 1} of call {number}, {name}")
+                if not size:
+                    frame.watch(n + 1, real, end)
+            most = min(end - place, size or rng.choice((0x20, 0x80, FILLED)))  # what is far behind may be another variable, which a run does not go on without
+            for behind in range(0, most, 8) if rng.random() < want.world.writes else ():
+                if rng.random() < 0.5:
+                    data = (trace.pointer(rng) if rng.random() < 0.3 else trace.number(rng)).to_bytes(8, "little")[: most - behind]
+                    for run, to in (want, real), (got, at):
+                        put(run, dict(enumerate(data, to + behind)))
+    collections.deque(first, 0)
+    if want.end in ("returned", "left", UNKNOWN):
+        collections.deque(then, 0)
+        want.frame.end()
     return out
+
+
+def in_local(want, got, real, at, behind, what):
+    """What differs of the local that a call gets an address in, of what either wrote there."""
+    size, runs = len(behind), ((want, real + behind.start), (got, at + behind.start))
+    for run, first in runs:
+        for page in range(first & ~(PAGE - 1), first + size, PAGE):
+            mapped(run, page)
+    a, b = (bytes(run.uc.mem_read(first & (1 << 52) - 1, size)) for run, first in runs)
+    word = lambda data, k: int.from_bytes(data[k : k + 8], "little")
+    frame = lambda k: k >= 0 and word(a, k) in want.frame.own and STACK <= word(b, k) < STACK + 0x100000
+    bad = [k for k in range(size) if a[k] != b[k] and any(first + k in run.written for run, first in runs) and not any(frame(j) for j in range(k - 7, k + 1))] if a != b else ()
+    return [f"{len(bad)} bytes behind {what}, first at {behind[bad[0]]:#x}: {b[bad[0]]:#x}, not {a[bad[0]]:#x}"] if bad else []
 
 
 class Callees:
@@ -288,38 +325,64 @@ class Original(trace.Run):
     """A run of the function's own code, whose callees return at once, but for those that lift takes
     for a part of the function."""
 
-    def __init__(self, known, state, memory, world, callees):
+    def __init__(self, known, state, memory, world, callees, locals=(), later=()):
+        """locals, later: as stack_use has them of what read wrote."""
         super().__init__(known, state, memory, 0)
         world.begin()
         self.callees, self.keeps = callees, ()
         self.world, self.calls, self.written, self.resume = world, [], set(), None
-        self.own, self.passed = range(state["rsp"] - FILLED, state["rsp"]), {}  # its frame, and {number of a call: what is behind its arguments}
+        kept = {state[r] >> by & stack_use.WORD for r in CALLEE_SAVED for by in ((0, 64) if r in XMM else (0,))}
+        self.frame = stack_use.Frame(state["rsp"], FILLED, locals, later, kept)
         self.left_by = None  # (the large.Piece that it is to come back from, the register with its result)
         self.pieces = []  # those of the protector that it is in: (the Reader, where it returns to, rsp after that)
-        self.uc.hook_add(UC_HOOK_MEM_WRITE, lambda uc, access, address, size, value, data: self.written.update(byte_range(trace.whole(address), size)))
+        own = self.frame.own
+        self.uc.hook_add(UC_HOOK_MEM_WRITE, lambda uc, access, address, size, value, data: self.wrote(trace.whole(address), size, value))
+        self.uc.hook_add(UC_HOOK_MEM_READ, self.at_read, begin=own.start & (1 << 52) - 1, end=own.stop - 1 & (1 << 52) - 1)
+        for at, size in callees.reader.popped.items():
+            self.uc.hook_add(UC_HOOK_CODE, self.forget, begin=self.image.base + at, end=self.image.base + at, user_data=size)
 
-    def go(self, entry):
-        address = self.image.base + entry
+    def forget(self, uc, address, length, size):
+        """Has nothing in as many bytes below rsp, as what read wrote: see Reader.popped."""
+        first = uc.reg_read(trace.REGISTER["rsp"]) - size
+        put(self, dict.fromkeys(range(first, first + size), 0xA5))
+        self.frame.forget(first, size)
+
+    def wrote(self, address, size, value=0):
+        self.written.update(byte_range(address, size))
+        self.frame.wrote(address, size, value, self.uc.reg_read(ux.UC_X86_REG_RIP))
+
+    def at_read(self, uc, access, address, size, value, data):
+        by, address = uc.reg_read(ux.UC_X86_REG_RIP), trace.whole(address)
+        value = int.from_bytes(uc.mem_read(address & (1 << 52) - 1, size), "little")
+        self.frame.read(address, size, value, by, self.image.insn(by - self.image.base).mnemonic)
+
+    def by_calls(self, entry):
+        """Runs it, and gives True at each call, before it goes on as if the callee had returned."""
+        address, calls = self.image.base + entry, 0
         while self.end is None:
             try:
                 self.uc.emu_start(address, trace.BACK)
-                address = self.after_call() if self.resume is not None else self.image.base + self.block[0] if self.end else self.finish(trace.BACK)
+                if self.resume is None:
+                    address = self.image.base + self.block[0] if self.end else self.finish(trace.BACK)
             except UcError as error:
                 rip = self.uc.reg_read(ux.UC_X86_REG_RIP)
-                if self.end is None and self.resume is not None:
-                    address = self.after_call()
-                elif self.end is None and 0 <= rip - self.image.base < len(self.image.data):
+                if self.end is None and self.resume is None and 0 <= rip - self.image.base < len(self.image.data):
                     self.end = "returned" if self.is_returning(rip - self.image.base) else f"faulted: {error}"
-                elif self.end is None:
+                elif self.end is None and self.resume is None:
                     address = self.finish(rip)
-        return self
+            if self.resume is not None:
+                self.frame.cookie(self.uc.reg_read(trace.REGISTER["rcx"]))
+                if len(self.calls) > calls:
+                    calls = len(self.calls)
+                    yield True
+                address = self.after_call()
 
     def finish(self, address):
         """Control left the image."""
         rsp, last = self.uc.reg_read(trace.REGISTER["rsp"]), self.known.last(self.block)
         self.went(last, address - self.image.base)
         if self.resume is not None:
-            return self.after_call()
+            return address
         if address != trace.BACK and self.end is None:
             if (jump := self.known.jumps.get(last.rva)) is not None and jump.status == "partial":
                 self.end = UNKNOWN
@@ -367,7 +430,6 @@ class Original(trace.Run):
         self.keeps = lift.REGISTERS if name in reading.HIDDEN else frozenset()
         if name not in reading.HIDDEN:
             self.calls.append((insn.rva, target, self.given(rsp)))
-            self.passed[len(self.calls)] = passed(self, self.calls[-1][2], self.own, self.written)
             fills(self, name, self.calls[-1][2])
         self.resume = struct.unpack("<Q", self.uc.mem_read(rsp, 8))[0], rsp + 8
         self.uc.emu_stop()
@@ -411,7 +473,6 @@ class Original(trace.Run):
                 self.keeps = lift.REGISTERS
             else:
                 self.calls.append((insn.rva, target, self.given(rsp - 8)))
-                self.passed[len(self.calls)] = passed(self, self.calls[-1][2], self.own, self.written)
                 name = self.callees.reader.names.get(to if to in self.image.imports else rva, "").split("!")[-1]
                 fills(self, name, self.calls[-1][2])
             self.resume = self.image.base + back, rsp
@@ -540,7 +601,6 @@ class Written:
         self.starts, self.ran, self.seen = sorted(blocks or ()), set(), set()  # where its blocks start, which of these ran, and code that did
         self.called, self.state, self.world, self.memory = called, state, world, memory
         self.calls, self.results, self.written, self.end, self.steps = [], {}, set(), None, 8 * trace.STEPS  # not optimized, it has more blocks
-        self.passed = {}  # {number of a call: what is behind its arguments}
         self.uc = uc = Uc(UC_ARCH_X86, UC_MODE_64)
         memory.attach(uc)
         for address, data in program["segments"]:
@@ -556,7 +616,7 @@ class Written:
         uc.reg_write(ux.UC_X86_REG_RSP, self.rsp)
         for register, name in zip(PASSED, ARGUMENTS):
             uc.reg_write(register, state[name])
-        uc.hook_add(UC_HOOK_MEM_WRITE, lambda uc, access, address, size, value, data: self.written.update(byte_range(trace.whole(address), size)))
+        uc.hook_add(UC_HOOK_MEM_WRITE, lambda uc, access, address, size, value, data: self.wrote(trace.whole(address), size))
         uc.hook_add(UC_HOOK_BLOCK, self.at_block)
         self.start = program["symbols"][f"sub_{entry:x}"]
 
@@ -569,7 +629,11 @@ class Written:
             self.end = "took too long"
             uc.emu_stop()
 
-    def go(self):
+    def wrote(self, address, size):
+        self.written.update(byte_range(address, size))
+
+    def by_calls(self):
+        """Runs it, as Original.by_calls()."""
         address = self.start
         while self.end is None:
             try:
@@ -581,8 +645,7 @@ class Written:
                 if within or not 0 <= number < len(self.called):
                     self.end = f"faulted: {error} at {rip:#x}"
                 else:
-                    address = self.external(number)
-        return self
+                    address = yield from self.external(number)
 
     def external(self, number):
         uc, (name, count, bits) = self.uc, self.called[number]
@@ -613,8 +676,8 @@ class Written:
             value = SPECIAL[name[9:]][0]
         elif name not in QUIET:
             self.calls.append((name, given))
-            self.passed[len(self.calls)] = passed(self, given, range(STACK, STACK + 0x100000)) if name.startswith("sub_") else {}
             fills(self, name, given)
+            yield True
             value = self.world.result(len(self.calls))
             put(self, self.world.memory.get(len(self.calls), {}))
         value &= (1 << bits) - 1
@@ -654,12 +717,6 @@ def differences(image, names, want, got, results, state, bits=64):
             real = call[2][n]
             if value != real and not (local(value) and real in frame) and not narrower(value, real):
                 out.append(f"argument {n + 1} of call {number + 1}, {name}, is {value:#x}, not {real:#x}")
-        for n, data in got.passed.get(number + 1, {}).items():
-            real = want.passed.get(number + 1, {}).get(n, ())
-            word = lambda of, at: int.from_bytes(bytes(b or 0 for b in of[at : at + 8]), "little")
-            bad = [at for at, (a, b) in enumerate(zip(data, real)) if b is not None and a != b and not any(word(real, k) in frame and local(word(data, k)) for k in range(max(at - 7, 0), at + 1))]
-            if bad:
-                out.append(f"{len(bad)} bytes behind argument {n + 1} of call {number + 1}, {name}, first at {bad[0]:#x}: {data[bad[0]]:#x}, not {real[bad[0]]:#x}")
     if is_open:
         return out
     if len(want.calls) != len(got.calls):
@@ -696,9 +753,9 @@ def points_to_frames(want, got, address, frame, local):
 DECLINED = "not checked: "
 
 
-class Checked(cli.Result, collections.namedtuple("Checked", "ends bad missed blocks stopped")):
+class Checked(cli.Result, collections.namedtuple("Checked", "ends bad missed blocks stopped unsure", defaults=((),))):
     """What check() found. ends: a Counter of how runs ended; bad: [what differs]; missed: the blocks of what read wrote that no run came to, of so
-    many blocks; stopped: why there were fewer runs than asked for, or None."""
+    many blocks; stopped: why there were fewer runs than asked for, or None; unsure: where a local may be too short for what callees do with it, as sentences."""
 
     @property
     def compared(self):
@@ -715,7 +772,7 @@ class Checked(cli.Result, collections.namedtuple("Checked", "ends bad missed blo
     @property
     def why(self):
         left = self.ends["left open"]
-        return "; ".join([*[self.stopped] * bool(self.stopped), *[f"{left} runs came to what is left open"] * bool(left)]) or None
+        return "; ".join([*[self.stopped] * bool(self.stopped), *[f"{left} runs came to what is left open"] * bool(left), *self.unsure]) or None
 
 
 def check(image, jumps, entry, runs=100, seed=1, directory=None, **options):
@@ -747,10 +804,11 @@ def compared(image, jumps, entry, runs, seed, directory, printed=False, names=No
     results = reader.results or ["rax"]
     if "ret i64 poison" in ir or "ret i64 undef" in ir:
         results = []
-    callees, known = Callees(reader), trace.Known(image, jumps)
+    callees, known, layout = Callees(reader), trace.Known(image, jumps), (stack_use.locals_of(ir), stack_use.for_later_calls(ir))
     for piece in reader.pieces.values():
         known.add(trace.Known(image, piece.jumps))
     rng, ends, bad = random.Random(f"{seed} {entry}"), collections.Counter(), []
+    uses = stack_use.Uses()
     came, good = set(), []  # the function's own blocks that ran, and of runs that came to new ones the start, the World, and how many calls and new blocks
     for number in range(runs):
         if stopping.asked():
@@ -780,21 +838,25 @@ def compared(image, jumps, entry, runs, seed, directory, printed=False, names=No
             out.fixed.update(first.fixed)
             return out
 
-        while (want := Original(known, state, memory(), world, callees).go(entry)).end == "again":
-            pass
+        while True:
+            want, got = Original(known, state, memory(), world, callees, *layout), Written(program, called, entry, state, memory(), world, blocks)
+            apart = together(want, got, entry)
+            if want.end != "again":
+                break
         if new := want.came - came:
             came |= new
             good.append((state, memory_seed, first.fixed, world, len(want.calls), len(new)))
         if want.end not in ("returned", "left", UNKNOWN):
             ends[want.end.split(":")[0]] += 1
             continue
-        got = Written(program, called, entry, state, memory(), world, blocks).go()
         ran |= got.ran
-        found = differences(image, reader.names, want, got, results, state, bits)
+        found = differences(image, reader.names, want, got, results, state, bits) or apart
+        found += uses.add(want.frame)
         ends["differ" if found else "left open" if got.end in STOPS or want.end == UNKNOWN else "same"] += 1
         if found:
             bad.append(f"run {number}: {'; '.join(found[:3])}")
-    return Checked(ends, bad, [name for at, name in blocks.items() if at not in ran], len(blocks), stopping.why() if ends.total() < runs else None)
+    unsure = uses.unsure(image.base, lambda address: image.insn(address - image.base).mnemonic == "call")
+    return Checked(ends, bad, [name for at, name in blocks.items() if at not in ran], len(blocks), stopping.why() if ends.total() < runs else None, unsure)
 
 
 def recordings(image, run):
@@ -859,14 +921,14 @@ def main(argv=None):
         for at in sorted({at for entry in entries for at in places(image, jumps, entry, names, pieces, args.largest, args.jobs)}):
             print(f'--record "{args.places}+{at:#x} {args.places}+0x10 limit={SHORT}"')
         return cli.DONE
-    total, unseen, blocks, nothing, results = collections.Counter(), 0, 0, [], []
+    total, unseen, blocks, nothing, unsure, results = collections.Counter(), 0, 0, [], [], []
     processes = max(min(args.jobs, len(entries)), 1)
     for result in workers.each(checked, entries, processes, "functions", image, jumps, args, names, pieces, args.jobs // processes):
         results.append(result)
         if not isinstance(result, tuple):
             continue
         entry, found = result
-        ends, bad, missed, of, _ = found
+        ends, bad, missed, of, *_ = found
         total.update(ends)
         unseen, blocks = unseen + len(missed), blocks + of
         nothing += [] if {"same", "differ", "left open"} & ends.keys() else [entry]
@@ -875,11 +937,15 @@ def main(argv=None):
             print("  did not run: " + " ".join(re.sub(r"^b_(?=[0-9a-f]+)", "0x", name) for name in missed))
         for line in bad[:5]:
             print(f"  {line}")
+        for line in found.unsure:
+            print(f"  {line}")
+        unsure += [hex(entry)] * bool(found.unsure)
     compared, others = total["same"] + total["differ"], {why: n for why, n in total.items() if why not in ("same", "differ", "left open", "faulted")}
     print((f"{compared} runs compared, {total['differ']} differ, {total['faulted']} faulted, {total['left open']} left open" + "".join(f", {n} {why}" for why, n in others.items())
            if compared or not total else f"nothing could be checked: {Checked(total, [], [], 0, None).unchecked}") + f"; {unseen} of {blocks} blocks were entered by no run" * bool(blocks or compared))
     without = f"nothing was compared of {' '.join(map(hex, nothing))}"
     if nothing and not compared:
         print(without, file=sys.stderr)
-    why = [workers.missing(results, "functions"), total["left open"] and f"{total['left open']} runs came to what is left open", nothing and compared and without]
+    why = [workers.missing(results, "functions"), total["left open"] and f"{total['left open']} runs came to what is left open", nothing and compared and without,
+           unsure and f"it is not known where locals end in {' '.join(unsure)}"]
     return cli.finished("; ".join(filter(None, why)), differs=total["differ"], compared=compared)

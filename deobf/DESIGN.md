@@ -215,6 +215,10 @@ The heading of the output lists what was presumed in this function. It does not 
 - What the function did not write of an argument on the stack is 0, as above a number of 32 bits.
 - A jump that is still open, with the stack pointer as at the entry, to a function or through a pointer, is a tail
   call.
+- A local that a callee gets the address of ends where the next one starts, at a register that the function gives back,
+  or at its cookie. It goes on from there if the function uses what follows as makes sense only for something that a
+  callee has: it reads a constant again after the call, or stores what it never reads (`locals.asked`). Too early an
+  end loses code, and `check-read` says where there may be one.
 - A function that restores registers which no compiler would restore is a piece of the protector. It returns the
   registers that it does not restore: the first as its result, others as `set_REG(...)`.
 
