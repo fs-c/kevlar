@@ -1,7 +1,7 @@
 #!/bin/sh
 # Runs of kevlar that end in other ways than by themselves, see kevlar_add_run_test() in CMakeLists.txt. The argument is one
-# of the functions below. From the environment: KEVLAR, PROVENANCE, MODULES, BIN with the test drivers and programs, README, and OUT, a
-# directory for the outputs.
+# of the functions below. From the environment: KEVLAR, PROVENANCE, MODULES, BIN with the test drivers and programs, ROOT with the
+# documents, and OUT, a directory for the outputs.
 
 fail() {
     echo "FAILED: $*" >&2
@@ -218,13 +218,13 @@ pointers() {
     has "$OUT/summary.json" '"kind":"request","text":"--program-pointers: 3 lines'
 }
 
-# The examples for --scenario and --client work as they are in README.md: a block from its first line on.
-readme() {
+# The examples for --scenario and --client work as they are in scenarios.md: a block from its first line on.
+scenarios() {
     mkdir -p "$OUT"
-    block() { awk -v first="$1" 'index($0, first) == 1 { on = 1 } /^```$/ { on = 0 } on' "$README"; }
+    block() { awk -v first="$1" 'index($0, first) == 1 { on = 1 } /^```$/ { on = 0 } on' "$ROOT/kevlar/docs/scenarios.md"; }
     block '# time  action' >"$OUT/example.scenario"
     block '#!/bin/sh' >"$OUT/client.sh"
-    [ -s "$OUT/example.scenario" ] && [ -s "$OUT/client.sh" ] || fail "the examples are not in README.md"
+    [ -s "$OUT/example.scenario" ] && [ -s "$OUT/client.sh" ] || fail "the examples are not in scenarios.md"
     expect 0 --strict --scenario "$OUT/example.scenario" "$BIN/example.sys"
     has "$OUT.log" 'process-exit: 0 callbacks' '^.scenario. done'
     has "$OUT/summary.json" '"step":"ioctl [^}]*"out":"33221100"'

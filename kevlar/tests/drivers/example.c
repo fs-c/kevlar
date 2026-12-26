@@ -1,4 +1,4 @@
-// The driver of the examples in README.md: \\.\Example takes requests and writes, and answers a request with its input reversed.
+// The driver of the examples in the documents: \\.\Example takes requests and writes, and answers a request with its input reversed.
 #include "ddk.h"
 
 static NTSTATUS Dispatch(PVOID device, UCHAR* irp) {

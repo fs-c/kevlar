@@ -1,4 +1,4 @@
-# Code style checks, see "Code style" in README.md. The lint target runs all of them; the quick
+# Code style checks, see "Code style" in CONTRIBUTING.md. The lint target runs all of them; the quick
 # ones (formatting and comments) are tests as well. A check whose tool is missing is skipped.
 
 file(GLOB_RECURSE KEVLAR_STYLE_SOURCES CONFIGURE_DEPENDS

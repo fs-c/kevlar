@@ -1,4 +1,4 @@
-# Formatting of KEVLAR's C and C++ code; see "Code style" in README.md.
+# Formatting of KEVLAR's C and C++ code; see "Code style" in CONTRIBUTING.md.
 BasedOnStyle: LLVM
 IndentWidth: 4
 ColumnLimit: 150

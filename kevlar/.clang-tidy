@@ -1,4 +1,4 @@
-# Static checks for KEVLAR's code; see "Code style" in README.md. Run them with
+# Static checks for KEVLAR's code; see "Code style" in CONTRIBUTING.md. Run them with
 # `cmake --build <dir> --target lint`, or while compiling with -DKEVLAR_CLANG_TIDY=ON.
 # Left out: checks that misfire on this code's idioms (flags in signed Windows types, switches
 # over some values, optionals checked before use in another function) or that only shave

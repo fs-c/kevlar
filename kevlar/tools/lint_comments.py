@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Checks the comments in KEVLAR's C and C++ sources against the rules in README.md ("Code style").
+"""Checks the comments in KEVLAR's C and C++ sources against the rules in CONTRIBUTING.md ("Code style").
 
 Usage: lint_comments.py [ROOT]
 
@@ -110,7 +110,7 @@ def main():
                 print(f"{relative}:{line}: {message} [{rule}]")
                 count += 1
     if count:
-        print(f"{count} comment problem(s); see \"Code style\" in README.md", file=sys.stderr)
+        print(f"{count} comment problem(s); see \"Code style\" in CONTRIBUTING.md", file=sys.stderr)
     return 1 if count else 0
 
 
