@@ -1707,3 +1707,19 @@ entry:
 """
     out, _ = locals.split(ir, "f", read.RSP)
     assert "%local_a7 = getelementptr i8, ptr %local_a8, i64 1" in out and "%local_a7 = alloca" not in out and "%local_a8 = alloca [33 x i8]" in out, out
+
+
+def test_a_number_between_two_locals_is_no_size():
+    """From 0x384c: which device, where in its registers, where to put it, how many bytes."""
+    ir = f"""declare i64 @sub_10(...)
+define void @f() {{
+entry:
+  %frame = alloca [{locals.FRAME + locals.ABOVE} x i8], align 16
+  %device = getelementptr i8, ptr %frame, i64 {locals.FRAME - 0x48}
+  %kind = getelementptr i8, ptr %frame, i64 {locals.FRAME - 0x44}
+  %r = call i64 (...) @sub_10(ptr %device, i64 14, ptr %kind, i64 1)
+  ret void
+}}
+"""
+    out, _ = locals.split(ir, "f", read.RSP)
+    assert "%local_48 = alloca [4 x i8]" in out and "%local_44 = alloca" in out, out

@@ -162,8 +162,11 @@ def fills(run, name, given):
 
 def passed(run, given, own, written=None):
     """{number of an argument: the bytes behind it} of what a call gets with its size after it: of the caller's own stack,
-    which is somewhere else in each run. None for a byte that was not written before."""
+    which is somewhere else in each run. None for a byte that was not written before. With more than one such address, the
+    number after one may be what to put into another, or the other is where the first ends."""
     out = {}
+    if sum(at in own for at in given[:4]) != 1:
+        return out
     for n, (at, size) in enumerate(itertools.pairwise(given[:4])):
         if at in own and at + (size := size & 0xFFFFFFFF) <= own.stop and 0 < size <= PAGE:
             out[n] = [run.memory.read(run.uc, a) if written is None or a in written else None for a in range(at, at + size)]

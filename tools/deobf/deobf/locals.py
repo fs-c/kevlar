@@ -765,6 +765,7 @@ def split(ir, name, rsp, last=True):
         if not m:
             continue
         parts = m[2].split(", ") if m[2] else []
+        alone = sum(part.startswith("ptr") and addresses.pointer(part.split()[-1])[0] == "%frame" for part in parts) == 1
         for number, part in enumerate(parts):
             base, terms, offset = addresses.pointer(part.split()[-1])
             if part.startswith("ptr") and base == "%frame" and not terms and 0 <= offset < FRAME + ABOVE:
@@ -772,7 +773,7 @@ def split(ir, name, rsp, last=True):
                 if m[1] in ("memset", "memcpy", "memmove") and parts[2].split()[-1].isdigit():
                     size = int(parts[2].split()[-1])
                 given[offset] = max(given.get(offset, 0), size)
-                if re.match(r"sub_[0-9a-f]+$", m[1]) and number + 1 < len(parts) and re.match(r"i(32|64) ", parts[number + 1]):  # most likely its size
+                if alone and re.match(r"sub_[0-9a-f]+$", m[1]) and number + 1 < len(parts) and re.match(r"i(32|64) ", parts[number + 1]):  # most likely its size; of several, it may be what to put into another
                     behind = addresses.integer(parts[number + 1].split()[-1])[1]
                     least[offset] = max(least.get(offset, 0), behind if behind <= MOST_BEHIND else 0)
                 (filled if m[1] in ("memset", "memcpy", "memmove") else whole).add(offset)
