@@ -5,7 +5,7 @@ Usage: python -m deobf check-jumps probes JUMPS [-o FILE]
 
 RUN is a file that `deobf trace` wrote, of functions run on their own, or the output directory of
 a KEVLAR run of a driver, or of a program with --record. In a run of both, the jumps are taken to be of
-the driver, unless --image FILE says which file they are of.
+the driver, unless --image FILE says which file they are of: the one that ran, or one with the same code.
 
 probes is for KEVLAR. It writes a KEVLAR config file (--config) with a probe that logs each jump of JUMPS, a file
 from resolve: the computed jumps and calls to registers and the conditional jumps
@@ -16,7 +16,7 @@ it found to go only one way. Run KEVLAR with it and --json, as in
 Without probes, a KEVLAR run shows the same of the threads that it recorded (--record).
 
 compare compares the targets each computed jump or call went to with the ones found, and the sides
-each one-way jump took with the one found. Of a KEVLAR run, it reads kevlar.log and events.jsonl; a
+each one-way jump took with the one found. Of a KEVLAR run, it reads the recordings and events.jsonl; a
 probe logs the first 200 times it runs, so later targets are not seen. A jump that resolve left
 open rules nothing out: where it went is listed, to go on from.
 
@@ -27,14 +27,11 @@ the jumps rule out, and with 4 if it has none of them, or only ones that are ope
 import collections
 import json
 import re
-import struct
 import sys
 from pathlib import Path
 
 from . import cli, recorded
 
-MAPPED = re.compile(r"Mapped 'DriverImage' at (0x[0-9a-fA-F]+) \(size (0x[0-9a-fA-F]+)\)")
-RECORDED = re.compile(r"\[record\] .+ of process \d+ is at (0x[0-9a-fA-F]+) \(size (0x[0-9a-fA-F]+)\)")
 TRANSFER = re.compile(r"(?:jmp|call) (r\w+)$")
 
 
@@ -46,38 +43,13 @@ def write_probes(jumps, out):
     return len(sites)
 
 
-def image_size(path):
-    """How much memory an executable takes, as its header has it."""
-    header = path.read_bytes()[:0x1000]
-    at = struct.unpack_from("<I", header, 0x3C)[0] if header[:2] == b"MZ" else len(header)
-    if header[at : at + 4] != b"PE\0\0" or len(header) < at + 84:
-        raise ValueError(f"{path} is not an executable")
-    return struct.unpack_from("<I", header, at + 80)[0]
-
-
-def image_range(run, size=None):
-    """Where a KEVLAR run had the driver, or the program that it recorded: of these, the one of this size, if it is given."""
-    found = []
-    with open(run / "kevlar.log", encoding="utf-8", errors="replace") as file:
-        for line in file:
-            if match := MAPPED.match(line) or RECORDED.match(line):
-                found.append((match.re is RECORDED, *(int(n, 16) for n in match.groups())))
-    if not found:
-        raise ValueError(f"{run / 'kevlar.log'} does not say where the driver was mapped, nor a program that was recorded")
-    pages = lambda n: (n + 0xFFF) // 0x1000
-    if size and not (found := [item for item in found if pages(item[2]) == pages(size)]):
-        raise ValueError(f"{run / 'kevlar.log'} has no image of {size:#x} bytes: is it a run of another file?")
-    _, base, there = min(found)  # a driver first
-    return base, base + there
-
-
-def observe(run, jumps, size=None):
-    """What each probed or recorded jump did: the targets of computed jumps, the sides of conditional ones."""
-    base, end = image_range(run, size)
+def observe(run, jumps, program=None):
+    """What each probed or recorded jump did: the targets of computed jumps, the sides of conditional ones. program: the
+    file that they are of, or None for the driver."""
     targets = collections.defaultdict(collections.Counter)
     sides = collections.defaultdict(collections.Counter)
-    if recordings := sorted(run.glob("record-*.bin")):
-        recorded_targets, sides, rets, _ = recorded.merged(recordings, base, end)
+    if recordings := recorded.find(run, program):
+        recorded_targets, sides, rets, _ = recorded.merged(recordings)
         targets.update(recorded_targets)
         # Of a return, resolve only has where it goes if that is no caller.
         targets.update({site: seen for site, seen in rets.items() if jumps["jumps"].get(hex(site), {}).get("status") == "proven"})
@@ -87,6 +59,10 @@ def observe(run, jumps, size=None):
         targets = collections.defaultdict(collections.Counter, {int(site, 16): targets[int(site, 16)] for site in known})
         if not (run / "events.jsonl").exists():
             return targets, sides
+    place = recorded.places_of(run, program)[0]
+    base, end = place.base, place.base + place.size
+    if not (run / "events.jsonl").exists():
+        raise ValueError(f"{run} has neither recordings of {place.name} nor events.jsonl with what probes logged")
     with open(run / "events.jsonl", encoding="utf-8") as file:
         for line in file:
             if '"probe"' not in line:
@@ -197,7 +173,7 @@ def main(argv=None):
             if not count:
                 print(f"{args.jumps} has no jumps to probe", file=sys.stderr)
             return cli.DONE if count else cli.NOTHING
-        targets, sides = read_trace(args.run) if args.run.is_file() else observe(args.run, jumps, args.image and image_size(args.image))
+        targets, sides = read_trace(args.run) if args.run.is_file() else observe(args.run, jumps, args.image)
     except (OSError, ValueError) as error:
         print(error, file=sys.stderr)
         return cli.BAD_INPUT

@@ -1,12 +1,14 @@
 """What `feedback --read` finds: jumps that are calls, by the address that is on top of the stack."""
 
+import hashlib
 import json
 import struct
+from pathlib import Path
 
 import pytest
 from support import function
 
-from deobf import analysis, check_jumps, cli, feedback, kept, linear, resolver, trace
+from deobf import analysis, check_jumps, cli, feedback, kept, linear, recorded, resolver, trace
 from deobf.resolver import MAX_CHAIN, MAX_ROUNDS, PATIENT_TIMEOUT, Clock, Resolver
 from deobf.semantics import Machine
 
@@ -173,10 +175,14 @@ def test_an_open_jump_that_nothing_leads_to_is_told(program, capsys):
     assert "left open: none" in out and "also open, but" in out
 
 
-def recording(p, run, steps, enters=()):
+def recording(p, run, steps, enters=(), base=0xFFFFF80100000000, process=4, thread=4, sha256=None, flags=0, header=True):
     """Writes what KEVLAR records of a thread that runs the code at each step, a label, up to a jump or
     ret, or one of the calls that it enters, and comes back from the kernel at a step ("kernel", label)."""
-    base, out, state = p.image.base, b"", lambda kind, rip: b"S" + struct.pack("<BQ", kind, rip) + bytes(16 * 8 + 8 + 16 * 16) + struct.pack("<H", 3) + b"ntk"
+    sha256 = bytes.fromhex(sha256) if sha256 else hashlib.sha256(Path(p.path).read_bytes()).digest()
+    size = len(p.image.data) + 0xFFF & ~0xFFF
+    out = recorded.HEADER.pack(recorded.MAGIC, 1, recorded.HEADER.size, flags, 0, thread, process, base, size, sha256, b"t.sys") if header else b""
+    state = lambda kind, rip: b"S" + struct.pack("<BQ", kind, rip) + bytes(16 * 8 + 8 + 16 * 16) + struct.pack("<H", 3) + b"ntk"
+    out += state(0, base + p.symbols[steps[0]])
     for step in steps:
         if isinstance(step, tuple):
             out += state(1, 0xFFFFF80000001000) + b"R" + struct.pack("<QBQ", 0x1234, 8, 5) + state(2, base + p.symbols[step[1]])
@@ -189,9 +195,8 @@ def recording(p, run, steps, enters=()):
             rva += insn.size
             if insn.mnemonic == "ret" or insn.mnemonic.startswith("j") or insn.rva in {p.symbols[label] for label in enters}:
                 break
-    run.mkdir()
-    (run / "record-4.bin").write_bytes(out + b"I\x01")  # the run was stopped while it wrote
-    (run / "kevlar.log").write_text(f"Mapped 'DriverImage' at {base:#x} (size {len(p.image.data):#x})\n")
+    run.mkdir(exist_ok=True)
+    (run / f"record-{thread}.bin").write_bytes(out + b"I\x01")  # the run was stopped while it wrote
 
 
 READ = "f:\n mov rax, [rcx]\n add rax, [rdx]\n jmp rax\none:\n mov eax, 1\n ret\n .balign 16\ntwo:\n mov eax, 2\n ret"
@@ -229,6 +234,19 @@ def test_a_proof_holds_for_the_ways_in_that_were_known(program, capsys):
     feedback.main(["--ran", str(run), "--rounds", "0", "-o", str(out), str(p.path), str(path), hex(p.symbols["f"])])
     assert json.loads(out.read_text())["jumps"][last] == {"targets": [one, two], "status": "partial"}
     assert "is proven not to" not in capsys.readouterr().out
+
+
+def open_jump(p):
+    """(resolves f, whose jump stays open) the file, and the jump's site."""
+    p.resolve("f")
+    path = p.directory / "f.json"
+    return path, next(int(site, 16) for site, jump in json.loads(path.read_text())["jumps"].items() if not jump["targets"])
+
+
+def summary(run, *drivers):
+    """What summary.json of a run has about drivers: [(path, base, size, sha256)]"""
+    run.mkdir(exist_ok=True)
+    (run / "summary.json").write_text(json.dumps({"drivers": [{"path": path, "base": hex(base), "size": hex(size), "sha256": sha256} for path, base, size, sha256 in drivers]}))
 
 
 def ran(p, targets):
@@ -337,23 +355,79 @@ def test_a_proof_that_a_run_contradicts_is_looked_at_again(program, capsys, hold
 
 
 def test_a_run_of_a_program_shows_targets(program, capsys):
-    """KEVLAR says of a program that it recorded where that is, and maybe of a driver too."""
+    """In a run with a driver, they are of that unless something says which file is meant."""
     p = program(function("f", READ.removeprefix("f:\n ")))
-    p.resolve("f")
-    run, size = p.directory / "run", len(p.image.data)
-    recording(p, run, ["f", "two"])
-    program_at = f"[record] service.exe of process 4100 is at {p.image.base:#x} (size {size + 0xFFF & ~0xFFF:#x})\n"
-    (run / "kevlar.log").write_text("[record] thread 8, from service.exe+0x1000 until service.exe+0x10 runs 1 times\n" + program_at)
-    site, seen = next(site for site, jump in json.loads((p.directory / "f.json").read_text())["jumps"].items() if not jump["targets"]), {p.symbols["two"]: 1}
-    assert feedback.seen_in(run)[0][int(site, 16)] == seen
-    (run / "kevlar.log").write_text(f"Mapped 'DriverImage' at 0xfffff80100000000 (size {size + 0x100000:#x})\n" + program_at)
-    assert feedback.seen_in(run, size)[0][int(site, 16)] == seen and not feedback.seen_in(run)[0]  # a driver, if nothing says which
-    with pytest.raises(ValueError, match="another file"):
-        feedback.seen_in(run, size + 0x200000)
-    assert check_jumps.main(["compare", "--image", str(p.path), str(p.directory / "f.json"), str(run)]) == cli.NOTHING
+    (path, site), run = open_jump(p), p.directory / "run"
+    recording(p, run, ["f", "two"], base=0x140000000, process=4096, thread=4100)
+    assert feedback.seen_in(run)[0][site] == {p.symbols["two"]: 1}
+    summary(run, ("a.sys", 0xFFFFF80100000000, 0x9000, "ab" * 32))
+    with pytest.raises(ValueError, match="no record-.* of the driver"):
+        feedback.seen_in(run)
+    assert check_jumps.main(["compare", str(path), str(run)]) == cli.BAD_INPUT
+    assert "neither recordings of a.sys nor" in capsys.readouterr().err
+    assert feedback.seen_in(run, p.path)[0][site] == {p.symbols["two"]: 1}
+    assert check_jumps.main(["compare", "--image", str(p.path), str(path), str(run)]) == cli.NOTHING
     said = capsys.readouterr()
     assert hex(p.symbols["two"]) in said.out and "the 1 jumps that ran are open" in said.err
-    assert check_jumps.main(["compare", "--image", str(run / "kevlar.log"), str(p.directory / "f.json"), str(run)]) == 2
+    assert check_jumps.main(["compare", "--image", str(path), str(path), str(run)]) == cli.BAD_INPUT  # no executable
+
+
+def test_recordings_of_different_images_are_not_mixed(program):
+    """A process has another program where the first one has this, and a third has this one elsewhere."""
+    p = program(function("f", READ.removeprefix("f:\n ")))
+    (_, site), run = open_jump(p), p.directory / "run"
+    recording(p, run, ["f", "two"], base=0x140000000, process=4096, thread=4100)
+    recording(p, run, ["f", "one"], base=0x140000000, process=4104, thread=4108, sha256="ab" * 32)
+    recording(p, run, ["f", "two"], base=0x180000000, process=4112, thread=4116)
+    assert feedback.seen_in(run, p.path)[0][site] == {p.symbols["two"]: 2}
+    with pytest.raises(ValueError, match="--image FILE says which"):
+        feedback.seen_in(run)
+
+
+def test_a_recording_is_of_the_file_or_of_one_with_its_code(program, tmp_path, capsys):
+    p = program(function("f", READ.removeprefix("f:\n ")))
+    (_, site), run = open_jump(p), p.directory / "run"
+    recording(p, run, ["f", "two"], sha256="ab" * 32)  # of the packed file, for one
+    assert feedback.seen_in(run, p.path)[0][site] == {p.symbols["two"]: 1}
+    assert "is not the file that ran" in capsys.readouterr().err
+    other = tmp_path / "other.sys"
+    code = bytearray(Path(p.path).read_bytes())
+    at = code.index(bytes(p.image.data[p.symbols["f"] :][:6]))
+    code[at : at + 32] = b"\xCC" * 32
+    other.write_bytes(code)
+    with pytest.raises(ValueError, match="another file"):
+        feedback.seen_in(run, other)
+
+
+def test_recordings_of_an_older_kevlar(program, capsys):
+    """They have no header: kevlar.log says where the images were, and the size which one is meant."""
+    p = program(function("f", READ.removeprefix("f:\n ")))
+    (_, site), run, size, base = open_jump(p), p.directory / "run", len(p.image.data), 0x140000000
+    recording(p, run, ["f", "two"], base=base, header=False)
+    program_at = f"[record] service.exe of process 4100 is at {base:#x} (size {size + 0xFFF & ~0xFFF:#x})\n"
+    (run / "kevlar.log").write_text("[record] thread 8, from service.exe+0x1000 until service.exe+0x10 runs 1 times\n" + program_at)
+    assert feedback.seen_in(run)[0][site] == {p.symbols["two"]: 1}
+    assert "older KEVLAR" in capsys.readouterr().err
+    (run / "kevlar.log").write_text(f"Mapped 'DriverImage' at 0xfffff80100000000 (size {size + 0x100000:#x})\n" + program_at)
+    assert feedback.seen_in(run, p.path)[0][site] == {p.symbols["two"]: 1} and not feedback.seen_in(run)[0]
+    (run / "kevlar.log").write_text(f"Mapped 'DriverImage' at 0xfffff80100000000 (size {size + 0x100000:#x})\n")
+    with pytest.raises(ValueError, match="another file"):
+        feedback.seen_in(run, p.path)
+
+
+def test_what_is_no_recording_of_this_kevlar(program):
+    p = program(function("f", "ret"))
+    run = p.directory / "run"
+    recording(p, run, ["f"])
+    path = run / "record-4.bin"
+    good = path.read_bytes()
+    for bad, why in ((good[:8] + b"\x07" + good[9:], "version 7"), (good[:100], "ends in its header"), (b"MZ" + good, "no recording")):
+        path.write_bytes(bad)
+        with pytest.raises(ValueError, match=why):
+            feedback.seen_in(run, p.path)
+    recording(p, run, ["f"], flags=recorded.ONLY_JUMPS)
+    with pytest.raises(ValueError, match="only has jumps"):
+        recorded.states(recorded.find(run, p.path), p.image.base)
 
 
 def test_a_call_that_a_run_showed(program):
@@ -374,8 +448,8 @@ def test_a_tail_call_that_a_run_showed_is_none(program):
     assert not feedback.seen_in(p.directory / "run")[1]
     recording(p, p.directory / "more", ["f", ("kernel", "after")])
     ends = whole.index(b"C", 40)  # after the call
-    call = next(k for k in range(len(whole)) if whole[k : k + 9] == b"C" + struct.pack("<Q", p.image.base + p.symbols["after"] - 5))
-    run.write_bytes(whole[: call + 1 + 9 + 5 + 9] + (p.directory / "more" / "record-4.bin").read_bytes())
+    call = next(k for k in range(len(whole)) if whole[k : k + 9] == b"C" + struct.pack("<Q", 0xFFFFF80100000000 + p.symbols["after"] - 5))
+    run.write_bytes(whole[: call + 1 + 9 + 5 + 9] + (p.directory / "more" / "record-4.bin").read_bytes()[recorded.HEADER.size :])
     seen = feedback.seen_in(p.directory / "run")
     assert seen[1] == {p.symbols["site"]: {(p.symbols["after"], p.symbols["after"] - 5)}} and ends
     p.resolve("f")

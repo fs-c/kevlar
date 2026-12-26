@@ -294,14 +294,13 @@ def still_open(image, path, rva, partial=False):
     return [site for site in sites if bool((jump := data["jumps"].get(hex(site), {})).get("targets")) == partial and jump.get("status") not in (*DONE, "returns")]
 
 
-def seen_in(run, size=None):
-    """(where jumps and calls went, {site: where the kernel came back to, as recorded.read() has it}) in a run. size: of the image, for a run that has several."""
+def seen_in(run, program=None):
+    """(where jumps and calls went, {site: where the kernel came back to, as recorded.read() has it}) in a run. program: the file, as a run can have several."""
     if run.is_file():
         return check_jumps.read_trace(run)[0], {}
-    base, end = check_jumps.image_range(run, size)
-    if not (files := sorted(run.glob("record-*.bin"))):
-        raise ValueError(f"{run} has no record-*.bin, as KEVLAR writes with --record")
-    targets, _, rets, returned = recorded.merged(files, base, end)
+    if not (recordings := recorded.find(run, program)):
+        raise ValueError(f"{run} has no record-*.bin of the driver, as KEVLAR writes with --record")
+    targets, _, rets, returned = recorded.merged(recordings)
     return {**targets, **rets}, returned
 
 
@@ -411,7 +410,7 @@ def main(argv=None):
         image = Image(args.driver)
         names = {**{at: name for at, name in image.imports.items() if name}, **reading.load_names(args.names)[0]}
         data = json.loads(args.jumps.read_text(encoding="utf-8"))
-        runs = [seen_in(run, len(image.data)) for run in args.ran]
+        runs = [seen_in(run, args.driver) for run in args.ran]
         analysis.load(image, args.jumps)  # whether it can
     except (OSError, ValueError, pefile.PEFormatError) as error:
         print(error, file=sys.stderr)

@@ -55,6 +55,7 @@ class Image:
     said = set()  # the programs that something was said of
 
     def __init__(self, path):
+        self.path = path
         pe = pefile.PE(path, fast_load=True)
         if pe.FILE_HEADER.Machine != pefile.MACHINE_TYPE["IMAGE_FILE_MACHINE_AMD64"]:
             raise pefile.PEFormatError("not an x64 program")

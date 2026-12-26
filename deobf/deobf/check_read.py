@@ -44,7 +44,7 @@ import pefile
 from unicorn import UC_ARCH_X86, UC_MODE_64, UC_HOOK_BLOCK, UC_HOOK_MEM_WRITE, UC_PROT_ALL, UC_PROT_READ, UC_PROT_WRITE, Uc, UcError
 from unicorn import x86_const as ux
 
-from . import analysis, check_jumps, check_lift, cli, compiled, junk, lift, locals, plugin, recorded, show, trace, wishes, workers
+from . import analysis, check_lift, cli, compiled, junk, lift, locals, plugin, recorded, show, trace, wishes, workers
 from . import read as reading
 from .check_lift import EFLAGS, PAGE, SPECIAL, load_elf
 from .image import Image, byte_range, direct_target
@@ -759,15 +759,15 @@ def check(image, path, jumps, entry, runs, seed, directory, printed=False, names
 
 
 def recordings(image, run):
-    """(the files, where the image was, where it ended) of a run of KEVLAR."""
-    if not (files := sorted(run.glob("record-*.bin"))):
+    """What a run of KEVLAR recorded of the image."""
+    if not (found := recorded.find(run, image.path)):
         raise ValueError(f"{run} has no record-*.bin, as KEVLAR writes with --record")
-    return files, *check_jumps.image_range(run, len(image.data))
+    return found
 
 
 def replays_of(image, entry, runs):
     """A Replay for each thread that the runs of KEVLAR recorded in a function."""
-    return [Replay(image, entry, states) for run in runs for states in recorded.states(*recordings(image, run), image.base) if states]
+    return [Replay(image, entry, states) for run in runs for states in recorded.states(recordings(image, run), image.base) if states]
 
 
 def places(image, path, jumps, entry, names, pieces, largest):
