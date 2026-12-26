@@ -266,7 +266,7 @@ kevlar_add_program_test(twins twins "" 11 ARGS --program-args 1 --program "${CMA
 # A driver reads and writes both processes: attached, by copying, with handles and through MDLs.
 kevlar_add_driver_test(processes processes
   ARGS --program "${CMAKE_CURRENT_BINARY_DIR}/known.exe" --program-args 1 --program "${CMAKE_CURRENT_BINARY_DIR}/known.exe" --program-args 2
-  OUTPUT "processes: both files are closed.*processes: a process ends with 2[12]" NOT_OUTPUT "FAILED|undelivered|invented"
+  OUTPUT "processes: both files are closed.*processes: a process ends with 2[12]" NOT_OUTPUT "FAILED|undelivered|invented|did not return"
   FILE summary.json MATCHES "\"exit_code\":21}" "\"exit_code\":22}")
 # The driver sees the process, its threads, images and handles, and runs requests on the thread that sent them.
 kevlar_add_program_test(watched watched watch 42 OUTPUT "watch: the program ended after 3 of its 3 threads: ok"

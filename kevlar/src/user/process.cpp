@@ -395,7 +395,9 @@ void User::ThreadEnded(ThreadContext& Thread) {
     ForgetApcs(Thread.ThreadId);
     IoManager::Cancel({ .Tid = Thread.ThreadId });
     P.LastThreadCode = (uint32_t)Thread.Result;
+    P.Finishing++;
     if (--P.LiveThreads) {
+        P.Finishing--;
         ProcessTable::RemoveThread(Thread.ThreadId);
         return;
     }
@@ -427,7 +429,7 @@ void User::End(Process& P, uint32_t ExitCode, bool TellDlls) {
     uint64_t Nobody = 0;
     if (IsMine && TellDlls) P.LastThread.compare_exchange_strong(Nobody, Self->ThreadId);
     SetExitCode(P, ExitCode, "");
-    if (!P.LiveThreads && !P.Ended.exchange(true)) SetEvent(P.EndEvent);
+    if (!P.LiveThreads && !P.Finishing && !P.Ended.exchange(true)) SetEvent(P.EndEvent); // no thread is there to do it
     // The thread that tells the DLLs has to finish that, unless somebody else terminates the process meanwhile.
     uint64_t Spared = IsMine || !Self ? P.LastThread.load() : 0;
     for (auto Thread : UnicornThread::List())

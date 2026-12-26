@@ -108,6 +108,7 @@ struct Process {
     std::atomic<uint32_t> ExitCode = 0;
     HANDLE EndEvent = nullptr; // of the host: set once it ended
     std::atomic<int> LiveThreads = 0;
+    std::atomic<int> Finishing = 0;           // threads that ended and still tell the drivers, the last one also of the process
     std::atomic<uint32_t> LastThreadCode = 0; // the exit code of the thread that ended last
 };
 
