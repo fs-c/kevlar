@@ -26,6 +26,7 @@ UNKNOWN_RESULTS = {"cpuid", "rdtsc", "rdtscp", "rdrand", "rdseed", "rdpid", "xge
 PACKED_SHIFTS = {f"ps{d}{w}" for d in ("ll", "rl", "ra") for w in "wdq"}
 STRING_OPS = ("movs", "stos", "lods", "scas", "cmps", "ins", "outs")
 MAX_REPEAT = 4096
+SIZES = (0, 1, 2, 4, 8, 10, 16, 32, 64)  # bytes of an access that Triton can have
 ROTATES = {"rol", "ror", "rcl", "rcr"}
 # Instructions that run code of the kernel or hypervisor, which gives results in registers and
 # memory: calls to a place that is not known.
@@ -59,6 +60,11 @@ def special_move(insn):
             if name in SELECTORS or name[:2] in ("cr", "dr") and name[2:].isdigit():
                 return ("read" if number else "write"), name
     return None
+
+
+def has_address(insn, mem):
+    """Whether the address of an operand is that of one access, which can be computed: a gather has one for each lane, and one from eip is hardly of the image."""
+    return mem.base != cx.X86_REG_EIP and (not mem.index or insn.raw.reg_name(mem.index)[1:3] != "mm")
 
 
 def test_node(ctx, value, test):
@@ -429,7 +435,7 @@ class Machine:
             self.known.update(range(top, top + 8))
         stores = []
         for op in raw.operands:
-            if op.type != cx.X86_OP_MEM or insn.mnemonic in ("lea", "nop"):
+            if op.type != cx.X86_OP_MEM or insn.mnemonic in ("lea", "nop") or not has_address(insn, op.mem):
                 continue
             address, unknown = self.address(insn, op.mem)
             if op.access & 1 or not op.access:
@@ -445,10 +451,10 @@ class Machine:
         if self.model(insn):
             self.undefined_flags(insn)
             return None
-        hide = self.abstract == "all" or self.abstract == "hashes" and self.multiplies_by_constant(insn)
+        hide = insn.mnemonic in ("imul", "mul") and (self.abstract == "all" or self.abstract == "hashes" and self.multiplies_by_constant(insn))
         if self.process(insn) is None:
             self.unsupported(insn, stores)
-        elif insn.mnemonic in ("imul", "mul") and hide:
+        elif hide:
             for reg in raw.regs_access()[1]:
                 name = raw.reg_name(reg)
                 if name not in ("rflags", "eflags") and self.ctx.isRegisterSymbolized(getattr(self.ctx.registers, name)):
@@ -482,12 +488,16 @@ class Machine:
 
     def process(self, insn):
         """Runs an instruction with Triton, and puts right what it gets wrong. Triton's
-        Instruction, or None where it cannot run it."""
+        Instruction, or None where it cannot run it, which it does not always say: there are some
+        that it knows, but fails at with some registers or prefixes."""
         ops = insn.raw.operands
         high = insn.mnemonic in SETS_PARITY and ops[0].type == cx.X86_OP_REG and insn.raw.reg_name(ops[0].reg) in HIGH_BYTES
         before = self.compared(insn) if high else None
         inst = Instruction(self.image.base + insn.rva, insn.bytes)
-        if self.ctx.processing(inst) != EXCEPTION.NO_FAULT:
+        try:
+            if self.ctx.processing(inst) != EXCEPTION.NO_FAULT:
+                return None
+        except TypeError:  # all that Triton raises is one
             return None
         self.correct(insn, high, before)
         return inst
@@ -563,6 +573,8 @@ class Machine:
         processor goes on past it.
         """
         ops = insn.raw.operands
+        if any(op.type == cx.X86_OP_MEM and not (has_address(insn, op.mem) and op.size in SIZES) for op in ops):
+            return False
         if insn.mnemonic in ("bt", "bts", "btr", "btc"):
             return not (ops[0].type == cx.X86_OP_MEM and ops[1].type == cx.X86_OP_REG)
         if insn.mnemonic in PACKED_SHIFTS:
@@ -677,7 +689,7 @@ class Machine:
                 out += [(flag, "set") for flag in FLAGS]
             elif name[:3] in ("xmm", "ymm", "zmm"):
                 out.append((f"xmm{name[3:]}", "nonzero"))
-            elif name not in ("rip", "rsp", "esp", "sp", "spl"):
+            elif name not in ("rip", "rsp", "esp", "sp", "spl") and hasattr(self.ctx.registers, name):
                 full = self.ctx.getParentRegister(getattr(self.ctx.registers, name)).getName()
                 if full in GENERAL:
                     out += [(full, test) for test in ("nonzero", "odd", "negative")]
@@ -764,8 +776,8 @@ class Machine:
             if name in ("rflags", "eflags"):
                 for flag in FLAGS:
                     self.forget(flag)
-            elif name != "rip":
-                parent = self.ctx.getParentRegister(getattr(self.ctx.registers, name))
+            elif name != "rip" and (register := getattr(self.ctx.registers, name, None)) is not None:  # Triton has no fpsw, nor k0 and bnd0
+                parent = self.ctx.getParentRegister(register)
                 self.forget(parent.getName().replace("zmm", "xmm").replace("ymm", "xmm"))
         for address, size in stores:
             for a in byte_range(address, size):

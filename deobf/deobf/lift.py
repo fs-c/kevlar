@@ -231,6 +231,8 @@ class Segment(Machine):
         self.ctx.setConcreteRegisterValue(self.ctx.registers.rip, self.image.base + insn.rva)
         if insn.mnemonic in HELPERS:
             return self.helper(insn)
+        if not self.has_semantics(insn):
+            raise LiftError(f"{insn.mnemonic} {insn.ops} is not modeled")
         accesses = self.accesses(insn)
         for reads, _, node, size in accesses:
             if reads:
@@ -239,8 +241,6 @@ class Segment(Machine):
             raise LiftError(f"{insn.mnemonic} needs a call")
         if splits(insn):
             raise LiftError(f"{insn.mnemonic} {insn.ops} needs a call")
-        if not self.has_semantics(insn):
-            raise LiftError(f"{insn.mnemonic} {insn.ops} is not modeled")
         if not self.knows_wide(insn):
             raise LiftError(f"{insn.mnemonic} {insn.ops} reads the upper half of a register from before the block")
         if special_move(insn) is not None and accesses:
