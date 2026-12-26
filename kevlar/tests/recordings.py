@@ -1,9 +1,10 @@
-"""Reads recordings of KEVLAR with what deobf reads them with (deobf/deobf/recorded.py): that the two agree on their form.
+"""Reads the outputs of KEVLAR with what deobf reads them with, such as deobf/deobf/recorded.py: that the two agree on their form.
 
 From the environment, as for runs.sh: KEVLAR, MODULES, BIN and OUT. Exits with 77 if deobf is not there."""
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -70,4 +71,21 @@ try:
     raise AssertionError("it took recordings of another file")
 except ValueError as error:
     assert "another file" in str(error), error
+
+# What `deobf survey` and `deobf go` take from runs. They need the packages of deobf, which `mise run setup` installs.
+if not (DEOBF / ".venv/bin/python").exists():
+    print("ok, but deobf is not set up: its commands were not tried")
+    sys.exit(0)
+
+
+def deobf(command, *args):
+    done = subprocess.run([DEOBF / "bin/deobf", command, "--out", OUT / "deobf", *args], env={**os.environ, "DEOBF_CACHE": str(OUT / "cache")}, capture_output=True, text=True, check=False)
+    assert done.returncode == 0, done.stdout + done.stderr
+    return done.stdout
+
+
+said = deobf("survey", "--run", out, DRIVER)
+assert re.search(rf"^{routine.rpartition('+')[2]} .* thread start routine ", said, re.MULTILINE), said
+said = deobf("go", "--run", OUT / "programs", PROGRAM, "Round")
+assert " is complete\n" in said and re.search(r"checks .* 3 of 3 blocks, 0 differ; [1-9][0-9]* jumps, 0 differ\n", said), said
 print("ok")
