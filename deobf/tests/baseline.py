@@ -109,7 +109,7 @@ def trace(code, path, jumps, rva, out):
 def check_read(code, path, jumps, rva):
     """How runs of what read makes of the function compare: {"same": how many, "differ": how many}, or
     {"failed": why}."""
-    status, text, _ = run(code, 120, "check-read", "--runs", "40", path, jumps, rva)
+    status, text, _ = run(code, 120, "check-read", "--runs", "40", "--jobs", "8", path, jumps, rva)  # hashes that read searches take minutes with one thread
     if status not in (0, 1, 3, 4) or not (ends := re.search(rf"^{rva}: (.*)$", text, re.M)):
         return {"failed": "timeout" if status is None else text.strip().splitlines()[-1:]}
     return {what: int(m[1]) if (m := re.search(rf"(\d+) {what}\b", ends[1])) else 0 for what in ("same", "differ")}
