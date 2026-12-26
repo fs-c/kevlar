@@ -6,6 +6,12 @@ __declspec(dllimport) NTSTATUS PsRemoveCreateThreadNotifyRoutine(void (*)(HANDLE
 __declspec(dllimport) NTSTATUS KeWaitForMultipleObjects(ULONG, PVOID*, int Type, int, char, BOOLEAN, LONG64*, PVOID);
 __declspec(dllimport) NTSTATUS KeDelayExecutionThread(char, BOOLEAN, LONG64*);
 __declspec(dllimport) long KeReadStateEvent(KEVENT*);
+__declspec(dllimport) void KeEnterCriticalRegion(void);
+__declspec(dllimport) void KeLeaveCriticalRegion(void);
+__declspec(dllimport) void KeEnterGuardedRegion(void);
+__declspec(dllimport) void KeLeaveGuardedRegion(void);
+__declspec(dllimport) BOOLEAN KeAreApcsDisabled(void);
+__declspec(dllimport) BOOLEAN KeAreAllApcsDisabled(void);
 
 static KEVENT Started, Finish, DpcRan;
 static volatile ULONG64 Result;
@@ -148,5 +154,15 @@ NTSTATUS DriverEntry(PVOID driver, UNICODE_STRING* registryPath) {
     CHECK(!KeCancelTimer(&timer));
 
     CHECK(KeIpiGenericCall(Callback, 21) == 42);
+
+    // A critical region stops normal kernel APCs, a guarded one all.
+    CHECK(!KeAreApcsDisabled() && !KeAreAllApcsDisabled());
+    KeEnterCriticalRegion();
+    CHECK(KeAreApcsDisabled() && !KeAreAllApcsDisabled());
+    KeEnterGuardedRegion();
+    KeLeaveCriticalRegion();
+    CHECK(KeAreApcsDisabled() && KeAreAllApcsDisabled());
+    KeLeaveGuardedRegion();
+    CHECK(!KeAreApcsDisabled() && !KeAreAllApcsDisabled());
     return STATUS_SUCCESS;
 }

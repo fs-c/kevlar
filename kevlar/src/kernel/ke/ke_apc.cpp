@@ -117,6 +117,10 @@ void Deliver(uint64_t Apc, std::unique_ptr<GuestClock::Working> Preparing) {
     Logger::Log("{MAG}Delivering APC 0x%llx to thread %llu: kernel routine %s, normal routine %s{RESET}\n", Apc, Tid,
         UnicornEmu::DescribeAddress(Kernel).c_str(), Normal ? UnicornEmu::DescribeAddress(Normal).c_str() : "none");
 
+    if (ThreadHost && (Normal ? ThreadHost->Tcb.CombinedApcDisable : ThreadHost->Tcb.SpecialApcDisable))
+        Gaps::Report(Gaps::Kind::Ignored, "critical and guarded regions",
+            Gaps::Text("APC 0x%llx is delivered to thread %llu, which is in one", Apc, Tid), Kernel);
+
     // A thread of a program stands still in the meantime, wherever it is. It can also be waiting in a driver.
     auto Program = UnicornThread::FindByObject(Thread);
     if (Program) UnicornThread::Suspend(Program);

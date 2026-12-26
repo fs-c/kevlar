@@ -66,6 +66,7 @@ static void OnThread(HANDLE process, HANDLE thread, BOOLEAN create) {
     if ((ULONG64)process == Game && !ApcThread && PsLookupThreadByThreadId(thread, &object) == STATUS_SUCCESS) {
         ApcThread = (ULONG64)thread;
         KeInitializeApc(Apc, object, 0, ApcKernel, 0, ApcNormal, 0, &ApcThread);
+        *(short*)((UCHAR*)object + 0x1E4) = -1; // KernelApcDisable: a critical region, which KEVLAR does not wait for
         if (!KeInsertQueueApc(Apc, (PVOID)1, (PVOID)2, 0)) DbgPrint("FAILED: KeInsertQueueApc\n");
     }
 }

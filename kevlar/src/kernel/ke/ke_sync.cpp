@@ -69,11 +69,11 @@ void h_KeInitializeGuardedMutex(_KGUARDED_MUTEX* Mutex) {
     HandleManager::Replace((uintptr_t)Mutex, (uintptr_t)CreateMutexW(nullptr, FALSE, nullptr));
 }
 
-// A critical region only counts in KernelApcDisable; APC delivery does not wait for it.
+// Critical and guarded regions only count; APC delivery does not wait for them (ke_apc.cpp).
 void h_KeEnterCriticalRegion() { UnicornThread::GetCurrentEthread()->Tcb.KernelApcDisable--; }
 void h_KeLeaveCriticalRegion() { UnicornThread::GetCurrentEthread()->Tcb.KernelApcDisable++; }
-void h_KeEnterGuardedRegion() {}
-void h_KeLeaveGuardedRegion() {}
+void h_KeEnterGuardedRegion() { UnicornThread::GetCurrentEthread()->Tcb.SpecialApcDisable--; }
+void h_KeLeaveGuardedRegion() { UnicornThread::GetCurrentEthread()->Tcb.SpecialApcDisable++; }
 
 void h_KeInitializeSemaphore(PVOID Semaphore, LONG Count, LONG Limit) {
     Logger::Log("{MAG}\tKeInitializeSemaphore: sem=%p count=%d limit=%d{RESET}\n", Semaphore, Count, Limit);

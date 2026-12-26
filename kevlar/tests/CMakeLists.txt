@@ -97,7 +97,8 @@ kevlar_add_driver_test(imports imports FILE summary.json
   MATCHES "\"unimplemented\",\"key\":\"ntoskrnl.exe!KevlarNoSuchFunction\",\"count\":1,\"example\":\".1234, [^}]*\"at\":\"drv.0x"
     "\"unimplemented\",\"key\":\"ntoskrnl.exe!KevlarNoSuchRoutine\"" "\"unimplemented\",\"key\":\"fltMgr.sys!KevlarNoSuchFilter\"")
 kevlar_add_driver_test(scenario system ARGS --scenario ${CMAKE_CURRENT_SOURCE_DIR}/drivers/system.scenario
-  OUTPUT "access 0x1fffff -> 0x1fffef.*access 0x1fffff -> 0x1fffff.*system: all checks passed")
+  OUTPUT "access 0x1fffff -> 0x1fffef.*access 0x1fffff -> 0x1fffff.*system: all checks passed"
+  FILE summary.json MATCHES "ignored[^}]*critical and guarded regions")
 # Entry points are named and counted; code is attributed to the scenario step that reached it.
 kevlar_add_driver_test(coverage system ARGS --scenario ${CMAKE_CURRENT_SOURCE_DIR}/drivers/system.scenario
   OUTPUT "Coverage: [1-9][0-9]* of [0-9]+ functions"

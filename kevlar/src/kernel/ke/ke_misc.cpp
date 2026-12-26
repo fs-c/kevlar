@@ -6,14 +6,8 @@
 
 PVOID h_KeGetCurrentThread() { return (PVOID)UnicornThread::GetCurrentEthreadAddress(); }
 
-static uint64_t AreApcsDisabled() {
-    if (UnicornThread::GetCurrentEthread()->Tcb.KernelApcDisable)
-        Gaps::Report(Gaps::Kind::Invented, "whether APCs are disabled", "no, although the thread is in a critical region");
-    return 0;
-}
-uint64_t h_KeAreAllApcsDisabled() { return 0; }
-
-uint64_t h_KeAreApcsDisabled() { return AreApcsDisabled(); }
+BOOLEAN h_KeAreAllApcsDisabled() { return UnicornThread::GetCurrentEthread()->Tcb.SpecialApcDisable != 0; } // in a guarded region
+BOOLEAN h_KeAreApcsDisabled() { return UnicornThread::GetCurrentEthread()->Tcb.CombinedApcDisable != 0; }   // or a critical one
 
 ULONG h_KeQueryTimeIncrement() { return GuestClock::kTimeIncrement; }
 

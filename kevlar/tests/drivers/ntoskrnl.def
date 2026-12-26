@@ -53,6 +53,12 @@ EXPORTS
     KeSetEvent
     KeWaitForSingleObject
     KeWaitForMultipleObjects
+    KeEnterCriticalRegion
+    KeLeaveCriticalRegion
+    KeEnterGuardedRegion
+    KeLeaveGuardedRegion
+    KeAreApcsDisabled
+    KeAreAllApcsDisabled
     KeInitializeTimer
     KeSetTimer
     KeCancelTimer

@@ -4,8 +4,8 @@
 #include "nt/common.h"
 
 PVOID h_KeGetCurrentThread(); // also PsGetCurrentThread
-uint64_t h_KeAreAllApcsDisabled();
-uint64_t h_KeAreApcsDisabled();
+BOOLEAN h_KeAreAllApcsDisabled();
+BOOLEAN h_KeAreApcsDisabled();
 ULONG h_KeQueryTimeIncrement();
 NTSTATUS h_KeDelayExecutionThread(char WaitMode, BOOLEAN Alertable, PLARGE_INTEGER Interval);
 ULONG_PTR h_KeIpiGenericCall(PVOID BroadcastFunction, ULONG_PTR Context);
