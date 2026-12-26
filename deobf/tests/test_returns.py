@@ -73,7 +73,7 @@ def test_read_goes_on_where_a_jump_is_known_to_go(program):
     jumps, f = p.file("f"), p.symbols["f"]
     reader, ir, presumed = read.read(p.image, jumps, f, {})
     assert "@jump_unresolved(" not in ir and "77" in ir
-    assert "1 jumps go only where they are known to: along some ways, or in the runs that `feedback --ran` got" in read.heading(f, reader, ir, presumed)
+    assert "1 jumps go only where they do along the ways for which that is proven" in read.heading(f, reader, ir, presumed)
     assert "@jump_unresolved(" in read.read(p.image, jumps, f, {}, looking=True)[1]
 
 

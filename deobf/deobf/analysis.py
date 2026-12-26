@@ -69,7 +69,7 @@ def resolver_of(image, file, timeout=500):
     resolver.conditions = dict(file.of_blocks)
     resolver.facts = {leader: facts_from(facts) for leader, facts in file.facts.items() if facts is not None}
     resolver.exactly, resolver.stale = set(file.exactly), set(file.stale or ())
-    resolver.tailcalls = dict(file.tailcalls)
+    resolver.tailcalls, resolver.basis = dict(file.tailcalls), dict(file.basis)
     resolver.chunked = any(block.kind == "chunk" for block in file.blocks.values())
     resolver.returns = {block.site + 5 for block in file.blocks.values() if block.kind == "chunk"}  # call rel32
     resolver.havocked.update(file.havocked)

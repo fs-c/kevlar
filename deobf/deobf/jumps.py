@@ -1,11 +1,28 @@
 """Jumps files: what resolve, points and feedback found out about a program, as JSON that the other commands read.
 
-What was found is of blocks: "analysis" has it as the resolver left it, "presumed" what points takes for granted of the
-block that starts there, and "settled" all targets of a block's jump where more is known than the resolver has: "basis" is
-"presumed" for those that hold along the ways that the presumptions leave, and "lifted" or "read" where feedback found in
-what lift or read makes of the function that there are no others. "jumps", "indirect_calls" and "one_way" say
-the same by the address of the instruction, over all blocks that end with it, for those that only know the address:
-check-jumps, a run, or somebody who reads the file. They are made from the rest, and not read again.
+What was found is of blocks: "analysis" has it as the resolver left it, "presumed" what points takes for
+granted of the block that starts there, and "settled" all targets of a block's jump where points or feedback
+found out more than the resolver. "jumps", "indirect_calls" and "one_way" say the same by the address of the
+instruction, over all blocks that end with it, for those that only know the address: check-jumps, a run, or
+somebody who reads the file. They are made from the rest, and not read again.
+
+The "status" of a jump or call says what its targets are: all that there are ("proven" by the resolver, else
+"settled"), some of them ("partial"), the callee of a jump that is a "call", or where a piece of the function was
+called, or its caller ("returns"). One that goes to an "import", or through a "pointer" from outside, leaves the
+function. Any other status is why nothing is known.
+
+What is not proven has a "basis": what shows that a jump has no other targets, that it is a call, or which its
+"partial" targets are. A result that joins several has the weakest of them. From the strongest:
+
+    proven    a solver found that no other value is possible, given what resolve takes for granted
+    lifted    LLVM found no other in the lift of the function, as far as its code was known
+    presumed  a search found no value that leads elsewhere (points), or it follows from branches of which that is so
+    read      there is no other in what read makes of the function, which rests on what read takes for granted
+    tried     all values tried of what the address is computed from lead there
+    ran       that is where it went in a run of the program
+
+lift goes by the first three, with a check of each presumption, and checks the others where it uses them. read
+goes by all, and says so above its output. A basis is for the ways to the jump that were known then.
 
 "made" says what the file comes from: the program, by the SHA-256 of its file, as recordings of KEVLAR have it, and by Image.identity, which
 goes by the names of its imports, too, and with how many of its import slots have one; the command
@@ -24,8 +41,9 @@ import sys
 from pathlib import Path
 
 VERSION = 3  # 3: rsp is an offset from a stack variable, Facts have pointers
-DONE = ("proven", "import", "pointer")
-
+DONE = ("proven", "settled", "call", "import", "pointer")
+BASES = ("proven", "lifted", "presumed", "read", "tried", "ran")  # see above
+CHECKED = BASES[3:]  # those that lift checks where it uses a result
 LATE = "out of time"  # the status of a jump or call that there was no time to look at
 
 Jump = collections.namedtuple("Jump", "targets status")
@@ -43,6 +61,10 @@ def sha256(path):
 @functools.lru_cache
 def hashed(path, _):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def weakest(bases):
+    return max(bases, key=BASES.index, default="proven")
 
 
 def joined(jumps, call=False):
@@ -71,7 +93,6 @@ class JumpsFile:
         # The results of jumps and rets, which end their block. Of calls within it, a point says which instruction it is.
         self.ends = {leader: (leader, index) for (leader, index), (rva, mnemonic) in self.points.items() if mnemonic != "call" and (leader, index) in self.results}
         self.settled = {int(leader, 16): Settled(**jump) for leader, jump in data.get("settled", {}).items()}
-        self.tried = set(data.get("tried", ()))
         if "settled" not in data:
             self.from_before(data)
 
@@ -87,6 +108,7 @@ class JumpsFile:
         self.of_blocks = dict(found["conditions"])  # what decides their jumps, or None
         self.facts, self.exactly, self.havocked = dict(found["facts"]), set(found["exactly"]), dict(found["havocked"])
         self.tailcalls = {leader: tuple(call) for leader, call in found["tailcalls"]}
+        self.basis = dict(found.get("basis", ()))  # {block: that of its "partial" targets, or of its "call"}, if not proven
         self.by_resolve = dict(found.get("presumed", ()))  # what resolve --presume has of the targets that it presumed
         self.stale = None if found.get("stale") is None else {tuple(p) if isinstance(p, list) else p for p in found["stale"]}
         self.presumed = {number(leader): {"keep": keep} for leader, keep in data.get("presumed_blocks", {}).items()}
@@ -114,12 +136,18 @@ class JumpsFile:
                 continue
             if site in presumed:
                 continue
+            basis = "tried" if site in data.get("tried", ()) else "read"  # or lifted, which it does not say
             for leader in unknown:  # of which of them it is does not matter: lift compares the address with the targets
                 known = self.results[self.ends[leader]]
                 if more := set(jump["targets"]) - set(known.targets):
                     self.results[self.ends[leader]] = Jump(sorted({*known.targets, *more}), "partial")
                 if jump.get("lifted"):
-                    self.settled[leader] = Settled(jump["targets"], "read")
+                    self.settled[leader] = Settled(jump["targets"], basis)
+                elif basis == "tried":
+                    self.basis[leader] = basis
+        for leader in self.tailcalls.keys() & self.ends.keys():  # or proven, which it does not say
+            self.results[self.ends[leader]] = self.results[self.ends[leader]]._replace(status="call")
+            self.basis[leader] = "read"
 
     @classmethod
     def load(cls, path, program=None, among=None):
@@ -200,7 +228,8 @@ class JumpsFile:
 
     def data(self):
         """As it is in the file."""
-        jumps = lambda found: {hex(site): jump._asdict() for site, jump in found.items()}
+        bases = {site: weakest(map(self.rests_on, leaders)) for site, leaders in self.at.items()}
+        jumps = lambda found: {hex(site): {**jump._asdict(), **({"basis": bases[site]} if bases.get(site, "proven") != "proven" else {})} for site, jump in found.items()}
         presumed = sorted(self.presumed.items())
         data = {
             "version": VERSION,
@@ -218,7 +247,6 @@ class JumpsFile:
             "presumed_blocks": {hex(leader): how["keep"] for leader, how in presumed},
             "presumed": {hex(leader): how for leader, how in presumed if len(how) > 1},
             "settled": {hex(leader): jump._asdict() for leader, jump in sorted(self.settled.items())},
-            "tried": sorted(self.tried),
             "analysis": {
                 "blocks": [(leader, *block) for leader, block in sorted(self.blocks.items())],
                 "points": sorted(self.points.items()),
@@ -229,22 +257,36 @@ class JumpsFile:
                 "exactly": sorted(self.exactly),
                 "havocked": self.havocked,
                 "tailcalls": sorted(self.tailcalls.items()),
+                "basis": sorted(self.basis.items()),
                 "presumed": sorted(self.by_resolve.items()),
                 "stale": None if self.stale is None else sorted(self.stale, key=str),
             },
         }
-        return {key: value for key, value in data.items() if value or key not in ("given_up", "presume", "presumed", "tried")}
+        return {key: value for key, value in data.items() if value or key not in ("given_up", "presume", "presumed")}
 
     # What is known of the end of a block.
+
+    def is_open(self, leader):
+        """Whether it is not known at all where the jump, or ret that goes on in the function, at the end of a block goes."""
+        jump = self.end(leader)
+        return jump is None or not jump.targets and jump.status not in (*DONE, "returns")
 
     def own(self, leader):
         """The Jump of the computed jump, or ret that goes on in the function, that ends a block, as far as this block
         shows; None where it has none."""
         if leader in self.presumed:
-            return Jump([self.presumed[leader]["keep"]], "proven")
+            return Jump([self.presumed[leader]["keep"]], "settled")
         if leader in self.settled:
-            return Jump(self.settled[leader].targets, "proven")
+            return Jump(self.settled[leader].targets, "settled")
         return self.results[self.ends[leader]] if leader in self.ends else None
+
+    def rests_on(self, leader):
+        """The basis of what is known of the end of a block."""
+        if leader in self.presumed:
+            return "presumed"
+        if leader in self.settled:
+            return self.settled[leader].basis
+        return self.basis.get(leader, "proven") if leader in self.ends and self.results[self.ends[leader]].status in ("partial", "call") else "proven"
 
     def end(self, leader):
         """The Jump of what ends a block, None where nothing is known. Of one that is open it has where other blocks
@@ -287,7 +329,7 @@ class JumpsFile:
             found = [self.own(leader) for leader in leaders if self.blocks[leader].kind in ("jump", "ret")]
             if (jump := joined(own for own in found if own is not None)) is None:
                 continue
-            if None in found and jump.status == "proven":  # a ret that goes back to the caller at the end of another block
+            if None in found and jump.status in ("proven", "settled"):  # a ret that goes back to the caller at the end of another block
                 jump = jump._replace(status="returns")
             out[site] = jump
         return out

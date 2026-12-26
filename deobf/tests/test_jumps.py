@@ -5,7 +5,7 @@ import json
 import pytest
 from support import function
 
-from deobf import check_frame, check_lift, check_read, cli, feedback, jumps, lift, likely, points, read, resolve, trace
+from deobf import check_frame, check_jumps, check_lift, check_read, cli, feedback, jumps, lift, likely, points, read, resolve, trace
 from deobf.jumps import Jump, JumpsFile
 
 SOME = "test ecx, ecx\n je 1f\n lea rax, [rip + 2f]\n jmp rax\n1: mov eax, 1\n ret\n2: mov eax, 2\n ret"
@@ -130,3 +130,14 @@ def test_a_file_that_is_none_of_jumps(program, capsys):
         path.write_text(text, encoding="utf-8")
         assert lift.main([str(p.path), str(path), hex(p.symbols["f"])]) == 2
         assert why in capsys.readouterr().err
+
+
+def test_a_run_that_differs_from_a_call_that_feedback_found():
+    """Of a jump that is a call of a function outside, there are no targets: any was reported as wrong."""
+    def compared(status, targets, *seen):
+        data = {"version": jumps.VERSION, "entries": [1], "calls": [], "failed": {}, "settled": {}, "jumps": {}, "analysis": {
+            "blocks": [(1, "jump", 5, ())], "points": [((1, 1), (5, "jmp"))], "results": [((1, 1), (targets, status))], "sides": [], "conditions": [], "facts": [], "exactly": [], "havocked": {}, "tailcalls": []}}
+        return check_jumps.compare(JumpsFile(data), {5: dict.fromkeys(seen, 1)}, {})["wrong_targets"]
+
+    assert not compared("call", [], "outside the driver: 0x7ff0") and not compared("call", [7], 7)
+    assert compared("call", [], 7) and compared("call", [7], 9)

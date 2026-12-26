@@ -54,7 +54,7 @@ def observe(run, jumps, program=None):
         targets.update(recorded_targets)
         found, one_way = jumps.jumps(), jumps.one_way()
         # Of a return, resolve only has where it goes if that is no caller.
-        targets.update({site: seen for site, seen in rets.items() if site in found and found[site].status == "proven"})
+        targets.update({site: seen for site, seen in rets.items() if site in found and found[site].status in ("proven", "settled")})
         sides = collections.defaultdict(collections.Counter, {site: seen for site, seen in sides.items() if site in one_way})
         targets = collections.defaultdict(collections.Counter, {site: targets[site] for site in targets.keys() & {*found, *jumps.indirect_calls}})
         if not (run / "events.jsonl").exists():
@@ -106,12 +106,14 @@ def compare(jumps, targets, sides):
                 result["wrong_targets"].append({"site": hex(site), "found": status, "seen": observed})
         elif status == "pointer":  # wherever it goes, it leaves the function
             counts["tail calls through a pointer that ran"] += 1
+        elif status == "call" and not found and all(isinstance(t, str) for t in seen):
+            counts["jumps that are calls of functions outside"] += 1
         elif status == "returns" and set(seen) <= found | {"back"}:
             counts["returns that went to a call of the function's chunks, or to its caller"] += 1
         elif status == "partial" and not set(seen) <= found:
             counts[f"partial {kind} that went to a place that was not known"] += 1
             result["unresolved_seen"].append({"site": hex(site), "status": status, "found": sorted(map(hex, found)), "seen": observed})
-        elif status not in ("proven", "partial"):
+        elif status not in ("proven", "settled", "call", "partial"):
             counts[f"unresolved {kind} that ran"] += 1
             result["unresolved_seen"].append({"site": hex(site), "status": status, "seen": observed})
         elif set(seen) <= found:

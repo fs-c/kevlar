@@ -10,6 +10,7 @@ it presumed. Do not take it for a proof, and do not run it. Exits with 3 if jump
 not lifted: what comes after those is missing.
 """
 
+import collections
 import contextlib
 import io
 import os
@@ -23,7 +24,7 @@ from capstone import x86_const as cx
 
 from . import abi, adders, analysis, calls, cli, constants, guesses, junk, large, lifetimes, lift, linear, locals, loops, merged, mixed, parts, plugin, points, progress, prototypes, proved, resolve, searched, sets, show, store, structs, tables
 from .image import Image, direct_target, names_in
-from .jumps import JumpsFile
+from .jumps import BASES, CHECKED, DONE, JumpsFile
 from .resolver import Block
 from .semantics import CALLEE_SAVED, FLAGS, GENERAL, IMPORTS
 
@@ -478,7 +479,7 @@ class Reader(lift.Function):
                 jump = self.jumps.end(at)
                 if jump is None:
                     own = True
-                elif jump.status in ("proven", "returns") and jump.targets:
+                elif jump.status in ("proven", "settled", "returns") and jump.targets:
                     out |= set(jump.targets)
                 else:
                     return None
@@ -719,7 +720,7 @@ def fetch(image, driver, resolver, directory, given=()):
             if made is None or made[1]["failed"]:
                 continue
             file, jumps = made[0], JumpsFile.load(made[0], image.path, directory)
-            if any(jump.status not in ("proven", "returns", "import", "pointer") for jump in jumps.jumps().values()):
+            if any(jump.status not in (*DONE, "returns") for jump in jumps.jumps().values()):
                 # Often its opaque predicates keep the way to such a jump from being taken.
                 made = files.get(f"piece-{rva:x}.closed.json", "feedback", ["--read", "--callee-patience", str(PATIENCE), "--rounds", str(PIECE_ROUNDS)],
                                  lambda path, options: closed(driver, file, rva, path, options), of=file, once=len(jumps.blocks) > LARGEST_OPEN)
@@ -821,6 +822,23 @@ def own_code(image):
     return range(start, end)
 
 
+SHOWN_BY = {
+    "proven": "along the ways for which that is proven", "lifted": "in the lift of what was known of the function", "read": "in what `read` made of what was known of the function",
+    "tried": "for the values tried of what the address is computed from", "ran": "in the runs that `feedback --ran` got"}
+
+
+def by_basis(reader):
+    """[(what is taken to be so of jumps that are not proven, the addresses of these)], as assumptions()."""
+    jumps, found = reader.jumps, collections.defaultdict(set)
+    for leader in reader.jumps_here():
+        end, basis = jumps.end(leader), jumps.rests_on(leader)
+        if end and (end.status == "partial" or end.status in ("settled", "call") and basis in CHECKED):
+            found[end.status == "call", "" if end.status == "partial" and basis == "proven" and jumps.stale is None else basis].add(jumps.blocks[leader].site)
+    return [(f"{len(sites)} jumps are calls, as they were {SHOWN_BY[basis]}" if call else
+             f"{len(sites)} jumps go only where they do {SHOWN_BY.get(basis, 'along some ways, or in the runs that `feedback --ran` got')}", [hex(site) for site in sorted(sites)])
+            for (call, basis), sites in sorted(found.items(), key=lambda item: (item[0][0], ("", *BASES).index(item[0][1])))]
+
+
 def assumptions(entry, reader, ir, presumed):
     """[(what the output takes to be so, [each case])]"""
     one, several = ([line for _, n, line in tried(reader.jumps) if (n > 1) == more] for more in (False, True))
@@ -832,10 +850,7 @@ def assumptions(entry, reader, ir, presumed):
         out.append((f"{len(several)} branches always go one way: the same with several inputs, for which far fewer values were tried", several))
     if blocks := [b.replace("b_", "0x") for b in presumed if b != junk.RESULT]:
         out.append((f"tests in {len(blocks)} blocks fail: they are of a hash of what a register or the stack is left with (a rule of thumb)", blocks))
-    if sites := [hex(site) for site in reader.jumps.tried if site in {reader.resolver.blocks[leader].site for leader in reader.jumps_here()}]:
-        out.append((f"{len(sites)} jumps go only where they went for the values tried of what the address is computed from", sites))
-    if reader.partly:
-        out.append((f"{len(reader.partly)} jumps go only where they are known to: along some ways, or in the runs that `feedback --ran` got", [hex(site) for site in sorted(reader.partly)]))
+    out += by_basis(reader)
     if junk.RESULT in presumed:
         out.append(("the result is one byte, and what is above it is what a register is left with", []))
     if re.search(r"call i64 \(\.\.\.\) @", ir):

@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 from support import function
 
-from deobf import analysis, check_jumps, cli, feedback, linear, recorded, remembered, resolve, resolver, store, trace
+from deobf import analysis, check_jumps, cli, feedback, lift, linear, read, recorded, remembered, resolve, resolver, store, trace
 from deobf.jumps import Block, Jump, JumpsFile, Settled
 from deobf.resolver import MAX_CHAIN, MAX_ROUNDS, PATIENT_TIMEOUT, Clock, Resolver, parallel_map
 from deobf.semantics import Machine
@@ -226,7 +226,7 @@ def test_targets_that_a_run_showed(program, capsys):
     assert feedback.main(["--ran", str(p.directory / "run"), "-o", str(out), *common]) == cli.INCOMPLETE  # it can still go elsewhere
     data = json.loads(out.read_text())
     (site, jump), = [(site, jump) for site, jump in data["jumps"].items()]
-    assert jump == {"targets": [p.symbols["two"]], "status": "partial"} and p.symbols["two"] in data["leaders"]
+    assert jump == {"targets": [p.symbols["two"]], "status": "partial", "basis": "ran"} and p.symbols["two"] in data["leaders"]
     assert "the runs show targets of 1 jumps" in capsys.readouterr().out
     # The same run rules out a proof that the jump goes to the other place.
     file = JumpsFile.load(path)
@@ -248,7 +248,7 @@ def test_a_proof_holds_for_the_ways_in_that_were_known(program, capsys):
     run = p.directory / "run.json"
     run.write_text(json.dumps({"kind": "deobf trace", "targets": ran, "returned": {}, "functions": {}, "sides": {}}))
     feedback.main(["--ran", str(run), "--rounds", "0", "-o", str(out), str(p.path), str(path), hex(p.symbols["f"])])
-    assert json.loads(out.read_text())["jumps"][last] == {"targets": [one, two], "status": "partial"}
+    assert json.loads(out.read_text())["jumps"][last] == {"targets": [one, two], "status": "partial", "basis": "ran"}
     assert "is proven not to" not in capsys.readouterr().out
 
 
@@ -283,7 +283,7 @@ def test_a_run_is_followed_before_facts_are_found(program, monkeypatch):
     run = ran(p, {f"j{n}": [f"s{n + 1}"] for n in range(steps)})
     feedback.main(["--ran", str(run), "--rounds", "0", "-o", str(out), str(p.path), str(path), hex(p.symbols["f"])])
     data = json.loads(out.read_text())
-    assert [data["jumps"][hex(p.symbols[f"j{n}"])] for n in range(steps)] == [{"targets": [p.symbols[f"s{n + 1}"]], "status": "partial"} for n in range(steps)]
+    assert [data["jumps"][hex(p.symbols[f"j{n}"])] for n in range(steps)] == [{"targets": [p.symbols[f"s{n + 1}"]], "status": "partial", "basis": "ran"} for n in range(steps)]
     assert data["jumps"][hex(p.symbols["last"])] == {"targets": [p.symbols["one"]], "status": "proven"}
     assert times and min(times) > steps, times
 
@@ -321,7 +321,7 @@ def test_the_side_that_no_run_took_is_found(program, monkeypatch, jobs, went, wa
     path, out = p.directory / "f.json", p.directory / "out.json"
     feedback.main(["--ran", str(ran(p, {"open": ["start"], "site": [went]})), "--rounds", "0", "--jobs", str(jobs), "-o", str(out), str(p.path), str(path), hex(p.symbols["f"])])
     data = json.loads(out.read_text())
-    assert data["jumps"][hex(p.symbols["site"])] == {"targets": sorted(p.symbols[t] for t in (["one", "two"] if wanted == "proven" else [went])), "status": wanted}
+    assert data["jumps"][hex(p.symbols["site"])] == {"targets": sorted(p.symbols[t] for t in (["one", "two"] if wanted == "proven" else [went])), "status": wanted, **({} if wanted == "proven" else {"basis": "ran"})}
     assert any(block[0] == p.symbols["two"] for block in data["analysis"]["blocks"]) == (wanted == "proven")
 
 
@@ -349,7 +349,7 @@ def test_what_was_found_until_the_time_ran_out_is_kept(program, monkeypatch, cap
     feedback.main(["--ran", str(ran(p, {"open": ["s1"], "j1": ["s2"], "j2": ["s3"]})), "--rounds", "0", "-o", str(out), str(p.path), str(path), hex(p.symbols["f"])])
     jumps = json.loads(out.read_text())["jumps"]
     assert jumps[hex(p.symbols["j1"])] == {"targets": sorted([p.symbols["s2"], p.symbols["other1"]]), "status": "proven"}
-    assert jumps[hex(p.symbols["j2"])] == {"targets": [p.symbols["s3"]], "status": "partial"}
+    assert jumps[hex(p.symbols["j2"])] == {"targets": [p.symbols["s3"]], "status": "partial", "basis": "ran"}
     assert "1 jumps went to one place in all runs, and were not looked at for others" in capsys.readouterr().out
 
 
@@ -366,7 +366,7 @@ def test_a_proof_that_a_run_contradicts_is_looked_at_again(program, capsys, hold
     path.write_text(json.dumps(data))
     feedback.main(["--ran", str(ran(p, {"site": ["one", "two"]})), "--rounds", "0", "-o", str(out), str(p.path), str(path), hex(p.symbols["f"])])
     printed = capsys.readouterr().out
-    assert json.loads(out.read_text())["jumps"][site] == ({"targets": [one], "status": "proven"} if holds else {"targets": [one, two], "status": "partial"})
+    assert json.loads(out.read_text())["jumps"][site] == ({"targets": [one], "status": "proven"} if holds else {"targets": [one, two], "status": "partial", "basis": "ran"})
     assert ("is proven not to" in printed) == holds and ("not by what is known now" in printed) != holds
 
 
@@ -508,7 +508,7 @@ def test_a_return_of_a_piece_is_to_after_its_call(program, capsys):
     feedback.main(["--read", *common])
     data = json.loads(out.read_text())
     assert p.symbols["after"] in data["leaders"]
-    assert data["jumps"][hex(p.symbols["leave"])] == {"targets": [p.symbols["after"]], "status": "partial"}
+    assert data["jumps"][hex(p.symbols["leave"])] == {"targets": [p.symbols["after"]], "status": "partial", "basis": "read"}
     assert f"{p.symbols['leave']:#x} returns to {p.symbols['after']:#x}" in capsys.readouterr().out
 
 
@@ -520,7 +520,7 @@ def test_a_return_of_a_piece_that_a_run_showed(program):
     feedback.main(["--ran", str(p.directory / "run"), "--rounds", "0", "-o", str(out), str(p.path), str(path), hex(p.symbols["f"])])
     data = json.loads(out.read_text())
     assert p.symbols["after"] in data["leaders"] and p.symbols["back"] not in data["leaders"]
-    assert data["jumps"][hex(p.symbols["leave"])] == {"targets": [p.symbols["after"]], "status": "partial"}
+    assert data["jumps"][hex(p.symbols["leave"])] == {"targets": [p.symbols["after"]], "status": "partial", "basis": "ran"}
 
 
 def test_what_points_settled_is_followed_where_runs_add_nothing(program):
@@ -538,6 +538,92 @@ def test_a_return_to_the_caller_is_no_target(program):
     data = {0x1010: Jump([], "depends on unknown values")}, [Block("chunk", 0x1005, (0x3000,)), Block("ret", 0x1010, ())]
     assert feedback.to_add(*data, [({0x1010: {0x2005}}, {})]) == ({}, {}, {})
     assert feedback.to_add(*data, [({0x1010: {0x100A, 0x2005}}, {})])[0] == {0x1010: [0x100A]}
+
+
+def lifted(p, path):
+    file = JumpsFile.load(path)
+    return lift.Function(p.image, analysis.resolver_of(p.image, file), file, p.symbols["f"]).lift()
+
+
+CALLED = function("f", """sub rsp, 0x28
+ push r9
+site: jmp r8
+back: add rax, 3
+ add rsp, 0x28
+ ret
+other: mov eax, 5
+ add rsp, 0x28
+ ret""") + function("g", "lea rax, [rcx + 1]\n ret") + function("h", "mov eax, 9\n ret")
+
+
+@pytest.mark.parametrize("basis", ["ran", "read"])
+def test_a_call_that_is_not_proven_is_checked(program, basis):
+    """It was lifted as if it was proven that the jump always calls this function, and that this returns there."""
+    p = program(CALLED)
+    p.resolve("f")
+    path, site = p.directory / "f.json", p.symbols["site"]
+    feedback.go_on(p.image, path, {}, path, 1, {site: (p.symbols["g"], p.symbols["back"])}, basis={site: basis})
+    assert json.loads(path.read_text())["jumps"][hex(site)] == {"targets": [p.symbols["g"]], "status": "call", "basis": basis}
+    goes = lambda callee, back: p.runs_as_lifted("f", arguments=lambda rng: {"r8": p.image.base + p.symbols[callee], "r9": p.image.base + p.symbols[back]})
+    assert goes("g", "back") == ([], 6)
+    for other in ("h", "back"), ("g", "other"):
+        differs, ran = goes(*other)
+        assert ran == 6 and len(differs) == 12 and all(text.endswith("in assumption_failed") for text in differs), differs
+    reader, ir, presumed = read.read(p.image, JumpsFile.load(path), p.symbols["f"], {})
+    assert "1 jumps are calls, as they were in" in read.heading(p.symbols["f"], reader, ir, presumed)
+
+
+def test_a_call_of_a_function_outside_is_checked(program):
+    p = program(CALLED)
+    p.resolve("f")
+    path, site = p.directory / "f.json", p.symbols["site"]
+    feedback.go_on(p.image, path, {}, path, 1, {site: (None, p.symbols["back"])}, basis={site: "ran"})
+    for r8, end in (p.symbols["g"], "assumption_failed"), (len(p.image.data), "call_indirect"):
+        differs, _ = p.runs_as_lifted("f", arguments=lambda rng: {"r8": p.image.base + r8, "r9": p.image.base + p.symbols["back"]})
+        assert all(text.endswith(f"in {end}") for text in differs), differs
+
+
+def test_a_jump_that_only_read_closed_is_compared_with_its_targets(program):
+    """It was lifted as a switch without a way to another place."""
+    p = program(function("f", "test ecx, ecx\n je 1f\n lea r8, [rip + there]\n jmp site\n1: mov r8, rdx\nsite: jmp r8\nthere: mov eax, 1\n ret"))
+    p.resolve("f")
+    path, leader = p.directory / "f.json", p.symbols["site"]
+    for basis, checked in ("lifted", False), ("presumed", False), ("read", True), ("tried", True):
+        file = JumpsFile.load(path)
+        file.settled = {leader: Settled([p.symbols["there"]], basis) for leader in file.at[p.symbols["site"]]}
+        file.save(path)
+        assert json.loads(path.read_text())["jumps"][hex(leader)] == {"targets": [p.symbols["there"]], "status": "settled", "basis": basis}
+        assert ("@jump_unresolved(" in lifted(p, path)) == checked
+    file.settled = {}
+    file.save(path)
+    written_before(path, lambda data: data["jumps"][hex(leader)].update(status="proven", lifted=True))  # which does not say by what
+    assert "@jump_unresolved(" in lifted(p, path)
+
+
+def test_a_call_of_a_file_from_before_is_checked(program):
+    """It says of all calls by a jump that they are proven, also of those that feedback took from a run."""
+    p = program(CALLED)
+    p.resolve("f")
+    path, site = p.directory / "f.json", p.symbols["site"]
+    feedback.go_on(p.image, path, {}, path, 1, {site: (None, p.symbols["back"])}, basis={site: "ran"})
+
+    def change(data):
+        data["analysis"]["results"] = [[point, [targets, "proven" if status == "call" else status]] for point, (targets, status) in data["analysis"]["results"]]
+        del data["analysis"]["basis"]
+
+    written_before(path, change)
+    assert JumpsFile.load(path).jumps()[site] == ([], "call") and f"@assumption_failed(i64 {site})" in lifted(p, path)
+
+
+def test_a_jump_that_leaves_the_function_is_not_open(program, capsys):
+    """One through a pointer that is behind a branch that is presumed to go the other way was counted as open."""
+    p = program(function("f", "test ecx, ecx\n je 1f\n mov eax, 1\n ret\n1: jmp [rip + there]") + ".data\nthere: .quad 0\n")
+    p.resolve("f")
+    path = p.directory / "f.json"
+    file = JumpsFile.load(path)
+    leader, = (leader for leader in file.blocks if file.blocks[leader].kind == "jump")
+    assert file.end(leader) == ([], "pointer") and not file.is_open(leader)
+    assert feedback.still_open(p.image, path, p.symbols["f"]) == []
 
 
 def test_all_blocks_that_end_with_a_jump_get_its_targets(program):
@@ -641,7 +727,7 @@ def test_an_open_jump_is_tried(program, monkeypatch, capsys, more, found):
     if not found:
         assert feedback.still_open(p.image, out, p.symbols["f"]) == [site] and "tried" not in capsys.readouterr().out
         return
-    assert data["jumps"][hex(site)] == {"targets": sorted([p.symbols["one"], p.symbols["two"]]), "status": "partial"}  # it can still go elsewhere
+    assert data["jumps"][hex(site)] == {"targets": sorted([p.symbols["one"], p.symbols["two"]]), "status": "partial", "basis": "tried"}  # it can still go elsewhere
     assert {p.symbols["one"], p.symbols["two"]} <= {int(leader, 16) if isinstance(leader, str) else leader for leader in data["leaders"]}
 
 

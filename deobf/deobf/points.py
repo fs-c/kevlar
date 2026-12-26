@@ -556,7 +556,6 @@ def examine_target(resolver, leader, path, options):
 
 def carry(old, new):
     """Takes what points presumed over from a file into a newer one of the same code, for the blocks that this has."""
-    new.tried |= old.tried  # sites whose targets feedback --read found by trying values
     new.presumed |= {leader: how for leader, how in old.presumed.items() if leader in new.blocks and leader not in old.by_resolve}
 
 

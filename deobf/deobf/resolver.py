@@ -14,7 +14,7 @@ from triton import AST_NODE, SOLVER_STATE, MemoryAccess
 
 from . import workers
 from .image import Image, direct_target, is_branch, is_chunk_call
-from .jumps import DONE, LATE
+from .jumps import DONE, LATE, weakest
 from .semantics import CALLEE_SAVED, ENTRY, FLAGS, GENERAL, LEAVES, STACK, XMM, Facts, Machine, entry_of
 from .store import worked
 
@@ -110,6 +110,7 @@ class Resolver:
         self.given_up = set()  # those callees: taken to follow the calling convention, as unknown ones are
         self.stopped = {}  # why it did not come to its end: {"time", "killed", "limit" or "patience": a sentence}
         self.partial = {}  # leader of a block whose jump resolve() cannot settle: the targets known (settle_partly)
+        self.basis = {}  # leader of a block whose targets, or that its jump is a call, feedback found: see jumps.py
         self.went = {}  # site of a jump: where it went in runs (feedback), which resolve() takes if it cannot settle it
         self.patient_timeout = PATIENT_TIMEOUT
         self.tried = {}  # point of a jump that ran: (the Facts that try_in_full() tried it with, what that proved or None)
@@ -743,8 +744,8 @@ class Resolver:
             return [], "pointer"
         if index is None and (listed := self.from_table(leader, longest)) is not None:
             return listed, "proven"
-        if went:
-            self.partial[leader] = sorted({*went, *self.partial.get(leader, ())})
+        if went and went - set(self.partial.get(leader, ())):
+            self.partial[leader], self.basis[leader] = sorted({*went, *self.partial.get(leader, ())}), "ran"
         if index is None and leader in self.partial:
             return self.partial[leader], "partial"
         if index is None:
@@ -1093,7 +1094,8 @@ class Resolver:
         self.entries.update(entries)
         for entry in entries:
             self.add(None, entry)
-        pending, rounds, self.new_code = {point for point, (_, status) in self.results.items() if status == LATE}, 0, False
+        pending, rounds = {point for point, (_, status) in self.results.items() if status == LATE}, 0
+        self.new_code = False
         self.following = Clock(self.patience)
         while True:
             while self.queue and not (self.limit and len(self.blocks) >= self.limit):
@@ -1173,12 +1175,15 @@ class Resolver:
             paths = longer
         return found
 
-    def go_on(self, partial, jobs=1, called=None):
+    def go_on(self, partial, jobs=1, called=None, basis=None):
         """Goes on from what a loaded Resolver has, with targets of some computed jumps that
         feedback found, by leader. The leaders of the blocks that are new or whose Facts changed:
         what was found with the Facts of the others still holds. called: {leader: (the
         callee, None for one outside, where it returns to)} of the jumps that feedback found to be calls.
+        basis: {leader: what feedback found it by}.
         With only_follow, it only follows the code: what the new ways into known blocks change is left for the next time."""
+        for leader, by in (basis or {}).items():
+            self.basis[leader] = weakest((by, self.basis.get(leader, "proven")))
         facts = dict(self.facts)
         for leader in list(self.blocks):  # where a limit stopped it
             for target in self.successors(leader):
@@ -1192,7 +1197,7 @@ class Resolver:
         self.sided_reached.update(self.sides)
         for leader, (callee, back) in (called or {}).items():
             self.tailcalls[leader] = callee, back
-            self.results[leader, len(self.block(leader).insns) - 1] = [] if callee is None else [callee], "proven"
+            self.results[leader, len(self.block(leader).insns) - 1] = [] if callee is None else [callee], "call"
             self.add(leader, back)
         for leader, targets in partial.items():
             self.partial[leader] = targets = sorted({*targets, *self.partial.get(leader, ())})
@@ -1234,6 +1239,7 @@ class Resolver:
                 self.tried[point] = self.facts.get(leader), proven
                 if proven:
                     self.partial.pop(leader, None)
+                    self.basis.pop(leader, None)
                     self.results.pop(point)
                     self.settle(point, set())
                     new |= bool(set(proven) - known)
@@ -1271,7 +1277,7 @@ class Resolver:
             if block.site in sites and block.kind == "jump" and leader not in self.tailcalls and leader not in self.exactly and self.results.get(point, (None, None))[1] == "proven":
                 known, now = self.results[point], self.resolve(point)
                 if now[1] not in DONE:
-                    self.partial[leader] = sorted({*known[0], *now[0]})
+                    self.partial[leader], self.basis[leader] = sorted({*known[0], *now[0]}), "ran"
                     self.results[point] = self.partial[leader], "partial"
                     found.add(block.site)
         return found
@@ -1504,7 +1510,7 @@ class Resolver:
                 known.pop(point, None)
             pending.discard(point)
         for leader in stale:
-            for known in (self.blocks, self.facts, self.used, self.sides, self.partial, self.conditions, self.presumed, self.tailcalls):
+            for known in (self.blocks, self.facts, self.used, self.sides, self.partial, self.basis, self.conditions, self.presumed, self.tailcalls):
                 known.pop(leader, None)
             for known in (self.sided_reached, self.exactly):
                 known.discard(leader)
@@ -1736,6 +1742,7 @@ class Resolver:
             self.tailcalls[leader] = callee, back
         self.presumed.update(other.get("presumed", ()))
         self.stopped.update(other["stopped"])
+        self.basis.update(other["basis"])
 
     def found(self):
         """What explore() found, in a form that merge() takes and processes can pass."""
@@ -1751,6 +1758,7 @@ class Resolver:
             "facts": [(leader, self.facts.get(leader)) for leader in sorted(self.blocks)],
             "exactly": sorted(self.exactly),
             "tailcalls": sorted((leader, list(call)) for leader, call in self.tailcalls.items()),
+            "basis": sorted(self.basis.items()),
             "presumed": sorted(self.presumed.items()),
             "given_up": sorted(self.given_up),
             "stale": sorted(self.not_looked_at(), key=str),

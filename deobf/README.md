@@ -186,6 +186,8 @@ other commands end without.
 | `not code`                  | the only value it can have is outside the driver's code          |
 | `depends on unknown values` | the targets depend on values from before the paths it looked at  |
 | `partial`                   | it goes to one of these targets, or to a place that is not known: some ways into the block prove them (or `feedback` found them), and `lift` compares the address with them. `read` takes them to be all, and says so |
+| `settled`                   | as `proven`, but `points` or `feedback` found it. `"basis"` says how, and `lift` checks it if that is less than a proof: see [jumps.py](deobf/jumps.py) |
+| `call`                      | it is a call, as `feedback` found: of the target, or of a function outside. The same goes for its `"basis"` |
 | `solver gave up`            | the solver timed out (`--timeout`, in ms)                        |
 
 `--json FILE` writes the jumps, the calls, the conditional jumps that always go one way and the
@@ -231,7 +233,7 @@ stubs, and it ended at 115 blocks instead of 799 or more.) `lift` compares what 
 none of them, as the processor does. To keep the return address known across a call, the
 callee has to be proved to write nothing but its own frame (`summaries`; the stack-cookie check
 is, `sub_25680` writes through pointers and is not). `points -o` settles again, along the ways
-that its presumptions leave, the jumps that were not proven (`"presumes": true`): `jmp r14` in
+that its presumptions leave, the jumps that were not proven (`"basis": "presumed"`): `jmp r14` in
 0x13e5 goes to 0x1415 along them. That is sound for the lifted code either way: where a
 presumption fails, it has stopped before.
 
@@ -532,7 +534,7 @@ A third of 0x13e5 was missing before this, and every size given here for it befo
 there. Nothing rests on LLVM alone: `lift` compares the address with the targets, and calls
 `@jump_unresolved` where it is none of them; a target that only code found later gives turns up
 there in the next round. In the last round LLVM shows that nothing gets there, and the jump is
-written as `proven`, and is under `"settled"`. (0xb158b is the `ret` of the chunk, which `lift`
+written as `settled`. (0xb158b is the `ret` of the chunk, which `lift`
 compares with where the calls of chunks return.) `resolve` only looks again at what the new ways
 change; for 0x13e5 a round takes 4 minutes. The presumptions of the input stay; blocks that are
 new have none until `points` runs again.
@@ -605,10 +607,10 @@ round 1: resolve went on: 22 new blocks
 The other thing is an address that is computed with hashes, of which nothing depends on what they
 are of: `x < 2 ? 0x1dc1bc3 + x * (x - 1) * y : 0x1dc3e83`. With `--read`, `feedback` computes it for
 many values of what it is made from. If all that comes out is up to four places in the code, the jump
-goes to those. Their sites are in the file as `"tried"`, and `read` says so above the function.
+goes to those. The file says of them that they were `tried`, and `read` says so above the function.
 
 0xaced looked like 3 blocks, and has more than 145. The targets rest on what `read` takes for
-granted, so the result is for `read`, and not for `lift`. Start from a file of that function alone: in
+granted, so the result is for `read`; `lift` checks each of them, and stops where one is wrong. Start from a file of that function alone: in
 one with many entries, what callers of its blocks do not agree on (rsp, mostly) is unknown, and stays so.
 
 A function that `resolve` follows for a hundred blocks and more before it stops at some jump is

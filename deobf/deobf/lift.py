@@ -28,7 +28,10 @@ function stops at @assumption_failed(SITE). So are the registers that resolve to
 give back on the assumption that a call to a place it does not know keeps CALLEE_SAVED: after
 such a call, and after a call of a function that summaries proves to give them back on that
 assumption. A jump that resolve found to be a tail call (Resolver.tail_call_of) is a call of the
-function it goes to, and then a branch to where that returns. With --own-frame, the stack below rsp at the entry
+function it goes to, and then a branch to where that returns. Where only feedback says so, what that rests on
+(see jumps.py) can be weaker than what is lifted here: then where the jump goes, and the address that it returns to,
+are compared before the call, and the function stops at @assumption_failed(SITE), too. All targets of a jump
+that rest on such a thing are compared with where it goes, as those of one that is not resolved. With --own-frame, the stack below rsp at the entry
 is an alloca, `%frame`, where no address of it leaves the function (see Frame), so that LLVM can
 drop the stores to it that nothing reads; calls see the OUTGOING bytes above their rsp, copied
 to and from @ram: that is the Windows x64 ABI's assumption, which the default does not make, and
@@ -57,7 +60,7 @@ from triton import AST_NODE, MODE, SOLVER_STATE, Instruction, MemoryAccess
 
 from . import abi, analysis, cli, plugin, predicates
 from .image import Image, direct_target
-from .jumps import JumpsFile
+from .jumps import CHECKED, JumpsFile
 from .remembered import Remembered
 from .semantics import CALLEE_SAVED, FLAGS, GENERAL, IMPORTS, LEAVES, Machine, SELECTORS, UNKNOWN_RESULTS, XMM, repeats, special_move, test_node
 
@@ -707,6 +710,7 @@ class Function:
         self.convention = False  # calls with evidence that they follow the calling convention (abi) are taken to
         self.pointers = {}  # with convention: the computed calls through the driver's pointers, as abi.pointer_calls gives them
         self.by_convention = set()  # with convention: the calls and returns taken to follow the calling convention (abi)
+        self.taken = set()  # trusted: the jumps whose targets, or that they are calls, have too weak a basis
         self.trusted = False  # presumed branches go only the presumed way, instead of being checked
 
     def value(self):
@@ -741,7 +745,7 @@ class Function:
             return [self.resolver.tailcalls[leader][1]]
         if block.kind == "jump" or block.kind == "ret" and self.resolver.has_result(leader):
             jump = self.jumps.end(leader)
-            return jump.targets if jump is not None and jump.status in ("proven", "returns", "partial") else []
+            return jump.targets if jump is not None and jump.status in ("proven", "settled", "returns", "partial") else []
         if block.kind == "chunk":
             return list(block.next)
         return []
@@ -1319,6 +1323,40 @@ class Function:
         """The condition that resolve --conditions proved for a block's computed jump, or None."""
         return self.jumps.conditions.get(leader)
 
+    def holds(self, leader):
+        """Whether to go by what is known of the jump that ends a block, instead of checking it."""
+        if self.jumps.rests_on(leader) not in CHECKED:
+            return True
+        if self.trusted:
+            self.taken.add(self.resolver.blocks[leader].site)
+        return self.trusted
+
+    def call_by_jump(self, leader, machine, last, callee, back):
+        """Writes a jump that is a call, up to the call itself: where it goes. If it has to be checked that it is one, by where
+        it goes and the address on top of the stack, the function stops where it is none."""
+        node = machine.target(last) if callee is None else None
+        if self.holds(leader):
+            machine.move_rsp(8)  # the callee's ret pops it
+            return self.segment(machine, node)
+        ast, node = machine.ctx.getAstContext(), node or machine.target(last)
+        rsp, count = machine.ctx.getRegisterAst(machine.ctx.registers.rsp), len(machine.events)
+        machine.load(rsp, 8)
+        machine.sites += [last.rva] * (len(machine.events) - count)
+        returns = ast.equal(machine.ctx.getMemoryAst(MemoryAccess(rsp.evaluate(), 8)), ast.bv(self.image.base + back, 64))
+        goes = ast.bvuge(ast.bvsub(node, ast.bv(self.image.base, 64)), ast.bv(len(self.image.data), 64)) if callee is None else ast.equal(node, ast.bv(self.image.base + callee, 64))
+        machine.move_rsp(8)
+        target, label = self.segment(machine, ast.ite(ast.land([returns, goes]), node, ast.bv(0, 64))), self.value()[1:]
+        self.emit(f"%{label} = icmp eq i64 {target}, 0")
+        self.emit(f"br i1 %{label}, label %{label}.stop, label %{label}.ok")
+        self.lines += [f"{label}.stop:", f"  call void @assumption_failed(i64 {last.rva})", "  ret void", f"{label}.ok:"]
+        self.declare("declare void @assumption_failed(i64)")
+        return target
+
+    def where_to(self, leader):
+        """(targets, status) of the computed jump or ret that ends a block: "proven" if there are no others to compare with."""
+        targets, status = self.jumps.end(leader) or ([], None)
+        return targets, status if status != "settled" else "proven" if self.holds(leader) else "partial"
+
     def stop(self, leader):
         """The label of the block where a presumption of points fails; with trusted, the
         presumed side's, as the presumption is taken to hold."""
@@ -1365,20 +1403,17 @@ class Function:
             # A jump to the start of a function with the address that the call of a chunk
             # pushed on top of the stack: a call of it, which returns there.
             callee, back = self.resolver.tailcalls[leader]
+            target = self.call_by_jump(leader, machine, last, callee, back)
             if callee is None:  # a function outside, called through a pointer
-                node = machine.target(last)
-                machine.move_rsp(8)
-                self.call("call_indirect", self.segment(machine, node), last.rva, keep=("rsp", "gs", *CALLEE_SAVED), site=last.rva)
+                self.call("call_indirect", target, last.rva, keep=("rsp", "gs", *CALLEE_SAVED), site=last.rva)
                 self.emit(f"br label %b_{back:x}")
                 return
-            machine.move_rsp(8)  # the callee's ret pops it
-            self.segment(machine)
             keep, site, sync = self.callee_checks(callee, last.rva)
             self.call(f"sub_{callee:x}", keep=keep, site=site, sync=sync)
             self.emit(f"br label %b_{back:x}")
         elif block.kind == "jump":
             node = machine.target(last)
-            targets, status = self.jumps.end(leader) or ([], None)
+            targets, status = self.where_to(leader)
             condition = self.condition_for(leader)
             if (status == "proven" or keep is not None) and condition and machine.decides is not None:
                 # The address is computed from what decides it, which is all that matters now.
@@ -1407,7 +1442,7 @@ class Function:
                 self.emit("ret void")
         elif block.kind == "ret" and self.resolver.has_result(leader):
             # A chunk returns within the function: to where the call that entered it pushed.
-            targets, status = self.jumps.end(leader)
+            targets, status = self.where_to(leader)
             machine.step(last)
             target = self.segment(machine, machine.ctx.getRegisterAst(machine.ctx.registers.rip))
             if status == "proven" and len(targets) == 1:
@@ -1545,7 +1580,7 @@ class Function:
         """The lift that takes the presumptions, what callees keep and, with convention, the
         calling convention where abi finds evidence for it to hold, unchecked."""
         self.trusted, self.convention = True, convention
-        self.pointers, self.by_convention, self.unchecked = {}, set(), set()
+        self.pointers, self.by_convention, self.unchecked, self.taken = {}, set(), set(), set()
         out = self.lift(own_frame)
         if convention and "@call_indirect(" in out:
             # Where the targets of computed calls come from shows once LLVM has gone over it.
@@ -1668,6 +1703,8 @@ def main(argv=None):
         if function.unchecked:
             note += ["; and where DF is clear at the entry and the callees at these calls leave it clear and keep rsp, gs",
                      "; and, where they are not known, what the Windows x64 ABI says they keep:", *listed(sorted(function.unchecked))]
+        if function.taken:
+            note += ["; and where these jumps go only where feedback found that they do, or are calls as it found, by something else than the lift:", *listed(sorted(function.taken))]
         if function.by_convention:
             note += ["; and where these calls and returns follow the Windows x64 ABI, by the evidence that abi.py looks for:", *listed(sorted(function.by_convention))]
         args.trusted.write_text("\n".join(note) + "\n" + name_imports(trusted, image), encoding="utf-8")
