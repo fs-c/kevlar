@@ -247,27 +247,28 @@ def shrink(connection):
 
 def begin():
     """Counts from now on, with the processes that this one starts as forks."""
-    USED["counts"] = multiprocessing.get_context("fork").Array("d", 3 * len(STAGES))
+    USED["counts"] = multiprocessing.get_context("fork").Array("d", 4 * len(STAGES))
 
 
-def note(name, kept=0, made=0, seconds=0):
-    """That so many entries were there, and so many had to be made, which took so long."""
+def note(name, kept=0, made=0, seconds=0, unsolved=0):
+    """That so many entries were there, and so many had to be made, which took so long. unsolved: of how many of both the solver gave up something."""
     if (counts := USED["counts"]) is not None and database() is not None:
-        first = 3 * list(STAGES).index(name)
+        first = 4 * list(STAGES).index(name)
         with counts.get_lock():
-            for number, more in enumerate((kept, made, seconds)):
+            for number, more in enumerate((kept, made, seconds, unsolved)):
                 counts[first + number] += more
 
 
 def summary():
-    """What was used since begin(), as `callees: 212 kept, 9 proved in 41 s; read: kept`, or ""."""
+    """What was used since begin(), as `callees: 212 kept, 9 proved in 41 s, the solver gave up 3; read: kept`, or ""."""
     out = []
     for number, (name, stage) in enumerate(STAGES.items() if USED["counts"] is not None else ()):
-        kept, made, seconds = USED["counts"][3 * number : 3 * number + 3]
+        kept, made, seconds, unsolved = USED["counts"][4 * number : 4 * number + 4]
+        gave_up = [f"the solver gave up {unsolved:.0f}"] * bool(unsolved)
         if made + kept == 1:
-            out.append(f"{name}: " + ("kept" if kept else f"{stage.does} in {seconds:.0f} s"))
+            out.append(f"{name}: " + ", ".join(["kept" if kept else f"{stage.does} in {seconds:.0f} s"] + gave_up))
         elif made + kept:
-            out.append(f"{name}: " + ", ".join([f"{kept:.0f} kept"] * bool(kept) + [f"{made:.0f} {stage.does} in {seconds:.0f} s"] * bool(made)))
+            out.append(f"{name}: " + ", ".join([f"{kept:.0f} kept"] * bool(kept) + [f"{made:.0f} {stage.does} in {seconds:.0f} s"] * bool(made) + gave_up))
     return "; ".join(out)
 
 

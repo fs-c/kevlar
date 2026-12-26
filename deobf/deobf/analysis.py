@@ -59,6 +59,7 @@ def resolver_of(image, file, timeout=500):
     """A Resolver as it was when a JumpsFile was made of it. Its blocks are decoded again when used."""
     resolver = Resolver(image, timeout, presume=file.presume)
     resolver.given_up.update(file.given_up)
+    resolver.unsolved = set(file.unsolved)
     resolver.presumed = dict(file.by_resolve)
     resolver.blocks = {leader: Block(None, *block) for leader, block in file.blocks.items()}
     resolver.point_info = dict(file.points)

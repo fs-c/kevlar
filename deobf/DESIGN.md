@@ -250,5 +250,6 @@ For a change, this means:
 - Nothing old can come out, so there is no version to raise by hand. The searches of `points` outlast changes of the
   code, as they are found by the C that searches. When you measure time, use `--no-cache` or a `DEOBF_CACHE` of your own.
 
-What was given up is kept with the time that it had, and is tried again if there is more. What a signal or
-`--stop-after` cut off is not kept.
+What was given up is kept with the time that it had, and is tried again if there is more. The last line of a command
+says how often the solver gave up, and `unsolved` in a jumps file, of which blocks and callees more could be known.
+What a signal or `--stop-after` cut off is not kept.

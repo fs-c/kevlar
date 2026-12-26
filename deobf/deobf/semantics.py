@@ -92,6 +92,7 @@ class Machine:
         self.random = random.Random(1)
         self.known = set()  # stack bytes that were written or given a symbol
         self.havocked = collections.Counter()
+        self.gave_up = 0  # how many questions the solver gave up
         self.wide = {}  # xmm register: how many bits of its zmm register the run has written
         for name in GENERAL + XMM + FLAGS:
             self.forget(name)
@@ -113,7 +114,9 @@ class Machine:
 
     def ask(self, query):
         """(the model, the SOLVER_STATE) for a query. Not with what is known of the path: see query()."""
-        return solver.ask(self.ctx, query, self.timeout)
+        model, state = solver.ask(self.ctx, query, self.timeout)
+        self.gave_up += state not in (SOLVER_STATE.SAT, SOLVER_STATE.UNSAT)
+        return model, state
 
     def require(self, node, value):
         """Adds to the path that a 64-bit node has a value: where control went next on it."""
@@ -855,7 +858,9 @@ class Machine:
             if state != SOLVER_STATE.SAT:
                 # One condition of the path, as that a loop left, can be enough, and allows more
                 # at most; what the rest says of other values can be too much for the solver.
+                before = self.gave_up - 1
                 if any(self.ask(ast.land([condition, *others]))[1] == SOLVER_STATE.UNSAT for condition in path if others):
+                    self.gave_up = before
                     return found
                 return None
             for number, value in model.items():

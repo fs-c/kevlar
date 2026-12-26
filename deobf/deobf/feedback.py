@@ -513,6 +513,8 @@ def main(argv=None):
     went = go_on(image, file, args.rva, read=args.read, names=names, runs=runs, tries=args.tries, rounds=args.rounds, stop_after=args.stop_after, stop_each_after=args.stop_each_after,
                  callee_patience=args.callee_patience, jobs=args.jobs, tell=lambda text: print(text, flush=True), save=lambda new: new.save(args.output), options=options)
     print(f"left open: {' '.join(map(hex, went.open)) or 'none'}")
+    if says := went.file.says_unsolved():
+        print(says)
     if went.partial:
         print(f"these may have more targets, which rounds would show: {' '.join(map(hex, went.partial))}")
     if went.unknown:

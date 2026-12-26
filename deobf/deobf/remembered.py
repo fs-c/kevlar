@@ -52,8 +52,9 @@ class Remembered(Summaries):
         if found is not None and self.fits(rva, found):
             self.uses[rva] |= {*found["looked at"], *found[GIVEN_UP]}
             self.assumed.update(found["assumed"])
+            self.unsolved.update(found["unsolved"])
             self.answers[question, rva] = found["answer"]
-            self.count(rva, kept=1)
+            self.count(rva, kept=1, unsolved=rva in self.unsolved)
             return found["answer"]
         if not self.looking and self.gives_up(rva):
             self.count(rva, kept=1)
@@ -75,7 +76,7 @@ class Remembered(Summaries):
                         self.read.pop(callee, None)
                 self.until_then.clear()
         took = time.time() - began
-        self.count(rva, made=1, seconds=took if not self.looking else 0)
+        self.count(rva, made=1, seconds=took if not self.looking else 0, unsolved=rva in self.unsolved)
         if rva in self.given_up:
             store.save("callees", self.given_up_at(rva), True, took, budget=self.patience)
             return answer
@@ -85,7 +86,7 @@ class Remembered(Summaries):
         else:
             self.answers[question, rva] = answer
             if not below & self.failed:
-                store.save("callees", at, {"answer": answer, "assumed": sorted(below & self.assumed), GIVEN_UP: sorted(below & self.given_up), "looked at": sorted(below - self.given_up)}, took)
+                store.save("callees", at, {"answer": answer, "assumed": sorted(below & self.assumed), "unsolved": sorted(below & self.unsolved), GIVEN_UP: sorted(below & self.given_up), "looked at": sorted(below - self.given_up)}, took)
         return answer
 
     def below(self, rva):
@@ -111,10 +112,10 @@ class Remembered(Summaries):
             self.given_up.add(rva)
         return rva in self.given_up
 
-    def count(self, rva, kept=0, made=0, seconds=0):
+    def count(self, rva, kept=0, made=0, seconds=0, unsolved=False):
         new = not self.looking and rva not in self.counted
         self.counted |= {rva} if new else set()
-        store.note("callees", kept * new, made * new, seconds)
+        store.note("callees", kept * new, made * new, seconds, unsolved * new)
 
     def preserves(self, rva):
         return self.ask("preserves", rva, lambda: super(Remembered, self).preserves(rva))
@@ -141,7 +142,7 @@ class Paths:
     def __init__(self, resolver):
         self.resolver, self.process, self.saved = resolver, os.getpid(), time.time()
         self.of = resolver.image, resolver.timeout, said(resolver.presume)
-        self.kept = {}  # {block that was looked up: how much there was of it}
+        self.kept = {}  # {block that was looked up: how much there was of it, and of how much of that the solver gave up something}
         self.counted = set()  # those of them that the last line of a command has
         self.fresh = []  # what was made since it was last saved, or since found_here() was called: (which of the three, key there)
 
@@ -152,12 +153,12 @@ class Paths:
         """Gets what is kept of the block that a key of one of the three is about."""
         if (leader := ends_with(name, key)) not in self.kept:
             found = store.load("paths", self.at(leader)) or {}
-            self.kept[leader] = len(found)
+            self.kept[leader] = len(found), sum(bool(unsolved) for *_, unsolved in found.values())
             self.put(found)
 
     def put(self, found):
         r = self.resolver
-        for (name, key), (value, hints, unknown) in found.items():
+        for (name, key), (value, hints, unknown, unsolved) in found.items():
             if key in getattr(r, name):
                 continue
             getattr(r, name)[key] = value
@@ -166,10 +167,12 @@ class Paths:
             if unknown:
                 r.unknown[name, key] = unknown
                 r.uncounted.add((name, key))
+            if unsolved:
+                r.unsolved_in[name, key] = unsolved
 
     def entry(self, name, key):
         r = self.resolver
-        return getattr(r, name)[key], r.hints[key] if name == "ran" else None, r.unknown.get((name, key))
+        return getattr(r, name)[key], r.hints[key] if name == "ran" else None, r.unknown.get((name, key)), r.unsolved_in.get((name, key))
 
     def made(self, name, key):
         """That a resolver has something new. Saves what there is if the last time is long ago: a process may be killed."""
@@ -196,7 +199,8 @@ class Paths:
             self.save()
 
     def count(self, kept):
-        store.note("paths", kept=sum(number for leader, number in kept.items() if leader not in self.counted))
+        new = [numbers for leader, numbers in kept.items() if leader not in self.counted]
+        store.note("paths", kept=sum(number for number, _ in new), unsolved=sum(number for _, number in new))
         self.counted |= kept.keys()
 
     def save(self):
@@ -211,7 +215,7 @@ class Paths:
                 at = self.at(leader)
                 store.save("paths", at, {**(store.load("paths", at) or {}), **found}, took * len(found) / number)  # another process may have kept more
             self.saved, self.fresh = time.time(), []
-            store.note("paths", made=number, seconds=took)
+            store.note("paths", made=number, seconds=took, unsolved=sum(bool(entry[-1]) for found in new.values() for entry in found.values()))
 
 
 def ends_with(name, key):

@@ -120,9 +120,69 @@ def test_carry_of_an_unknown_value(program):  # the target is rcx + there - rcx,
     agrees(p, "f")
 
 
+TOGETHER = "lea r8, [rip + there]\n mov r9, rdx\n xor r8, r9\nloop: xor r8, rcx\n xor r9, rcx\n sub rcx, 3\n cmp rcx, 3\n jae loop\nafter: xor r8, r9\nsite: jmp r8\nthere: mov eax, 3\n ret"
+
+
+def test_what_the_solver_gives_up_after_a_loop_shows(program, monkeypatch):
+    """Induction proves where the jump goes, and unrolling would, too, for loops that it is tried for."""
+    def hard(resolver, *given, step_keeps=Resolver.step_keeps):
+        with monkeypatch.context() as patch:
+            patch.setattr(solver, "ask", lambda *_: ({}, solver.SOLVER_STATE.UNKNOWN))
+            assert resolver.unroll([f], loop, after) is None and resolver.unsolved == {of_jump}
+            resolver.unsolved.clear()
+            return step_keeps(resolver, *given)
+
+    p = program(function("f", TOGETHER))
+    f, loop, after = (p.symbols[name] for name in ("f", "loop", "after"))
+    of_jump = after, 1, "open"
+    assert p.targets(p.resolve("f"), "site") == ({"there"}, "proven") and not p.file("f").what_is_unsolved()
+    monkeypatch.setattr(Resolver, "step_keeps", hard)
+    assert p.targets(p.resolve("f"), "site")[1] == "partial" and p.file("f").unsolved == {of_jump}
+
+
+def test_what_the_solver_gives_up_in_a_loop_shows(program, monkeypatch):
+    """What is known after it is what each pass keeps then, though it always leaves after the second one."""
+    p = program(function("f", "mov r8, rcx\n and r8, 1\n or r8, 2\nloop: sub r8, 1\n cmp r8, 1\n ja loop\nafter: ret"))
+    resolver = Resolver(p.image, 500)
+    resolver.explore([p.symbols["f"]])
+    loop, after = p.symbols["loop"], p.symbols["after"]
+    assert resolver.loop_summary(loop) and not resolver.unsolved
+    monkeypatch.setattr(solver, "ask", lambda *_: ({}, solver.SOLVER_STATE.UNKNOWN))
+    resolver.afters.clear()
+    resolver.facts_left(loop, resolver.facts[loop], after)
+    assert resolver.unsolved == {(loop, None, "loop")}
+
+
+def test_what_the_solver_finds_the_next_time_was_not_given_up(program):
+    """Nor does what is found then carry what it gave up of other blocks."""
+    p = program(function("f", "lea r8, [rip + one]\n lea r9, [rip + two]\n test ecx, ecx\n cmovne r8, r9\nsite: jmp r8\none: test edx, edx\n je two\n nop\ntwo: ret"))
+    resolver = Resolver(p.image, 500)
+    resolver.explore([p.symbols["f"]])
+    (point,), leader, two = resolver.results, p.symbols["one"], p.symbols["two"]
+    gave_up = {(*point, "fewer"), (leader, 1, "fewer"), (leader, None, "facts"), (two, None, "facts")}
+    resolver.unsolved = set(gave_up)
+    for found in resolver.ran, resolver.afters:
+        found.clear()
+    resolver.settle(point, set())
+    resolver.branch(leader, resolver.block(leader))
+    resolver.facts_after(leader)
+    assert resolver.unsolved == {(two, None, "facts")} and resolver.ran and not resolver.unsolved_in
+
+
+def test_what_exact_products_say_counts(program, monkeypatch):
+    """It is asked last, with the most time."""
+    p = program(function("f", "test ecx, ecx\n je 1f\n mov eax, 1\n1: ret"))
+    resolver = Resolver(p.image, 500)
+    resolver.explore([p.symbols["f"]])
+    for gave_up in True, False, True:
+        monkeypatch.setattr(Resolver, "exact_sides", lambda resolver, leader: (resolver.sides[leader], gave_up))
+        resolver.settle_exactly()
+        assert bool(resolver.what_is_unsolved()) == gave_up
+
+
 def test_what_a_loop_changes_together(program):
     """Nothing is known of r8 or r9 after the loop, only that leaving it one iteration later goes to the same place."""
-    p = program(function("f", "lea r8, [rip + there]\n mov r9, rdx\n xor r8, r9\nloop: xor r8, rcx\n xor r9, rcx\n sub rcx, 3\n cmp rcx, 3\n jae loop\n xor r8, r9\nsite: jmp r8\nthere: mov eax, 3\n ret"))
+    p = program(function("f", TOGETHER))
     assert p.targets(p.resolve("f"), "site") == ({"there"}, "proven")
     agrees(p, "f", arguments=lambda rng: {"rcx": rng.randrange(40)})
 

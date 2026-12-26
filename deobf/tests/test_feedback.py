@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import re
 import struct
 from pathlib import Path
 
@@ -823,6 +824,39 @@ def test_what_was_found_of_all_functions_is_used_with_their_file(program, monkey
     for leader in [*again.sides, *again.jump_results()]:
         again.run([leader])
     assert again.ran
+
+
+ALWAYS_0 = "movzx eax, cx\n lea r9, [rax + 1]\n imul rax, r9\n inc r9\n imul rax, r9\n xor edx, edx\n mov r9d, 3\n div r9\n"  # rdx, but the solver does not find out
+
+
+@pytest.mark.parametrize("code, what, entry", [
+    ("lea rax, [rip + one]\n add rax, rdx\n jmp rax\none: ret", "open", "f"),
+    ("lea rax, [rip + one]\n lea r9, [rip + two]\n test r8, r8\n cmovne rax, r9\n lea r9, [rip + three]\n test rdx, rdx\n cmovne rax, r9\n jmp rax\none: ret\ntwo: nop\n ret\nthree: nop\n ret", "fewer", "f"),
+    ("test rdx, rdx\n je 1f\n mov eax, 1\n1: ret", "fewer", "f"),
+    ("lea rax, [rip + one]\n add rax, rdx\n push rax\n test r8, r8\n je there\n nop\nthere: ret\none: ret", "facts", "f"),
+    ("add rcx, rdx\n add r10, rdx\n dec r8\n jne f\n ret", "loop", "f"),
+    ("lea rax, [rip + one]\n add rax, rdx\n jmp rax\none: ret", "callee", "g"),
+], ids=["a jump", "a target", "a side", "facts", "a loop", "a callee"])
+def test_what_the_solver_gave_up_shows(program, monkeypatch, capsys, code, what, entry):
+    """In the file, and in what the command prints, also where it is kept from before. Nothing said that more could be known."""
+    for limit in "PATIENT_TIMEOUT", "EXACT_TIMEOUT":
+        monkeypatch.setattr(resolver, limit, 30)
+    monkeypatch.setattr(store, "WORTH", 0)
+    p = program(function("f", ALWAYS_0 + code) + function("g", "sub rsp, 0x28\n call f\n add rsp, 0x28\n ret"))
+    f, out, stage, seen = p.symbols["f"], p.directory / "out.json", "callees" if what == "callee" else "paths", []
+    for _ in range(2):  # the second one takes what was kept
+        store.begin()
+        assert resolve.main(["--timeout", "30", "--exact", "--quiet", "-o", str(out), str(p.path), hex(p.symbols[entry])]) == (cli.DONE if what in ("fewer", "loop", "callee") else cli.INCOMPLETE)
+        seen.append((out.read_text(encoding="utf-8"), file := JumpsFile.load(out)))
+        assert file.what_is_unsolved()[hex(f)] == [what] and f"1 {what}" in capsys.readouterr().out
+        assert re.search(rf"{stage}: [^;]*the solver gave up \d", store.summary())
+    assert seen[0][0] == seen[1][0] and " kept" in store.summary() and "solved in" not in store.summary()
+    again, merged = analysis.load(p.image, out), Resolver(p.image, 30)
+    merged.merge(again.found())
+    assert analysis.found_by(again).what_is_unsolved() == analysis.found_by(merged).what_is_unsolved() == file.what_is_unsolved()
+    if what == "open":
+        file.settled[f] = [p.symbols["one"]]  # as points and feedback may find
+        assert not file.what_is_unsolved()
 
 
 def test_a_callee_that_is_given_up_changes_only_the_paths_that_call_it(program, monkeypatch):

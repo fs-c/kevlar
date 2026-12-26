@@ -31,6 +31,10 @@ What is not proven has a "basis": what shows that a jump has no other targets, t
 lift goes by the first three, with a check of each presumption, and checks the others where it uses them. read
 goes by all, and says so above its output. A basis is for the ways to the jump that were known then.
 
+"unsolved" has the blocks of which more could be known, had the solver not given up: whether the jump goes elsewhere,
+too ("open"), whether it, or the branch, does go to each of the places given ("fewer"), what else holds after the block
+("facts"), and what its loop keeps from pass to pass ("loop"); and functions whose "callee" summary could say more.
+
 "made" says what the file comes from: the program, by the SHA-256 of its file, as recordings of KEVLAR have it, and by Image.identity, which
 goes by the names of its imports, too, and with how many of its import slots have one; the command
 with its options, and a hash of its code; what stopped before the end, and why ("stopped", by command, empty if nothing did);
@@ -73,6 +77,12 @@ def hashed(path, _):
 
 def weakest(bases):
     return max(bases, key=BASES.index, default="proven")
+
+
+def unsolved(found, status):
+    """What the solver gave up, {(block, number of the instruction or None, what of it: see above)}, without the jumps that something else settled
+    since. status: of the jump or call at such a (block, number)."""
+    return {(leader, number, what) for leader, number, what in found if what != "open" or status((leader, number)) not in DONE}
 
 
 def joined(jumps, call=False):
@@ -165,6 +175,7 @@ class JumpsFile:
         self.entries, self.calls = list(data["entries"]), list(data["calls"])
         self.failed = {number(entry): why for entry, why in data["failed"].items()}
         self.given_up, self.presume = set(data.get("given_up", ())), data.get("presume")
+        self.unsolved = {tuple(what) for what in found.get("unsolved", ())}
         self.blocks = {leader: Block(kind, site, tuple(successors)) for leader, kind, site, successors in found["blocks"]}
         self.points = {tuple(point): tuple(info) for point, info in found["points"]}
         self.results = {tuple(point): Jump(list(targets), status) for point, (targets, status) in found["results"]}
@@ -315,6 +326,7 @@ class JumpsFile:
             "settled": {hex(leader): targets for leader, targets in sorted(self.settled.items())},
             "shown": {hex(rva): {"jumps": {hex(leader): basis for leader, basis in sorted(shown.jumps.items())}, "ways": sorted(shown.ways.items())} for rva, shown in sorted(self.shown.items())},
             "called_in": {hex(leader): sorted(rvas) for leader, rvas in sorted(self.called_in.items())},
+            "unsolved": self.what_is_unsolved(),
             "analysis": {
                 "blocks": [(leader, *block) for leader, block in sorted(self.blocks.items())],
                 "points": sorted(self.points.items()),
@@ -328,9 +340,24 @@ class JumpsFile:
                 "basis": sorted(self.basis.items()),
                 "presumed": sorted(self.by_resolve.items()),
                 "stale": None if self.stale is None else sorted(self.stale, key=str),
+                "unsolved": sorted(self.unsolved, key=str),
             },
         }
-        return {key: value for key, value in data.items() if value or key not in ("given_up", "presume", "presumed", "shown", "called_in")}
+        return {key: value for key, value in data.items() if value or key not in ("given_up", "unsolved", "presume", "presumed", "shown", "called_in")}
+
+    def what_is_unsolved(self):
+        """{block, or start of a callee, in hex: what the solver gave up of it}"""
+        ends, out = self.of(None), collections.defaultdict(set)
+        status = lambda point: ends.own(point[0]).status if point == self.ends.get(point[0]) else self.results[point].status if point in self.results else None
+        for leader, _, what in sorted(unsolved(self.unsolved, status), key=str):
+            out[hex(leader)].add(what)
+        return {leader: sorted(what) for leader, what in out.items()}
+
+    def says_unsolved(self):
+        """A line for the user about that, or None."""
+        found = self.what_is_unsolved().values()
+        kinds = collections.Counter(what for some in found for what in some)
+        return f"the solver gave up something of {len(found)} blocks and callees, of which more could be known (\"unsolved\" in the file): " + ", ".join(f"{number} {what}" for what, number in sorted(kinds.items())) if found else None
 
     # What is known of the ends of blocks.
 

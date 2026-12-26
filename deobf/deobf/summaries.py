@@ -63,6 +63,7 @@ class Summaries:
         self.known = {}  # (question, rva): (bool, why not)
         self.explored = {}  # rva: (resolver, leaders of the blocks that can reach a ret) or (None, why not)
         self.assumed = set()  # callees whose preserved() rests on CALLEE_SAVED for some call, or on a presumption
+        self.unsolved = set()  # callees of which more could be known, had the solver not given up
         self.clock = None  # of the Resolver that asks
         self.read = {}  # rva: (R, L) as reads() gives them, or None
         self.failed = set()  # callees that could not be looked at as something failed, such as for lack of memory: the next time may do better
@@ -146,6 +147,9 @@ class Summaries:
             except OutOfTime:
                 del self.known[key]
                 raise
+            resolver, _ = self.explored.get(rva, (None, None))
+            if self.known[key][1] is not None and resolver is not None and resolver.what_is_unsolved():
+                self.unsolved.add(rva)
         return self.known[key]
 
     def explore(self, rva):

@@ -12,7 +12,7 @@ from capstone import x86_const as cx
 
 from . import stopping, workers
 from .image import Image, direct_target, is_branch, is_chunk_call
-from .jumps import DONE, LATE, Jump, joined, weakest
+from .jumps import DONE, LATE, Jump, joined, unsolved, weakest
 from .semantics import CALLEE_SAVED, ENTRY, FLAGS, GENERAL, LEAVES, STACK, XMM, Facts, Machine, entry_of
 from .solver import AST_NODE, SOLVER_STATE, MemoryAccess
 from .stopping import OutOfTime
@@ -120,6 +120,7 @@ class Resolver:
         self.reached = set()  # the blocks that find_facts reached from the entries
         self.sided_reached = set()  # branches whose sides refine found where they were reached
         self.summaries_of_loops = {}  # leader: loop_summary()
+        self.hard_loops = set()  # those that the solver gave up something of, as in unsolved
         self.afters = {}  # what facts_after() depends on: what it gave
         self.long_loops = set()  # the loops that run_loop left after MAX_SOLVED passes
         self.starts = None  # the functions of the unwind data
@@ -127,6 +128,8 @@ class Resolver:
         self.remembered = None  # a remembered.Paths, which keeps ran, afters and patient for the next time
         self.unknown = {}  # ("ran", "afters" or "patient", key there): what making it added to havocked
         self.uncounted = set()  # those of them that an earlier run made, and that havocked does not have yet
+        self.unsolved = set()  # what could be known of blocks, had the solver not given up, as in jumps.unsolved()
+        self.unsolved_in = {}  # as unknown, but what making it added to unsolved
         self.sites_in = {}  # {leader: (its Block, calls_in())}
         self.ends = {}  # {leader: the point of what ends the block}, of those that merge() took
 
@@ -313,15 +316,21 @@ class Resolver:
         if key not in known and self.remembered is not None:
             self.remembered.look(name, key)
         if key not in known:
-            before = self.havocked.copy()
-            known[key] = make()
+            before, outer, self.unsolved = self.havocked.copy(), self.unsolved, set()
+            try:
+                known[key] = make()
+            finally:
+                unsolved, self.unsolved = self.unsolved, outer | self.unsolved
             if unknown := self.havocked - before:
                 self.unknown[name, key] = unknown
+            if unsolved:
+                self.unsolved_in[name, key] = unsolved
             if self.remembered is not None:
                 self.remembered.made(name, key)
         elif (name, key) in self.uncounted:
             self.uncounted.remove((name, key))
             self.havocked.update(self.unknown[name, key])
+        self.unsolved |= self.unsolved_in.get((name, key), set())
         return known[key]
 
     def run_afresh(self, path, index=None, free=False):
@@ -336,7 +345,12 @@ class Resolver:
         a hash ends in are taken as unknown, too (Machine.hide_bit): first for the algebra alone,
         which is much faster than a solver that gives up.
         """
-        machines = {}
+        machines, at = {}, (path[-1], len(self.block(path[-1]).insns) - 1 if index is None else index)
+
+        def not_settled():
+            if any(machine.gave_up for machine, _ in machines.values()):
+                self.unsolved.add((*at, "fewer" if index is None and self.block(path[-1]).kind == "branch" else "open"))
+            return first
 
         def run(abstract):
             if abstract not in machines:
@@ -355,7 +369,7 @@ class Resolver:
             if exact.from_elements(node):
                 self.open_for.add("table")
             if tried[1] == "depends on unknown values":
-                return first
+                return not_settled()
             machine, node = run("bits")
             if (few := machine.few_targets(node)) is not None:
                 abstract, (targets, status) = "bits", few
@@ -366,7 +380,7 @@ class Resolver:
                     if status in settled:
                         break
                 else:
-                    return first
+                    return not_settled()
         # Exact values rarely rule out a target before the solver gives up, so they are only
         # tried where there are more targets than a condition gives, or where hidden bits gave
         # them, which can be ones that the code never has.
@@ -375,7 +389,10 @@ class Resolver:
             if len(targets) < enough[abstract]:
                 break
             machine, node = run(abstract)
+            before = machine.gave_up
             targets = [t for t in targets if not machine.impossible(node, t)]
+            if machine.gave_up > before:
+                self.unsolved.add((*at, "fewer"))
         return targets, status
 
     def run_once(self, path, abstract, index=None, observe=None, free=False, timeout=None):
@@ -868,7 +885,8 @@ class Resolver:
             ast = machine.ctx.getAstContext()
             again = ast.equal(rip, ast.bv(self.image.base + loop, 64))
             states = [machine.ask(machine.query(side))[1] for side in (ast.lnot(again), again)]
-            if any(state not in (SOLVER_STATE.SAT, SOLVER_STATE.UNSAT) for state in states):
+            if machine.gave_up and any(state not in (SOLVER_STATE.SAT, SOLVER_STATE.UNSAT) for state in states):
+                self.unsolved.add((leader, len(self.block(leader).insns) - 1, "open"))
                 return None
             leaves, goes_round = (state == SOLVER_STATE.SAT for state in states)
             if leaves:
@@ -911,6 +929,8 @@ class Resolver:
         query = ast.land([again, ast.lor([ast.equal(now, v) for v in values]) if len(values) > 1 else ast.equal(now, values[0]),
                           *[ast.distinct(later, v) for v in values]])
         _, state = machine.ask(query)
+        if machine.gave_up:
+            self.unsolved.add((leader, len(self.block(leader).insns) - 1, "open"))
         return state == SOLVER_STATE.UNSAT
 
     def loop_summary(self, leader):
@@ -921,6 +941,7 @@ class Resolver:
         Proven from unknown registers, so for every state; the protector's addition keeps a + c
         (`while (c) { s = a ^ c; c = (a & c) << 1; a = s; }`)."""
         if leader in self.summaries_of_loops:
+            self.unsolved |= {(leader, None, "loop")} & self.hard_loops
             return self.summaries_of_loops[leader]
         self.summaries_of_loops[leader] = None
         block = self.block(leader)
@@ -956,6 +977,9 @@ class Resolver:
                     _, state = machine.ask(ast.distinct(value(after), value(before)))
                     if state == SOLVER_STATE.UNSAT:
                         kept.append((op, a, b))
+        if machine.gave_up:
+            self.hard_loops.add((leader, None, "loop"))
+            self.unsolved.add((leader, None, "loop"))
         self.summaries_of_loops[leader] = (tuple(written), tuple(kept), self.writes_memory(leader))
         return self.summaries_of_loops[leader]
 
@@ -1414,6 +1438,7 @@ class Resolver:
                 facts = self.with_addresses(leader, facts, addresses)
             return facts
 
+        self.unsolved.discard((leader, None, "facts"))
         return self.look_up("afters", key, afresh)
 
     def with_addresses(self, leader, facts, offsets):
@@ -1426,6 +1451,8 @@ class Resolver:
             value = machine.always(machine.ctx.getMemoryAst(MemoryAccess(STACK + offset, 8)))
             if value is not None and self.image.is_code(value - self.image.base):
                 stack.update((offset + n, byte) for n, byte in enumerate(value.to_bytes(8, "little")))
+        if machine.gave_up:
+            self.unsolved.add((leader, None, "facts"))
         return facts._replace(stack=tuple(sorted(stack.items())))
 
     def facts_left(self, leader, entry, exit_to):
@@ -1435,7 +1462,10 @@ class Resolver:
             machine = Machine(self.image, self.timeout, "all", entry)
             try:
                 self.run_loop(machine, leader, self.loop_summary(leader), exit_to)
-                return machine.facts()
+                facts = machine.facts()
+                if machine.gave_up:
+                    self.unsolved.add((leader, None, "loop"))
+                return facts
             except MemoryError:
                 raise
             except Exception:  # noqa: BLE001 -- a pass from facts as any block
@@ -1533,6 +1563,7 @@ class Resolver:
         """The sides of a conditional jump that can be reached."""
         if block.kind != "branch" or not block.insns[-1].mnemonic.startswith("j"):
             return block.next
+        self.unsolved.discard((leader, len(block.insns) - 1, "fewer"))
         targets, status = self.run([leader])
         if status != "proven" or not set(targets) < set(block.next):
             targets = list(block.next)
@@ -1566,6 +1597,7 @@ class Resolver:
         if leader in self.tailcalls:
             pending.discard(point)
             return
+        self.unsolved.discard((*point, "fewer"))
         targets, status = self.resolve(point, longest)
         if status == "proven" and (back := self.tail_call_of(leader, targets)) is not None:
             self.tailcalls[leader] = targets[0], back
@@ -1641,16 +1673,16 @@ class Resolver:
         return (leader, len(self.block(leader).insns) - 1) in self.results
 
     def exact_sides(self, leader):
-        """The sides of the branch, or targets of the computed jump, at the end of a block that
-        the solver cannot rule out with exact products. It mostly times out with them, so this
-        is only tried once the code was explored."""
+        """(the sides of the branch, or targets of the computed jump, at the end of a block that
+        the solver cannot rule out with exact products, whether it gave up). It mostly times out with
+        them, so this is only tried once the code was explored."""
         machine, node = self.run_once([leader], "none")
         machine.timeout = EXACT_TIMEOUT
         if leader in self.sides:
             options = self.sides[leader]
         else:
             options = self.jump_results()[leader][0]
-        return [target for target in options if not machine.impossible(node, target)]
+        return [target for target in options if not machine.impossible(node, target)], machine.gave_up > 0
 
     def settle_exactly(self, jobs=1, only=None):
         """Looks again with exact products at the branches and computed jumps that can go more
@@ -1666,6 +1698,9 @@ class Resolver:
             if left is workers.Killed:
                 self.stopped["killed"] = workers.KILLED
                 continue
+            left, gave_up = left
+            fewer = {(leader, len(self.block(leader).insns) - 1, "fewer")}
+            self.unsolved = self.unsolved | fewer if gave_up else self.unsolved - fewer
             if not left:
                 continue  # it has to go somewhere: the semantics or the facts are wrong
             self.exactly.add(leader)
@@ -1744,6 +1779,7 @@ class Resolver:
         self.calls.update(other["calls"])
         self.entries.update(other["entries"])
         self.given_up.update(other["given_up"])
+        self.unsolved |= other["unsolved"]
         self.stale |= {tuple(p) if isinstance(p, (list, tuple)) else p for p in other["stale"]}
         self.havocked.update(other["havocked"])
         self.presumed.update(other.get("presumed", ()))
@@ -1767,9 +1803,13 @@ class Resolver:
             "basis": sorted(self.basis.items()),
             "presumed": sorted(self.presumed.items()),
             "given_up": sorted(self.given_up),
+            "unsolved": self.what_is_unsolved() | {(callee, None, "callee") for callee in (self.summaries.unsolved if self.summaries else ())},
             "stale": sorted(self.not_looked_at(), key=str),
             "stopped": dict(self.stopped),
         }
+
+    def what_is_unsolved(self):
+        return unsolved(self.unsolved, lambda point: self.results.get(point, (None, None))[1])
 
     def presumptions(self):
         """The targets that resolve() presumed and that are still all a jump goes to: leader: record."""
