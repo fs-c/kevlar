@@ -35,6 +35,15 @@ NTSTATUS DriverEntry(PVOID driver, PVOID path) {
     CALL("ExAcquireResourceExclusiveLite", Buffer, 1);
     CALL("SeQueryInformationToken", 0, 7, &Out);
     CALL("FltCancellableWaitForSingleObject", Buffer, 0, 0);
+    // Handles to things that have no object in guest memory, and one to nothing.
+    HANDLE handles[4] = { 0, 0, 0, (HANDLE)0x7FFC };
+    LONG64 size = 0x1000;
+    OBJECT_ATTRIBUTES key = ObjectAttributes(path), directory = ObjectAttributes(&name);
+    ZwOpenKey(&handles[0], 0x20019, &key);
+    RtlInitUnicodeString(&name, L"\\Driver");
+    ZwOpenDirectoryObject(&handles[1], 1, &directory);
+    ZwCreateSection(&handles[2], 6, 0, &size, 4 /* PAGE_READWRITE */, 0x8000000 /* SEC_COMMIT */, 0);
+    for (int i = 0; i < 4; i++) CALL("ObReferenceObjectByHandle", handles[i], 0, 0, 0, &Out, 0);
     // Registered and gone again before the end.
     CALL("CmRegisterCallback", OnRegistry, 0, &Out);
     CALL("CmUnRegisterCallback", Out);

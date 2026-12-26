@@ -1,6 +1,7 @@
 #include "nt/common.h"
 #include "kernel/callback_lists.h"
 #include "engine/gaps.h"
+#include "env/virtual_registry.h"
 #include "kernel/ob/ob_object.h"
 #include "kernel/nt/nt_memory.h"
 #include "kernel/nt/nt_file.h"
@@ -131,13 +132,12 @@ uint64_t ObjectFromHandle(HANDLE Handle) {
 // KEVLAR has the object.
 static std::optional<NTSTATUS> ReferenceForProgram(
     HANDLE Handle, ACCESS_MASK DesiredAccess, uint64_t Type, bool FromUser, PVOID* Object, void* Information) {
-    constexpr NTSTATUS kTypeMismatch = (NTSTATUS)0xC0000024;
     auto Access = User::Current() ? User::AccessOf(Handle) : std::nullopt;
     if (!Access) return std::nullopt;
     uint64_t Found = ObjectFromHandle(Handle), Is = Found ? ObjectTypeOf(Found) : 0;
     bool Other = Type && (Is ? Type != Is : Type == (uint64_t)PsProcessType || Type == (uint64_t)PsThreadType);
     if (!Found && !Other) return std::nullopt;
-    NTSTATUS Status = Other ? kTypeMismatch : FromUser && (DesiredAccess & ~*Access) ? STATUS_ACCESS_DENIED : STATUS_SUCCESS;
+    NTSTATUS Status = Other ? STATUS_OBJECT_TYPE_MISMATCH : FromUser && (DesiredAccess & ~*Access) ? STATUS_ACCESS_DENIED : STATUS_SUCCESS;
     *Object = Status >= 0 ? (PVOID)Found : nullptr;
     if (auto Info = Status >= 0 ? UcPtr((uint32_t*)Information) : nullptr) { // OBJECT_HANDLE_INFORMATION
         Info[0] = User::GetInherit(Handle) ? 2 : 0;                          // OBJ_INHERIT
@@ -184,76 +184,74 @@ NTSTATUS h_ObQueryNameString(PVOID Object, PVOID ObjectNameInfo, ULONG Length, P
     return STATUS_SUCCESS;
 }
 
+// The object of a handle to something that is not in guest memory: zeros, of which a section has the
+// pointer to its segment.
+static uint64_t MadeUpObject(HANDLE Handle, bool Section) {
+    constexpr uint64_t kSize = 0x1000, kHeader = 0x100, kSegment = 0x800, kSegmentPointer = 0x28;
+    static std::mutex Lock;
+    static std::unordered_map<HANDLE, uint64_t> Objects;
+    std::lock_guard Guard(Lock);
+    auto& Object = Objects[Handle];
+    if (Object) return Object;
+    uint64_t Memory = UnicornMem::AllocateVariable(CurrentEngine(), kSize, Section ? "SectionObject" : "DirectoryObject");
+    if (!Memory) return 0;
+    Object = Memory + kHeader;
+    if (Section) *(uint64_t*)UnicornMem::UcToHost(Object + kSegmentPointer) = Memory + kSegment;
+    return Object;
+}
+
+// What a handle is of that has no object in guest memory. Null if nothing knows the handle.
+static const char* KindWithoutObject(HANDLE Handle) {
+    if (VirtualReg::IsHandle(Handle)) return "registry key";
+    if (auto Host = FindHandle(Handle)) {
+        switch (Host->Type) {
+        case HandleType::Mutex: return "mutex";
+        case HandleType::Semaphore: return "semaphore";
+        case HandleType::File: return "file";
+        default: return "host object";
+        }
+    }
+    return User::Current() && User::AccessOf(Handle) ? "object of a program" : nullptr;
+}
+
 NTSTATUS h_ObReferenceObjectByHandle(
     HANDLE Handle, ACCESS_MASK DesiredAccess, _OBJECT_TYPE* ObjectType, uint64_t AccessMode, PVOID* Object, void* HandleInformation) {
     auto HostObject = UcPtr(Object);
-    if (Handle == (HANDLE)-1 || Handle == (HANDLE)-2) { // NtCurrentProcess(), NtCurrentThread()
-        bool Thread = Handle == (HANDLE)-2;
-        *HostObject = Thread ? (PVOID)UnicornThread::GetCurrentEthreadAddress() : (PVOID)UnicornThread::GetCurrentEthread()->Tcb.ApcState.Process;
-        Logger::Log("{GRY}\tObReferenceObjectByHandle: current %s -> %p{RESET}\n", Thread ? "thread" : "process", *HostObject);
-        return STATUS_SUCCESS;
-    }
+    auto Finish = [&](NTSTATUS Status, uint64_t Found, const char* What) {
+        *HostObject = (PVOID)Found;
+        Logger::Log("{GRN}\tObReferenceObjectByHandle: %s %p -> 0x%llx (%08x){RESET}\n", What, Handle, Found, Status);
+        return Status;
+    };
+    if (Handle == (HANDLE)-1) return Finish(STATUS_SUCCESS, (uint64_t)UnicornThread::GetCurrentEthread()->Tcb.ApcState.Process, "current process");
+    if (Handle == (HANDLE)-2) return Finish(STATUS_SUCCESS, UnicornThread::GetCurrentEthreadAddress(), "current thread");
     bool FromUser = (AccessMode & 0xFF) != 0; // a KPROCESSOR_MODE
     if (auto Status = ReferenceForProgram(Handle, DesiredAccess, (uint64_t)ObjectType, FromUser, HostObject, HandleInformation)) return *Status;
-    if (uint64_t Object = ObjectFromHandle(Handle)) {
-        *HostObject = (PVOID)Object;
-        Logger::Log("{GRN}\tObReferenceObjectByHandle: object handle 0x%llx -> object 0x%llx{RESET}\n", (uint64_t)(uintptr_t)Handle, Object);
-        return STATUS_SUCCESS;
-    }
-    if (ObjectDirectory::IsHandle(Handle)) {
-        static std::mutex DirObjLock;
-        static std::unordered_map<uint64_t, uint64_t> DirObjects;
-        uint64_t H = (uint64_t)(uintptr_t)Handle;
-        uint64_t ObjUc = 0;
-        {
-            std::lock_guard<std::mutex> Lk(DirObjLock);
-            auto It = DirObjects.find(H);
-            if (It != DirObjects.end()) ObjUc = It->second;
-            else {
-                auto Uc = CurrentEngine();
-                ObjUc = UnicornMem::AllocateVariable(Uc, 0x100, "DirectoryObject");
-                if (ObjUc) DirObjects[H] = ObjUc;
-            }
-        }
-        if (ObjUc) {
-            *HostObject = (PVOID)ObjUc;
-            Logger::Log("{GRN}\tObReferenceObjectByHandle: directory handle 0x%llx -> fake object 0x%llx{RESET}\n", H, ObjUc);
-            return STATUS_SUCCESS;
-        }
-    }
-    if (SectionHandleManager::IsSectionHandle(Handle)) {
-        auto Uc = CurrentEngine();
-        uint64_t ObjUc = UnicornMem::AllocateVariable(Uc, 0x1000, "SectionObject");
-        *HostObject = (PVOID)(ObjUc + 0x100);
-        auto ObjHost = (uint8_t*)UnicornMem::UcToHost(ObjUc);
-        if (ObjHost) {
-            *(uint64_t*)(ObjHost + 0x100 + 0x28) = ObjUc + 0x800; // SECTION_OBJECT.Segment
-        }
-        Logger::Log("{GRN}\tObReferenceObjectByHandle: section handle 0x%llx -> fake SECTION_OBJECT 0x%llx{RESET}\n", (uint64_t)(uintptr_t)Handle,
-            ObjUc + 0x100);
-        return STATUS_SUCCESS;
+
+    uint64_t Found = ObjectFromHandle(Handle);
+    if (auto Thread = Found ? nullptr : UnicornThread::FindById((uint64_t)Handle)) Found = Thread->EthreadUcAddr; // of PsCreateSystemThread
+    if (!Found && IsFileHandle(Handle)) Found = FilterManager::EnsureFileObject(Handle);
+    if (Found) {
+        uint64_t Is = ObjectTypeOf(Found);
+        if (ObjectType && Is && (uint64_t)ObjectType != Is) return Finish(STATUS_OBJECT_TYPE_MISMATCH, 0, "handle to an object of another type");
+        return Finish(STATUS_SUCCESS, Found, "handle");
     }
 
-    if (uint64_t File = FilterManager::FileObjectOf(Handle); File && (!ObjectType || ObjectType == (_OBJECT_TYPE*)IoFileObjectType)) {
-        *HostObject = (PVOID)File;
-        Logger::Log("{GRN}\tObReferenceObjectByHandle: file handle %p -> FILE_OBJECT 0x%llx{RESET}\n", Handle, File);
-        return STATUS_SUCCESS;
+    bool Section = SectionHandleManager::IsSectionHandle(Handle);
+    if (Section || ObjectDirectory::IsHandle(Handle)) {
+        const char* Kind = Section ? "section" : "directory";
+        Gaps::Report(Gaps::Kind::Invented, Gaps::Text("object of a %s handle", Kind), "without contents");
+        return Finish(STATUS_SUCCESS, MadeUpObject(Handle, Section), Kind);
     }
-    auto Thread = UnicornThread::FindById((uint64_t)Handle);
-    if (Thread && (!ObjectType || ObjectType == PsThreadType)) {
-        *HostObject = (PVOID)Thread->EthreadUcAddr;
-    } else if (FromUser && User::Current()) { // a program passed something that is no handle of it
-        *HostObject = nullptr;
-        Logger::Log("{YEL}\tObReferenceObjectByHandle: the program has no handle %p{RESET}\n", Handle);
-        return STATUS_INVALID_HANDLE;
-    } else if (ObjectType == PsThreadType) {
-        *HostObject = (PVOID)ETHREAD_BASE_UC;
-    } else {
-        // Nothing is known about the handle. The value itself serves as the object.
-        *HostObject = (PVOID)Handle;
+    if (auto Kind = KindWithoutObject(Handle)) {
+        Gaps::Report(Gaps::Kind::Invented, Gaps::Text("object of a %s handle", Kind), Gaps::Text("the value of the handle, %p", Handle));
+        return Finish(STATUS_SUCCESS, (uint64_t)Handle, Kind);
     }
-    Logger::Log("{GRY}\tObReferenceObjectByHandle: %p -> %p{RESET}\n", Handle, *HostObject);
-    return STATUS_SUCCESS;
+    // A null handle is the driver's mistake and one of user mode the program's; any other may be one
+    // that the emulation does not know.
+    if (Handle && !(FromUser && User::Current()))
+        Gaps::Report(Gaps::Kind::Unimplemented, "ObReferenceObjectByHandle of an unknown handle",
+            Gaps::Text("handle=%p, returning STATUS_INVALID_HANDLE", Handle));
+    return Finish(STATUS_INVALID_HANDLE, 0, "unknown handle");
 }
 
 // OB_CALLBACK_REGISTRATION: Version, OperationRegistrationCount, Altitude, RegistrationContext,

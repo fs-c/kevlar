@@ -1,6 +1,8 @@
 // Strings, pool, the driver object, files, the registry and system information.
 #include "ddk.h"
 
+__declspec(dllimport) extern PVOID IoFileObjectType; // POBJECT_TYPE
+
 static NTSTATUS Strings(void) {
     WCHAR buffer[12];
     UNICODE_STRING path = { 0, sizeof(buffer), buffer }, tail;
@@ -27,6 +29,9 @@ static NTSTATUS Files(void) {
     LONG64 offset = 4;
     CHECK(ZwReadFile(file, 0, 0, 0, &io, text, 3, &offset, 0) == STATUS_SUCCESS && io.Information == 3);
     CHECK(text[0] == '4' && text[2] == '6');
+    PVOID object;
+    CHECK(ObReferenceObjectByHandle(file, 1, IoFileObjectType, 0, &object, 0) == STATUS_SUCCESS);
+    CHECK(*(USHORT*)object == 5 && *(ULONG64*)((UCHAR*)object + 0x68) == 7); // Type, CurrentByteOffset
     CHECK(ZwClose(file) == STATUS_SUCCESS);
     return STATUS_SUCCESS;
 }

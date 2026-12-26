@@ -104,7 +104,11 @@ NTSTATUS DriverEntry(PVOID driver, UNICODE_STRING* registryPath) {
     CHECK(Result == 42);
     CHECK(WorkerThread == thread && StartIsGood && EndIsGood && Announced == PsGetThreadId(thread));
     CHECK(PsRemoveCreateThreadNotifyRoutine(OnThread) == STATUS_SUCCESS);
+    PVOID none = thread;
+    CHECK(ObReferenceObjectByHandle(handle, 0, PsProcessType, 0, &none, 0) == STATUS_OBJECT_TYPE_MISMATCH && !none);
     ZwClose(handle);
+    none = thread;
+    CHECK(ObReferenceObjectByHandle((HANDLE)0x7FFC, 0, PsThreadType, 0, &none, 0) == STATUS_INVALID_HANDLE && !none);
 
     PVOID systemThread = 0;
     HANDLE systemHandle = 0;
