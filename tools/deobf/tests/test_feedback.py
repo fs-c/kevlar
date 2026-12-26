@@ -229,6 +229,25 @@ def test_a_proof_holds_for_the_ways_in_that_were_known(program, capsys):
     assert "is proven not to" not in capsys.readouterr().out
 
 
+def test_a_run_of_a_program_shows_targets(program, capsys):
+    """KEVLAR says of a program that it recorded where that is, and maybe of a driver too."""
+    p = program(function("f", READ.removeprefix("f:\n ")))
+    p.resolve("f")
+    run, size = p.directory / "run", len(p.image.data)
+    recording(p, run, ["f", "two"])
+    program_at = f"[record] service.exe of process 4100 is at {p.image.base:#x} (size {size + 0xFFF & ~0xFFF:#x})\n"
+    (run / "kevlar.log").write_text("[record] thread 8, from service.exe+0x1000 until service.exe+0x10 runs 1 times\n" + program_at)
+    site, seen = next(site for site, jump in json.loads((p.directory / "f.json").read_text())["jumps"].items() if not jump["targets"]), {p.symbols["two"]: 1}
+    assert feedback.seen_in(run)[0][int(site, 16)] == seen
+    (run / "kevlar.log").write_text(f"Mapped 'DriverImage' at 0xfffff80100000000 (size {size + 0x100000:#x})\n" + program_at)
+    assert feedback.seen_in(run, size)[0][int(site, 16)] == seen and not feedback.seen_in(run)[0]  # a driver, if nothing says which
+    with pytest.raises(ValueError, match="another file"):
+        feedback.seen_in(run, size + 0x200000)
+    assert check_jumps.main(["compare", "--image", str(p.path), str(p.directory / "f.json"), str(run)]) == 0
+    assert hex(p.symbols["two"]) in capsys.readouterr().out
+    assert check_jumps.main(["compare", "--image", str(run / "kevlar.log"), str(p.directory / "f.json"), str(run)]) == 2
+
+
 def test_a_call_that_a_run_showed(program):
     p = program(function("f", HIDDEN) + ".data\nthere: .quad 0\n")
     p.resolve("f")

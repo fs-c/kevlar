@@ -525,7 +525,7 @@ change; for 0x13e5 a round takes 4 minutes. The presumptions of the input stay; 
 new have none until `points` runs again.
 
 `--ran RUN` starts with the targets that a run showed, a file of `trace` or the output of a KEVLAR run
-with `--record`, before anything is lifted. Where a jump that is open went, `resolve` goes on from, with
+of a driver or a program with `--record`, before anything is lifted. Where a jump that is open went, `resolve` goes on from, with
 the jumps behind it that the run went through, too; a jump into the kernel after which that came back to
 the function is a call. For a function that `resolve` does not get into, as its first jumps depend on
 something that it does not know, that is the quickest way to more of it. The jumps stay `partial`: a run
@@ -647,6 +647,7 @@ A target that was seen but not found, or a one-way jump that went both ways, is 
 0x3b52e2f of the service, `jmp` at 0x3b53d7c goes to 0x3b5b698 each time. A jump with two targets that went only one way may
 have a condition that did not change in that run, or a target that never occurs. Only jumps
 that ran are checked. A KEVLAR run with `--record` needs no probes: `compare` reads the recordings.
+In a run of a driver and a program, `--image FILE` says which of them `JUMPS` is of (without it, the driver).
 
 ## lift
 

@@ -256,11 +256,11 @@ def still_open(image, path, rva):
     return [site for site in sites if not (jump := data["jumps"].get(hex(site), {})).get("targets") and jump.get("status") not in ("proven", "returns")]
 
 
-def seen_in(run):
-    """(where jumps and calls went, {site: where the kernel came back to, as recorded.read() has it}) in a run."""
+def seen_in(run, size=None):
+    """(where jumps and calls went, {site: where the kernel came back to, as recorded.read() has it}) in a run. size: of the image, for a run that has several."""
     if run.is_file():
         return check_jumps.read_trace(run)[0], {}
-    base, end = check_jumps.driver_range(run)
+    base, end = check_jumps.image_range(run, size)
     if not (files := sorted(run.glob("record-*.bin"))):
         raise ValueError(f"{run} has no record-*.bin, as KEVLAR writes with --record")
     targets, _, rets, returned = recorded.merged(files, base, end)
@@ -314,7 +314,7 @@ def main(argv=None):
         if args.read:  # look() does this each time; here the comparisons are in the way of what read makes of the rest
             reopen(data)
         args.output.write_text(json.dumps(data, indent=1), encoding="utf-8")
-        if runs := [seen_in(run) for run in args.ran]:
+        if runs := [seen_in(run, len(image.data)) for run in args.ran]:
             data = json.loads(args.output.read_text(encoding="utf-8"))
             found, called, _ = to_add(data, runs)
             if found or called or not_followed(analysis.load(image, args.output), data):

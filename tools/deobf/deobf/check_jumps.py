@@ -4,7 +4,8 @@ Usage: python -m deobf check-jumps probes JUMPS [-o FILE]
        python -m deobf check-jumps compare [--json] JUMPS RUN
 
 RUN is a file that `deobf trace` wrote, of functions run on their own, or the output directory of
-a KEVLAR run of a driver.
+a KEVLAR run of a driver, or of a program with --record. In a run of both, the jumps are taken to be of
+the driver, unless --image FILE says which file they are of.
 
 probes is for KEVLAR. It writes a KEVLAR config file (--config) with a probe that logs each jump of JUMPS, a file
 from resolve --json: the computed jumps and calls to registers and the conditional jumps
@@ -27,12 +28,14 @@ import argparse
 import collections
 import json
 import re
+import struct
 import sys
 from pathlib import Path
 
 from . import recorded
 
 MAPPED = re.compile(r"Mapped 'DriverImage' at (0x[0-9a-fA-F]+) \(size (0x[0-9a-fA-F]+)\)")
+RECORDED = re.compile(r"\[record\] .+ of process \d+ is at (0x[0-9a-fA-F]+) \(size (0x[0-9a-fA-F]+)\)")
 TRANSFER = re.compile(r"(?:jmp|call) (r\w+)$")
 
 
@@ -44,18 +47,34 @@ def write_probes(jumps, out):
     return len(sites)
 
 
-def driver_range(run):
+def image_size(path):
+    """How much memory an executable takes, as its header has it."""
+    header = path.read_bytes()[:0x1000]
+    at = struct.unpack_from("<I", header, 0x3C)[0] if header[:2] == b"MZ" else len(header)
+    if header[at : at + 4] != b"PE\0\0" or len(header) < at + 84:
+        raise ValueError(f"{path} is not an executable")
+    return struct.unpack_from("<I", header, at + 80)[0]
+
+
+def image_range(run, size=None):
+    """Where a KEVLAR run had the driver, or the program that it recorded: of these, the one of this size, if it is given."""
+    found = []
     with open(run / "kevlar.log", encoding="utf-8", errors="replace") as file:
         for line in file:
-            if match := MAPPED.match(line):
-                base = int(match.group(1), 16)
-                return base, base + int(match.group(2), 16)
-    raise ValueError(f"{run / 'kevlar.log'} does not say where the driver was mapped")
+            if match := MAPPED.match(line) or RECORDED.match(line):
+                found.append((match.re is RECORDED, *(int(n, 16) for n in match.groups())))
+    if not found:
+        raise ValueError(f"{run / 'kevlar.log'} does not say where the driver was mapped, nor a program that was recorded")
+    pages = lambda n: (n + 0xFFF) // 0x1000
+    if size and not (found := [item for item in found if pages(item[2]) == pages(size)]):
+        raise ValueError(f"{run / 'kevlar.log'} has no image of {size:#x} bytes: is it a run of another file?")
+    _, base, there = min(found)  # a driver first
+    return base, base + there
 
 
-def observe(run, jumps):
+def observe(run, jumps, size=None):
     """What each probed or recorded jump did: the targets of computed jumps, the sides of conditional ones."""
-    base, end = driver_range(run)
+    base, end = image_range(run, size)
     targets = collections.defaultdict(collections.Counter)
     sides = collections.defaultdict(collections.Counter)
     if recordings := sorted(run.glob("record-*.bin")):
@@ -163,6 +182,7 @@ def main(argv=None):
     probes.add_argument("-o", "--output", type=Path)
     check = commands.add_parser("compare")
     check.add_argument("--json", action="store_true")
+    check.add_argument("--image", type=Path, metavar="FILE", help="the driver or program that JUMPS are of, for a run with several")
     check.add_argument("jumps", type=Path)
     check.add_argument("run", type=Path)
     args = parser.parse_args(argv)
@@ -176,7 +196,7 @@ def main(argv=None):
             else:
                 write_probes(jumps, sys.stdout)
             return 0
-        targets, sides = read_trace(args.run) if args.run.is_file() else observe(args.run, jumps)
+        targets, sides = read_trace(args.run) if args.run.is_file() else observe(args.run, jumps, args.image and image_size(args.image))
     except (OSError, ValueError) as error:
         print(error, file=sys.stderr)
         return 2
