@@ -88,6 +88,11 @@ class Instruction(NamedTuple):
         return self.op == "icmp" and self.how in ("eq", "ne")
 
     @property
+    def variadic(self):
+        """Whether it calls a function of the program, or an import: with as many arguments as were found."""
+        return self.op == "call" and "(...)" in self.text
+
+    @property
     def known(self):
         """Whether node() knows it."""
         return self.op in KNOWN and self.bits > 0 < self.wide

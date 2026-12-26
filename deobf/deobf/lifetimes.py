@@ -8,56 +8,40 @@ if it succeeds: what was there before may be read only where its NTSTATUS says t
 """
 
 import collections
-import re
 
 from . import prototypes
-from .locals import DEFINITION, SERIAL, WIDTH, Addresses, split_function
-
-ACCESS = re.compile(r"\s+(?:(%[\w.$-]+) = load|store) (i\d+|ptr)(?: (\S+))?, ptr (%[\w.$-]+)")
-CALL = re.compile(r"\s+(%[\w.$-]+) = (?:tail )?call i64 \(\.\.\.\) @\"?([^\s\"(]+)\"?\((.*)\)")
+from .ir import LABEL, SERIAL, Blocks, parse, placed, renamed, size, split_function
+from .locals import Addresses
 
 
 class Slots:
     def __init__(self, lines):
         self.lines, self.addresses = lines, Addresses(lines, "\0")
-        self.starts, self.after, block = {"entry": 0}, collections.defaultdict(list), "entry"
-        self.block = []
-        for n, line in enumerate(lines):
-            if m := re.match(r"([\w.$-]+):", line):
-                block = m[1]
-                self.starts[block] = n
-            self.block.append(block)
-            if re.match(r"\s+(br|switch|\]|i\d+ -?\d+, label)", line):
-                self.after[block] += re.findall(r"label %([\w.$-]+)", line)
+        self.block, self.blocks = [block for block, _ in placed(lines)], Blocks(lines)
         self.what = collections.defaultdict(dict)  # {local: {line: (kind, first byte, the one after the last)}}
-        self.size = {m[1]: int(m[2]) for line in lines if (m := re.match(r"\s+(%local_[0-9a-f]+) = alloca \[(\d+) x i8\]", line))}
+        self.size = {v: end - start for v, start, end in self.addresses.buffers}
         self.odd = set()
         for n, line in enumerate(lines):
             self.see(n, line)
 
     def see(self, n, line):
-        m = DEFINITION.match(line)
-        if m and m[2].startswith(("getelementptr", "alloca")) or "@uninitialized" in line:
+        e, used = parse(line), {}
+        if e.op in ("getelementptr", "alloca") or "@uninitialized" in line:
             return
-        used = {}
-        for p in re.findall(r"%[\w.$-]+", line):
+        for p in e.uses:
             base, terms, constant = self.addresses.pointer(p)
             root = self.addresses.allocated(p)
             if root in self.size:
                 start = next(start for v, start, _ in self.addresses.buffers if v == root)
                 used[p] = root, None if terms or base != "%frame" else constant - start
-        if not used:
-            return
-        access, call = ACCESS.match(line), CALL.match(line)
         for p, (local, at) in used.items():
             if at is None:
                 self.odd.add(local)
-            elif access and access[4] == p and access[3] != p:
-                self.what[local][n] = "read" if access[1] else "write", at, at + WIDTH.get(access[2], 16)
-            elif call and at == 0 and len([a for a in call[3].split(", ") if a.split()[-1] == p]) == 1:
-                number = next(k for k, a in enumerate(call[3].split(", ")) if a.split()[-1] == p)
-                known = prototypes.KNOWN.get(call[2])
-                if known and number < len(known.parameters) and known.parameters[number].out and prototypes.BEHIND.get((call[2], number)) == self.size[local]:
+            elif e.op in ("load", "store") and p == e.args[0] and p not in e.args[1:] and not e.flags:
+                self.what[local][n] = "read" if e.op == "load" else "write", at, at + size(e.type)
+            elif e.variadic and at == 0 and e.args.count(p) == 1:
+                number, known = e.args.index(p), prototypes.KNOWN.get(e.how)
+                if known and number < len(known.parameters) and known.parameters[number].out and prototypes.BEHIND.get((e.how, number)) == self.size[local]:
                     self.what[local][n] = "fill" if known.returns == "NTSTATUS" else "set", 0, self.size[local]
                 else:
                     self.odd.add(local)
@@ -66,16 +50,14 @@ class Slots:
 
     def failed(self, block, call):
         """Of the ways out of a block, those that are taken if a call failed; all if it does not ask that."""
-        ends = [line for line, b in zip(self.lines[self.starts[block] :], self.block[self.starts[block] :]) if b == block and line.startswith("  br i1")]
-        m = re.match(r"\s+br i1 (\S+), label %([\w.$-]+), label %([\w.$-]+)", ends[-1]) if ends else None
-        e = self.addresses.definitions
-        sign = m and re.match(r"icmp (eq|ne) i64 (\S+), 0$", e.get(m[1], ""))
-        if sign and e.get(sign[2], "") == f"and i64 {call}, 2147483648":
-            return [m[3] if sign[1] == "eq" else m[2]]
-        test = m and re.match(r"icmp (slt|sgt) i32 (\S+), (0|-1)$", e.get(m[1], ""))
-        if test and (test[1], test[3]) in (("slt", "0"), ("sgt", "-1")) and e.get(test[2], "").replace("nsw ", "").replace("nuw ", "") == f"trunc i64 {call} to i32":
-            return [m[2] if test[1] == "slt" else m[3]]
-        return self.after[block]
+        branch, e = self.blocks.branch(block), self.addresses.definitions
+        if branch and (test := e[branch.args[0]]).op == "icmp":
+            of, (then, other) = e[test.args[0]], branch.blocks
+            if test.equates and test.args[1] == "0" and of.op == "and" and of.args == (call, "2147483648"):
+                return [other if test.how == "eq" else then]
+            if (test.how, test.args[1]) in (("slt", "0"), ("sgt", "-1")) and of.op == "trunc" and of.args[0] == call and of.bits == 32:
+                return [then if test.how == "slt" else other]
+        return self.blocks.after[block]
 
     def seen(self, local, start):
         """The reads that may see what a line writes to a local."""
@@ -94,17 +76,17 @@ class Slots:
                 if kind in ("write", "set") and a <= first and end <= b:
                     break
                 if kind == "fill":
-                    call = CALL.match(self.lines[n])[1]
+                    call = parse(self.lines[n]).name
                 n += 1
             else:
-                todo += [(self.starts[to], call) for to in dict.fromkeys(self.failed(block, call) if call else self.after[block])]
+                todo += [(self.blocks.lines[to][0], call) for to in (self.failed(block, call) if call else self.blocks.after.get(block, ()))]
         return found
 
 
 def apart(ir, name):
     """(the IR with a local for each variable, how much changed)"""
     before, lines, after = split_function(ir, name)
-    slots, gone, renamed, new, changed = Slots(lines), set(), collections.defaultdict(dict), [], 0
+    slots, gone, others, new, changed = Slots(lines), set(), collections.defaultdict(dict), [], 0
     for local, what in slots.what.items():
         if local in slots.odd:
             continue
@@ -130,21 +112,21 @@ def apart(ir, name):
             own = f"%own{next(SERIAL)}_{local[7:]}"
             new += [f"  {own} = alloca [{slots.size[local]} x i8], align 16", f"  call void @llvm.memcpy.p0.p0.i64(ptr align 16 {own}, ptr align 1 @uninitialized, i64 {slots.size[local]}, i1 false)"]
             for n in web:
-                renamed[n][local] = own
+                others[n][local] = own
             changed += 1
     out = []
     for n, line in enumerate(lines):
         if n in gone:
             continue
-        for local, own in renamed[n].items():
-            for p in set(re.findall(r"%[\w.$-]+", line)):
+        for local, own in others[n].items():
+            for p in parse(line).uses:
                 if slots.addresses.allocated(p) == local:
                     offset = slots.what[local][n][1]
                     q = f"%at{next(SERIAL)}"
                     out.append(f"  {q} = getelementptr i8, ptr {own}, i64 {offset}")
-                    line = re.sub(rf"{re.escape(p)}(?![\w.$-])", q, line)
+                    line = renamed(line, {p: q})
         out.append(line)
-        if re.match(r"[\w.$-]+:", line) and new:
+        if LABEL.match(line) and new:
             out += new
             new = []
     changed += len(gone)

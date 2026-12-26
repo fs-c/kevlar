@@ -27,20 +27,20 @@ import math
 import re
 
 from . import prototypes
-from .ir import SERIAL, split_function
+from .ir import FOLDED, LABEL, SERIAL, Blocks, definitions as definitions_of, folded, is_number, merge, parse, renamed, size as size_of, split_call, split_function
 from .semantics import CALLEE_SAVED, GENERAL, XMM
 
 DEFINITION = re.compile(r"^\s+(%[\w.$-]+) = (.*)$")
 FRAME = 0x10000  # bytes below rsp at the entry: what is further down is not taken to be of the stack
 MOST_BEHIND = 0x1000  # bytes that a number after the address of a local is taken to be the size of
 ABOVE = 0x28  # and above it: the return address, and where a function may save its arguments
+COPIES = "memset", "memcpy", "memmove"
 STACK = ("%frame", "%scratch")  # both with offsets from rsp at the entry - FRAME
 MARK = "  call void @touches_locals(ptr %frame)"
 ARGUMENTS = 8  # where those start, above rsp at the entry
 MOST_ARGUMENTS = 32
 RSP = (*GENERAL, "rsp").index("rsp")  # for @at_entry, as lift numbers the registers
 RETURN = 0xFF  # for @at_entry: the return address, which no register has
-WIDTH = {"i1": 1, "i8": 1, "i16": 2, "i32": 4, "i64": 8, "i128": 16, "ptr": 8}
 
 
 def first_name(key):
@@ -71,40 +71,35 @@ def signed(n):
     return n - 2**64 if n >= 2**63 else n
 
 
-FOLDED = r"getelementptr (?:inbounds |nuw |nusw )*\(i8, ptr @(?:ram|arguments), i64 (-?\d+)\)"
-
-
-ARGUMENT = r"getelementptr (?:inbounds |nuw |nusw )*\(?i8, ptr @arguments, i64 (\d+)\b"
-
-
 class Addresses:
     """The addresses of an optimized function as a base and a constant."""
 
     def __init__(self, lines, rsp):
         self.lines = lines
-        self.definitions = dict(m.groups() for line in lines if (m := DEFINITION.match(line)))
-        self.rsp = {v for v, e in self.definitions.items() if rsp in e}
+        self.definitions = definitions_of(lines)
+        self.rsp = dict.fromkeys(v for v, e in self.definitions.items() if rsp in e.text)
         self.memo, self.places, self.merges = {}, {}, {}
-        self.varies = any("@arguments" in line and (int(m[1]) < ABOVE - ARGUMENTS if (m := re.search(ARGUMENT, line)) else True) for line in lines)
+        self.varies = any(p == "@arguments" or (at := folded(p)) and at[0] == "@arguments" and at[1] < ABOVE - ARGUMENTS for line in lines if "@arguments" in line for p in parse(line).args)
         self.buffers = []  # (alloca, its first offset in %frame, the one after its last) of split()
         for v, e in self.definitions.items():
-            if (m := re.match(r"%local_([0-9a-f]+)$", v)) and (size := re.match(r"alloca \[(\d+) x i8\]", e)):
-                self.buffers.append((v, FRAME - int(m[1], 16), FRAME - int(m[1], 16) + int(size[1])))
-                self.places[v] = "%frame", (), FRAME - int(m[1], 16)
+            if e.op == "alloca" and (m := re.fullmatch(r"%local_([0-9a-f]+)", v)):
+                start = FRAME - int(m[1], 16)
+                self.buffers.append((v, start, start + size_of(e.of)))
+                self.places[v] = "%frame", (), start
 
     def integer(self, v):
         """(terms, constant) of a 64-bit integer."""
-        if re.fullmatch(r"-?\d+", v):
+        if is_number(v):
             return (), int(v)
         if v not in self.memo:
             self.memo[v] = ((v,), 0)
-            m = re.match(r"(add|sub|or disjoint) (?:nuw |nsw )*i64 (\S+), (\S+)$", self.definitions.get(v, ""))
-            if m:
-                a, b = self.integer(m[2]), self.integer(m[3])
-                if m[1] != "sub":
-                    self.memo[v] = self.cancelled(a[0] + b[0], a[1] + b[1])
-                elif not b[0]:
-                    self.memo[v] = a[0], a[1] - b[1]
+            e = self.definitions[v]
+            if e.bits == 64 and (e.op in ("add", "sub") or e.op == "or" and e.flags):
+                (more, by), (less, n) = map(self.integer, e.args)
+                if e.op != "sub":
+                    self.memo[v] = self.cancelled(more + less, by + n)
+                elif not less:
+                    self.memo[v] = more, by - n
         return self.memo[v]
 
     def cancelled(self, terms, constant):
@@ -112,8 +107,8 @@ class Addresses:
         left, by, todo = collections.Counter(), constant, [(t, 1) for t in terms]
         while todo:
             t, sign = todo.pop()
-            if m := re.match(r"sub (?:nuw |nsw )*i64 (\S+), (%\S+)$", self.definitions.get(t, "")):
-                for v, s in ((m[1], sign), (m[2], -sign)):
+            if (e := self.definitions[t]).op == "sub" and e.args[1].startswith("%"):
+                for v, s in zip(e.args, (sign, -sign)):
                     more, n = self.integer(v)
                     todo += [(u, s) for u in more]
                     by += s * n
@@ -125,24 +120,29 @@ class Addresses:
         """(base, terms, constant) of a pointer."""
         if p not in self.places:
             self.places[p] = p, (), 0
-            if m := re.fullmatch(FOLDED, p):  # LLVM adds constants to the base where it can
-                self.places[p] = "@arguments" if "@arguments" in p else "@ram", (), int(m[1])
-            m = re.match(rf"getelementptr (?:inbounds |nuw |nusw )*(\[\d+ x i8\]|i\d+), ptr ({FOLDED.replace('(-', '(?:-')}|\S+), (?:i64 0, )?i64 (\S+)$", self.definitions.get(p, ""))
-            if m:
-                base, terms, constant = self.pointer(m[2])
-                more, by = self.integer(m[3])
-                if m[1].startswith("i") and m[1] != "i8":
-                    if more:
-                        return self.places[p]
-                    by *= WIDTH[m[1]]
-                self.places[p] = base, *self.cancelled(terms + more, constant + by)
+            if at := folded(p):  # LLVM adds constants to the base where it can
+                self.places[p] = at[0], (), at[1]
+            e = self.definitions[p]
+            if e.op == "getelementptr" and e.args:
+                (base, terms, constant), (more, by) = self.pointer(e.args[0]), self.integer(e.args[1])
+                if not more or size_of(e.of) == 1:
+                    self.places[p] = base, *self.cancelled(terms + more, constant + by * size_of(e.of))
         return self.places[p]
+
+    def steps(self, p):
+        """A pointer, and those that it is computed from."""
+        yield p
+        while (e := self.definitions[p]).op == "getelementptr" and e.args and e.args[0].startswith("%"):
+            yield (p := e.args[0])
 
     def allocated(self, p):
         """The alloca that a pointer is one of, if that is what it is computed from."""
-        while m := re.match(r"getelementptr [^%]*?(%[\w.$-]+)", self.definitions.get(p, "")):
-            p = m[1]
-        return p
+        return [*self.steps(p)][-1]
+
+    def sum_of(self, v):
+        """(base, terms, constant) of a pointer, or of a 64-bit integer, with None for the base."""
+        pointer = v.startswith("getelementptr") or (e := self.definitions[v]).type == "ptr" and e.op in ("getelementptr", "phi", "select")
+        return self.pointer(v) if pointer else (None, *self.integer(v))
 
     def home(self, offset, low, terms=()):
         """(alloca, offset in it) of an offset from rsp at the entry; low: where %scratch ends; terms: what else is added to it."""
@@ -167,7 +167,7 @@ class Addresses:
         program has one of the addresses of two locals."""
         out = {offset}
         for term in terms:
-            ways = {int(way) for way, _ in self.ways(term) if re.fullmatch(r"-?\d+", way)} or {0}
+            ways = {int(way) for way, _ in self.ways(term) if is_number(way)} or {0}
             out = {signed(at + way) for at in out for way in ways}
         return out
 
@@ -178,12 +178,8 @@ class Addresses:
 
     def by_way_of_frame(self, p):
         """Whether an address is computed from a pointer to a place in the frame."""
-        while m := re.match(r"getelementptr [^%]*?(%[\w.$-]+)", self.definitions.get(p, "")):
-            p = m[1]
-            base, terms, constant = self.pointer(p)
-            if base == "@ram" and self.of_rsp(terms, constant):
-                return True
-        return False
+        every = map(self.pointer, itertools.islice(self.steps(p), 1, None))
+        return any(base == "@ram" and self.of_rsp(terms, constant) for base, terms, constant in every)
 
     def slot(self, p):
         """The offset in the frame that a pointer has, if it is one of the frame's and constant."""
@@ -195,15 +191,14 @@ class Addresses:
 
     def ways(self, v):
         """[(value, block)] of a phi or select of addresses, with "" for the blocks of a select."""
-        e = self.definitions.get(v, "")
-        if re.match(r"phi (i64|ptr) ", e):
-            return re.findall(r"\[ (.+?), %([\w.$-]+) \]", e)
-        m = re.match(r"select i1 \S+, (i64|ptr) (\S+), (?:i64|ptr) (\S+)$", e)
-        return [(m[2], ""), (m[3], "")] if m else []
+        e = self.definitions[v]
+        if e.type not in ("i64", "ptr"):
+            return []
+        return e.ways or [(way, "") for way in e.args[1:] if e.op == "select"]
 
     def leads(self, v):
         """An address on the way into a phi: its offset in the frame, the phi or select that it is, or None."""
-        base, terms, constant = self.pointer(v) if re.search(r"^(phi|select i1 \S+,) ptr |^getelementptr ", self.definitions.get(v, "")) else (None, *self.integer(v))
+        base, terms, constant = self.sum_of(v)
         if base in STACK:
             return None if terms else constant - FRAME
         found = self.of_rsp(terms, constant) if base in (None, "@ram") else None
@@ -248,8 +243,7 @@ class Addresses:
 
     def either(self, v):
         """Whether an address is one of the frame on some ways, and has nothing to do with it on others."""
-        terms = self.pointer(v)[1] if "getelementptr" in self.definitions.get(v, "") else self.integer(v)[0]
-        for term in terms:
+        for term in self.pointer(v)[1] if self.definitions[v].op == "getelementptr" else self.integer(v)[0]:
             ways = [way for way, _ in self.ways(term)]
             if any(isinstance(self.leads(way), int) for way in ways) and any(way.startswith("%") and not self.from_rsp(way) for way in ways):
                 return True
@@ -259,14 +253,13 @@ class Addresses:
     def writes(self):
         """[(offset in the frame, bytes, the value stored, or the offset that they are copied from)]"""
         out = []
-        for line in self.lines:
-            if m := re.match(r"\s+store (\S+) (\S+), ptr (%[\w.$-]+)", line):
-                if (at := self.slot(m[3])) is not None:
-                    out.append((at, WIDTH.get(m[1], 16), m[2]))
-            elif m := re.search(r"@llvm\.memcpy\.\S+\(ptr .*?(%[\w.$-]+), ptr .*?(%[\w.$-]+), i64 (\d+)", line):
-                to, source = self.slot(m[1]), self.slot(m[2])
+        for e in map(parse, self.lines):
+            if e.op == "store" and (at := self.slot(e.args[0])) is not None:
+                out.append((at, size_of(e.type), e.args[1]))
+            elif e.how.startswith("llvm.memcpy.") and e.args[2].isdigit():
+                to, source = map(self.slot, e.args[:2])
                 if to is not None and source is not None:
-                    out.append((to, int(m[3]), source))
+                    out.append((to, int(e.args[2]), source))
         return out
 
     def from_rsp(self, v):
@@ -285,12 +278,12 @@ class Addresses:
                     if at < v + 8 and v < at + size:
                         stack.append(value + v - at if isinstance(value, int) else value)
                 continue
-            e = self.definitions.get(v, "")
-            if m := re.match(r"load \S+, ptr (%[\w.$-]+)", e):
-                if (at := self.slot(m[1])) is not None:
+            e = self.definitions[v]
+            if e.op == "load":
+                if (at := self.slot(e.args[0])) is not None:
                     stack.append(at)
-            elif not e.startswith(("load", "alloca")) and " call i64 (...)" not in " " + e:
-                stack += re.findall(r"%[\w.$-]+", re.sub(r", %[\w.$-]+ \]", "]", e))
+            elif not e.variadic:
+                stack += e.uses
         return False
 
 
@@ -298,33 +291,28 @@ def unread(ir, name):
     """(the IR without what is written to variables that nothing reads, how many). LLVM leaves those
     whose address depends on a condition."""
     before, lines, after = split_function(ir, name)
-    definitions = dict(m.groups() for line in lines if (m := DEFINITION.match(line)))
-    into = {}  # {pointer: the variables that it may be to}
-    for v, e in definitions.items():
-        if e.startswith("alloca "):
-            into[v] = {v}
+    definitions = definitions_of(lines)
+    known = {v for v, e in definitions.items() if e.op == "alloca"}
+    into = {v: {v} for v in known}  # {pointer: the variables that it may be to}
+    # What hands addresses on, {pointer: those that it is one of, or computed from}
+    others = {v: e.args[e.op == "select" : 1 if e.op == "getelementptr" else None] for v, e in definitions.items() if e.type == "ptr" and e.op in ("getelementptr", "select", "phi")}
     read, changed = set(), True
-    while changed:  # through what hands an address on
+    while changed:
         changed = False
-        for v, e in definitions.items():
-            if re.match(r"(getelementptr |select i1 \S+, ptr |phi ptr )", e) and (to := set().union(*(into.get(p, set()) for p in re.findall(r"%[\w.$-]+", e)))) - into.get(v, set()):
+        for v, every in others.items():
+            if (to := set().union(*(into.get(p, set()) for p in every))) - into.get(v, set()):
                 into[v], changed = into.get(v, set()) | to, True
     stores = []
-    for n, line in enumerate(lines):
-        m = DEFINITION.match(line)
-        if m and (m[2].startswith("alloca ") or re.match(r"(getelementptr |select i1 \S+, ptr |phi ptr )", m[2])):
-            continue
-        store = re.match(r"\s+store \S+ (\S+), ptr (%[\w.$-]+)(?:, align \d+)?$", line)
-        if store and store[2] in into:
-            stores.append((n, into[store[2]]))
-            read |= into.get(store[1], set())
-            continue
-        read |= set().union(*(into.get(p, set()) for p in re.findall(r"%[\w.$-]+", line)))
+    for n, e in enumerate(map(parse, lines)):
+        if e.op == "store" and not e.flags and e.args[0] in into:
+            stores.append((n, e.args[0]))
+            read |= into.get(e.args[1], set())
+        elif e.name not in others:
+            read |= set().union(*(into.get(p, set()) for p in e.uses))
     # What a pointer leads to may be something else as well: only where all of it is known.
-    known = {v for v, e in definitions.items() if e.startswith("alloca ")}
-    while more := {v for v in into if v not in known and all(p in known for p in re.findall(r"(?:ptr |\[ )(%[\w.$-]+)", re.sub(r"select i1 \S+, ", "", definitions[v]))) and "@" not in definitions[v]}:
+    while more := {v for v in into if v not in known and all(p in known for p in others[v] if p.startswith("%")) and "@" not in definitions[v].text}:
         known |= more
-    gone = {n for n, to in stores if not to & read and re.search(r"ptr (%[\w.$-]+)", lines[n])[1] in known}
+    gone = {n for n, p in stores if p in known and not into[p] & read}
     return (before + "\n".join(l for n, l in enumerate(lines) if n not in gone) + "\n" + after, len(gone)) if gone else (ir, 0)
 
 
@@ -332,12 +320,12 @@ def with_arguments(ir, name):
     """The IR with the arguments on the stack where the caller has them, to run it."""
     before, lines, after = split_function(ir, name)
     offsets, at = set(), first_block(lines)
-    folded = re.compile(FOLDED.replace("(?:ram|arguments)", "arguments"))
-    lines = [re.sub(r"@arguments\b", "%arguments", folded.sub(lambda m: offsets.add(m[1]) or f"%arguments.{m[1]}", line)) for line in lines]
+    here = lambda m: offsets.add(m[2]) or f"%arguments.{m[2]}" if m[1] == "@arguments" else m[0]
+    lines = [re.sub(r"@arguments\b", "%arguments", FOLDED.sub(here, line)) for line in lines]
     if any("%arguments" in line for line in lines):
         lines[at:at] = [f"  %arguments.rsp = call i64 @at_entry.i64(i64 {RSP})", f"  %arguments.at = add i64 %arguments.rsp, {ARGUMENTS}", "  %arguments = getelementptr i8, ptr @ram, i64 %arguments.at",
                         *(f"  %arguments.{n} = getelementptr i8, ptr %arguments, i64 {n}" for n in sorted(offsets, key=int))]
-        before += "" if re.search(r"^@ram = ", ir, re.M) else "@ram = external global [0 x i8]\n"
+        before += "" if "\n@ram = " in f"\n{ir}" else "@ram = external global [0 x i8]\n"
     return "\n".join(line for line in before.splitlines() if not line.startswith("@arguments")) + "\n" + "\n".join(lines) + "\n" + after
 
 
@@ -345,15 +333,16 @@ def lowest(lines, addresses):
     """The lowest offset from rsp at the entry among the addresses that are more than a step to
     another address or to an access: stored, compared, given to calls, ..."""
     low = 0
-    for line in lines:
-        if not re.match(r"\s+%[\w.$-]+ = (add|sub|or disjoint|getelementptr) ", line):
-            for v in re.findall(r"(?:i64|\[|,) (%[\w.$-]+)", line.split(" = ", 1)[-1]):
-                if re.match(r"(add|sub|or disjoint) ", addresses.definitions.get(v, "")):
-                    found = addresses.of_rsp(*addresses.integer(v))
-                    low = min(low, *addresses.may_be(*found)) if found else low
-            for p in re.findall(r"ptr (?:nonnull |captures\(none\) )*(%[\w.$-]+)", line) if " call i64 (...) " in line else ():
-                base, terms, constant = addresses.pointer(p)
-                low = min(low, *addresses.may_be(terms, constant - FRAME)) if base in STACK else low
+    for e in map(parse, lines):
+        if e.op in ("add", "sub", "getelementptr") or e.op == "or" and e.flags:
+            continue
+        for v in e.uses:
+            if addresses.definitions[v].op in ("add", "sub", "or"):
+                found = addresses.of_rsp(*addresses.integer(v))
+                low = min(low, *addresses.may_be(*found)) if found else low
+        for p in (p for p, t in zip(e.args, e.types) if t == "ptr") if e.variadic else ():
+            base, terms, constant = addresses.pointer(p)
+            low = min(low, *addresses.may_be(terms, constant - FRAME)) if base in STACK else low
     return low
 
 
@@ -363,7 +352,7 @@ CHECK = "declare void @same_address(ptr captures(none), i64) nounwind willreturn
 def first_block(lines):
     """Where the first block's instructions start. LLVM may have made one of it and the next, and kept
     the other's name."""
-    return next(i for i, l in enumerate(lines) if re.match(r"[\w.$-]+:", l)) + 1
+    return next(i for i, l in enumerate(lines) if LABEL.match(l)) + 1
 
 
 def with_stack(out):
@@ -413,11 +402,11 @@ def watched(ir, name, rsp):
     """The addresses that something is loaded from or stored to and that are not understood."""
     lines = split_function(ir, name)[1]
     addresses, out = Addresses(lines, rsp), {}
-    for line in lines:
-        if m := re.search(r"(?:= load i\d+|^\s+store i\d+ [^,]+), ptr (%[\w.$-]+)", line):
-            base, terms, _ = addresses.pointer(m[1])
-            if base == "@ram" and terms and addresses.definitions.get(m[1], "").startswith("getelementptr") and addresses.of_rsp(terms, 0) is None:
-                out[m[1]] = None
+    for e in map(parse, lines):
+        if e.op in ("load", "store") and e.bits:
+            base, terms, _ = addresses.pointer(p := e.args[0])
+            if base == "@ram" and terms and addresses.definitions[p].op == "getelementptr" and addresses.of_rsp(terms, 0) is None:
+                out[p] = None
     return list(out)
 
 
@@ -438,24 +427,23 @@ def known(ir, name, facts, buffers=(), watch=(), pointed=()):
     out, tag, numbers = [], next(SERIAL), {key: number for number, key in enumerate(facts)}
     watch = {key: -1 - number for number, key in enumerate(watch) if key not in facts}
     for line in lines:
-        m = DEFINITION.match(line)
-        if m and facts.get(m[1]) is not None and m[2].startswith("getelementptr"):
-            out += [f"  %was{tag}.{m[1][1:]} = {m[2]}", f"  call void @same_address(ptr %was{tag}.{m[1][1:]}, i64 {numbers[m[1]]})",
-                    f"  {m[1]} = getelementptr i8, {place(facts[m[1]])}"]
+        e = parse(line)
+        v, was = e.name, f"%was{tag}.{e.name[1:]}"
+        if facts.get(v) is not None and e.op == "getelementptr":
+            out += [f"  {was} = {e.text}", f"  call void @same_address(ptr {was}, i64 {numbers[v]})", f"  {v} = getelementptr i8, {place(facts[v])}"]
             continue
-        if m and m[1] in watch:
-            out += [line, f"  call void @same_address(ptr {m[1]}, i64 {watch[m[1]]})"]
+        if v in watch:
+            out += [line, f"  call void @same_address(ptr {v}, i64 {watch[v]})"]
             continue
-        if m and " call i64 (...) " in line:
-            head, arguments, tail = re.match(r"(.*? @\"?[^\s\"(]+\"?\()(.*)(\).*)$", line).groups()
-            parts = arguments.split(", ") if arguments else []
-            for number, part in enumerate(parts):
-                key = f"{m[1]}#{number}"
+        if e.variadic:
+            head, given, tail = split_call(line)
+            for number, part in enumerate(given):
+                key = f"{v}#{number}"
                 if facts.get(key) is not None and part.startswith("i64 "):
-                    p = f"%was{tag}.{m[1][1:]}.{number}"
+                    p = f"{was}.{number}"
                     out += [f"  {p} = getelementptr i8, ptr @ram, {part}", f"  call void @same_address(ptr {p}, i64 {numbers[key]})", f"  {p}.f = getelementptr i8, {place(facts[key])}"]
-                    parts[number] = f"ptr captures(none) {p}.f"
-            line = head.replace(" tail call ", " call ") + ", ".join(parts) + tail
+                    given[number] = f"ptr captures(none) {p}.f"
+            line = head.replace(" tail call ", " call ") + ", ".join(given) + tail
         out.append(line)
     return before + CHECK + "\n" + "\n".join(with_stack(out)) + "\n" + after
 
@@ -466,21 +454,18 @@ def verdicts(ir, name, facts, watch=(), doubts=None):
     before, lines, after = split_function(ir, name)
     addresses, out, wrong, keys = Addresses(lines, "\0"), [], {}, list(facts)
     for line in lines:
-        m = re.search(r"call void @same_address\(ptr (?:\w+ |captures\(none\) )*(\S+), i64 (-?\d+)\)", line)
-        if m:
-            at = addresses.from_entry(m[1])
-            if int(m[2]) < 0:
-                if at is not None:
-                    doubts.late.setdefault(watch[-1 - int(m[2])], at)
-            elif at is None or at != facts[keys[int(m[2])]]:
-                key = keys[int(m[2])]
-                wrong[key] = at if wrong.get(key, at) == at else None
-        elif "call void @same_address(" not in line:  # the others are of an address that is a constant
+        e = parse(line)
+        if e.how != "same_address":
             out.append(line)
+        elif not e.args[0].startswith("getelementptr") and is_number(e.args[1]):  # the others are of an address that is a constant
+            at, number = addresses.from_entry(e.args[0]), int(e.args[1])
+            if number < 0:
+                if at is not None:
+                    doubts.late.setdefault(watch[-1 - number], at)
+            elif at is None or at != facts[keys[number]]:
+                key = keys[number]
+                wrong[key] = at if wrong.get(key, at) == at else None
     return before + "\n".join(out) + "\n" + after, wrong
-
-
-COPY = re.compile(r"(\s+(?:tail )?call void @llvm\.memcpy\.p0\.p0\.i64\()ptr .*?(%[\w.$-]+), ptr .*?(%[\w.$-]+), i64 (\d+), i1 false\)")
 
 
 def at_the_edge(lines, rsp):
@@ -488,21 +473,21 @@ def at_the_edge(lines, rsp):
     addresses, out = Addresses(lines, rsp), []
     edge = ARGUMENTS if addresses.varies else ABOVE
     for line in lines:
-        m, rest = COPY.match(line), []
-        size = int(m[4]) if m else 0
-        for p in (m[2], m[3]) if m else ():
+        e, rest = parse(line), []
+        copied = e.args[:2] if e.how == "llvm.memcpy.p0.p0.i64" and e.args[2].isdigit() else ()
+        size = int(e.args[2]) if copied else 0
+        for p in copied:
             if addresses.pointer(p)[0] == "@ram" and (at := addresses.slot(p)) is not None and at < edge < at + size:
                 rest.append(edge - at)
         for start, end in itertools.pairwise(sorted({0, *rest, size})) if rest else ():
             tag = f"%edge{next(SERIAL)}"
-            out += [f"  {tag}.{n} = getelementptr i8, ptr {p}, i64 {start}" for n, p in (("to", m[2]), ("from", m[3]))]
-            out.append(f"{m[1]}ptr align 1 {tag}.to, ptr align 1 {tag}.from, i64 {end - start}, i1 false)")
+            out += [f"  {tag}.{n} = getelementptr i8, ptr {p}, i64 {start}" for n, p in zip(("to", "from"), copied)]
+            out.append(f"{split_call(line)[0]}ptr align 1 {tag}.to, ptr align 1 {tag}.from, i64 {end - start}, i1 false)")
         if not rest:
             out.append(line)
     return out
 
 
-ACCESS = re.compile(r"\s+(?:(%[\w.$-]+) = load (<[^>]*>|\S+)|store (<[^>]*>|\S+) (\S+)), ptr (%[\w.$-]+)(?:, |$)")
 MOST_PLACES = 4
 
 
@@ -512,29 +497,29 @@ def by_place(lines, rsp):
     says that a load at one of these gets what was stored, or that both are in the same alloca."""
     addresses, out, changed = Addresses(lines, rsp), [], 0
     for line in lines:
-        m, places = ACCESS.match(line), ()
-        if m and "getelementptr" in addresses.definitions.get(m[5], ""):
-            base, terms, constant = addresses.pointer(m[5])
+        e, places = parse(line), ()
+        if e.op in ("load", "store") and not e.flags and addresses.definitions[e.args[0]].op == "getelementptr":
+            base, terms, constant = addresses.pointer(e.args[0])
             own = [t for t in terms if t in addresses.rsp] if base == "@ram" else []
             by = [t for t in terms if t not in own]
             if len(by) == 1 and (len(own) == 1 or base in STACK):
                 places = sorted({way for way, _ in addresses.ways(by[0])})
-        if not 1 < len(places) <= MOST_PLACES or not all(re.fullmatch(r"-?\d+", way) for way in places):
+        if not 1 < len(places) <= MOST_PLACES or not all(map(is_number, places)):
             out.append(line)
             continue
-        tag, t, value = f"%place{next(SERIAL)}", m[2] or m[3], None
+        tag, t, value = f"%place{next(SERIAL)}", e.type, None
         if own:
             out.append(f"  {tag}.rsp = getelementptr i8, ptr @ram, i64 {own[0]}")
         for n, way in enumerate(places):
             out += [f"  {tag}.{n} = getelementptr i8, ptr {f'{tag}.rsp' if own else base}, i64 {signed(constant + int(way))}",
                     f"  {tag}.{n}.is = icmp eq i64 {by[0]}, {way}", f"  {tag}.{n}.was = load {t}, ptr {tag}.{n}, align 1"]
-            if m[1]:
-                name = m[1] if n == len(places) - 1 else f"{tag}.{n}.of"
+            if e.op == "load":
+                name = e.name if n == len(places) - 1 else f"{tag}.{n}.of"
                 if value:
                     out.append(f"  {name} = select i1 {tag}.{n}.is, {t} {tag}.{n}.was, {t} {value}")
                 value = name if value else f"{tag}.{n}.was"
             else:
-                out += [f"  {tag}.{n}.now = select i1 {tag}.{n}.is, {t} {m[4]}, {t} {tag}.{n}.was", f"  store {t} {tag}.{n}.now, ptr {tag}.{n}, align 1"]
+                out += [f"  {tag}.{n}.now = select i1 {tag}.{n}.is, {t} {e.args[1]}, {t} {tag}.{n}.was", f"  store {t} {tag}.{n}.now, ptr {tag}.{n}, align 1"]
         changed += 1
     return out, changed
 
@@ -544,12 +529,11 @@ def relative(lines, rsp):
     and how often they went on, how many, whether some start among the arguments). The same for other
     addresses that something is relative to: `rsp + p - buffer`, for a p that goes through buffer."""
     addresses = Addresses(lines, rsp)
-    ways = {v: addresses.ways(v) for v, e in addresses.definitions.items() if e.startswith("phi ")}
+    ways = {v: addresses.ways(v) for v, e in addresses.definitions.items() if e.op == "phi"}
 
     def step(v):
         """(None, offset in the frame), or (phi, what is added to it), or None."""
-        pointer = re.search(r"^phi ptr |^getelementptr ", addresses.definitions.get(v, "")) or v.startswith("getelementptr")
-        base, terms, constant = addresses.pointer(v) if pointer else (None, *addresses.integer(v))
+        base, terms, constant = addresses.sum_of(v)
         if base in STACK:
             return None if terms else (None, constant - FRAME)
         if base in (None, "@ram") and (found := addresses.of_rsp(terms, constant)):
@@ -558,13 +542,18 @@ def relative(lines, rsp):
             return terms[0], signed(constant)
         return (base, signed(constant)) if base in ways and not terms else None
 
-    taken_off = {m[1] for e in addresses.definitions.values() if (m := re.match(r"sub (?:nuw |nsw )*i64 \S+, (%[\w.$-]+)$", e))}
+    def origin(v):
+        """(what a value is computed from by adding a constant, that constant)"""
+        base, terms, constant = addresses.sum_of(v)
+        return terms[0] if terms else base, signed(constant)
+
+    taken_off = {e.args[1] for e in addresses.definitions.values() if e.op == "sub" and e.bits == 64}
 
     def other(v):
         """(what a phi of one way into a loop starts from, that way's constant, [step]), or None."""
         entry, found = [], []
         for way, _ in ways[v]:
-            base, terms, constant = addresses.pointer(way) if ways_pointer(v) else (None, *addresses.integer(way))
+            base, terms, constant = addresses.sum_of(way)
             if base == "@ram" or base is None:
                 base = terms[0] if len(terms) == 1 else None
             elif terms:
@@ -573,9 +562,6 @@ def relative(lines, rsp):
                 return None
             (found if base == v else entry).append((base, signed(constant)))
         return (*entry[0], [n for _, n in found]) if len(entry) == 1 and found and entry[0][0] in taken_off and all(n for _, n in found) else None
-
-    def ways_pointer(v):
-        return addresses.definitions[v].startswith("phi ptr")
 
     steps = {v: [step(way) for way, _ in every] for v, every in ways.items()}
     fine = {v for v, every in steps.items() if None not in every}
@@ -597,42 +583,39 @@ def relative(lines, rsp):
         if v not in starts and rsp and any(rsp in line for line in lines) and (found := other(v)):
             bases[v], first, by = found
             starts[v] = first, math.gcd(*by)
-            steps[v] = [(None, first) if to[0] == bases[v] else (v, to[1]) for to in (step_of(addresses, way, ways_pointer(v)) for way, _ in ways[v])]
+            steps[v] = [(None, first) if to[0] == bases[v] else (v, to[1]) for to in (origin(way) for way, _ in ways[v])]
             groups.append({v})
     out, after, tag = [], [], next(SERIAL)
     for line in lines:
-        if after and " = phi " not in line and line.startswith("  "):
+        e = parse(line)
+        if after and e and e.op != "phi":
             out += after
             after = []
-        m = DEFINITION.match(line)
-        if not m or m[1] not in starts:
+        if e.name not in starts:
             out.append(line)
             continue
-        (first, unit), v, late, values = starts[m[1]], m[1][1:], [], []
-        for number, ((to, n), (_, block)) in enumerate(zip(steps[m[1]], ways[m[1]])):
-            values.append(f"[ {(n - first) // unit if not to else f'%step{tag}.{to[1:]}.{n // unit}' if n else f'%times{tag}.{to[1:]}'}, %{block} ]")
-        for n in {n for group in groups if m[1] in group for u in group for to, n in steps[u] if to == m[1] and n}:
+        (first, unit), v, late, values = starts[e.name], e.name[1:], [], []
+        for (to, n), (_, block) in zip(steps[e.name], ways[e.name]):
+            values.append((str((n - first) // unit) if not to else f"%step{tag}.{to[1:]}.{n // unit}" if n else f"%times{tag}.{to[1:]}", block))
+        for n in {n for group in groups if e.name in group for u in group for to, n in steps[u] if to == e.name and n}:
             late.append(f"  %step{tag}.{v}.{n // unit} = add i64 %times{tag}.{v}, {n // unit}")
-        base = f"call i64 {rsp}" if m[1] in stack else f"add i64 {bases[m[1]]}, 0" if not pointers(addresses, bases[m[1]]) else f"ptrtoint ptr {bases[m[1]]} to i64"
+        base = f"call i64 {rsp}" if e.name in stack else f"add i64 {bases[e.name]}, 0"
         late += [f"  %start{tag}.{v}.rsp = {base}", f"  %start{tag}.{v} = add i64 %start{tag}.{v}.rsp, {first}", f"  %by{tag}.{v} = mul i64 %times{tag}.{v}, {unit}"]
-        if m[2].startswith("phi ptr"):
-            late += [f"  %start{tag}.{v}.p = getelementptr i8, ptr @ram, i64 %start{tag}.{v}", f"  {m[1]} = getelementptr i8, ptr %start{tag}.{v}.p, i64 %by{tag}.{v}"]
+        if e.type == "ptr":
+            late += [f"  %start{tag}.{v}.p = getelementptr i8, ptr @ram, i64 %start{tag}.{v}", f"  {e.name} = getelementptr i8, ptr %start{tag}.{v}.p, i64 %by{tag}.{v}"]
         else:
-            late.append(f"  {m[1]} = add i64 %start{tag}.{v}, %by{tag}.{v}")
-        out.append(f"  %times{tag}.{v} = phi i64 " + ", ".join(values))
+            late.append(f"  {e.name} = add i64 %start{tag}.{v}, %by{tag}.{v}")
+        out.append(merge(f"%times{tag}.{v}", "i64", values))
         after += late
     return out, len(starts), any(first >= ARGUMENTS for first, _ in stack.values())
 
 
-def step_of(addresses, way, pointer):
-    """(what a value is computed from by adding a constant, that constant)"""
-    base, terms, constant = addresses.pointer(way) if pointer else (None, *addresses.integer(way))
-    return (terms[0] if terms else base), signed(constant)
-
-
-def pointers(addresses, v):
-    """Whether a value is a pointer."""
-    return bool(re.match(r"getelementptr |phi ptr|load ptr|inttoptr|select i1 \S+, ptr", addresses.definitions.get(v, "")))
+def added(p, terms, name, out):
+    """The pointer with integers added to it, each in a line of its own that out gets."""
+    for number, term in enumerate(terms):
+        out.append(f"  {name}.{number} = getelementptr i8, ptr {p}, i64 {term}")
+        p = f"{name}.{number}"
+    return p
 
 
 def to_frame(ir, name, rsp, doubts=None):
@@ -647,95 +630,84 @@ def to_frame(ir, name, rsp, doubts=None):
     addresses, out, tag = Addresses(lines, rsp), [], next(SERIAL)
     addresses.varies |= varies
     low = lowest(lines, addresses)
-    used = {p for line in lines if " getelementptr " not in line for p in re.findall(r"ptr [^,()]*(%[\w.$-]+)", line)}
+    used = {p for e in map(parse, lines) if e.op != "getelementptr" for p in e.uses}
     chosen, moved = {}, {}  # accesses at an address that a phi chose; phis of pointers
     for v, e in addresses.definitions.items():
-        if e.startswith("getelementptr") and (found := addresses.chosen(v, low)):
+        if e.type != "ptr":
+            continue
+        if e.op == "getelementptr" and (found := addresses.chosen(v, low)):
             chosen[v] = found
-        elif re.match(r"(phi|select i1 \S+,) ptr ", e) and (found := addresses.merged(v)) and any(addresses.pointer(way)[0] == "@ram" for node in found[1] for way, _ in addresses.ways(node)):
+        elif e.op in ("phi", "select") and (found := addresses.merged(v)) and any(addresses.pointer(way)[0] == "@ram" for node in found[1] for way, _ in addresses.ways(node)):
             if len(homes := {(home, to + FRAME - at) for to in found[0] for home, at in [addresses.home(to, low)]}) == 1:
                 moved[v] = homes.pop()
     offsets = {node for v in [*(c[2] for c in chosen.values()), *moved] for node in addresses.merged(v)[1]}
     way = lambda v: to + FRAME if isinstance(to := addresses.leads(v), int) else f"%off{tag}.{to[1:]}"
     after_phis = []
     for line in lines:
-        if after_phis and " = phi " not in line and line.startswith("  "):
+        e = parse(line)
+        if after_phis and e and e.op != "phi":
             out += after_phis
             after_phis = []
-        m = DEFINITION.match(line)
-        if m and m[1] in offsets:
-            ways, condition = addresses.ways(m[1]), re.match(r"select (i1 \S+),", m[2])
-            if m[1] not in moved:
+        v = e.name
+        if v in offsets:
+            ways, off = addresses.ways(v), f"%off{tag}.{v[1:]}"
+            if v not in moved:
                 out.append(line)
-            if condition:
-                out.append(f"  %off{tag}.{m[1][1:]} = select {condition[1]}, i64 {way(ways[0][0])}, i64 {way(ways[1][0])}")
+            if e.op == "select":
+                out.append(f"  {off} = select i1 {e.args[0]}, i64 {way(ways[0][0])}, i64 {way(ways[1][0])}")
             else:
-                out.append(f"  %off{tag}.{m[1][1:]} = phi i64 " + ", ".join(f"[ {way(w)}, %{b} ]" for w, b in ways))
-            if m[1] in moved:
-                (out if condition else after_phis).append(f"  {m[1]}.from = getelementptr i8, ptr {moved[m[1]][0]}, i64 {-moved[m[1]][1]}\n  {m[1]} = getelementptr i8, ptr {m[1]}.from, i64 %off{tag}.{m[1][1:]}")
+                out.append(merge(off, "i64", [(way(w), b) for w, b in ways]))
+            if v in moved:
+                (out if e.op == "select" else after_phis).append(f"  {v}.from = getelementptr i8, ptr {moved[v][0]}, i64 {-moved[v][1]}\n  {v} = getelementptr i8, ptr {v}.from, i64 {off}")
                 changed += 1
             continue
-        if m and m[1] in chosen:
-            constant, terms, by, p = chosen[m[1]]
-            doubts.of_frame(m[1], None)
-            for number, term in enumerate((*terms, f"%off{tag}.{by[1:]}")):
-                out.append(f"  %x{tag}.{m[1][1:]}.{number} = getelementptr i8, ptr {p}, i64 {term}")
-                p = f"%x{tag}.{m[1][1:]}.{number}"
-            out.append(f"  {m[1]} = getelementptr i8, ptr {p}, i64 {constant}")
+        if v in chosen:
+            constant, terms, by, p = chosen[v]
+            doubts.of_frame(v, None)
+            p = added(p, (*terms, f"%off{tag}.{by[1:]}"), f"%x{tag}.{v[1:]}", out)
+            out.append(f"  {v} = getelementptr i8, ptr {p}, i64 {constant}")
             changed += 1
             continue
-        if (access := re.search(r"(?:= load \S+|store \S+ \S+), ptr (%[\w.$-]+)", line)):
-            base, terms, constant = addresses.pointer(access[1])
-            if base not in STACK and access[1] not in chosen and base not in moved and not addresses.of_rsp(terms, constant) and addresses.from_rsp(access[1]):
-                doubts.open.add(access[1])
-                if first_name(access[1]) in doubts.facts or addresses.either(access[1]):
+        if e.op in ("load", "store"):
+            base, terms, constant = addresses.pointer(p := e.args[0])
+            if base not in STACK and p not in chosen and base not in moved and not addresses.of_rsp(terms, constant) and addresses.from_rsp(p):
+                doubts.open.add(p)
+                if first_name(p) in doubts.facts or addresses.either(p):
                     out.append(MARK)
-        if m and m[2].startswith("getelementptr"):
-            base, terms, constant = addresses.pointer(m[1])
+        if e.op == "getelementptr":
+            base, terms, constant = addresses.pointer(v)
             found = addresses.of_rsp(terms, constant) if base == "@ram" else None
             if base in STACK:  # each from its whole address: a step on the way to it may be below low
                 found = terms, constant - FRAME
-            if not found and base == "@ram" and not re.match(r"%(was|\d+$)", m[1]):
-                doubts.elsewhere(m[1])
+            if not found and base == "@ram" and not v.startswith("%was") and not v[1:].isdigit():
+                doubts.elsewhere(v)
             if found:
-                doubts.of_frame(m[1], None if found[0] else found[1])
+                doubts.of_frame(v, None if found[0] else found[1])
                 home, at = addresses.home(found[1], low, found[0])
-                p = home
-                for number, term in enumerate(found[0]):
-                    out.append(f"  %x{tag}.{m[1][1:]}.{number} = getelementptr i8, ptr {p}, i64 {term}")
-                    p = f"%x{tag}.{m[1][1:]}.{number}"
-                line = f"  {m[1]} = getelementptr i8, ptr {p}, i64 {at}"
-                changed += base == "@ram" or m[1] in used and addresses.allocated(m[1]) != home
-            elif base == "@ram" and addresses.by_way_of_frame(m[1]):
-                p = "@ram"  # of the caller's frame, as arguments on the stack are, and not past the end of %frame
-                for number, term in enumerate(terms):
-                    out.append(f"  %x{tag}.{m[1][1:]}.{number} = getelementptr i8, ptr {p}, i64 {term}")
-                    p = f"%x{tag}.{m[1][1:]}.{number}"
-                line = f"  {m[1]} = getelementptr i8, ptr {p}, i64 {signed(constant)}"
-        elif " call i64 (...) " in line:
-            head, arguments, tail = re.match(r"(.*? @\"?[^\s\"(]+\"?\()(.*)(\).*)$", line).groups()
-            parts = arguments.split(", ") if arguments else []
-            for number, part in enumerate(parts):
-                t, *_, v = part.split()
-                key = f"{m[1]}#{number}" if m else ""
-                found = addresses.of_rsp(*addresses.integer(v)) if t == "i64" else None
+                line = f"  {v} = getelementptr i8, ptr {added(home, found[0], f'%x{tag}.{v[1:]}', out)}, i64 {at}"
+                changed += base == "@ram" or v in used and addresses.allocated(v) != home
+            elif base == "@ram" and addresses.by_way_of_frame(v):
+                # of the caller's frame, as arguments on the stack are, and not past the end of %frame
+                line = f"  {v} = getelementptr i8, ptr {added('@ram', terms, f'%x{tag}.{v[1:]}', out)}, i64 {signed(constant)}"
+        elif e.variadic:
+            head, given, tail = split_call(line)
+            for number, (t, a) in enumerate(zip(e.types, e.args)):
+                key = f"{v}#{number}" if v else ""
+                found = addresses.of_rsp(*addresses.integer(a)) if t == "i64" else None
                 if found:
                     doubts.of_frame(key, None if found[0] else found[1])
-                    pointer, (base, at) = f"%arg{tag}.{len(out)}.{number}", addresses.home(found[1], -FRAME, found[0])
-                    for k, term in enumerate(found[0]):
-                        out.append(f"  {pointer}.{k} = getelementptr i8, ptr {base}, i64 {term}")
-                        base = f"{pointer}.{k}"
-                    out.append(f"  {pointer} = getelementptr i8, ptr {base}, i64 {at}")
-                    parts[number] = f"ptr captures(none) {pointer}"
+                    pointer, (home, at) = f"%arg{tag}.{len(out)}.{number}", addresses.home(found[1], -FRAME, found[0])
+                    out.append(f"  {pointer} = getelementptr i8, ptr {added(home, found[0], pointer, out)}, i64 {at}")
+                    given[number] = f"ptr captures(none) {pointer}"
                     changed += 1
-                elif t == "i64" and not re.fullmatch(r"-?\d+", v):
+                elif t == "i64" and not is_number(a):
                     doubts.elsewhere(key)
-                    if addresses.from_rsp(v):
+                    if addresses.from_rsp(a):
                         doubts.open.add(key)
-                        if first_name(key) in doubts.facts or addresses.either(v):
+                        if first_name(key) in doubts.facts or addresses.either(a):
                             out.append(MARK)
             # A tail call promises not to use the locals of the caller, which the stack was none of.
-            line = head.replace(" tail call ", " call ") + ", ".join(parts) + tail
+            line = head.replace(" tail call ", " call ") + ", ".join(given) + tail
         out.append(line)
     return (before + "\n".join(with_stack(out)) + "\n" + after, changed) if changed else (ir, 0)
 
@@ -745,22 +717,21 @@ def reloads(ir, name, rsp):
     of their loads, how many). An access at an index that varies is taken to stay in its buffer."""
     before, lines, after = split_function(ir, name)
     addresses, stored, out, changed = Addresses(lines, rsp), {}, [], 0
-    for line in lines:
-        m = re.search(r"store (\S+) (\S+), ptr (%[\w.$-]+)", line)
-        if m:
-            base, terms, offset = addresses.pointer(m[3])
+    for e in map(parse, lines):
+        if e.op == "store":
+            base, terms, offset = addresses.pointer(e.args[0])
             if base in STACK and not terms:
-                found = addresses.of_rsp(*addresses.integer(m[2])) if m[1] == "i64" else None
-                stored.setdefault(offset, set()).add((WIDTH.get(m[1], 16), found[1] if found and not found[0] else None))
+                found = addresses.of_rsp(*addresses.integer(e.args[1])) if e.type == "i64" else None
+                stored.setdefault(offset, set()).add((size_of(e.type), found[1] if found and not found[0] else None))
     entry = next(iter(addresses.rsp), None)
     for line in lines:
-        m = re.match(r"\s+(%\S+) = load i64, ptr (%[\w.$-]+)", line)
-        if m:
-            base, terms, offset = addresses.pointer(m[2])
+        e = parse(line)
+        if e.op == "load" and e.type == "i64":
+            base, terms, offset = addresses.pointer(e.args[0])
             if base in STACK and not terms:
                 values = {(at - offset, *v) for at, vs in stored.items() for v in vs if at < offset + 8 and offset < at + v[0]}
                 if len(values) == 1 and (value := values.pop())[:2] == (0, 8) and value[2] is not None:
-                    line = f"  {m[1]} = add i64 {entry}, {value[2]}"
+                    line = f"  {e.name} = add i64 {entry}, {value[2]}"
                     changed += 1
         out.append(line)
     return before + "\n".join(out) + "\n" + after, changed
@@ -782,29 +753,27 @@ def saved_at(ir, name, rsp):
 
     def loaded_from(v, seen=frozenset()):
         """The slots that a value comes from, by any way."""
-        if m := re.match(r"load (?:i64|i128), ptr (%[\w.$-]+)", addresses.definitions.get(v, "")):
-            return {addresses.slot(m[1])}
+        if (e := addresses.definitions[v]).op == "load" and e.type in ("i64", "i128"):
+            return {addresses.slot(e.args[0])}
         return set().union(*(loaded_from(way, seen | {v}) for way, _ in addresses.ways(v))) if v not in seen else set()
 
     def with_rsp(e):
         """Whether something is xored with an address of the stack, which no source does."""
-        m = re.match(r"xor i64 (%[\w.$-]+), (%[\w.$-]+)$", e)
-        return m is not None and (addresses.of_rsp(*addresses.integer(m[1])) is None) != (addresses.of_rsp(*addresses.integer(m[2])) is None)
+        return e.op == "xor" and e.type == "i64" and e.args[1].startswith("%") and len({addresses.of_rsp(*addresses.integer(v)) is None for v in e.args}) == 2
 
-    for line in lines:
-        if m := re.match(r"\s+store (\S+) (\S+), ptr (%[\w.$-]+)", line):
-            e = addresses.definitions.get(m[2], "")
-            register = re.search(r"@at_entry\.\w+\(i64 (\d+)\)", e)
-            stored.append((addresses.slot(m[3]), WIDTH.get(m[1], 16), COOKIE if with_rsp(e) else int(register[1]) if register else None))
-        elif (m := re.search(r"@(?:llvm\.)?mem[^(]*\((?:ptr|i64) [^%]*(%[\w.$-]+), .*?i64 (\d+)", line)) and "@uninitialized" not in line:
-            stored.append((addresses.slot(m[1]), int(m[2]), None))
-        elif f" @{GIVES_BACK}(" in line:
-            back |= {(at, int(register)) for register, v in re.findall(r"i64 (\d+), \w+ (%[\w.$-]+)", line) for at in loaded_from(v)}
+    for e in map(parse, lines):
+        if e.op == "store":
+            of = addresses.definitions[e.args[1]]
+            register = int(of.args[0]) if of.how.startswith("at_entry.") else None
+            stored.append((addresses.slot(e.args[0]), size_of(e.type) or 16, COOKIE if with_rsp(of) else register))
+        elif e.how.removeprefix("llvm.").startswith(COPIES) and len(e.args) > 2 and e.args[2].isdigit() and "@uninitialized" not in e.text:
+            stored.append((addresses.slot(e.args[0]), int(e.args[2]), None))
+        elif e.how == GIVES_BACK:
+            back |= {(at, int(register)) for register, v in zip(e.args[::2], e.args[1::2]) for at in loaded_from(v)}
     cookies = {at for at, _, what in stored if what == COOKIE}
     for v, e in addresses.definitions.items():
-        if (m := re.match(r"load i64, ptr (%[\w.$-]+)", e)) and addresses.slot(m[1]) in cookies and not all(
-                with_rsp(line.split(" = ", 1)[-1]) for line in lines if re.search(rf"{re.escape(v)}(?![\w.$-])", line.split(" = ", 1)[-1])):
-            cookies.discard(addresses.slot(m[1]))
+        if e.op == "load" and e.type == "i64" and (at := addresses.slot(e.args[0])) in cookies and not all(with_rsp(user) for user in map(parse, lines) if v in user.uses):
+            cookies.discard(at)
     out = []
     for at, what in back | {(at, COOKIE) for at in cookies}:
         if at is not None and -FRAME <= at < 0:
@@ -823,8 +792,8 @@ Saved = collections.namedtuple("Saved", "line given")  # an address of the frame
 
 def uses_of_frame(lines, addresses):
     """({block: its Stored, Loaded and Called, in order}, {block: those that go to it}), with offsets from rsp at the entry."""
-    uses, before, block, frame = {}, collections.defaultdict(list), None, None
-    kept = {f"i64 {number}" for register, number in KEPT.items() if register != "rsp"}
+    blocks, uses, frame = Blocks(lines), {}, None
+    kept = {str(KEPT[register]) for register in KEPT if register != "rsp"}
 
     def add(what, n, p, size, *value):
         """Notes an access of the frame. size: None if it is not constant."""
@@ -835,43 +804,40 @@ def uses_of_frame(lines, addresses):
             uses[block].append(what(n, at, at + size if known else 0, known, *value if known or not value else (None,)))
         return at is not None
 
-    for n, line in enumerate(lines):
-        if m := re.match(r"([\w.$-]+):", line):
-            block, uses[m[1]] = m[1], []
-        elif block is None:
-            continue
-        elif m := re.search(r"@(?:llvm\.)?mem(set|cpy|move)[^(]*\((?:ptr|i64) ([^,]*), (?:ptr|i64|i8|i32) ([^,]*), i64 ([^,)]+)", line):
-            to, source, size = m[2].split()[-1], m[3].split()[-1], int(m[4]) if m[4].isdigit() else None
-            if m[1] != "set":
-                add(Loaded, n, source, size)
-            add(Stored, n, to, size, b"" if "@uninitialized" in line else bytes([int(source) & 0xFF]) * (size or 0) if m[1] == "set" and re.fullmatch(r"-?\d+", source) else None)
-        elif f" @{FRAME_AT}(" in line:
-            found = addresses.of_rsp(*addresses.integer(re.search(r"\(i64 (\S+)\)", line)[1]))
-            frame = found[1] if found and not found[0] else None
-        elif " call i64 (...) " in line:
-            given = [v for v in re.findall(r"i64 (%[\w.$-]+)", line.split("(...)", 1)[1])]
-            found = [addresses.of_rsp(*addresses.integer(v)) for arg in given for v in (arg, *(way for way, _ in addresses.ways(arg)))]
-            found += [(terms, at - FRAME) for base, terms, at in map(addresses.pointer, re.findall(r"ptr [^%,]*(%[\w.$-]+)", line)) if base in STACK]
-            uses[block].append(Called(n, frame, {at for place in filter(None, found) for at in addresses.may_be(*place) if at < 0}))
-            frame = None
-        # Not one to a constant address, as of a global. An address of the frame that is stored there tells the same as others, but
-        # with a local that starts before it, a function that also has pointers into it by way of phis was read wrong.
-        elif m := re.match(r"\s+store (\S+|<[^>]*>) (\S+), ptr (\S+?)(?:,|$)", line):
-            size, zero = WIDTH.get(m[1], 16), m[2] in ("zeroinitializer", "null")
-            value = (0 if zero else int(m[2]) % 256**size).to_bytes(size, "little") if zero or re.fullmatch(r"-?\d+", m[2]) else None
-            register = re.search(r"@at_entry\.\w+\((i64 \d+)\)", addresses.definitions.get(m[2], ""))
-            if not add(Stored, n, m[3], size, SAVED if register and register[1] in kept else value):
-                found = addresses.of_rsp(*addresses.integer(m[2])) if m[1] == "i64" else None
-                uses[block] += [Saved(n, {found[1]})] if found and not found[0] and found[1] < 0 else []
-        elif m := re.match(r"\s+%\S+ = load (\S+|<[^>]*>), ptr (\S+?)(?:,|$)", line):
-            add(Loaded, n, m[2], WIDTH.get(m[1], 16))
-        elif " call " in line and "@at_entry" not in line:
-            for p in re.findall(r"ptr [^%,]*(%[\w.$-]+)", line):
-                add(Loaded, n, p, None)
-        if re.match(r"\s+(br|switch|\]|i\d+ -?\d+, label)", line):
-            for to in re.findall(r"label %([\w.$-]+)", line):
-                before[to].append(block)
-    return uses, before
+    for block, code in blocks.code.items():
+        uses[block] = []
+        for n, e in enumerate(code):
+            # With a constant address, as of a global, one is taken as any other call that gets the pointers.
+            if e.how.removeprefix("llvm.").startswith(COPIES) and len(e.args) > 2 and not any(p.startswith("getelementptr") for p in e.args[:2]):
+                (to, source, size), fills = e.args[:3], "memset" in e.how
+                size = int(size) if size.isdigit() else None
+                if not fills:
+                    add(Loaded, n, source, size)
+                add(Stored, n, to, size, b"" if source == "@uninitialized" else bytes([int(source) & 0xFF]) * (size or 0) if fills and is_number(source) else None)
+            elif e.how == FRAME_AT:
+                found = addresses.of_rsp(*addresses.integer(e.args[0]))
+                frame = found[1] if found and not found[0] else None
+            elif e.variadic:
+                found = [addresses.of_rsp(*addresses.integer(v)) for arg, t in zip(e.args, e.types) if t == "i64" for v in (arg, *(way for way, _ in addresses.ways(arg)))]
+                found += [(terms, at - FRAME) for base, terms, at in (addresses.pointer(p) for p, t in zip(e.args, e.types) if t == "ptr") if base in STACK]
+                uses[block].append(Called(n, frame, {at for place in filter(None, found) for at in addresses.may_be(*place) if at < 0}))
+                frame = None
+            # Not one to a constant address, as of a global. An address of the frame that is stored there tells the same as others, but
+            # with a local that starts before it, a function that also has pointers into it by way of phis was read wrong.
+            elif e.op == "store" and not e.args[0].startswith("getelementptr"):
+                p, v = e.args
+                size, of = size_of(e.type) or 16, addresses.definitions[v]
+                v = "0" if v in ("zeroinitializer", "null") else v
+                value = (int(v) % 256**size).to_bytes(size, "little") if is_number(v) else None
+                if not add(Stored, n, p, size, SAVED if of.how.startswith("at_entry.") and of.args[0] in kept else value):
+                    found = addresses.of_rsp(*addresses.integer(v)) if e.type == "i64" else None
+                    uses[block] += [Saved(n, {found[1]})] if found and not found[0] and found[1] < 0 else []
+            elif e.op == "load":
+                add(Loaded, n, e.args[0], size_of(e.type) or 16)
+            elif e.op == "call" and not e.how.startswith("at_entry."):
+                for p in (p for p, t in zip(e.args, e.types) if t == "ptr"):
+                    add(Loaded, n, p, None)
+    return uses, blocks.before
 
 
 def asked(lines, addresses, own=()):
@@ -973,24 +939,23 @@ def split(ir, name, rsp, last=True, saved=(), used=()):
     addresses = Addresses(lines, "\0")
     given, least, filled, whole, unsure, varying = {}, {}, set(), set(), set(), []  # unsure: those that a callee gets of which it is not known how much it takes
     for line in lines:
-        m = re.search(r" call i64 \(\.\.\.\) @\"?([^\s\"(]+)\"?\((.*)\)", line)
-        if not m:
+        e = parse(line)
+        if not e.variadic:
             continue
-        parts = m[2].split(", ") if m[2] else []
-        alone = sum(part.startswith("ptr") and addresses.pointer(part.split()[-1])[0] == "%frame" for part in parts) == 1
-        for number, part in enumerate(parts):
-            base, terms, offset = addresses.pointer(part.split()[-1])
-            if part.startswith("ptr") and base == "%frame" and not terms and 0 <= offset < FRAME + ABOVE:
-                size = prototypes.BEHIND.get((m[1], number), 0)  # 0: not known
-                if m[1] in ("memset", "memcpy", "memmove") and parts[2].split()[-1].isdigit():
-                    size = int(parts[2].split()[-1])
+        places = [addresses.pointer(p) if t == "ptr" else (None, (), 0) for p, t in zip(e.args, e.types)]
+        alone = sum(base == "%frame" for base, _, _ in places) == 1
+        for number, (base, terms, offset) in enumerate(places):
+            if base == "%frame" and not terms and 0 <= offset < FRAME + ABOVE:
+                size = prototypes.BEHIND.get((e.how, number), 0)  # 0: not known
+                if e.how in COPIES and e.args[2].isdigit():
+                    size = int(e.args[2])
                 given[offset] = max(given.get(offset, 0), size)
                 unsure |= set() if size else {offset}
-                if alone and re.match(r"sub_[0-9a-f]+$", m[1]) and number + 1 < len(parts) and re.match(r"i(32|64) ", parts[number + 1]):  # most likely its size; of several, it may be what to put into another
-                    behind = addresses.integer(parts[number + 1].split()[-1])[1]
+                if alone and re.match(r"sub_[0-9a-f]+$", e.how) and e.types[number + 1 : number + 2] in (("i32",), ("i64",)):  # most likely its size; of several, it may be what to put into another
+                    behind = addresses.integer(e.args[number + 1])[1]
                     least[offset] = max(least.get(offset, 0), behind if behind <= MOST_BEHIND else 0)
-                (filled if m[1] in ("memset", "memcpy", "memmove") else whole).add(offset)
-            elif part.startswith("ptr") and base == "%frame" and terms:
+                (filled if e.how in COPIES else whole).add(offset)
+            elif base == "%frame" and terms:
                 varying.append({at for at in addresses.may_be(terms, offset) if 0 <= at < FRAME + ABOVE})
     for places in filter(None, varying):  # one local has all that a callee may get; with an index, only where it has to be told from others
         if len(places) > 1 or places & {at + FRAME for calls, *_ in used for at in calls}:
@@ -1019,7 +984,7 @@ def split(ir, name, rsp, last=True, saved=(), used=()):
             least[min(start, first)] = max(least.get(min(start, first), 0), end - min(start, first))
             kept |= {start} - calls
     parts = {start for start in filled - whole}
-    found = [addresses.pointer(m[1]) for line in lines if (m := DEFINITION.match(line)) and m[2].startswith("getelementptr")]
+    found = [addresses.pointer(v) for v, e in addresses.definitions.items() if e.op == "getelementptr"]
     indexed = {offset for base, terms, offset in found if base == "%frame" and terms}
     buffers, starts = [], sorted({*(set(given) - parts), *(start for _, start, _ in addresses.buffers), *saved, FRAME})
     for number, (start, size) in enumerate(sorted(given.items())):
@@ -1053,31 +1018,27 @@ def split(ir, name, rsp, last=True, saved=(), used=()):
             if out and "@touches_locals(" in out[-1]:
                 continue  # one is enough
             out += [f"  call void @touches_locals(ptr %local_{FRAME - b[0]:x})" for b in buffers]
-        m = re.match(rf"(\s+store i64 )(%[\w.$-]+)(, ptr (%[\w.$-]+|{FOLDED.replace('(-', '(?:-')}).*)", line)
-        if m and (found := whole_addresses.of_rsp(*whole_addresses.integer(m[2]))) and not found[0]:
+        e = parse(line)
+        if e.op == "store" and e.type == "i64" and e.args[1].startswith("%") and (found := whole_addresses.of_rsp(*whole_addresses.integer(e.args[1]))) and not found[0]:
             at = FRAME + found[1]
             home = next((b for b in buffers if last and b[0] <= at < b[1]), None)
-            base, terms, offset = addresses.pointer(m[4])
+            base, terms, offset = addresses.pointer(e.args[0])
             if home and (base == "@ram" and not whole_addresses.of_rsp(terms, offset) or base == "%frame" and any(start <= offset < end for start, end in [*buffers, *out_of_frame])):
                 p = f"%q{tag}.{len(out)}"
                 out += [f"  {p}.p = getelementptr i8, ptr %local_{FRAME - home[0]:x}, i64 {at - home[0]}", f"  {p} = ptrtoint ptr {p}.p to i64"]
-                line = f"{m[1]}{p}{m[3]}"
-        m = DEFINITION.match(line)
-        for v, at in ways.get(m[1], {}).items() if m else ():
+                line = renamed(line, {e.args[1]: p})
+        for v, at in ways.get(e.name, {}).items():
             if home := next((b for b in buffers if b[0] <= FRAME + at < b[1]), None):
                 p = f"%w{tag}.{len(first)}"
                 first += [f"  {p}.p = getelementptr i8, ptr %local_{FRAME - home[0]:x}, i64 {FRAME + at - home[0]}", f"  {p} = ptrtoint ptr {p}.p to i64"]
-                line = line.replace(f"[ {v}, ", f"[ {p}, ") if m[2].startswith("phi") else re.sub(rf", i64 {re.escape(v)}(?=,|$)", f", i64 {p}", line)
-        if m and m[2].startswith("getelementptr"):
-            base, terms, offset = addresses.pointer(m[1])
+                line = renamed(line, {v: p})
+        if e.op == "getelementptr":
+            base, terms, offset = addresses.pointer(e.name)
             places = addresses.may_be(terms, offset) if base == "%frame" else ()
             home = next((b for b in buffers if places and all(b[0] <= at < b[1] for at in places)), None)
             if home:
-                p = f"%local_{FRAME - home[0]:x}"
-                for number, term in enumerate(terms):
-                    out.append(f"  %y{tag}.{m[1][1:]}.{number} = getelementptr i8, ptr {p}, i64 {term}")
-                    p = f"%y{tag}.{m[1][1:]}.{number}"
-                line = f"  {m[1]} = getelementptr i8, ptr {p}, i64 {offset - home[0]}"
+                p = added(f"%local_{FRAME - home[0]:x}", terms, f"%y{tag}.{e.name[1:]}", out)
+                line = f"  {e.name} = getelementptr i8, ptr {p}, i64 {offset - home[0]}"
         out.append(line)
     at = first_block(out)
     first = [f"  {v} = getelementptr i8, ptr %local_{FRAME - home:x}, i64 {offset}" for v, (home, offset) in inside.items()] + first
@@ -1089,13 +1050,13 @@ def split(ir, name, rsp, last=True, saved=(), used=()):
 def copied_out(lines, addresses):
     """[(start, end)] in %frame of what is copied to memory elsewhere."""
     loaded, out = {}, []
-    for line in lines:
-        if m := re.match(r"\s+(%[\w.$-]+) = load i(\d+), ptr (%[\w.$-]+)", line):
-            base, terms, offset = addresses.pointer(m[3])
-            if base == "%frame" and not terms and int(m[2]) > 64:
-                loaded[m[1]] = offset, offset + int(m[2]) // 8
-        elif (m := re.match(r"\s+store i\d+ (%[\w.$-]+), ptr (\S+?)(?:,|$)", line)) and m[1] in loaded and addresses.pointer(m[2])[0] == "@ram":
-            out.append(loaded[m[1]])
+    for e in map(parse, lines):
+        if e.op == "load" and size_of(e.type) > 8:
+            base, terms, offset = addresses.pointer(e.args[0])
+            if base == "%frame" and not terms:
+                loaded[e.name] = offset, offset + size_of(e.type)
+        elif e.op == "store" and e.args[1] in loaded and addresses.pointer(e.args[0])[0] == "@ram":
+            out.append(loaded[e.args[1]])
     return out
 
 
@@ -1103,11 +1064,10 @@ def pointed_to(lines, rsp, buffers=()):
     """The offsets in %frame of what a buffer or a global points to, as the characters of a UNICODE_STRING."""
     addresses, frames, out = Addresses(lines, "\0"), Addresses(lines, rsp), set()
     inside = [(start, end) for start, end in buffers] + [(start, end) for _, start, end in addresses.buffers] + copied_out(lines, addresses)
-    for line in lines:
-        m = re.match(rf"\s+store i64 (%[\w.$-]+), ptr (%[\w.$-]+|{FOLDED.replace('(-', '(?:-')})", line)
-        found = m and frames.of_rsp(*frames.integer(m[1]))
+    for e in map(parse, lines):
+        found = frames.of_rsp(*frames.integer(e.args[1])) if e.op == "store" and e.type == "i64" else None
         if found and not found[0] and 0 <= FRAME + found[1] < FRAME:
-            base, terms, offset = addresses.pointer(m[2])
+            base, terms, offset = addresses.pointer(e.args[0])
             if base == "@ram" and not frames.of_rsp(terms, offset) or base == "%frame" and not terms and any(start <= offset < end for start, end in inside):
                 out.add(FRAME + found[1])
     return out | {FRAME + at for ways in given_by_ways(lines, frames).values() for at in ways.values()}
@@ -1116,25 +1076,26 @@ def pointed_to(lines, rsp, buffers=()):
 def given_by_ways(lines, frames):
     """{a phi or select that a call gets: {a way of it: the offset from rsp at the entry that this is}}, as for a string
     that is either one of the locals or what the function got."""
-    given = {v for line in lines if " call i64 (...) " in line for v in re.findall(r"i64 (%[\w.$-]+)", line.split("(...)", 1)[1])}
+    given = {v for e in map(parse, lines) if e.variadic for v, t in zip(e.args, e.types) if t == "i64"}
     out = {}
-    for line in lines:
-        m = re.match(r"\s+(%[\w.$-]+) = (?:phi|select) ", line)
-        for v, _ in frames.ways(m[1]) if m and m[1] in given else ():
+    for e in map(parse, lines):
+        for v, _ in frames.ways(e.name) if e.name in given else ():
             found = frames.of_rsp(*frames.integer(v))
             if found and not found[0] and -FRAME <= found[1] < 0:
-                out.setdefault(m[1], {})[v] = found[1]
+                out.setdefault(e.name, {})[v] = found[1]
     return out
 
 
 def smaller(line, addresses, number):
     """A copy within the frame as loads and stores of 8 bytes, so that it does not join buffers."""
-    m = re.search(r"call void @llvm\.mem(?:cpy|move)\.p0\.p0\.i64\(ptr[^,]* (%\S+), ptr[^,]* (%\S+), i64 (\d+), i1 false\)", line)
-    if not m or int(m[3]) % 8 or int(m[3]) > 0x800 or any(addresses.pointer(p)[0] != "%frame" for p in m.groups()[:2]):
+    e = parse(line)
+    if e.how not in ("llvm.memcpy.p0.p0.i64", "llvm.memmove.p0.p0.i64") or not e.args[2].isdigit() or (size := int(e.args[2])) % 8 or size > 0x800:
+        return [line]
+    (home, _, to), (base, _, source) = map(addresses.pointer, e.args[:2])
+    if not home == base == "%frame":
         return [line]
     tag, loads, stores = f"s{next(SERIAL)}.{number}", [], []
-    (_, _, to), (_, _, source) = addresses.pointer(m[1]), addresses.pointer(m[2])
-    for k in range(0, int(m[3]), 8):
+    for k in range(0, size, 8):
         loads += [f"  %{tag}.{k}.p = getelementptr i8, ptr %frame, i64 {source + k}", f"  %{tag}.{k} = load i64, ptr %{tag}.{k}.p, align 1"]
         stores += [f"  %{tag}.{k}.q = getelementptr i8, ptr %frame, i64 {to + k}", f"  store i64 %{tag}.{k}, ptr %{tag}.{k}.q, align 1"]
     return loads + stores

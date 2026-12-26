@@ -348,7 +348,7 @@ def arguments(ir, name):
 
     for line in lines:
         e = parse(line)
-        if e.op == "call" and "(...)" in e.text:
+        if e.variadic:
             head, given, tail = split_call(line)
             known = 2 if e.how == "call_pointer" else 0
             while len(given) > known and opaque(e.args[len(given) - 1]):

@@ -17,6 +17,7 @@ import collections
 import re
 
 from . import locals
+from .ir import parse, size
 
 ENOUGH = 10  # runs in which something is the same, for it to be a constant
 WORD = (1 << 64) - 1
@@ -24,31 +25,33 @@ WORD = (1 << 64) - 1
 
 def locals_of(ir):
     """[(first, the one after the last)] of the bytes of each local of what read wrote."""
-    return sorted(named(ir.split("\n")).values())
+    return sorted(named(map(parse, ir.split("\n"))).values())
 
 
-def named(lines):
-    found = (re.match(r"\s+(%(?:local|own\d+)_([0-9a-f]+)) = alloca \[(\d+) x i8\]", line) for line in lines)
-    return {m[1]: (-int(m[2], 16), int(m[3]) - int(m[2], 16)) for m in found if m}
+def named(code):
+    found = ((e, re.fullmatch(r"%(?:local|own\d+)_([0-9a-f]+)", e.name)) for e in code if e.op == "alloca")
+    return {e.name: (-int(m[1], 16), size(e.of) - int(m[1], 16)) for e, m in found if m}
 
 
 def for_later_calls(ir):
     """The bytes, as locals_of() has them, that the text keeps for any later call: those of locals of which LLVM is told that a
     callee may keep the address, and what is stored to where the frame is no local."""
     lines, out = ir.split("\n"), set()
-    names, addresses = named(lines), locals.Addresses(lines, "\0")
-    for line in lines:
-        if (m := re.match(r"\s+store (\S+|<[^>]*>) \S+, ptr (%[\w.$-]+)", line)) and (found := addresses.pointer(m[2]))[0] == "%frame":
+    code = [e for e in map(parse, lines) if e]
+    names, addresses = named(code), locals.Addresses(lines, "\0")
+    for e in code:
+        if e.op == "store" and (found := addresses.pointer(e.args[0]))[0] == "%frame":
             place = found[2] - locals.FRAME
-            out.add((place, 0 if found[1] else place + locals.WIDTH.get(m[1], 16)))
-    pointers = [m for line in lines if (m := re.match(r"\s+(%\S+) = (?:getelementptr|phi ptr|select i1 \S+, ptr) (.*)", line))]
+            out.add((place, 0 if found[1] else place + (size(e.type) or 16)))
     more = names
     while more:
-        more = {m[1]: names[v] for m in pointers if m[1] not in names for v in re.findall(r"%[\w.$-]+", m[2]) if v in names}
+        more = {e.name: names[v] for e in code if e.type == "ptr" and e.op in ("getelementptr", "phi", "select") and e.name not in names for v in e.uses if v in names}
         names = names | more
-    for line in lines:
-        call = "(...)" in line or "@touches_locals(" in line
-        out |= {names[v] for v in re.findall(r"\bptr (?:nonnull )?(%[\w.$-]+)" if call else r"(?:ptrtoint|store) ptr (%[\w.$-]+)", line) if v in names}  # not with captures(none)
+    for e in code:
+        if e.variadic or e.how == "touches_locals":
+            out |= {names[v] for v in re.findall(r"\bptr (?:nonnull )?(%[\w.$-]+)", e.text) if v in names}  # not with captures(none)
+        elif e.op == "store" and e.type == "ptr" or e.op == "ptrtoint":
+            out |= {names[v] for v in e.args[-1:] if v in names}
     return out
 
 
