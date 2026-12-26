@@ -14,7 +14,7 @@ import functools
 import itertools
 import random
 
-from .ir import LABEL, NOTHING, SERIAL, Blocks, definitions as definitions_of, formula, is_number, merge, number, parse, placed, renamed, split_function, used
+from .ir import NOTHING, SERIAL, Blocks, definitions as definitions_of, formula, inserted, is_number, merge, number, parse, renamed, split_function, used
 from .linear import Expressions, note, to_signed
 
 ALL = 2**64 - 1
@@ -210,7 +210,7 @@ def shuffled(ir, name):
             changed += 1
         out.append(line)
     if changed:
-        out = [text for block, line in placed(out) for text in (line, *(starts[block] if LABEL.match(line) else ()))]
+        out = inserted(out, starts)
     return before + "\n".join(out) + "\n" + after, changed
 
 

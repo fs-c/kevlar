@@ -1335,9 +1335,5 @@ def comparisons(ir, name, sampled=None):
             out.append(f"  {v} = zext i1 %is{tag}.{v[1:]} to i{n}")
         changed += 1
     if phis:
-        lines, out = out, []
-        for at, line in placed(lines):
-            if parse(line).op in ("br", "switch"):
-                out += late.pop(at, [])
-            out += [line, *(phis.get(at, ()) if llvm.LABEL.match(line) else ())]
+        out = llvm.inserted(out, phis, late)
     return before + "\n".join(out) + "\n" + after, changed
