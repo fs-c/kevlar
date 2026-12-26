@@ -11,7 +11,7 @@
     rests_on  {basis: how many jumps and branches are only known by that, see jumps.py}
     checks    "text": how many "runs" there were, how many were "compared" and "differ", and how many "blocks" of the text there are and "ran", and why it could not be
               checked ("unchecked"), or null. "runs": {run of KEVLAR: how many jumps were "compared" and "differ"}
-    text, jumps    the files, by their names
+    text, jumps    the files, by their names. text: null where there is none of what is known now, though there can be an older one
     next      what can be done for more, as sentences
     ended_at, seconds    in nanoseconds since 1970, and how long it took
 """

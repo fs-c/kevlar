@@ -244,7 +244,7 @@ class Function:
 
     def why(self):
         """What is missing, as sentences."""
-        out = [f"{name} failed: {type(error).__name__}: {error}" for name, error in self.failed.items()]
+        out = [f"{name} failed{', by a mistake in deobf' * is_mistake(error)}: {type(error).__name__}: {error}" for name, error in self.failed.items()]
         if self.best.file is None:
             return out or [self.cut]
         still_open, text = self.left(self.best.file), self.written if self.of is self.best.file else None
@@ -256,7 +256,8 @@ class Function:
         if self.cut:
             out.append(self.cut)
         if not text:
-            out.append("there is no text of what is known now, as reading it takes longer")
+            text = self.path.with_suffix(".c")
+            out.append("there is no text of what is known now" + ", as reading it takes longer" * ("read" not in self.failed) + f": {text.name} is from an earlier call" * text.exists())
         elif not self.checked:
             out.append("the text was not checked")
         elif self.checked.unchecked:
@@ -290,8 +291,7 @@ class Function:
         differs = checked and checked.ends["differ"] or any(found.differs for found in self.compared.values())
         record = {"state": "failed" if file is None else "differs" if differs else "incomplete" if why else "complete", "asked": self.asked, "why": why}
         if file:
-            text = self.path.with_suffix(".c")
-            record |= self.record_of(file) | {"text": text.name if text.exists() else None, "checks": {
+            record |= self.record_of(file) | {"text": self.path.with_suffix(".c").name if self.of is file else None, "checks": {
                 "text": checked and {"runs": checked.ends.total(), "compared": checked.compared, "differ": checked.ends["differ"], "blocks": checked.blocks, "ran": checked.blocks - len(checked.missed),
                                      "unchecked": checked.unchecked},
                 "runs": {path: {"compared": found.compared, "differ": found.differs} for path, found in self.compared.items()}}}
@@ -317,11 +317,16 @@ def said_of_jumps(found):
     return f"compared {found.compared} jumps: {found.differs} went elsewhere" + (f", {len(found.unresolved_seen)} are open" if found.unresolved_seen else "")
 
 
+def is_mistake(error):
+    """Whether deobf is to blame for what made a step fail, and not what it was given, or the machine."""
+    return not isinstance(error, (OSError, ValueError))
+
+
 def one(work, asked):
     """(what came out of a function, whether deobf has a mistake)"""
     function = Function(work, *asked)
     record = function.go()
-    mistakes = [error for error in function.failed.values() if not isinstance(error, (OSError, ValueError))]
+    mistakes = list(filter(is_mistake, function.failed.values()))
     for error in mistakes:
         print("".join(traceback.format_exception(error)), file=sys.stderr, end="", flush=True)
     return record, bool(mistakes)

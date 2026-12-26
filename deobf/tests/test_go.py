@@ -123,8 +123,28 @@ def test_a_step_that_fails_leaves_what_the_others_found(program, monkeypatch, ca
     monkeypatch.setattr(likely, "check", fails)
     code, found, out = goes(p)
     one, said = found[hex(p.symbols["f"])], capsys.readouterr()
-    assert code == cli.INTERNAL and one["state"] == "incomplete" and "points failed: KeyError: 'x'" in one["why"] and (out / one["text"]).exists()
+    assert code == cli.INTERNAL and one["state"] == "incomplete" and "points failed, by a mistake in deobf: KeyError: 'x'" in one["why"] and (out / one["text"]).exists()
     assert said.err.count("Traceback") == 1 and " points: failed: KeyError: 'x'" in said.out
+
+
+def test_a_text_that_fails_after_ctrl_c(program, monkeypatch, capfd):
+    """It said that reading takes longer, and named the text of an earlier call as if it were of what is known now."""
+    p = program(function("f", HASHED))
+    f = hex(p.symbols["f"])
+
+    def fails(*_, **__):
+        raise KeyError("x")
+
+    for earlier in "", f": {f}.c is from an earlier call":
+        with monkeypatch.context() as patched:
+            signalled(points, "presume", patched)
+            patched.setattr(read, "written", fails)
+            code, found, out = goes(p)
+        said, one = capfd.readouterr(), found[f]
+        assert code == cli.INTERNAL and said.err.count("Traceback") == 1 and one["blocks"] == 3 and one["text"] is None and "\n  text " not in said.out
+        assert one["why"] == ["read failed, by a mistake in deobf: KeyError: 'x'", "Ctrl-C ended it", f"there is no text of what is known now{earlier}"]
+        assert all(f"\n  {why}\n" in said.out for why in one["why"])
+        (out / f"{f}.c").write_text("// before", encoding="utf-8")
 
 
 @pytest.mark.parametrize("module, name", [(resolve, "resolve"), (feedback, "go_on"), (points, "presume"), (likely, "check"), (read, "written"), (check_read, "check")])
