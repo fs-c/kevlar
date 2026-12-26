@@ -9,12 +9,20 @@ import sys
 from pathlib import Path
 
 import pefile
-from capstone import CS_ARCH_X86, CS_MODE_64, Cs
+from capstone import CS_AC_READ, CS_AC_WRITE, CS_ARCH_X86, CS_MODE_64, Cs
 from capstone import x86_const as cx
 
 
 IGNORED = re.compile("^(bnd |notrack |repz (?=ret))+")  # prefixes of jumps, calls and rets that do not change where these go
 ALSO = {"sal": "shl"}  # another name, for another encoding
+# Capstone says of many stores that they only read, as of movups, setcc and cmpxchg. So only these are believed that do where the operand in memory is the first.
+READERS = {
+    "bt", "cmp", "cmpsb", "cmpsd", "cmpsq", "cmpsw", "test", "push", "call", "jmp", "lcall", "ljmp", "mul", "imul", "div", "idiv", "nop",
+    "prefetch", "prefetchnta", "prefetcht0", "prefetcht1", "prefetcht2", "prefetchw", "prefetchwt1", "cldemote", "clflush", "clflushopt", "clwb", "invlpg", "ptwrite",
+    "ldmxcsr", "vldmxcsr", "lgdt", "lidt", "lldt", "lmsw", "ltr", "verr", "verw", "fxrstor", "fxrstor64", "xrstor", "xrstor64", "xrstors", "xrstors64", "vmptrld",
+    "fadd", "fbld", "fcom", "fcomp", "fdiv", "fdivr", "fiadd", "ficom", "ficomp", "fidiv", "fidivr", "fild", "fimul", "fisub", "fisubr", "fld", "fldcw", "fldenv", "fmul", "frstor", "fsub", "fsubr",
+}
+CHANGERS = {"cmpxchg", "cmpxchg8b", "cmpxchg16b", "rol", "ror", "rcl", "rcr"}  # of the others, those that read, too
 
 
 def byte_range(address, size):
@@ -144,9 +152,13 @@ class Image:
 
     def decode_detail(self, rva):
         out = next(self.detailed.disasm(self.data[rva : rva + 16], rva, 1))
-        for op in out.operands:
-            if op.type == cx.X86_OP_MEM and op.mem.index in (cx.X86_REG_RIZ, cx.X86_REG_EIZ):  # how it is printed that there is none
+        for number, op in enumerate(out.operands):
+            if op.type != cx.X86_OP_MEM:
+                continue
+            if op.mem.index in (cx.X86_REG_RIZ, cx.X86_REG_EIZ):  # how it is printed that there is none
                 op.mem.index = 0
+            if not number and not op.access & CS_AC_WRITE and (name := out.mnemonic.split()[-1]) not in READERS:
+                op.access = CS_AC_WRITE | (CS_AC_READ if name in CHANGERS else 0)
         return out
 
     def functions(self):
