@@ -117,8 +117,8 @@ def test_a_text_that_there_was_little_time_for_says_so(program):
     p = program(function("f", f"{hashed} movabs r10, 0xFEDCBA987654321\n cmp rax, r10\n je .L\n lea rax, [rcx + 2]\n ret\n.L: mov eax, 1\n ret"))  # a number of no other test
     p.resolve("f")
     some, whole = (read.written(p.image, p.file("f"), p.symbols["f"], patience=patience) for patience in (0, None))
-    assert some.why == "there was no time to try all values for 1 hashes: the tests of these are left, and code that they never lead to"
-    assert "// There was no time to try all values" in some.text and "*" in some.text.split("{", 1)[1]
+    assert some.why == "there was no time for 1 hashes: their tests are left, and code that they never lead to"
+    assert "// There was no time for 1 hashes" in some.text and "*" in some.text.split("{", 1)[1]
     assert not whole.incomplete and "*" not in whole.text.split("{", 1)[1]  # what is left out is not kept
 
 

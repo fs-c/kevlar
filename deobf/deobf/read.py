@@ -111,7 +111,7 @@ class Reader(lift.Function):
 
     def not_tried(self):
         """That there was too little time for the searches, as sentences."""
-        return [f"there was no time to try all values for {self.untried} hashes: the tests of these are left, and code that they never lead to"] if self.untried else []
+        return [f"there was no time for {self.untried} hashes: their tests are left, and code that they never lead to"] if self.untried else []
 
     def opaque(self, t, what, *arguments):
         """A value that nothing is known of, and that LLVM drops where nothing needs it."""
@@ -662,9 +662,14 @@ class Read(cli.Result, collections.namedtuple("Read", "reader ir presumed")):
 
     @property
     def why(self):
-        left, failed, lacks = len(re.findall(r"call void @jump_unresolved\(", self.ir)), len(self.reader.failed), self.reader.jumps.lacks()
-        return "; ".join([*[f"{left} jumps are not resolved, {failed} blocks not lifted: what comes after them is missing"] * bool(left or failed), *more_targets(self.ir),
-                          *[f"code can be missing, as the jumps are not complete: {'; '.join(lacks)}"] * bool(lacks), *self.reader.not_tried()]) or None
+        lacks = self.reader.jumps.lacks()
+        return "; ".join(self.reasons([f"code can be missing, as the jumps are not complete: {'; '.join(lacks)}"] * bool(lacks))) or None
+
+    def reasons(self, lacks=None):
+        """What is missing, as sentences. lacks: those about the jumps, if others than in the heading."""
+        left, failed = len(re.findall(r"call void @jump_unresolved\(", self.ir)), len(self.reader.failed)
+        parts = [f"{left} jumps are not resolved"] * bool(left) + [f"{failed} blocks are not lifted"] * bool(failed)
+        return [*[f"{' and '.join(parts)}: what comes after them is missing"] * bool(parts), *more_targets(self.ir), *(incomplete(self.reader.jumps) if lacks is None else lacks), *self.reader.not_tried()]
 
 
 def read(image, jumps, entry, names, pieces=(), looking=False, largest=None, jobs=1, patience=None, callee_patience=None):
@@ -843,6 +848,11 @@ SHOWN_BY = {
     "tried": "for the values tried of what the address is computed from", "ran": "in the runs that `feedback --ran` got", ELSEWHERE: "in what `read` made of another function that has the same code"}
 
 
+def incomplete(jumps):
+    """That code can be missing, and why in short, as a sentence, if that is so."""
+    return [f"code can be missing: {', '.join(lacks)}"] if (lacks := jumps.lacks_in_short()) else []
+
+
 def more_targets(ir):
     """What is to be said of the jumps in the output that are partial, as a sentence, if there are any."""
     sites = sorted({int(site) for site in re.findall(rf"call void @{MORE}\(i64 (\d+)\)", ir)})
@@ -924,8 +934,7 @@ def heading(entry, reader, ir, presumed, text=""):
     """What the output rests on, as comments."""
     blocks = reader.jumps_here()
     out = [f"// The function at {entry:#x} ({len(blocks)} blocks), for reading: not proved to be the same."]
-    if lacks := reader.jumps.lacks():
-        out += [f"// Code can be missing, as the jumps are not complete: {'; '.join(lacks)}."]
+    out += [f"// {what[0].upper()}{what[1:]}." for what in incomplete(reader.jumps)]
     if reader.jumps.of_unknown_origin():
         out.append("// The jumps do not say what they were made from, nor whether they are complete.")
     if reader.jumps.stale is None:

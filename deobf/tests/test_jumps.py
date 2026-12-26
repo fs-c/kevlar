@@ -127,7 +127,7 @@ def test_read_is_incomplete_where_its_jumps_are(program, capsys):
     file.save(path)
     assert read.main(call) == cli.INCOMPLETE
     said = capsys.readouterr()
-    assert "// Code can be missing" in said.out and "incomplete: code can be missing, as the jumps are not complete: points stopped: the time ran out\n" in said.err
+    assert "// Code can be missing: points was stopped.\n" in said.out and "incomplete: code can be missing, as the jumps are not complete: points stopped: the time ran out\n" in said.err
 
 
 def test_a_file_that_is_not_written_to_the_end_is_not_there(program, monkeypatch):

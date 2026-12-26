@@ -277,6 +277,12 @@ class JumpsFile:
             out.append(f"{late} jumps and calls, and {missing} places that others go to, were not looked at")
         return out
 
+    def lacks_in_short(self):
+        """The same for who only wants to read the function."""
+        stopped, unseen = list(self.stopped), sum(self.not_looked_at()) + len(self.failed)
+        names = " and ".join(filter(None, [", ".join(stopped[:-1]), *stopped[-1:]]))
+        return [f"{names} {'was' if len(stopped) == 1 else 'were'} stopped"] * bool(stopped) + [f"{unseen} places were not looked at"] * bool(unseen)
+
     @property
     def stopped(self):
         """{command: why it stopped before the end}"""
