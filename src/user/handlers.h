@@ -125,6 +125,7 @@ void RegisterKernel32();
 void RegisterNtdll();
 void RegisterProcesses();
 void RegisterModules();
+void RegisterLoaderCalls();
 void RegisterResources();
 void RegisterConsole();
 void RegisterExceptions();

@@ -148,6 +148,7 @@ static DWORD WINAPI RunThread(LPVOID Param) {
     // The program can have ended before its first instruction, when a driver refused an image that it needs.
     bool Ok = !(Ctx->User && User::IsEnding()) && UnicornEmu::RunUntilReturn(Ctx->Engine, Info->StartRoutine);
     Traced |= Record::Finish(Ctx);
+    if (Ok && Ctx->User) User::ThreadLeaves();
 
     uint64_t Rax = 0;
     uc_reg_read(Ctx->Engine, UC_X86_REG_RAX, &Rax);

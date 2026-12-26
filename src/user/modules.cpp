@@ -123,8 +123,7 @@ void User::RegisterModules() {
         return Fits ? (uint32_t)Text.size() : Size;
     });
     AddHandler("LdrResolveDelayLoadedAPI", ResolveDelayed);
-    for (auto Name : { "LdrDisableThreadCalloutsForDll", "LdrSetDllManifestProber", "LdrControlFlowGuardEnforced" })
-        AddHandler(Name, [](uint64_t) { return 0; });
+    for (auto Name : { "LdrSetDllManifestProber", "LdrControlFlowGuardEnforced" }) AddHandler(Name, [](uint64_t) { return 0; });
     for (auto Name : { "LdrQueryImageFileExecutionOptions", "LdrQueryImageFileExecutionOptionsEx" }) // no program has any
         AddHandler(Name, [](void*, const wchar_t*, uint32_t, void*, uint32_t, uint32_t*) { return (NTSTATUS)0xC0000034; });
     AddHandler("LdrLoadDll", LoadDll);

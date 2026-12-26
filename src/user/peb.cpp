@@ -195,16 +195,5 @@ void User::FillTeb(ThreadContext& Thread) {
         Host[3] = 1ULL << 32;             // flags, the next cookie
     }
     Write(0x2C8, Contexts);
-    // Static thread variables: a copy of the template for the program, whose index is 0.
-    auto Image = (uint8_t*)UnicornMem::UcToHost(P.Program->Base);
-    auto Headers = (PIMAGE_NT_HEADERS)(P.Program->Pe->Image() + ((PIMAGE_DOS_HEADER)P.Program->Pe->Image())->e_lfanew);
-    auto& Tls = Headers->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_TLS];
-    uint64_t Slots = HeapAllocate(0x100), Directory[4]; // start, end, index, callbacks
-    Write(0x58, Slots);
-    if (!Tls.VirtualAddress || !Image || Tls.VirtualAddress + sizeof(Directory) > P.Program->Size) return;
-    memcpy(Directory, Image + Tls.VirtualAddress, sizeof(Directory));
-    uint64_t Length = Directory[1] - Directory[0], Block = HeapAllocate(Length + 0x100);
-    if (!Block) return;
-    UnicornMem::Read(Thread.Engine, Directory[0], UnicornMem::UcToHost(Block), Length);
-    memcpy(UnicornMem::UcToHost(Slots), &Block, 8);
+    AddTlsBlocks(Thread);
 }

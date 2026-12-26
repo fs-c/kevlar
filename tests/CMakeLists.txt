@@ -189,7 +189,7 @@ function(kevlar_add_program file)
       -fms-extensions -fasynchronous-unwind-tables ${Define} -c "${CMAKE_CURRENT_SOURCE_DIR}/programs/${Arg_SOURCE}.c" -o "${Object}"
     COMMAND "${KEVLAR_LLD_LINK}" /nologo ${Kind} /entry:start /nodefaultlib "/out:${Output}" "${Object}" ${ProgramImports}
       ${Arg_LIBRARIES}
-    DEPENDS programs/${Arg_SOURCE}.c programs/win32.h ${ProgramImports} ${Arg_LIBRARIES} ${Arg_NEEDS}
+    DEPENDS programs/${Arg_SOURCE}.c programs/win32.h programs/tls.h ${ProgramImports} ${Arg_LIBRARIES} ${Arg_NEEDS}
     COMMAND_EXPAND_LISTS VERBATIM)
   set(Programs ${Programs} "${Output}" PARENT_SCOPE)
 endfunction()
@@ -198,6 +198,11 @@ foreach(Program threads device watched pointers known asker faults files paused 
 endforeach()
 kevlar_add_program(shared.dll SOURCE shared DLL)
 kevlar_add_program(later.dll SOURCE shared DLL DEFINE LATER)
+kevlar_add_program(told.dll SOURCE told DLL DEFINE TOLD)
+kevlar_add_program(told2.dll SOURCE told DLL DEFINE TOLD)
+kevlar_add_program(quiet.dll SOURCE told DLL)
+kevlar_add_program(refusing.dll SOURCE told DLL DEFINE REFUSES)
+kevlar_add_program(tells.exe SOURCE tells LIBRARIES "${CMAKE_CURRENT_BINARY_DIR}/told.lib")
 kevlar_add_program(twins.exe SOURCE twins LIBRARIES "${CMAKE_CURRENT_BINARY_DIR}/shared.lib")
 kevlar_add_program(gated.exe SOURCE gated LIBRARIES "${CMAKE_CURRENT_BINARY_DIR}/shared.lib")
 kevlar_add_program(installer.exe SOURCE installer DEFINE "DRIVERS=\"${CMAKE_CURRENT_BINARY_DIR}\""
@@ -281,6 +286,9 @@ kevlar_add_program_test(files files "" 42 BEFORE "files.exe. files: 1\n.*files.e
 kevlar_add_program_test(paused paused "" 42 NOT_OUTPUT "ignored")
 # Locks of threads that run in parallel.
 kevlar_add_program_test(locks locks "" 42)
+# DLLs and callbacks are told of threads and of the process's end; static thread variables.
+kevlar_add_program_test(tells tells "" 42 NOT_OUTPUT "FAILED|unimplemented|undelivered"
+  FILE console.txt MATCHES "^Ptp\n.*\.PP\.TT\.tt\.TT\.tt\.TT\.tt\.TT\.tt\.pp\n$")
 # Tokens, privileges and descriptors of objects.
 kevlar_add_program_test(rights rights "" 42 NOT_OUTPUT "unimplemented|ignored")
 # System calls of the program, with the numbers from an ntdll.dll.

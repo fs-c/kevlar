@@ -4,10 +4,12 @@
 #include "user/library.h"
 #include "win32/win32.h"
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <map>
 #include <mutex>
+#include <set>
 #include <shared_mutex>
 #include <string>
 #include <unordered_map>
@@ -48,8 +50,15 @@ struct Process {
     // The images in the process, the program first. Their number only grows.
     mutable std::shared_mutex ModuleLock;
     std::vector<const Library*> Modules;
-    std::recursive_mutex LoaderLock;           // while a DLL is loaded and initialized
-    std::vector<const Library*> Uninitialized; // mapped, but their entry points did not run; in the order for that
+    // Held one after the other: while a DLL is mapped, for which drivers can wait for other threads, and while DLLs are told of
+    // something, which every thread needs as it starts.
+    std::recursive_mutex LoadLock, TellLock;
+    // With ModuleLock: what is mapped, but its entry point did not run, in the order for that; whose entry points ran for the
+    // process, the ones of them that do not want to know of threads, and what has static thread variables, by their indexes.
+    std::vector<const Library*> Uninitialized;
+    std::vector<const Library*> Initialized;
+    std::set<const Library*> WithoutThreadCalls;
+    std::vector<const Library*> WithTls;
 
     // Its memory (memory.cpp). A block of the heap has a size as asked for, and one that it takes.
     struct Block {
@@ -81,10 +90,15 @@ struct Process {
     std::vector<std::pair<uint64_t, uint64_t>> VectoredHandlers; // for exceptions: a handle and an address each
     std::atomic<uint64_t> UnhandledFilter = 0;
 
-    std::atomic<uint64_t> TlsUsed = 0, FlsUsed = 0; // slots, a bit each
-    std::atomic<bool> HasPipe = false;              // its first named pipe exists: the one for PipeMessages
+    std::atomic<uint64_t> TlsUsed = 0; // slots, a bit each
+    std::mutex FlsLock;
+    std::atomic<uint64_t> FlsUsed = 0;
+    std::array<uint64_t, 64> FlsCallbacks = {};
+    std::map<uint64_t, std::array<uint64_t, 64>> FlsValues; // by thread
+    std::atomic<bool> HasPipe = false;                      // its first named pipe exists: the one for PipeMessages
 
     std::atomic<bool> Ending = false, Ended = false; // it ends: waits return early; all its threads did, and the drivers know
+    std::atomic<bool> Leaving = false;               // its DLLs are told that it ends
     std::atomic<uint32_t> ExitCode = 0;
     HANDLE EndEvent = nullptr; // of the host: set once it ended
     std::atomic<int> LiveThreads = 0;
@@ -142,7 +156,7 @@ uint64_t UnhandledFilter(); // 0 if there is none
 
 // ---- the end ----
 
-void End(Process& P, uint32_t ExitCode); // its threads stop
+void End(Process& P, uint32_t ExitCode, bool TellDlls = false); // its threads stop; the calling one tells the DLLs before that
 bool HasEnded(uint64_t Pid);
 // Where the output of all programs to the console goes, besides the log. The file is created with the first line.
 void SetConsoleFile(const std::string& Path);
@@ -169,6 +183,16 @@ public:
 private:
     std::vector<HANDLE> Handles_;
 };
+
+// What the loader does for threads (loader_calls.cpp), for the current process.
+void AddTlsIndex(Process& P, const Library& L); // for its static thread variables, when it is mapped; also for the threads that run
+void AddTlsBlocks(ThreadContext& Thread);       // for a new thread
+// Runs the entry points of the mapped DLLs that run their own code and did not run yet. The one that refuses, or null.
+const Library* InitializeLibraries(Process& P);
+void ProgramStarts(Process& P); // on the first thread, after the DLLs
+void ThreadStarts();            // on every other one
+void ThreadLeaves();            // on a thread whose routine returned, or that ends itself
+void ProcessLeaves();           // on the last one
 
 bool CreatePeb(Process& P); // requires the modules
 void AddLoaderEntry(Process& P, const Library& L);

@@ -56,6 +56,7 @@ uint32_t User::ErrorOf(NTSTATUS Status) {
     case 0xC000004E: return 87;
     case 0xC00000A3: return 21;
     case 0xC0000135: return 126;
+    case 0xC0000142: return 1114;
     case 0xC00000B0: return 233;
     case 0xC00000B1: return 232;
     case 0xC00000B3: return 536;
@@ -373,7 +374,6 @@ static void RegisterMemory() {
 // ---- threads and synchronization ----
 
 static constexpr int kTlsSlots = 64;
-static thread_local uint64_t FlsValues[64];
 
 static uint32_t TakeSlot(std::atomic<uint64_t>& Used) {
     for (;;) {
@@ -419,6 +419,7 @@ ThreadContext* User::ThreadOf(HANDLE Handle) {
 }
 
 static void ExitThread(uint32_t Code) {
+    User::ThreadLeaves();
     UnicornThread::GetCurrent()->ExitCode = Code;
     UnicornEmu::StopCurrentThread();
 }
@@ -487,8 +488,8 @@ static void RegisterThreads() {
     });
     AddHandler("ExitThread", ExitThread);
     AddHandler("RtlExitUserThread", ExitThread);
-    AddHandler("ExitProcess", [](uint32_t Code) { User::End(*User::Current(), Code); });
-    AddHandler("RtlExitUserProcess", [](uint32_t Code) { User::End(*User::Current(), Code); });
+    AddHandler("ExitProcess", [](uint32_t Code) { User::End(*User::Current(), Code, true); });
+    AddHandler("RtlExitUserProcess", [](uint32_t Code) { User::End(*User::Current(), Code, true); });
     AddHandler("GetCurrentThreadId", [] { return (uint32_t)ThreadId(); });
     AddHandler("GetCurrentProcessId", [] { return (uint32_t)User::Current()->Pid; });
     AddHandler("GetCurrentProcess", [] { return (HANDLE)-1; });
@@ -546,27 +547,10 @@ static void RegisterThreads() {
         if (Slot) *Slot = Value;
         return Slot ? 1 : 0;
     });
-    AddHandler("FlsAlloc", [](uint64_t Callback) {
-        if (Callback) Gaps::Report(Gaps::Kind::Undelivered, "FLS callbacks", "none are called for values that are left when a thread ends");
-        return TakeSlot(User::Current()->FlsUsed);
-    });
-    AddHandler("FlsFree", [](uint32_t Index) { return Index < 64 ? (User::Current()->FlsUsed &= ~(1ULL << Index), 1) : 0; });
-    AddHandler("FlsGetValue", [](uint32_t Index) {
-        User::SetLastError(0);
-        return Index < 64 ? FlsValues[Index] : 0ULL;
-    });
-    // Newer names of the same, without the last error. ntdll's own code would look for values that only the loader sets up.
-    for (auto Name : { "FlsGetValue2", "RtlFlsGetValue2" }) AddHandler(Name, [](uint32_t Index) { return Index < 64 ? FlsValues[Index] : 0ULL; });
-    AddHandler("RtlFlsGetValue", [](uint32_t Index, uint64_t* Out) {
-        Store(Out, Index < 64 ? FlsValues[Index] : 0ULL);
-        return Index < 64 ? 0 : (int32_t)0xC000000D;
-    });
     AddHandler("TlsGetValue2", [](uint32_t Index) {
         auto Slot = TlsSlot(Index);
         return Slot ? *Slot : 0ULL;
     });
-    AddHandler("FlsSetValue", [](uint32_t Index, uint64_t Value) { return Index < 64 ? (FlsValues[Index] = Value, 1) : 0; });
-
     auto Initialize = [](CriticalSection* Section, uint32_t, uint32_t) {
         *UcPtr(Section) = { ~0ULL, -1, 0, 0, 0, 0 };
         return 1;
@@ -683,6 +667,7 @@ void User::RegisterHandlers() {
     RegisterNtdll();
     RegisterProcesses();
     RegisterModules();
+    RegisterLoaderCalls();
     RegisterResources();
     RegisterConsole();
     RegisterExceptions();

@@ -93,7 +93,9 @@ static bool Map(Process& P, const Library* L) {
         ProcessMemory::ProtectImage(L->Base);
         P.Modules.push_back(L);
     }
+    User::AddTlsIndex(P, *L);
     for (auto Other : L->Imports) Map(P, Other);
+    std::unique_lock Guard(P.ModuleLock);
     P.Uninitialized.push_back(L); // after what it needs
     return true;
 }
@@ -102,16 +104,6 @@ static bool Map(Process& P, const Library* L) {
 static std::wstring DevicePath(const std::string& Path) { return FilterManager::VolumeName() + Widen(Path).substr(2); }
 
 static void AnnounceImage(const Process& P, const Library& L) { Callbacks::ImageLoaded(P.Pid, DevicePath(L.GuestPath), L.Base, L.Size, false); }
-
-// Runs the entry points of DLLs that run their own code. On a thread of the process.
-static void InitializeLibraries(Process& P) {
-    for (auto L : std::exchange(P.Uninitialized, {})) {
-        constexpr uint64_t kProcessAttach = 1;
-        if (!L->RunsOwnCode || !L->Pe->GetEP()) continue;
-        if (!(uint32_t)UnicornEmu::CallGuest(L->Base + L->Pe->GetEP(), { L->Base, kProcessAttach }))
-            Logger::Log("{YEL}%s cannot be initialized{RESET}\n", L->Name.c_str());
-    }
-}
 
 User::ImageFiles::~ImageFiles() {
     for (HANDLE Handle : Handles_) GuestFile::Close(Handle);
@@ -142,41 +134,54 @@ static void CollectNew(const Library* L, const std::vector<const Library*>& Load
     for (auto Other : L->Imports) CollectNew(Other, Loaded, Out);
 }
 
-const Library* User::LoadModule(const std::string& Name, NTSTATUS* Why) {
-    constexpr NTSTATUS kDllNotFound = (NTSTATUS)0xC0000135;
-    if (Why) *Why = kDllNotFound;
-    auto& P = *Current();
-    std::lock_guard Guard(P.LoaderLock); // first: another thread can still be initializing the DLL
-    if (auto Loaded = FindModule(Name)) return Loaded;
+// The DLL, which is in the process afterwards. Why is only for null.
+static const Library* MapModule(Process& P, const std::string& Name, NTSTATUS& Why) {
+    Why = STATUS_DLL_NOT_FOUND;
+    std::lock_guard Guard(P.LoadLock);
+    if (auto Loaded = User::FindModule(Name)) return Loaded;
     std::optional<GuestClock::Working> Loading(std::in_place); // can take longer than other threads wait
     const Library* L = nullptr;
     if (Name.find_first_of("\\/") != std::string::npos) {
-        auto NtPath = NtPathOf(Widen(Name));
+        auto NtPath = User::NtPathOf(Widen(Name));
         auto Path = Narrow(std::wstring_view(VirtualFs::DosPath(NtPath)));
-        if (VirtualFs::Query(NtPath) && !Lower(Path).starts_with("c:\\windows\\system32\\")) L = LoadLibraryAt(VirtualFs::ToHostPath(NtPath), Path);
+        if (VirtualFs::Query(NtPath) && !Lower(Path).starts_with("c:\\windows\\system32\\"))
+            L = User::LoadLibraryAt(VirtualFs::ToHostPath(NtPath), Path);
     }
-    if (!L) L = LoadLibraryFile(Name, P.Program);
+    if (!L) L = User::LoadLibraryFile(Name, P.Program);
     if (!L) return nullptr;
     // Windows maps every DLL before it opens the next. Here all of them are asked for first, as none is unmapped again.
-    ImageFiles Files;
+    User::ImageFiles Files;
     std::vector<const Library*> New;
-    CollectNew(L, Modules(), New);
+    CollectNew(L, User::Modules(), New);
     Loading.reset(); // drivers can wait for other threads here
     for (auto Other : New) {
-        NTSTATUS Status = IsKnownDll(*Other) ? STATUS_SUCCESS : Files.Open(Other->GuestPath);
+        NTSTATUS Status = User::IsKnownDll(*Other) ? STATUS_SUCCESS : Files.Open(Other->GuestPath);
         if (Status >= 0) continue;
-        if (Why) *Why = Status;
+        Why = Status;
         return nullptr;
     }
     Loading.emplace();
-    size_t Known = Modules().size();
+    size_t Known = User::Modules().size();
     if (!Map(P, L)) return nullptr;
-    auto All = Modules();
+    auto All = User::Modules();
     for (size_t I = Known; I < All.size(); I++) AddLoaderEntry(P, *All[I]);
     Loading.reset();
     for (size_t I = Known; I < All.size(); I++) AnnounceImage(P, *All[I]);
-    InitializeLibraries(P);
     return L;
+}
+
+const Library* User::LoadModule(const std::string& Name, NTSTATUS* Why) {
+    auto& P = *Current();
+    NTSTATUS Status = STATUS_SUCCESS;
+    auto L = MapModule(P, Name, Status);
+    // Also if it was there: another thread can still be initializing it.
+    auto Refusing = L ? InitializeLibraries(P) : nullptr;
+    if (Refusing) {
+        Gaps::Report(Gaps::Kind::Ignored, "DLLs that are unloaded", Refusing->Name + " refuses to be loaded, but stays");
+        Status = STATUS_DLL_INIT_FAILED;
+    }
+    if (Why) *Why = Status;
+    return Refusing ? nullptr : L;
 }
 
 // ---- creating a process ----
@@ -195,6 +200,7 @@ static bool MapProgram(Process& P) {
     P.Program = L;
     P.ConsoleTitle = Widen(L->GuestPath);
     P.Modules.push_back(L);
+    User::AddTlsIndex(P, *L);
     return true;
 }
 
@@ -299,7 +305,11 @@ ThreadContext* User::Start(Process& P, bool Suspended) {
             if (Status < 0) return End(P, (uint32_t)Status);
             AnnounceImage(P, *L);
         }
-        InitializeLibraries(P);
+        if (auto Refusing = InitializeLibraries(P)) {
+            Logger::Log("{RED}%s cannot be initialized{RESET}\n", Refusing->Name.c_str());
+            return End(P, 0xC0000142); // STATUS_DLL_INIT_FAILED
+        }
+        ProgramStarts(P);
         RunApcs();
     };
     auto Thread = UnicornThread::CreateUser(
@@ -339,7 +349,7 @@ ThreadContext* User::StartThread(uint64_t Routine, uint64_t First, uint64_t Seco
     uint64_t Tid = ProcessTable::AddThread(P.Pid, 0);
     P.LiveThreads++;
     auto Thread = UnicornThread::CreateUser(
-        { .Routine = Routine, .First = First, .Second = Second, .ThreadId = Tid, .Suspended = true, .Before = [] { RunApcs(); } });
+        { .Routine = Routine, .First = First, .Second = Second, .ThreadId = Tid, .Suspended = true, .Before = [] { ThreadStarts(), RunApcs(); } });
     if (!Thread) {
         P.LiveThreads--;
         ProcessTable::RemoveThread(Tid);
@@ -395,13 +405,18 @@ void User::ThreadEnded(ThreadContext& Thread) {
     SetEvent(P.EndEvent);
 }
 
-void User::End(Process& P, uint32_t ExitCode) {
+void User::End(Process& P, uint32_t ExitCode, bool TellDlls) {
     SetExitCode(P, ExitCode, "");
     if (!P.LiveThreads && !P.Ended.exchange(true)) SetEvent(P.EndEvent);
     auto Self = UnicornThread::GetCurrent();
     for (auto Thread : UnicornThread::List())
         if (Thread->User && Thread->ProcessId == P.Pid && Thread->Running && Thread != Self) UnicornThread::RequestStop(Thread);
-    if (Self && Self->User && Self->ProcessId == P.Pid) UnicornEmu::StopCurrentThread();
+    if (!Self || !Self->User || Self->ProcessId != P.Pid) return;
+    if (TellDlls) {
+        for (int Ms = 0; P.LiveThreads > 1 && Ms < 200; Ms++) Sleep(1); // on Windows the others are gone by then
+        ProcessLeaves();
+    }
+    UnicornEmu::StopCurrentThread();
 }
 
 bool User::AllEnded() {
