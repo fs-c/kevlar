@@ -319,3 +319,26 @@ def test_a_run_of_trace_shows_targets(program):
     assert trace.main(["--runs", "3", "-o", str(run), str(p.path), str(path)]) == 0
     feedback.main(["--ran", str(run), "-o", str(out), str(p.path), str(path), hex(p.symbols["f"])])
     assert p.symbols["one"] in json.loads(out.read_text())["leaders"]
+
+
+def test_what_an_earlier_run_closed_is_looked_at_again(program):
+    """It may have known less, or taken for granted what is not so: here, that the jump goes to one place only."""
+    p = program(function("f", """mov eax, ecx
+ and eax, 1
+ shl eax, 4
+ lea rcx, [rip + one]
+ add rax, rcx
+site: jmp rax
+ .balign 16
+one: mov eax, 2
+ ret
+ .balign 16
+two: mov eax, 3
+ ret"""))
+    p.resolve("f")
+    path, out = p.directory / "f.json", p.directory / "out.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["jumps"][hex(p.symbols["site"])] = {"targets": [p.symbols["one"]], "status": "proven", "lifted": True}
+    path.write_text(json.dumps(data), encoding="utf-8")
+    feedback.main(["--read", "-o", str(out), str(p.path), str(path), hex(p.symbols["f"])])
+    assert set(json.loads(out.read_text(encoding="utf-8"))["jumps"][hex(p.symbols["site"])]["targets"]) == {p.symbols["one"], p.symbols["two"]}

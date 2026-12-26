@@ -224,6 +224,13 @@ def go_on(image, path, found, output, jobs, called=None, seconds=None, callee_pa
     return len(resolver.blocks.keys() - before)
 
 
+def reopen(data):
+    """Has the jumps looked at again that an earlier run wrote as proven, by what it knew and took for granted."""
+    for jump in data["jumps"].values():
+        if jump.pop("lifted", False):
+            jump["status"] = "partial"
+
+
 def close(path, left, base):
     """Writes the "partial" jumps as proven whose address is always one of their targets, by the
     lift of all that was found (left, from look). (The sites of those that are not, how many are now)"""
@@ -301,7 +308,10 @@ def main(argv=None):
     try:
         image = Image(args.driver)
         names = {**{at: name for at, name in image.imports.items() if name}, **reading.load_names(args.names)[0]}
-        args.output.write_text(args.jumps.read_text(encoding="utf-8"), encoding="utf-8")
+        data = json.loads(args.jumps.read_text(encoding="utf-8"))
+        if args.read:  # look() does this each time; here the comparisons are in the way of what read makes of the rest
+            reopen(data)
+        args.output.write_text(json.dumps(data, indent=1), encoding="utf-8")
         if runs := [seen_in(run) for run in args.ran]:
             data = json.loads(args.output.read_text(encoding="utf-8"))
             found, called, _ = to_add(data, runs)
