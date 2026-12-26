@@ -9,7 +9,7 @@ from support import Program, function
 from test_read import same
 
 from deobf import adders, analysis, check_read, constants, feedback, guesses, hashed, junk, lifetimes, linear, locals, loops, merged, mixed, named, parts, plugin, points, read, refuted, resolve, show, store, structs
-from deobf.jumps import Jump, JumpsFile, Settled
+from deobf.jumps import Jump, JumpsFile
 
 
 def test_a_table_of_constants_is_in_place_of_its_loads(program):
@@ -2096,7 +2096,7 @@ slot: .quad 0
 
     def shown(found):  # as by what it presumes
         asked.append(found)
-        found.file.settled[p.symbols["hidden"]] = Settled([p.symbols["behind"]], "presumed")
+        found.file.settled[p.symbols["hidden"]] = [p.symbols["behind"]]
         return found
 
     monkeypatch.setattr(read, "closed", lambda *given, **options: feedback.go_on(*given, **options).file)  # as if it was

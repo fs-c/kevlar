@@ -691,6 +691,7 @@ class Function:
     def __init__(self, image, resolver, jumps, entry):
         """jumps: the JumpsFile that the resolver is of."""
         self.image, self.resolver, self.jumps, self.entry = image, resolver, jumps, entry
+        self.ends = jumps.of(entry)  # of its blocks: what is shown of another function that has them, too, does not hold here
         self.frame_claims = None  # with a frame of its own: Frame's claims, from frame_claims
         self.probe = False  # with a frame of its own: probes in place of claims, for frame_claims
         self.lend_frame = False  # with a frame of its own: calls given an address of it see all of it (Frame's lend)
@@ -744,7 +745,7 @@ class Function:
         if block.kind == "jump" and leader in self.resolver.tailcalls:
             return [self.resolver.tailcalls[leader][1]]
         if block.kind == "jump" or block.kind == "ret" and self.resolver.has_result(leader):
-            jump = self.jumps.end(leader)
+            jump = self.ends.end(leader)
             return jump.targets if jump is not None and jump.status in ("proven", "settled", "returns", "partial") else []
         if block.kind == "chunk":
             return list(block.next)
@@ -1325,7 +1326,7 @@ class Function:
 
     def holds(self, leader):
         """Whether to go by what is known of the jump that ends a block, instead of checking it."""
-        if self.jumps.rests_on(leader) not in CHECKED:
+        if self.ends.rests_on(leader) not in CHECKED:
             return True
         if self.trusted:
             self.taken.add(self.resolver.blocks[leader].site)
@@ -1354,7 +1355,7 @@ class Function:
 
     def where_to(self, leader):
         """(targets, status) of the computed jump or ret that ends a block: "proven" if there are no others to compare with."""
-        targets, status = self.jumps.end(leader) or ([], None)
+        targets, status = self.ends.end(leader) or ([], None)
         return targets, status if status != "settled" else "proven" if self.holds(leader) else "partial"
 
     def stop(self, leader):

@@ -54,7 +54,7 @@ import pefile
 
 from . import analysis, cli, hashed, plugin, predicates, progress, remembered, store
 from .image import Image
-from .jumps import JumpsFile, Settled
+from .jumps import JumpsFile
 from .resolver import DONE, Clock, OutOfTime, parallel_map
 from .semantics import STACK, test_node
 from .solver import AST_NODE, SYMBOLIC
@@ -555,8 +555,9 @@ def examine_target(resolver, leader, path, options):
 
 
 def carry(old, new):
-    """Takes what points presumed over from a file into a newer one of the same code, for the blocks that this has."""
+    """Takes what points presumed, and feedback showed, over from a file into a newer one of the same code, for the blocks that this has."""
     new.presumed |= {leader: how for leader, how in old.presumed.items() if leader in new.blocks and leader not in old.by_resolve}
+    new.shown, new.called_in = dict(old.shown), {leader: rvas for leader, rvas in old.called_in.items() if leader in new.tailcalls}
 
 
 def settle_presumed(resolver, file):
@@ -567,7 +568,7 @@ def settle_presumed(resolver, file):
     lifted code has stopped before it gets there.
     """
     presumed = {leader: how["keep"] for leader, how in file.presumed.items()}
-    file.settled = {leader: jump for leader, jump in file.settled.items() if jump.basis != "presumed"}
+    file.settled = {}
     for leader, keep in presumed.items():
         block = resolver.blocks.get(leader)
         if block is None:
@@ -594,7 +595,7 @@ def settle_presumed(resolver, file):
     for point in open_points:
         targets, status = resolver.resolve(point)
         if status == "proven" and resolver.point_insn(point)[1] != "call":
-            file.settled[point[0]] = Settled(targets, "presumed")
+            file.settled[point[0]] = targets
 
 
 Presumed = collections.namedtuple("Presumed", "file lines counts looked_at searched skipped unfinished")

@@ -474,7 +474,7 @@ class Reader(lift.Function):
             seen.add(at)
             block = self.resolver.block(at)
             if block.kind == "ret":
-                jump = self.jumps.end(at)
+                jump = self.ends.end(at)
                 if jump is None:
                     own = True
                 elif jump.status in ("proven", "settled", "returns") and jump.targets:
@@ -505,7 +505,7 @@ class Reader(lift.Function):
         if (piece := self.large_call(block)) is not None:
             return self.call_large(piece, block, machine)
         self.site_of_jump = block.site
-        known = self.jumps.end(leader)
+        known = self.ends.end(leader)
         if block.kind == "ret" and not (known and known.targets):
             if known:  # by a stack pointer that is not known: from a chunk they are, as it pushes the address
                 self.returns.append(block.site)
@@ -807,21 +807,24 @@ def own_code(image):
     return range(start, end)
 
 
+ELSEWHERE = "elsewhere"
 SHOWN_BY = {
     "proven": "along the ways for which that is proven", "lifted": "in the lift of what was known of the function", "read": "in what `read` made of what was known of the function",
-    "tried": "for the values tried of what the address is computed from", "ran": "in the runs that `feedback --ran` got"}
+    "tried": "for the values tried of what the address is computed from", "ran": "in the runs that `feedback --ran` got", ELSEWHERE: "in what `read` made of another function that has the same code"}
 
 
 def by_basis(reader):
     """[(what is taken to be so of jumps that are not proven, the addresses of these)], as assumptions()."""
     jumps, found = reader.jumps, collections.defaultdict(set)
     for leader in reader.jumps_here():
-        end, basis = jumps.end(leader), jumps.rests_on(leader)
+        end, basis = reader.ends.end(leader), reader.ends.rests_on(leader)
         if end and (end.status == "partial" or end.status in ("settled", "call") and basis in CHECKED):
+            if end.status == "call" and basis == "read" and reader.entry not in jumps.called_in.get(leader, [reader.entry]):
+                basis = ELSEWHERE
             found[end.status == "call", "" if end.status == "partial" and basis == "proven" and jumps.stale is None else basis].add(jumps.blocks[leader].site)
     return [(f"{len(sites)} jumps are calls, as they were {SHOWN_BY[basis]}" if call else
              f"{len(sites)} jumps go only where they do {SHOWN_BY.get(basis, 'along some ways, or in the runs that `feedback --ran` got')}", [hex(site) for site in sorted(sites)])
-            for (call, basis), sites in sorted(found.items(), key=lambda item: (item[0][0], ("", *BASES).index(item[0][1])))]
+            for (call, basis), sites in sorted(found.items(), key=lambda item: (item[0][0], ("", *BASES, ELSEWHERE).index(item[0][1])))]
 
 
 SAMPLED = {

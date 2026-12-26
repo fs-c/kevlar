@@ -1,9 +1,15 @@
 """Jumps files: what resolve, points and feedback found out about a program, as JSON that the other commands read.
 
 What was found is of blocks: "analysis" has it as the resolver left it, "presumed" what points takes for
-granted of the block that starts there, and "settled" all targets of a block's jump where points or feedback
-found out more than the resolver. "jumps", "indirect_calls" and "one_way" say the same by the address of the
-instruction, over all blocks that end with it, for those that only know the address: check-jumps, a run, or
+granted of the block that starts there, and "settled" all targets of a block's jump that follow from that.
+"shown" has what feedback found out by a look at one function, for which alone it holds: other functions can
+have the same block, and come to it along other ways. By the entry of the function: the "jumps" that have no
+targets but those in "analysis", with the basis of that, and the "ways" from block to block that were known
+then. Once there are others, it says nothing (JumpsFile.holds). "called_in" has the functions in which read
+found that a jump is a call.
+
+"jumps", "indirect_calls" and "one_way" say the same by the address of the instruction, over all blocks that
+end with it and all entries that lead there, for those that only know the address: check-jumps, a run, or
 somebody who reads the file. They are made from the rest, and not read again.
 
 The "status" of a jump or call says what its targets are: all that there are ("proven" by the resolver, else
@@ -49,6 +55,7 @@ LATE = "out of time"  # the status of a jump or call that there was no time to l
 
 Jump = collections.namedtuple("Jump", "targets status")
 Settled = collections.namedtuple("Settled", "targets basis")
+Shown = collections.namedtuple("Shown", "ways jumps")  # {block: where it went on, as was known then}, {block: by what it was shown that its jump has no other targets}
 Block = collections.namedtuple("Block", "kind site next")  # site: the address of its last instruction
 
 
@@ -117,9 +124,25 @@ class JumpsFile:
             self.at[block.site].append(leader)
         # The results of jumps and rets, which end their block. Of calls within it, a point says which instruction it is.
         self.ends = {leader: (leader, index) for (leader, index), (rva, mnemonic) in self.points.items() if mnemonic != "call" and (leader, index) in self.results}
-        self.settled = {int(leader, 16): Settled(**jump) for leader, jump in data.get("settled", {}).items()}
+        number = lambda key: int(key, 16)
+        settled = {number(leader): jump for leader, jump in data.get("settled", {}).items()}
+        self.settled = {leader: jump for leader, jump in settled.items() if isinstance(jump, list)}  # the targets that points' presumptions leave of a jump
+        self.shown = {number(rva): Shown({leader: tuple(to) for leader, to in of["ways"]}, {number(leader): basis for leader, basis in of["jumps"].items()}) for rva, of in data.get("shown", {}).items()}
+        self.called_in = {number(leader): set(rvas) for leader, rvas in data.get("called_in", {}).items()}  # the functions for which read showed that a jump is a call
+        self.unplaced = 0  # jumps that a file from before calls settled, of a function that it does not name, and that several have
         if "settled" not in data:
-            self.from_before(data)
+            settled = self.from_before(data)
+        # A file from before does not say of which function something was shown: of the only entry that comes to the jump, or it is not known of which.
+        before = {leader: jump for leader, jump in settled.items() if isinstance(jump, dict)}
+        self.settled |= {leader: jump["targets"] for leader, jump in before.items() if jump["basis"] == "presumed"}
+        shown = {leader: jump["basis"] for leader, jump in before.items() if jump["basis"] != "presumed"}
+        reached = {entry: self.ways(entry) for entry in self.entries} if shown else {}
+        for site in {self.blocks[leader].site for leader in shown}:
+            of = [entry for entry, ways in reached.items() if not ways.keys().isdisjoint(self.at[site])]
+            if len(of) == 1:
+                self.shown.setdefault(of[0], Shown(reached[of[0]], {})).jumps.update({leader: shown[leader] for leader in self.at[site] if leader in shown})
+            else:
+                self.unplaced += 1
 
     def take(self, data):
         found, number = data["analysis"], lambda key: int(key, 16)
@@ -142,8 +165,8 @@ class JumpsFile:
                 self.presumed[number(leader)] = dict(how)
 
     def from_before(self, data):
-        """Takes what a file from before has only at the address of a jump for what it is of the blocks that end there."""
-        presumed = {int(site, 16): how for site, how in data.get("presumed", {}).items() if "leaders" in how}
+        """Takes what a file from before has only at the address of a jump for what it is of the blocks that end there. What it has of settled ones."""
+        presumed, settled = {int(site, 16): how for site, how in data.get("presumed", {}).items() if "leaders" in how}, {}
         for how in presumed.values():
             leaders = [int(leader, 16) for leader in how["leaders"]]
             for leader in leaders:
@@ -157,7 +180,7 @@ class JumpsFile:
             leaders = [leader for leader in self.at[site] if leader in self.ends and leader not in self.presumed]
             unknown = [leader for leader in leaders if self.results[self.ends[leader]].status not in DONE]
             if jump.get("presumes") and len(unknown) == 1:
-                self.settled[unknown[0]] = Settled(jump["targets"], "presumed")
+                settled[unknown[0]] = {"targets": jump["targets"], "basis": "presumed"}
                 continue
             if site in presumed:
                 continue
@@ -167,12 +190,13 @@ class JumpsFile:
                 if more := set(jump["targets"]) - set(known.targets):
                     self.results[self.ends[leader]] = Jump(sorted({*known.targets, *more}), "partial")
                 if jump.get("lifted"):
-                    self.settled[leader] = Settled(jump["targets"], basis)
+                    settled[leader] = {"targets": jump["targets"], "basis": basis}
                 elif basis == "tried":
                     self.basis[leader] = basis
         for leader in self.tailcalls.keys() & self.ends.keys():  # or proven, which it does not say
             self.results[self.ends[leader]] = self.results[self.ends[leader]]._replace(status="call")
             self.basis[leader] = "read"
+        return settled
 
     @classmethod
     def load(cls, path, program=None, among=None):
@@ -194,6 +218,8 @@ class JumpsFile:
         doubts = ["does not say what it was made from, nor whether it is complete"] * (not out.made)
         if out.stale is None:
             doubts.append("can have proofs that do not hold any more: `resolve --from` looks at them again")
+        if out.unplaced:
+            doubts.append(f"does not say of which function feedback settled {out.unplaced} jumps that several have: they count as open to more targets, until feedback looks at them again")
         if doubts:
             if not WARNED & {str(path), str(among)}:
                 print(f"warning: {path}{f' (and maybe others in {among})' if among else ''} {', and '.join(doubts)}", file=sys.stderr)
@@ -247,7 +273,8 @@ class JumpsFile:
 
     def data(self):
         """As it is in the file."""
-        bases = {site: weakest(map(self.rests_on, leaders)) for site, leaders in self.at.items()}
+        ends = self.of(None)
+        bases = {site: weakest(map(ends.rests_on, leaders)) for site, leaders in self.at.items()}
         jumps = lambda found: {hex(site): {**jump._asdict(), **({"basis": bases[site]} if bases.get(site, "proven") != "proven" else {})} for site, jump in found.items()}
         presumed = sorted(self.presumed.items())
         data = {
@@ -265,7 +292,9 @@ class JumpsFile:
             "presume": self.presume,
             "presumed_blocks": {hex(leader): how["keep"] for leader, how in presumed},
             "presumed": {hex(leader): how for leader, how in presumed if len(how) > 1},
-            "settled": {hex(leader): jump._asdict() for leader, jump in sorted(self.settled.items())},
+            "settled": {hex(leader): targets for leader, targets in sorted(self.settled.items())},
+            "shown": {hex(rva): {"jumps": {hex(leader): basis for leader, basis in sorted(shown.jumps.items())}, "ways": sorted(shown.ways.items())} for rva, shown in sorted(self.shown.items())},
+            "called_in": {hex(leader): sorted(rvas) for leader, rvas in sorted(self.called_in.items())},
             "analysis": {
                 "blocks": [(leader, *block) for leader, block in sorted(self.blocks.items())],
                 "points": sorted(self.points.items()),
@@ -281,58 +310,57 @@ class JumpsFile:
                 "stale": None if self.stale is None else sorted(self.stale, key=str),
             },
         }
-        return {key: value for key, value in data.items() if value or key not in ("given_up", "presume", "presumed")}
+        return {key: value for key, value in data.items() if value or key not in ("given_up", "presume", "presumed", "shown", "called_in")}
 
-    # What is known of the end of a block.
+    # What is known of the ends of blocks.
 
-    def is_open(self, leader):
-        """Whether it is not known at all where the jump, or ret that goes on in the function, at the end of a block goes."""
-        jump = self.end(leader)
-        return jump is None or not jump.targets and jump.status not in (*DONE, "returns")
-
-    def own(self, leader):
-        """The Jump of the computed jump, or ret that goes on in the function, that ends a block, as far as this block
-        shows; None where it has none."""
-        if leader in self.presumed:
-            return Jump([self.presumed[leader]["keep"]], "settled")
-        if leader in self.settled:
-            return Jump(self.settled[leader].targets, "settled")
-        return self.results[self.ends[leader]] if leader in self.ends else None
-
-    def rests_on(self, leader):
-        """The basis of what is known of the end of a block."""
-        if leader in self.presumed:
-            return "presumed"
-        if leader in self.settled:
-            return self.settled[leader].basis
-        return self.basis.get(leader, "proven") if leader in self.ends and self.results[self.ends[leader]].status in ("partial", "call") else "proven"
-
-    def end(self, leader):
-        """The Jump of what ends a block, None where nothing is known. Of one that is open it has where other blocks
-        go that end with the same instruction, but not by a presumption: that is about one block, and says nothing of others."""
-        jump = self.own(leader)
-        if jump is None or jump.status in DONE:
-            return jump
-        return joined(self.own(other) for other in self.at[self.blocks[leader].site] if other in self.ends and other not in self.presumed)
+    def of(self, rva):
+        """The Ends of the blocks for the function at rva, or for all entries together, for None."""
+        return Ends(self, self.holds(rva) if rva is not None else self.holds_for_all() if self.shown else {})
 
     def goes(self, leader):
         """Where the conditional jump at the end of a block can go."""
         return [self.presumed[leader]["keep"]] if leader in self.presumed else self.sides.get(leader, self.blocks[leader].next)
 
-    def successors(self, leader):
-        """Where a block can go on in the function, as far as is known."""
-        block = self.blocks[leader]
-        if block.kind == "branch":
-            return self.goes(leader)
-        if leader in self.tailcalls:
-            return [self.tailcalls[leader][1]]
-        if block.kind in ("jump", "ret"):
-            return jump.targets if (jump := self.end(leader)) else []
-        return block.next
+    def ways(self, *starts):
+        """{block: where it goes on, as far as is known} of what is reached from some blocks."""
+        ends, out, stack = Ends(self, {}), {}, list(starts)
+        while stack:
+            if (leader := stack.pop()) in self.blocks and leader not in out:
+                out[leader] = ends.successors(leader)
+                stack += out[leader]
+        return out
+
+    def show(self, rva, closed):
+        """Notes what feedback showed of the function at rva: {block: by what} of those whose jump has no other targets than are known."""
+        kept = self.shown[rva].jumps if self.holds(rva) else {}
+        if closed or kept:
+            self.shown[rva] = Shown(self.ways(rva), {**kept, **closed})
+
+    def holds(self, rva, now=None):
+        """{block: its Settled} of what was shown of a function, if none of its blocks goes on elsewhere since: that can be another way to any of them."""
+        if rva not in self.shown:
+            return {}
+        before, closed = self.shown[rva]
+        now = self.ways(rva) if now is None else now
+        if any(leader not in before or not set(to) <= set(before[leader]) for leader, to in now.items()):
+            return {}
+        return {leader: Settled(now[leader], basis) for leader, basis in closed.items() if leader in now}
+
+    def holds_for_all(self):
+        """The same of the blocks for which it was shown of each entry that reaches them."""
+        found = collections.defaultdict(list)
+        for entry in self.entries:
+            now = self.ways(entry)
+            shown = self.holds(entry, now)
+            for leader in now:
+                found[leader].append(shown.get(leader))
+        return {leader: Settled(of[0].targets, weakest(one.basis for one in of)) for leader, of in found.items() if None not in of}
 
     def not_looked_at(self):
         """(jumps and calls whose targets were not looked for, known blocks that were not looked at), as many as there are."""
-        return sum(jump.status == LATE for jump in self.results.values()), len({to for leader in self.blocks for to in self.successors(leader)} - self.blocks.keys())
+        ends = Ends(self, {})
+        return sum(jump.status == LATE for jump in self.results.values()), len({to for leader in self.blocks for to in ends.successors(leader)} - self.blocks.keys())
 
     # What is known by the address of the instruction, for all blocks that end with it.
 
@@ -343,9 +371,9 @@ class JumpsFile:
 
     def jumps(self):
         """{address: Jump} of the computed jumps, and of the rets that go on in the function."""
-        out = {}
+        ends, out = self.of(None), {}
         for site, leaders in sorted(self.at.items()):
-            found = [self.own(leader) for leader in leaders if self.blocks[leader].kind in ("jump", "ret")]
+            found = [ends.own(leader) for leader in leaders if self.blocks[leader].kind in ("jump", "ret")]
             if (jump := joined(own for own in found if own is not None)) is None:
                 continue
             if None in found and jump.status in ("proven", "settled"):  # a ret that goes back to the caller at the end of another block
@@ -372,3 +400,58 @@ class JumpsFile:
             if condition and found and found.status == "proven" and sorted(found.targets) == sorted((condition["then"], condition["else"])):
                 out[leader] = condition
         return out
+
+
+class Ends:
+    """What is known of the ends of the blocks of a JumpsFile, for a function: see JumpsFile.of(). What feedback showed of one
+    function says nothing of another that has the same block, so nothing here can be asked without saying of which."""
+
+    def __init__(self, file, shown):
+        self.file, self.shown = file, shown  # shown: {block: Settled}
+
+    def is_open(self, leader):
+        """Whether it is not known at all where the jump, or ret that goes on in the function, at the end of a block goes."""
+        jump = self.end(leader)
+        return jump is None or not jump.targets and jump.status not in (*DONE, "returns")
+
+    def settled(self, leader):
+        """The Settled of a block of which more was found out than the resolver did, else None."""
+        file = self.file
+        if leader in file.presumed:
+            return Settled([file.presumed[leader]["keep"]], "presumed")
+        if leader in file.settled:
+            return Settled(file.settled[leader], "presumed")
+        return self.shown.get(leader) if leader in file.ends and file.results[file.ends[leader]].status not in DONE else None
+
+    def own(self, leader):
+        """The Jump of the computed jump, or ret that goes on in the function, that ends a block, as far as this block
+        shows; None where it has none."""
+        if (found := self.settled(leader)) is not None:
+            return Jump(found.targets, "settled")
+        return self.file.results[self.file.ends[leader]] if leader in self.file.ends else None
+
+    def rests_on(self, leader):
+        """The basis of what is known of the end of a block."""
+        if (found := self.settled(leader)) is not None:
+            return found.basis
+        file = self.file
+        return file.basis.get(leader, "proven") if leader in file.ends and file.results[file.ends[leader]].status in ("partial", "call") else "proven"
+
+    def end(self, leader):
+        """The Jump of what ends a block, None where nothing is known. Of one that is open it has where other blocks
+        go that end with the same instruction, but not by a presumption: that is about one block, and says nothing of others."""
+        jump, file = self.own(leader), self.file
+        if jump is None or jump.status in DONE:
+            return jump
+        return joined(self.own(other) for other in file.at[file.blocks[leader].site] if other in file.ends and other not in file.presumed)
+
+    def successors(self, leader):
+        """Where a block can go on in the function, as far as is known."""
+        block = self.file.blocks[leader]
+        if block.kind == "branch":
+            return self.file.goes(leader)
+        if leader in self.file.tailcalls:
+            return [self.file.tailcalls[leader][1]]
+        if block.kind in ("jump", "ret"):
+            return jump.targets if (jump := self.end(leader)) else []
+        return block.next

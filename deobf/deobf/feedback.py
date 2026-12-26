@@ -54,7 +54,7 @@ import pefile
 from . import abi, analysis, check_jumps, cli, conditions, lift, linear, locals, plugin, points, progress, recorded, remembered, resolve, trace, workers
 from . import read as reading
 from .image import Image
-from .jumps import CHECKED, Jump, JumpsFile, Settled
+from .jumps import CHECKED, Jump, JumpsFile
 from .resolver import Clock, parallel_map
 from .semantics import GENERAL, IMPORTS
 
@@ -113,15 +113,10 @@ def open_jumps(ir):
     return out
 
 
-def reopen(file):
-    """Takes out which jumps have no other targets than are known, as that was shown for the code that was known then."""
-    file.settled = {leader: jump for leader, jump in file.settled.items() if jump.basis == "presumed"}
-
-
 def look(image, file, rva):
     """The jumps that the lift of a function leaves open, as open_jumps gives them; its blocks; those that were not lifted."""
     jumps = file.copy()
-    reopen(jumps)
+    jumps.shown.pop(rva, None)  # to look again at what an earlier run closed
     function = lift.Function(image, analysis.resolver_of(image, jumps), jumps, rva)
     ir = function.lift()
     return open_jumps(plugin.optimize(ir, outline=False)), function.blocks(), function.failed
@@ -182,7 +177,8 @@ def look_reading(image, file, rva, names):
 
 def not_followed(file):
     """{leader: targets} of the jumps that points settled by what it presumes, to code that resolve has not seen."""
-    return {leader: jump.targets for leader, block in file.blocks.items() if block.kind == "jump" and (jump := file.end(leader)) and set(jump.targets) - file.blocks.keys()}
+    ends = file.of(None)
+    return {leader: jump.targets for leader, block in file.blocks.items() if block.kind == "jump" and (jump := ends.end(leader)) and set(jump.targets) - file.blocks.keys()}
 
 
 def goes_on(resolver, leader):
@@ -194,16 +190,18 @@ def open_returns(image, file, rva):
     """{site: where the pieces that it can be the end of were called, if any} of these where it is not known where to,
     as where the stack pointer is not. What follows there is missing."""
     resolver, out = analysis.resolver_of(image, file), {}
-    for leader in lift.Function(image, resolver, file, rva).blocks():
+    function = lift.Function(image, resolver, file, rva)
+    for leader in function.blocks():
         site = resolver.blocks[leader].site
-        if goes_on(resolver, leader) and file.is_open(leader):
+        if goes_on(resolver, leader) and function.ends.is_open(leader):
             out[site] = sorted({*out.get(site, ()), *(resolver.returns_of(leader) or ())})
     return out
 
 
 def known(file):
     """{site: Jump} as file.jumps(), but those that are only settled by less than lift goes by can have more targets."""
-    weak = {file.blocks[leader].site for leader, jump in file.settled.items() if jump.basis in CHECKED}
+    ends = file.of(None)
+    weak = {file.blocks[leader].site for leader in ends.shown if ends.rests_on(leader) in CHECKED}
     return {site: jump._replace(status="partial") if site in weak and jump.status == "settled" else jump for site, jump in file.jumps().items()}
 
 
@@ -261,6 +259,7 @@ def add(image, old, found, called=None, basis=None, runs=(), jobs=1, stop_after=
     new.stops("resolve", resolver.why_stopped())
     found_before.save()
     points.carry(old, new)
+    new.shown = {of: shown._replace(jumps={leader: by for leader, by in shown.jumps.items() if leader in old.blocks and old.blocks[leader].site not in doubted}) for of, shown in new.shown.items()}
     with resolver.in_time():
         resolver.clock.check()  # what is not done here the next time does
         points.settle_presumed(resolver, new)
@@ -270,16 +269,16 @@ def add(image, old, found, called=None, basis=None, runs=(), jobs=1, stop_after=
     return new, len(resolver.blocks.keys() - before), not resolver.out_of_time
 
 
-def close(file, blocks, left, base, basis):
-    """Settles the "partial" jumps of the blocks whose address is always one of their targets, by what lift
-    or read makes of all that was found (left, from look). basis(site): what that rests on.
+def close(file, rva, blocks, left, failed, base, basis):
+    """Notes of the "partial" jumps in the blocks of the function at rva whose address is always one of their targets, by what lift
+    or read makes of all that was found (left and failed, from look), that they have no others. basis(site): what that rests on.
     (The sites of those that are not, how many are now)"""
-    closed = {}
+    ends, closed, missing = file.of(rva), {}, file.ways(*(leader for leader, _ in failed))  # missing: what comes after a block that is not lifted is not in what it makes either
     for leader in blocks:
-        jump, values = file.end(leader), left.get(site := file.blocks[leader].site, set()) if leader in file.blocks else None
+        jump, values = ends.end(leader), left.get(site := file.blocks[leader].site, set()) if leader in file.blocks and leader not in missing else None
         if jump and jump.status == "partial" and values is not None and {v - base for v in values} <= set(jump.targets):
-            closed[leader] = Settled(jump.targets, basis(site))
-    file.settled |= closed
+            closed[leader] = basis(site)
+    file.show(rva, closed)
     sites = {file.blocks[leader].site for leader in closed}
     return sorted(left.keys() - sites), len(sites)
 
@@ -288,8 +287,9 @@ def still_open(image, file, rva, partial=False):
     """The sites of the jumps of a function without a target, or, if partial, of those that may have more than are known.
     One whose block is behind a branch that is presumed to go the other way is not in what LLVM leaves, so look() does not see it."""
     resolver = analysis.resolver_of(image, file)
-    leaders = [leader for leader in lift.Function(image, resolver, file, rva).blocks() if resolver.blocks[leader].kind == "jump"]
-    return sorted({resolver.blocks[leader].site for leader in leaders if ((jump := file.end(leader)) is not None and jump.status == "partial" if partial else file.is_open(leader))})
+    function = lift.Function(image, resolver, file, rva)
+    ends, leaders = function.ends, [leader for leader in function.blocks() if resolver.blocks[leader].kind == "jump"]
+    return sorted({resolver.blocks[leader].site for leader in leaders if ((jump := ends.end(leader)) is not None and jump.status == "partial" if partial else ends.is_open(leader))})
 
 
 def seen_in(run, program=None):
@@ -350,8 +350,8 @@ def before(resolver, leader):
 
 def try_open(image, file, runs, jobs):
     """{site: {target: how often}} of the open jumps of a file, where runs of what is before them come to a few places."""
-    resolver = analysis.resolver_of(image, file)
-    work = [(block.site, starts) for leader, block in sorted(resolver.blocks.items()) if block.kind == "jump" and file.is_open(leader) and (starts := before(resolver, leader))]
+    resolver, ends = analysis.resolver_of(image, file), file.of(None)
+    work = [(block.site, starts) for leader, block in sorted(resolver.blocks.items()) if block.kind == "jump" and ends.is_open(leader) and (starts := before(resolver, leader))]
     found = parallel_map(tried, (resolver, trace.Known(image, file), runs), work, min(jobs, len(work)))
     return {site: went for (site, _), went in zip(work, found) if went and went is not workers.Killed}
 
@@ -417,7 +417,7 @@ def go_on(image, file, rva, *, read=False, names=None, runs=(), tries=0, rounds=
         return Went(new, list(open_sites), list(hidden), list(partial), unknown or {}, list(failed), why or (None if ended else "resolve did not come to its end"))
 
     if read:  # look() does this each time; here the comparisons are in the way of what read makes of the rest
-        reopen(new)  # to look again at what an earlier run closed, by what it knew and took for granted
+        new.shown.pop(rva, None)  # to look again at what an earlier run closed, by what it knew and took for granted
     save(new)
     if runs:
         found, called, doubted = to_add(known(new), new.blocks.values(), runs)
@@ -457,13 +457,18 @@ def go_on(image, file, rva, *, read=False, names=None, runs=(), tries=0, rounds=
                 tell(f"round {number}: {site:#x} returns to {' '.join(map(hex, targets))}, after the call of the piece that it ends")
         tell(f"round {number}: {len(blocks)} blocks, {len(failed)} not lifted, {len(left)} jumps open, {len(found)} with new targets")
         if not found and not called and not not_followed(new):
-            open_sites, closed = close(new, blocks, left, image.base, basis)
+            if not read:
+                new.shown.pop(rva, None)  # look() went by none of it
+            open_sites, closed = close(new, rva, blocks, left, failed, image.base, basis)
             save(new)
             if read and closed and number < rounds:
                 tell(f"round {number}: {closed} jumps closed")
                 continue  # which can show code that was behind them
             return went(None, open_sites, sorted(set(still_open(image, new, rva)) - set(open_sites)), (), unknown, failed)
         tell(f"round {number}: resolve went on: {step(found, called, {site: basis(site) for site in [*found, *called]})} new blocks")
+        for leader in new.ways(rva).keys() & new.tailcalls.keys():
+            if new.blocks[leader].site in called:
+                new.called_in[leader] = {*new.called_in.get(leader, ()), rva}
     left = still_open(image, new, rva)
     return went(f"it was still finding targets after {rounds} rounds", left) if rounds else went(None, left, partial=still_open(image, new, rva, partial=True))
 

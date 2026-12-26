@@ -10,7 +10,7 @@ import pytest
 from support import function
 
 from deobf import analysis, check_jumps, cli, feedback, lift, linear, read, recorded, remembered, resolve, resolver, store, trace
-from deobf.jumps import Block, Jump, JumpsFile, Settled
+from deobf.jumps import Block, Jump, JumpsFile
 from deobf.resolver import MAX_CHAIN, MAX_ROUNDS, PATIENT_TIMEOUT, Clock, Resolver, parallel_map
 from deobf.semantics import Machine
 
@@ -29,6 +29,7 @@ def written_before(path, change):
     """Changes a file, to one from when files had what is presumed, or shown by the lift, at the address of the jump only."""
     data = json.loads(path.read_text(encoding="utf-8"))
     del data["settled"]
+    data.pop("shown", None)
     change(data)
     path.write_text(json.dumps(data), encoding="utf-8")
 
@@ -235,7 +236,7 @@ def test_targets_that_a_run_showed(program, capsys):
     assert "the runs show targets of 1 jumps" in capsys.readouterr().out
     # The same run rules out a proof that the jump goes to the other place.
     file = JumpsFile.load(path)
-    file.settled[p.symbols["f"]] = Settled([p.symbols["one"]], "presumed")
+    file.settled[p.symbols["f"]] = [p.symbols["one"]]
     file.save(path)
     assert check_jumps.main(["compare", str(path), str(p.directory / "run")]) == 1
     assert to_add(path, feedback.seen_in(p.directory / "run"))[2] == {int(site, 16): {p.symbols["two"]}}
@@ -599,13 +600,16 @@ def test_a_jump_that_only_read_closed_is_compared_with_its_targets(program):
     path, leader = p.directory / "f.json", p.symbols["site"]
     for basis, checked in ("lifted", False), ("presumed", False), ("read", True), ("tried", True):
         file = JumpsFile.load(path)
-        file.settled = {leader: Settled([p.symbols["there"]], basis) for leader in file.at[p.symbols["site"]]}
+        leaders = file.at[p.symbols["site"]]
+        file.settled = {leader: [p.symbols["there"]] for leader in leaders} if basis == "presumed" else {}
+        file.show(p.symbols["f"], {} if basis == "presumed" else dict.fromkeys(leaders, basis))
         file.save(path)
         assert json.loads(path.read_text())["jumps"][hex(leader)] == {"targets": [p.symbols["there"]], "status": "settled", "basis": basis}
         assert ("@jump_unresolved(" in lifted(p, path)) == checked
-    file.settled = {}
+    file.settled, file.shown = {}, {}
     file.save(path)
     written_before(path, lambda data: data["jumps"][hex(leader)].update(status="proven", lifted=True))  # which does not say by what
+    assert {JumpsFile.load(path).of(p.symbols["f"]).own(leader).status for leader in leaders} <= {"settled", "proven"}
     assert "@jump_unresolved(" in lifted(p, path)
 
 
@@ -631,7 +635,8 @@ def test_a_jump_that_leaves_the_function_is_not_open(program, capsys):
     path = p.directory / "f.json"
     file = JumpsFile.load(path)
     leader, = (leader for leader in file.blocks if file.blocks[leader].kind == "jump")
-    assert file.end(leader) == ([], "pointer") and not file.is_open(leader)
+    ends = file.of(p.symbols["f"])
+    assert ends.end(leader) == ([], "pointer") and not ends.is_open(leader)
     assert feedback.still_open(p.image, JumpsFile.load(path), p.symbols["f"]) == []
 
 
