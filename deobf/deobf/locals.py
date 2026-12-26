@@ -768,43 +768,62 @@ def reloads(ir, name, rsp):
     return before + "\n".join(out) + "\n" + after, changed
 
 
-KEPT = {number for number, register in enumerate((*GENERAL, "rsp", "gs", *XMM)) if register in CALLEE_SAVED} | {RETURN}  # what a function saves
-
-
-def is_saved(e):
-    """Whether what gives a value is that of a register of the caller, or the cookie."""
-    return e.startswith("xor ") or bool((r := re.search(r"@at_entry\.\w+\(i64 (\d+)\)", e)) and int(r[1]) in KEPT)
+KEPT = {register: number for number, register in enumerate((*GENERAL, "rsp", "gs", *XMM)) if register in CALLEE_SAVED}  # as @at_entry has them
+COOKIE = "cookie"
+GIVES_BACK = "gives_back"  # what read.py has a function call where it returns, with KEPT as they are then; for saved_at() alone
 
 
 def saved_at(ir, name, rsp):
-    """The offsets in %frame where the function saves registers of the caller and the cookie at its start. No buffer goes
-    past one, and these stores are soon gone, as nothing reads them."""
+    """The offsets in %frame where the function has registers of the caller until it gives them back, and the cookie: no
+    buffer goes past one. Nothing else may be stored there: what glue pushed and popped before the function started is in
+    the place of variables. A buffer that ends too late is only longer than it was; of one that ends too early, what a
+    callee writes behind the end is lost, and the code that this leads to with it."""
     lines = split_function(ir, name)[1]
-    addresses, out = Addresses(lines, rsp), set()
-    for line in itertools.takewhile(lambda line: not re.match(r"[\w.$-]+:", line), lines[first_block(lines):]):
-        if (m := re.match(r"\s+store i64 (%[\w.$-]+), ptr (%[\w.$-]+)", line)) and is_saved(addresses.definitions.get(m[1], "")):
-            _, terms, constant = addresses.pointer(m[2])
-            if (at := addresses.of_rsp(terms, constant)) and not at[0] and at[1] < 0:
-                out.add(FRAME + at[1])
+    addresses, stored, back = Addresses(lines, rsp), [], set()  # back: [(offset from rsp at the entry, which register or COOKIE)]
+
+    def loaded_from(v, seen=frozenset()):
+        """The slots that a value comes from, by any way."""
+        if m := re.match(r"load (?:i64|i128), ptr (%[\w.$-]+)", addresses.definitions.get(v, "")):
+            return {addresses.slot(m[1])}
+        return set().union(*(loaded_from(way, seen | {v}) for way, _ in addresses.ways(v))) if v not in seen else set()
+
+    def with_rsp(e):
+        """Whether something is xored with an address of the stack, which no source does."""
+        m = re.match(r"xor i64 (%[\w.$-]+), (%[\w.$-]+)$", e)
+        return m is not None and (addresses.of_rsp(*addresses.integer(m[1])) is None) != (addresses.of_rsp(*addresses.integer(m[2])) is None)
+
+    for line in lines:
+        if m := re.match(r"\s+store (\S+) (\S+), ptr (%[\w.$-]+)", line):
+            e = addresses.definitions.get(m[2], "")
+            register = re.search(r"@at_entry\.\w+\(i64 (\d+)\)", e)
+            stored.append((addresses.slot(m[3]), WIDTH.get(m[1], 16), COOKIE if with_rsp(e) else int(register[1]) if register else None))
+        elif (m := re.search(r"@(?:llvm\.)?mem[^(]*\((?:ptr|i64) [^%]*(%[\w.$-]+), .*?i64 (\d+)", line)) and "@uninitialized" not in line:
+            stored.append((addresses.slot(m[1]), int(m[2]), None))
+        elif f" @{GIVES_BACK}(" in line:
+            back |= {(at, int(register)) for register, v in re.findall(r"i64 (\d+), \w+ (%[\w.$-]+)", line) for at in loaded_from(v)}
+    cookies = {at for at, _, what in stored if what == COOKIE}
+    for v, e in addresses.definitions.items():
+        if (m := re.match(r"load i64, ptr (%[\w.$-]+)", e)) and addresses.slot(m[1]) in cookies and not all(
+                with_rsp(line.split(" = ", 1)[-1]) for line in lines if re.search(rf"{re.escape(v)}(?![\w.$-])", line.split(" = ", 1)[-1])):
+            cookies.discard(addresses.slot(m[1]))
+    out = []
+    for at, what in back | {(at, COOKIE) for at in cookies}:
+        if at is not None and -FRAME <= at < 0:
+            size = next((size for to, size, that in stored if (to, that) == (at, what)), 0)
+            if size and all((to, that) == (at, what) for to, more, that in stored if to is not None and to < at + size and at < to + more):
+                out.append(FRAME + at)
     return sorted(out)
 
 
-def split(ir, name, rsp, last=True):
+def split(ir, name, rsp, last=True, saved=()):
     """(the IR with buffers that calls get in allocas of their own, how many of them are new); not
-    last, addresses of them that are saved stay what to_frame() and reloads() know them as."""
+    last, addresses of them that are saved stay what to_frame() and reloads() know them as. saved: what saved_at() gave."""
     before, lines, after = split_function(ir, name)
     addresses = Addresses(lines, "\0")
     lines = [part for number, line in enumerate(lines) for part in smaller(line, addresses, number)]
     addresses = Addresses(lines, "\0")
-    given, least, filled, whole, saved, block = {}, {}, set(), set(), [], "entry"
+    given, least, filled, whole = {}, {}, set(), set()
     for line in lines:
-        block = m[1] if (m := re.match(r"([\w.$-]+):", line)) else block
-        m = re.match(r"\s+store i\d+ (%[\w.$-]+), ptr (%[\w.$-]+)", line)
-        if m and block == "entry":  # the registers of the caller and the cookie: no part of a buffer
-            base, terms, offset = addresses.pointer(m[2])
-            e = addresses.definitions.get(m[1], "")
-            if base == "%frame" and not terms and is_saved(e):
-                saved.append(offset)
         m = re.search(r" call i64 \(\.\.\.\) @\"?([\w.!?$]+)\"?\((.*)\)", line)
         if not m:
             continue
@@ -835,7 +854,7 @@ def split(ir, name, rsp, last=True):
         # at the entry. What only memset and memcpy get may be a part of one, as where an index goes past it.
         end = next((s for s in starts if s > start), start + 8)
         size = end - start if not size or start in parts and any(start + size <= at < end for at in indexed) else size
-        if not given[start]:  # the saved registers that ended one of a round before are gone by now
+        if not given[start]:
             size = next((last - start for _, first, last in addresses.buffers if first <= start < last), size)
         size = max(size, min(least.get(start, 0), next(s for s in sorted({*saved, FRAME, FRAME + ABOVE}) if s > start) - start))
         if buffers and start < buffers[-1][1]:

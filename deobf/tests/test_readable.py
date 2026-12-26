@@ -1078,23 +1078,57 @@ entry:
     assert "uninitialized" not in text and "other(" in text, text
 
 
-@pytest.mark.parametrize("register, size", [(19, 120), (25, 32)], ids=["xmm2", "xmm8"])
-def test_a_buffer_ends_where_a_register_is_that_a_function_has_to_keep(register, size):
-    ir = f"""@uninitialized = external constant [0 x i8]
-declare i128 @at_entry.i128(i64)
-declare i64 @call_pointer(...)
-define void @f() {{
-entry:
-  %frame = alloca [16424 x i8], align 16
-  %buffer = getelementptr i8, ptr %frame, i64 {locals.FRAME - 0x78}
-  %in = getelementptr i8, ptr %frame, i64 {locals.FRAME - 0x58}
-  %x = call i128 @at_entry.i128(i64 {register})
-  store i128 %x, ptr %in, align 1
-  %r = call i64 (...) @call_pointer(i64 1, i64 2, ptr %buffer)
-  ret void
-}}
-"""
-    assert f"%local_78 = alloca [{size} x i8]" in locals.split(ir, "f", read.RSP)[0]
+def filled(before="", after="", glue=""):
+    """A function that gives a struct to a callee, which sets two of its fields, and asks for these."""
+    f = f"""{glue}
+ sub rsp, 0x68
+ {before}
+ and qword ptr [rsp + 0x20], 0
+ mov byte ptr [rsp + 0x50], 0
+ lea rcx, [rsp + 0x20]
+ call fills
+ cmp byte ptr [rsp + 0x50], 0
+ je 1f
+ mov ecx, [rsp + 0x4c]
+ call uses
+ {after}
+ add rsp, 0x68
+ ret
+1: xor eax, eax
+ {after}
+ add rsp, 0x68
+ ret"""
+    fills = "push rbx\n sub rsp, 0x20\n mov rbx, rcx\n call [rip + slot]\n mov byte ptr [rbx + 0x30], 1\n mov dword ptr [rbx + 0x2c], 22\n add rsp, 0x20\n pop rbx\n ret"
+    return function("f", f) + function("fills", fills) + function("uses", "sub rsp, 0x28\n call [rip + slot]\n add rsp, 0x28\n ret") + "\n.data\nslot: .quad 0\n"
+
+
+@pytest.mark.parametrize("size, before, after", [
+    (0x48, "", ""),
+    (0x34, "mov [rsp + 0x54], rbx", "mov rbx, [rsp + 0x54]"),
+    (0x34, "mov rax, [rip + slot]\n lea rdx, [rsp + 0x10]\n xor rax, rdx\n mov [rsp + 0x54], rax", "mov rcx, [rsp + 0x54]\n lea rdx, [rsp + 0x10]\n xor rcx, rdx\n call uses"),
+    (0x48, "mov rax, [rip + slot]\n lea rdx, [rsp + 0x10]\n xor rax, rdx\n mov [rsp + 0x54], rax", "mov rcx, [rsp + 0x54]\n call uses"),
+    (0x48, "mov [rsp + 0x38], rbx", ""),
+    (0x40, "mov [rsp + 0x38], rbx\n mov [rsp + 0x60], rbx", "mov rbx, [rsp + 0x60]"),
+], ids=["nothing", "a register", "the cookie", "no cookie", "what does not come back", "what comes back from elsewhere"])
+def test_a_struct_ends_before_what_the_function_gives_back(program, size, before, after):
+    text = program(filled(before, after)).shown("f")
+    assert "[0x30] == 0" in text or "[0x30] != 0" in text, text
+    assert re.search(rf"u8 local_48\[{size:#x}\];", text), text
+
+
+def test_a_struct_where_glue_pushed_registers(program):
+    """It ended at one of them, and of what the callee sets behind that the function was shown to know that it is 0."""
+    registers = ("rax", "rbx", "rdx", "rsi", "rdi", "rbp")
+    p = program(filled(glue="\n ".join([*(f"push {r}" for r in registers), *(f"pop {r}" for r in reversed(registers))])))
+    text = p.shown("f")
+    assert re.search(r"if \(local_48\[0x30\] [!=]= 0\)", text) and "local_48[0x2c])" in text, text
+
+
+@pytest.mark.parametrize("register, size", [("xmm2", 0x58), ("xmm8", 0x20)])
+def test_a_buffer_ends_where_a_register_is_that_a_function_has_to_keep(program, register, size):
+    f = f"sub rsp, 0x88\n movups [rsp + 0x50], {register}\n lea rcx, [rsp + 0x30]\n call other\n movups {register}, [rsp + 0x50]\n add rsp, 0x88\n ret"
+    text = program(function("f", f) + function("other", "jmp [rip + slot]") + "\n.data\nslot: .quad 0\n").shown("f")
+    assert f"u8 local_58[{size:#x}];" in text, text
 
 
 ONE_EDGE = """declare i64 @KeReleaseMutex(...)

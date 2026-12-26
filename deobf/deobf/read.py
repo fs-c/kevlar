@@ -277,6 +277,8 @@ class Reader(lift.Function):
         self.emit(f"{v} = add i64 {v}.s, 8")  # where it was before the call of this function
         self.emit(f"store i64 {v}, ptr %slot.rsp")
         name, arguments = ("call_indirect", (target, self.site_of_jump)) if callee is None else (f"sub_{callee:x}", (f"sub_{callee:x}",))
+        if not self.inside:
+            self.gives_back()
         self.call(name, *arguments, site=self.site_of_jump)
         if self.inside:
             self.emit("br label %returned")
@@ -284,6 +286,16 @@ class Reader(lift.Function):
             v = self.value()
             self.emit(f"{v} = load i64, ptr %slot.rax")
             self.emit(f"ret i64 {v}")
+
+    def gives_back(self):
+        """What the registers are then that a function has to keep, for locals.saved_at()."""
+        values = []
+        for register, number in locals.KEPT.items():
+            (local, t, _), v = self.slot(register), self.value()
+            self.emit(f"{v} = load {t}, ptr {local}")
+            values.append(f"i64 {number}, {t} {v}")
+        self.declare(f"declare void @{locals.GIVES_BACK}(...) nounwind willreturn memory(inaccessiblemem: write)")
+        self.emit(f"call void @{locals.GIVES_BACK}({', '.join(values)})")
 
     def of_any_count(self, insn):
         return insn.mnemonic in ("rep stosb", "rep movsb", "rep movsd", "rep movsq") and not any(op.mem.segment for op in insn.raw.operands if op.type == cx.X86_OP_MEM)
@@ -520,6 +532,7 @@ class Reader(lift.Function):
             if self.inside:
                 self.emit("br label %returned")
                 return
+            self.gives_back()
             result, *others = self.results or ["rax"]
             for register in others:
                 v = self.value()
@@ -546,34 +559,38 @@ def simplify(ir, entry, callees=None, image=None, sampled=None):
     """
     sampled = {} if sampled is None else sampled
     name = f"sub_{entry:x}"
-    base, presumed, doubts = consistent(plugin.optimize(plugin.clocks(ir), outline=False), name, callees, image, sampled)
+    ir, saved = plugin.clocks(ir), []
+    if f"@{locals.GIVES_BACK}(" in ir:
+        saved = locals.saved_at(plugin.optimize(ir, outline=False), name, RSP)
+        ir = "\n".join(line for line in ir.split("\n") if f"@{locals.GIVES_BACK}(" not in line)
+    base, presumed, doubts = consistent(plugin.optimize(ir, outline=False), name, callees, image, sampled, saved)
     spare = junk.undecided(base, name)
     while spare:
         also, more = {b: set(v) for b, v in presumed.items()}, copy.deepcopy(sampled)
-        out = finish(settle(base, name, also, spare, callees=callees, image=image, sampled=more), name, also, spare, more)
+        out = finish(settle(base, name, also, spare, callees=callees, image=image, sampled=more), name, also, spare, more, saved)
         body = "\n".join(line for line in locals.split_function(out, name)[1] if not line.startswith("define"))
         used = {r for r in spare if re.search(rf"%{r}\b", body)}
         if not used:
             sampled |= more
             return out, also
         spare = spare - used
-    return finish(base, name, presumed, (), sampled), presumed
+    return finish(base, name, presumed, (), sampled, saved), presumed
 
 
-def consistent(start, name, callees=None, image=None, sampled=None):
+def consistent(start, name, callees=None, image=None, sampled=None, saved=()):
     """(the IR after settle(), the tests presumed, the Doubts left): once with every address that is
     not understood taken to be elsewhere, then again for as long as some turn out to be of the frame."""
     facts, buffers, corrected, pointed = {}, [], set(), set()
     # Names that stay the same: LLVM counts those without one anew.
     start = re.sub(r"^(\d+):", r"n.\1:", re.sub(r"%(\d+)\b", r"%n.\1", start), flags=re.M)
-    watch, saved = locals.watched(start, name, RSP), locals.saved_at(start, name, RSP)
+    watch = locals.watched(start, name, RSP)
     for number in range(ATTEMPTS):
         presumed, doubts = {}, locals.Doubts(facts)
         if sampled is not None:
             sampled.clear()
         ir = settle(locals.known(start, name, facts, buffers, watch, pointed), name, presumed, (), doubts, callees, image, sampled)
         # With the buffers that calls get apart from what else is on the stack, more of that is known after a call.
-        ir, apart = locals.split(ir, name, RSP, last=False)
+        ir, apart = locals.split(ir, name, RSP, last=False, saved=saved)
         pointed |= locals.pointed_to(locals.split_function(ir, name)[1], RSP)
         if apart:
             ir = settle(plugin.optimize(ir, outline=False), name, presumed, (), doubts, callees, image, sampled)
@@ -609,9 +626,9 @@ def settle(ir, name, presumed, spare, doubts=None, callees=None, image=None, sam
     return ir
 
 
-def finish(ir, name, presumed, spare, sampled=None):
+def finish(ir, name, presumed, spare, sampled=None, saved=()):
     """The IR with local variables in place of the frame, and without what they leave of no use."""
-    steps = (lambda ir: locals.split(ir, name, RSP), lambda ir: constants.unrolled(ir, name), lambda ir: locals.unread(ir, name), lambda ir: lifetimes.apart(ir, name), lambda ir: merged.phis(ir, name), lambda ir: merged.asked_again(ir, name), lambda ir: linear.simplify(ir, name, sampled), lambda ir: linear.masks(ir, name), lambda ir: linear.under(ir, name), lambda ir: junk.tests(ir, name, presumed, spare, sampled),
+    steps = (lambda ir: locals.split(ir, name, RSP, saved=saved), lambda ir: constants.unrolled(ir, name), lambda ir: locals.unread(ir, name), lambda ir: lifetimes.apart(ir, name), lambda ir: merged.phis(ir, name), lambda ir: merged.asked_again(ir, name), lambda ir: linear.simplify(ir, name, sampled), lambda ir: linear.masks(ir, name), lambda ir: linear.under(ir, name), lambda ir: junk.tests(ir, name, presumed, spare, sampled),
              lambda ir: junk.arguments(ir, name), lambda ir: junk.unset(ir, name), lambda ir: junk.result(ir, name), lambda ir: junk.low_byte(ir, name, presumed), lambda ir: junk.choices(ir, name), lambda ir: sets.conditions(ir, name, sampled), lambda ir: tables.choices(ir, name), lambda ir: linear.comparisons(ir, name, sampled),
              lambda ir: proved.simplify(ir, name))
     ir = run(ir, steps * 3, len(steps))
