@@ -320,7 +320,7 @@ std::vector<ObjectDirectory::MissingModule> ObjectDirectory::MissingModules() {
     return Missing;
 }
 
-NTSTATUS h_NtOpenDirectoryObject(PHANDLE DirectoryHandle, ACCESS_MASK /*DesiredAccess*/, OBJECT_ATTRIBUTES* ObjectAttributes) {
+static NTSTATUS h_NtOpenDirectoryObject(PHANDLE DirectoryHandle, ACCESS_MASK /*DesiredAccess*/, OBJECT_ATTRIBUTES* ObjectAttributes) {
     auto Path = ReadObjectName(ObjectAttributes);
     uint64_t Handle = 0;
     for (auto& Directory : kDirectories)
@@ -331,7 +331,7 @@ NTSTATUS h_NtOpenDirectoryObject(PHANDLE DirectoryHandle, ACCESS_MASK /*DesiredA
     return Status;
 }
 
-NTSTATUS h_ZwQueryDirectoryObject(
+static NTSTATUS h_ZwQueryDirectoryObject(
     HANDLE DirectoryHandle, PVOID Buffer, ULONG Length, BOOLEAN ReturnSingleEntry, BOOLEAN RestartScan, PULONG Context, PULONG ReturnLength) {
     struct ObjectDirectoryInformation {
         UNICODE_STRING Name;

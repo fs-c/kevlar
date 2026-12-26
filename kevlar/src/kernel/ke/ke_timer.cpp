@@ -65,7 +65,12 @@ static DWORD WINAPI RunTimer(LPVOID Param) {
     return 0;
 }
 
-void h_KeInitializeTimerEx(_KTIMER* Timer, uint32_t Type) {
+static BOOLEAN h_KeCancelTimer(_KTIMER* Timer) {
+    std::lock_guard Guard(TimerLock);
+    return ArmedTimers.erase(Timer) != 0;
+}
+
+static void h_KeInitializeTimerEx(_KTIMER* Timer, uint32_t Type) {
     auto HostTimer = UcPtr(Timer);
     if (!HostTimer) return;
     h_KeCancelTimer(Timer);
@@ -78,9 +83,9 @@ void h_KeInitializeTimerEx(_KTIMER* Timer, uint32_t Type) {
     HandleManager::Replace((uintptr_t)Timer, (uintptr_t)CreateEventW(nullptr, Type == 0, FALSE, nullptr));
 }
 
-void h_KeInitializeTimer(_KTIMER* Timer) { h_KeInitializeTimerEx(Timer, 0); }
+static void h_KeInitializeTimer(_KTIMER* Timer) { h_KeInitializeTimerEx(Timer, 0); }
 
-BOOLEAN h_KeSetTimerEx(_KTIMER* Timer, LARGE_INTEGER DueTime, LONG Period, _KDPC* Dpc) {
+static BOOLEAN h_KeSetTimerEx(_KTIMER* Timer, LARGE_INTEGER DueTime, LONG Period, _KDPC* Dpc) {
     auto HostTimer = UcPtr(Timer);
     if (!HostTimer) return FALSE;
     memcpy(&HostTimer->DueTime, &DueTime, sizeof(DueTime));
@@ -103,19 +108,14 @@ BOOLEAN h_KeSetTimerEx(_KTIMER* Timer, LARGE_INTEGER DueTime, LONG Period, _KDPC
     return WasArmed;
 }
 
-BOOLEAN h_KeSetTimer(_KTIMER* Timer, LARGE_INTEGER DueTime, _KDPC* Dpc) { return h_KeSetTimerEx(Timer, DueTime, 0, Dpc); }
+static BOOLEAN h_KeSetTimer(_KTIMER* Timer, LARGE_INTEGER DueTime, _KDPC* Dpc) { return h_KeSetTimerEx(Timer, DueTime, 0, Dpc); }
 
-BOOLEAN h_KeCancelTimer(_KTIMER* Timer) {
-    std::lock_guard Guard(TimerLock);
-    return ArmedTimers.erase(Timer) != 0;
-}
-
-BOOLEAN h_KeReadStateTimer(_KTIMER* Timer) {
+static BOOLEAN h_KeReadStateTimer(_KTIMER* Timer) {
     auto HostTimer = UcPtr(Timer);
     return HostTimer && HostTimer->Header.SignalState != 0;
 }
 
-void h_KeInitializeDpc(PVOID Dpc, PVOID DeferredRoutine, PVOID DeferredContext) {
+static void h_KeInitializeDpc(PVOID Dpc, PVOID DeferredRoutine, PVOID DeferredContext) {
     auto HostDpc = UcPtr((_KDPC*)Dpc);
     if (!HostDpc) return;
     memset((void*)HostDpc, 0, sizeof(_KDPC));
@@ -125,7 +125,7 @@ void h_KeInitializeDpc(PVOID Dpc, PVOID DeferredRoutine, PVOID DeferredContext) 
     HostDpc->DeferredContext = DeferredContext;
 }
 
-void h_KeFlushQueuedDpcs() { Gaps::Report(Gaps::Kind::Ignored, "KeFlushQueuedDpcs", "DPCs that run now can go on after it"); }
+static void h_KeFlushQueuedDpcs() { Gaps::Report(Gaps::Kind::Ignored, "KeFlushQueuedDpcs", "DPCs that run now can go on after it"); }
 
 void Kernel::RegisterKeTimer() {
     AddHandler("KeReadStateTimer", h_KeReadStateTimer);

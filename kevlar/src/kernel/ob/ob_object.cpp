@@ -29,9 +29,9 @@ HANDLE AddDriverHandle(uint64_t Object) {
 }
 
 // Objects are never freed, so references are not counted: there is one after a reference, and none after it is gone.
-uint64_t h_ObfDereferenceObject(PVOID /*Obj*/) { return 0; }
+static uint64_t h_ObfDereferenceObject(PVOID /*Obj*/) { return 0; }
 
-LONG_PTR h_ObfReferenceObject(PVOID /*Object*/) { return 1; }
+static LONG_PTR h_ObfReferenceObject(PVOID /*Object*/) { return 1; }
 
 uint64_t ObjectTypeOf(uint64_t Object) {
     // DISPATCHER_HEADER: the type in the first byte, 0 in the second, the size in the third. The objects
@@ -50,7 +50,7 @@ uint64_t ObjectTypeOf(uint64_t Object) {
     return 0;
 }
 
-uint64_t h_ObGetObjectType(uint64_t Object) { return ObjectTypeOf(Object); }
+static uint64_t h_ObGetObjectType(uint64_t Object) { return ObjectTypeOf(Object); }
 
 // A handle to a process, thread or event for the current program, which can use it itself. Null for other objects.
 static HANDLE AddProgramHandle(uint64_t Object, uint32_t Access, bool Inherit) {
@@ -157,7 +157,7 @@ static std::wstring NameOf(uint64_t Object) {
     return {}; // processes and threads have none
 }
 
-NTSTATUS h_ObQueryNameString(PVOID Object, PVOID ObjectNameInfo, ULONG Length, PULONG ReturnLength) {
+static NTSTATUS h_ObQueryNameString(PVOID Object, PVOID ObjectNameInfo, ULONG Length, PULONG ReturnLength) {
     auto Name = NameOf((uint64_t)Object);
     auto TextSize = Name.empty() ? 0 : (Name.size() + 1) * sizeof(wchar_t);
     auto Needed = (ULONG)(sizeof(UNICODE_STRING) + TextSize);
@@ -203,7 +203,7 @@ static const char* KindWithoutObject(HANDLE Handle) {
     return User::Current() && User::AccessOf(Handle) ? "object of a program" : nullptr;
 }
 
-NTSTATUS h_ObReferenceObjectByHandle(
+static NTSTATUS h_ObReferenceObjectByHandle(
     HANDLE Handle, ACCESS_MASK DesiredAccess, _OBJECT_TYPE* ObjectType, uint64_t AccessMode, PVOID* Object, void* HandleInformation) {
     auto HostObject = UcPtr(Object);
     auto Finish = [&](NTSTATUS Status, uint64_t Found, const char* What) {
@@ -245,7 +245,7 @@ NTSTATUS h_ObReferenceObjectByHandle(
 
 // OB_CALLBACK_REGISTRATION: Version, OperationRegistrationCount, Altitude, RegistrationContext,
 // then an array of OB_OPERATION_REGISTRATION: ObjectType (POBJECT_TYPE*), Operations, Pre, Post.
-NTSTATUS h_ObRegisterCallbacks(PVOID CallbackRegistration, PVOID* RegistrationHandle) {
+static NTSTATUS h_ObRegisterCallbacks(PVOID CallbackRegistration, PVOID* RegistrationHandle) {
     auto Read = [](uint64_t Address, auto& Out) { return UnicornMem::Read(CurrentEngine(), Address, &Out, sizeof(Out)); };
     uint64_t Registration = (uint64_t)CallbackRegistration, Context = 0, Operations = 0;
     uint16_t Count = 0;
@@ -270,18 +270,18 @@ NTSTATUS h_ObRegisterCallbacks(PVOID CallbackRegistration, PVOID* RegistrationHa
     return STATUS_SUCCESS;
 }
 
-void h_ObUnRegisterCallbacks(PVOID RegistrationHandle) {
+static void h_ObUnRegisterCallbacks(PVOID RegistrationHandle) {
     if (Callbacks::Unregister(Callbacks::Kind::Object, (uint64_t)RegistrationHandle))
         UnicornMem::FreePool(CurrentEngine(), (uint64_t)RegistrationHandle);
 }
 
-USHORT h_ObGetFilterVersion() { return 0x100; } // OB_FLT_REGISTRATION_VERSION
+static USHORT h_ObGetFilterVersion() { return 0x100; } // OB_FLT_REGISTRATION_VERSION
 
-NTSTATUS h_ObDereferenceObjectDeferDelete(PVOID /*Object*/) { return 0; }
+static NTSTATUS h_ObDereferenceObjectDeferDelete(PVOID /*Object*/) { return 0; }
 
-void h_ObDereferenceObjectWithTag(PVOID /*Object*/, ULONG /*Tag*/) {}
+static void h_ObDereferenceObjectWithTag(PVOID /*Object*/, ULONG /*Tag*/) {}
 
-NTSTATUS h_ObOpenObjectByName(OBJECT_ATTRIBUTES* ObjectAttributes, void* /*ObjectType*/, uint8_t AccessMode, void* /*AccessState*/,
+static NTSTATUS h_ObOpenObjectByName(OBJECT_ATTRIBUTES* ObjectAttributes, void* /*ObjectType*/, uint8_t AccessMode, void* /*AccessState*/,
     ACCESS_MASK DesiredAccess, void* /*ParseContext*/, PHANDLE Handle) {
     auto HostHandle = UcPtr(Handle);
     auto Name = ReadObjectName(ObjectAttributes);
@@ -303,7 +303,7 @@ NTSTATUS h_ObOpenObjectByName(OBJECT_ATTRIBUTES* ObjectAttributes, void* /*Objec
 }
 
 // Driver objects, and the device objects of drivers, by name.
-NTSTATUS h_ObReferenceObjectByName(PUNICODE_STRING ObjectName, ULONG /*Attributes*/, void* /*AccessState*/, ACCESS_MASK DesiredAccess,
+static NTSTATUS h_ObReferenceObjectByName(PUNICODE_STRING ObjectName, ULONG /*Attributes*/, void* /*AccessState*/, ACCESS_MASK DesiredAccess,
     void* /*ObjectType*/, uint8_t /*AccessMode*/, void* /*ParseContext*/, PVOID* Object) {
     auto Name = ReadUnicodeString(ObjectName);
     auto HostObject = UcPtr(Object);
@@ -318,12 +318,12 @@ NTSTATUS h_ObReferenceObjectByName(PUNICODE_STRING ObjectName, ULONG /*Attribute
     return Status;
 }
 
-NTSTATUS h_ObOpenObjectByPointerWithTag(PVOID Object, ULONG HandleAttributes, PVOID PassedAccessState, ACCESS_MASK DesiredAccess, uint64_t ObjectType,
-    uint8_t AccessMode, ULONG /*Tag*/, PHANDLE Handle) {
+static NTSTATUS h_ObOpenObjectByPointerWithTag(PVOID Object, ULONG HandleAttributes, PVOID PassedAccessState, ACCESS_MASK DesiredAccess,
+    uint64_t ObjectType, uint8_t AccessMode, ULONG /*Tag*/, PHANDLE Handle) {
     return h_ObOpenObjectByPointer(Object, HandleAttributes, PassedAccessState, DesiredAccess, ObjectType, AccessMode, Handle);
 }
 
-NTSTATUS h_ZwMakeTemporaryObject(HANDLE Handle) {
+static NTSTATUS h_ZwMakeTemporaryObject(HANDLE Handle) {
     Gaps::Report(Gaps::Kind::Ignored, "ZwMakeTemporaryObject", Gaps::Text("handle=%p: the name can stay once it is closed", Handle));
     return STATUS_SUCCESS;
 }

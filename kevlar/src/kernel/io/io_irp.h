@@ -19,31 +19,3 @@ uint64_t TakeCancelRoutine(uint64_t Address, uint64_t& Device);
 uint64_t TopOf(uint64_t Device);
 
 }
-
-NTSTATUS h_IofCallDriver(_DEVICE_OBJECT* DeviceObject, _IRP* Irp);
-NTSTATUS h_IopInvalidDeviceRequest(PVOID DeviceObject, PVOID Irp); // see UnicornEmu::InvalidDeviceRequest
-PVOID h_IoAllocateIrp(CHAR StackSize, BOOLEAN ChargeQuota);
-PVOID h_IoAllocateIrpEx(_DEVICE_OBJECT* DeviceObject, CHAR StackSize, BOOLEAN ChargeQuota);
-void h_IoFreeIrp(_IRP* Irp);
-void h_IoInitializeIrp(_IRP* Irp, USHORT PacketSize, CHAR StackSize);
-void h_IoReuseIrp(_IRP* Irp, NTSTATUS Status);
-BOOLEAN h_IoCancelIrp(_IRP* Irp);
-void h_IoAcquireCancelSpinLock(UCHAR* Irql);
-void h_IoReleaseCancelSpinLock(UCHAR Irql);
-PVOID h_IoBuildDeviceIoControlRequest(ULONG IoControlCode, _DEVICE_OBJECT* DeviceObject, PVOID InputBuffer, ULONG InputBufferLength,
-    PVOID OutputBuffer, ULONG OutputBufferLength, BOOLEAN InternalDeviceIoControl, _KEVENT* Event, _IO_STATUS_BLOCK* IoStatusBlock);
-PVOID h_IoBuildSynchronousFsdRequest(ULONG MajorFunction, _DEVICE_OBJECT* DeviceObject, PVOID Buffer, ULONG Length, PLARGE_INTEGER StartingOffset,
-    _KEVENT* Event, _IO_STATUS_BLOCK* IoStatusBlock);
-PVOID h_IoBuildAsynchronousFsdRequest(
-    ULONG MajorFunction, _DEVICE_OBJECT* DeviceObject, PVOID Buffer, ULONG Length, PLARGE_INTEGER StartingOffset, _IO_STATUS_BLOCK* IoStatusBlock);
-NTSTATUS h_IoSetCompletionRoutineEx(
-    _DEVICE_OBJECT* DeviceObject, _IRP* Irp, PVOID CompletionRoutine, PVOID Context, BOOLEAN OnSuccess, BOOLEAN OnError, BOOLEAN OnCancel);
-
-NTSTATUS h_IoGetDeviceObjectPointer(PUNICODE_STRING ObjectName, ACCESS_MASK DesiredAccess, PVOID* FileObject, PVOID* DeviceObject);
-PVOID h_IoGetRelatedDeviceObject(_FILE_OBJECT* FileObject);
-PVOID h_IoGetAttachedDevice(_DEVICE_OBJECT* DeviceObject);
-PVOID h_IoGetLowerDeviceObject(_DEVICE_OBJECT* DeviceObject);
-PVOID h_IoAttachDeviceToDeviceStack(_DEVICE_OBJECT* SourceDevice, _DEVICE_OBJECT* TargetDevice);
-NTSTATUS h_IoAttachDeviceToDeviceStackSafe(_DEVICE_OBJECT* SourceDevice, _DEVICE_OBJECT* TargetDevice, PVOID* AttachedToDeviceObject);
-NTSTATUS h_IoAttachDevice(_DEVICE_OBJECT* SourceDevice, PUNICODE_STRING TargetDevice, PVOID* AttachedDevice);
-void h_IoDetachDevice(_DEVICE_OBJECT* TargetDevice);

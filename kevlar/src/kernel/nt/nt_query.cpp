@@ -28,7 +28,7 @@ static uint64_t AllocateGuestText(const std::wstring& Text) {
     return Address;
 }
 
-NTSTATUS h_NtQuerySystemInformation(
+static NTSTATUS h_NtQuerySystemInformation(
     uint32_t SystemInformationClass, uintptr_t SystemInformation, ULONG SystemInformationLength, PULONG ReturnLength) {
     auto Uc = CurrentEngine();
     std::vector<uint8_t> Input;
@@ -87,7 +87,7 @@ static std::vector<uint8_t> ImageInformation(const User::Library& L) {
     return Out;
 }
 
-NTSTATUS h_NtQueryInformationProcess(
+static NTSTATUS h_NtQueryInformationProcess(
     HANDLE ProcessHandle, PROCESSINFOCLASS ProcessInformationClass, PVOID ProcessInformation, ULONG ProcessInformationLength, PULONG ReturnLength) {
     constexpr int kBasicInformation = 0, kDebugPort = 7, kDefaultHardErrorMode = 12, kWow64Information = 26, kImageFileName = 27,
                   kDebugObjectHandle = 30, kDebugFlags = 31, kImageInformation = 37, kConsoleHostProcess = 49, kEnclaveInformation = 86;
@@ -188,7 +188,7 @@ NTSTATUS QueryFileInformation(HANDLE FileHandle, int FileInformationClass, ULONG
     return STATUS_SUCCESS;
 }
 
-NTSTATUS h_NtQueryInformationFile(
+static NTSTATUS h_NtQueryInformationFile(
     HANDLE FileHandle, PVOID IoStatusBlock, PVOID FileInformation, ULONG Length, FILE_INFORMATION_CLASS FileInformationClass) {
     std::vector<uint8_t> Out;
     NTSTATUS Status = GuestFile::Query(FileHandle, (int)FileInformationClass, Length, Out);
@@ -198,7 +198,7 @@ NTSTATUS h_NtQueryInformationFile(
     return Status;
 }
 
-NTSTATUS h_ZwQueryFullAttributesFile(OBJECT_ATTRIBUTES* ObjectAttributes, PFILE_NETWORK_OPEN_INFORMATION FileInformation) {
+static NTSTATUS h_ZwQueryFullAttributesFile(OBJECT_ATTRIBUTES* ObjectAttributes, PFILE_NETWORK_OPEN_INFORMATION FileInformation) {
     auto Path = ReadObjectName(ObjectAttributes);
     auto Out = UcPtr(FileInformation);
     auto Info = VirtualFs::Query(Path);
@@ -216,7 +216,7 @@ NTSTATUS h_ZwQueryFullAttributesFile(OBJECT_ATTRIBUTES* ObjectAttributes, PFILE_
     return Info ? STATUS_SUCCESS : STATUS_OBJECT_NAME_NOT_FOUND;
 }
 
-NTSTATUS h_ZwQueryVirtualMemory(
+static NTSTATUS h_ZwQueryVirtualMemory(
     HANDLE ProcessHandle, void* BaseAddress, uint32_t MemInfoClass, void* MemInfo, uint64_t MemInfoLength, uint64_t* ReturnLength) {
     Logger::Log("{BLU}\tZwQueryVirtualMemory: handle=%p base=%p class=%u{RESET}\n", ProcessHandle, BaseAddress, MemInfoClass);
     uint64_t Pid = ProcessIdFromHandle(ProcessHandle);
@@ -238,7 +238,7 @@ NTSTATUS h_ZwQueryVirtualMemory(
     return STATUS_SUCCESS;
 }
 
-NTSTATUS h_ZwTraceControl(
+static NTSTATUS h_ZwTraceControl(
     ULONG FunctionCode, PVOID /*InputBuffer*/, ULONG /*InputBufferLength*/, PVOID OutputBuffer, ULONG OutputBufferLength, PULONG ReturnLength) {
     Gaps::Report(Gaps::Kind::Ignored, Gaps::Text("ZwTraceControl function %u", FunctionCode), "returning success and zeroes");
     if (OutputBuffer) memset(UcBuffer(OutputBuffer, OutputBufferLength), 0, OutputBufferLength);

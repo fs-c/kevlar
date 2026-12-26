@@ -1,5 +1,5 @@
-#include "kernel/io/flt_filter.h"
-
+// The filter manager's routines (Flt*). See kernel/io/flt_manager.h for what reaches filters.
+#include "kernel/handlers.h"
 #include "engine/gaps.h"
 #include "kernel/callbacks.h"
 #include "kernel/io/flt_manager.h"
@@ -111,7 +111,7 @@ uint64_t FilterOf(PVOID Instance) { return FilterManager::FilterOfInstance((uint
 
 } // namespace
 
-NTSTATUS h_FltRegisterFilter(PVOID Driver, PVOID Registration, PVOID* RetFilter) {
+static NTSTATUS h_FltRegisterFilter(PVOID Driver, PVOID Registration, PVOID* RetFilter) {
     NTSTATUS Status;
     uint64_t Filter = FilterManager::Register((uint64_t)Driver, (uint64_t)Registration, Status);
     if (!Filter) return Status;
@@ -120,23 +120,23 @@ NTSTATUS h_FltRegisterFilter(PVOID Driver, PVOID Registration, PVOID* RetFilter)
     return STATUS_SUCCESS;
 }
 
-NTSTATUS h_FltStartFiltering(PVOID Filter) { return FilterManager::StartFiltering((uint64_t)Filter); }
+static NTSTATUS h_FltStartFiltering(PVOID Filter) { return FilterManager::StartFiltering((uint64_t)Filter); }
 
-void h_FltUnregisterFilter(PVOID Filter) {
+static void h_FltUnregisterFilter(PVOID Filter) {
     FilterManager::Unregister((uint64_t)Filter);
     Callbacks::Unregister(Callbacks::Kind::Filter, (uint64_t)Filter);
 }
 
-NTSTATUS h_FltObjectReference(PVOID /*Object*/) { return STATUS_SUCCESS; }
-void h_FltObjectDereference(PVOID /*Object*/) {}
+static NTSTATUS h_FltObjectReference(PVOID /*Object*/) { return STATUS_SUCCESS; }
+static void h_FltObjectDereference(PVOID /*Object*/) {}
 
-NTSTATUS h_FltGetFilterInformation(PVOID /*Filter*/, uint32_t InfoClass, PVOID /*Buffer*/, ULONG /*BufSize*/, PULONG BytesReturned) {
+static NTSTATUS h_FltGetFilterInformation(PVOID /*Filter*/, uint32_t InfoClass, PVOID /*Buffer*/, ULONG /*BufSize*/, PULONG BytesReturned) {
     Gaps::Report(Gaps::Kind::Unimplemented, Gaps::Text("FltGetFilterInformation class %u", InfoClass), "returning STATUS_INVALID_PARAMETER");
     Store(BytesReturned, (ULONG)0);
     return STATUS_INVALID_PARAMETER;
 }
 
-PVOID h_FltGetRoutineAddress(const char* FltRoutineName) {
+static PVOID h_FltGetRoutineAddress(const char* FltRoutineName) {
     std::string Name(UcString(FltRoutineName, 256));
     bool IsAscii = std::all_of(Name.begin(), Name.end(), [](char C) { return C >= 0x20 && C <= 0x7E; });
     if (IsAscii && !Name.empty()) {
@@ -163,59 +163,59 @@ PVOID h_FltGetRoutineAddress(const char* FltRoutineName) {
 
 // ---- callback data ----
 
-void h_FltSetCallbackDataDirty(PVOID Data) {
+static void h_FltSetCallbackDataDirty(PVOID Data) {
     if (auto Flags = (uint32_t*)UcPtr(Data)) *Flags |= kCallbackDataDirty;
 }
 
-void h_FltClearCallbackDataDirty(PVOID Data) {
+static void h_FltClearCallbackDataDirty(PVOID Data) {
     if (auto Flags = (uint32_t*)UcPtr(Data)) *Flags &= ~kCallbackDataDirty;
 }
 
-BOOLEAN h_FltIsCallbackDataDirty(PVOID Data) {
+static BOOLEAN h_FltIsCallbackDataDirty(PVOID Data) {
     auto Flags = (uint32_t*)UcPtr(Data);
     return Flags && (*Flags & kCallbackDataDirty);
 }
 
-BOOLEAN h_FltIsOperationSynchronous(PVOID /*Data*/) { return TRUE; }
+static BOOLEAN h_FltIsOperationSynchronous(PVOID /*Data*/) { return TRUE; }
 
-PVOID h_FltGetRequestorProcess(PVOID Data) {
+static PVOID h_FltGetRequestorProcess(PVOID Data) {
     auto Operation = FilterManager::FindOperation((uint64_t)Data);
     if (!Operation) return h_PsGetCurrentProcess();
     return (PVOID)(Operation->Pid == 4 ? EPROCESS_BASE_UC : GetProcessObject(Operation->Pid));
 }
 
-ULONG h_FltGetRequestorProcessId(PVOID Data) {
+static ULONG h_FltGetRequestorProcessId(PVOID Data) {
     auto Operation = FilterManager::FindOperation((uint64_t)Data);
     if (Operation) return (ULONG)Operation->Pid;
     auto Thread = UnicornThread::GetCurrent();
     return Thread ? (ULONG)Thread->ProcessId : 4;
 }
 
-HANDLE h_FltGetRequestorProcessIdEx(PVOID Data) { return (HANDLE)(uint64_t)h_FltGetRequestorProcessId(Data); }
+static HANDLE h_FltGetRequestorProcessIdEx(PVOID Data) { return (HANDLE)(uint64_t)h_FltGetRequestorProcessId(Data); }
 
-void h_FltCompletePendedPreOperation(PVOID Data, ULONG CallbackStatus, PVOID Context) {
+static void h_FltCompletePendedPreOperation(PVOID Data, ULONG CallbackStatus, PVOID Context) {
     FilterManager::CompletePendedPre((uint64_t)Data, CallbackStatus, (uint64_t)Context);
 }
 
-void h_FltCompletePendedPostOperation(PVOID Data) { FilterManager::CompletePendedPost((uint64_t)Data); }
+static void h_FltCompletePendedPostOperation(PVOID Data) { FilterManager::CompletePendedPost((uint64_t)Data); }
 
-NTSTATUS h_FltAllocateCallbackData(PVOID Instance, PVOID FileObject, PVOID* RetNewCallbackData) {
+static NTSTATUS h_FltAllocateCallbackData(PVOID Instance, PVOID FileObject, PVOID* RetNewCallbackData) {
     if (!UcPtr(RetNewCallbackData)) return STATUS_INVALID_PARAMETER;
     if (!FilterOf(Instance)) return STATUS_INVALID_PARAMETER;
     Store(RetNewCallbackData, (PVOID)FilterManager::AllocateCallbackData((uint64_t)Instance, (uint64_t)FileObject));
     return STATUS_SUCCESS;
 }
 
-void h_FltFreeCallbackData(PVOID CallbackData) { FilterManager::FreeCallbackData((uint64_t)CallbackData); }
+static void h_FltFreeCallbackData(PVOID CallbackData) { FilterManager::FreeCallbackData((uint64_t)CallbackData); }
 
 // The callback data keeps its Iopb for the next operation the filter fills in.
-void h_FltReuseCallbackData(PVOID /*CallbackData*/) {}
+static void h_FltReuseCallbackData(PVOID /*CallbackData*/) {}
 
-NTSTATUS h_FltPerformSynchronousIo(PVOID CallbackData) { return FilterManager::Perform((uint64_t)CallbackData); }
+static NTSTATUS h_FltPerformSynchronousIo(PVOID CallbackData) { return FilterManager::Perform((uint64_t)CallbackData); }
 
 // Performed at once; the completion routine runs on a thread of its own:
 // CallbackRoutine(CallbackData, CallbackContext).
-NTSTATUS h_FltPerformAsynchronousIo(PVOID CallbackData, PVOID CallbackRoutine, PVOID CallbackContext) {
+static NTSTATUS h_FltPerformAsynchronousIo(PVOID CallbackData, PVOID CallbackRoutine, PVOID CallbackContext) {
     if (!CallbackRoutine) return STATUS_INVALID_PARAMETER;
     NTSTATUS Status = FilterManager::Perform((uint64_t)CallbackData);
     if (Status == STATUS_INVALID_PARAMETER && !FilterManager::FindOperation((uint64_t)CallbackData)) return Status;
@@ -223,12 +223,12 @@ NTSTATUS h_FltPerformAsynchronousIo(PVOID CallbackData, PVOID CallbackRoutine, P
     return STATUS_PENDING;
 }
 
-NTSTATUS h_FltCancellableWaitForSingleObject(PVOID /*Object*/, PLARGE_INTEGER /*Timeout*/, PVOID /*CbdData*/) {
+static NTSTATUS h_FltCancellableWaitForSingleObject(PVOID /*Object*/, PLARGE_INTEGER /*Timeout*/, PVOID /*CbdData*/) {
     Gaps::Report(Gaps::Kind::Unimplemented, "FltCancellableWaitForSingleObject", "returning success at once, without waiting");
     return 0;
 }
 
-NTSTATUS h_FltCancellableWaitForMultipleObjects(
+static NTSTATUS h_FltCancellableWaitForMultipleObjects(
     ULONG /*Count*/, PVOID* /*ObjectArray*/, uint32_t /*WaitType*/, PLARGE_INTEGER /*Timeout*/, PVOID /*WaitBlockArray*/, PVOID /*CbdData*/) {
     Gaps::Report(Gaps::Kind::Unimplemented, "FltCancellableWaitForMultipleObjects", "returning success at once, without waiting");
     return 0;
@@ -236,20 +236,20 @@ NTSTATUS h_FltCancellableWaitForMultipleObjects(
 
 // ---- volumes and instances ----
 
-NTSTATUS h_FltGetVolumeFromInstance(PVOID Instance, PVOID* RetVolume) {
+static NTSTATUS h_FltGetVolumeFromInstance(PVOID Instance, PVOID* RetVolume) {
     if (!FilterOf(Instance)) return STATUS_INVALID_PARAMETER;
     Store(RetVolume, (PVOID)Volume());
     return STATUS_SUCCESS;
 }
 
-NTSTATUS h_FltGetFilterFromInstance(PVOID Instance, PVOID* RetFilter) {
+static NTSTATUS h_FltGetFilterFromInstance(PVOID Instance, PVOID* RetFilter) {
     uint64_t Filter = FilterOf(Instance);
     if (!Filter) return STATUS_INVALID_PARAMETER;
     Store(RetFilter, (PVOID)Filter);
     return STATUS_SUCCESS;
 }
 
-NTSTATUS h_FltGetVolumeFromFileObject(PVOID /*Filter*/, PVOID FileObject, PVOID* RetVolume) {
+static NTSTATUS h_FltGetVolumeFromFileObject(PVOID /*Filter*/, PVOID FileObject, PVOID* RetVolume) {
     if (!FilterManager::FindFile((uint64_t)FileObject)) {
         auto Host = (_FILE_OBJECT*)UcPtr(FileObject);
         if (!Host || (uint64_t)Host->DeviceObject != FilterManager::VolumeDevice()) return STATUS_INVALID_PARAMETER;
@@ -258,26 +258,26 @@ NTSTATUS h_FltGetVolumeFromFileObject(PVOID /*Filter*/, PVOID FileObject, PVOID*
     return STATUS_SUCCESS;
 }
 
-NTSTATUS h_FltGetVolumeInstanceFromName(PVOID Filter, PVOID /*Volume*/, PUNICODE_STRING /*InstanceName*/, PVOID* RetInstance) {
+static NTSTATUS h_FltGetVolumeInstanceFromName(PVOID Filter, PVOID /*Volume*/, PUNICODE_STRING /*InstanceName*/, PVOID* RetInstance) {
     uint64_t Instance = FilterManager::InstanceOf((uint64_t)Filter);
     if (!Instance) return STATUS_FLT_INSTANCE_NOT_FOUND;
     Store(RetInstance, (PVOID)Instance);
     return STATUS_SUCCESS;
 }
 
-NTSTATUS h_FltGetDiskDeviceObject(PVOID Volume, PVOID* DiskDevice) {
+static NTSTATUS h_FltGetDiskDeviceObject(PVOID Volume, PVOID* DiskDevice) {
     if ((uint64_t)Volume != ::Volume()) return STATUS_INVALID_PARAMETER;
     Store(DiskDevice, (PVOID)FilterManager::VolumeDevice());
     return STATUS_SUCCESS;
 }
 
-NTSTATUS h_FltGetDeviceObject(PVOID Volume, PVOID* DeviceObject) {
+static NTSTATUS h_FltGetDeviceObject(PVOID Volume, PVOID* DeviceObject) {
     if ((uint64_t)Volume != ::Volume()) return STATUS_INVALID_PARAMETER;
     Store(DeviceObject, (PVOID)FilterManager::FsDevice());
     return STATUS_SUCCESS;
 }
 
-NTSTATUS h_FltGetVolumeName(PVOID Volume, PUNICODE_STRING VolumeName, PULONG BufferSizeNeeded) {
+static NTSTATUS h_FltGetVolumeName(PVOID Volume, PUNICODE_STRING VolumeName, PULONG BufferSizeNeeded) {
     if ((uint64_t)Volume != ::Volume()) return STATUS_INVALID_PARAMETER;
     auto Name = FilterManager::VolumeName();
     ULONG Needed = (ULONG)(Name.size() * sizeof(wchar_t));
@@ -289,7 +289,7 @@ NTSTATUS h_FltGetVolumeName(PVOID Volume, PUNICODE_STRING VolumeName, PULONG Buf
     return STATUS_SUCCESS;
 }
 
-NTSTATUS h_FltGetVolumeProperties(PVOID Volume, PVOID VolumeProperties, ULONG Length, PULONG LengthReturned) {
+static NTSTATUS h_FltGetVolumeProperties(PVOID Volume, PVOID VolumeProperties, ULONG Length, PULONG LengthReturned) {
     // FLT_VOLUME_PROPERTIES: DeviceType, DeviceCharacteristics, DeviceObjectFlags,
     // AlignmentRequirement, SectorSize, Flags, then FileSystemDriverName,
     // FileSystemDeviceName and RealDeviceName, whose text follows.
@@ -319,17 +319,17 @@ NTSTATUS h_FltGetVolumeProperties(PVOID Volume, PVOID VolumeProperties, ULONG Le
 
 // ---- file names ----
 
-NTSTATUS h_FltGetFileNameInformation(PVOID CallbackData, ULONG NameOptions, PVOID* FileNameInformation) {
+static NTSTATUS h_FltGetFileNameInformation(PVOID CallbackData, ULONG NameOptions, PVOID* FileNameInformation) {
     auto Operation = FilterManager::FindOperation((uint64_t)CallbackData);
     if (!Operation) return STATUS_FLT_INVALID_NAME_REQUEST;
     return NameInformation(Operation->FileObject, NameOptions, FileNameInformation, "FltGetFileNameInformation");
 }
 
-NTSTATUS h_FltGetFileNameInformationUnsafe(PVOID FileObject, PVOID /*Instance*/, ULONG NameOptions, PVOID* FileNameInformation) {
+static NTSTATUS h_FltGetFileNameInformationUnsafe(PVOID FileObject, PVOID /*Instance*/, ULONG NameOptions, PVOID* FileNameInformation) {
     return NameInformation((uint64_t)FileObject, NameOptions, FileNameInformation, "FltGetFileNameInformationUnsafe");
 }
 
-NTSTATUS h_FltParseFileNameInformation(PVOID FileNameInformation) {
+static NTSTATUS h_FltParseFileNameInformation(PVOID FileNameInformation) {
     uint64_t Info = (uint64_t)FileNameInformation;
     auto Host = (uint8_t*)UnicornMem::UcToHost(Info);
     if (!Host) return STATUS_INVALID_PARAMETER;
@@ -359,12 +359,12 @@ NTSTATUS h_FltParseFileNameInformation(PVOID FileNameInformation) {
     return STATUS_SUCCESS;
 }
 
-void h_FltReferenceFileNameInformation(PVOID FileNameInformation) {
+static void h_FltReferenceFileNameInformation(PVOID FileNameInformation) {
     std::lock_guard Guard(NameLock);
     if (auto It = NameReferences.find((uint64_t)FileNameInformation); It != NameReferences.end()) It->second++;
 }
 
-void h_FltReleaseFileNameInformation(PVOID FileNameInformation) {
+static void h_FltReleaseFileNameInformation(PVOID FileNameInformation) {
     {
         std::lock_guard Guard(NameLock);
         auto It = NameReferences.find((uint64_t)FileNameInformation);
@@ -376,62 +376,64 @@ void h_FltReleaseFileNameInformation(PVOID FileNameInformation) {
 
 // ---- contexts ----
 
-NTSTATUS h_FltAllocateContext(PVOID Filter, USHORT ContextType, SIZE_T ContextSize, ULONG /*PoolType*/, PVOID* ReturnedContext) {
+static NTSTATUS h_FltAllocateContext(PVOID Filter, USHORT ContextType, SIZE_T ContextSize, ULONG /*PoolType*/, PVOID* ReturnedContext) {
     uint64_t Context = 0;
     NTSTATUS Status = FilterManager::AllocateContext((uint64_t)Filter, ContextType, ContextSize, Context);
     Store(ReturnedContext, (PVOID)Context);
     return Status;
 }
 
-void h_FltReferenceContext(PVOID Context) { FilterManager::ReferenceContext((uint64_t)Context); }
-void h_FltReleaseContext(PVOID Context) { FilterManager::ReleaseContext((uint64_t)Context); }
-void h_FltDeleteContext(PVOID Context) { FilterManager::DeleteContext((uint64_t)Context); }
+static void h_FltReferenceContext(PVOID Context) { FilterManager::ReferenceContext((uint64_t)Context); }
+static void h_FltReleaseContext(PVOID Context) { FilterManager::ReleaseContext((uint64_t)Context); }
+static void h_FltDeleteContext(PVOID Context) { FilterManager::DeleteContext((uint64_t)Context); }
 
-NTSTATUS h_FltSetVolumeContext(PVOID /*Volume*/, ULONG Operation, PVOID NewContext, PVOID* OldContext) {
+static NTSTATUS h_FltSetVolumeContext(PVOID /*Volume*/, ULONG Operation, PVOID NewContext, PVOID* OldContext) {
     return SetContext(1, 0, 0, Operation, NewContext, OldContext);
 }
-NTSTATUS h_FltSetInstanceContext(PVOID Instance, ULONG Operation, PVOID NewContext, PVOID* OldContext) {
+static NTSTATUS h_FltSetInstanceContext(PVOID Instance, ULONG Operation, PVOID NewContext, PVOID* OldContext) {
     return SetContext(2, (uint64_t)Instance, 0, Operation, NewContext, OldContext);
 }
-NTSTATUS h_FltSetFileContext(PVOID Instance, PVOID FileObject, ULONG Operation, PVOID NewContext, PVOID* OldContext) {
+static NTSTATUS h_FltSetFileContext(PVOID Instance, PVOID FileObject, ULONG Operation, PVOID NewContext, PVOID* OldContext) {
     return SetContext(4, (uint64_t)Instance, (uint64_t)FileObject, Operation, NewContext, OldContext);
 }
-NTSTATUS h_FltSetStreamContext(PVOID Instance, PVOID FileObject, ULONG Operation, PVOID NewContext, PVOID* OldContext) {
+static NTSTATUS h_FltSetStreamContext(PVOID Instance, PVOID FileObject, ULONG Operation, PVOID NewContext, PVOID* OldContext) {
     return SetContext(8, (uint64_t)Instance, (uint64_t)FileObject, Operation, NewContext, OldContext);
 }
-NTSTATUS h_FltSetStreamHandleContext(PVOID Instance, PVOID FileObject, ULONG Operation, PVOID NewContext, PVOID* OldContext) {
+static NTSTATUS h_FltSetStreamHandleContext(PVOID Instance, PVOID FileObject, ULONG Operation, PVOID NewContext, PVOID* OldContext) {
     return SetContext(0x10, (uint64_t)Instance, (uint64_t)FileObject, Operation, NewContext, OldContext);
 }
 
-NTSTATUS h_FltGetVolumeContext(PVOID Filter, PVOID /*Volume*/, PVOID* Context) { return GetContext(1, (uint64_t)Filter, 0, 0, Context); }
-NTSTATUS h_FltGetInstanceContext(PVOID Instance, PVOID* Context) { return GetContext(2, FilterOf(Instance), (uint64_t)Instance, 0, Context); }
-NTSTATUS h_FltGetFileContext(PVOID Instance, PVOID FileObject, PVOID* Context) {
+static NTSTATUS h_FltGetVolumeContext(PVOID Filter, PVOID /*Volume*/, PVOID* Context) { return GetContext(1, (uint64_t)Filter, 0, 0, Context); }
+static NTSTATUS h_FltGetInstanceContext(PVOID Instance, PVOID* Context) { return GetContext(2, FilterOf(Instance), (uint64_t)Instance, 0, Context); }
+static NTSTATUS h_FltGetFileContext(PVOID Instance, PVOID FileObject, PVOID* Context) {
     return GetContext(4, FilterOf(Instance), (uint64_t)Instance, (uint64_t)FileObject, Context);
 }
-NTSTATUS h_FltGetStreamContext(PVOID Instance, PVOID FileObject, PVOID* Context) {
+static NTSTATUS h_FltGetStreamContext(PVOID Instance, PVOID FileObject, PVOID* Context) {
     return GetContext(8, FilterOf(Instance), (uint64_t)Instance, (uint64_t)FileObject, Context);
 }
-NTSTATUS h_FltGetStreamHandleContext(PVOID Instance, PVOID FileObject, PVOID* Context) {
+static NTSTATUS h_FltGetStreamHandleContext(PVOID Instance, PVOID FileObject, PVOID* Context) {
     return GetContext(0x10, FilterOf(Instance), (uint64_t)Instance, (uint64_t)FileObject, Context);
 }
 
-NTSTATUS h_FltDeleteVolumeContext(PVOID Filter, PVOID /*Volume*/, PVOID* OldContext) { return DeleteContext(1, (uint64_t)Filter, 0, 0, OldContext); }
-NTSTATUS h_FltDeleteInstanceContext(PVOID Instance, PVOID* OldContext) {
+static NTSTATUS h_FltDeleteVolumeContext(PVOID Filter, PVOID /*Volume*/, PVOID* OldContext) {
+    return DeleteContext(1, (uint64_t)Filter, 0, 0, OldContext);
+}
+static NTSTATUS h_FltDeleteInstanceContext(PVOID Instance, PVOID* OldContext) {
     return DeleteContext(2, FilterOf(Instance), (uint64_t)Instance, 0, OldContext);
 }
-NTSTATUS h_FltDeleteFileContext(PVOID Instance, PVOID FileObject, PVOID* OldContext) {
+static NTSTATUS h_FltDeleteFileContext(PVOID Instance, PVOID FileObject, PVOID* OldContext) {
     return DeleteContext(4, FilterOf(Instance), (uint64_t)Instance, (uint64_t)FileObject, OldContext);
 }
-NTSTATUS h_FltDeleteStreamContext(PVOID Instance, PVOID FileObject, PVOID* OldContext) {
+static NTSTATUS h_FltDeleteStreamContext(PVOID Instance, PVOID FileObject, PVOID* OldContext) {
     return DeleteContext(8, FilterOf(Instance), (uint64_t)Instance, (uint64_t)FileObject, OldContext);
 }
-NTSTATUS h_FltDeleteStreamHandleContext(PVOID Instance, PVOID FileObject, PVOID* OldContext) {
+static NTSTATUS h_FltDeleteStreamHandleContext(PVOID Instance, PVOID FileObject, PVOID* OldContext) {
     return DeleteContext(0x10, FilterOf(Instance), (uint64_t)Instance, (uint64_t)FileObject, OldContext);
 }
 
 // ---- file I/O of filters: only the instances below the caller's see it ----
 
-NTSTATUS h_FltCreateFile(PVOID /*Filter*/, PVOID Instance, PHANDLE FileHandle, ACCESS_MASK DesiredAccess, PVOID ObjAttr, PVOID IoStatusBlock,
+static NTSTATUS h_FltCreateFile(PVOID /*Filter*/, PVOID Instance, PHANDLE FileHandle, ACCESS_MASK DesiredAccess, PVOID ObjAttr, PVOID IoStatusBlock,
     PLARGE_INTEGER /*AllocSize*/, ULONG FileAttrs, ULONG ShareAccess, ULONG CreateDisp, ULONG CreateOpts, PVOID EaBuffer, ULONG EaLength,
     ULONG /*Flags*/) {
     if (!ObjAttr) return STATUS_INVALID_PARAMETER;
@@ -447,7 +449,7 @@ NTSTATUS h_FltCreateFile(PVOID /*Filter*/, PVOID Instance, PHANDLE FileHandle, A
         &Object);
 }
 
-NTSTATUS h_FltCreateFileEx(PVOID /*Filter*/, PVOID Instance, PHANDLE FileHandle, PVOID* FileObject, ACCESS_MASK DesiredAccess, PVOID ObjAttr,
+static NTSTATUS h_FltCreateFileEx(PVOID /*Filter*/, PVOID Instance, PHANDLE FileHandle, PVOID* FileObject, ACCESS_MASK DesiredAccess, PVOID ObjAttr,
     PVOID IoStatusBlock, PLARGE_INTEGER /*AllocSize*/, ULONG FileAttrs, ULONG ShareAccess, ULONG CreateDisp, ULONG CreateOpts, PVOID EaBuffer,
     ULONG EaLength, ULONG /*Flags*/) {
     if (!ObjAttr || !UcPtr(FileHandle)) return STATUS_INVALID_PARAMETER;
@@ -474,7 +476,7 @@ NTSTATUS h_FltCreateFileEx(PVOID /*Filter*/, PVOID Instance, PHANDLE FileHandle,
     return Status;
 }
 
-NTSTATUS h_FltCreateFileEx2(PVOID Filter, PVOID Instance, PHANDLE FileHandle, PVOID* FileObject, ACCESS_MASK DesiredAccess, PVOID ObjAttr,
+static NTSTATUS h_FltCreateFileEx2(PVOID Filter, PVOID Instance, PHANDLE FileHandle, PVOID* FileObject, ACCESS_MASK DesiredAccess, PVOID ObjAttr,
     PVOID IoStatusBlock, PLARGE_INTEGER AllocSize, ULONG FileAttrs, ULONG ShareAccess, ULONG CreateDisp, ULONG CreateOpts, PVOID EaBuffer,
     ULONG EaLength, ULONG Flags, PVOID DriverContext) {
     ReportIgnoredCreation({ .DriverContext = DriverContext != nullptr });
@@ -482,7 +484,7 @@ NTSTATUS h_FltCreateFileEx2(PVOID Filter, PVOID Instance, PHANDLE FileHandle, PV
         CreateDisp, CreateOpts, EaBuffer, EaLength, Flags);
 }
 
-NTSTATUS h_FltClose(HANDLE FileHandle) { return h_ZwClose(FileHandle); }
+static NTSTATUS h_FltClose(HANDLE FileHandle) { return h_ZwClose(FileHandle); }
 
 // FLTFL_IO_OPERATION_NON_CACHED, _DO_NOT_UPDATE_BYTE_OFFSET, _PAGING
 static FilterManager::Io IoOptions(PVOID Instance, PLARGE_INTEGER ByteOffset, PVOID Buffer, ULONG Flags) {
@@ -496,7 +498,7 @@ static FilterManager::Io IoOptions(PVOID Instance, PLARGE_INTEGER ByteOffset, PV
     return Options;
 }
 
-NTSTATUS h_FltReadFile(PVOID Instance, PVOID FileObject, PLARGE_INTEGER ByteOffset, ULONG Length, PVOID Buffer, ULONG Flags, PULONG BytesRead,
+static NTSTATUS h_FltReadFile(PVOID Instance, PVOID FileObject, PLARGE_INTEGER ByteOffset, ULONG Length, PVOID Buffer, ULONG Flags, PULONG BytesRead,
     PVOID CallbackRoutine, PVOID CallbackContext) {
     Store(BytesRead, (ULONG)0);
     auto File = FilterManager::FindFile((uint64_t)FileObject);
@@ -512,8 +514,8 @@ NTSTATUS h_FltReadFile(PVOID Instance, PVOID FileObject, PLARGE_INTEGER ByteOffs
     return Result.Status;
 }
 
-NTSTATUS h_FltWriteFile(PVOID Instance, PVOID FileObject, PLARGE_INTEGER ByteOffset, ULONG Length, PVOID Buffer, ULONG Flags, PULONG BytesWritten,
-    PVOID CallbackRoutine, PVOID CallbackContext) {
+static NTSTATUS h_FltWriteFile(PVOID Instance, PVOID FileObject, PLARGE_INTEGER ByteOffset, ULONG Length, PVOID Buffer, ULONG Flags,
+    PULONG BytesWritten, PVOID CallbackRoutine, PVOID CallbackContext) {
     Store(BytesWritten, (ULONG)0);
     auto File = FilterManager::FindFile((uint64_t)FileObject);
     if (!File || !File->Handle) return STATUS_INVALID_PARAMETER;
@@ -528,7 +530,7 @@ NTSTATUS h_FltWriteFile(PVOID Instance, PVOID FileObject, PLARGE_INTEGER ByteOff
     return Result.Status;
 }
 
-NTSTATUS h_FltQueryInformationFile(
+static NTSTATUS h_FltQueryInformationFile(
     PVOID Instance, PVOID FileObject, PVOID FileInformation, ULONG Length, ULONG FileInformationClass, PULONG LengthReturned) {
     Store(LengthReturned, (ULONG)0);
     if (!FilterManager::FindFile((uint64_t)FileObject)) return STATUS_INVALID_PARAMETER;
@@ -538,7 +540,7 @@ NTSTATUS h_FltQueryInformationFile(
     return Result.Status;
 }
 
-NTSTATUS h_FltSetInformationFile(PVOID Instance, PVOID FileObject, PVOID FileInformation, ULONG Length, ULONG FileInformationClass) {
+static NTSTATUS h_FltSetInformationFile(PVOID Instance, PVOID FileObject, PVOID FileInformation, ULONG Length, ULONG FileInformationClass) {
     if (!FilterManager::FindFile((uint64_t)FileObject)) return STATUS_INVALID_PARAMETER;
     std::vector<uint8_t> Information(Length);
     if (!CopyIn((uint64_t)FileInformation, Information.data(), Length)) return STATUS_INVALID_USER_BUFFER;
@@ -547,7 +549,7 @@ NTSTATUS h_FltSetInformationFile(PVOID Instance, PVOID FileObject, PVOID FileInf
         .Status;
 }
 
-NTSTATUS h_FltQueryDirectoryFile(PVOID Instance, PVOID FileObject, PVOID FileInformation, ULONG Length, ULONG FileInformationClass,
+static NTSTATUS h_FltQueryDirectoryFile(PVOID Instance, PVOID FileObject, PVOID FileInformation, ULONG Length, ULONG FileInformationClass,
     BOOLEAN ReturnSingleEntry, PUNICODE_STRING FileName, BOOLEAN RestartScan, PULONG LengthReturned) {
     Store(LengthReturned, (ULONG)0);
     if (!FilterManager::FindFile((uint64_t)FileObject)) return STATUS_INVALID_PARAMETER;

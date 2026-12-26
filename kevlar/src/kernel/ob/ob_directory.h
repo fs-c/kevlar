@@ -27,7 +27,3 @@ struct MissingModule {
 };
 std::vector<MissingModule> MissingModules();
 }
-
-NTSTATUS h_NtOpenDirectoryObject(PHANDLE DirectoryHandle, ACCESS_MASK DesiredAccess, OBJECT_ATTRIBUTES* ObjectAttributes);
-NTSTATUS h_ZwQueryDirectoryObject(
-    HANDLE DirectoryHandle, PVOID Buffer, ULONG Length, BOOLEAN ReturnSingleEntry, BOOLEAN RestartScan, PULONG Context, PULONG ReturnLength);

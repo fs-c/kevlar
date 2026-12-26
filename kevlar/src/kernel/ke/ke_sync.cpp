@@ -4,34 +4,34 @@
 
 #include <immintrin.h>
 
-UCHAR h_KeAcquireSpinLockRaiseToDpc(PKSPIN_LOCK SpinLock) {
+static UCHAR h_KeAcquireSpinLockRaiseToDpc(PKSPIN_LOCK SpinLock) {
     auto HostLock = UcPtr(SpinLock);
     while (_InterlockedCompareExchange64((volatile LONG64*)HostLock, 1, 0) != 0) _mm_pause();
     return (UCHAR)0x00;
 }
 
-void h_KeReleaseSpinLock(PKSPIN_LOCK SpinLock, UCHAR /*NewIrql*/) {
+static void h_KeReleaseSpinLock(PKSPIN_LOCK SpinLock, UCHAR /*NewIrql*/) {
     auto HostLock = UcPtr(SpinLock);
     _InterlockedExchange64((volatile LONG64*)HostLock, 0);
 }
 
-void h_KeInitializeSpinLock(PKSPIN_LOCK SpinLock) {
+static void h_KeInitializeSpinLock(PKSPIN_LOCK SpinLock) {
     auto HostLock = UcPtr(SpinLock);
     *HostLock = 0;
 }
 
-UCHAR h_KeAcquireSpinLockAtDpcLevel(PKSPIN_LOCK SpinLock) {
+static UCHAR h_KeAcquireSpinLockAtDpcLevel(PKSPIN_LOCK SpinLock) {
     auto HostLock = UcPtr(SpinLock);
     while (_InterlockedCompareExchange64((volatile LONG64*)HostLock, 1, 0) != 0) _mm_pause();
     return 0;
 }
 
-void h_KeReleaseSpinLockFromDpcLevel(PKSPIN_LOCK SpinLock) {
+static void h_KeReleaseSpinLockFromDpcLevel(PKSPIN_LOCK SpinLock) {
     auto HostLock = UcPtr(SpinLock);
     _InterlockedExchange64((volatile LONG64*)HostLock, 0);
 }
 
-void h_KeInitializeMutex(PVOID Mutex, ULONG Level) {
+static void h_KeInitializeMutex(PVOID Mutex, ULONG Level) {
     Logger::Log("{MAG}\tKeInitializeMutex: mutex=%p level=%u{RESET}\n", Mutex, Level);
 
     auto HostObj = UcPtr((_DISPATCHER_HEADER*)Mutex);
@@ -47,13 +47,13 @@ void h_KeInitializeMutex(PVOID Mutex, ULONG Level) {
     HandleManager::Replace((uintptr_t)Mutex, (uintptr_t)CreateMutexW(nullptr, FALSE, nullptr));
 }
 
-LONG h_KeReleaseMutex(PVOID Mutex, BOOLEAN Wait) {
+static LONG h_KeReleaseMutex(PVOID Mutex, BOOLEAN Wait) {
     Logger::Log("{MAG}\tKeReleaseMutex: mutex=%p wait=%u{RESET}\n", Mutex, Wait);
     if (auto Handle = HandleManager::GetHandle((uintptr_t)Mutex)) ReleaseMutex((HANDLE)Handle);
     return 0;
 }
 
-void h_KeInitializeGuardedMutex(_KGUARDED_MUTEX* Mutex) {
+static void h_KeInitializeGuardedMutex(_KGUARDED_MUTEX* Mutex) {
     auto HostMutex = UcPtr(Mutex);
     HostMutex->Owner = nullptr;
     HostMutex->Count = 1;
@@ -72,10 +72,10 @@ void h_KeInitializeGuardedMutex(_KGUARDED_MUTEX* Mutex) {
 // Critical and guarded regions only count; APC delivery does not wait for them (ke_apc.cpp).
 void h_KeEnterCriticalRegion() { UnicornThread::GetCurrentEthread()->Tcb.KernelApcDisable--; }
 void h_KeLeaveCriticalRegion() { UnicornThread::GetCurrentEthread()->Tcb.KernelApcDisable++; }
-void h_KeEnterGuardedRegion() { UnicornThread::GetCurrentEthread()->Tcb.SpecialApcDisable--; }
-void h_KeLeaveGuardedRegion() { UnicornThread::GetCurrentEthread()->Tcb.SpecialApcDisable++; }
+static void h_KeEnterGuardedRegion() { UnicornThread::GetCurrentEthread()->Tcb.SpecialApcDisable--; }
+static void h_KeLeaveGuardedRegion() { UnicornThread::GetCurrentEthread()->Tcb.SpecialApcDisable++; }
 
-void h_KeInitializeSemaphore(PVOID Semaphore, LONG Count, LONG Limit) {
+static void h_KeInitializeSemaphore(PVOID Semaphore, LONG Count, LONG Limit) {
     Logger::Log("{MAG}\tKeInitializeSemaphore: sem=%p count=%d limit=%d{RESET}\n", Semaphore, Count, Limit);
 
     auto HostObj = UcPtr((_KSEMAPHORE*)Semaphore);
@@ -92,7 +92,7 @@ void h_KeInitializeSemaphore(PVOID Semaphore, LONG Count, LONG Limit) {
     HandleManager::Replace((uintptr_t)Semaphore, (uintptr_t)CreateSemaphoreW(nullptr, Count, Limit, nullptr));
 }
 
-LONG h_KeReleaseSemaphore(PVOID Semaphore, LONG /*Increment*/, LONG Adjustment, BOOLEAN /*Wait*/) {
+static LONG h_KeReleaseSemaphore(PVOID Semaphore, LONG /*Increment*/, LONG Adjustment, BOOLEAN /*Wait*/) {
     Logger::Log("{MAG}\tKeReleaseSemaphore: sem=%p adj=%d{RESET}\n", Semaphore, Adjustment);
     LONG PreviousCount = 0;
     if (auto Handle = HandleManager::GetHandle((uintptr_t)Semaphore))
@@ -100,13 +100,13 @@ LONG h_KeReleaseSemaphore(PVOID Semaphore, LONG /*Increment*/, LONG Adjustment, 
     return PreviousCount;
 }
 
-void h_KeCapturePersistentThreadState(PVOID Thread, ULONG BugCheckCode, ULONG /*BugCheckParameter1*/, ULONG /*BugCheckParameter2*/,
+static void h_KeCapturePersistentThreadState(PVOID Thread, ULONG BugCheckCode, ULONG /*BugCheckParameter1*/, ULONG /*BugCheckParameter2*/,
     ULONG /*BugCheckParameter3*/, ULONG /*BugCheckParameter4*/, PVOID /*Context*/) {
     Gaps::Report(Gaps::Kind::Unimplemented, "KeCapturePersistentThreadState",
         Gaps::Text("thread=%p bugcheck=0x%x: the header of the dump stays as it was", Thread, BugCheckCode));
 }
 
-void h_KeLeaveCriticalRegionThread(_KTHREAD* Thread) {
+static void h_KeLeaveCriticalRegionThread(_KTHREAD* Thread) {
     if (auto Host = UcPtr(Thread)) Host->KernelApcDisable++;
 }
 

@@ -53,7 +53,7 @@ static void Give(HANDLE Host, ULONG Attributes, PHANDLE Out) {
     CloseHandle(Host);
 }
 
-NTSTATUS h_ZwCreateEvent(PHANDLE Handle, ACCESS_MASK /*Access*/, OBJECT_ATTRIBUTES* Attributes, uint32_t Type, BOOLEAN InitialState) {
+static NTSTATUS h_ZwCreateEvent(PHANDLE Handle, ACCESS_MASK /*Access*/, OBJECT_ATTRIBUTES* Attributes, uint32_t Type, BOOLEAN InitialState) {
     constexpr ULONG kOpenIf = 0x80;
     auto Name = Attributes ? ReadObjectName(Attributes) : std::wstring();
     ULONG Flags = Attributes ? UcPtr(Attributes)->Attributes : 0;
@@ -67,7 +67,7 @@ NTSTATUS h_ZwCreateEvent(PHANDLE Handle, ACCESS_MASK /*Access*/, OBJECT_ATTRIBUT
     return Status;
 }
 
-NTSTATUS h_ZwOpenEvent(PHANDLE Handle, ACCESS_MASK /*Access*/, OBJECT_ATTRIBUTES* Attributes) {
+static NTSTATUS h_ZwOpenEvent(PHANDLE Handle, ACCESS_MASK /*Access*/, OBJECT_ATTRIBUTES* Attributes) {
     auto Name = ReadObjectName(Attributes);
     bool Existed = false;
     HANDLE Kind = CreateEventW(nullptr, FALSE, FALSE, nullptr);
@@ -88,11 +88,11 @@ static NTSTATUS Change(HANDLE Handle, PLONG PreviousState, bool Set) {
     return STATUS_SUCCESS;
 }
 
-NTSTATUS h_ZwSetEvent(HANDLE Handle, PLONG PreviousState) { return Change(Handle, PreviousState, true); }
-NTSTATUS h_ZwResetEvent(HANDLE Handle, PLONG PreviousState) { return Change(Handle, PreviousState, false); }
-NTSTATUS h_ZwClearEvent(HANDLE Handle) { return Change(Handle, nullptr, false); }
+static NTSTATUS h_ZwSetEvent(HANDLE Handle, PLONG PreviousState) { return Change(Handle, PreviousState, true); }
+static NTSTATUS h_ZwResetEvent(HANDLE Handle, PLONG PreviousState) { return Change(Handle, PreviousState, false); }
+static NTSTATUS h_ZwClearEvent(HANDLE Handle) { return Change(Handle, nullptr, false); }
 
-NTSTATUS h_ZwWaitForSingleObject(HANDLE Handle, BOOLEAN Alertable, PLARGE_INTEGER Timeout) {
+static NTSTATUS h_ZwWaitForSingleObject(HANDLE Handle, BOOLEAN Alertable, PLARGE_INTEGER Timeout) {
     uint64_t Object = ObjectFromHandle(Handle);
     if (auto Thread = Object ? nullptr : UnicornThread::FindById((uint64_t)Handle)) Object = Thread->EthreadUcAddr; // of PsCreateSystemThread
     return Object ? h_KeWaitForSingleObject((PVOID)Object, nullptr, nullptr, Alertable, Timeout) : STATUS_INVALID_HANDLE;
@@ -111,8 +111,10 @@ static PVOID CreateFor(const char* Api, PUNICODE_STRING Name, bool Manual, PHAND
     return (PVOID)Event;
 }
 
-PVOID h_IoCreateNotificationEvent(PUNICODE_STRING Name, PHANDLE Handle) { return CreateFor("IoCreateNotificationEvent", Name, true, Handle); }
-PVOID h_IoCreateSynchronizationEvent(PUNICODE_STRING Name, PHANDLE Handle) { return CreateFor("IoCreateSynchronizationEvent", Name, false, Handle); }
+static PVOID h_IoCreateNotificationEvent(PUNICODE_STRING Name, PHANDLE Handle) { return CreateFor("IoCreateNotificationEvent", Name, true, Handle); }
+static PVOID h_IoCreateSynchronizationEvent(PUNICODE_STRING Name, PHANDLE Handle) {
+    return CreateFor("IoCreateSynchronizationEvent", Name, false, Handle);
+}
 
 void Kernel::RegisterExEvent() {
     AddHandler("IoCreateNotificationEvent", h_IoCreateNotificationEvent);

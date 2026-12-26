@@ -146,7 +146,7 @@ void Deliver(uint64_t Apc, std::unique_ptr<GuestClock::Working> Preparing) {
 
 }
 
-void h_KeInitializeApc(_KAPC* Apc, _KTHREAD* Thread, uint8_t Environment, void* KernelRoutine, void* RundownRoutine, void* NormalRoutine,
+static void h_KeInitializeApc(_KAPC* Apc, _KTHREAD* Thread, uint8_t Environment, void* KernelRoutine, void* RundownRoutine, void* NormalRoutine,
     uint8_t ApcMode, void* NormalContext) {
     auto HostApc = UcPtr(Apc);
     if (!HostApc) return;
@@ -162,7 +162,7 @@ void h_KeInitializeApc(_KAPC* Apc, _KTHREAD* Thread, uint8_t Environment, void* 
     HostApc->NormalContext = NormalRoutine ? NormalContext : nullptr;
 }
 
-BOOLEAN h_KeInsertQueueApc(_KAPC* Apc, void* SystemArgument1, void* SystemArgument2, uint8_t /*Increment*/) {
+static BOOLEAN h_KeInsertQueueApc(_KAPC* Apc, void* SystemArgument1, void* SystemArgument2, uint8_t /*Increment*/) {
     auto ApcHost = UcPtr(Apc);
     if (!ApcHost) return FALSE;
     uint64_t Address = (uint64_t)Apc, Thread = (uint64_t)ApcHost->Thread, Kernel = (uint64_t)ApcHost->Reserved[0];
@@ -217,7 +217,7 @@ BOOLEAN h_KeInsertQueueApc(_KAPC* Apc, void* SystemArgument1, void* SystemArgume
     return TRUE;
 }
 
-BOOLEAN h_KeRemoveQueueApc(_KAPC* Apc) {
+static BOOLEAN h_KeRemoveQueueApc(_KAPC* Apc) {
     auto ApcHost = UcPtr(Apc);
     if (!ApcHost) return FALSE;
     std::lock_guard Guard(Lock);

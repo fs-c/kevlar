@@ -50,7 +50,7 @@ static uint64_t Allocate(int StackSize) {
 
 // ---- passing requests on ----
 
-NTSTATUS h_IofCallDriver(_DEVICE_OBJECT* DeviceObject, _IRP* GuestIrp) {
+static NTSTATUS h_IofCallDriver(_DEVICE_OBJECT* DeviceObject, _IRP* GuestIrp) {
     auto Irp = UcPtr(GuestIrp);
     auto Device = UcPtr(DeviceObject);
     if (Irp->CurrentLocation <= 1) {
@@ -133,7 +133,7 @@ bool DriverIrps::Finish(uint64_t Address) {
 
 // ---- making requests ----
 
-NTSTATUS h_IopInvalidDeviceRequest(PVOID /*DeviceObject*/, PVOID Irp) {
+static NTSTATUS h_IopInvalidDeviceRequest(PVOID /*DeviceObject*/, PVOID Irp) {
     constexpr NTSTATUS kInvalidDeviceRequest = (NTSTATUS)0xC0000010;
     if (auto HostIrp = (_IRP*)UcPtr(Irp)) {
         HostIrp->IoStatus.Status = kInvalidDeviceRequest;
@@ -143,10 +143,10 @@ NTSTATUS h_IopInvalidDeviceRequest(PVOID /*DeviceObject*/, PVOID Irp) {
     return kInvalidDeviceRequest;
 }
 
-PVOID h_IoAllocateIrp(CHAR StackSize, BOOLEAN /*ChargeQuota*/) { return (PVOID)Allocate(StackSize); }
-PVOID h_IoAllocateIrpEx(_DEVICE_OBJECT* /*DeviceObject*/, CHAR StackSize, BOOLEAN /*ChargeQuota*/) { return (PVOID)Allocate(StackSize); }
+static PVOID h_IoAllocateIrp(CHAR StackSize, BOOLEAN /*ChargeQuota*/) { return (PVOID)Allocate(StackSize); }
+static PVOID h_IoAllocateIrpEx(_DEVICE_OBJECT* /*DeviceObject*/, CHAR StackSize, BOOLEAN /*ChargeQuota*/) { return (PVOID)Allocate(StackSize); }
 
-void h_IoFreeIrp(_IRP* Irp) {
+static void h_IoFreeIrp(_IRP* Irp) {
     {
         std::lock_guard Guard(BuiltLock);
         BuiltIrps.erase((uint64_t)Irp);
@@ -154,18 +154,18 @@ void h_IoFreeIrp(_IRP* Irp) {
     UnicornMem::FreePool(CurrentEngine(), (uint64_t)Irp);
 }
 
-void h_IoInitializeIrp(_IRP* Irp, USHORT PacketSize, CHAR StackSize) {
+static void h_IoInitializeIrp(_IRP* Irp, USHORT PacketSize, CHAR StackSize) {
     if (PacketSize < sizeof(_IRP) + StackSize * sizeof(_IO_STACK_LOCATION)) return;
     Initialize((uint64_t)Irp, (_IRP*)UcBuffer(Irp, PacketSize), StackSize);
 }
 
-void h_IoReuseIrp(_IRP* Irp, NTSTATUS Status) {
+static void h_IoReuseIrp(_IRP* Irp, NTSTATUS Status) {
     auto HostIrp = UcPtr(Irp);
     Initialize((uint64_t)Irp, HostIrp, HostIrp->StackCount);
     HostIrp->IoStatus.Status = Status;
 }
 
-NTSTATUS h_IoSetCompletionRoutineEx(
+static NTSTATUS h_IoSetCompletionRoutineEx(
     _DEVICE_OBJECT* /*DeviceObject*/, _IRP* Irp, PVOID CompletionRoutine, PVOID Context, BOOLEAN OnSuccess, BOOLEAN OnError, BOOLEAN OnCancel) {
     auto Location = UcPtr(UcPtr(Irp)->Tail.Overlay.CurrentStackLocation - 1);
     Location->CompletionRoutine = (decltype(Location->CompletionRoutine))CompletionRoutine;
@@ -189,14 +189,14 @@ uint64_t DriverIrps::TakeCancelRoutine(uint64_t Address, uint64_t& Device) {
     return Routine;
 }
 
-BOOLEAN h_IoCancelIrp(_IRP* Irp) {
+static BOOLEAN h_IoCancelIrp(_IRP* Irp) {
     uint64_t Device = 0, Routine = DriverIrps::TakeCancelRoutine((uint64_t)Irp, Device);
     if (Routine) UnicornEmu::CallGuest(Routine, { Device, (uint64_t)Irp, 0, 0 });
     return Routine != 0;
 }
 
-void h_IoAcquireCancelSpinLock(UCHAR* Irql) { *UcPtr(Irql) = 0; }
-void h_IoReleaseCancelSpinLock(UCHAR /*Irql*/) {}
+static void h_IoAcquireCancelSpinLock(UCHAR* Irql) { *UcPtr(Irql) = 0; }
+static void h_IoReleaseCancelSpinLock(UCHAR /*Irql*/) {}
 
 // An IRP with one location filled in for the device, which the caller sends with IofCallDriver.
 static uint64_t Build(uint64_t DeviceAddress, UCHAR Major, uint64_t Event, uint64_t StatusBlock, _IRP*& Irp, _IO_STACK_LOCATION*& Next) {
@@ -218,7 +218,7 @@ static uint64_t Copy(PVOID Buffer, uint32_t Size, uint32_t Room) {
     return Address;
 }
 
-PVOID h_IoBuildDeviceIoControlRequest(ULONG IoControlCode, _DEVICE_OBJECT* DeviceObject, PVOID InputBuffer, ULONG InputBufferLength,
+static PVOID h_IoBuildDeviceIoControlRequest(ULONG IoControlCode, _DEVICE_OBJECT* DeviceObject, PVOID InputBuffer, ULONG InputBufferLength,
     PVOID OutputBuffer, ULONG OutputBufferLength, BOOLEAN InternalDeviceIoControl, _KEVENT* Event, _IO_STATUS_BLOCK* IoStatusBlock) {
     _IRP* Irp;
     _IO_STACK_LOCATION* Next;
@@ -278,12 +278,12 @@ static uint64_t BuildTransfer(
     return Address;
 }
 
-PVOID h_IoBuildSynchronousFsdRequest(ULONG MajorFunction, _DEVICE_OBJECT* DeviceObject, PVOID Buffer, ULONG Length, PLARGE_INTEGER StartingOffset,
-    _KEVENT* Event, _IO_STATUS_BLOCK* IoStatusBlock) {
+static PVOID h_IoBuildSynchronousFsdRequest(ULONG MajorFunction, _DEVICE_OBJECT* DeviceObject, PVOID Buffer, ULONG Length,
+    PLARGE_INTEGER StartingOffset, _KEVENT* Event, _IO_STATUS_BLOCK* IoStatusBlock) {
     return (PVOID)BuildTransfer(MajorFunction, DeviceObject, Buffer, Length, StartingOffset, (uint64_t)Event, (uint64_t)IoStatusBlock, true);
 }
 
-PVOID h_IoBuildAsynchronousFsdRequest(
+static PVOID h_IoBuildAsynchronousFsdRequest(
     ULONG MajorFunction, _DEVICE_OBJECT* DeviceObject, PVOID Buffer, ULONG Length, PLARGE_INTEGER StartingOffset, _IO_STATUS_BLOCK* IoStatusBlock) {
     return (PVOID)BuildTransfer(MajorFunction, DeviceObject, Buffer, Length, StartingOffset, 0, (uint64_t)IoStatusBlock, false);
 }
@@ -299,11 +299,11 @@ uint64_t DriverIrps::TopOf(uint64_t Device) {
     return Device;
 }
 
-PVOID h_IoGetAttachedDevice(_DEVICE_OBJECT* DeviceObject) { return (PVOID)DriverIrps::TopOf((uint64_t)DeviceObject); }
+static PVOID h_IoGetAttachedDevice(_DEVICE_OBJECT* DeviceObject) { return (PVOID)DriverIrps::TopOf((uint64_t)DeviceObject); }
 
-PVOID h_IoGetRelatedDeviceObject(_FILE_OBJECT* FileObject) { return (PVOID)DriverIrps::TopOf((uint64_t)UcPtr(FileObject)->DeviceObject); }
+static PVOID h_IoGetRelatedDeviceObject(_FILE_OBJECT* FileObject) { return (PVOID)DriverIrps::TopOf((uint64_t)UcPtr(FileObject)->DeviceObject); }
 
-NTSTATUS h_IoGetDeviceObjectPointer(PUNICODE_STRING ObjectName, ACCESS_MASK /*DesiredAccess*/, PVOID* FileObject, PVOID* DeviceObject) {
+static NTSTATUS h_IoGetDeviceObjectPointer(PUNICODE_STRING ObjectName, ACCESS_MASK /*DesiredAccess*/, PVOID* FileObject, PVOID* DeviceObject) {
     auto Name = ReadUnicodeString(ObjectName);
     std::wstring Rest;
     uint64_t Device = DeviceTracker::FindByPath(Name, Rest), File = 0;
@@ -338,26 +338,26 @@ static uint64_t Attach(uint64_t Source, uint64_t Target) {
     return Top;
 }
 
-PVOID h_IoAttachDeviceToDeviceStack(_DEVICE_OBJECT* SourceDevice, _DEVICE_OBJECT* TargetDevice) {
+static PVOID h_IoAttachDeviceToDeviceStack(_DEVICE_OBJECT* SourceDevice, _DEVICE_OBJECT* TargetDevice) {
     return (PVOID)Attach((uint64_t)SourceDevice, (uint64_t)TargetDevice);
 }
 
-NTSTATUS h_IoAttachDeviceToDeviceStackSafe(_DEVICE_OBJECT* SourceDevice, _DEVICE_OBJECT* TargetDevice, PVOID* AttachedToDeviceObject) {
+static NTSTATUS h_IoAttachDeviceToDeviceStackSafe(_DEVICE_OBJECT* SourceDevice, _DEVICE_OBJECT* TargetDevice, PVOID* AttachedToDeviceObject) {
     uint64_t Below = Attach((uint64_t)SourceDevice, (uint64_t)TargetDevice);
     *UcPtr(AttachedToDeviceObject) = (PVOID)Below;
     return Below ? STATUS_SUCCESS : (NTSTATUS)0xC000000E; // STATUS_NO_SUCH_DEVICE
 }
 
-NTSTATUS h_IoAttachDevice(_DEVICE_OBJECT* SourceDevice, PUNICODE_STRING TargetDevice, PVOID* AttachedDevice) {
+static NTSTATUS h_IoAttachDevice(_DEVICE_OBJECT* SourceDevice, PUNICODE_STRING TargetDevice, PVOID* AttachedDevice) {
     std::wstring Rest;
     uint64_t Target = DeviceTracker::FindByPath(ReadUnicodeString(TargetDevice), Rest);
     *UcPtr(AttachedDevice) = Target ? (PVOID)Attach((uint64_t)SourceDevice, Target) : nullptr;
     return Target ? STATUS_SUCCESS : STATUS_OBJECT_NAME_NOT_FOUND;
 }
 
-void h_IoDetachDevice(_DEVICE_OBJECT* TargetDevice) { UcPtr(TargetDevice)->AttachedDevice = nullptr; }
+static void h_IoDetachDevice(_DEVICE_OBJECT* TargetDevice) { UcPtr(TargetDevice)->AttachedDevice = nullptr; }
 
-PVOID h_IoGetLowerDeviceObject(_DEVICE_OBJECT* DeviceObject) {
+static PVOID h_IoGetLowerDeviceObject(_DEVICE_OBJECT* DeviceObject) {
     for (uint64_t Device : DeviceTracker::All())
         if (auto HostDevice = Host<_DEVICE_OBJECT>(Device); HostDevice && HostDevice->AttachedDevice == DeviceObject) return (PVOID)Device;
     return nullptr;

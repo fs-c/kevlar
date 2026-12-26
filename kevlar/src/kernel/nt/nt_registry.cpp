@@ -1,4 +1,5 @@
-#include "kernel/nt/nt_registry.h"
+// Registry access (Zw*Key), on the virtual registry.
+#include "kernel/handlers.h"
 #include "engine/gaps.h"
 #include "engine/clock.h"
 #include "env/virtual_registry.h"
@@ -51,16 +52,16 @@ static NTSTATUS OpenKey(PHANDLE KeyHandle, OBJECT_ATTRIBUTES* ObjectAttributes) 
     return Status;
 }
 
-NTSTATUS h_ZwOpenKey(PHANDLE KeyHandle, ACCESS_MASK /*DesiredAccess*/, OBJECT_ATTRIBUTES* ObjectAttributes) {
+static NTSTATUS h_ZwOpenKey(PHANDLE KeyHandle, ACCESS_MASK /*DesiredAccess*/, OBJECT_ATTRIBUTES* ObjectAttributes) {
     return OpenKey(KeyHandle, ObjectAttributes);
 }
 
-NTSTATUS h_ZwOpenKeyEx(PHANDLE KeyHandle, ACCESS_MASK /*DesiredAccess*/, OBJECT_ATTRIBUTES* ObjectAttributes, ULONG OpenOptions) {
+static NTSTATUS h_ZwOpenKeyEx(PHANDLE KeyHandle, ACCESS_MASK /*DesiredAccess*/, OBJECT_ATTRIBUTES* ObjectAttributes, ULONG OpenOptions) {
     if (OpenOptions & 8) Gaps::Report(Gaps::Kind::Ignored, "symbolic links in the registry", "REG_OPTION_OPEN_LINK");
     return OpenKey(KeyHandle, ObjectAttributes);
 }
 
-NTSTATUS h_ZwCreateKey(PHANDLE KeyHandle, ACCESS_MASK /*DesiredAccess*/, OBJECT_ATTRIBUTES* ObjectAttributes, ULONG /*TitleIndex*/,
+static NTSTATUS h_ZwCreateKey(PHANDLE KeyHandle, ACCESS_MASK /*DesiredAccess*/, OBJECT_ATTRIBUTES* ObjectAttributes, ULONG /*TitleIndex*/,
     PUNICODE_STRING /*Class*/, ULONG CreateOptions, PULONG Disposition) {
     auto Path = ReadKeyPath(ObjectAttributes);
     if (CreateOptions & 2)
@@ -73,16 +74,16 @@ NTSTATUS h_ZwCreateKey(PHANDLE KeyHandle, ACCESS_MASK /*DesiredAccess*/, OBJECT_
     return Status;
 }
 
-NTSTATUS h_ZwFlushKey(HANDLE KeyHandle) { return VirtualReg::IsHandle(KeyHandle) ? STATUS_SUCCESS : STATUS_INVALID_HANDLE; }
+static NTSTATUS h_ZwFlushKey(HANDLE KeyHandle) { return VirtualReg::IsHandle(KeyHandle) ? STATUS_SUCCESS : STATUS_INVALID_HANDLE; }
 
-NTSTATUS h_ZwDeleteKey(HANDLE KeyHandle) {
+static NTSTATUS h_ZwDeleteKey(HANDLE KeyHandle) {
     auto Path = VirtualReg::GetPath(KeyHandle);
     NTSTATUS Status = Path.empty() ? STATUS_INVALID_HANDLE : VirtualReg::DeleteKey(Path);
     Logger::Log("{YEL}\tDelete key %ls -> %08x{RESET}\n", Path.c_str(), Status);
     return Status;
 }
 
-NTSTATUS h_ZwSetValueKey(HANDLE KeyHandle, PUNICODE_STRING ValueName, ULONG /*TitleIndex*/, ULONG Type, PVOID Data, ULONG DataSize) {
+static NTSTATUS h_ZwSetValueKey(HANDLE KeyHandle, PUNICODE_STRING ValueName, ULONG /*TitleIndex*/, ULONG Type, PVOID Data, ULONG DataSize) {
     auto Path = VirtualReg::GetPath(KeyHandle);
     auto Name = ReadUnicodeString(ValueName);
     NTSTATUS Status = Path.empty()                                                                   ? STATUS_INVALID_HANDLE
@@ -92,7 +93,7 @@ NTSTATUS h_ZwSetValueKey(HANDLE KeyHandle, PUNICODE_STRING ValueName, ULONG /*Ti
     return Status;
 }
 
-NTSTATUS h_ZwDeleteValueKey(HANDLE KeyHandle, PUNICODE_STRING ValueName) {
+static NTSTATUS h_ZwDeleteValueKey(HANDLE KeyHandle, PUNICODE_STRING ValueName) {
     auto Path = VirtualReg::GetPath(KeyHandle);
     auto Name = ReadUnicodeString(ValueName);
     NTSTATUS Status = Path.empty() ? STATUS_INVALID_HANDLE : VirtualReg::DeleteValue(Path, Name) ? STATUS_SUCCESS : STATUS_OBJECT_NAME_NOT_FOUND;
@@ -155,7 +156,7 @@ static NTSTATUS WriteValueInformation(
     return Out.Finish(Buffer, Length, ResultLength);
 }
 
-NTSTATUS h_ZwQueryValueKey(HANDLE KeyHandle, PUNICODE_STRING ValueName, KEY_VALUE_INFORMATION_CLASS KeyValueInformationClass,
+static NTSTATUS h_ZwQueryValueKey(HANDLE KeyHandle, PUNICODE_STRING ValueName, KEY_VALUE_INFORMATION_CLASS KeyValueInformationClass,
     PVOID KeyValueInformation, ULONG Length, PULONG ResultLength) {
     auto Path = VirtualReg::GetPath(KeyHandle);
     if (Path.empty()) return STATUS_INVALID_HANDLE;
@@ -167,7 +168,7 @@ NTSTATUS h_ZwQueryValueKey(HANDLE KeyHandle, PUNICODE_STRING ValueName, KEY_VALU
     return Status;
 }
 
-NTSTATUS h_ZwEnumerateValueKey(
+static NTSTATUS h_ZwEnumerateValueKey(
     HANDLE KeyHandle, ULONG Index, uint32_t KeyValueInformationClass, PVOID KeyValueInformation, ULONG Length, PULONG ResultLength) {
     auto Path = VirtualReg::GetPath(KeyHandle);
     if (Path.empty()) return STATUS_INVALID_HANDLE;
@@ -241,14 +242,15 @@ static NTSTATUS WriteKeyInformation(const std::wstring& Path, uint32_t InfoClass
     return Out.Finish(Buffer, Length, ResultLength);
 }
 
-NTSTATUS h_ZwQueryKey(HANDLE KeyHandle, uint32_t KeyInformationClass, PVOID KeyInformation, ULONG Length, PULONG ResultLength) {
+static NTSTATUS h_ZwQueryKey(HANDLE KeyHandle, uint32_t KeyInformationClass, PVOID KeyInformation, ULONG Length, PULONG ResultLength) {
     auto Path = VirtualReg::GetPath(KeyHandle);
     NTSTATUS Status = Path.empty() ? STATUS_INVALID_HANDLE : WriteKeyInformation(Path, KeyInformationClass, KeyInformation, Length, ResultLength);
     Logger::Log("{GRY}\tZwQueryKey: %ls class=%u -> %08x{RESET}\n", Path.c_str(), KeyInformationClass, Status);
     return Status;
 }
 
-NTSTATUS h_ZwEnumerateKey(HANDLE KeyHandle, ULONG Index, uint32_t KeyInformationClass, PVOID KeyInformation, ULONG Length, PULONG ResultLength) {
+static NTSTATUS h_ZwEnumerateKey(
+    HANDLE KeyHandle, ULONG Index, uint32_t KeyInformationClass, PVOID KeyInformation, ULONG Length, PULONG ResultLength) {
     auto Path = VirtualReg::GetPath(KeyHandle);
     if (Path.empty()) return STATUS_INVALID_HANDLE;
     auto Keys = VirtualReg::ListKeys(Path);
@@ -257,7 +259,8 @@ NTSTATUS h_ZwEnumerateKey(HANDLE KeyHandle, ULONG Index, uint32_t KeyInformation
 }
 
 // The entries are { UNICODE_STRING* Name; ULONG DataLength, DataOffset, Type; }. The data of the values follows one another.
-NTSTATUS h_ZwQueryMultipleValueKey(HANDLE KeyHandle, PVOID ValueEntries, ULONG EntryCount, PVOID Buffer, PULONG BufferLength, PULONG RequiredLength) {
+static NTSTATUS h_ZwQueryMultipleValueKey(
+    HANDLE KeyHandle, PVOID ValueEntries, ULONG EntryCount, PVOID Buffer, PULONG BufferLength, PULONG RequiredLength) {
     struct Entry {
         UNICODE_STRING* Name;
         ULONG DataLength, DataOffset, Type;
@@ -289,7 +292,7 @@ NTSTATUS h_ZwQueryMultipleValueKey(HANDLE KeyHandle, PVOID ValueEntries, ULONG E
     return Fits ? STATUS_SUCCESS : STATUS_BUFFER_OVERFLOW;
 }
 
-NTSTATUS h_ZwNotifyChangeKey(HANDLE KeyHandle, HANDLE EventHandle, PVOID ApcRoutine, PVOID /*ApcContext*/, PVOID IoStatusBlock,
+static NTSTATUS h_ZwNotifyChangeKey(HANDLE KeyHandle, HANDLE EventHandle, PVOID ApcRoutine, PVOID /*ApcContext*/, PVOID IoStatusBlock,
     ULONG CompletionFilter, BOOLEAN WatchTree, PVOID /*Buffer*/, ULONG /*BufferSize*/, BOOLEAN Asynchronous) {
     constexpr uint32_t kCleanup = 0x10B, kEnumerate = 0x10C; // STATUS_NOTIFY_CLEANUP, STATUS_NOTIFY_ENUM_DIR: it says not what changed
     uint64_t Event = EventHandle ? ObjectFromHandle(EventHandle) : 0;

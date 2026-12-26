@@ -1,5 +1,6 @@
+// Bug checks: KeBugCheckEx stops the run with a report; bug check callbacks are recorded.
+#include "kernel/handlers.h"
 #include "engine/memory.h"
-#include "kernel/dbg/dbg_bugcheck.h"
 #include "kernel/callbacks.h"
 #include "kernel/dbg/dbg_bugcheck_table.h"
 
@@ -130,7 +131,7 @@ static void LogAnalysis(ULONG Code, uint64_t P1, uint64_t P2, uint64_t P3, uint6
     }
 }
 
-void h_KeBugCheckEx(ULONG BugCheckCode, ULONG_PTR P1, ULONG_PTR P2, ULONG_PTR P3, ULONG_PTR P4) {
+static void h_KeBugCheckEx(ULONG BugCheckCode, ULONG_PTR P1, ULONG_PTR P2, ULONG_PTR P3, ULONG_PTR P4) {
     auto Uc = CurrentEngine();
     int Depth = BugCheckDepth.fetch_add(1);
     if (Depth == 0) {
@@ -155,23 +156,23 @@ void h_KeBugCheckEx(ULONG BugCheckCode, ULONG_PTR P1, ULONG_PTR P2, ULONG_PTR P3
     UnicornEmu::StopCurrentThread();
 }
 
-void h_KeBugCheck(ULONG BugCheckCode) { h_KeBugCheckEx(BugCheckCode, 0, 0, 0, 0); }
+static void h_KeBugCheck(ULONG BugCheckCode) { h_KeBugCheckEx(BugCheckCode, 0, 0, 0, 0); }
 
-void h___security_check_cookie(uint64_t /*StackCookie*/) {}
+static void h___security_check_cookie(uint64_t /*StackCookie*/) {}
 
-void h___report_gsbufferoverrun() {
+static void h___report_gsbufferoverrun() {
     Logger::Log("{RED}__report_gsbufferoverrun: GS buffer overrun detected, stopping emulation{RESET}\n");
     UnicornEmu::StopCurrentThread();
 }
 
-BOOLEAN h_KeRegisterBugCheckReasonCallback(PVOID CallbackRecord, PVOID CallbackRoutine, ULONG Component, PUCHAR ComponentId) {
+static BOOLEAN h_KeRegisterBugCheckReasonCallback(PVOID CallbackRecord, PVOID CallbackRoutine, ULONG Component, PUCHAR ComponentId) {
     auto HostId = UcPtr(ComponentId);
     Logger::Log("{CYN}\tKeRegisterBugCheckReasonCallback: component=%d id=%s{RESET}\n", Component, HostId ? (char*)HostId : "(null)");
     Callbacks::Register({ .Type = Callbacks::Kind::BugCheck, .Routine = (uint64_t)CallbackRoutine, .Handle = (uint64_t)CallbackRecord });
     return TRUE;
 }
 
-BOOLEAN h_KeDeregisterBugCheckReasonCallback(PVOID CallbackRecord) {
+static BOOLEAN h_KeDeregisterBugCheckReasonCallback(PVOID CallbackRecord) {
     return Callbacks::Unregister(Callbacks::Kind::BugCheck, (uint64_t)CallbackRecord);
 }
 

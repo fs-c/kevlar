@@ -1,7 +1,7 @@
+// Counted strings (UNICODE_STRING, STRING): initialization, copies, comparison and conversion.
 #include "kernel/handlers.h"
-#include "kernel/rtl/rtl_string.h"
 
-NTSTATUS h_RtlInitUnicodeString(PUNICODE_STRING DestinationString, PCWSTR SourceString) {
+static NTSTATUS h_RtlInitUnicodeString(PUNICODE_STRING DestinationString, PCWSTR SourceString) {
     auto HostDest = UcPtr(DestinationString);
     if (!HostDest) return (NTSTATUS)0xC0000005;
     if (!SourceString) {
@@ -17,7 +17,7 @@ NTSTATUS h_RtlInitUnicodeString(PUNICODE_STRING DestinationString, PCWSTR Source
     return STATUS_SUCCESS;
 }
 
-void h_RtlInitAnsiString(STRING* DestinationString, const char* SourceString) {
+static void h_RtlInitAnsiString(STRING* DestinationString, const char* SourceString) {
     auto HostDest = UcPtr(DestinationString);
     if (SourceString) {
         size_t Len = UcString(SourceString).size();
@@ -31,14 +31,14 @@ void h_RtlInitAnsiString(STRING* DestinationString, const char* SourceString) {
     }
 }
 
-void h_RtlFreeAnsiString(STRING* AnsiString) {
+static void h_RtlFreeAnsiString(STRING* AnsiString) {
     auto HostStr = UcPtr(AnsiString);
     HostStr->Length = 0;
     HostStr->MaximumLength = 0;
     HostStr->Buffer = nullptr;
 }
 
-NTSTATUS h_RtlDuplicateUnicodeString(int Flags, const UNICODE_STRING* Source, UNICODE_STRING* Destination) {
+static NTSTATUS h_RtlDuplicateUnicodeString(int Flags, const UNICODE_STRING* Source, UNICODE_STRING* Destination) {
     auto HostSrc = UcPtr((UNICODE_STRING*)Source);
     auto HostDst = UcPtr(Destination);
 
@@ -79,7 +79,7 @@ NTSTATUS h_RtlDuplicateUnicodeString(int Flags, const UNICODE_STRING* Source, UN
     return STATUS_SUCCESS;
 }
 
-void h_RtlCopyUnicodeString(PUNICODE_STRING Dest, PUNICODE_STRING Src) {
+static void h_RtlCopyUnicodeString(PUNICODE_STRING Dest, PUNICODE_STRING Src) {
     auto HostDest = UcPtr(Dest);
     auto Text = ReadUnicodeString(Src);
     auto Bytes = (USHORT)std::min<size_t>(Text.size() * sizeof(wchar_t), HostDest->MaximumLength);
@@ -109,14 +109,14 @@ static NTSTATUS AppendText(PUNICODE_STRING GuestDest, const wchar_t* Text, size_
     return Status;
 }
 
-NTSTATUS h_RtlAppendUnicodeToString(PUNICODE_STRING Destination, PCWSTR Source) {
+static NTSTATUS h_RtlAppendUnicodeToString(PUNICODE_STRING Destination, PCWSTR Source) {
     if (!Source) return AppendText(Destination, nullptr, 0, "RtlAppendUnicodeToString");
     auto Text = UcString(Source);
     // As RtlInitUnicodeString() would count it.
     return AppendText(Destination, Text.data(), std::min<size_t>(Text.size() * sizeof(wchar_t), 0xFFFC), "RtlAppendUnicodeToString");
 }
 
-NTSTATUS h_RtlAppendUnicodeStringToString(PUNICODE_STRING Destination, PUNICODE_STRING Source) {
+static NTSTATUS h_RtlAppendUnicodeStringToString(PUNICODE_STRING Destination, PUNICODE_STRING Source) {
     auto Src = UcPtr(Source);
     if (!Src) return STATUS_ACCESS_VIOLATION;
     return AppendText(Destination, Src->Length ? UcBuffer(Src->Buffer, Src->Length) : nullptr, Src->Length, "RtlAppendUnicodeStringToString");
@@ -136,18 +136,18 @@ template <class Char> static LONG CompareText(const Char* A, size_t LengthA, con
     return (LONG)LengthA - (LONG)LengthB;
 }
 
-LONG h_RtlCompareUnicodeString(PUNICODE_STRING Str1, PUNICODE_STRING Str2, BOOLEAN CaseInsensitive) {
+static LONG h_RtlCompareUnicodeString(PUNICODE_STRING Str1, PUNICODE_STRING Str2, BOOLEAN CaseInsensitive) {
     auto A = ReadUnicodeString(Str1), B = ReadUnicodeString(Str2);
     LONG Result = CompareText((const char16_t*)A.data(), A.size(), (const char16_t*)B.data(), B.size(), CaseInsensitive);
     Logger::Log("{CYN}\tComparing %ls to %ls -> %d{RESET}\n", A.c_str(), B.c_str(), Result);
     return Result;
 }
 
-BOOLEAN h_RtlEqualUnicodeString(PUNICODE_STRING Str1, PUNICODE_STRING Str2, BOOLEAN CaseInsensitive) {
+static BOOLEAN h_RtlEqualUnicodeString(PUNICODE_STRING Str1, PUNICODE_STRING Str2, BOOLEAN CaseInsensitive) {
     return h_RtlCompareUnicodeString(Str1, Str2, CaseInsensitive) == 0;
 }
 
-void h_RtlFreeUnicodeString(PUNICODE_STRING UnicodeString) {
+static void h_RtlFreeUnicodeString(PUNICODE_STRING UnicodeString) {
     auto HostStr = UcPtr(UnicodeString);
     HostStr->Buffer = nullptr;
     HostStr->Length = 0;
@@ -160,7 +160,7 @@ static std::string ReadAnsiString(STRING* GuestString) {
     return std::string(UcBuffer(Host->Buffer, Host->Length), Host->Length);
 }
 
-LONG h_RtlCompareString(const STRING* String1, const STRING* String2, BOOLEAN CaseInSensitive) {
+static LONG h_RtlCompareString(const STRING* String1, const STRING* String2, BOOLEAN CaseInSensitive) {
     auto A = ReadAnsiString((STRING*)String1), B = ReadAnsiString((STRING*)String2);
     LONG Result = CompareText(A.data(), A.size(), B.data(), B.size(), CaseInSensitive);
     Logger::Log("{CYN}\tComparing %s to %s -> %d{RESET}\n", A.c_str(), B.c_str(), Result);
@@ -188,14 +188,14 @@ template <class String, class Char> static NTSTATUS StoreString(String* GuestDes
     return Copied < Bytes ? STATUS_BUFFER_OVERFLOW : STATUS_SUCCESS;
 }
 
-NTSTATUS h_RtlAnsiStringToUnicodeString(PUNICODE_STRING Dest, STRING* Src, BOOLEAN AllocDest) {
+static NTSTATUS h_RtlAnsiStringToUnicodeString(PUNICODE_STRING Dest, STRING* Src, BOOLEAN AllocDest) {
     return StoreString(Dest, Widen(ReadAnsiString(Src)), AllocDest);
 }
-NTSTATUS h_RtlUnicodeStringToAnsiString(STRING* Dest, PUNICODE_STRING Src, BOOLEAN AllocDest) {
+static NTSTATUS h_RtlUnicodeStringToAnsiString(STRING* Dest, PUNICODE_STRING Src, BOOLEAN AllocDest) {
     return StoreString(Dest, Narrow(ReadUnicodeString(Src)), AllocDest);
 }
 
-NTSTATUS h_RtlMultiByteToUnicodeN(
+static NTSTATUS h_RtlMultiByteToUnicodeN(
     PWCH UnicodeString, ULONG MaxBytesInUnicodeString, PULONG BytesInUnicodeString, const CHAR* MultiByteString, ULONG BytesInMultiByteString) {
     if (!UnicodeString || !MultiByteString) return STATUS_ACCESS_VIOLATION;
     // One character per byte: the source may contain terminators and need not be valid UTF-8.

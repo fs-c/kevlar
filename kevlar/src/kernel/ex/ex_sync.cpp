@@ -1,6 +1,6 @@
+// Executive synchronization: fast mutexes, resources, push locks, spin locks and rundown protection.
 #include "kernel/handlers.h"
 #include "engine/gaps.h"
-#include "kernel/ex/ex_sync.h"
 #include "kernel/ke/ke_misc.h"
 
 #include <atomic>
@@ -14,7 +14,7 @@ static HANDLE FastMutexHandle(PFAST_MUTEX FastMutex) {
     return HandleManager::GetOrCreate((uintptr_t)FastMutex, [] { return CreateMutexW(nullptr, FALSE, nullptr); });
 }
 
-void h_ExAcquireFastMutexUnsafe(PFAST_MUTEX FastMutex) {
+static void h_ExAcquireFastMutexUnsafe(PFAST_MUTEX FastMutex) {
     while (WaitForSingleObject(FastMutexHandle(FastMutex), 30000) == WAIT_TIMEOUT)
         Logger::Log("{YEL}\tExAcquireFastMutex: still waiting for %p{RESET}\n", FastMutex);
     if (auto Host = UcPtr(FastMutex)) {
@@ -23,7 +23,7 @@ void h_ExAcquireFastMutexUnsafe(PFAST_MUTEX FastMutex) {
     }
 }
 
-void h_ExReleaseFastMutexUnsafe(PFAST_MUTEX FastMutex) {
+static void h_ExReleaseFastMutexUnsafe(PFAST_MUTEX FastMutex) {
     if (auto Host = UcPtr(FastMutex)) {
         Host->Owner = nullptr;
         Host->Count++;
@@ -31,40 +31,40 @@ void h_ExReleaseFastMutexUnsafe(PFAST_MUTEX FastMutex) {
     ReleaseMutex(FastMutexHandle(FastMutex));
 }
 
-void h_ExAcquireFastMutex(PFAST_MUTEX FastMutex) {
+static void h_ExAcquireFastMutex(PFAST_MUTEX FastMutex) {
     h_ExAcquireFastMutexUnsafe(FastMutex);
     if (auto Host = UcPtr(FastMutex)) Host->OldIrql = 0;
 }
 
-void h_ExReleaseFastMutex(PFAST_MUTEX FastMutex) { h_ExReleaseFastMutexUnsafe(FastMutex); }
+static void h_ExReleaseFastMutex(PFAST_MUTEX FastMutex) { h_ExReleaseFastMutexUnsafe(FastMutex); }
 
-_SLIST_ENTRY* h_ExpInterlockedPopEntrySList(PSLIST_HEADER SListHead) {
+static _SLIST_ENTRY* h_ExpInterlockedPopEntrySList(PSLIST_HEADER SListHead) {
     if (auto Head = (const uint64_t*)UcPtr(SListHead); Head && (Head[1] & ~0xFULL)) // Next
         Gaps::Report(Gaps::Kind::Unimplemented, "ExpInterlockedPopEntrySList", "returning null, although the list has entries");
     return nullptr;
 }
 
-void h_ExInitializePushLock(volatile uint64_t* PushLock) {
+static void h_ExInitializePushLock(volatile uint64_t* PushLock) {
     auto HostLock = UcPtr((uint64_t*)PushLock);
     *HostLock = 0;
 }
 
-void h_ExAcquirePushLockExclusiveEx(volatile uint64_t* PushLock, uint32_t /*Flags*/) {
+static void h_ExAcquirePushLockExclusiveEx(volatile uint64_t* PushLock, uint32_t /*Flags*/) {
     auto HostLock = (volatile LONG64*)UcPtr((uint64_t*)PushLock);
     while (_InterlockedCompareExchange64(HostLock, 1, 0) != 0) _mm_pause();
 }
 
-void h_ExReleasePushLockExclusiveEx(volatile uint64_t* PushLock, uint32_t /*Flags*/) {
+static void h_ExReleasePushLockExclusiveEx(volatile uint64_t* PushLock, uint32_t /*Flags*/) {
     auto HostLock = (volatile LONG64*)UcPtr((uint64_t*)PushLock);
     _InterlockedExchange64(HostLock, 0);
 }
 
-void h_ExAcquireSpinLockExclusiveAtDpcLevel(volatile LONG* SpinLock) {
+static void h_ExAcquireSpinLockExclusiveAtDpcLevel(volatile LONG* SpinLock) {
     volatile LONG* HostLock = UcPtr(SpinLock);
     while (_InterlockedCompareExchange(HostLock, 1, 0) != 0) _mm_pause();
 }
 
-void h_ExReleaseSpinLockExclusiveFromDpcLevel(volatile LONG* SpinLock) {
+static void h_ExReleaseSpinLockExclusiveFromDpcLevel(volatile LONG* SpinLock) {
     volatile LONG* HostLock = UcPtr(SpinLock);
     _InterlockedExchange(HostLock, 0);
 }
@@ -75,26 +75,26 @@ static BOOLEAN AcquireResource() {
     return TRUE;
 }
 
-BOOLEAN h_ExAcquireResourceExclusiveLite(_ERESOURCE* /*Resource*/, BOOLEAN /*Wait*/) { return AcquireResource(); }
+static BOOLEAN h_ExAcquireResourceExclusiveLite(_ERESOURCE* /*Resource*/, BOOLEAN /*Wait*/) { return AcquireResource(); }
 
-BOOLEAN h_ExAcquireResourceSharedLite(_ERESOURCE* /*Resource*/, BOOLEAN /*Wait*/) { return AcquireResource(); }
+static BOOLEAN h_ExAcquireResourceSharedLite(_ERESOURCE* /*Resource*/, BOOLEAN /*Wait*/) { return AcquireResource(); }
 
-void h_ExReleaseResourceLite(_ERESOURCE* /*Resource*/) {}
+static void h_ExReleaseResourceLite(_ERESOURCE* /*Resource*/) {}
 
-NTSTATUS h_ExInitializeResourceLite(_ERESOURCE* Resource) {
+static NTSTATUS h_ExInitializeResourceLite(_ERESOURCE* Resource) {
     auto HostRes = UcPtr(Resource);
     memset(HostRes, 0, sizeof(_ERESOURCE));
     return STATUS_SUCCESS;
 }
 
-NTSTATUS h_ExDeleteResourceLite(_ERESOURCE* /*Resource*/) { return STATUS_SUCCESS; }
+static NTSTATUS h_ExDeleteResourceLite(_ERESOURCE* /*Resource*/) { return STATUS_SUCCESS; }
 
 static BOOLEAN IsResourceAcquired() {
     Gaps::Report(Gaps::Kind::Invented, "whether a thread has a resource (ERESOURCE)", "never");
     return FALSE;
 }
-BOOLEAN h_ExIsResourceAcquiredSharedLite(_ERESOURCE* /*Resource*/) { return IsResourceAcquired(); }
-BOOLEAN h_ExIsResourceAcquiredExclusiveLite(_ERESOURCE* /*Resource*/) { return IsResourceAcquired(); }
+static BOOLEAN h_ExIsResourceAcquiredSharedLite(_ERESOURCE* /*Resource*/) { return IsResourceAcquired(); }
+static BOOLEAN h_ExIsResourceAcquiredExclusiveLite(_ERESOURCE* /*Resource*/) { return IsResourceAcquired(); }
 
 // EX_SPIN_LOCK: bit 31 is set while a thread holds the lock exclusively, bit 30 while a thread
 // waits for the shared holders to leave, and the low bits count the shared holders. There are
@@ -107,7 +107,7 @@ static std::optional<std::atomic_ref<uint32_t>> SpinLockOf(EX_SPIN_LOCK* SpinLoc
     return std::atomic_ref<uint32_t>(*Host);
 }
 
-uint64_t h_ExAcquireSpinLockExclusive(EX_SPIN_LOCK* SpinLock) {
+static uint64_t h_ExAcquireSpinLockExclusive(EX_SPIN_LOCK* SpinLock) {
     auto Lock = SpinLockOf(SpinLock);
     if (!Lock) return 0;
     while (Lock->fetch_or(kSpinLockExclusive) & kSpinLockExclusive) _mm_pause();
@@ -118,7 +118,7 @@ uint64_t h_ExAcquireSpinLockExclusive(EX_SPIN_LOCK* SpinLock) {
     return 0;
 }
 
-uint64_t h_ExAcquireSpinLockShared(EX_SPIN_LOCK* SpinLock) {
+static uint64_t h_ExAcquireSpinLockShared(EX_SPIN_LOCK* SpinLock) {
     auto Lock = SpinLockOf(SpinLock);
     if (!Lock) return 0;
     for (uint32_t Old = Lock->load();; Old = Lock->load()) {
@@ -128,14 +128,14 @@ uint64_t h_ExAcquireSpinLockShared(EX_SPIN_LOCK* SpinLock) {
     return 0;
 }
 
-void h_ExReleaseSpinLockShared(EX_SPIN_LOCK* SpinLock, uint32_t /*OldIrql*/) {
+static void h_ExReleaseSpinLockShared(EX_SPIN_LOCK* SpinLock, uint32_t /*OldIrql*/) {
     if (auto Lock = SpinLockOf(SpinLock)) {
         Lock->fetch_and(~kSpinLockWaiting);
         Lock->fetch_sub(1);
     }
 }
 
-void h_ExReleaseSpinLockExclusive(EX_SPIN_LOCK* SpinLock, uint32_t /*OldIrql*/) {
+static void h_ExReleaseSpinLockExclusive(EX_SPIN_LOCK* SpinLock, uint32_t /*OldIrql*/) {
     if (auto Lock = SpinLockOf(SpinLock)) Lock->store(0);
 }
 
@@ -169,24 +169,24 @@ static void ExReleaseRundownProtectionImpl(volatile LONG64* Count) {
     }
 }
 
-void h_ExInitializeRundownProtection(_EX_RUNDOWN_REF* RunRef) {
+static void h_ExInitializeRundownProtection(_EX_RUNDOWN_REF* RunRef) {
     auto HostRef = UcPtr(RunRef);
     if (HostRef) _InterlockedExchange64(reinterpret_cast<volatile LONG64*>(&HostRef->Count), 0);
 }
 
-BOOLEAN h_ExAcquireRundownProtection(_EX_RUNDOWN_REF* RunRef) {
+static BOOLEAN h_ExAcquireRundownProtection(_EX_RUNDOWN_REF* RunRef) {
     auto HostRef = UcPtr(RunRef);
     if (!HostRef) return FALSE;
     return ExAcquireRundownProtectionImpl(reinterpret_cast<volatile LONG64*>(&HostRef->Count));
 }
 
-void h_ExReleaseRundownProtection(_EX_RUNDOWN_REF* RunRef) {
+static void h_ExReleaseRundownProtection(_EX_RUNDOWN_REF* RunRef) {
     auto HostRef = UcPtr(RunRef);
     if (!HostRef) return;
     ExReleaseRundownProtectionImpl(reinterpret_cast<volatile LONG64*>(&HostRef->Count));
 }
 
-void h_ExWaitForRundownProtectionRelease(_EX_RUNDOWN_REF* RunRef) {
+static void h_ExWaitForRundownProtectionRelease(_EX_RUNDOWN_REF* RunRef) {
     auto HostRef = UcPtr(RunRef);
     if (!HostRef) return;
 

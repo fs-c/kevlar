@@ -101,7 +101,7 @@ void ReportUnused() {
 
 }
 
-NTSTATUS h_IoCreateDevice(_DRIVER_OBJECT* DriverObject, ULONG DeviceExtensionSize, PUNICODE_STRING DeviceName, DWORD DeviceType,
+static NTSTATUS h_IoCreateDevice(_DRIVER_OBJECT* DriverObject, ULONG DeviceExtensionSize, PUNICODE_STRING DeviceName, DWORD DeviceType,
     ULONG DeviceCharacteristics, BOOLEAN Exclusive, _DEVICE_OBJECT** DeviceObject) {
     auto DevNameStr = ReadUnicodeString(DeviceName);
     if (!DevNameStr.empty() && DeviceTracker::FindByName(DevNameStr)) {
@@ -149,7 +149,7 @@ NTSTATUS h_IoCreateDevice(_DRIVER_OBJECT* DriverObject, ULONG DeviceExtensionSiz
     return 0;
 }
 
-NTSTATUS h_IoCreateFileEx(PHANDLE FileHandle, ACCESS_MASK DesiredAccess, OBJECT_ATTRIBUTES* ObjectAttributes, void* IoStatusBlock,
+static NTSTATUS h_IoCreateFileEx(PHANDLE FileHandle, ACCESS_MASK DesiredAccess, OBJECT_ATTRIBUTES* ObjectAttributes, void* IoStatusBlock,
     PLARGE_INTEGER /*AllocationSize*/, ULONG FileAttributes, ULONG ShareAccess, ULONG Disposition, ULONG CreateOptions, PVOID EaBuffer,
     ULONG EaLength, void* CreateFileType, PVOID /*InternalParameters*/, ULONG /*Options*/, void* DriverContext) {
     ReportIgnoredCreation(
@@ -158,7 +158,7 @@ NTSTATUS h_IoCreateFileEx(PHANDLE FileHandle, ACCESS_MASK DesiredAccess, OBJECT_
         { .Access = DesiredAccess, .Disposition = Disposition, .Options = CreateOptions, .Attributes = FileAttributes, .Share = ShareAccess });
 }
 
-NTSTATUS h_IoDeleteSymbolicLink(PUNICODE_STRING SymbolicLinkName) {
+static NTSTATUS h_IoDeleteSymbolicLink(PUNICODE_STRING SymbolicLinkName) {
     auto Name = ReadUnicodeString(SymbolicLinkName);
     std::lock_guard Guard(DeviceTracker::DeviceLock);
     bool Found = DeviceTracker::Links.erase(DeviceTracker::LinkName(Name));
@@ -166,7 +166,7 @@ NTSTATUS h_IoDeleteSymbolicLink(PUNICODE_STRING SymbolicLinkName) {
     return Found ? STATUS_SUCCESS : STATUS_OBJECT_NAME_NOT_FOUND;
 }
 
-NTSTATUS h_IoCreateSymbolicLink(PUNICODE_STRING SymbolicLinkName, PUNICODE_STRING DeviceName) {
+static NTSTATUS h_IoCreateSymbolicLink(PUNICODE_STRING SymbolicLinkName, PUNICODE_STRING DeviceName) {
     auto SymStr = ReadUnicodeString(SymbolicLinkName), DevStr = ReadUnicodeString(DeviceName);
     Logger::Log("{CYN}\tSymbolic Link Name : %ls{RESET}\n", SymStr.c_str());
     Logger::Log("{CYN}\tDeviceName : %ls{RESET}\n", DevStr.c_str());
@@ -187,14 +187,14 @@ NTSTATUS h_IoCreateSymbolicLink(PUNICODE_STRING SymbolicLinkName, PUNICODE_STRIN
     return STATUS_SUCCESS;
 }
 
-BOOL h_IoIsSystemThread(_ETHREAD* Thread) {
+static BOOL h_IoIsSystemThread(_ETHREAD* Thread) {
     auto HostThread = UcPtr(Thread);
     auto Ret = (HostThread->Tcb.MiscFlags & 0x400) != 0;
     return Ret;
 }
 
 // Takes the device out of its driver's list; the memory stays.
-void h_IoDeleteDevice(_DEVICE_OBJECT* Obj) {
+static void h_IoDeleteDevice(_DEVICE_OBJECT* Obj) {
     auto Device = (_DEVICE_OBJECT*)UnicornMem::UcToHost((uint64_t)Obj);
     auto Driver = Device ? (_DRIVER_OBJECT*)UnicornMem::UcToHost((uint64_t)Device->DriverObject) : nullptr;
     if (!Driver) return;
@@ -213,9 +213,9 @@ void h_IoDeleteDevice(_DEVICE_OBJECT* Obj) {
 }
 
 // The thread's top level IRP, which file systems set while they handle one; null otherwise.
-void* h_IoGetTopLevelIrp() { return (void*)UnicornThread::GetCurrentEthread()->TopLevelIrp; }
+static void* h_IoGetTopLevelIrp() { return (void*)UnicornThread::GetCurrentEthread()->TopLevelIrp; }
 
-NTSTATUS h_IoQueryFileDosDeviceName(PVOID FileObject, PVOID* ObjectNameInformation) {
+static NTSTATUS h_IoQueryFileDosDeviceName(PVOID FileObject, PVOID* ObjectNameInformation) {
     auto HostInformation = UcPtr(ObjectNameInformation);
     if (!HostInformation) return STATUS_INVALID_PARAMETER;
     auto File = FilterManager::FindFile((uint64_t)FileObject);
@@ -236,7 +236,7 @@ NTSTATUS h_IoQueryFileDosDeviceName(PVOID FileObject, PVOID* ObjectNameInformati
     return STATUS_SUCCESS;
 }
 
-NTSTATUS h_IoWMIOpenBlock(LPCGUID Guid, ULONG DesiredAccess, PVOID* DataBlockObject) {
+static NTSTATUS h_IoWMIOpenBlock(LPCGUID Guid, ULONG DesiredAccess, PVOID* DataBlockObject) {
     GUID LocalGuid = {};
     auto HostGuid = UcPtrSafe((GUID*)Guid, LocalGuid);
     auto HostDbo = UcPtr(DataBlockObject);
@@ -248,7 +248,7 @@ NTSTATUS h_IoWMIOpenBlock(LPCGUID Guid, ULONG DesiredAccess, PVOID* DataBlockObj
     return STATUS_SUCCESS;
 }
 
-NTSTATUS h_IoWMIQueryAllData(PVOID /*DataBlockObject*/, PULONG /*InOutBufferSize*/, PVOID /*OutBuffer*/) {
+static NTSTATUS h_IoWMIQueryAllData(PVOID /*DataBlockObject*/, PULONG /*InOutBufferSize*/, PVOID /*OutBuffer*/) {
     Gaps::Report(Gaps::Kind::Unimplemented, "IoWMIQueryAllData", "returning success, but no data");
     return STATUS_SUCCESS;
 }
@@ -258,7 +258,8 @@ void h_IofCompleteRequest(void* Irp, CHAR /*Boost*/) {
     if (!DriverIrps::Finish((uint64_t)Irp)) IoManager::Complete((uint64_t)Irp);
 }
 
-NTSTATUS h_IoGetDeviceInterfaces(const GUID* InterfaceClassGuid, _DEVICE_OBJECT* PhysicalDeviceObject, ULONG /*Flags*/, wchar_t** SymbolicLinkList) {
+static NTSTATUS h_IoGetDeviceInterfaces(
+    const GUID* InterfaceClassGuid, _DEVICE_OBJECT* PhysicalDeviceObject, ULONG /*Flags*/, wchar_t** SymbolicLinkList) {
     GUID LocalGuid = {};
     auto HostGuid = UcPtrSafe((GUID*)InterfaceClassGuid, LocalGuid);
     auto HostLinkList = UcPtr(SymbolicLinkList);
@@ -276,9 +277,9 @@ NTSTATUS h_IoGetDeviceInterfaces(const GUID* InterfaceClassGuid, _DEVICE_OBJECT*
     return STATUS_NOT_FOUND;
 }
 
-PVOID h_IoGetAttachedDeviceReference(_DEVICE_OBJECT* DeviceObject) { return (PVOID)DriverIrps::TopOf((uint64_t)DeviceObject); }
+static PVOID h_IoGetAttachedDeviceReference(_DEVICE_OBJECT* DeviceObject) { return (PVOID)DriverIrps::TopOf((uint64_t)DeviceObject); }
 
-NTSTATUS h_IoRegisterPlugPlayNotification(uint32_t EventCategory, ULONG EventCategoryFlags, PVOID EventCategoryData, PVOID DriverObject,
+static NTSTATUS h_IoRegisterPlugPlayNotification(uint32_t EventCategory, ULONG EventCategoryFlags, PVOID EventCategoryData, PVOID DriverObject,
     PVOID CallbackRoutine, PVOID Context, PVOID* NotificationEntry) {
     Logger::Log("{CYN}\tIoRegisterPlugPlayNotification: category=%u flags=%x data=%p driver=%p callback=%p context=%p entry=%p{RESET}\n",
         EventCategory, EventCategoryFlags, EventCategoryData, DriverObject, CallbackRoutine, Context, NotificationEntry);
@@ -290,9 +291,9 @@ NTSTATUS h_IoRegisterPlugPlayNotification(uint32_t EventCategory, ULONG EventCat
     return STATUS_SUCCESS;
 }
 
-NTSTATUS h_IoUnregisterPlugPlayNotificationEx(PVOID /*NotificationEntry*/) { return STATUS_SUCCESS; }
+static NTSTATUS h_IoUnregisterPlugPlayNotificationEx(PVOID /*NotificationEntry*/) { return STATUS_SUCCESS; }
 
-void* h_IoThreadToProcess(void* Thread) {
+static void* h_IoThreadToProcess(void* Thread) {
     Logger::Log("{CYN}\tIoThreadToProcess: thread=%p{RESET}\n", Thread);
     auto HostThread = (_ETHREAD*)UcPtr((_ETHREAD*)Thread);
     if (HostThread) {
@@ -309,7 +310,7 @@ struct KevlarIoWorkItem {
     uint64_t IoObject;
 };
 
-PVOID h_IoAllocateWorkItem(_DEVICE_OBJECT* DeviceObject) {
+static PVOID h_IoAllocateWorkItem(_DEVICE_OBJECT* DeviceObject) {
     uint64_t UcAddr = UnicornMem::AllocatePoolWithTag(CurrentEngine(), sizeof(KevlarIoWorkItem), 'IoWI');
     if (!UcAddr) {
         Logger::Log("{RED}IoAllocateWorkItem: allocation failed{RESET}\n");
@@ -326,12 +327,12 @@ PVOID h_IoAllocateWorkItem(_DEVICE_OBJECT* DeviceObject) {
     return (PVOID)UcAddr;
 }
 
-void h_IoFreeWorkItem(PVOID IoWorkItem) {
+static void h_IoFreeWorkItem(PVOID IoWorkItem) {
     Logger::Log("{GRN}IoFreeWorkItem: 0x%llx{RESET}\n", (uint64_t)IoWorkItem);
     UnicornMem::FreePool(CurrentEngine(), (uint64_t)IoWorkItem);
 }
 
-void h_IoQueueWorkItem(PVOID IoWorkItem, PVOID WorkerRoutine, uint32_t QueueType, PVOID Context) {
+static void h_IoQueueWorkItem(PVOID IoWorkItem, PVOID WorkerRoutine, uint32_t QueueType, PVOID Context) {
     Logger::Log("{CYN}IoQueueWorkItem: WorkItem=%p Routine=%p Queue=%u Ctx=%p{RESET}\n", IoWorkItem, WorkerRoutine, QueueType, Context);
 
     auto HostItem = (KevlarIoWorkItem*)UcPtr((KevlarIoWorkItem*)IoWorkItem);
@@ -352,7 +353,7 @@ void h_IoQueueWorkItem(PVOID IoWorkItem, PVOID WorkerRoutine, uint32_t QueueType
     if (!Ctx) Logger::Log("{RED}IoQueueWorkItem: failed to create worker thread{RESET}\n");
 }
 
-void h_IoInitializeWorkItem(PVOID IoObject, PVOID IoWorkItem) {
+static void h_IoInitializeWorkItem(PVOID IoObject, PVOID IoWorkItem) {
     Logger::Log("{CYN}IoInitializeWorkItem: IoObj=%p WorkItem=%p{RESET}\n", IoObject, IoWorkItem);
 
     auto HostItem = (KevlarIoWorkItem*)UcPtr((KevlarIoWorkItem*)IoWorkItem);
@@ -361,7 +362,7 @@ void h_IoInitializeWorkItem(PVOID IoObject, PVOID IoWorkItem) {
     }
 }
 
-NTSTATUS h_IoRegisterShutdownNotification(_DEVICE_OBJECT* DeviceObject) {
+static NTSTATUS h_IoRegisterShutdownNotification(_DEVICE_OBJECT* DeviceObject) {
     uint64_t Dispatch = 0;
     if (auto Device = UcPtr(DeviceObject))
         if (auto Driver = UcPtr(Device->DriverObject)) Dispatch = (uint64_t)Driver->MajorFunction[0x10]; // IRP_MJ_SHUTDOWN
@@ -369,7 +370,7 @@ NTSTATUS h_IoRegisterShutdownNotification(_DEVICE_OBJECT* DeviceObject) {
     return STATUS_SUCCESS;
 }
 
-NTSTATUS h_IoCreateDeviceSecure(_DRIVER_OBJECT* DriverObject, ULONG DeviceExtensionSize, PUNICODE_STRING DeviceName, DWORD DeviceType,
+static NTSTATUS h_IoCreateDeviceSecure(_DRIVER_OBJECT* DriverObject, ULONG DeviceExtensionSize, PUNICODE_STRING DeviceName, DWORD DeviceType,
     ULONG DeviceCharacteristics, BOOLEAN Exclusive, PUNICODE_STRING DefaultSDDLString, void* /*DeviceClassGuid*/, _DEVICE_OBJECT** DeviceObject) {
     Gaps::Report(Gaps::Kind::Ignored, "security of devices",
         Gaps::Text(
@@ -377,7 +378,7 @@ NTSTATUS h_IoCreateDeviceSecure(_DRIVER_OBJECT* DriverObject, ULONG DeviceExtens
     return h_IoCreateDevice(DriverObject, DeviceExtensionSize, DeviceName, DeviceType, DeviceCharacteristics, Exclusive, DeviceObject);
 }
 
-NTSTATUS h_IoValidateDeviceIoControlAccess(void* /*Irp*/, ULONG RequiredAccess) {
+static NTSTATUS h_IoValidateDeviceIoControlAccess(void* /*Irp*/, ULONG RequiredAccess) {
     Gaps::Report(Gaps::Kind::Ignored, "IoValidateDeviceIoControlAccess", Gaps::Text("access 0x%x is granted to everyone", RequiredAccess));
     return STATUS_SUCCESS;
 }

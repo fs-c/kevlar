@@ -179,14 +179,14 @@ NTSTATUS DriverLoader::Stop(const std::wstring& ServiceKey, const std::function<
 
 static bool KeepWaiting() { return true; }
 
-NTSTATUS h_ZwLoadDriver(PUNICODE_STRING DriverServiceName) {
+static NTSTATUS h_ZwLoadDriver(PUNICODE_STRING DriverServiceName) {
     auto Key = ReadUnicodeString(DriverServiceName);
     NTSTATUS Status = DriverLoader::Start(Key, KeepWaiting);
     Logger::Log("{CYN}\tZwLoadDriver: %ls -> %08x{RESET}\n", Key.c_str(), Status);
     return Status;
 }
 
-NTSTATUS h_ZwUnloadDriver(PUNICODE_STRING DriverServiceName) {
+static NTSTATUS h_ZwUnloadDriver(PUNICODE_STRING DriverServiceName) {
     auto Key = ReadUnicodeString(DriverServiceName);
     NTSTATUS Status = DriverLoader::Stop(Key, KeepWaiting);
     Logger::Log("{CYN}\tZwUnloadDriver: %ls -> %08x{RESET}\n", Key.c_str(), Status);

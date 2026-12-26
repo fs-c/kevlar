@@ -237,7 +237,7 @@ static void ReportCompletion(HANDLE Event, PVOID ApcRoutine) {
     if (ApcRoutine) Gaps::Report(Gaps::Kind::Undelivered, "APCs of file operations", Gaps::Text("routine=%p", ApcRoutine));
 }
 
-NTSTATUS h_NtCreateFile(PHANDLE FileHandle, ACCESS_MASK DesiredAccess, OBJECT_ATTRIBUTES* ObjectAttributes, PVOID IoStatusBlock,
+static NTSTATUS h_NtCreateFile(PHANDLE FileHandle, ACCESS_MASK DesiredAccess, OBJECT_ATTRIBUTES* ObjectAttributes, PVOID IoStatusBlock,
     PLARGE_INTEGER /*AllocationSize*/, ULONG FileAttributes, ULONG ShareAccess, ULONG CreateDisposition, ULONG CreateOptions, PVOID EaBuffer,
     ULONG EaLength) {
     ReportIgnoredCreation({ .EaLength = EaBuffer ? EaLength : 0 });
@@ -245,7 +245,7 @@ NTSTATUS h_NtCreateFile(PHANDLE FileHandle, ACCESS_MASK DesiredAccess, OBJECT_AT
         { .Access = DesiredAccess, .Disposition = CreateDisposition, .Options = CreateOptions, .Attributes = FileAttributes, .Share = ShareAccess });
 }
 
-NTSTATUS h_ZwOpenFile(
+static NTSTATUS h_ZwOpenFile(
     PHANDLE FileHandle, ACCESS_MASK DesiredAccess, OBJECT_ATTRIBUTES* ObjectAttributes, PVOID IoStatusBlock, ULONG ShareAccess, ULONG OpenOptions) {
     return OpenGuestFile("ZwOpenFile", FileHandle, ObjectAttributes, IoStatusBlock,
         { .Access = DesiredAccess, .Options = OpenOptions, .Attributes = 0, .Share = ShareAccess });
@@ -275,7 +275,7 @@ static NTSTATUS SendToDevice(const User::Object& Device, IoManager::Request Requ
     return Result.Status;
 }
 
-NTSTATUS h_NtReadFile(HANDLE FileHandle, HANDLE Event, PVOID ApcRoutine, PVOID /*ApcContext*/, PVOID IoStatusBlock, PVOID Buffer, ULONG Length,
+static NTSTATUS h_NtReadFile(HANDLE FileHandle, HANDLE Event, PVOID ApcRoutine, PVOID /*ApcContext*/, PVOID IoStatusBlock, PVOID Buffer, ULONG Length,
     PLARGE_INTEGER ByteOffset, PULONG /*Key*/) {
     ReportCompletion(Event, ApcRoutine);
     DWORD Read = 0;
@@ -294,8 +294,8 @@ NTSTATUS h_NtReadFile(HANDLE FileHandle, HANDLE Event, PVOID ApcRoutine, PVOID /
     return Status;
 }
 
-NTSTATUS h_NtWriteFile(HANDLE FileHandle, HANDLE Event, PVOID ApcRoutine, PVOID /*ApcContext*/, PVOID IoStatusBlock, PVOID Buffer, ULONG Length,
-    PLARGE_INTEGER ByteOffset, PULONG /*Key*/) {
+static NTSTATUS h_NtWriteFile(HANDLE FileHandle, HANDLE Event, PVOID ApcRoutine, PVOID /*ApcContext*/, PVOID IoStatusBlock, PVOID Buffer,
+    ULONG Length, PLARGE_INTEGER ByteOffset, PULONG /*Key*/) {
     ReportCompletion(Event, ApcRoutine);
     DWORD Written = 0;
     int64_t Offset = 0;
@@ -313,7 +313,7 @@ NTSTATUS h_NtWriteFile(HANDLE FileHandle, HANDLE Event, PVOID ApcRoutine, PVOID 
     return Status;
 }
 
-NTSTATUS h_ZwFlushBuffersFile(HANDLE FileHandle, PVOID IoStatusBlock) {
+static NTSTATUS h_ZwFlushBuffersFile(HANDLE FileHandle, PVOID IoStatusBlock) {
     NTSTATUS Status = IsFileHandle(FileHandle) ? STATUS_SUCCESS : STATUS_INVALID_HANDLE;
     WriteIoStatus(IoStatusBlock, Status, 0);
     return Status;
@@ -371,7 +371,7 @@ NTSTATUS SetFileInformation(HANDLE Handle, int FileInformationClass, const std::
     }
 }
 
-NTSTATUS h_ZwSetInformationFile(
+static NTSTATUS h_ZwSetInformationFile(
     HANDLE FileHandle, PVOID IoStatusBlock, PVOID FileInformation, ULONG Length, FILE_INFORMATION_CLASS FileInformationClass) {
     auto HostInformation = (uint8_t*)UcBuffer(FileInformation, Length);
     std::vector<uint8_t> Information(HostInformation, HostInformation + Length);
@@ -381,8 +381,8 @@ NTSTATUS h_ZwSetInformationFile(
     return Status;
 }
 
-NTSTATUS h_ZwDeviceIoControlFile(HANDLE FileHandle, HANDLE Event, PVOID ApcRoutine, PVOID /*ApcContext*/, PVOID IoStatusBlock, ULONG IoControlCode,
-    PVOID InputBuffer, ULONG InputBufferLength, PVOID OutputBuffer, ULONG OutputBufferLength) {
+static NTSTATUS h_ZwDeviceIoControlFile(HANDLE FileHandle, HANDLE Event, PVOID ApcRoutine, PVOID /*ApcContext*/, PVOID IoStatusBlock,
+    ULONG IoControlCode, PVOID InputBuffer, ULONG InputBufferLength, PVOID OutputBuffer, ULONG OutputBufferLength) {
     ReportCompletion(Event, ApcRoutine);
     if (auto Device = DeviceOf(FileHandle)) {
         IoManager::Request Request{ .Major = IoManager::kDeviceControl, .Code = IoControlCode };
@@ -501,15 +501,15 @@ static NTSTATUS QueryDirectoryHandle(const char* Api, HANDLE FileHandle, PVOID I
     return Status;
 }
 
-NTSTATUS h_NtQueryDirectoryFile(HANDLE FileHandle, HANDLE Event, PVOID ApcRoutine, PVOID /*ApcContext*/, PVOID IoStatusBlock, PVOID FileInformation,
-    ULONG Length, uint32_t FileInformationClass, BOOLEAN ReturnSingleEntry, PUNICODE_STRING FileName, BOOLEAN RestartScan) {
+static NTSTATUS h_NtQueryDirectoryFile(HANDLE FileHandle, HANDLE Event, PVOID ApcRoutine, PVOID /*ApcContext*/, PVOID IoStatusBlock,
+    PVOID FileInformation, ULONG Length, uint32_t FileInformationClass, BOOLEAN ReturnSingleEntry, PUNICODE_STRING FileName, BOOLEAN RestartScan) {
     ReportCompletion(Event, ApcRoutine);
     return QueryDirectoryHandle(
         "NtQueryDirectoryFile", FileHandle, IoStatusBlock, FileInformation, Length, FileInformationClass, ReturnSingleEntry, FileName, RestartScan);
 }
 
-NTSTATUS h_NtQueryDirectoryFileEx(HANDLE FileHandle, HANDLE Event, PVOID ApcRoutine, PVOID /*ApcContext*/, PVOID IoStatusBlock, PVOID FileInformation,
-    ULONG Length, uint32_t FileInformationClass, ULONG QueryFlags, PUNICODE_STRING FileName) {
+static NTSTATUS h_NtQueryDirectoryFileEx(HANDLE FileHandle, HANDLE Event, PVOID ApcRoutine, PVOID /*ApcContext*/, PVOID IoStatusBlock,
+    PVOID FileInformation, ULONG Length, uint32_t FileInformationClass, ULONG QueryFlags, PUNICODE_STRING FileName) {
     ReportCompletion(Event, ApcRoutine);
     // SL_RESTART_SCAN, SL_RETURN_SINGLE_ENTRY
     return QueryDirectoryHandle(

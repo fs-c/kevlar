@@ -27,6 +27,3 @@ NTSTATUS Start(const std::wstring& ServiceKey, const std::function<bool()>& Wait
 NTSTATUS Stop(const std::wstring& ServiceKey, const std::function<bool()>& Wait);
 
 }
-
-NTSTATUS h_ZwLoadDriver(PUNICODE_STRING DriverServiceName);
-NTSTATUS h_ZwUnloadDriver(PUNICODE_STRING DriverServiceName);

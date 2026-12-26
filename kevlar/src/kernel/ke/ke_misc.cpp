@@ -6,17 +6,17 @@
 
 PVOID h_KeGetCurrentThread() { return (PVOID)UnicornThread::GetCurrentEthreadAddress(); }
 
-BOOLEAN h_KeAreAllApcsDisabled() { return UnicornThread::GetCurrentEthread()->Tcb.SpecialApcDisable != 0; } // in a guarded region
-BOOLEAN h_KeAreApcsDisabled() { return UnicornThread::GetCurrentEthread()->Tcb.CombinedApcDisable != 0; }   // or a critical one
+static BOOLEAN h_KeAreAllApcsDisabled() { return UnicornThread::GetCurrentEthread()->Tcb.SpecialApcDisable != 0; } // in a guarded region
+static BOOLEAN h_KeAreApcsDisabled() { return UnicornThread::GetCurrentEthread()->Tcb.CombinedApcDisable != 0; }   // or a critical one
 
-ULONG h_KeQueryTimeIncrement() { return GuestClock::kTimeIncrement; }
+static ULONG h_KeQueryTimeIncrement() { return GuestClock::kTimeIncrement; }
 
-NTSTATUS h_KeDelayExecutionThread(char /*WaitMode*/, BOOLEAN /*Alertable*/, PLARGE_INTEGER Interval) {
+static NTSTATUS h_KeDelayExecutionThread(char /*WaitMode*/, BOOLEAN /*Alertable*/, PLARGE_INTEGER Interval) {
     GuestClock::SleepUntil(GuestClock::Deadline(UcPtr(Interval)));
     return STATUS_SUCCESS;
 }
 
-ULONG_PTR h_KeIpiGenericCall(PVOID BroadcastFunction, ULONG_PTR Context) {
+static ULONG_PTR h_KeIpiGenericCall(PVOID BroadcastFunction, ULONG_PTR Context) {
     uint64_t FuncAddr = (uint64_t)BroadcastFunction;
     Gaps::Report(Gaps::Kind::Ignored, "other processors in KeIpiGenericCall", "the function runs on the calling one only");
     Logger::Log("{CYN}\tKeIpiGenericCall: func=%llx ctx=%llx -> executing callback{RESET}\n", FuncAddr, Context);
@@ -26,19 +26,19 @@ ULONG_PTR h_KeIpiGenericCall(PVOID BroadcastFunction, ULONG_PTR Context) {
     return (ULONG_PTR)Result;
 }
 
-uint64_t h_KeGetCurrentIrql() { return 0; }
+static uint64_t h_KeGetCurrentIrql() { return 0; }
 static void RaiseIrql(UCHAR Irql) {
     Gaps::Report(Gaps::Kind::Ignored, "raised IRQLs", Gaps::Text("not to %u: it stays PASSIVE_LEVEL, and others go on", Irql));
 }
-uint64_t h_KeRaiseIrqlToDpcLevel() {
+static uint64_t h_KeRaiseIrqlToDpcLevel() {
     RaiseIrql(2);
     return 0;
 }
-void h_KfRaiseIrql(UCHAR NewIrql) { RaiseIrql(NewIrql); }
-void h_KeLowerIrql(UCHAR /*NewIrql*/) {}
-void h_KfLowerIrql(UCHAR /*NewIrql*/) {}
+static void h_KfRaiseIrql(UCHAR NewIrql) { RaiseIrql(NewIrql); }
+static void h_KeLowerIrql(UCHAR /*NewIrql*/) {}
+static void h_KfLowerIrql(UCHAR /*NewIrql*/) {}
 
-LARGE_INTEGER h_KeQueryPerformanceCounter(PLARGE_INTEGER PerformanceFrequency) {
+static LARGE_INTEGER h_KeQueryPerformanceCounter(PLARGE_INTEGER PerformanceFrequency) {
     LARGE_INTEGER Result;
 
     Result.QuadPart = GuestClock::Qpc();
@@ -56,7 +56,7 @@ static void GoToProcess(_KPROCESS* Process) {
 
 // The state's process says what detaching has to do, as on Windows: 1: nothing, the thread was
 // there already; null: the thread goes home; else it goes to that process, to which it was attached.
-void h_KeStackAttachProcess(void* Process, void* ApcState) {
+static void h_KeStackAttachProcess(void* Process, void* ApcState) {
     auto& Thread = UnicornThread::GetCurrentEthread()->Tcb;
     auto State = UcPtr((_KAPC_STATE*)ApcState);
     auto Target = UcPtr((_EPROCESS*)Process);
@@ -73,7 +73,7 @@ void h_KeStackAttachProcess(void* Process, void* ApcState) {
     GoToProcess((_KPROCESS*)Process);
 }
 
-void h_KeUnstackDetachProcess(void* ApcState) {
+static void h_KeUnstackDetachProcess(void* ApcState) {
     auto& Thread = UnicornThread::GetCurrentEthread()->Tcb;
     auto State = UcPtr((_KAPC_STATE*)ApcState);
     if (!State) throw GuestFault(0);
@@ -86,7 +86,7 @@ void h_KeUnstackDetachProcess(void* ApcState) {
 }
 
 // The older functions, which allow only one level.
-void h_KeAttachProcess(void* Process) {
+static void h_KeAttachProcess(void* Process) {
     auto& Thread = UnicornThread::GetCurrentEthread()->Tcb;
     Logger::Log("{CYN}\tKeAttachProcess: process=%p{RESET}\n", Process);
     if (Thread.ApcState.Process == Process) return;
@@ -95,7 +95,7 @@ void h_KeAttachProcess(void* Process) {
     GoToProcess((_KPROCESS*)Process);
 }
 
-void h_KeDetachProcess() {
+static void h_KeDetachProcess() {
     auto& Thread = UnicornThread::GetCurrentEthread()->Tcb;
     Logger::Log("{CYN}\tKeDetachProcess{RESET}\n");
     if (!Thread.ApcStateIndex) return;
@@ -103,26 +103,26 @@ void h_KeDetachProcess() {
     GoToProcess(Thread.SavedApcState.Process);
 }
 
-BOOLEAN h_KeIsAttachedProcess() { return UnicornThread::GetCurrentEthread()->Tcb.ApcStateIndex != 0; }
+static BOOLEAN h_KeIsAttachedProcess() { return UnicornThread::GetCurrentEthread()->Tcb.ApcStateIndex != 0; }
 
-BOOLEAN h_KeTestAlertThread(uint8_t AlertMode) {
+static BOOLEAN h_KeTestAlertThread(uint8_t AlertMode) {
     Logger::Log("{CYN}\tKeTestAlertThread: mode=%u{RESET}\n", AlertMode);
     if (AlertMode) Gaps::Report(Gaps::Kind::Ignored, "KeTestAlertThread", "user APCs that wait are not delivered for it");
     return FALSE;
 }
 
-BOOLEAN h_KeAlertThread(void* Thread, uint8_t AlertMode) {
+static BOOLEAN h_KeAlertThread(void* Thread, uint8_t AlertMode) {
     Gaps::Report(Gaps::Kind::Undelivered, "alerts of threads", Gaps::Text("thread=%p mode=%u: its waits go on", Thread, AlertMode));
     return FALSE;
 }
 
-uint64_t h_KeQueryActiveProcessorCountEx(uint16_t GroupNumber) {
+static uint64_t h_KeQueryActiveProcessorCountEx(uint16_t GroupNumber) {
     uint64_t Count = GuestProcessorCount();
     Logger::Log("{CYN}\tKeQueryActiveProcessorCountEx: group=%u returning %llu{RESET}\n", GroupNumber, Count);
     return Count;
 }
 
-void h_KeQuerySystemTimePrecise(PLARGE_INTEGER CurrentTime) {
+static void h_KeQuerySystemTimePrecise(PLARGE_INTEGER CurrentTime) {
     if (auto HostTime = UcPtr(CurrentTime)) HostTime->QuadPart = GuestClock::SystemTime();
 }
 

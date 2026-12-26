@@ -1,5 +1,6 @@
+// Push lock wake-ups and handle table enumeration.
+#include "kernel/ke/ke_event.h"
 #include "kernel/handlers.h"
-#include "kernel/ex/ex_pushlock.h"
 #include "kernel/ke/ke_misc.h"
 #include "kernel/ke/ke_sync.h"
 #include "kernel/ob/ob_object.h"
@@ -22,6 +23,8 @@ static bool StopSpinning(uint64_t WaitBlock) {
     return Flags && (std::atomic_ref<uint32_t>(*Flags).fetch_and(~kWaitBlockSpinning) & kWaitBlockSpinning);
 }
 
+static NTSTATUS h_ExpUnblockPushLock(volatile uint64_t* PushLock, PVOID WaitBlock, BOOLEAN Wait);
+
 // Prepares the wait block's event and waits on it, unless the waker got there first.
 static NTSTATUS WaitForUnblock(volatile uint64_t* PushLock, uint64_t WaitBlock, PLARGE_INTEGER Timeout) {
     auto Event = (_KEVENT*)UnicornMem::UcToHost(WaitBlock);
@@ -39,7 +42,7 @@ static NTSTATUS WaitForUnblock(volatile uint64_t* PushLock, uint64_t WaitBlock, 
 
 // Wakes every thread waiting on the push lock. If WaitBlock is the caller's own and was not among
 // them, the caller waits for whoever took the list to wake it.
-NTSTATUS h_ExpUnblockPushLock(volatile uint64_t* PushLock, PVOID WaitBlock, BOOLEAN Wait) {
+static NTSTATUS h_ExpUnblockPushLock(volatile uint64_t* PushLock, PVOID WaitBlock, BOOLEAN Wait) {
     auto Host = (uint64_t*)UcPtr((uint64_t*)PushLock);
     if (!Host) return STATUS_INVALID_PARAMETER;
     NTSTATUS Status = STATUS_SUCCESS;
@@ -55,7 +58,7 @@ NTSTATUS h_ExpUnblockPushLock(volatile uint64_t* PushLock, PVOID WaitBlock, BOOL
     return WaitForUnblock(PushLock, (uint64_t)WaitBlock, nullptr);
 }
 
-NTSTATUS h_ExfUnblockPushLock(volatile uint64_t* PushLock, PVOID WaitBlock) { return h_ExpUnblockPushLock(PushLock, WaitBlock, FALSE); }
+static NTSTATUS h_ExfUnblockPushLock(volatile uint64_t* PushLock, PVOID WaitBlock) { return h_ExpUnblockPushLock(PushLock, WaitBlock, FALSE); }
 
 // HANDLE_TABLE: the first handle beyond the table at 0, TableCode at 8. The low two bits of
 // TableCode count the levels of pointer pages above the pages of 16-byte HANDLE_TABLE_ENTRY
@@ -120,7 +123,7 @@ static bool EnumerateProgram(uint64_t Pid, uint64_t HandleTable, uint64_t Proced
 // Calls EnumHandleProcedure(HandleTable, Entry, Handle, EnumParameter) for each handle in use,
 // with the entry locked, until it returns TRUE. Bit 0 of an entry is set while it is in use and
 // not locked; the procedure unlocks it.
-BOOLEAN h_ExEnumHandleTable(PVOID HandleTable, PVOID EnumHandleProcedure, PVOID EnumParameter, PHANDLE Handle) {
+static BOOLEAN h_ExEnumHandleTable(PVOID HandleTable, PVOID EnumHandleProcedure, PVOID EnumParameter, PHANDLE Handle) {
     h_KeEnterCriticalRegion();
     BOOLEAN Found = FALSE;
     for (auto Program : User::Processes()) {

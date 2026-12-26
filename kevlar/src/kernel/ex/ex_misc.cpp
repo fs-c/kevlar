@@ -3,7 +3,7 @@
 #include "kernel/callbacks.h"
 #include "kernel/ex/ex_misc.h"
 
-NTSTATUS h_ExCreateCallback(void* Object, void* ObjectAttributes, bool /*Create*/, bool /*AllowMultipleCallbacks*/) {
+static NTSTATUS h_ExCreateCallback(void* Object, void* ObjectAttributes, bool /*Create*/, bool /*AllowMultipleCallbacks*/) {
     auto HostCo = UcPtr((CallbackObject**)Object);
     auto Name = ReadObjectName((OBJECT_ATTRIBUTES*)ObjectAttributes);
     Logger::Log("{CYN}\tCallback object : %llx{RESET}\n", Object);
@@ -13,7 +13,7 @@ NTSTATUS h_ExCreateCallback(void* Object, void* ObjectAttributes, bool /*Create*
     return 0;
 }
 
-PVOID h_ExRegisterCallback(PVOID CallbackObject, PVOID CallbackFunction, PVOID CallbackContext) {
+static PVOID h_ExRegisterCallback(PVOID CallbackObject, PVOID CallbackFunction, PVOID CallbackContext) {
     Callbacks::Register({ .Type = Callbacks::Kind::Other,
         .Routine = (uint64_t)CallbackFunction,
         .Context = (uint64_t)CallbackContext,
@@ -21,13 +21,13 @@ PVOID h_ExRegisterCallback(PVOID CallbackObject, PVOID CallbackFunction, PVOID C
     return CallbackObject;
 }
 
-void h_ExSystemTimeToLocalTime(PLARGE_INTEGER SystemTime, PLARGE_INTEGER LocalTime) {
+static void h_ExSystemTimeToLocalTime(PLARGE_INTEGER SystemTime, PLARGE_INTEGER LocalTime) {
     auto HostSys = UcPtr(SystemTime);
     auto HostLocal = UcPtr(LocalTime);
     HostLocal->QuadPart = HostSys->QuadPart; // the guest is in UTC
 }
 
-NTSTATUS h_ExGetFirmwareEnvironmentVariable(
+static NTSTATUS h_ExGetFirmwareEnvironmentVariable(
     PUNICODE_STRING VariableName, LPGUID VendorGuid, PVOID /*Value*/, PULONG ValueLength, PULONG /*Attributes*/) {
     auto Name = ReadUnicodeString(VariableName);
     GUID LocalGuid = {};
@@ -43,7 +43,7 @@ NTSTATUS h_ExGetFirmwareEnvironmentVariable(
     return STATUS_SUCCESS;
 }
 
-ULONG h_ExGetFirmwareType() { return 2; }
+static ULONG h_ExGetFirmwareType() { return 2; }
 
 void Kernel::RegisterExMisc() {
     AddHandler("ExGetFirmwareEnvironmentVariable", h_ExGetFirmwareEnvironmentVariable);

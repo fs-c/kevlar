@@ -13,7 +13,7 @@
 
 // Valid means a read would not fault: the address is mapped in this engine or tracked, which
 // any engine maps on first use.
-BOOLEAN h_MmIsAddressValid(PVOID VirtualAddress) {
+static BOOLEAN h_MmIsAddressValid(PVOID VirtualAddress) {
     uint8_t Byte;
     auto Address = (uint64_t)VirtualAddress;
     if (Address < 0x10000) return false;
@@ -29,7 +29,8 @@ static bool MmWriteGuest(uc_engine* Uc, uint64_t Addr, const void* Src, size_t L
     return UnicornMem::Allowed(Addr, Len, UnicornMem::Access::Write) == Len && (!Len || UnicornMem::Write(Uc, Addr, Src, Len));
 }
 
-NTSTATUS h_MmCopyMemory(PVOID TargetAddress, MmCopyAddress SourceAddress, SIZE_T NumberOfBytes, ULONG Flags, PSIZE_T NumberOfBytesTransferred) {
+static NTSTATUS h_MmCopyMemory(
+    PVOID TargetAddress, MmCopyAddress SourceAddress, SIZE_T NumberOfBytes, ULONG Flags, PSIZE_T NumberOfBytesTransferred) {
     auto Uc = CurrentEngine();
     auto HostBytesXfer = UcPtr(NumberOfBytesTransferred);
     if (HostBytesXfer) *HostBytesXfer = 0;
@@ -69,7 +70,7 @@ static const char* ExporterOf(const std::string& Name) {
     return Missing;
 }
 
-PVOID h_MmGetSystemRoutineAddress(PUNICODE_STRING SystemRoutineName) {
+static PVOID h_MmGetSystemRoutineAddress(PUNICODE_STRING SystemRoutineName) {
     auto Name = Narrow(ReadUnicodeString(SystemRoutineName));
     if (auto Data = Provider::FindData(Name)) {
         Logger::Log("{CYN}\tMmGetSystemRoutineAddress: %s -> data 0x%llx{RESET}\n", Name.c_str(), Data);
@@ -86,12 +87,12 @@ PVOID h_MmGetSystemRoutineAddress(PUNICODE_STRING SystemRoutineName) {
     return (PVOID)Address;
 }
 
-NTSTATUS h_MmUnmapViewOfSection(void* Process, void* BaseAddress) {
+static NTSTATUS h_MmUnmapViewOfSection(void* Process, void* BaseAddress) {
     Gaps::Report(Gaps::Kind::Unimplemented, "MmUnmapViewOfSection", Gaps::Text("process=%p base=%p stays, returning success", Process, BaseAddress));
     return 0;
 }
 
-NTSTATUS h_MmCopyVirtualMemory(void* SourceProcess, void* SourceAddress, void* TargetProcess, void* TargetAddress, uint64_t BufferSize,
+static NTSTATUS h_MmCopyVirtualMemory(void* SourceProcess, void* SourceAddress, void* TargetProcess, void* TargetAddress, uint64_t BufferSize,
     uint8_t PreviousMode, uint64_t* ReturnSize) {
     auto IdOf = [](void* Process) { return (uint64_t)UcPtr((_EPROCESS*)Process)->UniqueProcessId; };
     uint64_t From = IdOf(SourceProcess), To = IdOf(TargetProcess), Copied = 0;
@@ -104,22 +105,22 @@ NTSTATUS h_MmCopyVirtualMemory(void* SourceProcess, void* SourceAddress, void* T
     return Status;
 }
 
-PVOID h_MmGetVirtualForPhysical(uint64_t PhysicalAddress) {
+static PVOID h_MmGetVirtualForPhysical(uint64_t PhysicalAddress) {
     uint64_t Va = PhysicalMemory::ToVirtual(PhysicalAddress, "MmGetVirtualForPhysical");
     Logger::Log("{BLU}\tMmGetVirtualForPhysical: 0x%llx -> 0x%llx{RESET}\n", PhysicalAddress, Va);
     return (PVOID)Va;
 }
 
-PVOID h_MmAllocateContiguousNodeMemory(uint64_t NumberOfBytes, uint64_t LowestPA, uint64_t HighestPA, uint64_t BoundaryPA) {
+static PVOID h_MmAllocateContiguousNodeMemory(uint64_t NumberOfBytes, uint64_t LowestPA, uint64_t HighestPA, uint64_t BoundaryPA) {
     return h_MmAllocateContiguousMemorySpecifyCache(NumberOfBytes, LowestPA, HighestPA, BoundaryPA, 1 /* MmCached */);
 }
 
-void h_MmFreeContiguousMemory(PVOID BaseAddress) {
+static void h_MmFreeContiguousMemory(PVOID BaseAddress) {
     // The physical pages stay with the memory, which is not used again.
     if (UnicornMem::IsTracked((uint64_t)BaseAddress)) UnicornMem::FreePool(CurrentEngine(), (uint64_t)BaseAddress);
 }
 
-PVOID h_MmMapIoSpace(uint64_t PhysicalAddress, SIZE_T NumberOfBytes, ULONG Protect) {
+static PVOID h_MmMapIoSpace(uint64_t PhysicalAddress, SIZE_T NumberOfBytes, ULONG Protect) {
     if (!NumberOfBytes) return nullptr;
     uint64_t View = PhysicalMemory::MapView(CurrentEngine(), PhysicalAddress, NumberOfBytes, "MmMapIoSpace");
     Logger::Log("{BLU}\tMmMapIoSpace: pa=0x%llx size=0x%zx protect=0x%x -> 0x%llx caller=%s{RESET}\n", PhysicalAddress, NumberOfBytes, Protect, View,
@@ -127,17 +128,17 @@ PVOID h_MmMapIoSpace(uint64_t PhysicalAddress, SIZE_T NumberOfBytes, ULONG Prote
     return (PVOID)View;
 }
 
-void h_MmUnmapIoSpace(PVOID BaseAddress, SIZE_T NumberOfBytes) {
+static void h_MmUnmapIoSpace(PVOID BaseAddress, SIZE_T NumberOfBytes) {
     bool Unmapped = PhysicalMemory::UnmapView(CurrentEngine(), (uint64_t)BaseAddress);
     Logger::Log("{BLU}\tMmUnmapIoSpace: va=0x%llx size=0x%zx%s caller=%s{RESET}\n", (uint64_t)BaseAddress, NumberOfBytes,
         Unmapped ? "" : " (not mapped)", DescribeCaller().c_str());
 }
 
-PVOID h_MmMapVideoDisplay(uint64_t PhysicalAddress, SIZE_T NumberOfBytes, uint32_t /*CacheType*/) {
+static PVOID h_MmMapVideoDisplay(uint64_t PhysicalAddress, SIZE_T NumberOfBytes, uint32_t /*CacheType*/) {
     return (PVOID)PhysicalMemory::MapView(CurrentEngine(), PhysicalAddress, NumberOfBytes ? NumberOfBytes : 0x1000, "MmMapVideoDisplay");
 }
 
-void h_MmUnmapVideoDisplay(PVOID BaseAddress, SIZE_T /*NumberOfBytes*/) { PhysicalMemory::UnmapView(CurrentEngine(), (uint64_t)BaseAddress); }
+static void h_MmUnmapVideoDisplay(PVOID BaseAddress, SIZE_T /*NumberOfBytes*/) { PhysicalMemory::UnmapView(CurrentEngine(), (uint64_t)BaseAddress); }
 
 void Kernel::RegisterMmVirtual() {
     AddHandler("MmCopyMemory", h_MmCopyMemory);

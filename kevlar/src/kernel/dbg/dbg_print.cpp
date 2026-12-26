@@ -1,4 +1,5 @@
-#include "kernel/dbg/dbg_print.h"
+// DbgPrint and DbgPrintEx, written to the log.
+#include "kernel/handlers.h"
 #include "engine/gaps.h"
 #include "win32/format.h"
 
@@ -13,7 +14,7 @@ static void LogGuestText(const char* Source, PCSTR Format, va_list Ap, size_t Na
     Logger::Log("{GRY}%s %s{RESET}\n", Source, Text.c_str());
 }
 
-NTSTATUS h_DbgPrintEx(ULONG ComponentId, ULONG Level, PCSTR Format, ...) {
+static NTSTATUS h_DbgPrintEx(ULONG ComponentId, ULONG Level, PCSTR Format, ...) {
     char Source[64];
     snprintf(Source, sizeof(Source), "[DbgPrintEx %u:%u]", (unsigned)ComponentId, (unsigned)Level);
     va_list Ap;
@@ -23,7 +24,7 @@ NTSTATUS h_DbgPrintEx(ULONG ComponentId, ULONG Level, PCSTR Format, ...) {
     return STATUS_SUCCESS;
 }
 
-NTSTATUS h_DbgPrint(PCSTR Format, ...) {
+static NTSTATUS h_DbgPrint(PCSTR Format, ...) {
     va_list Ap;
     va_start(Ap, Format);
     LogGuestText("[DbgPrint]", Format, Ap, 1);

@@ -5,7 +5,7 @@
 
 TOKEN_PRIVILEGES KernelToken[31] = {};
 
-NTSTATUS h_SeQueryInformationToken(PACCESS_TOKEN Token, TOKEN_INFORMATION_CLASS TokenInformationClass, PVOID* TokenInformation) {
+static NTSTATUS h_SeQueryInformationToken(PACCESS_TOKEN Token, TOKEN_INFORMATION_CLASS TokenInformationClass, PVOID* TokenInformation) {
     auto HostTokenInfo = UcPtr(TokenInformation);
     Logger::Log("{CYN}\tToken : %llx - Class : %d{RESET}\n", (const void*)Token, (int)TokenInformationClass);
 

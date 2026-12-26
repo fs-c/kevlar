@@ -83,27 +83,27 @@ uint64_t ProcessIdFromHandle(HANDLE Handle) {
     return Process && Process->Pcb.Header.Type == 3 ? (uint64_t)Process->UniqueProcessId : 0;
 }
 
-NTSTATUS h_PsLookupThreadByThreadId(HANDLE ThreadId, PVOID* Thread) {
+static NTSTATUS h_PsLookupThreadByThreadId(HANDLE ThreadId, PVOID* Thread) {
     uint64_t Object = GetThreadObject((uint64_t)ThreadId);
     if (auto HostThread = UcPtr(Thread)) *HostThread = (PVOID)Object;
     if (Object) Logger::Log("{GRY}\tPsLookupThreadByThreadId: TID %llu -> 0x%llx{RESET}\n", (uint64_t)ThreadId, Object);
     return Object ? STATUS_SUCCESS : STATUS_INVALID_CID;
 }
 
-NTSTATUS h_PsLookupProcessByProcessId(HANDLE ProcessId, _EPROCESS** Process) {
+static NTSTATUS h_PsLookupProcessByProcessId(HANDLE ProcessId, _EPROCESS** Process) {
     uint64_t Object = GetProcessObject((uint64_t)ProcessId);
     if (auto HostProcess = UcPtr(Process)) *HostProcess = (_EPROCESS*)Object;
     if (Object) Logger::Log("{GRY}\tPsLookupProcessByProcessId: PID %llu -> 0x%llx{RESET}\n", (uint64_t)ProcessId, Object);
     return Object ? STATUS_SUCCESS : STATUS_INVALID_CID;
 }
 
-PVOID h_PsGetProcessWow64Process(_EPROCESS* Process) {
+static PVOID h_PsGetProcessWow64Process(_EPROCESS* Process) {
     auto HostProc = UcPtr(Process);
     Logger::Log("{CYN}\tRequesting WoW64 for process : %llx (id : %llx){RESET}\n", (const PVOID)Process, HostProc->UniqueProcessId);
     return HostProc->WoW64Process;
 }
 
-HANDLE h_PsGetThreadId(_ETHREAD* Thread) {
+static HANDLE h_PsGetThreadId(_ETHREAD* Thread) {
     if (Thread) {
         auto HostThread = UcPtr(Thread);
         return HostThread->Cid.UniqueThread;
@@ -111,29 +111,29 @@ HANDLE h_PsGetThreadId(_ETHREAD* Thread) {
     return nullptr;
 }
 
-_PEB* h_PsGetProcessPeb(_EPROCESS* Process) {
+static _PEB* h_PsGetProcessPeb(_EPROCESS* Process) {
     auto HostProc = UcPtr(Process);
     return HostProc->Peb;
 }
 
-PVOID h_PsGetThreadTeb(_ETHREAD* Thread) {
+static PVOID h_PsGetThreadTeb(_ETHREAD* Thread) {
     auto HostThread = UcPtr(Thread);
     return HostThread ? HostThread->Tcb.Teb : nullptr;
 }
-PVOID h_PsGetCurrentThreadTeb() { return UnicornThread::GetCurrentEthread()->Tcb.Teb; }
+static PVOID h_PsGetCurrentThreadTeb() { return UnicornThread::GetCurrentEthread()->Tcb.Teb; }
 
-HANDLE h_PsGetProcessInheritedFromUniqueProcessId(_EPROCESS* Process) {
+static HANDLE h_PsGetProcessInheritedFromUniqueProcessId(_EPROCESS* Process) {
     auto HostProc = UcPtr(Process);
     return HostProc->InheritedFromUniqueProcessId;
 }
 
-LONGLONG h_PsGetProcessCreateTimeQuadPart(_EPROCESS* Process) {
+static LONGLONG h_PsGetProcessCreateTimeQuadPart(_EPROCESS* Process) {
     auto HostProc = UcPtr(Process);
     Logger::Log("{GRY}\t\tTrying to get creation time for %llx{RESET}\n", (const void*)Process);
     return HostProc->CreateTime.QuadPart;
 }
 
-HANDLE h_PsGetProcessId(_EPROCESS* Process) {
+static HANDLE h_PsGetProcessId(_EPROCESS* Process) {
     if (!Process) return nullptr;
 
     auto HostProc = UcPtr(Process);
@@ -147,13 +147,11 @@ _EPROCESS* h_PsGetCurrentProcess() {
     return Val;
 }
 
-_EPROCESS* h_PsGetCurrentThreadProcess() { return (_EPROCESS*)UnicornThread::GetCurrentEthread()->Tcb.Process; }
+static HANDLE h_PsGetCurrentThreadId() { return UnicornThread::GetCurrentEthread()->Cid.UniqueThread; }
 
-HANDLE h_PsGetCurrentThreadId() { return UnicornThread::GetCurrentEthread()->Cid.UniqueThread; }
+static HANDLE h_PsGetCurrentThreadProcessId() { return UnicornThread::GetCurrentEthread()->Cid.UniqueProcess; }
 
-HANDLE h_PsGetCurrentThreadProcessId() { return UnicornThread::GetCurrentEthread()->Cid.UniqueProcess; }
-
-bool h_PsIsProtectedProcess(_EPROCESS* Process) {
+static bool h_PsIsProtectedProcess(_EPROCESS* Process) {
     auto HostProc = UcPtr(Process);
     if (HostProc->UniqueProcessId == (PVOID)4) {
         return true;
@@ -164,7 +162,7 @@ bool h_PsIsProtectedProcess(_EPROCESS* Process) {
 // EPROCESS.Token is an EX_FAST_REF: the token's address, with a count of cached references in the
 // low 4 bits; one of them is handed out. Processes start without a token, so the first call
 // gives the process an empty one.
-PACCESS_TOKEN h_PsReferencePrimaryToken(_EPROCESS* Process) {
+static PACCESS_TOKEN h_PsReferencePrimaryToken(_EPROCESS* Process) {
     auto HostProcess = UcPtr(Process);
     if (!HostProcess) return nullptr;
     std::atomic_ref<uint64_t> Token(*(uint64_t*)&HostProcess->Token.Value);
@@ -185,14 +183,16 @@ static NTSTATUS SetNotifyRoutine(Callbacks::Kind Kind, void* NotifyRoutine, bool
     return STATUS_SUCCESS;
 }
 
-NTSTATUS h_PsRemoveLoadImageNotifyRoutine(void* NotifyRoutine) { return SetNotifyRoutine(Callbacks::Kind::ImageNotify, NotifyRoutine, true); }
-NTSTATUS h_PsRemoveCreateThreadNotifyRoutine(void* NotifyRoutine) { return SetNotifyRoutine(Callbacks::Kind::ThreadNotify, NotifyRoutine, true); }
+static NTSTATUS h_PsRemoveLoadImageNotifyRoutine(void* NotifyRoutine) { return SetNotifyRoutine(Callbacks::Kind::ImageNotify, NotifyRoutine, true); }
+static NTSTATUS h_PsRemoveCreateThreadNotifyRoutine(void* NotifyRoutine) {
+    return SetNotifyRoutine(Callbacks::Kind::ThreadNotify, NotifyRoutine, true);
+}
 
-NTSTATUS h_PsSetCreateProcessNotifyRoutine(void* NotifyRoutine, BOOLEAN Remove) {
+static NTSTATUS h_PsSetCreateProcessNotifyRoutine(void* NotifyRoutine, BOOLEAN Remove) {
     return SetNotifyRoutine(Callbacks::Kind::ProcessNotify, NotifyRoutine, Remove);
 }
 
-NTSTATUS h_PsSetCreateProcessNotifyRoutineEx(void* NotifyRoutine, BOOLEAN Remove) {
+static NTSTATUS h_PsSetCreateProcessNotifyRoutineEx(void* NotifyRoutine, BOOLEAN Remove) {
     return SetNotifyRoutine(Callbacks::Kind::ProcessNotifyEx, NotifyRoutine, Remove);
 }
 
@@ -202,8 +202,8 @@ static ULONG HandleAttributes(PVOID ObjectAttributes) {
     return Attributes ? Attributes->Attributes : 0;
 }
 
-NTSTATUS h_PsCreateSystemThread(PHANDLE ThreadHandle, ULONG DesiredAccess, OBJECT_ATTRIBUTES* ObjectAttributes, HANDLE ProcessHandle, void* ClientId,
-    void* StartRoutine, PVOID StartContext) {
+static NTSTATUS h_PsCreateSystemThread(PHANDLE ThreadHandle, ULONG DesiredAccess, OBJECT_ATTRIBUTES* ObjectAttributes, HANDLE ProcessHandle,
+    void* ClientId, void* StartRoutine, PVOID StartContext) {
     if (uint64_t Pid = ProcessHandle ? ProcessIdFromHandle(ProcessHandle) : kSystemPid; Pid != kSystemPid)
         Gaps::Report(Gaps::Kind::Ignored, "threads of drivers in other processes", Gaps::Text("process %llu: it runs in the System process", Pid));
     auto Ctx = UnicornThread::Create((uint64_t)StartRoutine, { (uint64_t)StartContext, 0, 0, 0 }, ThreadHandle, true);
@@ -220,24 +220,26 @@ NTSTATUS h_PsCreateSystemThread(PHANDLE ThreadHandle, ULONG DesiredAccess, OBJEC
     return STATUS_SUCCESS;
 }
 
-NTSTATUS h_PsTerminateSystemThread(NTSTATUS ExitStatus) {
+static NTSTATUS h_PsTerminateSystemThread(NTSTATUS ExitStatus) {
     Logger::Log("{MAG}\tPsTerminateSystemThread: status=0x%x{RESET}\n", ExitStatus);
     UnicornEmu::StopCurrentThread();
     return ExitStatus;
 }
 
-NTSTATUS h_PsSetCreateThreadNotifyRoutine(PVOID NotifyRoutine) { return SetNotifyRoutine(Callbacks::Kind::ThreadNotify, NotifyRoutine, false); }
+static NTSTATUS h_PsSetCreateThreadNotifyRoutine(PVOID NotifyRoutine) {
+    return SetNotifyRoutine(Callbacks::Kind::ThreadNotify, NotifyRoutine, false);
+}
 
 // PsCreateThreadNotifyNonSystem 0 and PsCreateThreadNotifySubsystems 1 have the same routine type.
-NTSTATUS h_PsSetCreateThreadNotifyRoutineEx(uint32_t NotifyType, PVOID NotifyInformation) {
+static NTSTATUS h_PsSetCreateThreadNotifyRoutineEx(uint32_t NotifyType, PVOID NotifyInformation) {
     if (NotifyType > 1) return STATUS_INVALID_PARAMETER;
     return SetNotifyRoutine(
         Callbacks::Kind::ThreadNotify, NotifyInformation, false, NotifyType ? Callbacks::kAllSubsystems : Callbacks::kOnNewThread);
 }
 
-NTSTATUS h_PsSetLoadImageNotifyRoutine(PVOID NotifyRoutine) { return SetNotifyRoutine(Callbacks::Kind::ImageNotify, NotifyRoutine, false); }
+static NTSTATUS h_PsSetLoadImageNotifyRoutine(PVOID NotifyRoutine) { return SetNotifyRoutine(Callbacks::Kind::ImageNotify, NotifyRoutine, false); }
 
-HANDLE h_PsGetThreadProcessId(_ETHREAD* Thread) {
+static HANDLE h_PsGetThreadProcessId(_ETHREAD* Thread) {
     if (Thread) {
         auto HostThread = UcPtr(Thread);
         return HostThread->Cid.UniqueProcess;
@@ -245,7 +247,7 @@ HANDLE h_PsGetThreadProcessId(_ETHREAD* Thread) {
     return nullptr;
 }
 
-HANDLE h_PsGetThreadProcess(_ETHREAD* Thread) {
+static HANDLE h_PsGetThreadProcess(_ETHREAD* Thread) {
     if (Thread) {
         auto HostThread = UcPtr(Thread);
         return (HANDLE)HostThread->Tcb.Process;
@@ -253,13 +255,13 @@ HANDLE h_PsGetThreadProcess(_ETHREAD* Thread) {
     return nullptr;
 }
 
-char* h_PsGetProcessImageFileName(_EPROCESS* Process) {
+static char* h_PsGetProcessImageFileName(_EPROCESS* Process) {
     auto HostProc = UcPtr(Process);
     if (!HostProc) return nullptr;
     return (char*)((uint64_t)Process + offsetof(_EPROCESS, ImageFileName));
 }
 
-BOOLEAN h_PsIsSystemThread(_ETHREAD* Thread) {
+static BOOLEAN h_PsIsSystemThread(_ETHREAD* Thread) {
     auto HostThread = UcPtr(Thread);
     return (HostThread->Tcb.MiscFlags & 0x400) != 0;
 }
@@ -297,16 +299,16 @@ static void ExReleaseRundownProtectionImpl(volatile LONG64* Count) {
 // EPROCESS.RundownProtect.
 static volatile LONG64* ExitRundown(_EPROCESS* Process) { return UcPtr((LONG64*)((uint8_t*)Process + 0x458)); }
 
-NTSTATUS h_PsAcquireProcessExitSynchronization(_EPROCESS* Process) {
+static NTSTATUS h_PsAcquireProcessExitSynchronization(_EPROCESS* Process) {
     if (!Process) return STATUS_PROCESS_IS_TERMINATING;
     return ExAcquireRundownProtectionImpl(ExitRundown(Process)) ? STATUS_SUCCESS : STATUS_PROCESS_IS_TERMINATING; // 0xC000010A
 }
 
-void h_PsReleaseProcessExitSynchronization(_EPROCESS* Process) {
+static void h_PsReleaseProcessExitSynchronization(_EPROCESS* Process) {
     if (Process) ExReleaseRundownProtectionImpl(ExitRundown(Process));
 }
 
-NTSTATUS h_PsSetCreateProcessNotifyRoutineEx2(uint32_t /*NotifyType*/, PVOID NotifyInformation, BOOLEAN Remove) {
+static NTSTATUS h_PsSetCreateProcessNotifyRoutineEx2(uint32_t /*NotifyType*/, PVOID NotifyInformation, BOOLEAN Remove) {
     return SetNotifyRoutine(Callbacks::Kind::ProcessNotifyEx, NotifyInformation, Remove);
 }
 
@@ -318,30 +320,30 @@ static NTSTATUS ChangeProcess(const char* Api, uint64_t Eprocess, int (*Change)(
     Logger::Log("{MAG}\t%s: process=0x%llx, %d threads{RESET}\n", Api, Eprocess, Threads);
     return STATUS_SUCCESS;
 }
-NTSTATUS h_PsSuspendProcess(void* Process) { return ChangeProcess("PsSuspendProcess", (uint64_t)Process, UnicornThread::Suspend); }
-NTSTATUS h_PsResumeProcess(void* Process) { return ChangeProcess("PsResumeProcess", (uint64_t)Process, UnicornThread::Resume); }
+static NTSTATUS h_PsSuspendProcess(void* Process) { return ChangeProcess("PsSuspendProcess", (uint64_t)Process, UnicornThread::Suspend); }
+static NTSTATUS h_PsResumeProcess(void* Process) { return ChangeProcess("PsResumeProcess", (uint64_t)Process, UnicornThread::Resume); }
 
-void* h_PsGetProcessSectionBaseAddress(void* Process) {
+static void* h_PsGetProcessSectionBaseAddress(void* Process) {
     auto Host = UcPtr((_EPROCESS*)Process);
     Logger::Log("{CYN}\tPsGetProcessSectionBaseAddress: process=%p{RESET}\n", Process);
     return Host ? Host->SectionBaseAddress : nullptr;
 }
 
-NTSTATUS h_PsGetProcessExitStatus(void* Process) {
+static NTSTATUS h_PsGetProcessExitStatus(void* Process) {
     auto Host = UcPtr((_EPROCESS*)Process);
     Logger::Log("{CYN}\tPsGetProcessExitStatus: process=%p{RESET}\n", Process);
     return Host ? Host->ExitStatus : STATUS_PENDING;
 }
 
-void* h_PsGetProcessWin32Process(void* Process) {
+static void* h_PsGetProcessWin32Process(void* Process) {
     Gaps::Report(Gaps::Kind::Invented, "PsGetProcessWin32Process", Gaps::Text("process=%p: null, as of one without windows", Process));
     return nullptr;
 }
 
-ULONG h_PsGetProcessSessionId(void* Process) { return (uint64_t)UcPtr((_EPROCESS*)Process)->UniqueProcessId == kSystemPid ? 0 : 1; }
-PVOID h_PsReferenceSiloContext(PVOID /*Object*/) { return nullptr; }
+static ULONG h_PsGetProcessSessionId(void* Process) { return (uint64_t)UcPtr((_EPROCESS*)Process)->UniqueProcessId == kSystemPid ? 0 : 1; }
+static PVOID h_PsReferenceSiloContext(PVOID /*Object*/) { return nullptr; }
 
-NTSTATUS h_PsGetContextThread(PVOID Thread, PCONTEXT Context, uint8_t /*PreviousMode*/) {
+static NTSTATUS h_PsGetContextThread(PVOID Thread, PCONTEXT Context, uint8_t /*PreviousMode*/) {
     if (auto HostContext = UcPtr(Context)) {
         auto Flags = HostContext->ContextFlags;
         auto Ctx = UnicornThread::FindByObject((uint64_t)Thread);
@@ -371,7 +373,7 @@ static uint64_t ThreadFromHandle(HANDLE Handle) {
     return 0;
 }
 
-NTSTATUS h_ZwQueryInformationThread(HANDLE ThreadHandle, ULONG InfoClass, PVOID Info, ULONG Length, PULONG ReturnLength) {
+static NTSTATUS h_ZwQueryInformationThread(HANDLE ThreadHandle, ULONG InfoClass, PVOID Info, ULONG Length, PULONG ReturnLength) {
     auto HostInfo = UcPtr(Info);
     auto HostReturnLength = UcPtr(ReturnLength);
     uint64_t Object = ThreadFromHandle(ThreadHandle);
@@ -421,7 +423,7 @@ NTSTATUS h_ZwQueryInformationThread(HANDLE ThreadHandle, ULONG InfoClass, PVOID 
 }
 
 // CLIENT_ID: UniqueProcess, UniqueThread.
-NTSTATUS h_ZwOpenProcess(PHANDLE ProcessHandle, ACCESS_MASK DesiredAccess, PVOID ObjectAttributes, PVOID ClientId) {
+static NTSTATUS h_ZwOpenProcess(PHANDLE ProcessHandle, ACCESS_MASK DesiredAccess, PVOID ObjectAttributes, PVOID ClientId) {
     auto Cid = UcPtr((_CLIENT_ID*)ClientId);
     if (!Cid) return STATUS_INVALID_PARAMETER;
     uint64_t Pid = (uint64_t)Cid->UniqueProcess;
@@ -437,7 +439,7 @@ NTSTATUS h_ZwOpenProcess(PHANDLE ProcessHandle, ACCESS_MASK DesiredAccess, PVOID
     return h_ObOpenObjectByPointer((PVOID)Object, HandleAttributes(ObjectAttributes), nullptr, DesiredAccess, 0, 0, ProcessHandle);
 }
 
-NTSTATUS h_ZwOpenThread(PHANDLE ThreadHandle, ACCESS_MASK DesiredAccess, PVOID ObjectAttributes, PVOID ClientId) {
+static NTSTATUS h_ZwOpenThread(PHANDLE ThreadHandle, ACCESS_MASK DesiredAccess, PVOID ObjectAttributes, PVOID ClientId) {
     auto Cid = UcPtr((_CLIENT_ID*)ClientId);
     if (!Cid) return STATUS_INVALID_PARAMETER;
     uint64_t Tid = (uint64_t)Cid->UniqueThread, Object = GetThreadObject(Tid);
@@ -457,14 +459,14 @@ static NTSTATUS ChangeThread(const char* Api, HANDLE Handle, PULONG PreviousCoun
     if (auto HostCount = UcPtr(PreviousCount)) *HostCount = Before;
     return STATUS_SUCCESS;
 }
-NTSTATUS h_ZwSuspendThread(HANDLE Thread, PULONG PreviousCount) {
+static NTSTATUS h_ZwSuspendThread(HANDLE Thread, PULONG PreviousCount) {
     return ChangeThread("ZwSuspendThread", Thread, PreviousCount, UnicornThread::Suspend);
 }
-NTSTATUS h_ZwResumeThread(HANDLE Thread, PULONG PreviousCount) {
+static NTSTATUS h_ZwResumeThread(HANDLE Thread, PULONG PreviousCount) {
     return ChangeThread("ZwResumeThread", Thread, PreviousCount, UnicornThread::Resume);
 }
 
-NTSTATUS h_ZwTerminateProcess(HANDLE ProcessHandle, NTSTATUS ExitStatus) {
+static NTSTATUS h_ZwTerminateProcess(HANDLE ProcessHandle, NTSTATUS ExitStatus) {
     uint64_t Pid = ProcessHandle ? ProcessIdFromHandle(ProcessHandle) : 0;
     if (!Pid) return STATUS_INVALID_HANDLE;
     Logger::Log("{MAG}\tZwTerminateProcess: process %llu, status 0x%x{RESET}\n", Pid, ExitStatus);

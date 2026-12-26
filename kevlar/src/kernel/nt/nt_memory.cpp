@@ -118,8 +118,8 @@ static NTSTATUS ReadSectionContents(HANDLE FileHandle, bool AsImage, std::vector
     return STATUS_SUCCESS;
 }
 
-NTSTATUS h_ZwCreateSection(PHANDLE SectionHandle, ACCESS_MASK /*DesiredAccess*/, OBJECT_ATTRIBUTES* ObjectAttributes, PLARGE_INTEGER MaximumSize,
-    ULONG SectionPageProtection, ULONG AllocationAttributes, HANDLE FileHandle) {
+static NTSTATUS h_ZwCreateSection(PHANDLE SectionHandle, ACCESS_MASK /*DesiredAccess*/, OBJECT_ATTRIBUTES* ObjectAttributes,
+    PLARGE_INTEGER MaximumSize, ULONG SectionPageProtection, ULONG AllocationAttributes, HANDLE FileHandle) {
     constexpr ULONG kSecImage = 0x1000000;
     auto HostHandle = UcPtr(SectionHandle);
     auto HostSize = UcPtr(MaximumSize);
@@ -140,7 +140,7 @@ NTSTATUS h_ZwCreateSection(PHANDLE SectionHandle, ACCESS_MASK /*DesiredAccess*/,
     return Status;
 }
 
-NTSTATUS h_ZwMapViewOfSection(HANDLE SectionHandle, HANDLE ProcessHandle, PVOID* BaseAddress, uint64_t /*ZeroBits*/, uint64_t /*CommitSize*/,
+static NTSTATUS h_ZwMapViewOfSection(HANDLE SectionHandle, HANDLE ProcessHandle, PVOID* BaseAddress, uint64_t /*ZeroBits*/, uint64_t /*CommitSize*/,
     PLARGE_INTEGER SectionOffset, uint64_t* ViewSize, uint32_t /*InheritDisposition*/, ULONG /*AllocationType*/, ULONG Win32Protect) {
     auto HostBaseAddress = UcPtr(BaseAddress);
     auto HostViewSize = UcPtr(ViewSize);
@@ -194,7 +194,7 @@ NTSTATUS h_ZwMapViewOfSection(HANDLE SectionHandle, HANDLE ProcessHandle, PVOID*
     return STATUS_SUCCESS;
 }
 
-NTSTATUS h_ZwUnmapViewOfSection(HANDLE ProcessHandle, PVOID BaseAddress) {
+static NTSTATUS h_ZwUnmapViewOfSection(HANDLE ProcessHandle, PVOID BaseAddress) {
     if (uint64_t Pid = ProcessIdFromHandle(ProcessHandle)) {
         UnicornMem::InSpace Space(Pid);
         if (SharedSections::Unmap((uint64_t)BaseAddress)) {
@@ -211,7 +211,7 @@ NTSTATUS h_ZwUnmapViewOfSection(HANDLE ProcessHandle, PVOID BaseAddress) {
     return STATUS_SUCCESS;
 }
 
-NTSTATUS h_ZwProtectVirtualMemory(HANDLE ProcessHandle, PVOID* BaseAddress, uint64_t* RegionSize, ULONG NewProtect, PULONG OldProtect) {
+static NTSTATUS h_ZwProtectVirtualMemory(HANDLE ProcessHandle, PVOID* BaseAddress, uint64_t* RegionSize, ULONG NewProtect, PULONG OldProtect) {
     auto HostBase = UcPtr((uint64_t*)BaseAddress);
     auto HostSize = UcPtr(RegionSize);
     uint64_t Pid = ProcessIdFromHandle(ProcessHandle), Base = HostBase ? *HostBase : 0, Size = HostSize ? *HostSize : 0;
@@ -234,22 +234,22 @@ NTSTATUS h_ZwProtectVirtualMemory(HANDLE ProcessHandle, PVOID* BaseAddress, uint
     return Status;
 }
 
-NTSTATUS h_ZwLockVirtualMemory(HANDLE ProcessHandle, PVOID* /*BaseAddress*/, uint64_t* /*RegionSize*/, ULONG /*MapType*/) {
+static NTSTATUS h_ZwLockVirtualMemory(HANDLE ProcessHandle, PVOID* /*BaseAddress*/, uint64_t* /*RegionSize*/, ULONG /*MapType*/) {
     Logger::Log("{BLU}\tZwLockVirtualMemory: handle=%p{RESET}\n", ProcessHandle);
     return STATUS_SUCCESS;
 }
 
-NTSTATUS h_ZwUnlockVirtualMemory(HANDLE ProcessHandle, PVOID* /*BaseAddress*/, uint64_t* /*RegionSize*/, ULONG /*MapType*/) {
+static NTSTATUS h_ZwUnlockVirtualMemory(HANDLE ProcessHandle, PVOID* /*BaseAddress*/, uint64_t* /*RegionSize*/, ULONG /*MapType*/) {
     Logger::Log("{BLU}\tZwUnlockVirtualMemory: handle=%p{RESET}\n", ProcessHandle);
     return STATUS_SUCCESS;
 }
 
-NTSTATUS h_ZwFlushInstructionCache(HANDLE ProcessHandle, void* BaseAddress, uint64_t /*Length*/) {
+static NTSTATUS h_ZwFlushInstructionCache(HANDLE ProcessHandle, void* BaseAddress, uint64_t /*Length*/) {
     Logger::Log("{BLU}\tZwFlushInstructionCache: handle=%p base=%p{RESET}\n", ProcessHandle, BaseAddress);
     return STATUS_SUCCESS;
 }
 
-NTSTATUS h_ZwAllocateVirtualMemory(
+static NTSTATUS h_ZwAllocateVirtualMemory(
     HANDLE ProcessHandle, PVOID* BaseAddress, uint64_t /*ZeroBits*/, uint64_t* RegionSize, ULONG AllocationType, ULONG Protect) {
     auto HostBase = UcPtr((uint64_t*)BaseAddress);
     auto HostSize = UcPtr(RegionSize);
@@ -270,7 +270,7 @@ NTSTATUS h_ZwAllocateVirtualMemory(
     return Status;
 }
 
-NTSTATUS h_ZwFreeVirtualMemory(HANDLE ProcessHandle, PVOID* BaseAddress, uint64_t* RegionSize, ULONG FreeType) {
+static NTSTATUS h_ZwFreeVirtualMemory(HANDLE ProcessHandle, PVOID* BaseAddress, uint64_t* RegionSize, ULONG FreeType) {
     auto HostBase = UcPtr((uint64_t*)BaseAddress);
     auto HostSize = UcPtr(RegionSize);
     uint64_t Pid = ProcessIdFromHandle(ProcessHandle), Base = HostBase ? *HostBase : 0, Size = HostSize ? *HostSize : 0;
@@ -289,7 +289,7 @@ NTSTATUS h_ZwFreeVirtualMemory(HANDLE ProcessHandle, PVOID* BaseAddress, uint64_
     return Status;
 }
 
-NTSTATUS h_ZwReadVirtualMemory(HANDLE ProcessHandle, void* BaseAddress, void* Buffer, uint64_t BufferSize, uint64_t* NumberOfBytesRead) {
+static NTSTATUS h_ZwReadVirtualMemory(HANDLE ProcessHandle, void* BaseAddress, void* Buffer, uint64_t BufferSize, uint64_t* NumberOfBytesRead) {
     uint64_t Pid = ProcessIdFromHandle(ProcessHandle), Copied = 0;
     NTSTATUS Status =
         Pid ? ProcessMemory::Copy(Pid, (uint64_t)BaseAddress, UnicornMem::Space(), (uint64_t)Buffer, BufferSize, Copied) : STATUS_INVALID_HANDLE;
@@ -298,7 +298,7 @@ NTSTATUS h_ZwReadVirtualMemory(HANDLE ProcessHandle, void* BaseAddress, void* Bu
     return Status;
 }
 
-NTSTATUS h_ZwWriteVirtualMemory(HANDLE ProcessHandle, void* BaseAddress, void* Buffer, uint64_t BufferSize, uint64_t* NumberOfBytesWritten) {
+static NTSTATUS h_ZwWriteVirtualMemory(HANDLE ProcessHandle, void* BaseAddress, void* Buffer, uint64_t BufferSize, uint64_t* NumberOfBytesWritten) {
     uint64_t Pid = ProcessIdFromHandle(ProcessHandle), Copied = 0;
     NTSTATUS Status =
         Pid ? ProcessMemory::Copy(UnicornMem::Space(), (uint64_t)Buffer, Pid, (uint64_t)BaseAddress, BufferSize, Copied) : STATUS_INVALID_HANDLE;
@@ -307,7 +307,7 @@ NTSTATUS h_ZwWriteVirtualMemory(HANDLE ProcessHandle, void* BaseAddress, void* B
     return Status;
 }
 
-NTSTATUS h_ZwDuplicateObject(HANDLE SourceProcessHandle, HANDLE SourceHandle, HANDLE TargetProcessHandle, PHANDLE TargetHandle,
+static NTSTATUS h_ZwDuplicateObject(HANDLE SourceProcessHandle, HANDLE SourceHandle, HANDLE TargetProcessHandle, PHANDLE TargetHandle,
     ACCESS_MASK DesiredAccess, ULONG HandleAttributes, ULONG Options) {
     constexpr ULONG kInherit = 0x2, kKernelHandle = 0x200, kCloseSource = 1, kSameAccess = 2;
     uint64_t From = ProcessIdFromHandle(SourceProcessHandle), To = TargetProcessHandle ? ProcessIdFromHandle(TargetProcessHandle) : 0;

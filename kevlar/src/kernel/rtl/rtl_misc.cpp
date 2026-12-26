@@ -8,7 +8,7 @@
 #include "user/process.h"
 #include "env/drivers.h"
 
-uint64_t h_RtlRandomEx(PULONG Seed) {
+static uint64_t h_RtlRandomEx(PULONG Seed) {
     auto HostSeed = UcPtr(Seed);
     if (!HostSeed) return 0;
     *HostSeed = *HostSeed * 1103515245u + 12345u;
@@ -16,7 +16,7 @@ uint64_t h_RtlRandomEx(PULONG Seed) {
     return *HostSeed;
 }
 
-NTSTATUS h_RtlGetVersion(RTL_OSVERSIONINFOW* LpVersionInformation) {
+static NTSTATUS h_RtlGetVersion(RTL_OSVERSIONINFOW* LpVersionInformation) {
     auto HostInfo = UcPtr(LpVersionInformation);
     if (!HostInfo) return STATUS_INVALID_PARAMETER;
     HostInfo->dwMajorVersion = Kusd::kMajorVersion;
@@ -35,7 +35,7 @@ static int64_t DaysFromDate(int Year, int Month, int Day) {
     return Y * 365 + Y / 4 - Y / 100 + Y / 400 + DayOfYear - 584694;
 }
 
-void h_RtlTimeToTimeFields(PLARGE_INTEGER Time, PTIME_FIELDS TimeFields) {
+static void h_RtlTimeToTimeFields(PLARGE_INTEGER Time, PTIME_FIELDS TimeFields) {
     auto HostTime = UcPtr(Time);
     auto HostFields = UcPtr(TimeFields);
     if (!HostTime || !HostFields) return;
@@ -59,7 +59,7 @@ void h_RtlTimeToTimeFields(PLARGE_INTEGER Time, PTIME_FIELDS TimeFields) {
     HostFields->Weekday = (SHORT)((Days + 1) % 7); // 1601-01-01 was a Monday
 }
 
-BOOLEAN h_RtlTimeFieldsToTime(PTIME_FIELDS TimeFields, PLARGE_INTEGER Time) {
+static BOOLEAN h_RtlTimeFieldsToTime(PTIME_FIELDS TimeFields, PLARGE_INTEGER Time) {
     auto Fields = UcPtr(TimeFields);
     auto HostTime = UcPtr(Time);
     if (!Fields || !HostTime) return FALSE;
@@ -74,7 +74,7 @@ BOOLEAN h_RtlTimeFieldsToTime(PTIME_FIELDS TimeFields, PLARGE_INTEGER Time) {
     return TRUE;
 }
 
-PIMAGE_NT_HEADERS h_RtlImageNtHeader(PVOID ImageBase) {
+static PIMAGE_NT_HEADERS h_RtlImageNtHeader(PVOID ImageBase) {
     auto HostBase = (uint8_t*)UnicornMem::UcToHost((uint64_t)ImageBase);
     if (!HostBase) return nullptr;
     auto Dos = (PIMAGE_DOS_HEADER)HostBase;
@@ -84,13 +84,13 @@ PIMAGE_NT_HEADERS h_RtlImageNtHeader(PVOID ImageBase) {
 
 static bool ReadGuest(uint64_t Address, void* Out, size_t Size) { return UnicornMem::Read(CurrentEngine(), Address, Out, Size); }
 
-PRUNTIME_FUNCTION h_RtlLookupFunctionEntry(uint64_t ControlPc, uint64_t* ImageBase, PVOID /*HistoryTable*/) {
+static PRUNTIME_FUNCTION h_RtlLookupFunctionEntry(uint64_t ControlPc, uint64_t* ImageBase, PVOID /*HistoryTable*/) {
     auto Function = Unwind::FindFunction(ReadGuest, ControlPc);
     if (auto HostImageBase = UcPtr(ImageBase)) *HostImageBase = Function ? Function->ImageBase : 0;
     return Function ? (PRUNTIME_FUNCTION)Function->EntryAddress : nullptr;
 }
 
-PVOID h_RtlVirtualUnwind(DWORD HandlerType, uint64_t ImageBase, uint64_t ControlPc, PRUNTIME_FUNCTION FunctionEntry, PCONTEXT ContextRecord,
+static PVOID h_RtlVirtualUnwind(DWORD HandlerType, uint64_t ImageBase, uint64_t ControlPc, PRUNTIME_FUNCTION FunctionEntry, PCONTEXT ContextRecord,
     PVOID* HandlerData, uint64_t* EstablisherFrame, PVOID /*ContextPointers*/) {
     Unwind::Function Function = { ImageBase, (uint64_t)FunctionEntry };
     Unwind::Frame Frame;
@@ -107,7 +107,7 @@ PVOID h_RtlVirtualUnwind(DWORD HandlerType, uint64_t ImageBase, uint64_t Control
     return (PVOID)Frame.Handler;
 }
 
-void h_RtlCaptureContext(PCONTEXT ContextRecord) {
+static void h_RtlCaptureContext(PCONTEXT ContextRecord) {
     CONTEXT Context;
     Exceptions::CaptureContext(CurrentEngine(), Context);
     ReadGuest(Context.Rsp, &Context.Rip, sizeof(Context.Rip)); // as it is after the call
@@ -115,11 +115,11 @@ void h_RtlCaptureContext(PCONTEXT ContextRecord) {
     UnicornMem::Write(CurrentEngine(), (uint64_t)ContextRecord, &Context, sizeof(Context));
 }
 
-void h_ExRaiseStatus(NTSTATUS Status) { UnicornEmu::RaiseFromHandler(Status); }
-void h_ExRaiseAccessViolation() { UnicornEmu::RaiseFromHandler(STATUS_ACCESS_VIOLATION); }
-void h_ExRaiseDatatypeMisalignment() { UnicornEmu::RaiseFromHandler(STATUS_DATATYPE_MISALIGNMENT); }
+static void h_ExRaiseStatus(NTSTATUS Status) { UnicornEmu::RaiseFromHandler(Status); }
+static void h_ExRaiseAccessViolation() { UnicornEmu::RaiseFromHandler(STATUS_ACCESS_VIOLATION); }
+static void h_ExRaiseDatatypeMisalignment() { UnicornEmu::RaiseFromHandler(STATUS_DATATYPE_MISALIGNMENT); }
 
-NTSTATUS h_RtlGUIDFromString(PUNICODE_STRING GuidString, GUID* Guid) {
+static NTSTATUS h_RtlGUIDFromString(PUNICODE_STRING GuidString, GUID* Guid) {
     auto Text = Narrow(ReadUnicodeString(GuidString));
     unsigned D1, D2, D3, D4[8];
     int End = 0;
@@ -138,7 +138,7 @@ std::string FormatGuid(const GUID& Guid) {
     return Text;
 }
 
-NTSTATUS h_RtlStringFromGUID(GUID* Guid, PUNICODE_STRING GuidString) {
+static NTSTATUS h_RtlStringFromGUID(GUID* Guid, PUNICODE_STRING GuidString) {
     GUID LocalGuid = {};
     auto HostGuid = UcPtrSafe(Guid, LocalGuid);
     auto HostString = UcPtr(GuidString);
@@ -155,7 +155,7 @@ NTSTATUS h_RtlStringFromGUID(GUID* Guid, PUNICODE_STRING GuidString) {
     return STATUS_SUCCESS;
 }
 
-ULONG h_RtlWalkFrameChain(PVOID* Callers, ULONG Count, ULONG Flags) {
+static ULONG h_RtlWalkFrameChain(PVOID* Callers, ULONG Count, ULONG Flags) {
     constexpr ULONG kUserStack = 1, kSkipShift = 8; // the other bits: how many frames to leave out
     if (Flags & kUserStack) {
         Gaps::Report(Gaps::Kind::Unimplemented, "RtlWalkFrameChain", "no frames of user-mode stacks");
@@ -172,7 +172,7 @@ ULONG h_RtlWalkFrameChain(PVOID* Callers, ULONG Count, ULONG Flags) {
     return (ULONG)Frames.size();
 }
 
-PVOID h_RtlPcToFileHeader(PVOID PcValue, PVOID* BaseOfImage) {
+static PVOID h_RtlPcToFileHeader(PVOID PcValue, PVOID* BaseOfImage) {
     auto Address = (uint64_t)PcValue;
     auto Driver = Drivers::At(Address);
     uint64_t Base = Driver ? Driver->Base : 0;

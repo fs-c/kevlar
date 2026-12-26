@@ -1,11 +1,12 @@
-#include "kernel/ob/cm_callback.h"
+// Registry callbacks (CmRegisterCallback*).
+#include "kernel/handlers.h"
 #include "kernel/callbacks.h"
 
 #include <atomic>
 
 static std::atomic<int64_t> NextCookie = 0x1CAFEBABE;
 
-NTSTATUS h_CmRegisterCallbackEx(
+static NTSTATUS h_CmRegisterCallbackEx(
     PVOID Function, PUNICODE_STRING /*Altitude*/, PVOID /*Driver*/, PVOID Context, PLARGE_INTEGER Cookie, PVOID /*Reserved*/) {
     int64_t Value = NextCookie++;
     if (auto HostCookie = UcPtr(Cookie)) HostCookie->QuadPart = Value;
@@ -14,11 +15,11 @@ NTSTATUS h_CmRegisterCallbackEx(
     return STATUS_SUCCESS;
 }
 
-NTSTATUS h_CmUnRegisterCallback(LARGE_INTEGER Cookie) {
+static NTSTATUS h_CmUnRegisterCallback(LARGE_INTEGER Cookie) {
     return Callbacks::Unregister(Callbacks::Kind::Registry, (uint64_t)Cookie.QuadPart) ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER;
 }
 
-NTSTATUS h_CmRegisterCallback(PVOID Function, PVOID Context, PLARGE_INTEGER Cookie) {
+static NTSTATUS h_CmRegisterCallback(PVOID Function, PVOID Context, PLARGE_INTEGER Cookie) {
     return h_CmRegisterCallbackEx(Function, nullptr, nullptr, Context, Cookie, nullptr);
 }
 

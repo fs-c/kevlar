@@ -10,7 +10,7 @@
 
 enum DispatcherType : UCHAR { NotificationEventObject = 0, SynchronizationEventObject = 1, SynchronizationTimerObject = 9 };
 
-void h_KeInitializeEvent(_KEVENT* Event, _EVENT_TYPE Type, BOOLEAN State) {
+static void h_KeInitializeEvent(_KEVENT* Event, _EVENT_TYPE Type, BOOLEAN State) {
     auto HostEvent = UcPtr(Event);
     if (!HostEvent) return;
     memset(HostEvent, 0, sizeof(*HostEvent));
@@ -27,7 +27,7 @@ void h_KeInitializeEvent(_KEVENT* Event, _EVENT_TYPE Type, BOOLEAN State) {
 }
 
 // Programs that share an event change only the host's.
-LONG h_KeReadStateEvent(_KEVENT* Event) {
+static LONG h_KeReadStateEvent(_KEVENT* Event) {
     if (auto Host = FindHandle((HANDLE)HandleManager::GetHandle((uintptr_t)Event))) return Host->Signaled;
     auto Header = UcPtr(Event);
     return Header ? Header->Header.SignalState : 0;
@@ -127,7 +127,7 @@ NTSTATUS h_KeWaitForSingleObject(PVOID Object, void* /*WaitReason*/, void* /*Wai
     return Wait("KeWaitForSingleObject", { &Object, 1 }, true, Timeout);
 }
 
-NTSTATUS h_KeWaitForMultipleObjects(ULONG Count, PVOID Object[], uint32_t WaitType, _KWAIT_REASON /*WaitReason*/, uint32_t /*WaitMode*/,
+static NTSTATUS h_KeWaitForMultipleObjects(ULONG Count, PVOID Object[], uint32_t WaitType, _KWAIT_REASON /*WaitReason*/, uint32_t /*WaitMode*/,
     BOOLEAN /*Alertable*/, PLARGE_INTEGER Timeout, _KWAIT_BLOCK* /*WaitBlockArray*/) {
     constexpr uint32_t kWaitAll = 0;
     if (Count == 0 || Count > 64) return STATUS_INVALID_PARAMETER;

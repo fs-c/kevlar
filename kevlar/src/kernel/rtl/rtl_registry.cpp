@@ -1,6 +1,6 @@
+// The Rtl registry helpers (RtlQueryRegistryValues, RtlWriteRegistryValue, ...).
 #include "kernel/handlers.h"
 #include "engine/gaps.h"
-#include "kernel/rtl/rtl_registry.h"
 #include "env/virtual_registry.h"
 
 // Full NT path of a key named relative to one of the RTL_REGISTRY_* roots; empty if unknown.
@@ -22,7 +22,7 @@ static std::wstring ReadRelativePath(ULONG RelativeTo, PCWSTR Path) {
     return Roots[RelativeTo] + TextOrEmpty(Path);
 }
 
-NTSTATUS h_RtlWriteRegistryValue(ULONG RelativeTo, PCWSTR Path, PCWSTR ValueName, ULONG ValueType, PVOID ValueData, ULONG ValueLength) {
+static NTSTATUS h_RtlWriteRegistryValue(ULONG RelativeTo, PCWSTR Path, PCWSTR ValueName, ULONG ValueType, PVOID ValueData, ULONG ValueLength) {
     auto Key = ReadRelativePath(RelativeTo, Path);
     auto Name = TextOrEmpty(ValueName);
     NTSTATUS Status = !VirtualReg::IsValidPath(Key)                                                                 ? STATUS_OBJECT_NAME_NOT_FOUND
@@ -32,7 +32,7 @@ NTSTATUS h_RtlWriteRegistryValue(ULONG RelativeTo, PCWSTR Path, PCWSTR ValueName
     return Status;
 }
 
-NTSTATUS h_RtlDeleteRegistryValue(ULONG RelativeTo, PCWSTR Path, PCWSTR ValueName) {
+static NTSTATUS h_RtlDeleteRegistryValue(ULONG RelativeTo, PCWSTR Path, PCWSTR ValueName) {
     auto Key = ReadRelativePath(RelativeTo, Path);
     auto Name = TextOrEmpty(ValueName);
     NTSTATUS Status = VirtualReg::DeleteValue(Key, Name) ? STATUS_SUCCESS : STATUS_OBJECT_NAME_NOT_FOUND;
@@ -40,7 +40,7 @@ NTSTATUS h_RtlDeleteRegistryValue(ULONG RelativeTo, PCWSTR Path, PCWSTR ValueNam
     return Status;
 }
 
-NTSTATUS h_RtlQueryRegistryValues(ULONG RelativeTo, PCWSTR Path, PVOID /*QueryTable*/, PVOID /*Context*/, PVOID /*Environment*/) {
+static NTSTATUS h_RtlQueryRegistryValues(ULONG RelativeTo, PCWSTR Path, PVOID /*QueryTable*/, PVOID /*Context*/, PVOID /*Environment*/) {
     Gaps::Report(Gaps::Kind::Unimplemented, "RtlQueryRegistryValues",
         Gaps::Text("%ls, returning STATUS_OBJECT_NAME_NOT_FOUND", ReadRelativePath(RelativeTo, Path).c_str()));
     return STATUS_OBJECT_NAME_NOT_FOUND;
