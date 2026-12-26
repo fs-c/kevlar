@@ -2,6 +2,7 @@
 
 #include "base/logger.h"
 #include "base/problems.h"
+#include "engine/gaps.h"
 #include "env/host_path.h"
 #include "env/registry_hive.h"
 #include "nt/nt_define.h"
@@ -181,7 +182,7 @@ bool VirtualReg::Initialize(const std::string& Root) {
              L"\\Registry\\Machine\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", L"\\Registry\\Machine\\HARDWARE\\DESCRIPTION\\System",
              L"\\Registry\\User\\.Default" }) {
         if (!CreateKey(Key)) {
-            Logger::Log("{RED}Cannot create the registry below %s{RESET}\n", Root.c_str());
+            Problems::Report("start", Gaps::Text("cannot create the guest's registry in %s", Root.c_str()));
             return false;
         }
     }
@@ -305,6 +306,8 @@ bool VirtualReg::WriteValue(std::wstring_view Key, std::wstring_view Name, ULONG
     if (Header[1]) Out.write((const char*)Data, Header[1]);
     Out.close(); // whoever is told reads it at once
     KeyChanged(*PathOf(Key), kChangeOfValues);
+    if (!Out.good())
+        Problems::Report("emulator", Gaps::Text("cannot write the value %ls of %ls", std::wstring(Name).c_str(), std::wstring(Key).c_str()));
     return Out.good();
 }
 

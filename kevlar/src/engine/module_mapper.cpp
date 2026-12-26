@@ -1,6 +1,8 @@
 // Maps images into the guest and connects their imports and exports with the handlers.
 #include "base/logger.h"
+#include "base/problems.h"
 #include "engine/engine_internal.h"
+#include "engine/gaps.h"
 #include "engine/kernel_image.h"
 #include "engine/memory.h"
 #include "engine/threading.h"
@@ -93,7 +95,7 @@ static uint8_t* MapImage(PEFile* Module, uint64_t Base, const char* Name) {
 
 bool UnicornEmu::MapDriverImage(PEFile* Driver, uint64_t Base, const std::string& Name) {
     if (Driver->GetVirtualSize() > DRIVER_RANGE_SIZE) {
-        Logger::Log("{RED}The driver image is too large (0x%llx){RESET}\n", Driver->GetVirtualSize());
+        Problems::Report("emulator", Gaps::Text("The driver image is too large (0x%llx)", Driver->GetVirtualSize()));
         return false;
     }
     return MapImage(Driver, Base, Name.c_str()) != nullptr;

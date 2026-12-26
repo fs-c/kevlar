@@ -106,16 +106,15 @@ void Stop(uc_engine* Uc, State* S, uint64_t Rip) {
         bool Failed = ferror(S->File);
         Out.Complete = fclose(S->File) == 0 && !Failed;
         S->File = nullptr;
-        if (!Out.Complete) Problems::AddOutput(Out.Path);
+        if (!Out.Complete) Problems::ReportOutput(Out.Path);
     }
     uc_hook_del(Uc, S->Code);
     if (S->Memory) uc_hook_del(Uc, S->Memory);
-    Logger::Log("%s[record] %llu instructions of thread %llu to %s%s%s{RESET}\n", S->Out->Complete ? "{GRY}" : "{RED}",
-        (unsigned long long)S->Instructions, (unsigned long long)S->Thread->ThreadId, S->Out->Path.c_str(),
+    Logger::Log("{GRY}[record] %llu instructions of thread %llu to %s%s{RESET}\n", (unsigned long long)S->Instructions,
+        (unsigned long long)S->Thread->ThreadId, S->Out->Path.c_str(),
         AtPlace   ? ""
         : AtLimit ? " (its limit, before its place)"
-                  : " (it ended before its place)",
-        S->Out->Complete ? "" : ", but not all of them could be written");
+                  : " (it ended before its place)");
 }
 
 // The same for a thread that goes on: the code that was translated with the hooks calls them otherwise.
@@ -254,8 +253,7 @@ void Begin(State* S) {
         S->Out->Until = S->Asked->PlaceText;
         S->File = fopen(S->Out->Path.c_str(), "wb");
         if (!S->File) {
-            Problems::AddOutput(S->Out->Path);
-            Logger::Log("{RED}[record] cannot write %s{RESET}\n", S->Out->Path.c_str());
+            Problems::ReportOutput(S->Out->Path);
             return;
         }
     }
@@ -367,8 +365,7 @@ void Record::ReportUnfinished() {
     std::lock_guard Guard(Lock);
     for (auto& Asked : Requests) {
         if (Started[&Asked]) continue;
-        Logger::Log("{YEL}[record] no thread got to %s{RESET}\n", Asked.RoutineText.c_str());
-        Problems::Add("request", "--record: no thread got to " + Asked.RoutineText);
+        Problems::Report("request", "--record: no thread got to " + Asked.RoutineText);
     }
     // Threads that did not stop, as a handler holds them: they write no more.
     for (auto& [Thread, List] : Recordings)
@@ -376,7 +373,7 @@ void Record::ReportUnfinished() {
             if (!S->File) continue;
             S->Out->Instructions = S->Instructions;
             S->Out->Complete = fflush(S->File) == 0 && !ferror(S->File);
-            if (!S->Out->Complete) Problems::AddOutput(S->Out->Path);
+            if (!S->Out->Complete) Problems::ReportOutput(S->Out->Path);
             Logger::Log("{YEL}[record] thread %llu did not get to %s: %llu instructions of it are in %s{RESET}\n",
                 (unsigned long long)Thread->ThreadId, S->Asked->PlaceText.c_str(), (unsigned long long)S->Instructions, S->Out->Path.c_str());
         }

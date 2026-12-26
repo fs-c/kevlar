@@ -70,7 +70,7 @@ uint64_t UnicornEmu::AllocateSentinel(const char* FuncName, PVOID HostFunc) {
 static uint64_t AddSentinel(const StubEntry& Entry) {
     std::unique_lock Guard(SentinelLock);
     if (NextSentinelAddr + kSentinelSize > SENTINEL_BASE_UC + SENTINEL_RANGE_SIZE) {
-        Logger::Log("{RED}Too many functions: no address left for %s{RESET}\n", Entry.Name.c_str());
+        Problems::Report("emulator", Gaps::Text("Too many functions: no address left for %s", Entry.Name.c_str()));
         return 0;
     }
     uint64_t Addr = NextSentinelAddr;
@@ -246,7 +246,7 @@ static uint64_t CallHandler(
         Result = HasStatus ? (uint32_t)STATUS_INTERNAL_ERROR : 0;
         Gaps::Report(Gaps::Kind::Failed, std::string("handler of ") + Name,
             Gaps::Text("(%llx, %llx, %llx, %llx): %s; returns 0x%llx", Args[0], Args[1], Args[2], Args[3], Error.what(), Result));
-        Problems::Add("handler", std::string("the handler of ") + Name + " failed: " + Error.what());
+        Problems::Report("handler", std::string("the handler of ") + Name + " failed: " + Error.what());
     }
     HandlerName = OuterHandler;
     HandlerCaller = OuterCaller;

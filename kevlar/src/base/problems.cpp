@@ -25,15 +25,23 @@ uint64_t NotKept = 0;
 
 }
 
-void Problems::Add(const std::string& Kind, const std::string& Text) {
+static std::string OutputText(const std::string& Path) { return Path + " is missing or not complete: " + strerror(errno); }
+
+bool Problems::Add(const std::string& Kind, const std::string& Text) {
     std::lock_guard Guard(Lock);
     auto Known = std::find_if(All.begin(), All.end(), [&](auto& P) { return P.Kind == Kind && P.Text == Text; });
-    if (Known != All.end()) Known->Count++;
-    else if (All.size() < kMaxKept) All.push_back({ Kind, Text });
+    if (Known != All.end()) return Known->Count++, false;
+    if (All.size() < kMaxKept) All.push_back({ Kind, Text });
     else NotKept++;
+    return true;
 }
 
-void Problems::AddOutput(const std::string& Path) { Add("output", Path + " is missing or not complete: " + strerror(errno)); }
+void Problems::Report(const std::string& Kind, const std::string& Text) {
+    if (Add(Kind, Text)) Logger::Log("{RED}[%s] %s{RESET}\n", Kind.c_str(), Text.c_str());
+}
+
+void Problems::ReportOutput(const std::string& Path) { Report("output", OutputText(Path)); }
+void Problems::AddOutput(const std::string& Path) { Add("output", OutputText(Path)); }
 
 bool Problems::Any() {
     std::lock_guard Guard(Lock);

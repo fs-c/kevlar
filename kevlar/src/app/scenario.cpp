@@ -525,7 +525,8 @@ void RunAt(const Scenario::Step& Step, int64_t Deadline, const char* Source) {
         Coverage::OriginScope Origin(Coverage::AddOrigin(std::string(Source) + " " + Name));
         RunStep(Step, Outcome);
     }
-    Logger::Log("{CYN}[%s %.3gs] %s: %s{RESET}\n", Source, Step.Seconds, Step.Action.c_str(), Outcome.Summary.c_str());
+    Logger::Log("%s[%s %.3gs] %s: %s{RESET}\n", Outcome.Problem.empty() ? "{CYN}" : "{RED}", Source, Step.Seconds, Step.Action.c_str(),
+        Outcome.Summary.c_str());
     if (!Outcome.Problem.empty()) Problems::Add(Source, Name + ": " + Outcome.Problem);
     Events::Emit("scenario", Result);
     Tell(ClientEvent("step", Result.Str()));
@@ -592,8 +593,7 @@ void RunClient(int FromClient) {
         auto Steps = Scenario::Parse(Text, Error);
         if (!Steps || Steps->size() != 1) {
             Error = Error.empty() ? "one step per line" : Error.substr(Error.find(": ") + 2);
-            Logger::Log("{RED}[client] line %d: %s{RESET}\n", Number, Error.c_str());
-            Problems::Add("client", "line " + std::to_string(Number) + ": " + Error);
+            Problems::Report("client", "line " + std::to_string(Number) + ": " + Error);
             Tell(ClientEvent("error", Json::Object().Add("line", Json::Number(Number)).Add("error", Json::String(Error)).Str()));
             continue;
         }
@@ -719,8 +719,7 @@ void Scenario::Start(std::vector<Step> Steps, const std::string& Command, const 
             GuestClock::StartThread("the client", [FromClient] { RunClient(FromClient); });
         } else {
             std::string Why = strerror(errno);
-            Logger::Log("{RED}[client] cannot start %s: %s{RESET}\n", Client.c_str(), Why.c_str());
-            Problems::Add("client", "cannot start " + Client + ": " + Why);
+            Problems::Report("client", "cannot start " + Client + ": " + Why);
         }
     }
     if (Steps.empty()) return;

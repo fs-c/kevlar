@@ -1,4 +1,5 @@
 #include "base/files.h"
+#include "base/problems.h"
 #include "engine/clock.h"
 #include "user/library.h"
 
@@ -357,7 +358,7 @@ const Library* User::LoadLibraryAt(const std::string& HostPath, const std::strin
     L.Base = NextBase;
     L.Size = PAGE_ALIGN_UP(Pe->GetVirtualSize());
     if (L.Base + L.Size > USER_DLL_BASE_UC + USER_DLL_RANGE_SIZE) {
-        Logger::Log("{RED}No address left for %s{RESET}\n", L.Name.c_str());
+        Problems::Report("emulator", Gaps::Text("No address left for %s", L.Name.c_str()));
         return nullptr;
     }
     NextBase = (NextBase + L.Size + 0x1FFFF) & ~0xFFFFULL;
@@ -366,7 +367,7 @@ const Library* User::LoadLibraryAt(const std::string& HostPath, const std::strin
     for (uint64_t At = L.Base; At < L.Base + L.Size; At += kGranule)
         ByGranule[(At - USER_DLL_BASE_UC) / kGranule].store(&L, std::memory_order_release);
     if (Prepare(L)) return &L;
-    Logger::Log("{RED}Cannot prepare %s{RESET}\n", L.Name.c_str());
+    Problems::Report("emulator", Gaps::Text("Cannot prepare %s", L.Name.c_str()));
     L.Pe = nullptr;
     return nullptr;
 }

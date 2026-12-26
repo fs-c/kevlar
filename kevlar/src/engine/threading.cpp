@@ -1,8 +1,10 @@
 #include "engine/threading.h"
+#include "base/problems.h"
 #include "engine/coverage.h"
 #include "engine/engine.h"
 #include "engine/exceptions.h"
 #include "base/events.h"
+#include "engine/gaps.h"
 #include "engine/memory.h"
 #include "engine/record.h"
 #include "engine/probes.h"
@@ -221,7 +223,7 @@ static bool CreateStack(ThreadContext* Ctx) {
     std::lock_guard Guard(UnicornEmu::UcMapLock);
     uc_err Err = uc_mem_map_ptr(Ctx->Engine, Ctx->StackBase, Ctx->StackSize, UC_PROT_ALL, Host);
     if (Err == UC_ERR_OK) return true;
-    Logger::Log("{RED}Thread %llu: cannot map its stack at 0x%llx: %s{RESET}\n", Ctx->ThreadId, Ctx->StackBase, uc_strerror(Err));
+    Problems::Report("emulator", Gaps::Text("Thread %llu: cannot map its stack at 0x%llx: %s", Ctx->ThreadId, Ctx->StackBase, uc_strerror(Err)));
     return false;
 }
 
@@ -232,7 +234,7 @@ static bool CreateKpcr(ThreadContext* Ctx) {
     if (Ctx->User) UnicornMem::TrackExisting(Ctx->KpcrAddr, Host, kKpcrSize, "TEB", PAGE_READWRITE);
     uc_err Err = Ctx->User ? UC_ERR_OK : uc_mem_map_ptr(Ctx->Engine, Ctx->KpcrAddr, kKpcrSize, UC_PROT_ALL, Host);
     if (Err != UC_ERR_OK) {
-        Logger::Log("{RED}Thread %llu: cannot map KPCR at 0x%llx: %s{RESET}\n", Ctx->ThreadId, Ctx->KpcrAddr, uc_strerror(Err));
+        Problems::Report("emulator", Gaps::Text("Thread %llu: cannot map KPCR at 0x%llx: %s", Ctx->ThreadId, Ctx->KpcrAddr, uc_strerror(Err)));
         _aligned_free(Host);
         return false;
     }
@@ -291,7 +293,7 @@ static bool TakeEngine(ThreadContext* Ctx) {
     if (!Ctx->Engine) return false;
     UnicornMem::SetEngineSpace(Ctx->Engine, Ctx->ProcessId, Ctx->User);
     if (uc_context_alloc(Ctx->Engine, &Ctx->InitialState) != UC_ERR_OK || uc_context_save(Ctx->Engine, Ctx->InitialState) != UC_ERR_OK) {
-        Logger::Log("{RED}Thread %llu: cannot save the state of its engine{RESET}\n", Ctx->ThreadId);
+        Problems::Report("emulator", Gaps::Text("Thread %llu: cannot save the state of its engine", Ctx->ThreadId));
         Ctx->InitialState = nullptr;
     }
     return CreateStack(Ctx) && CreateKpcr(Ctx);
@@ -363,7 +365,7 @@ static ThreadContext* Start(uint64_t StartRoutine, std::vector<uint64_t> Args, P
 
     bool Equipped = TakeEngine(Ctx.get());
     if (!Equipped || !(BorrowedEthread ? BorrowEthread(Ctx.get(), BorrowedEthread) : CreateEthread(CallerEngine, Ctx.get()))) {
-        Logger::Log("{RED}Cannot create thread %llu for routine 0x%llx{RESET}\n", Ctx->ThreadId, StartRoutine);
+        Problems::Report("emulator", Gaps::Text("Cannot create thread %llu for routine 0x%llx", Ctx->ThreadId, StartRoutine));
         // The engine is not closed: the guest's clock keeps reading its instruction counter.
         if (Equipped && Ctx->InitialState) SpareEngines.push_back(SpareOf(Ctx.get()));
         return nullptr;

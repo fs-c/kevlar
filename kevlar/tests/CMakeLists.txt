@@ -69,7 +69,7 @@ function(kevlar_add_driver_test test driver)
   set_tests_properties(driver.${test} PROPERTIES TIMEOUT 60)
 endfunction()
 
-foreach(Driver basic threads exceptions status imports system pci memory objects minifilter devices probes locks waits watch processes guards gate keeper bell silent callers example)
+foreach(Driver basic threads exceptions status imports system pci memory objects minifilter devices probes locks waits watch processes guards gate keeper bell silent callers example holds crashes)
   kevlar_add_driver(${Driver})
 endforeach()
 kevlar_add_driver(minifilter_quiet SOURCE minifilter DEFINES MINIFILTER_NO_OWN_IO)
@@ -85,6 +85,9 @@ kevlar_add_driver_test(basic basic OUTPUT "hello from the guest: 42 wide" FILE s
   MATCHES "^{\"made\":{\"version\":\"${PROJECT_VERSION}\",\"commit\":(null|\"[0-9a-f]+\"),\"changed\":(true|false),\"argv\":.\"--modules\",.*basic.sys\".}"
     "\"problems\":..,"
     "\"drivers\":.{\"name\":\"drv\",\"path\":\"[^\"]*basic.sys\",[^}]*\"base\":\"0xfffff80100000000\",\"size\":\"0x[0-9a-f]+\",\"sha256\":\"[0-9a-f]+\"")
+# What would stop a Windows is a problem, whatever DriverEntry returned.
+kevlar_add_driver_test(crashes crashes ARGS --strict EXIT_CODE 4 FILE summary.json
+  MATCHES "\"kind\":\"driver\",\"text\":\"Nothing handles exception 0xc000000d .STATUS_INVALID_PARAMETER. at " "\"kind\":\"driver\",\"text\":\"Bug check 0x000000E2 ")
 # Calls, reads and registers in the log, and the last instructions of a driver that fails.
 kevlar_add_driver_test(diag exceptions ARGS --diag
   OUTPUT "[[]read] import ntoskrnl.exe!ExRaiseStatus by drv[^\n]*\n>> ExRaiseStatus .c0000022, [^\n]*\n.*RIP=drv")
@@ -256,6 +259,9 @@ kevlar_add_program_test(pointers pointers "" 3221225477 BEFORE "GetFileAttribute
 kevlar_add_program_test(unknown unknown "" 42 FILE summary.json
   MATCHES "\"unimplemented\",\"key\":\"kernel32.dll!KevlarNoSuchFunction\",\"count\":1,[^}]*\"at\":\"unknown.exe.0x"
     "ignored[^}]*flags 0x400 of LCMapString")
+# A run does not wait for good for threads that a driver holds.
+kevlar_add_program_test(held rounds holds 42 OUTPUT "rounds.exe .process 4096. ended, but its threads did not"
+  FILE summary.json MATCHES "\"end\":\"exit\"" "\"kind\":\"program\",\"text\":\"[^\"]*rounds.exe .process 4096. ended, but its threads did not")
 # Recordings from the middle of a thread: three rounds of a loop, the first instructions of it, and a place where nothing goes.
 kevlar_add_program_test(rounds rounds "" 42
   ARGS --record "rounds.exe!Round rounds.exe!Round 3" --record "rounds.exe!Round rounds.exe!Never limit=20 jumps" --record "rounds.exe!Never 0x10"

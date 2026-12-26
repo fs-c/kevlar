@@ -75,6 +75,7 @@ EXPORTS
     KeInitializeDpc
     KeIpiGenericCall
     ExRaiseStatus
+    KeBugCheck
     PsSetCreateProcessNotifyRoutineEx
     PsSetCreateThreadNotifyRoutine
     PsRemoveCreateThreadNotifyRoutine

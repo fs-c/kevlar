@@ -111,8 +111,7 @@ static bool Refuse(const std::string& Why) {
 
 // Maps the system modules, the drivers and the kernel structures.
 static bool PrepareGuest(const Options& Options, const std::string& OutputDirectory) {
-    if (!VirtualFs::Initialize(OutputDirectory + "/vfs") || !VirtualReg::Initialize(OutputDirectory + "/vreg"))
-        return Refuse("cannot create the guest's file system or registry in " + OutputDirectory);
+    if (!VirtualFs::Initialize(OutputDirectory + "/vfs") || !VirtualReg::Initialize(OutputDirectory + "/vreg")) return false;
     if (!OutputFolder::CopyFiles(Options, OutputDirectory)) return false;
     if (!Options.RegistryDirectory.empty() && !VirtualReg::AddHives(Options.RegistryDirectory)) return false;
     std::string Error;
@@ -137,7 +136,7 @@ static bool PrepareGuest(const Options& Options, const std::string& OutputDirect
         auto Identity = MakeDriverIdentity(FileName);
         if (Drivers::FindService(Identity.ServiceName)) return Refuse("there are two drivers with the name " + FileName);
         VirtualFs::AddOverlay(Identity.ImagePath, File);
-        if (!CreateServiceKey(Identity)) Logger::Log("{YEL}Cannot create the driver's service key{RESET}\n");
+        if (!CreateServiceKey(Identity)) Problems::Report("emulator", "Cannot create the driver's service key");
         NTSTATUS Status = 0;
         auto D = DriverLoader::Load(File, Identity, Status, Error);
         if (!D) return Refuse("cannot load " + File + ": " + Error);
@@ -229,15 +228,14 @@ static Summary::Result RunGuest(const Options& Options, std::vector<Scenario::St
         }
         auto Running = " with " + std::to_string(Threads.Running) + " threads running" + (State->Returned ? "" : ", DriverEntry did not return");
         if (int Signal = StopSignal) {
-            Problems::Add("interrupted", "the run was ended by signal " + std::to_string(Signal) + Running);
+            Problems::Report("interrupted", "the run was ended by signal " + std::to_string(Signal) + Running);
             Result.End = "interrupted";
             break;
         }
         double Elapsed = SecondsSince(Start);
         if (Options.TimeoutSeconds && Elapsed >= Options.TimeoutSeconds) {
             auto Text = "after " + std::to_string(Options.TimeoutSeconds) + " s" + Running;
-            Logger::Log("{YEL}Timeout %s{RESET}\n", Text.c_str());
-            Problems::Add("timeout", Text);
+            Problems::Report("timeout", Text);
             Result.End = "timeout";
             break;
         }
@@ -258,7 +256,7 @@ static void DumpImages(const std::string& Directory) {
         errno = 0;
         if (ImageDump::Write(D->Pe.get(), Name, D->Base, Directory))
             Logger::Log("{CYN}The driver's image as it is now: %s/%s{RESET}\n", Directory.c_str(), Name.c_str());
-        else Problems::AddOutput(Directory + "/" + Name);
+        else Problems::ReportOutput(Directory + "/" + Name);
     }
 }
 

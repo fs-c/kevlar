@@ -1,7 +1,9 @@
 #include "engine/engine.h"
 
 #include "base/logger.h"
+#include "base/problems.h"
 #include "engine/engine_internal.h"
+#include "engine/gaps.h"
 #include "engine/instruction_emulator.h"
 #include "engine/memory.h"
 #include "engine/clock.h"
@@ -41,7 +43,7 @@ template <typename... Args>
 static uc_hook AddHook(uc_engine* Uc, const char* Name, int Type, void* Callback, uint64_t Begin, uint64_t End, Args... Extra) {
     uc_hook Hook = 0;
     uc_err Err = uc_hook_add(Uc, &Hook, Type, Callback, nullptr, Begin, End, Extra...);
-    if (Err != UC_ERR_OK) Logger::Log("{RED}Cannot install the %s hook: %s{RESET}\n", Name, uc_strerror(Err));
+    if (Err != UC_ERR_OK) Problems::Report("emulator", Gaps::Text("Cannot install the %s hook: %s", Name, uc_strerror(Err)));
     return Hook;
 }
 
@@ -106,19 +108,19 @@ static uc_engine* OpenEngine() {
     uc_engine* Uc = nullptr;
     uc_err Err = uc_open(UC_ARCH_X86, UC_MODE_64, &Uc);
     if (Err != UC_ERR_OK) {
-        Logger::Log("{RED}uc_open failed: %s{RESET}\n", uc_strerror(Err));
+        Problems::Report("emulator", Gaps::Text("Cannot make an engine: %s", uc_strerror(Err)));
         return nullptr;
     }
     // ADCX and ADOX, which the cryptography of Windows uses as CPUID announces them, are not in the usual model (Haswell).
     Err = (uc_err)uc_ctl_set_cpu_model(Uc, UC_CPU_X86_BROADWELL);
-    if (Err != UC_ERR_OK) Logger::Log("{YEL}Cannot set the CPU model: %s{RESET}\n", uc_strerror(Err));
+    if (Err != UC_ERR_OK) Problems::Report("emulator", Gaps::Text("Cannot set the CPU model: %s", uc_strerror(Err)));
     // Before the others: they initialize the engine, which allocates the code buffer at
     // its default size (1 GiB) for every engine.
     Err = (uc_err)uc_ctl_set_tcg_buffer_size(Uc, kTcgBufferSize);
     if (Err != UC_ERR_OK) Logger::Log("{YEL}Cannot set the code buffer size: %s{RESET}\n", uc_strerror(Err));
     // Guest addresses are used as they are; the guest's page tables do not exist.
     Err = (uc_err)uc_ctl_tlb_mode(Uc, UC_TLB_VIRTUAL);
-    if (Err != UC_ERR_OK) Logger::Log("{RED}Cannot set the TLB mode: %s{RESET}\n", uc_strerror(Err));
+    if (Err != UC_ERR_OK) Problems::Report("emulator", Gaps::Text("Cannot set the TLB mode: %s", uc_strerror(Err)));
     uc_hook TlbHook;
     GuestClock::AddEngine(Uc);
     PageSet* CodePages;
@@ -127,7 +129,7 @@ static uc_engine* OpenEngine() {
         CodePages = &CodePagesOf[Uc];
     }
     Err = uc_hook_add(Uc, &TlbHook, UC_HOOK_TLB_FILL, (void*)OnTlbFill, CodePages, 1, 0);
-    if (Err != UC_ERR_OK) Logger::Log("{RED}Cannot install the TLB hook: %s{RESET}\n", uc_strerror(Err));
+    if (Err != UC_ERR_OK) Problems::Report("emulator", Gaps::Text("Cannot install the TLB hook: %s", uc_strerror(Err)));
 
     uc_mem_map(Uc, SENTINEL_RET_ADDR, 0x1000, UC_PROT_ALL);
     UnicornMem::SetEngineSpace(Uc, UnicornMem::kSystemSpace);
@@ -174,7 +176,7 @@ uc_engine* UnicornEmu::CreateEngine() {
         std::shared_lock Guard(RegionsLock);
         for (auto& Region : MappedRegions) {
             uc_err Err = uc_mem_map_ptr(Uc, Region.UcBase, Region.Size, Region.Perms, Region.HostPtr);
-            if (Err != UC_ERR_OK) Logger::Log("{RED}Cannot map region '%s': %s{RESET}\n", Region.Name.c_str(), uc_strerror(Err));
+            if (Err != UC_ERR_OK) Problems::Report("emulator", Gaps::Text("Cannot map region '%s': %s", Region.Name.c_str(), uc_strerror(Err)));
         }
     }
     SetupCpuState(Uc);
@@ -192,7 +194,7 @@ uint64_t UnicornEmu::MapRegionPtr(uc_engine* Uc, uint64_t UcAddr, uint64_t Size,
         Err = uc_mem_map_ptr(Uc, UcAddr, AlignedSize, Perms, HostPtr);
     }
     if (Err != UC_ERR_OK) {
-        Logger::Log("{RED}Cannot map '%s' at 0x%llx (size 0x%llx): %s{RESET}\n", Name, UcAddr, AlignedSize, uc_strerror(Err));
+        Problems::Report("emulator", Gaps::Text("Cannot map '%s' at 0x%llx (size 0x%llx): %s", Name, UcAddr, AlignedSize, uc_strerror(Err)));
         return 0;
     }
     {

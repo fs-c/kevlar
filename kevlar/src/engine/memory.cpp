@@ -1,7 +1,9 @@
 #include "engine/memory.h"
 
 #include "base/logger.h"
+#include "base/problems.h"
 #include "engine/engine.h"
+#include "engine/gaps.h"
 #include "engine/threading.h"
 #include "win32/win32.h"
 
@@ -106,11 +108,18 @@ static const Table::value_type* Find(uint64_t UcAddr) {
     return UcAddr - It->first < It->second.Size ? &*It : nullptr;
 }
 
+// A guest that asks for more than a Windows could have gets nothing there either: that is its own failure.
+static void TellNoMemory(const std::string& Text, uint64_t Size) {
+    constexpr uint64_t kTooMuch = 1ULL << 40;
+    if (Size && Size < kTooMuch) Problems::Report("emulator", Text);
+    else Logger::Log("{RED}%s{RESET}\n", Text.c_str());
+}
+
 static bool MapHost(uc_engine* Uc, uint64_t UcAddr, uint64_t Size, void* Host, const char* Name) {
     std::lock_guard Guard(UnicornEmu::UcMapLock);
     uc_err Err = uc_mem_map_ptr(Uc, UcAddr, Size, UC_PROT_ALL, Host);
     if (Err == UC_ERR_OK) return true;
-    Logger::Log("{RED}Cannot map '%s' at 0x%llx (size 0x%llx): %s{RESET}\n", Name, UcAddr, Size, uc_strerror(Err));
+    Problems::Report("emulator", Gaps::Text("Cannot map '%s' at 0x%llx (size 0x%llx): %s", Name, UcAddr, Size, uc_strerror(Err)));
     return false;
 }
 
@@ -188,7 +197,7 @@ static void Withdraw(uint64_t Base, uint64_t Size) {
     for (auto [Uc, Engine] : Others)
         for (int Tries = 0; Engine->InGuest && Engine->HasStale; Tries++) {
             if (Tries == kMaxTries) {
-                Logger::Log("{RED}A thread keeps its mapping of 0x%llx, whose protection changed{RESET}\n", Base);
+                Problems::Report("emulator", Gaps::Text("A thread keeps its mapping of 0x%llx, whose protection changed", Base));
                 break;
             }
             Engine->Interrupted = true;
@@ -260,7 +269,7 @@ uint64_t UnicornMem::AllocateVariable(uc_engine* Uc, uint64_t Size, const char* 
     uint64_t AlignedSize = Size ? PAGE_ALIGN_UP(Size) : 0x1000;
     void* Host = AlignedSize ? mmap(nullptr, AlignedSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) : MAP_FAILED; // 0: overflow
     if (Host == MAP_FAILED) {
-        Logger::Log("{RED}Out of memory: '%s' (size 0x%llx){RESET}\n", Name, Size);
+        TellNoMemory(Gaps::Text("Out of memory: '%s' (size 0x%llx)", Name, Size), Size);
         return 0;
     }
 
@@ -309,7 +318,7 @@ uint64_t UnicornMem::AllocateUsermode(uint64_t Size, void* HostBuf, uint32_t Pro
     for (auto It = Allocations.lower_bound(Address); It != Allocations.end() && It->first < Address + AlignedSize; ++It)
         Address = It->first + It->second.Size;
     if (!AlignedSize || AlignedSize > kUsermodeEnd - Address) {
-        Logger::Log("{RED}The user-mode address range is exhausted{RESET}\n");
+        TellNoMemory(Gaps::Text("No user-mode addresses are left (size 0x%llx)", Size), Size);
         return 0;
     }
     NextUsermodeAddr = Address + AlignedSize;
@@ -454,7 +463,8 @@ bool UnicornMem::MapMmio(
         std::lock_guard MapGuard(UnicornEmu::UcMapLock);
         uc_err Err = uc_mmio_map(Uc, UcAddr, PAGE_ALIGN_UP(Size), Read, Data, Write, Data);
         if (Err != UC_ERR_OK) {
-            Logger::Log("{RED}Cannot map device memory '%s' at 0x%llx (size 0x%llx): %s{RESET}\n", Name, UcAddr, Size, uc_strerror(Err));
+            Problems::Report(
+                "emulator", Gaps::Text("Cannot map device memory '%s' at 0x%llx (size 0x%llx): %s", Name, UcAddr, Size, uc_strerror(Err)));
             return false;
         }
     }

@@ -7,6 +7,7 @@
 #include "base/problems.h"
 #include "engine/engine.h"
 #include "engine/engine_internal.h"
+#include "engine/gaps.h"
 #include "engine/insn_emulator_internal.h"
 #include "pe/pe_file.h"
 
@@ -306,7 +307,8 @@ void Probes::Attach(uc_engine* Uc) {
         auto At = Groups[Next];
         uc_hook Hook;
         uc_err Err = uc_hook_add(Uc, &Hook, UC_HOOK_CODE, (void*)OnProbe, At, At->Address, At->Address);
-        if (Err != UC_ERR_OK) Logger::Log("{RED}Cannot install the probe at %s: %s{RESET}\n", Hex(At->Address).c_str(), uc_strerror(Err));
+        if (Err != UC_ERR_OK)
+            Problems::Report("request", Gaps::Text("--at: cannot install the probe at %s: %s", Hex(At->Address).c_str(), uc_strerror(Err)));
     }
 }
 

@@ -220,12 +220,9 @@ static std::vector<User::Import> ReadPointerFile(const std::string& Path, uint64
             Unusable = Line;
         }
     }
-    if (Count) {
-        auto Text =
-            "--program-pointers: " + std::to_string(Count) + " lines of " + Path + " are no RVA in the program, tab and DLL!Function: " + Unusable;
-        Logger::Log("{YEL}%s{RESET}\n", Text.c_str());
-        Problems::Add("request", Text);
-    }
+    if (Count)
+        Problems::Report("request",
+            "--program-pointers: " + std::to_string(Count) + " lines of " + Path + " are no RVA in the program, tab and DLL!Function: " + Unusable);
     Logger::Log("{CYN}Filling %zu slots from %s{RESET}\n", Result.size(), Path.c_str());
     return Result;
 }
@@ -268,7 +265,7 @@ Process* User::Create(const Settings& Settings, const Creation& From) {
     Entry.ParentPid = From.ParentPid;
     std::vector<ProcessTable::Process> Added;
     if (!ProcessTable::Add({ Entry }, Error, &Added)) {
-        Logger::Log("{RED}Cannot add the process of %s: %s{RESET}\n", Entry.Name.c_str(), Error.c_str());
+        Problems::Report("emulator", Gaps::Text("Cannot add the process of %s: %s", Entry.Name.c_str(), Error.c_str()));
         return nullptr;
     }
     P->Pid = Added.front().Pid;
@@ -459,8 +456,9 @@ bool User::AllEnded() {
         auto& W = Waits[P];
         if (W.TooLong) continue;
         W.TooLong = Clock::now() - W.Since > std::chrono::seconds(10);
-        if (W.TooLong) Logger::Log("{YEL}The threads of %s do not end{RESET}\n", P->Program->Name.c_str());
-        else if (!P->Ended) {
+        if (W.TooLong) {
+            Problems::Report("program", P->Options.GuestPath + " (process " + std::to_string(P->Pid) + ") ended, but its threads did not");
+        } else if (!P->Ended) {
             GuestClock::Working Working("the end of " + P->Program->Name);
             End(*P, P->ExitCode);
         }

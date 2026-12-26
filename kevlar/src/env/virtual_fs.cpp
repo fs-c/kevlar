@@ -1,6 +1,8 @@
 #include "env/virtual_fs.h"
 
 #include "base/logger.h"
+#include "base/problems.h"
+#include "engine/gaps.h"
 #include "env/host_path.h"
 #include "nt/nt_define.h"
 #include "win32/text.h"
@@ -115,7 +117,7 @@ bool VirtualFs::Initialize(const std::string& Root) {
     for (auto Directory : { "C/Windows/System32/drivers", "C/Windows/System32/config", "C/Windows/System32/LogFiles", "C/ProgramData" }) {
         fs::create_directories(RootDirectory / Directory, Ec);
         if (Ec) {
-            Logger::Log("{RED}Cannot create %s: %s{RESET}\n", (RootDirectory / Directory).c_str(), Ec.message().c_str());
+            Problems::Report("start", Gaps::Text("cannot create %s: %s", (RootDirectory / Directory).c_str(), Ec.message().c_str()));
             return false;
         }
     }

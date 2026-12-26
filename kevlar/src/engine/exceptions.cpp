@@ -1,6 +1,8 @@
 #include "engine/exceptions.h"
 
 #include "base/logger.h"
+#include "base/problems.h"
+#include "engine/gaps.h"
 #include "engine/stats.h"
 #include "engine/engine_internal.h"
 #include "engine/memory.h"
@@ -260,7 +262,7 @@ static bool UnwindToTarget(uc_engine* Uc, const CONTEXT& Start, bool InCaller, H
         Exceptions::ApplyContext(Uc, Final);
         return true;
     }
-    Logger::Log("{RED}  the frame 0x%llx of the handler does not exist{RESET}\n", Destination.Frame);
+    Problems::Report("emulator", Gaps::Text("the frame 0x%llx that handles an exception is not found again", Destination.Frame));
     return false;
 }
 

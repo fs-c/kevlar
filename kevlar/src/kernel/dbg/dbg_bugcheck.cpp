@@ -1,5 +1,7 @@
 // Bug checks: KeBugCheckEx stops the run with a report; bug check callbacks are recorded.
 #include "kernel/handlers.h"
+#include "base/problems.h"
+#include "engine/gaps.h"
 #include "engine/memory.h"
 #include "kernel/callbacks.h"
 #include "kernel/dbg/dbg_bugcheck_table.h"
@@ -139,6 +141,7 @@ static void h_KeBugCheckEx(ULONG BugCheckCode, ULONG_PTR P1, ULONG_PTR P2, ULONG
         KiBugCheckData = BugCheckCode;
     }
     Logger::Log("\n{RED}*** STOP: 0x%08X %s{RESET}\n", BugCheckCode, KiGetBugCheckName(BugCheckCode));
+    Problems::Add("driver", Gaps::Text("Bug check 0x%08X %s: Windows would not go on", BugCheckCode, KiGetBugCheckName(BugCheckCode)));
     if (Depth > 0) Logger::Log("{YEL}    while handling 0x%08X %s{RESET}\n", FirstBugCheckCode.load(), KiGetBugCheckName(FirstBugCheckCode));
     LogField("Parameter 1", P1);
     LogField("Parameter 2", P2);
@@ -161,7 +164,7 @@ static void h_KeBugCheck(ULONG BugCheckCode) { h_KeBugCheckEx(BugCheckCode, 0, 0
 static void h___security_check_cookie(uint64_t /*StackCookie*/) {}
 
 static void h___report_gsbufferoverrun() {
-    Logger::Log("{RED}__report_gsbufferoverrun: GS buffer overrun detected, stopping emulation{RESET}\n");
+    Problems::Report("driver", "__report_gsbufferoverrun: a buffer on the stack was overrun, and the thread stops");
     UnicornEmu::StopCurrentThread();
 }
 

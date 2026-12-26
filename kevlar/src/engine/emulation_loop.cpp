@@ -1,7 +1,9 @@
 // Runs guest code on the calling host thread.
 #include "base/logger.h"
+#include "base/problems.h"
 #include "engine/engine_internal.h"
 #include "engine/exceptions.h"
+#include "engine/gaps.h"
 #include "engine/instruction_emulator.h"
 #include "engine/memory.h"
 #include "engine/threading.h"
@@ -146,8 +148,11 @@ bool UnicornEmu::RunUntilReturn(uc_engine* Uc, uint64_t Rip) {
             bool Ends = Thread && Thread->User;
             if (!Continue && Raised.IfUnhandled && !Ends) Continue = Raised.IfUnhandled();
             if (!Continue) {
-                Logger::Log("{RED}Nothing handles exception 0x%08x (%s) at %s{RESET}\n", Raised.Exception->Code, NtStatusName(Raised.Exception->Code),
+                auto Text = Gaps::Text("Nothing handles exception 0x%08x (%s) at %s", Raised.Exception->Code, NtStatusName(Raised.Exception->Code),
                     DescribeAddress(Raised.Exception->Rip).c_str());
+                // A program ends, which its exit code says. In a driver it is a bug check: Windows would not go on.
+                if (Ends) Logger::Log("{RED}%s{RESET}\n", Text.c_str());
+                else Problems::Report("driver", Text);
                 LogCpuState(Uc);
                 if (Thread && Thread->User) User::End(*User::Current(), Raised.Exception->Code);
                 return false;
@@ -167,7 +172,7 @@ bool UnicornEmu::RunUntilReturn(uc_engine* Uc, uint64_t Rip) {
             Logger::Log("{YEL}Stopped at %s{RESET}\n", DescribeAddress(Rip).c_str());
             return false;
         }
-        Logger::Log("{RED}Emulation error at %s: %s{RESET}\n", DescribeAddress(Rip).c_str(), uc_strerror(Err));
+        Problems::Report("emulator", Gaps::Text("Emulation error at %s: %s", DescribeAddress(Rip).c_str(), uc_strerror(Err)));
         LogCpuState(Uc);
         return false;
     }

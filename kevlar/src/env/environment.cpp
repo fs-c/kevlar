@@ -1,4 +1,5 @@
 #include "env/environment.h"
+#include "base/problems.h"
 #include "engine/gaps.h"
 
 #include "base/logger.h"
@@ -133,7 +134,9 @@ void Environment::InitializeSystemModules(const std::string& Directory) {
         if (Entry.is_regular_file(Ec) && (Extension == ".sys" || Extension == ".dll" || Extension == ".exe"))
             Files.insert(Entry.path().filename().string());
     }
-    if (Ec) Logger::Log("{YEL}Cannot read the module directory %s: %s{RESET}\n", Directory.c_str(), Ec.message().c_str());
+    // The default one does not have to be there.
+    if (Ec && Ec != std::errc::no_such_file_or_directory)
+        Problems::Report("request", Gaps::Text("--modules: cannot read %s: %s", Directory.c_str(), Ec.message().c_str()));
 
     for (auto& Core : kCoreModules) {
         auto File = std::find_if(Files.begin(), Files.end(), [&](auto& F) { return _stricmp(F.c_str(), Core.Name) == 0; });
@@ -193,7 +196,7 @@ void Environment::LogLoadedModuleList() {
     uint64_t Head = (uint64_t)PsLoadedModuleList;
     auto Link = (LIST_ENTRY*)UnicornMem::UcToHost(Head);
     if (!Link) {
-        Logger::Log("{RED}PsLoadedModuleList is not mapped{RESET}\n");
+        Problems::Report("emulator", "PsLoadedModuleList is not mapped");
         return;
     }
     Logger::Log("{CYN}PsLoadedModuleList at 0x%llx:{RESET}\n", Head);
@@ -201,7 +204,7 @@ void Environment::LogLoadedModuleList() {
     for (int I = 0; Current && Current != Head && I < 1000; I++) {
         auto Entry = (PKLDR_DATA_TABLE_ENTRY)UnicornMem::UcToHost(Current);
         if (!Entry) {
-            Logger::Log("{RED}  [%d] 0x%llx is not mapped: the list is broken{RESET}\n", I, Current);
+            Problems::Report("emulator", Gaps::Text("PsLoadedModuleList is broken: its entry %d at 0x%llx is not mapped", I, Current));
             return;
         }
         auto Name = (const wchar_t*)UnicornMem::UcToHost((uint64_t)Entry->BaseDllName.Buffer);

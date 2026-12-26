@@ -1,6 +1,7 @@
 // Logs what the driver reads from kernel structures, the system modules and its own image.
 #include "base/logger.h"
 #include "base/problems.h"
+#include "engine/gaps.h"
 #include "env/drivers.h"
 #include "engine/engine_internal.h"
 #include "engine/memory.h"
@@ -112,7 +113,7 @@ static void WriteModuleReadLog(const UnicornEmu::SysModInfo& Module, uint64_t Rv
     if (!File) {
         File = fopen(UnicornEmu::ModuleReadLogPath.c_str(), "w");
         if (!File) {
-            Problems::AddOutput(UnicornEmu::ModuleReadLogPath);
+            Problems::ReportOutput(UnicornEmu::ModuleReadLogPath);
             UnicornEmu::ModuleReadLoggingEnabled = false;
             return;
         }
@@ -123,7 +124,7 @@ static void WriteModuleReadLog(const UnicornEmu::SysModInfo& Module, uint64_t Rv
     if (Caller.starts_with("drv+")) Caller = Caller.substr(4);
     if (Counts[&Module]++ < kMaxReadsPerModule)
         if (fprintf(File, "%s\t0x%" PRIx64 "\t%d\t%s\n", Module.Name.c_str(), (uint64_t)Rva, Size, Caller.c_str()) < 0)
-            Problems::AddOutput(UnicornEmu::ModuleReadLogPath);
+            Problems::ReportOutput(UnicornEmu::ModuleReadLogPath);
 }
 
 // The function whose address is read from the export table, which is how drivers look up
@@ -183,7 +184,7 @@ static void OnDriverSelfRead(uc_engine* Uc, uc_mem_type, uint64_t Addr, int Size
 static void HookReads(uc_engine* Uc, const char* Name, void* Callback, uint64_t Base, uint64_t Size, void* UserData = nullptr) {
     uc_hook Hook;
     uc_err Err = uc_hook_add(Uc, &Hook, UC_HOOK_MEM_READ, Callback, UserData, Base, Base + Size - 1);
-    if (Err != UC_ERR_OK) Logger::Log("{RED}Cannot watch %s: %s{RESET}\n", Name, uc_strerror(Err));
+    if (Err != UC_ERR_OK) Problems::Report("emulator", Gaps::Text("Cannot watch %s: %s", Name, uc_strerror(Err)));
 }
 
 void UnicornEmu::InstallWatchpoints(uc_engine* Uc) {

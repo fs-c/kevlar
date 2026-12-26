@@ -6,6 +6,7 @@
 #include "base/problems.h"
 #include "engine/clock.h"
 #include "engine/engine.h"
+#include "engine/gaps.h"
 #include "engine/memory.h"
 #include "engine/threading.h"
 #include "env/drivers.h"
@@ -331,7 +332,7 @@ void Coverage::AddDriver(const Drivers::Driver& Driver) {
 void Coverage::Attach(uc_engine* Uc) {
     if (!IsOn) return;
     uc_err Err = uc_kevlar_tb_counters(Uc, OnTranslate, nullptr);
-    if (Err != UC_ERR_OK) Logger::Log("{RED}Cannot install the coverage counters: %s{RESET}\n", uc_strerror(Err));
+    if (Err != UC_ERR_OK) Problems::Report("emulator", Gaps::Text("Cannot install the coverage counters: %s", uc_strerror(Err)));
 }
 
 int Coverage::AddOrigin(const std::string& Name) {
