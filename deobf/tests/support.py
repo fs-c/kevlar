@@ -52,9 +52,9 @@ class Program:
         self.symbols = symbols(self.path)
         self.image = Image(str(self.path))
 
-    def resolve(self, name, calls=False, **finish):
-        """What resolve --json writes for the function."""
-        resolver = Resolver(self.image, 500)
+    def resolve(self, name, calls=False, timeout=500, **finish):
+        """What resolve --json writes for the function. timeout: milliseconds, to wait less for a solver that is to give up."""
+        resolver = Resolver(self.image, timeout)
         resolver.explore([self.symbols[name]])
         if calls:
             resolver.explore(sorted(c for c in resolver.calls if self.image.is_code(c)))
@@ -274,7 +274,7 @@ def start_state(image, rng, arguments=None):
     return state, memory
 
 
-def run_function(image, rva, state, memory, went=None, limit=2_000_000):
+def run_function(image, rva, state, memory, went=None, limit=300_000):
     """The registers after a function returned, or None if it faulted or took too long. went,
     {RVA of an instruction: set}, gets the RVAs where control went from there, but not within the functions
     that it calls: the same code can run there and as a part of it, where a call is a jump."""

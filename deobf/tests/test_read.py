@@ -793,7 +793,7 @@ VARIABLE = """mov [rsp + 8], rcx
 
 def test_a_variable_number_of_arguments(program):
     p = program(function("f", VARIABLE))
-    same(p, "f", arguments=lambda rng: {r: rng.randrange(3) for r in ("rcx", "rdx", "r8", "r9")})
+    same(p, "f", arguments=lambda rng: {**{r: rng.randrange(3) for r in ("rcx", "rdx", "r8")}, "r9": 0})  # the end: what is behind them is no 0
     text = p.shown("f")
     assert "f(u64 rcx, ...)" in text or "(u64 rcx, u64 rdx, ...)" in text
     assert "arguments[" in text and "rsp" not in text

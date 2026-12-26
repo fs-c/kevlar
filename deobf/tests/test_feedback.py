@@ -6,7 +6,7 @@ import struct
 import pytest
 from support import function
 
-from deobf import analysis, check_jumps, cli, feedback, kept, linear, trace
+from deobf import analysis, check_jumps, cli, feedback, kept, linear, resolver, trace
 from deobf.resolver import MAX_CHAIN, MAX_ROUNDS, PATIENT_TIMEOUT, Clock, Resolver
 from deobf.semantics import Machine
 
@@ -523,10 +523,11 @@ piece: push rcx
 
 
 @pytest.mark.parametrize("more, found", [("nop", True), ("add rax, r10", False), ("mov rax, [r10]", False)], ids=["a choice", "anything", "from memory"])
-def test_an_open_jump_is_tried(program, capsys, more, found):
+def test_an_open_jump_is_tried(program, monkeypatch, capsys, more, found):
     """Whether rcx is 0 decides, and x * (x + 1) * (x + 2) % 3, which is always 0, and which the solver does not find out in time."""
+    monkeypatch.setattr(resolver, "PATIENT_TIMEOUT", 50)
     p = program(COUNTED.format(more))
-    p.resolve("f")
+    p.resolve("f", timeout=50)
     path, out = p.directory / "f.json", p.directory / "out.json"
     site, common = p.symbols["site"], ["--rounds", "0", "-o", str(out), str(p.path), str(path), hex(p.symbols["f"])]
     assert feedback.still_open(p.image, path, p.symbols["f"]) == [site]

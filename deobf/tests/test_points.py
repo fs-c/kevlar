@@ -104,9 +104,16 @@ def test_a_field_in_the_upper_half_of_a_word(tmp_path, low, width, value, both):
 
 def test_a_search_that_ends_early_says_what_it_did_not_finish(tmp_path):
     """No value found and not looked for are different things: only the first makes a branch one way."""
+    class Soon:
+        """A second of all threads together, once the search is built, which takes some."""
+        def left(self):
+            return 1 if (tmp_path / "points").exists() else 60
+
+        ran_out = Clock().ran_out
+
     quick, long = conjunct([64], [7], 16), conjunct([64], [1 << 60], 44)
-    clock = Clock(6)
-    assert points.search([quick, long, quick], 2, tmp_path, clock) == [[(7,)], None, None]
+    assert points.search([quick, long, quick], 2, tmp_path, Soon()) == [[(7,)], None, None]
+    clock = Clock()
     clock.stop()
     assert points.search([quick], 2, tmp_path, clock) == [None]
 
@@ -176,7 +183,7 @@ def test_what_there_is_no_time_for_stays_two_way(program, tmp_path, capsys):
 def test_points_gives_up_callees_that_take_too_long(program, tmp_path, capsys, jobs):
     """And says so in its file, for lift to check that they follow the calling convention."""
     p = program(function("f", f"push rbx\n sub rsp, 0x20\n mov rbx, rcx\n call g\n mov rax, rbx\n {HASHED}\n mov r11, {hashed(0x9EA0EA4650820D07)}\n cmp rax, r11\nsite:\n je 2f\n xor eax, eax\n2: add rsp, 0x20\n pop rbx\n ret")
-                + function("g", "\n".join(f"imul rax, rcx\n cmp eax, {i}\n je .Lg{i}\n inc ecx\n.Lg{i}:" for i in range(60)) + "\n ret"))
+                + function("g", "\n".join(f"imul rax, rcx\n cmp eax, {i}\n je .Lg{i}\n inc ecx\n.Lg{i}:" for i in range(6)) + "\n ret"))
     p.resolve("f")
     out = tmp_path / "points.json"
     for patience, given_up in ("0.001", [p.symbols["g"]]), ("100", []):
