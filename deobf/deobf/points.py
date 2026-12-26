@@ -62,6 +62,7 @@ from .workers import Killed
 
 SAMPLES = 8  # random inputs on which the C has to compute what Expr does
 MAX_HITS = 4  # inputs found per conjunct and thread
+SEARCH = 3  # the version of search(): what it found is kept (searched.py), and not used by one with another number
 MAX_INPUTS = 8
 RELATED = 6  # values of the other inputs for which relates() looks for one that fits
 MIN_BITS = 6  # of each input wider than a byte, below which a conjunct is not searched

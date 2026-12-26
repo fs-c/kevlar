@@ -33,7 +33,7 @@ class Remembered(Summaries):
     def __init__(self, image, timeout=60, presume=None, given_up=None, directory=KEPT_IN, patience=None):
         super().__init__(image, timeout, presume, given_up)
         # What is given up later changes no answer that is kept: only an answer that came in time is.
-        key = hashlib.sha256(bytes(image.data) + repr((image.base, timeout, presume, sorted(self.given_up))).encode())
+        key = hashlib.sha256(repr((image.identity, timeout, presume, sorted(self.given_up))).encode())
         for path in sources():
             key.update(path.read_bytes())
         self.file, self.answers, self.inside = directory / f"summaries-{key.hexdigest()[:16]}.jsonl", {}, 0
@@ -68,6 +68,8 @@ class Remembered(Summaries):
                 self.inside -= 1
             if rva in self.given_up:
                 self.keep(GIVEN_UP, rva, self.patience)
+                return found
+            if self.failed:  # this may rest on what failed, and the next time that may not
                 return found
             answer = found if question in (*YES_OR_NO, NUMBER) else [sorted(found[0]), found[1]] if question == "preserved" else found and [sorted(names) for names in found]
             self.keep(question, rva, answer)

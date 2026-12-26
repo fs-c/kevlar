@@ -1,6 +1,7 @@
 """The program's image and its instructions."""
 
 import functools
+import hashlib
 import multiprocessing
 import re
 import struct
@@ -76,6 +77,11 @@ class Image:
         self.detailed.detail = True
         self.cache = {}
         self.detail = functools.lru_cache(maxsize=1 << 14)(self.decode_detail)
+
+    @functools.cached_property
+    def identity(self):
+        """The hash of all that deobf knows of the program: its bytes in memory, and what its imports are called."""
+        return hashlib.sha256(repr((self.base, sorted(self.imports.items()))).encode() + self.data).hexdigest()
 
     def find_imports(self, pe, pointers):
         """{slot: "MODULE!NAME", or None where that is not known} of the read-only pointers that

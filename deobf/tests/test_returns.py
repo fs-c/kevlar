@@ -7,6 +7,7 @@ import pytest
 from support import function
 
 from deobf import abi, analysis, lift, read
+from deobf.image import Image
 from deobf.remembered import Remembered
 from deobf.resolver import Clock, Resolver
 from deobf.semantics import CALLEE_SAVED
@@ -117,6 +118,34 @@ def test_answers_are_kept(program, tmp_path, monkeypatch):
     monkeypatch.setattr(second, "explore", None)  # nothing is looked at again
     assert [getattr(second, question)(rva) for question, rva in asked] == known and second.assumed == plain.assumed
     assert Remembered(p.image, 61, directory=tmp_path).answers == {}
+
+
+def test_answers_are_of_a_program_with_its_imports(program, tmp_path):
+    """What FILE.pointers.tsv says of a slot changes what a call through it is."""
+    p = program(function("f", "sub rsp, 0x28\n call [rip + slot]\n add rsp, 0x28\n ret") + "slot: .quad 0")
+    f, known = p.symbols["f"], tmp_path / "kept"
+    Remembered(p.image, directory=known).preserved(f)
+    assert Remembered(Image(str(p.path)), directory=known).answers
+    (p.path.parent / f"{p.path.name}.pointers.tsv").write_text(f"{p.symbols['slot']:#x}\tntoskrnl.exe!KeBugCheck\n")
+    assert Remembered(Image(str(p.path)), directory=known).answers == {}
+
+
+@pytest.mark.parametrize("question", ["preserved", "reads"])
+def test_an_answer_that_rests_on_a_failure_is_not_kept(program, tmp_path, monkeypatch, capsys, question):
+    p = program(function("f", "push rbx\n sub rsp, 0x20\n call g\n add rsp, 0x20\n pop rbx\n ret") + function("g", "test ecx, ecx\n je 1f\n mov eax, 1\n1: ret"))
+    f, g, known = p.symbols["f"], p.symbols["g"], getattr(Summaries(p.image), question)(p.symbols["f"])
+    of = Resolver.follow if question == "preserved" else Summaries.block_pieces
+
+    def full(self, *arguments):
+        if g in (arguments[0] if question == "preserved" else arguments[0].entries):
+            raise MemoryError
+        return of(self, *arguments)
+
+    monkeypatch.setattr(Resolver if question == "preserved" else Summaries, of.__name__, full)
+    assert getattr(Remembered(p.image, directory=tmp_path), question)(f) != known
+    assert f"{g:#x} failed" in capsys.readouterr().err
+    monkeypatch.undo()
+    assert getattr(Remembered(p.image, directory=tmp_path), question)(f) == known
 
 
 def test_a_callee_that_takes_too_long_is_taken_as_unknown(program, monkeypatch):

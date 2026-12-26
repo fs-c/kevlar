@@ -6,10 +6,10 @@ import re
 from pathlib import Path
 
 import pytest
-from support import function
+from support import Program, function
 from test_read import same
 
-from deobf import adders, analysis, check_read, constants, guesses, hashed, junk, lifetimes, linear, locals, loops, merged, mixed, named, parts, plugin, points, read, refuted, show, structs
+from deobf import adders, analysis, check_read, cli, constants, guesses, hashed, junk, kept, lifetimes, linear, locals, loops, merged, mixed, named, parts, plugin, points, read, refuted, resolve, show, structs
 
 
 def test_a_table_of_constants_is_in_place_of_its_loads(program):
@@ -1999,12 +1999,59 @@ piece: push r9
     piece.with_suffix(".points.json").unlink()
     monkeypatch.setattr(read, "LARGEST_OPEN", 0)
     assert not fetch()
-    piece.with_suffix(".closed.json").write_text(done, encoding="utf-8")
+    closed, of = piece.with_suffix(".closed.json"), json.loads(done)["made_from"]
+    closed.write_text(done, encoding="utf-8")  # by other code
     assert fetch()
+    closed.write_text(json.dumps({**json.loads(done), "made_from": {**of, "program": "another"}}), encoding="utf-8")
+    assert not fetch()
+
+
+def test_files_of_pieces_are_used_for_the_same_program_and_code_only(program, tmp_path, monkeypatch, capsys):
+    code = """
+.section .prot,"xr"
+piece: push r9
+ lea rcx, [rcx + rcx * {}]
+ pop r9
+ ret
+"""
+    made, directory = [], tmp_path / "pieces"
+    for command in (resolve, points):
+        monkeypatch.setattr(command, "main", lambda arguments, command=command, whole=command.main: made.append(command) or whole(arguments))
+
+    def fetch(p):
+        made.clear()
+        jumps = p.directory / "f.json"
+        if not jumps.exists():
+            p.resolve("f")
+        files = read.fetch(p.image, p.path, analysis.load(p.image, jumps), directory)
+        assert [f.name for f in files] == [f"piece-{p.symbols['piece']:x}.points.json"]
+        return made[:]
+
+    p = program(function("f", "sub rsp, 0x28\n call piece\n add rsp, 0x28\n ret") + code.format(2))
+    assert fetch(p) == [resolve, points] and not fetch(p)
+    (tmp_path / "other").mkdir()
+    other = Program(tmp_path / "other", function("f", "sub rsp, 0x28\n call piece\n add rsp, 0x28\n ret") + code.format(4))
+    capsys.readouterr()
+    assert fetch(other) == [resolve, points] and "of another program" in capsys.readouterr().err
+    with monkeypatch.context() as patched:
+        patched.setattr(kept, "hashed", lambda module, *given: f"new code of {module}")
+        assert fetch(other) == [resolve, points] and not fetch(other)
+    # Those of a version that did not say what they are of are used.
+    for file in directory.glob("*.json"):
+        file.write_text(json.dumps({key: value for key, value in json.loads(file.read_text()).items() if key != "made_from"}))
+    capsys.readouterr()
+    assert not fetch(other) and "used as they are" in capsys.readouterr().err
+    # One that fails is not there, and neither is one that was only begun, as where a process was killed.
+    for code in (cli.BAD_INPUT, cli.INCOMPLETE):
+        for file in directory.glob("*.json"):
+            file.unlink()
+        monkeypatch.setattr(points, "main", lambda arguments, code=code: Path(arguments[arguments.index("-o") + 1]).write_text('{"beg') and code)
+        assert not read.fetch(other.image, other.path, analysis.load(other.image, other.directory / "f.json"), directory)
+        assert [file.name for file in directory.iterdir()] == [f"piece-{other.symbols['piece']:x}.json"]
 
 
 def test_a_piece_is_followed_where_points_shows_a_jump_to_go(program, tmp_path, monkeypatch):
-    """0x13738 calls 0x1048ef3, whose jump at 0x6f9b2 went to code of which it had nothing: all that came then was missing."""
+    """The jump went to code of which it had nothing: all that came then was missing."""
     p = program(function("f", "sub rsp, 0x28\n call piece\n add rsp, 0x28\n ret") + """
 .section .prot,"xr"
 piece: push r9
@@ -2029,7 +2076,7 @@ slot: .quad 0
 
     monkeypatch.setattr(points, "main", shows)
     out = tmp_path / "points.json"
-    read.search(p.image, p.path, p.directory / "piece.json", out, p.symbols["piece"])
+    assert read.search(p.image, p.path, p.directory / "piece.json", p.symbols["piece"], out, ["--multi"])
     assert p.symbols["behind"] in json.loads(out.read_text(encoding="utf-8"))["leaders"]
 
 

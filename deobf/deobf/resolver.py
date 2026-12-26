@@ -903,6 +903,8 @@ class Resolver:
         rsp = machine.ctx.getRegisterAst(machine.ctx.registers.rsp)
         try:
             self.run_path(machine, [leader])
+        except MemoryError:
+            raise
         except Exception:  # noqa: BLE001 -- no summary
             return None
         if machine.stack_offset(machine.ctx.getRegisterAst(machine.ctx.registers.rsp)) != machine.stack_offset(rsp):
@@ -1385,6 +1387,8 @@ class Resolver:
             try:
                 self.run_loop(machine, leader, self.loop_summary(leader), exit_to)
                 self.afters[key] = machine.facts()
+            except MemoryError:
+                raise
             except Exception:  # noqa: BLE001 -- a pass from facts as any block
                 self.afters[key] = None
         return self.afters[key]

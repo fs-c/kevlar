@@ -26,7 +26,8 @@ def load(text):
     return out
 
 
-KNOWN = load(Path(__file__).with_name("kernel.h").read_text(encoding="utf-8"))
+FILE = Path(__file__).with_name("kernel.h")
+KNOWN = load(FILE.read_text(encoding="utf-8"))
 ARITY = {name: len(p.parameters) for name, p in KNOWN.items()}
 
 

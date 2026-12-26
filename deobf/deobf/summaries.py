@@ -35,6 +35,7 @@ one that resolve inlines). Paths that cannot return (a bugcheck, int3) are not l
 """
 
 import collections
+import sys
 
 from capstone import x86_const as cx
 from triton import AST_NODE
@@ -64,6 +65,7 @@ class Summaries:
         self.assumed = set()  # callees whose preserved() rests on CALLEE_SAVED for some call, or on a presumption
         self.clock = None  # of the Resolver that asks
         self.read = {}  # rva: (R, L) as reads() gives them, or None
+        self.failed = set()  # callees that could not be looked at as something failed, such as for lack of memory: the next time may do better
 
     def preserves(self, rva):
         """Whether the callee at rva returns with rsp, gs and DF as it found them: (bool, why not)."""
@@ -156,6 +158,7 @@ class Summaries:
             resolver.follow([rva])
         except Exception as error:  # noqa: BLE001 -- any failure means not proved
             self.explored[rva] = None, f"exploring it failed: {error}"
+            self.fails(rva, error)
             return self.explored[rva]
         if len(resolver.blocks) >= LIMIT:
             self.explored[rva] = None, f"more than {LIMIT} blocks"
@@ -178,6 +181,10 @@ class Summaries:
         else:
             self.explored[rva] = resolver, returning
         return self.explored[rva]
+
+    def fails(self, rva, error):
+        self.failed.add(rva)
+        print(f"looking at the callee {rva:#x} failed, so nothing is known of it: {type(error).__name__}: {error}", file=sys.stderr, flush=True)
 
     def calls_on_returning_ways(self, resolver, returning, question, unknown=False):
         """[(block, insn, callee, or None where it is inlined)] for the calls on returning ways,
@@ -363,6 +370,8 @@ def reads(self, rva):
     """(R, L) for the callee at rva, as frozensets of names (see the module), or None where they
     are not known: a jump on a returning way not proven, a call to a place that is not known or
     whose reads are not known, or an instruction that lift does not run."""
+    from .lift import LiftError  # lift imports this module
+
     if self.image.is_stack_probe(rva):
         return frozenset({"rax"}), frozenset({"rax"})  # how much of the stack it touches
     if rva in self.given_up:
@@ -381,7 +390,10 @@ def reads(self, rva):
     for leader in returning:
         try:
             pieces[leader] = self.block_pieces(resolver, leader, callees)
-        except Exception:  # noqa: BLE001 -- what lift cannot run is not known
+        except (LiftError, ValueError):  # what lift cannot run is not known
+            return None
+        except Exception as error:  # noqa: BLE001 -- as in explore()
+            self.fails(rva, error)
             return None
     result = []
     for exit_live in (frozenset(), frozenset(REGISTER_NAMES) - self.preserved(rva)[0]):

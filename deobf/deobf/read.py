@@ -183,7 +183,7 @@ class Reader(lift.Function):
             if (leader := stack.pop()) not in graph:
                 graph[leader] = tuple(self.successors(leader))
                 stack += graph[leader]
-        key = kept.hashed("large", self.image.data, self.image.base, json.dumps(self.jumps, sort_keys=True), self.entry, most, sorted(graph.items()))
+        key = kept.hashed("large", self.image.identity, json.dumps(self.jumps, sort_keys=True), self.entry, most, sorted(graph.items()))
         self.large = {piece.start: piece for piece in kept.result("large", key, lambda: large.find(self.resolver, self.successors, most, self.entry, self.jumps))}
         self.results = self.own_results()  # not by what these put back
 
@@ -628,7 +628,7 @@ def read(image, path, jumps, entry, names, pieces=(), looking=False, largest=Non
     if largest is not None:
         reader.leave_large(largest)
     known = {rva: name for rva, name in names.items() if name}
-    key = kept.hashed("read", plugin.version(), *(p.read_bytes() for p in sorted((plugin.ROOT / "passes").glob("*.cpp"))), image.data, image.base, sorted(image.imports.items()), Path(path).read_bytes(),
+    key = kept.hashed("read", plugin.version(), *(p.read_bytes() for p in sorted((plugin.ROOT / "passes").glob("*.cpp"))), prototypes.FILE.read_bytes(), image.identity, Path(path).read_bytes(),
                       json.dumps(jumps, sort_keys=True), entry, sorted(known.items()), looking, largest, CALLEE_PATIENCE)
     if again and not pieces and (before := kept.load("read", key)):
         ir, presumed, reader.pointers, reader.tails, reader.constant, reader.names, reader.returns = before
@@ -654,8 +654,7 @@ def fetch(image, driver, resolver, directory, given=()):
     """The files of jumps in a directory of the pieces of the protector that a function calls, and of those
     that these call; made there where it has none. given: files that are there without it."""
     given = {int(e, 16) if isinstance(e, str) else e for file in given for e in json.loads(Path(file).read_text(encoding="utf-8"))["entries"]}
-    out, seen, stack = [], set(given), [resolver]
-    directory.mkdir(parents=True, exist_ok=True)
+    out, seen, stack, files = [], set(given), [resolver], kept.Files(directory, image)
     while stack:
         resolver = stack.pop()
         called = {direct_target(insn) for leader in list(resolver.blocks) for insn in resolver.block(leader).insns if insn.mnemonic == "call"} - {None}
@@ -663,59 +662,66 @@ def fetch(image, driver, resolver, directory, given=()):
             seen.add(rva)
             if image.is_first_code(rva) or not image.is_code(rva) or image.insn(rva).mnemonic != "push":
                 continue
-            file = directory / f"piece-{rva:x}.json"
-            if not file.exists():
-                with contextlib.redirect_stdout(io.StringIO()):
-                    resolve.main([str(driver), f"{rva:x}", "--quiet", "--patience", str(PATIENCE), "--json", str(file)])
-            jumps = json.loads(file.read_text(encoding="utf-8"))
-            if jumps["failed"]:
+            made = files.get(f"piece-{rva:x}.json", "resolve", ["--quiet", "--patience", str(PATIENCE)],
+                             lambda path, options: silently(resolve, [*options, "--json", str(path), str(driver), f"{rva:x}"]))
+            if made is None or made[1]["failed"]:
                 continue
+            file, jumps = made
             if any(j["status"] not in ("proven", "returns", "import", "pointer") for j in jumps["jumps"].values()):
                 # Often its opaque predicates keep the way to such a jump from being taken.
-                if len(jumps["leaders"]) > LARGEST_OPEN and not file.with_suffix(".closed.json").exists() or not (file := closed(driver, file, rva)):
+                made = files.get(f"piece-{rva:x}.closed.json", "feedback", ["--read", "--callee-patience", str(PATIENCE), "--rounds", str(PIECE_ROUNDS)],
+                                 lambda path, options: closed(driver, file, rva, path, options), of=file, once=len(jumps["leaders"]) > LARGEST_OPEN)
+                if made is None or "analysis" not in made[1]:
                     continue
+                file, jumps = made
             found = analysis.load(image, file)
             insns = [insn for leader in found.blocks for insn in found.block(leader).insns]
             if not any(insn.mnemonic == "pop" and insn.ops in set(GENERAL) - set(CALLEE_SAVED) or SAVED_VECTOR.fullmatch(f"{insn.mnemonic} {insn.ops}") for insn in insns):
                 if rva in image.led_to():
                     continue  # a function: no compiler restores what callees may change
-            searched = directory / f"piece-{rva:x}.points.json"  # without, its opaque predicates would show in what calls it
-            if not searched.exists():
-                search(image, driver, file, searched, rva)
-            file = searched
-            out.append(file)
+            made = files.get(f"piece-{rva:x}.points.json", "points", ["--multi", "--bits", "24", "--multi-bits", "24"],  # without, its opaque predicates would show in what calls it
+                             lambda path, options: search(image, driver, file, rva, path, options), of=file)
+            if made is None:
+                continue
+            out.append(made[0])
             stack.append(found)
+    files.report()
     return out
 
 
-def search(image, driver, file, out, rva):
+def silently(command, arguments, done=(cli.DONE, cli.INCOMPLETE)):
+    """What a command prints, or None if it failed: what it says of that is on stderr. done: exit codes. Some jumps can stay open."""
+    with contextlib.redirect_stdout(io.StringIO()) as said:
+        return said.getvalue() or "nothing" if command.main(arguments) in done else None
+
+
+def search(image, driver, file, rva, out, options):
     """Writes the file of jumps of a piece with what `points` presumes. Where that shows a jump to go to code that
-    resolve has not seen, it goes on from there."""
+    resolve has not seen, feedback goes on from there. False if that failed."""
     from . import feedback  # which reads
 
-    with contextlib.redirect_stdout(io.StringIO()), tempfile.TemporaryDirectory() as directory:
-        made = Path(directory) / "points.json"
+    with tempfile.TemporaryDirectory() as directory:
         for _ in range(PIECE_ROUNDS):
-            points.main(["--multi", "--bits", "24", "--multi-bits", "24", "--jobs", str(len(os.sched_getaffinity(0))), "-o", str(made), str(driver), str(file)])
-            if not feedback.not_followed(analysis.load(image, made), json.loads(made.read_text(encoding="utf-8"))):
+            if silently(points, [*options, "--jobs", str(len(os.sched_getaffinity(0))), "-o", str(out), str(driver), str(file)], [cli.DONE]) is None:
+                return False  # a process was killed
+            if not feedback.not_followed(analysis.load(image, out), json.loads(out.read_text(encoding="utf-8"))):
                 break
             file = Path(directory) / "jumps.json"
-            feedback.main(["--read", "--callee-patience", str(PATIENCE), "--rounds", str(PIECE_ROUNDS), "-o", str(file), str(driver), str(made), f"{rva:x}"])
-        out.write_text(made.read_text(encoding="utf-8"), encoding="utf-8")
+            if silently(feedback, ["--read", "--callee-patience", str(PATIENCE), "--rounds", str(PIECE_ROUNDS), "-o", str(file), str(driver), str(out), f"{rva:x}"]) is None:
+                return False
+    return True
 
 
-def closed(driver, file, rva):
-    """The file of jumps of a piece without open ones, by feedback, or None. What came out is kept beside it."""
+def closed(driver, file, rva, out, options):
+    """Writes the file of jumps of a piece without open ones, by feedback, or that some stay open. False if that failed."""
     from . import feedback  # which reads
 
-    out = file.with_suffix(".closed.json")
-    if not out.exists():
-        with contextlib.redirect_stdout(io.StringIO()) as said, tempfile.TemporaryDirectory() as directory:
-            made = Path(directory) / "jumps.json"
-            feedback.main(["--read", "--callee-patience", str(PATIENCE), "--rounds", str(PIECE_ROUNDS), "-o", str(made), str(driver), str(file), f"{rva:x}"])
-            done = "left open: none" in said.getvalue()  # but for those that read has no way to
-            out.write_text(made.read_text(encoding="utf-8") if done else "null", encoding="utf-8")
-    return out if out.read_text(encoding="utf-8") != "null" else None
+    with tempfile.TemporaryDirectory() as directory:
+        made = Path(directory) / "jumps.json"
+        said = silently(feedback, [*options, "-o", str(made), str(driver), str(file), f"{rva:x}"])
+        done = said and "left open: none" in said  # but for those that read has no way to
+        out.write_text(made.read_text(encoding="utf-8") if done else '{"open": true}', encoding="utf-8")
+    return said is not None
 
 
 def load_names(paths):
