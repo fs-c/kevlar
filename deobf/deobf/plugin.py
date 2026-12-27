@@ -6,12 +6,10 @@ import re
 import shutil
 import subprocess
 import sys
-from pathlib import Path
 
 from . import stopping
-from .cli import Unusable
+from .cli import ROOT, Unusable
 
-ROOT = Path(__file__).resolve().parent.parent
 TRIED, OLDEST = 23, 22  # versions of LLVM: the one the tests ran with, and the first that the passes can be built for (native/CMakeLists.txt)
 SINKS, ORIGINS = "Sinks.cpp", "Origins.cpp"  # the passes
 BUILT_FROM = re.compile(rb"deobf:([0-9a-f]{64}):([0-9.]*)\0")  # what CMakeLists.txt has each library say: the hash of its source, and the version of LLVM

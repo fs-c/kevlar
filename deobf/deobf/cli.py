@@ -6,6 +6,7 @@ import os
 import sys
 from pathlib import Path
 
+ROOT = Path(__file__).resolve().parent.parent  # of deobf: with native/ and include/, and .build/ of `mise run build`
 DONE, DIFFERS, BAD_INPUT, INCOMPLETE, NOTHING, INTERNAL, ENDED = 0, 1, 2, 3, 4, 70, 128  # ENDED: and the number of a signal
 EXIT_CODES = """\
 exit codes, the same for all commands:

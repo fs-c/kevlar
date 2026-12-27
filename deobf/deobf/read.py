@@ -28,7 +28,7 @@ from .resolver import Block, Clock
 from .semantics import CALLEE_SAVED, FLAGS, GENERAL, IMPORTS
 
 HIDDEN = {"__security_check_cookie", "__chkstk"}  # calls that say nothing of what the function is for, and keep all registers
-STRUCTS = sorted((Path(__file__).parent.parent / "include").glob("*.h"))  # that are always known
+STRUCTS = sorted((cli.ROOT / "include").glob("*.h"))  # that are always known
 ROUNDS = 8  # of moving the stack to locals
 SAVED_VECTOR = re.compile(r"movdq[ua] xmmword ptr \[rsp(?: \+ \w+)?\], xmm[0-5]")
 PASSES = 4  # over a function, each with the calls and jumps that the one before found the targets of

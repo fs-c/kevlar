@@ -1730,7 +1730,7 @@ out:
 }
 """
     code = f"from deobf import loops; print(*loops.formulas({ir!r}, 'f'))"
-    runs = {subprocess.run([sys.executable, "-c", code], env={**os.environ, "PYTHONPATH": str(Path(loops.__file__).parents[1]), "PYTHONHASHSEED": str(seed)}, capture_output=True, text=True, check=True).stdout for seed in range(4)}
+    runs = {subprocess.run([sys.executable, "-c", code], env={**os.environ, "PYTHONPATH": str(plugin.ROOT), "PYTHONHASHSEED": str(seed)}, capture_output=True, text=True, check=True).stdout for seed in range(4)}
     assert len(runs) == 1 and "%loop" in runs.pop()
 
 

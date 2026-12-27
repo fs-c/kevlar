@@ -33,7 +33,6 @@ import importlib
 import os
 import sys
 import traceback
-from pathlib import Path
 
 from . import cli, progress, stopping, store
 
@@ -82,7 +81,7 @@ def run(command, *arguments):
         if (error.name or "deobf").split(".")[0] == "deobf":
             traceback.print_exc()
             return cli.INTERNAL
-        print(f"the Python package {error.name} is missing: `mise run setup` in {Path(__file__).resolve().parent.parent} installs all", file=sys.stderr)
+        print(f"the Python package {error.name} is missing: `mise run setup` in {cli.ROOT} installs all", file=sys.stderr)
         return cli.BAD_INPUT
     except (cli.Unusable, OSError) as error:
         print(error, file=sys.stderr)

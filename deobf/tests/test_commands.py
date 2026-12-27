@@ -14,7 +14,6 @@ import sys
 import time
 import zlib
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 
 import pytest
 from support import function
@@ -436,8 +435,7 @@ def test_the_build(built, tmp_path):
 
 def python(code, **environment):
     """What another process says of it: (exit code, stdout, stderr)."""
-    at = Path(plugin.__file__).parent.parent
-    done = subprocess.run([sys.executable, "-c", code], cwd=at, env={**os.environ, "PYTHONPATH": str(at), **environment}, capture_output=True, text=True)
+    done = subprocess.run([sys.executable, "-c", code], cwd=cli.ROOT, env={**os.environ, "PYTHONPATH": str(cli.ROOT), **environment}, capture_output=True, text=True)
     return done.returncode, done.stdout, done.stderr
 
 

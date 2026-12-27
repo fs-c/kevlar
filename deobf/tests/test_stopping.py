@@ -184,7 +184,7 @@ def test_a_check_that_was_ended_after_it_found_a_difference(monkeypatch, capfd):
 
 def script(text, *arguments):
     """A process of its own group, as a terminal starts one, that runs a program."""
-    text = f"import sys\nsys.path.insert(0, {os.path.dirname(os.path.dirname(stopping.__file__))!r})\nimport os, time, signal\nfrom deobf import stopping, workers, plugin\n" + textwrap.dedent(text)
+    text = f"import sys\nsys.path.insert(0, {str(cli.ROOT)!r})\nimport os, time, signal\nfrom deobf import stopping, workers, plugin\n" + textwrap.dedent(text)
     return subprocess.Popen([sys.executable, "-c", text, *arguments], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
 
 

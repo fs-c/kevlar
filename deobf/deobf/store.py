@@ -32,9 +32,8 @@ from collections import namedtuple
 from pathlib import Path
 
 from . import cli, stopping
+from .cli import ROOT
 
-HERE = Path(__file__).parent
-NATIVE = HERE.parent / "native"
 FILE = "cache-1.sqlite"  # 1: the version of the database
 LIMIT = 2 * 2**30  # bytes, after which the oldest go
 WORTH = 1  # seconds that something has to take to be kept, where making it anew is little work otherwise
@@ -115,7 +114,7 @@ def version(name):
     """The hash of the code of a stage, of what lies beside it, and of the packages."""
     if STAGES[name].module is None:
         return ""
-    files = [(path.name, hashlib.sha256(path.read_bytes()).hexdigest()) for path in sorted([*HERE.glob("*.h"), *NATIVE.iterdir()]) if path.is_file()]
+    files = [(path.name, hashlib.sha256(path.read_bytes()).hexdigest()) for path in sorted([*(ROOT / "deobf").glob("*.h"), *(ROOT / "native").iterdir()]) if path.is_file()]
     packages = [importlib.metadata.version(package) for package in PACKAGES]
     return hashlib.sha256(repr((sorted(modules(STAGES[name].module).items()), files, packages)).encode()).hexdigest()[:16]
 
@@ -132,7 +131,7 @@ def modules(first):
 
 def code(module):
     """The hash of a module without comments and docstrings, and the modules that it imports, also in a function. Taking it is slow, so that it is kept, too."""
-    text = (HERE / f"{module}.py").read_bytes()
+    text = (ROOT / "deobf" / f"{module}.py").read_bytes()
     name = f"{sys.version_info[:2]} {hashlib.sha256(text).hexdigest()} with imports"  # another Python may write the tree in another way
     if (found := load("code", name)) is None:
         tree = ast.parse(text)

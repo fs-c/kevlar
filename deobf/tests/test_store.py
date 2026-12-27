@@ -50,11 +50,11 @@ def test_the_version_of_a_stage_is_of_all_packages():
 
 
 def test_what_changes_the_version_of_a_stage(tmp_path, monkeypatch):
-    monkeypatch.setattr(store, "HERE", tmp_path)
-    monkeypatch.setattr(store, "NATIVE", tmp_path / "native")
+    monkeypatch.setattr(store, "ROOT", tmp_path)
     monkeypatch.setitem(store.STAGES, "callees", store.Stage("one"))
     (tmp_path / "native").mkdir()
-    files = {"one.py": "from .two import f\n", "two.py": "def f():\n    from . import three\n    return 1\n", "three.py": "from . import one\nX = 1\n", "four.py": "X = 1\n", "data.h": "1", "native/code.c": "1"}
+    (tmp_path / "deobf").mkdir()
+    files = {"deobf/one.py": "from .two import f\n", "deobf/two.py": "def f():\n    from . import three\n    return 1\n", "deobf/three.py": "from . import one\nX = 1\n", "deobf/four.py": "X = 1\n", "deobf/data.h": "1", "native/code.c": "1"}
 
     def version(**changed):
         for name, text in files.items():
