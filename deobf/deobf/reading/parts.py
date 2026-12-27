@@ -324,7 +324,7 @@ def cut(ir, name):
         if most > needed[v]:
             needed[v] = most
             todo += [o for o in definitions[v].uses if o in needed]
-    out, changed, tag = [], 0, next(SERIAL)
+    out, changed, tag, others = [], 0, next(SERIAL), []  # others: values with other high bits than before
     for line in lines:
         e = parse(line)
         most = needed[e.name] if e.op in ("add", "sub", "mul", "and", "or", "xor") and e.bits in (16, 32, 64) else 0
@@ -342,5 +342,12 @@ def cut(ir, name):
             out.append(f"  {p} = {e.op} i{n} {of[0]}, {of[1]}")
             line = f"  {e.name} = zext i{n} {p} to {e.type}"
             changed += 1
+            others.append(e.name)
         out.append(line)
-    return before + "\n".join(out) + "\n" + after, changed
+    bare = {}  # {what is computed from these: its text without flags such as nuw, which may not hold any more}
+    while others:
+        for e in users[others.pop()]:
+            if e.name not in bare:
+                bare[e.name] = f"  {e.name} = {e.plain}"
+                others += [e.name] * (needed[e.name] < e.bits)
+    return before + "\n".join(bare.get(e.name, line) if (e := parse(line)).flags else line for line in out) + "\n" + after, changed

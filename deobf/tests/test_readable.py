@@ -1894,6 +1894,27 @@ def test_sums_of_low_bits_are_done_in_those():
     assert parts.cut(ir.replace("ret i8 %r", "store i64 %sum, ptr @ram\n  ret i8 %r"), "f")[0].count("253403070405") == 1
 
 
+def test_what_low_bits_are_used_of_may_overflow_then():
+    """The sum has 0 above its low bits then, and what took it to be negative was poison."""
+    ir = """define i32 @f(i32 %a, i64 %b) {
+  %wide = sext i32 %a to i64
+  %sum = add i64 %wide, -253403070464
+  %next = add nsw i64 %sum, -1
+  %more = shl nsw i64 %next, 1
+  %x = trunc nsw i64 %more to i32
+  %y = trunc i64 %sum to i32
+  %other = add nsw i64 %b, 1
+  %z = trunc nsw i64 %other to i32
+  %r = xor i32 %x, %y
+  %s = add nsw i32 %r, %z
+  ret i32 %s
+}
+"""
+    out, changed = parts.cut(ir, "f")
+    assert changed and [line.split()[0] for line in out.split("\n") if "nsw" in line] == ["%other", "%z", "%s"], out
+    plugin.optimize(out, outline=False)
+
+
 def test_bitwise_operations_of_low_bits_are_left_alone():
     """LLVM writes them with all bits again, so that no step would ever be the last."""
     ir = """define i32 @f(i64 %a, i64 %b, i64 %c) {
