@@ -417,6 +417,8 @@ def main(argv=None):
     except (OSError, ValueError, pefile.PEFormatError) as error:
         print(error, file=sys.stderr)
         return cli.BAD_INPUT
+    if not args.out and where.path.name != Path(image.path).name:
+        print(f"{folder.OUT / Path(image.path).name} is of another program of that name, or of this one before it changed: this goes to {where.path}", flush=True)
     plugin.need(*check_lift.TOOLS)
     options = analysis.chosen(parser, args, "program", "places", "out", "budget", "jobs")
     work, results = Work(image, names, types, runs, where, args.budget, max(args.jobs // len(asked), 1), options), []

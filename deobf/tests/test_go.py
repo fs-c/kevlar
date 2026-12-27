@@ -280,7 +280,8 @@ def test_state_of_another_program_is_not_used(program, monkeypatch, capsys, tmp_
     other = type(p)(tmp_path, function("f", "mov eax, 5\n ret"))
     f = hex(other.symbols["f"])
     assert entry.main(["go", str(other.path), f]) == cli.DONE and "return 5" in (folder.OUT / "program.dll-2" / f"{f}.c").read_text(encoding="utf-8")
-    assert "goes on" not in capsys.readouterr().out
+    said = capsys.readouterr().out
+    assert "goes on" not in said and said.count(f"{folder.OUT}/program.dll is of another program of that name, or of this one before it changed: this goes to {folder.OUT}/program.dll-2\n") == 1
     assert entry.main(["go", "--out", str(folder.OUT / "program.dll"), str(other.path), f]) == cli.BAD_INPUT and "is for another program.dll" in capsys.readouterr().err
     # A file of jumps from elsewhere.
     (folder.OUT / "program.dll-2" / f"{f}.json").write_bytes((folder.OUT / "program.dll" / f"{f}.json").read_bytes())
