@@ -730,6 +730,10 @@ class Read(cli.Result, collections.namedtuple("Read", "reader ir presumed")):
         lacks = self.reader.jumps.lacks()
         return "; ".join(self.reasons([f"code can be missing, as the jumps are not complete: {'; '.join(lacks)}"] * bool(lacks))) or None
 
+    def unresolved(self):
+        """The jumps that are not resolved in the text, in their order, also those of pieces, and returns that go on in the function."""
+        return sorted({int(site) for site in re.findall(r"call void @jump_unresolved\(i64 \S+, i64 (\d+)", self.ir)})
+
     def reasons(self, lacks=None):
         """What is missing, as sentences. lacks: those about the jumps, if others than in the heading."""
         left, failed = len(re.findall(r"call void @jump_unresolved\(", self.ir)), len(self.reader.failed)

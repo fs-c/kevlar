@@ -97,6 +97,17 @@ def test_a_jump_that_stays_open_is_what_kevlar_is_asked_for(program, capsys):
     assert f["checks"]["runs"][str(p.directory / "run")]["differ"] == 0 and found.keys() == {hex(p.symbols[name]) for name in "fg"}
 
 
+def test_a_return_that_is_open_counts(program, capsys):
+    """The end said that a jump was not resolved, and below it that none was open."""
+    p = program(function("f", "push r14\n sub rsp, 0x20\n call one\nfirst: jmp r14\n int3\nback: add rsp, 0x20\n pop r14\n ret")
+                + function("one", "lea r14, [rip + back]\n pop r8\n add r8, [rcx]\n push r8\nsite: ret"))
+    code, found, out = goes(p)
+    one, site = found[hex(p.symbols["f"])], hex(p.symbols["site"])
+    assert code == cli.INCOMPLETE and one["open"] == {site: "a return into the function"} and "1 jumps are not resolved" in one["why"][0]
+    assert f"  code     4 blocks in use, 1 jumps open\n           {site}: a return into the function\n" in capsys.readouterr().out
+    assert f"# open: {site}\n" in (out / folder.RECORD).read_text(encoding="utf-8")
+
+
 def test_a_run_that_says_nothing_of_jumps_is_told(program, capsys):
     p = program(function("f", CLOSED))
     for made, code, why in (False, cli.BAD_INPUT, "is no output directory of KEVLAR"), (True, cli.DONE, "has no recordings"):

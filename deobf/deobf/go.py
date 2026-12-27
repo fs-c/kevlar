@@ -238,9 +238,13 @@ class Function:
     # How it ended.
 
     def left(self, file):
-        """The jumps that are open, as open_jumps(), but for those that leave the function in the text."""
+        """The jumps that are open, as open_jumps(), but for those that leave the function in the text, and with those that are only open there."""
         gone = self.written.read.reader.tails if self.written else ()
-        return {site: how for site, how in open_jumps(file, self.rva).items() if site not in gone}
+        found = {site: how for site, how in open_jumps(file, self.rva).items() if site not in gone}
+        if self.of is file:
+            returns = {block.site for block in file.blocks.values() if block.kind == "ret"}
+            found |= {site: "a return into the function" if site in returns else "in a piece that it calls" for site in self.written.read.unresolved() if site not in found}
+        return found
 
     def why(self):
         """What is missing, as sentences."""
