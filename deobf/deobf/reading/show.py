@@ -10,7 +10,7 @@ import collections
 import re
 from collections import defaultdict
 
-from ..base.ir import CASTS, ENDS, NOTHING, VALUES, bits as bits_of, folded, instruction, is_number, merge, number, parse, placed, renamed, size as width, split_function
+from ..base.ir import CASTS, ENDS, NOTHING, VALUES, bits as bits_of, dominators, folded, instruction, is_number, merge, number, parse, placed, renamed, size as width, split_function
 from ..lifting import lift
 from ..machine import abi
 from ..machine.semantics import IMPORTS
@@ -147,39 +147,15 @@ class Printer:
 
     def flow(self):
         self.next = {b: list(dict.fromkeys(e.blocks)) for b, e in self.ends.items()}
-        order, seen, stack = [], {"entry"}, [("entry", iter(self.next.get("entry", ())))]
-        while stack:
-            for b in stack[-1][1]:
-                if b not in seen:
-                    seen.add(b)
-                    stack.append((b, iter(self.next.get(b, ()))))
-                    break
-            else:
-                order.append(stack.pop()[0])
-        order.reverse()
+        order, self.above = dominators(self.next, "entry")
         self.order = {b: i for i, b in enumerate(order)}
         self.before = defaultdict(list)
         for b in order:
             for to in self.next.get(b, ()):
                 self.before[to].append(b)
-        above, changed = {"entry": "entry"}, True
-        while changed:
-            changed = False
-            for b in order[1:]:
-                new = None
-                for p in self.before[b]:
-                    if p in above:
-                        new = p if new is None else new
-                        while new != p:
-                            while self.order[new] > self.order[p]:
-                                new = above[new]
-                            while self.order[p] > self.order[new]:
-                                p = above[p]
-                if above.get(b) != new:
-                    above[b], changed = new, True
-        self.above, self.below = above, defaultdict(list)
+        self.below = defaultdict(list)
         for b in order[1:]:
-            self.below[above[b]].append(b)
+            self.below[self.above[b]].append(b)
         self.loops = defaultdict(set)
         for b in order:
             for to in self.next.get(b, ()):

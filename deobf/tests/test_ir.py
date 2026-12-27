@@ -135,6 +135,27 @@ c:
     assert ir.merge("%n", "i64", ir.parse(lines[3]).ways) == lines[3]
 
 
+def test_the_blocks_on_every_way_to_a_block():
+    """Without one of them, nothing leads there any more."""
+    rng = random.Random(1)
+    for _ in range(200):
+        after = {block: rng.sample(range(8), rng.choice((0, 1, 1, 2, 2, 3))) for block in range(8)}
+        order, above = ir.dominators(after, 0)
+
+        def reached(without=None):
+            seen, todo = set(), [0]
+            while todo:
+                if (block := todo.pop()) != without and block not in seen:
+                    seen.add(block)
+                    todo += after[block]
+            return seen
+
+        assert order[0] == 0 == above[0] and set(order) == set(above) == reached()
+        for block in order[1:]:
+            on_all = [one for one in order if one != block and block not in reached(one)]
+            assert above[block] == on_all[-1] and order.index(on_all[-1]) < order.index(block)
+
+
 @pytest.mark.parametrize("text, wanted", [("@ram", ("@ram", 0)), ("getelementptr inbounds nuw (i8, ptr @ram, i64 -8)", ("@ram", -8)), ("%p", None), ("null", None)])
 def test_a_place_in_a_global(text, wanted):
     assert ir.folded(text) == wanted

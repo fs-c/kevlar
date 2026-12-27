@@ -359,6 +359,41 @@ def endless(after, but=()):
     return out
 
 
+def dominators(after, first):
+    """([the blocks that the first one leads to, each behind all that are on every way to it], {block: the last of those, and for the first
+    itself}). after: {block: those that it goes to}."""
+    order, seen, stack = [], {first}, [(first, iter(after.get(first, ())))]
+    while stack:
+        for block in stack[-1][1]:
+            if block not in seen:
+                seen.add(block)
+                stack.append((block, iter(after.get(block, ()))))
+                break
+        else:
+            order.append(stack.pop()[0])
+    order.reverse()
+    at, before = {block: n for n, block in enumerate(order)}, collections.defaultdict(list)
+    for block in order:
+        for to in after.get(block, ()):
+            before[to].append(block)
+    above, changed = {first: first}, True
+    while changed:
+        changed = False
+        for block in order[1:]:
+            new = None
+            for other in before[block]:
+                if other in above:
+                    new = other if new is None else new
+                    while new != other:
+                        while at[new] > at[other]:
+                            new = above[new]
+                        while at[other] > at[new]:
+                            other = above[other]
+            if above.get(block) != new:
+                above[block], changed = new, True
+    return order, above
+
+
 class Blocks:
     """The blocks of a function: where they are and where they lead to."""
 
