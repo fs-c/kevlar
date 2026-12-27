@@ -825,7 +825,23 @@ def load_names(paths):
             out[rva] = name
             if more and more[0].strip():
                 types[rva] = more[0].strip()
-    return out, types
+    return apart(out), types
+
+
+OWN_WORDS = re.compile(rf"(?:{'|'.join(GENERAL)}|arg\d+)(_at_entry|_left_by_call)?|return_address|uninitialized|arguments|(sub|g)_[0-9a-f]+(_r\w+)?|(rot|fsh)[lr]\d*|min|max|abs|[us]\d+|bool|true|false|void|char|short|int|long"
+                       r"|signed|unsigned|struct|if|else|for|while|do|switch|case|default|break|continue|return|goto|sizeof|unreachable")
+
+
+def apart(names):
+    """The names with where it is behind each that is there already, or that the text uses itself: `Thing` and `Thing_3010`. But
+    several can be the same function of the kernel, as one that only jumps to it."""
+    out, seen = {}, set()
+    for rva, name in sorted(names.items()):
+        if name not in prototypes.KNOWN and "!" not in name and (name in seen or OWN_WORDS.fullmatch(name) and name not in (f"sub_{rva:x}", f"g_{rva:x}")):
+            name = f"{name}_{rva:x}"
+        seen.add(name)
+        out[rva] = name
+    return out
 
 
 OLD = ", before all ways to it were known"

@@ -132,7 +132,8 @@ deobf finds them.
 comes from files:
 
 - `--names FILE` has lines `0xRVA<TAB>NAME[<TAB>TYPE]`, for functions, globals and pointers to kernel functions. The
-  type of a function is its parameters. `feedback` and `check-read` take it, too.
+  type of a function is its parameters. `feedback` and `check-read` take it, too. A name that another one has, or that
+  the text uses itself, gets the address behind it.
 - `--structs FILE` has C structures with the offsets of their fields, like `../kevlar/src/nt/ntoskrnl_struct.h`.
   `--as FIELD=STRUCT` says which one a field without a type points to.
 - `--guesses FILE` has names that you, or a model, made up from the text. They change nothing else, and are listed

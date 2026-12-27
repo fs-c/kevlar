@@ -127,6 +127,9 @@ class Printer:
         self.memo, self.types_of, self.labels, self.taken = {}, {}, set(), set()
         self.open = None
         self.taken |= {self.argument(f"%{v}") for v in lift_arguments} | self.taken_here
+        given = {rva: name for rva, name in self.names.items() if name and "!" not in name}
+        self.clashing = {rva: f"{name}_{rva:x}" for rva, name in given.items() if name in self.taken}  # a parameter has the same
+        self.taken |= {*given.values(), *self.clashing.values()}
         self.sizes = {}  # {rva of a global that is an array: the size of what is in it}
         for op in self.ops.values():
             if op.op in ("load", "store") and (found := self.address(op.args[0]))[0] == "@ram" and found[1] and (rva := self.rva(found[2])) is not None:
@@ -793,8 +796,12 @@ class Printer:
             return code  # as nothing else is such a number; 0x80000005 may be a leaf of cpuid
         return str(n) if n < 10 else hex(n) + (f' /* "{said}" */' if said else "")
 
+    def known(self, rva):
+        """The name that something was given, or ""."""
+        return self.clashing.get(rva) or self.names.get(rva) or ""
+
     def place(self, rva):
-        name = (self.names.get(rva) or "").split("!")[-1]
+        name = self.known(rva).split("!")[-1]
         code = self.image.is_code(rva)
         if not code:
             self.globals[rva] = True
@@ -804,7 +811,7 @@ class Printer:
         return rva in self.sizes or rva not in self.alone_at and not self.known_kind(rva)
 
     def known_kind(self, rva):
-        name = (self.names.get(rva) or "")
+        name = self.known(rva)
         return name.split("!")[-1] in prototypes.KNOWN or "!" in name or self.types.get(rva) or self.kinds and self.kinds.of_global(rva)
 
     def asked(self, what, *arguments):
@@ -1508,8 +1515,8 @@ class Printer:
         """What is known of the globals that the text has, a line each."""
         out = []
         for rva in sorted(self.globals):
-            name = (self.names.get(rva) or "").split("!")[-1] or f"g_{rva:x}"
-            if name in prototypes.KNOWN or "!" in (self.names.get(rva) or ""):
+            name = self.known(rva).split("!")[-1] or f"g_{rva:x}"
+            if name in prototypes.KNOWN or "!" in self.known(rva):
                 continue
             sizes, stored, among, starts = set(), False, False, set()
             for key in self.wanted:

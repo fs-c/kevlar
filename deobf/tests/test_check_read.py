@@ -313,6 +313,28 @@ def test_a_result_of_one_byte(program):
 CALLS_G = "sub rsp, 0x28\n call g\n add rsp, 0x28\n"
 
 
+@pytest.mark.parametrize("body, names, shown", [
+    ("mov rax, [rip + one]\n add rax, [rip + two]\n mov [rip + two], rcx\n ret", {"one": "Thing", "two": "Thing"}, r"u64 Thing;.*u64 Thing_{two:x};.*Thing_{two:x} = rcx;"),
+    ("mov rax, [rip + one]\n add rax, [rip + two]\n imul rax, rcx\n mov [rip + three], rax\n mov rax, [rip + two]\n ret", {"one": "rcx", "two": "result", "three": "v1"},
+     r"u64 rcx_{one:x};.*u64 result;.*u64 v1;.*u64 result_2 = result;.*v1 = \(result_2 \+ rcx_{one:x}\) \* rcx;.*return result_2;"),
+    (f"push rbx\n mov rbx, [rip + one]\n {CALLS_G} add rax, rbx\n mov [rip + one], rax\n mov rcx, rax\n {CALLS_G} test rax, rax\n jne 1f\n mov rax, [rip + two]\n1: pop rbx\n ret", {"one": "result", "two": "v2", "g": "v1"},
+     r"u64 result;.*u64 v2;.* v1\("),
+    (f"{CALLS_G} mov rcx, rax\n sub rsp, 0x28\n call other\n add rsp, 0x28\n ret", {"g": "helper", "other": "helper"}, r" helper\(.* helper_{other:x}\("),
+], ids=["two of one name", "names of the text", "names of locals", "two functions"])
+def test_names_that_are_there_already(program, tmp_path, body, names, shown):
+    """The text had `u64 result = result;`, and two globals called Thing."""
+    p = program(function("f", body) + G + ".text\n" + function("other", "sub rsp, 0x28\n call [rip + slot]\n add rsp, 0x28\n ret") + ".data\none: .quad 5\ntwo: .quad 6\nthree: .quad 7\n.text")
+    p.resolve("f")
+    (tmp_path / "names").write_text("".join(f"{p.symbols[k]:#x}\t{name}\n" for k, name in names.items()))
+    given = read.load_names([tmp_path / "names"])[0]
+    text = read.written(p.image, p.file("f"), p.symbols["f"], names=given).text
+    assert re.search(shown.format(**p.symbols), text, re.S), text
+    declared = re.findall(r"^ *(?:u\d+|bool) (\w+)(?: = .*)?;", text, re.M)
+    assert len(declared) == len(set(declared)), text
+    found = check_read.check(p.image, p.file("f"), p.symbols["f"], 20, 1, p.directory, names=given)
+    assert found.ends["same"] > 10 and not found.bad and not found.apart, (found, text)
+
+
 @pytest.mark.parametrize("body, lost", [
     ("test ecx, ecx\n je 1f\n mov eax, 5\n1: ret", ["0x5"]),
     ("test ecx, ecx\n je 1f\n mov eax, 5\n ret\n1: inc rax\n ret", ["0x5"]),
