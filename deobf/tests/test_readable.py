@@ -1174,6 +1174,16 @@ def test_a_field_that_a_callee_sets(program, at, before, names):
     assert re.search(r"local_\w+\[\w+\] [!=]= 0", text), text
 
 
+@pytest.mark.parametrize("name", ["KeInitializeEvent", "memset"])
+@pytest.mark.parametrize("first, then", [("other", "sets"), ("sets", "other")])
+def test_a_callee_takes_more_than_another(program, name, first, then):
+    """One takes 0x18 bytes, and of the other it is not known. The field behind these was taken to be another variable."""
+    body = f"push rbx\n sub rsp, 0x60\n mov ebx, edx\n mov [rsp + 0x38], ebx\n {''.join('xor edx, edx' + chr(10) + ' mov r8d, 0x18' + chr(10) + ' ' + give(0x20, to) for to in (first, then))}mov eax, [rsp + 0x38]\n add rsp, 0x60\n pop rbx\n ret"
+    callee = "sub rsp, 0x28\n call [rip + slot]\n add rsp, 0x28\n ret"
+    text = program(function("f", body) + function("sets", callee) + function("other", callee) + "\n.data\nslot: .quad 0\n").shown("f", {"other": name})
+    assert "= (u32)rdx;" in text and "&local_48[0x18];" in text, text
+
+
 SET = "mov dword ptr [rsp + {:#x}], 0x1234567\n ".format
 
 

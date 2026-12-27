@@ -956,7 +956,8 @@ def split(ir, name, rsp, last=True, saved=(), used=()):
                 size = prototypes.BEHIND.get((e.how, number), 0)  # 0: not known
                 if e.how in COPIES and e.args[2].isdigit():
                     size = int(e.args[2])
-                given[offset] = max(given.get(offset, 0), size)
+                given[offset] = max(given.get(offset, size), size) if size and given.get(offset, size) else 0  # one that is not known may take more than the others
+                least[offset] = max(least.get(offset, 0), size)
                 unsure |= set() if size else {offset}
                 if alone and re.match(r"sub_[0-9a-f]+$", e.how) and e.types[number + 1 : number + 2] in (("i32",), ("i64",)):  # most likely its size; of several, it may be what to put into another
                     behind = addresses.integer(e.args[number + 1])[1]
