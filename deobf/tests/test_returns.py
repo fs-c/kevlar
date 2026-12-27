@@ -172,6 +172,14 @@ def test_what_a_callee_calls_is_kept_too(program, monkeypatch):
     assert both.preserved(two) == known == Remembered(p.image).preserved(two)
 
 
+def test_what_a_callee_reads_is_kept_for_those_that_call_it(program):
+    """It was found, but not where that of a function that calls it is made up from it, which ended with a KeyError."""
+    p = program(CALLS)
+    g, h = p.symbols["g"], p.symbols["h"]
+    assert "rcx" in Remembered(p.image).reads(g)[0]
+    assert Remembered(p.image).reads(h) == Summaries(p.image).reads(h) != None  # noqa: E711
+
+
 def test_an_answer_is_used_where_the_same_callees_are_given_up(program, monkeypatch):
     p = program(CALLS)
     f, g = p.symbols["f"], p.symbols["g"]

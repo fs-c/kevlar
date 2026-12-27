@@ -416,7 +416,7 @@ def reads(self, rva):
                         live = used | {r for name in live for r in outputs.get(name, {name})}
                     else:
                         kept = self.preserved(piece[1])[0]
-                        r, l = self.read[piece[1]]
+                        r, l = self.reads(piece[1])
                         live = (set(l) if live - kept else set(r)) | (live & kept)
                 new = frozenset(live)
                 if new != live_in[leader]:
