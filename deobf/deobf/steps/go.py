@@ -82,7 +82,7 @@ def knows(file, rva):
     """How much is known of the function in a file, so that more is greater: how many blocks, and with as many, how many jumps are not open, then how many conditions
     are decided, how little was not looked at, and what it rests on."""
     decided = sum(map(file.searched_as_now, file.presumed))
-    return len(file.blocks), -len(open_jumps(file, rva)), decided, -len(file.lacks()), -sum(BASES.index(basis) * n for basis, n in rests_on(file, rva).items())
+    return len(file.blocks), -len(open_jumps(file, rva)), decided, -len(file.lacks(rva)), -sum(BASES.index(basis) * n for basis, n in rests_on(file, rva).items())
 
 
 # The work.

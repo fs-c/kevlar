@@ -14,7 +14,7 @@ import re
 from capstone import x86_const as cx
 
 from ..base import cli, plugin, progress, store
-from ..base.ir import calls as calls_of, definitions as definitions_of
+from ..base.ir import Blocks, calls as calls_of, definitions as definitions_of, endless
 from ..lifting import lift
 from ..machine import abi
 from ..machine.semantics import CALLEE_SAVED, FLAGS, GENERAL, IMPORTS
@@ -91,6 +91,7 @@ class Reader(lift.Function):
         self.looking = False  # for feedback, which needs to know what is on top of the stack at an open jump
         self.pointers, self.tails, self.site_of_jump = {}, {}, None  # what pointers() and left_to() found in the IR before
         self.constant = {}  # what constant_calls() did
+        self.endless = set()  # blocks of the loops without an end that loops_without_end() found
         self.sampled = {}  # {what: {block: {case}}} that the output says as it was so for all values tried, see linear.note()
         self.returns = []  # the sites of `ret` with an address that resolve does not know
         self.untried = 0  # hashes that there was no time to try all values for
@@ -154,7 +155,7 @@ class Reader(lift.Function):
             self.declare(f"declare void @{name}(i64, i64, i64) nounwind")
             self.emit(f"call void @{name}({', '.join(f'i64 {a}' for a in (*arguments, v))})")
             return
-        if name == "unexpected_end":  # what follows is `unreachable`
+        if name == "unexpected_end":  # what follows is `unreachable`, and the instruction before is a call that stays
             return
         if not (name in ("call_indirect", "x86_int3") or name.startswith("sub_")):
             return super().call(name, *arguments, keep=keep, site=site, sync=sync)
@@ -211,6 +212,12 @@ class Reader(lift.Function):
             if register not in keep and register != "rax":
                 local, t, _ = self.slot(register)
                 self.emit(f"store {t} {self.opaque(t, 'left_by_call', self.number, lift.REGISTERS.index(register))}, ptr {local}")
+
+    def no_code(self, rva):
+        """Says that the code runs into bytes that are none: without it, LLVM drops all that leads there."""
+        self.declare(f"declare void @{NO_CODE}(i64) nomerge noreturn nounwind")
+        self.emit(f"call void @{NO_CODE}(i64 {rva})")
+        self.emit("unreachable")
 
     def leave_large(self, most):
         """Leaves the pieces with more than that many blocks as calls."""
@@ -396,7 +403,7 @@ class Reader(lift.Function):
         """The lines of all blocks."""
         self.split_calls()
         self.stops, self.failed = set(), []
-        body = []
+        body, again = [], self.endless | endless({leader: self.successors(leader) for leader in self.blocks()})
         for leader in self.blocks():
             self.lines = []
             try:
@@ -407,6 +414,9 @@ class Reader(lift.Function):
             facts, pin = self.resolver.facts.get(leader), []
             if facts is not None and facts.rsp is not None:
                 pin = [f"  %pin_{leader:x} = add i64 %rsp.entry, {facts.rsp}", f"  store i64 %pin_{leader:x}, ptr %slot.rsp"]
+            if leader in again:
+                self.declare(f"declare void @{AGAIN}() nounwind willreturn memory(read, inaccessiblemem: readwrite)")
+                pin.append(f"  call void @{AGAIN}()")
             body += [f"b_{leader:x}:", *pin, *self.lines]
         ends = re.compile(r"^  ret void$")
         return ["  unreachable" if ends.match(l) else l for l in body]
@@ -461,9 +471,10 @@ class Reader(lift.Function):
         """The IR."""
         body, pieces = self.body(), []
         for piece in self.pieces.values():
-            piece.pointers, piece.tails, piece.constant = self.pointers, self.tails, self.constant
+            piece.pointers, piece.tails, piece.constant, piece.endless = self.pointers, self.tails, self.constant, self.endless
             pieces += piece.as_piece()
             self.declared |= piece.declared
+            self.failed += piece.failed
         self.lines = []
         for number, name in enumerate(lift.REGISTERS):
             local, t, _ = self.slot(name)
@@ -587,6 +598,8 @@ class Reader(lift.Function):
 
 
 MORE = "goes_elsewhere_too"  # called with the address of a jump, where it goes to its known targets
+NO_CODE = "no_code"  # called with the address of bytes that are no code, where it would go on with them
+AGAIN = "goes_round"  # called in loops without an end, as one that reads all memory: LLVM drops what such a loop stores, as nothing after it reads that
 RSP = f"@at_entry.i64(i64 {lift.REGISTERS.index('rsp')})"
 
 
@@ -722,7 +735,7 @@ class Read(cli.Result, collections.namedtuple("Read", "reader ir presumed")):
 
     @property
     def why(self):
-        lacks = self.reader.jumps.lacks()
+        lacks = self.reader.jumps.lacks(self.reader.entry)
         return "; ".join(self.reasons([f"code can be missing, as the jumps are not complete: {'; '.join(lacks)}"] * bool(lacks))) or None
 
     def unresolved(self):
@@ -733,7 +746,7 @@ class Read(cli.Result, collections.namedtuple("Read", "reader ir presumed")):
         """What is missing, as sentences. lacks: those about the jumps, if others than in the heading."""
         left, failed = len(calls_of(self.ir, "jump_unresolved")), len(self.reader.failed)
         parts = [f"{left} jumps are not resolved"] * bool(left) + [f"{failed} blocks are not lifted"] * bool(failed)
-        return [*[f"{' and '.join(parts)}: what comes after them is missing"] * bool(parts), *more_targets(self.ir), *(incomplete(self.reader.jumps) if lacks is None else lacks), *self.reader.not_tried()]
+        return [*[f"{' and '.join(parts)}: what comes after them is missing"] * bool(parts), *more_targets(self.ir), *no_code_in_pieces(self.reader, self.ir), *(incomplete(self.reader) if lacks is None else lacks), *self.reader.not_tried()]
 
 
 def read(image, jumps, entry, names, pieces=(), looking=False, largest=None, jobs=1, patience=None, callee_patience=None):
@@ -757,12 +770,13 @@ def read(image, jumps, entry, names, pieces=(), looking=False, largest=None, job
     def make():
         ir, presumed = simplify(reader.for_reading(), entry, Pointers(names), image, reader.sampled)
         for number in range(PASSES):  # again, now that it is known what the computed calls call, and so take
-            known = {**reader.pointers, **pointers(image, ir)}, {**reader.tails, **left_to(image, ir)}, {**reader.constant, **constant_calls(image, ir)}
-            if known == (reader.pointers, reader.tails, reader.constant):
+            known = {**reader.pointers, **pointers(image, ir)}, {**reader.tails, **left_to(image, ir)}, {**reader.constant, **constant_calls(image, ir)}, reader.endless | loops_without_end(ir, entry)
+            if known == (reader.pointers, reader.tails, reader.constant, reader.endless):
                 break
-            reader.pointers, reader.tails, reader.constant = known
+            reader.pointers, reader.tails, reader.constant, reader.endless = known
             with progress.doing(f"with what is known of its calls, for the {number + 2}. time"):
                 ir, presumed = simplify(reader.for_reading(), entry, Pointers(names), image, reader.sampled)
+        ir = re.sub(rf"^.*@{AGAIN}\(.*\n", "", ir, flags=re.M)
         return {"ir": ir, "presumed": presumed, "untried": len(searched.UNTRIED), "names": dict(names.asked), "thunks": reader.names.thunks, "given up": sorted(reader.summaries.given_up),
                 **{what: getattr(reader, what) for what in ("pointers", "tails", "constant", "returns", "sampled", "failed")}}
 
@@ -852,9 +866,16 @@ SHOWN_BY = {
     "tried": "for the values tried of what the address is computed from", "ran": "in the runs that `feedback --ran` got", ELSEWHERE: "in what `read` made of another function that has the same code"}
 
 
-def incomplete(jumps):
+def incomplete(reader):
     """That code can be missing, and why in short, as a sentence, if that is so."""
-    return [f"code can be missing: {', '.join(lacks)}"] if (lacks := jumps.lacks_in_short()) else []
+    return [f"code can be missing: {', '.join(lacks)}"] if (lacks := reader.jumps.lacks_in_short(reader.entry)) else []
+
+
+def no_code_in_pieces(reader, ir):
+    """The ways in the output that run into bytes that are no code, as a sentence, but for those of the function itself, which incomplete() has."""
+    own = {reader.image.behind(block.site) for block in map(reader.resolver.block, reader.jumps_here()) if block.kind == "bad code"}
+    sites = sorted({int(e.args[0]) for e in calls_of(ir, NO_CODE)} - own)
+    return [f"{len(sites)} ways in pieces that it calls run into bytes that are no code ({', '.join(map(hex, sites[:6]))}{', ...' * (len(sites) > 6)})"] if sites else []
 
 
 def more_targets(ir):
@@ -938,7 +959,7 @@ def heading(entry, reader, ir, presumed, text=""):
     """What the output rests on, as comments."""
     blocks = reader.jumps_here()
     out = [f"// The function at {entry:#x} ({len(blocks)} blocks), for reading: not proved to be the same."]
-    out += [f"// {what[0].upper()}{what[1:]}." for what in incomplete(reader.jumps)]
+    out += [f"// {what[0].upper()}{what[1:]}." for what in incomplete(reader)]
     if reader.jumps.of_unknown_origin():
         out.append("// The jumps do not say what they were made from, nor whether they are complete.")
     if reader.jumps.stale is None:
@@ -967,7 +988,7 @@ def heading(entry, reader, ir, presumed, text=""):
         out.append(f"// Not lifted: {', '.join(f'{site:#x} ({why})' for site, why in reader.failed)}.")
     if n := len(calls_of(ir, "jump_unresolved")):
         out.append(f"// {n} jumps are not resolved.")
-    out += [f"// {what[0].upper()}{what[1:]}." for what in [*more_targets(ir), *reader.not_tried()]]
+    out += [f"// {what[0].upper()}{what[1:]}." for what in [*more_targets(ir), *no_code_in_pieces(reader, ir), *reader.not_tried()]]
     return "\n".join(out) + "\n"
 
 
@@ -1034,6 +1055,13 @@ def constant_calls(image, ir):
         elif site.isdecimal():
             out.setdefault(int(site), set()).add(None)
     return {site: next(iter(to)) for site, to in out.items() if len(to) == 1 and to <= (starts or set())}
+
+
+def loops_without_end(ir, entry):
+    """Blocks of the loops that nothing leads out of any more, now that LLVM knows more, but for those that call AGAIN."""
+    blocks = Blocks(locals.split_function(ir, f"sub_{entry:x}")[1])
+    found = endless(blocks.after, [block for block, code in blocks.code.items() if any(e.how == AGAIN for e in code)])
+    return {int(m[1], 16) for block in found if (m := re.match(r"b_([0-9a-f]+)", block))}
 
 
 def left_to(image, ir):

@@ -13,6 +13,7 @@ from deobf.checking import check_read
 from deobf.program import recorded, structs
 from deobf.reading import feedback, locals, pieces, read, show
 from deobf.resolving import analysis
+from deobf.running import trace
 
 
 def checked(p, name, runs=30, printed=False):
@@ -193,6 +194,7 @@ SPECIAL = {
     "xgetbv": "xor ecx, ecx\n xgetbv\n shl rdx, 32\n or rax, rdx\n ret",
     "rdmsr": "mov ecx, 0xC0000082\n rdmsr\n shl rdx, 32\n or rax, rdx\n ret",
     "wbinvd": "mov [rcx], rdx\n wbinvd\n mov eax, 1\n ret",
+    "hlt": "mov [rcx], rdx\n hlt\n mov [rcx + 8], rdx\n mov eax, 1\n ret",
 }
 
 
@@ -243,6 +245,23 @@ def test_a_run_that_ends_in_fastfail(program):
     for printed in (False, True):
         ends, bad = checked(program(function("f", body) + G), "f", printed=printed)
         assert not bad and ends["same"] > 10
+
+
+def test_calls_that_are_missing_in_a_loop_without_an_end(program, monkeypatch):
+    """Of runs that take too long nothing was compared, so a text that returns there was as good as another."""
+    body = "push rbx\n sub rsp, 0x20\n mov rbx, rcx\n2:\n mov rcx, rbx\n call g\n {}\n add rsp, 0x20\n pop rbx\n ret"
+    p, real = program(function("f", body.format("jmp 2b")) + function("once", body.format("nop")) + G), read.read
+    monkeypatch.setattr(trace, "LONGEST", 0.3)
+    ends, bad = checked(p, "f", 2)
+    assert not bad and ends["took too long"] == 2
+
+    def mistaken(image, jumps, rva, *arguments, **options):
+        reader, ir, presumed = real(image, p.file("once"), p.symbols["once"], *arguments, **options)
+        return real(image, jumps, rva, *arguments, **options).reader, ir.replace(f"@sub_{p.symbols['once']:x}(", f"@sub_{rva:x}("), presumed
+
+    monkeypatch.setattr(read, "read", mistaken)
+    ends, bad = checked(p, "f", 2)
+    assert ends["differ"] == 2 and "returned after 1 calls, but the function makes more" in bad[0]
 
 
 SECTIONS = """movsxd rax, dword ptr [rcx + 0x3c]

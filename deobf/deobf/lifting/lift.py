@@ -438,7 +438,7 @@ class Function:
         if block.kind == "jump" or block.kind == "ret" and self.resolver.has_result(leader):
             jump = self.ends.end(leader)
             return jump.targets if jump is not None and jump.status in ("proven", "settled", "returns", "partial") else []
-        if block.kind == "chunk":
+        if block.kind in ("chunk", "loop"):
             return list(block.next)
         return []
 
@@ -923,9 +923,8 @@ class Function:
         """The IR of one block, up to and including its terminator."""
         block = self.resolver.block(leader)
         machine = Segment(self.image)
-        if not block.insns:  # no code, of a jump that resolve found a target too many of
-            self.call("unexpected_end")
-            self.emit("unreachable")
+        if not block.insns:  # of a jump that resolve found a target too many of
+            self.no_code(leader)
             return
         last = block.insns[-1]
         if self.frame is not None:
@@ -1164,12 +1163,23 @@ class Function:
             machine.step(last)
             self.segment(machine)
             self.emit(f"br label %b_{block.next[0]:x}")
+        elif block.kind == "loop":
+            self.segment(machine)
+            self.emit(f"br label %b_{block.next[0]:x}")
         elif block.kind == "too long":  # no end: what is behind it is not known
             raise LiftError(f"goes on after {len(block.insns)} instructions")
-        else:
+        elif block.kind == "bad code":
+            self.segment(machine)
+            self.no_code(self.image.behind(last.rva))
+        else:  # the last instruction does not come back
             self.segment(machine)
             self.call("unexpected_end")
             self.emit("unreachable")
+
+    def no_code(self, rva):
+        """The end of a block that runs into bytes at rva that are no code."""
+        self.call("unexpected_end")
+        self.emit("unreachable")
 
     def compare_targets(self, target, targets, site, status):
         """Goes to the one of the targets that an address is, and where it is none of them, there,

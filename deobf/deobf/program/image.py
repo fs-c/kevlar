@@ -311,6 +311,12 @@ class Image:
             self.cache[rva] = raw and Insn(rva, raw[1], self.data[rva : rva + raw[1]], sys.intern(ALSO.get(raw[2]) or IGNORED.sub("", raw[2])), raw[3], self)
         return self.cache[rva]
 
+    def behind(self, rva):
+        """Where the code goes on after an instruction that is no computed jump; there, where it is none."""
+        if not self.is_code(rva) or (insn := self.insn(rva)) is None:
+            return rva
+        return direct_target(insn) if insn.mnemonic == "jmp" else rva + insn.size
+
     def can_end(self, rva, kind):
         """Whether what is at rva can end a block of a kind that the Resolver has. Of those that end in no jump, call or ret it says yes."""
         if kind not in ("branch", "jump", "chunk", "ret"):

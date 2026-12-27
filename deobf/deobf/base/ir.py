@@ -332,6 +332,33 @@ def inserted(lines, starts, ends={}):
     return out
 
 
+def endless(after, but=()):
+    """Blocks of which each loop that nothing leads out of has one, given {block: those that it goes to}. but: blocks that are in no loop that counts."""
+    before = collections.defaultdict(list)
+    for block, ways in after.items():
+        for to in ways:
+            before[to].append(block)
+    ends, stack = set(), [block for block, ways in after.items() if not ways]
+    while stack:
+        if (block := stack.pop()) not in ends:
+            ends.add(block)
+            stack += before[block]
+    out, seen = set(), ends | set(but)
+    for start in after:
+        way = {} if start in seen else {start: iter(after[start])}  # where the search is, in order
+        seen.add(start)
+        while way:
+            block, ways = next(reversed(way.items()))
+            if (to := next(ways, None)) is None:
+                del way[block]
+            elif to in way:
+                out.add(to)
+            elif to not in seen:
+                seen.add(to)
+                way[to] = iter(after[to])
+    return out
+
+
 class Blocks:
     """The blocks of a function: where they are and where they lead to."""
 

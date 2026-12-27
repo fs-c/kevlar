@@ -33,6 +33,7 @@ UNNAMED = {"Parameter1", "Parameter2", "Parameter3", "Parameter4", "String", "St
 SEVERAL = {"cpuid": ("eax", "ebx", "ecx", "edx"), "rdtscp": ("tsc", "aux"), "vmread": ("value", "status")}  # instructions with more than one result
 SELF = ".self"  # after the name of a function that calls itself: LLVM has no other of its name
 ATOM = 12  # what binds tightest
+NOTES = {"goes_elsewhere_too": "  // to code that is not known, and missing here", "no_code": "  // the code goes on with these bytes, which are none"}  # behind a call of these
 
 WRITTEN = (*BINARY, *CASTS, "icmp", "select", "phi", "freeze", "load", "store", "getelementptr", "ptrtoint", "inttoptr", "bitcast", "call", "extractvalue", "alloca")
 
@@ -1213,7 +1214,7 @@ class Printer:
                     out.append(f"{key + ' = ' if key.startswith('%') else ''}{op.text};  // not understood")
             elif op.op == "call" and not (key.startswith("%") and self.users[key]):
                 if self.strict or op.how != "touches_locals":  # which the heading counts
-                    out.append(self.called(op) + ";" + "  // to code that is not known, and missing here" * (op.how == "goes_elsewhere_too"))
+                    out.append(self.called(op) + ";" + NOTES.get(op.how, ""))
             else:
                 text = self.expression(key)[0] if op.op != "call" else self.called(op)
                 out.append(f"{self.declared(key) if len(self.members[self.one[key]]) == 1 else self.variable(key)} = {text};")
@@ -1396,7 +1397,7 @@ class Printer:
             return [*lines, "}"], everyone
         if end.op == "ret" and end.args:
             return [*lines, "return;" if end.args[0] in ("poison", "undef") else f"return {self.text(end.args[0], t=end.type)};"], True
-        if lines and lines[-1].startswith("__fastfail("):
+        if lines and lines[-1].startswith(("__fastfail(", "no_code(")):
             return lines, True
         return ([*lines, "return;"] if end.op == "ret" else [*lines, "unreachable;"]), True
 

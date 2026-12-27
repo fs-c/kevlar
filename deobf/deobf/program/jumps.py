@@ -58,6 +58,8 @@ DONE = ("proven", "settled", "call", "import", "pointer")
 BASES = ("proven", "lifted", "presumed", "read", "tried", "ran")  # see above
 CHECKED = BASES[3:]  # those that lift checks where it uses a result
 LATE = "out of time"  # the status of a jump or call that there was no time to look at
+NOWHERE = {"bad code": "run into bytes that are no code", "too long": "are too long to follow"}  # {kind of a block that the code goes on after, but it is not known how: what it does}
+CUT = "cut short"  # the kind of a block that a version before took to end at a hlt, or where a loop of direct jumps begins again
 
 Jump = collections.namedtuple("Jump", "targets status")
 Settled = collections.namedtuple("Settled", "targets basis")
@@ -248,7 +250,12 @@ class JumpsFile:
             raise ValueError(f"{path} is of another program than {program.path}: of {of['name']} with the SHA-256 {of['sha256']}")
         if not out.made and program is not None and (other := [block for block in out.blocks.values() if not program.can_end(block.site, block.kind)]):
             raise ValueError(f"{path} is of another program than {program.path}, which has other code at the end of {len(other)} of its {len(out.blocks)} blocks, such as at {other[0].site:#x}")
+        for leader, block in out.blocks.items():
+            if not block.next and (block.kind == "loop" or block.kind == "stop" and program is not None and (insn := program.insn(block.site)) is not None and insn.mnemonic == "hlt"):
+                out.blocks[leader] = block._replace(kind=CUT)
         doubts = ["does not say what it was made from, nor whether it is complete"] * (not out.made)
+        if cut := sum(block.kind == CUT for block in out.blocks.values()):
+            doubts.append(f"ends {cut} blocks at a hlt or in a loop of jumps, where the code goes on: `resolve --from` follows it")
         if out.stale is None:
             doubts.append("can have proofs that do not hold any more: `resolve --from` looks at them again")
         if out.unplaced:
@@ -271,19 +278,27 @@ class JumpsFile:
             entries = " ".join(map(hex, sorted(self.entries)[:8])) + (" ..." if len(self.entries) > 8 else "")
             raise ValueError(f"{self.path} has no code at {' '.join(map(hex, missing))}: it is of what is reached from {entries}")
 
-    def lacks(self):
-        """Why code can be missing in the file: a sentence for each reason."""
+    def nowhere(self, rva=None):
+        """[(what they do, the blocks)] for each kind of NOWHERE that a function has, or all of the file."""
+        blocks = sorted(self.blocks if rva is None else self.ways(rva))
+        return [(what, found) for kind, what in NOWHERE.items() if (found := [leader for leader in blocks if self.blocks[leader].kind == kind])]
+
+    def said_of_nowhere(self, rva):
+        return [f"{len(found)} blocks {what} ({', '.join(map(hex, found[:6]))}{', ...' * (len(found) > 6)})" for what, found in self.nowhere(rva)]
+
+    def lacks(self, rva=None):
+        """Why code can be missing in the file, or of the function at rva: a sentence for each reason."""
         (late, missing), out = self.not_looked_at(), [f"{command} stopped: {why}" for command, why in self.stopped.items()]
         out += [f"looking at {entry:#x} failed: {why}" for entry, why in sorted(self.failed.items())]
         if late or missing:
             out.append(f"{late} jumps and calls, and {missing} places that others go to, were not looked at")
-        return out
+        return out + self.said_of_nowhere(rva)
 
-    def lacks_in_short(self):
+    def lacks_in_short(self, rva):
         """The same for who only wants to read the function."""
         stopped, unseen = list(self.stopped), sum(self.not_looked_at()) + len(self.failed)
         names = " and ".join(filter(None, [", ".join(stopped[:-1]), *stopped[-1:]]))
-        return [f"{names} {'was' if len(stopped) == 1 else 'were'} stopped"] * bool(stopped) + [f"{unseen} places were not looked at"] * bool(unseen)
+        return [f"{names} {'was' if len(stopped) == 1 else 'were'} stopped"] * bool(stopped) + [f"{unseen} places were not looked at"] * bool(unseen) + self.said_of_nowhere(rva)
 
     @property
     def stopped(self):
@@ -422,8 +437,8 @@ class JumpsFile:
 
     def not_looked_at(self):
         """(jumps and calls whose targets were not looked for, known blocks that were not looked at), as many as there are."""
-        ends = Ends(self, {})
-        return sum(jump.status == LATE for jump in self.results.values()), len({to for leader in self.blocks for to in ends.successors(leader)} - self.blocks.keys())
+        ends, cut = Ends(self, {}), sum(block.kind == CUT for block in self.blocks.values())
+        return sum(jump.status == LATE for jump in self.results.values()), len({to for leader in self.blocks for to in ends.successors(leader)} - self.blocks.keys()) + cut
 
     # What is known by the address of the instruction, for all blocks that end with it.
 

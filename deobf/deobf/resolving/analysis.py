@@ -6,7 +6,7 @@ from pathlib import Path
 
 from ..base import stopping, store
 from ..machine.semantics import Facts
-from ..program.jumps import VERSION, JumpsFile, is_made, sha256, write
+from ..program.jumps import CUT, VERSION, JumpsFile, is_made, sha256, write
 from .resolver import Block, Resolver
 
 
@@ -79,6 +79,9 @@ def resolver_of(image, file, timeout=500):
             resolver.add(leader, target)
     resolver.partial = {point[0]: targets for point, (targets, status) in resolver.results.items() if status == "partial"}
     resolver.queue.clear()
+    for leader in [leader for leader, block in file.blocks.items() if block.kind == CUT]:
+        del resolver.blocks[leader]
+        resolver.queue.append(leader)
     return resolver
 
 

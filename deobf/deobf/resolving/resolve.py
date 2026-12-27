@@ -74,11 +74,10 @@ class Resolved(cli.Result, collections.namedtuple("Resolved", "file resolver")):
     @property
     def why(self):
         file, stopped = self.file, self.resolver.why_stopped()
-        blocks = collections.Counter(block.kind for block in file.blocks.values())
         left = sum(jump.status not in (*DONE, "returns") for jump in [*file.jumps().values(), *file.indirect_calls.values()])
         return "; ".join([
             *[stopped] * bool(stopped), *[f"{left} jumps and calls are left open"] * bool(left), *[f"{len(file.failed)} entries failed"] * bool(file.failed),
-            *[f"{blocks[kind]} blocks {what}" for kind, what in (("bad code", "run into bytes that are no code"), ("too long", "are too long to follow")) if blocks[kind]]]) or None
+            *[f"{len(found)} blocks {what}" for what, found in file.nowhere()]]) or None
 
 
 def resolve(image, entries=(), start=None, *, calls=False, apart=False, exact=False, conditions=False, presume=False, presume_multi=False, timeout=500,

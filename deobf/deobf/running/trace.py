@@ -47,7 +47,7 @@ BACK = 0x5A5A5A5A0000  # where a function returns to
 STEPS, LONGEST = 200_000, 3  # blocks and seconds of processor time of one run
 VOLATILE = [r for r in GENERAL if r not in CALLEE_SAVED]
 REGISTER = {name: getattr(ux, f"UC_X86_REG_{name.upper()}") for name in GENERAL + ["rsp"] + XMM}
-SKIPPED = {"xsetbv", "clac", "stac", "wbinvd", "invd"}  # instructions that do nothing which a run would show, and that Unicorn may not run
+SKIPPED = {"xsetbv", "clac", "stac", "wbinvd", "invd", "hlt"}  # instructions that do nothing which a run would show, and that Unicorn may not run
 OUTSIDE = "outside"  # of the image
 
 
@@ -124,6 +124,7 @@ class Known:
         self.jumps, self.one_way = {**jumps.jumps(), **jumps.indirect_calls}, jumps.one_way()
         self.chunks = {block.site for block in jumps.blocks.values() if block.kind == "chunk"}  # calls that are followed as part of the function
         self.sites = {block.site for block in jumps.blocks.values()}
+        self.no_code = {image.behind(block.site) for block in jumps.blocks.values() if block.kind == "bad code"}  # bytes that the code runs into
         self.tailcalls = {jumps.blocks[leader].site: back for leader, (_, back) in jumps.tailcalls.items()}
         self.special = {}  # address: instruction to stop at, as Run.at_special needs it
         self.ends = {}  # (address, size) of a block of Unicorn: its last instruction
@@ -134,6 +135,7 @@ class Known:
         self.one_way.update(other.one_way)
         self.chunks |= other.chunks
         self.sites |= other.sites
+        self.no_code |= other.no_code
         self.tailcalls.update(other.tailcalls)
 
     def last(self, block):

@@ -29,8 +29,8 @@ few calls. --places prints the options for such a run.
 A run says nothing where the function's own code faults or takes too long, and only what the calls get
 that come before it where it goes on past a jump that resolve left open. Tests of hashes that read presumes to fail do fail for random values,
 so this does not check them. Prints what differs, and how many runs compared. Exits with 1 if something does, with 3 if
-runs came to a jump that is open, if it is not known where a variable ends, or if nothing of one of the functions was
-compared, and with 4 if nothing was of any.
+runs came to a jump that is open, if the code runs into bytes that are none, if it is not known where a variable ends, or if
+nothing of one of the functions was compared, and with 4 if nothing was of any.
 """
 
 import bisect
@@ -77,7 +77,7 @@ FILLED = locals.FRAME + PAGE  # bytes of an unwritten frame that are the same in
 PASSED = tuple(getattr(ux, f"UC_X86_REG_{r}") for r in ("RDI", "RSI", "RDX", "RCX", "R8", "R9"))
 ARGUMENTS = ("rcx", "rdx", "r8", "r9")
 UNKNOWN = "went where resolve does not know of"  # how the function's own run ends at a jump that is open
-STOPS = ("jump_unresolved", "unexpected_target", "lift_failed")  # it is not known what comes then
+STOPS = ("jump_unresolved", "unexpected_target", "lift_failed", reading.NO_CODE)  # it is not known what comes then
 TRAPS = {"__debugbreak": "int3", "__fastfail": "int", **{f"x86_{name}": name for name in ("int", "int1", "ud2")}}  # a run ends there
 QUIET = ("touches_locals", "goes_elsewhere_too", "x86_df", *(f"x86_{name}" for name in trace.SKIPPED))  # nothing to see in a run
 HELPERS = tuple(f"x86_{name}" for name in segment.HELPERS)  # instructions with made-up results, which check_lift.RUNTIME gives
@@ -376,7 +376,7 @@ class Original(trace.Run):
             except UcError as error:
                 rip = self.uc.reg_read(ux.UC_X86_REG_RIP)
                 if self.end is None and self.resume is None and 0 <= rip - self.image.base < len(self.image.data):
-                    self.end = "returned" if self.is_returning(rip - self.image.base) else f"faulted: {error}"
+                    self.end = UNKNOWN if rip - self.image.base in self.known.no_code else "returned" if self.is_returning(rip - self.image.base) else f"faulted: {error}"
                 elif self.end is None and self.resume is None:
                     address = self.finish(rip)
             if self.resume is not None:
@@ -458,6 +458,9 @@ class Original(trace.Run):
         return (struct.unpack("<Q", self.uc.mem_read(rsp, 8))[0] - self.image.base, rsp + 8) == self.pieces[-1][1:]
 
     def went(self, insn, rva):
+        if not self.inside and rva in self.known.no_code:
+            self.stop(UNKNOWN)
+            return
         if not self.inside and insn is not None and self.in_piece(insn, rva):
             return
         if insn.rva in self.callees.reader.tails and insn.mnemonic == "jmp" and not self.inside:
@@ -843,6 +846,10 @@ def compared(image, jumps, entry, runs, seed, directory, printed=False, names=No
         if new := want.came - came:
             came |= new
             good.append((state, memory_seed, first.fixed, world, len(want.calls), len(new)))
+        if want.end == "took too long" and got.end not in (None, "took too long", *STOPS) and len(want.calls) > len(got.calls):
+            ends["differ"] += 1
+            bad.append(f"run {number}: {got.end} after {len(got.calls)} calls, but the function makes more")
+            continue
         if want.end not in ("returned", "left", UNKNOWN):
             ends[want.end.split(":")[0]] += 1
             continue
@@ -944,5 +951,5 @@ def main(argv=None):
     if nothing and not compared:
         print(without, file=sys.stderr)
     why = [workers.missing(results, "functions"), total["left open"] and f"{total['left open']} runs came to what is left open", nothing and compared and without,
-           unsure and f"it is not known where locals end in {' '.join(unsure)}"]
+           unsure and f"it is not known where locals end in {' '.join(unsure)}", *(f"in {entry:#x}, {what}" for entry in entries for what in jumps.said_of_nowhere(entry))]
     return cli.finished("; ".join(filter(None, why)), differs=total["differ"], compared=compared)

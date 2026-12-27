@@ -180,12 +180,12 @@ class Resolver:
             elif insn.mnemonic == "ret":
                 kind = "ret"
                 break
-            elif insn.mnemonic in ("int3", "ud2", "hlt", "iretq"):
+            elif insn.mnemonic in ("int3", "ud2", "iretq"):  # not hlt, which goes on after an interrupt
                 kind = "stop"
                 break
         else:
             if rva in seen:
-                kind = "loop"
+                kind, successors = "loop", (rva,)
             elif self.image.is_code(rva):
                 kind = "too long"
         result = Block(insns, kind, insns[-1].rva if insns else leader, successors)
@@ -1338,7 +1338,7 @@ class Resolver:
             return [self.tailcalls[leader][1]]
         if block.kind in ("jump", "ret"):
             return self.results.get((leader, len(self.block(leader).insns) - 1), ([], None))[0]
-        if block.kind == "chunk":
+        if block.kind in ("chunk", "loop"):
             return list(block.next)
         return []
 
