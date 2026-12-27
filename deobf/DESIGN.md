@@ -45,7 +45,7 @@ A command is a module with the same name. The steps from a program to a text are
 | Reading: arithmetic | `linear`, `refuted`, `mixed`, `proved`, `adders`, `loops`, `constants` |
 | Reading: hashes, conditions and calls | `hashed`, `searched`, `junk`, `sets`, `tables`, `merged`, `calls` |
 | Reading: the text | `show`, `kinds`, `shared`, `guesses` |
-| Checks | `check_jumps`, `check_lift`, `check_frame`, `check_read`, `compiled`, `wishes` |
+| Checks | `check_jumps`, `check_lift`, `check_frame`, `check_read`, `compiled`, `wishes`, `stack_use` |
 | What all commands use | `cli`, `stopping`, `progress`, `workers`, `store` |
 
 `native/` has what is in C and C++: `termination.c` for the [limits](#limits-of-time), and two passes for LLVM,
