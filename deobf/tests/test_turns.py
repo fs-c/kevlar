@@ -86,6 +86,20 @@ def test_a_file_that_cannot_be_written_is_not_taken():
     assert best.file == (1,) and written == [(1,)] and best.known == (1,) and [*failed] == ["second"] and first.had == [None] and second.had == [(1,)]
 
 
+def test_one_that_failed_after_it_found_something_goes_on_from_that():
+    had = []
+
+    def step(best, again):
+        had.append(best.file)
+        if len(had) == 1:
+            best.take(File((1,)))
+            raise KeyError("x")
+        return "looked", None
+
+    file, _, said, failed = run(step)
+    assert file == (1,) and had == [None, (1,)] and not failed and [what for _, what, *_ in said] == ["failed: KeyError: 'x'", "looked"]
+
+
 def test_a_file_in_which_less_is_known_is_not_taken():
     """As that of a step which was stopped before it had looked at all again."""
     file, written, said, _ = run(finds((5, 5), (6, 0)), finds((5, 4)))

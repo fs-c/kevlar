@@ -1,6 +1,7 @@
 """The commands go and status: of the order of the steps, see test_turns.py."""
 
 import json
+import multiprocessing
 import os
 import re
 import signal
@@ -104,8 +105,29 @@ def test_a_return_that_is_open_counts(program, capsys):
     code, found, out = goes(p)
     one, site = found[hex(p.symbols["f"])], hex(p.symbols["site"])
     assert code == cli.INCOMPLETE and one["open"] == {site: "a return into the function"} and "1 jumps are not resolved" in one["why"][0]
+    assert one["checks"]["text"]["compared"] and re.fullmatch(r"\d+ runs came to what is left open", one["why"][1])
     assert f"  code     4 blocks in use, 1 jumps open\n           {site}: a return into the function\n" in capsys.readouterr().out
     assert f"# open: {site}\n" in (out / folder.RECORD).read_text(encoding="utf-8")
+
+
+def test_a_run_that_went_elsewhere_is_a_difference(program, capsys):
+    """Though the text does the same as the code in all runs of it."""
+    p = program(function("f", "lea rax, [rip + one]\nsite: jmp rax\none: mov eax, 1\n ret\ntwo: mov eax, 2\n ret"))
+    recording(p, p.directory / "run", ["f", "two"])
+    code, found, _ = goes(p, "--run", p.directory / "run")
+    one = found[hex(p.symbols["f"])]
+    assert code == cli.DIFFERS and one["state"] == "differs" and one["checks"]["runs"] == {str(p.directory / "run"): {"compared": 1, "differ": 1}} and not one["checks"]["text"]["differ"]
+    assert "deobf check-jumps" in one["next"][0] and "1 jumps, 1 differ" in capsys.readouterr().out
+
+
+def test_an_open_jump_that_is_not_in_the_text(program, monkeypatch):
+    """Where nothing is missing in the text, code can still be."""
+    p = program(function("f", OPEN))
+    monkeypatch.setattr(read.Read, "reasons", lambda *_: [])
+    monkeypatch.setattr(read.Read, "unresolved", lambda *_: [])
+    code, found, _ = goes(p)
+    one = found[hex(p.symbols["f"])]
+    assert code == cli.INCOMPLETE and one["state"] == "incomplete" and one["why"][0] == "1 jumps are open, but nothing in the text leads there"
 
 
 def test_a_run_that_says_nothing_of_jumps_is_told(program, capsys):
@@ -174,6 +196,10 @@ def test_a_text_that_fails_after_ctrl_c(program, monkeypatch, capfd):
         assert one["why"] == ["read failed, by a mistake in deobf: KeyError: 'x'", "Ctrl-C ended it", f"there is no text of what is known now{earlier}"]
         assert all(f"\n  {why}\n" in said.out for why in one["why"])
         (out / f"{f}.c").write_text("// before", encoding="utf-8")
+    monkeypatch.setattr(read, "written", fails)
+    code, found, _ = goes(p)  # nor is there anything that check-read could check
+    assert code == cli.INTERNAL and capfd.readouterr().err.count("Traceback") == 1
+    assert found[f]["why"] == ["read failed, by a mistake in deobf: KeyError: 'x'", f"there is no text of what is known now: {f}.c is from an earlier call"] and not found[f]["checks"]["text"]
 
 
 @pytest.mark.parametrize("module, name", [(resolve, "resolve"), (feedback, "go_on"), (points, "presume"), (likely, "check"), (read, "written"), (check_read, "check")])
@@ -217,6 +243,10 @@ def test_the_budget_ends_it_with_a_text(program, monkeypatch, clock):
     monkeypatch.setattr(trace, "start", late)
     one = goes(p)[1][hex(p.symbols["f"])]
     assert one["checks"]["text"]["runs"] == 5 and one["why"] == ["the budget is used up"], one
+    monkeypatch.setattr(points, "presume", real)
+    starts.clear()
+    code, found, _ = goes(p)  # and if it only ends these
+    assert code == cli.INCOMPLETE and found[hex(p.symbols["f"])]["why"] == ["the budget is used up"]
 
 
 def test_a_text_that_cannot_be_checked(program, capsys):
@@ -283,7 +313,10 @@ def test_state_of_another_program_is_not_used(program, monkeypatch, capsys, tmp_
     said = capsys.readouterr().out
     assert "goes on" not in said and said.count(f"{folder.OUT}/program.dll is of another program of that name, or of this one before it changed: this goes to {folder.OUT}/program.dll-2\n") == 1
     assert entry.main(["go", "--out", str(folder.OUT / "program.dll"), str(other.path), f]) == cli.BAD_INPUT and "is for another program.dll" in capsys.readouterr().err
-    # A file of jumps from elsewhere.
+    # A file of jumps from elsewhere, or of another function.
+    out, g = folder.OUT / "program.dll-2", hex(other.symbols["f"] + 5)  # its ret
+    assert entry.main(["resolve", "-o", str(out / f"{f}.json"), str(other.path), g]) == cli.DONE and capsys.readouterr()
+    assert entry.main(["go", str(other.path), f]) == cli.DONE and f"starts anew, as {out}/{f}.json" in capsys.readouterr().out
     (folder.OUT / "program.dll-2" / f"{f}.json").write_bytes((folder.OUT / "program.dll" / f"{f}.json").read_bytes())
     assert entry.main(["go", str(other.path), f]) == cli.DONE
     assert "starts anew, as " in (said := capsys.readouterr().out) and "is of another program" in said
@@ -418,16 +451,51 @@ def test_two_calls_at_a_time_do_not_mix_their_files(program, monkeypatch, capsys
 
     def meets(image, file, **options):
         if not met:  # another call, while this one is at f
-            met.append(True)
+            met.append(json.loads((p.directory / "out" / folder.SUMMARY).read_text(encoding="utf-8"))["functions"][f])
             met.append(subprocess.run([sys.executable, "-m", "deobf", "go", "--out", str(p.directory / "out"), str(p.path), f, g], env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}, capture_output=True, text=True))
         return real(image, file, **options)
 
     monkeypatch.setattr(points, "presume", meets)
     code, found, out = goes(p)
-    _, other = met
+    at_work, other = met
+    assert at_work["state"] == folder.RUNNING and at_work["process"] == os.getpid()  # which status needs, to say of a killed one that it was
     assert other.returncode == cli.INCOMPLETE and f"\n{f} is left out\n  process {os.getpid()} works on it, and writes the same files\n" in other.stdout, (other.stdout, other.stderr)
     assert f"\n{g} is complete\n" in other.stdout and f"{f} resolve" not in other.stdout and "incomplete: 1 of 2 functions" in other.stderr
     assert code == cli.DONE and {rva: one["state"] for rva, one in found.items()} == {f: "complete", g: "complete"} and goes(p)[0] == cli.DONE
+
+
+def test_a_place_that_is_given_twice(program, capsys):
+    p = program(function("f", CLOSED))
+    code, found, _ = goes(p, "--jobs", "2", names=["f", "f"])
+    assert code == cli.DONE and len(found) == 1 and capsys.readouterr().out.count(" is complete\n") == 1
+
+
+def test_two_functions_that_end_at_a_time_are_both_kept(program):
+    """Each reads summary.json, and writes all of it."""
+    p, fork = program(function("f", CLOSED)), multiprocessing.get_context("fork")
+    where, begun = folder.Folder(p.image, [], p.directory / "out"), fork.Event()
+
+    def other():
+        begun.wait()
+        with where.functions() as functions:
+            functions["0x2"] = {"state": "complete"}
+
+    process = fork.Process(target=other)
+    process.start()  # not below, where it would get the lock with the file
+    with where.functions() as functions:
+        begun.set()
+        process.join(0.5)  # it would have written by then, if it did not wait
+        functions["0x1"] = {"state": "complete"}
+    process.join()
+    assert folder.summary_of(where.path)["functions"].keys() == {"0x1", "0x2"} and not process.exitcode
+
+
+def test_kevlar_is_no_longer_asked_for_what_is_known(program):
+    p = program(function("f", CLOSED))
+    where = folder.Folder(p.image, [], p.directory / "out")
+    for still_open in {"0x5": "why"}, {}:
+        where.ask_for({"0x1": {"open": still_open}, "0x2": {}}, "program.dll")
+        assert (where.path / folder.RECORD).exists() == bool(still_open)
 
 
 def test_it_needs_its_tools_before_it_begins(program, monkeypatch, capsys):
