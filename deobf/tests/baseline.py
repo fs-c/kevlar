@@ -69,9 +69,14 @@ def run(code, limit, *arguments, apart=False):
     return done.returncode, done.stdout or done.stderr or "", time.time() - started
 
 
+def source(code, module):
+    """The file of a module of deobf in that version of it, or None: some have them in packages."""
+    return next((code / "deobf").rglob(f"{module}.py"), None)
+
+
 def look_at(code, path, rva, limit, lift_jobs, reads=False):
     """What deobf finds in one function."""
-    parallel = ["--jobs", lift_jobs] if lift_jobs > 1 and '"--jobs"' in (code / "deobf/check_lift.py").read_text(encoding="utf-8") else []
+    parallel = ["--jobs", lift_jobs] if lift_jobs > 1 and '"--jobs"' in source(code, "check_lift").read_text(encoding="utf-8") else []
     with tempfile.TemporaryDirectory() as directory:
         out = Path(directory) / "jumps.json"
         status, text, seconds = run(code, limit, "resolve", "--quiet", "--json", out, path, rva)
@@ -80,8 +85,8 @@ def look_at(code, path, rva, limit, lift_jobs, reads=False):
         found = json.loads(out.read_text(encoding="utf-8"))
         sites = {s: [j["status"], sorted(j["targets"])] for kind in ("jumps", "indirect_calls") for s, j in found[kind].items()}
         status, text, lift_seconds = run(code, limit, "check-lift", "--trials", "4", *parallel, path, out, rva)
-        traced = trace(code, path, out, rva, Path(directory) / "run.json") if (code / "deobf/trace.py").exists() else None
-        read = check_read(code, path, out, rva) if reads and (code / "deobf/check_read.py").exists() else None
+        traced = trace(code, path, out, rva, Path(directory) / "run.json") if source(code, "trace") else None
+        read = check_read(code, path, out, rva) if reads and source(code, "check_read") else None
     # A unit that differs after reading an undefined flag is not a mistake (see check_lift.py).
     differ = [m.group(1) for m in re.finditer(r"^([tc]_[0-9a-f]+) \((?!.*\[reads undefined)", text, re.M)]
     checked = re.search(r"(\d+) checked in", text)
