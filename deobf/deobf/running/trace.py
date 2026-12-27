@@ -376,7 +376,7 @@ def main(argv=None):
     parser.add_argument("program", **cli.PROGRAM)
     parser.add_argument("jumps", **cli.JUMPS)
     parser.add_argument("rvas", **cli.RVAS)
-    parser.add_argument("--runs", type=int, default=200, help="of each function (200)")
+    parser.add_argument("--runs", type=cli.count, default=200, help="of each function (200)")
     parser.add_argument("--seconds", **cli.limit("of processor time, after which no run of a function starts any more", default=30))
     parser.add_argument("--seed", **cli.SEED)
     parser.add_argument("--jobs", **cli.JOBS)

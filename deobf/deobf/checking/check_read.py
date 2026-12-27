@@ -916,7 +916,7 @@ def main(argv=None):
     parser.add_argument("program", **cli.PROGRAM)
     parser.add_argument("jumps", **cli.JUMPS)
     parser.add_argument("rvas", **cli.RVAS)
-    parser.add_argument("--runs", type=int, default=100, help="of each function (100)")
+    parser.add_argument("--runs", type=cli.count, default=100, help="of each function (100)")
     parser.add_argument("--seed", **cli.SEED)
     parser.add_argument("--jobs", **cli.JOBS)
     parser.add_argument("--printed", action="store_true", help="compile the code that read prints, instead of its IR")

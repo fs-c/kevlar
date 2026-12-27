@@ -523,6 +523,10 @@ def test_the_same_argument_is_read_the_same(program, capsys):
         with pytest.raises(SystemExit) as ended:
             points.main([*wrong, str(p.path), str(out)])
         assert ended.value.code == cli.BAD_INPUT and said in capsys.readouterr().err
+    for command, runs in (check_read, "0"), (check_read, "-3"), (trace, "0"):  # trace ended with 0 then
+        with pytest.raises(SystemExit) as ended:
+            command.main(["--runs", runs, str(p.path), str(out), rva])
+        assert ended.value.code == cli.BAD_INPUT and f"{runs} is less than 1" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("command", ["resolve", "points", "likely", "feedback", "trace", "frame-claims", "check-jumps", "lift", "read", "lift --trusted", "read --assumed"])
