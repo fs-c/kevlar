@@ -52,7 +52,8 @@ class Pool:
         for connection in (*self.busy, *self.idle):
             connection.close()
         for process in processes:
-            process.join()
+            while process.is_alive():
+                process.join(stopping.ASK_EVERY)
 
     def start(self, key, item):
         """Has function(*shared, item) done, now or once one of the processes is free."""
@@ -80,8 +81,12 @@ class Pool:
 
     def done(self):
         """[(key, what result() takes)] of what was done since the last time, once there is something."""
-        out = []
-        for connection in wait(self.busy):
+        out, ready = [], []
+        # Python looks at signals before and after it waits, but not at one that comes right before it does. So it never waits for long, or
+        # the processes would go on until one of them is done.
+        while self.busy and not ready:
+            ready = wait(self.busy, stopping.ASK_EVERY)
+        for connection in ready:
             process, key = self.busy.pop(connection)
             try:
                 found = connection.recv()

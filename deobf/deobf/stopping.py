@@ -24,7 +24,7 @@ import time
 
 SIGNALS = {signal.SIGINT: "Ctrl-C", signal.SIGTERM: "SIGTERM"}
 AT_ONCE = 0.2  # seconds in which a second signal is taken for the first one: `timeout` sends one to its command, and one to all in its group
-ASK_EVERY = 0.2  # seconds, while another program runs
+ASK_EVERY = 0.2  # seconds, while another program or a fork runs
 DIES_WITH_PARENT = 1  # PR_SET_PDEATHSIG
 ASKED = mmap.mmap(-1, 1)  # the number of the signal, in memory that forks share
 OVER = -1  # in place of that, for a time of within()

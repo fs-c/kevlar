@@ -8,6 +8,7 @@ import signal
 import subprocess
 import sys
 import textwrap
+import threading
 import time
 import types
 
@@ -233,6 +234,24 @@ def test_no_fork_is_left_when_the_process_ends_at_once(number):
         assert ran.poll() is None and not gone(pids[0], 0.1)
     os.kill(ran.pid, number)
     assert ran.wait(timeout=20) == -number and all(map(gone, pids))
+
+
+def until_asked(_):
+    until = time.monotonic() + 10
+    while not stopping.asked() and time.monotonic() < until:
+        time.sleep(0.01)
+
+
+@pytest.mark.parametrize("ends", [lambda pool: pool.done(), lambda pool: None], ids=["result", "end"])
+def test_a_signal_is_heard_while_the_process_waits_for_forks(ends):
+    """One that came right before it began to wait was not, until a fork was done. One that another thread gets does not end the waiting either."""
+    began = time.monotonic()
+    with stopping.heard():
+        threading.Timer(0.5, lambda: signal.pthread_kill(threading.get_ident(), signal.SIGINT)).start()
+        with workers.pool(1, until_asked, ()) as pool:
+            pool.start(0, None)
+            ends(pool)
+        assert stopping.asked() == signal.SIGINT and time.monotonic() - began < 8
 
 
 def test_two_signals_at_a_time_are_one():
