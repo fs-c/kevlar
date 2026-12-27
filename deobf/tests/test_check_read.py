@@ -310,6 +310,26 @@ def test_a_result_of_one_byte(program):
     assert not bad and ends["same"] == 30
 
 
+@pytest.mark.parametrize("body, lost", [
+    ("cmp ecx, 7\n je 1f\n lea eax, [rcx + rcx*4]\n cmp eax, 0x1234567\n je 1f\n xor eax, eax\n ret\n1: mov eax, 1\n ret", 0x66A0A77B),
+    ("mov eax, [rcx]\n cmp eax, 7\n je 1f\n mov r8d, 0x4711\n cmp eax, r8d\n je 1f\n xor eax, eax\n ret\n1: mov eax, 1\n ret", 0x4711),
+])
+def test_a_comparison_that_is_missing(program, monkeypatch, body, lost):
+    """The runs aimed only at what read shows, so the check missed what read did."""
+    p, real = program(function("f", body)), read.read
+    assert not checked(p, "f")[1]
+
+    def mistaken(*arguments, **options):
+        reader, ir, presumed = real(*arguments, **options)
+        ir, n = re.subn(rf"icmp eq i32 (%\S+), {lost}\b", r"icmp ult i32 \1, 0", ir)
+        assert n == 1, ir
+        return read.Read(reader, ir, presumed)
+
+    monkeypatch.setattr(read, "read", mistaken)
+    ends, bad = checked(p, "f", 100)
+    assert ends["differ"] and ends["same"] > 50, ends
+
+
 CALLS_G = "sub rsp, 0x28\n call g\n add rsp, 0x28\n"
 
 

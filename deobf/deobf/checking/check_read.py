@@ -845,7 +845,7 @@ def compared(image, jumps, entry, runs, seed, directory, only=None, names=None, 
     pieces: the files of jumps that read had for pieces of the protector; jobs: threads that search, for read; read: what it gave for the same, if that is there."""
     reader, ir, presumed = read or reading.read(image, jumps, entry, {**{rva: name for rva, name in image.imports.items() if name}, **(names or {})}, pieces, largest=largest, jobs=jobs)
     every, apart = judged(only, image, entry, directory, reader, ir, presumed)
-    wanted, results = wishes.Wishes(ir, f"sub_{entry:x}"), reader.results or ["rax"]
+    wanted, results = wishes.Wishes(ir, f"sub_{entry:x}", [insn for of in (reader, *reader.pieces.values()) for leader in of.blocks() for insn in of.resolver.block(leader).insns], image), reader.results or ["rax"]
     if "ret i64 poison" in ir or "ret i64 undef" in ir:
         results = []
     callees, known, layout = Callees(reader), trace.Known(image, jumps), (stack_use.locals_of(ir), stack_use.for_later_calls(ir))

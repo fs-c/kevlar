@@ -6,8 +6,12 @@ function shows its comparisons, though, without the hashes that the protector pu
 what each compares: a wish is that a place (an argument, or what is in memory at an address that is
 computed from arguments and memory) has some value, and grant() makes some of them come true.
 
-It says nothing of comparisons that read lost, or presumes to fail.
+It says nothing of comparisons that read lost, or presumes to fail. So some runs have one of the numbers there that the
+function's own instructions have and the comparisons do not, or what has to be multiplied to be one:
+`lea eax, [rcx + rcx*4]` and `cmp eax, 0x1234567`.
 """
+
+import re
 
 from ..base import ir as llvm
 from ..base.ir import is_number, parse, split_function
@@ -17,10 +21,14 @@ from ..running.trace import number, pointer
 ARGUMENTS = ("%rcx", "%rdx", "%r8", "%r9")
 DEEP = 12  # steps from a place to what its address is computed from
 M64 = 2**64 - 1
+LOST = 0.3  # of the runs that wishes are granted for, how many have a number that no comparison has
+FACTORS = 8  # by which the function multiplies: more are those of hashes
+IMMEDIATE = re.compile(r"^(?!.*rsp).*, (-?(?:0x)?[0-9a-f]+)$")
 
 
 class Wishes:
-    def __init__(self, ir, name):
+    def __init__(self, ir, name, insns=(), image=None):
+        """insns: the function's own instructions, of an image."""
         lines = split_function(ir, name)[1]
         self.definitions = llvm.definitions(lines)
         self.wishes, self.results = [], set()  # [(place, another or a number)], and what results of calls are compared with
@@ -30,6 +38,9 @@ class Wishes:
         for e in map(parse, lines):
             for n in e.args[1:] if e.op == "switch" else ():
                 self.compared(e.args[0], n)
+        shown = {int(v) & 2**32 - 1 for e in map(parse, lines) if e.op in ("icmp", "switch") for v in e.args if is_number(v)}
+        self.lost = sorted(n for n in numbers(insns) if n & 2**32 - 1 not in shown and not (image and 0 <= n - image.base < len(image.data)))
+        self.places = sorted({v for e in map(parse, lines) for v in e.uses if v in ARGUMENTS}) + sorted({("load", e.args[0], e.bits) for e in self.definitions.values() if e.op == "load" and e.bits})
 
     def compared(self, a, b):
         places = [self.place(v) for v in (a, b)]
@@ -110,10 +121,15 @@ class Wishes:
                 value = pointer(rng) if wide else number(rng)
             else:
                 value += rng.choice((0, 0, 0, 0, 1, -1)) if value else 0
-            if place in ARGUMENTS:
-                state[place[1:]] = value & M64
-            elif (at := self.address(place[1], state, memory)) is not None and memory.may_change(at):
-                memory.fixed.update({at + n & M64: value >> 8 * n & 0xFF for n in range(max(place[2] // 8, 1))})
+            self.put(place, value, state, memory)
+        if self.lost and self.places and rng.random() < LOST:
+            self.put(rng.choice(self.places), rng.choice(self.lost) + rng.choice((0, 0, 0, 1, -1)), state, memory)
+
+    def put(self, place, value, state, memory):
+        if place in ARGUMENTS:
+            state[place[1:]] = value & M64
+        elif (at := self.address(place[1], state, memory)) is not None and memory.may_change(at):
+            memory.fixed.update({at + n & M64: value >> 8 * n & 0xFF for n in range(max(place[2] // 8, 1))})
 
     def likely(self, state, memory):
         """The numbers that results of calls are compared with, as they are after grant()."""
@@ -123,6 +139,18 @@ class Wishes:
     def held(self, place, state, memory):
         at = self.address(place[1], state, memory)
         return None if at is None else read(memory, at, max(place[2] // 8, 1))
+
+
+def numbers(insns):
+    """The numbers that instructions compute with, and what gives them if it is multiplied as others do."""
+    found, factors = set(), set()
+    for insn in insns:
+        if insn.mnemonic in ("cmp", "sub", "xor", "add", "mov", "movabs", "imul") and (m := IMMEDIATE.match(insn.ops)):
+            (factors if insn.mnemonic == "imul" else found).add(int(m[1], 0) & M64)
+        elif insn.mnemonic == "lea" and (m := re.search(r"\[(\w+) \+ \1\*([248])", insn.ops)):
+            factors.add(int(m[2]) + 1)
+    odd = [f for f in factors if f % 2] if len(factors) <= FACTORS else []
+    return {n & M64 for n in found} - {0} | {n * pow(f, -1, 2**bits) % 2**bits for n in found for f in odd for bits in (32, 64)}
 
 
 def read(memory, at, size):
