@@ -108,6 +108,25 @@ def test_what_is_not_followed_is_reported(program, monkeypatch, capsys, end, say
     assert says in said and f"{call[-1]} incomplete" in said and "complete" not in said.replace("incomplete", "")
 
 
+@pytest.mark.parametrize("times, says", [(5, False), (4, True)], ids=["never", "for some"])
+def test_a_target_that_is_no_code_and_never_gone_to(program, times, says):
+    """feedback had taken one for a target, as the bits that an address is computed from seemed to be independent. 3 * (0, 1, 8 or 9) + 1
+    is never 5 * (0, 2, 4 or 6) + 2, but 4 * (0, 2, 4 or 6) + 4 for some."""
+    p = program(function("f", f"and ecx, 9\n lea eax, [rcx + rcx*2 + 1]\n and edx, 6\n imul edx, edx, {times}\n add edx, {2 if times == 5 else 4}\n cmp eax, edx\n lea r8, [rip + there]\n"
+                         " lea r9, [rip + data]\n cmove r8, r9\nleave: jmp r8\nthere: mov eax, 5\n ret\ndata: .byte 6, 6, 6, 6"))
+    data = p.resolve("f")
+    there, no, found = p.symbols["there"], p.symbols["data"], data["analysis"]
+    if not says:
+        assert found["results"][0][1] == [[there], "proven"]
+        found["results"][0][1], found["blocks"] = [[there, no], "partial"], [*found["blocks"], [no, "bad code", no, []]]
+        data["jumps"][hex(p.symbols["leave"])] = {"targets": [there, no], "status": "partial", "basis": "read"}
+        p.jumps.write_text(json.dumps(data), encoding="utf-8")
+    why = f"1 blocks run into bytes that are no code ({no:#x})"
+    assert p.file("f").lacks() == [why]
+    found = read.written(p.image, p.file("f"), p.symbols["f"])
+    assert (why in found.text, why in found.why, "no_code(" in found.text) == (says,) * 3 and "return 5;" in found.text, found.text
+
+
 def test_a_piece_that_runs_into_no_code(program):
     p = program(function("f", "push rax\n push rcx\n call piece\n pop rcx\n pop rax\n mov eax, 3\n ret") + function("other", "ret")
                 + "piece:\n push rax\n push r11\n test ecx, ecx\n jne 1f\n mov [rdx], ecx\nno: .byte 6, 7\n1: call other\n pop r11\n pop rax\n ret\n")

@@ -5,6 +5,7 @@ linear.py finds more sums, by trying values. It leaves an expression alone where
 it was the same for all values tried, as it may be another for few: that is what a proof is for.
 """
 
+import itertools
 import random
 
 from ..base import ir as llvm
@@ -17,6 +18,8 @@ MOST = 600  # and what it may have, as the algebra takes long for more
 MOST_BITS = 16  # of what a comparison is of, to try all values
 BUDGET = 4000  # operations to translate for one value, in all cases together
 PROVED = {}  # what prove_once() found
+MOST_TOGETHER = 12  # bits that a side of a comparison is of, to compute all that it can be
+EVERY = {}  # what all_of() found
 MOST_CASES = 5  # conditions of which each is taken to hold and not to
 
 
@@ -153,6 +156,39 @@ def decided(expressions, v):
     return [f"add i1 {'true' if first else 'false'}, false"]
 
 
+def differ(expressions, e):
+    """["true"] or so for a comparison of two values that have nothing in common of all that each can be."""
+    if e.op != "icmp" or e.how not in ("eq", "ne"):
+        return None
+    one, other = (all_of(expressions, v, e.wide) for v in e.args)
+    return [f"add i1 {'true' if e.how == 'ne' else 'false'}, false"] if one and other and not one & other else None
+
+
+def all_of(expressions, v, width):
+    """All that a value can be, or None if it is computed from more than a few bits. Of an `x & constant` it takes
+    all that has only bits of the constant, whatever x is."""
+    if is_number(v):
+        return {number(v, width)}
+    masked = [w for w in expressions.order(v)[0] if (e := expressions.definitions[w]).op == "and" and is_number(e.args[1])]
+    operations, inputs = expressions.order(v, masked)
+    bits = [number(expressions.definitions[w].args[1], expressions.width_of(w)) if w in masked else mask(expressions.width_of(w)) for w in inputs]
+    if v in masked or not operations or len(operations) > 12 or sum(n.bit_count() for n in bits) > MOST_TOGETHER:
+        return None
+    if (shape := expressions.shape(v)[0]) not in EVERY:
+        given = itertools.product(*map(within, bits))
+        EVERY[shape] = {expressions.value(operations, v, dict(zip(inputs, values))) for values in given}
+    return EVERY[shape]
+
+
+def within(bits):
+    """All numbers that have only some of these bits set."""
+    n = bits
+    while n:
+        yield n
+        n = n - 1 & bits
+    yield 0
+
+
 def has_all(expressions, e):
     """[x] for an `or` of x and something computed from its low byte, which sets no bit that is not
     set in x for any of the 256."""
@@ -181,7 +217,7 @@ def simplify(ir, name):
     expressions, tag = Expressions(lines, lambda v: True), next(SERIAL)
     changed, out = 0, []
     for k, e in enumerate(map(parse, lines)):
-        if e.known and (other := decided(expressions, e.name) or has_all(expressions, e) or not_zero(expressions, e, f"%proved{tag}.{e.name[1:]}")):
+        if e.known and (other := decided(expressions, e.name) or differ(expressions, e) or has_all(expressions, e) or not_zero(expressions, e, f"%proved{tag}.{e.name[1:]}")):
             *more, last = other
             lines[k] = "\n".join([*more, f"  {e.name} = {last}"])
             changed += 1

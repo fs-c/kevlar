@@ -278,27 +278,27 @@ class JumpsFile:
             entries = " ".join(map(hex, sorted(self.entries)[:8])) + (" ..." if len(self.entries) > 8 else "")
             raise ValueError(f"{self.path} has no code at {' '.join(map(hex, missing))}: it is of what is reached from {entries}")
 
-    def nowhere(self, rva=None):
-        """[(what they do, the blocks)] for each kind of NOWHERE that a function has, or all of the file."""
-        blocks = sorted(self.blocks if rva is None else self.ways(rva))
+    def nowhere(self, rva=None, but=()):
+        """[(what they do, the blocks)] for each kind of NOWHERE that a function has, or all of the file, without the blocks in `but`."""
+        blocks = sorted((self.blocks if rva is None else self.ways(rva)).keys() - set(but))
         return [(what, found) for kind, what in NOWHERE.items() if (found := [leader for leader in blocks if self.blocks[leader].kind == kind])]
 
-    def said_of_nowhere(self, rva):
-        return [f"{len(found)} blocks {what} ({', '.join(map(hex, found[:6]))}{', ...' * (len(found) > 6)})" for what, found in self.nowhere(rva)]
+    def said_of_nowhere(self, rva, but=()):
+        return [f"{len(found)} blocks {what} ({', '.join(map(hex, found[:6]))}{', ...' * (len(found) > 6)})" for what, found in self.nowhere(rva, but)]
 
-    def lacks(self, rva=None):
-        """Why code can be missing in the file, or of the function at rva: a sentence for each reason."""
+    def lacks(self, rva=None, but=()):
+        """Why code can be missing in the file, or of the function at rva: a sentence for each reason. but: blocks that are no reason."""
         (late, missing), out = self.not_looked_at(), [f"{command} stopped: {why}" for command, why in self.stopped.items()]
         out += [f"looking at {entry:#x} failed: {why}" for entry, why in sorted(self.failed.items())]
         if late or missing:
             out.append(f"{late} jumps and calls, and {missing} places that others go to, were not looked at")
-        return out + self.said_of_nowhere(rva)
+        return out + self.said_of_nowhere(rva, but)
 
-    def lacks_in_short(self, rva):
+    def lacks_in_short(self, rva, but=()):
         """The same for who only wants to read the function."""
         stopped, unseen = list(self.stopped), sum(self.not_looked_at()) + len(self.failed)
         names = " and ".join(filter(None, [", ".join(stopped[:-1]), *stopped[-1:]]))
-        return [f"{names} {'was' if len(stopped) == 1 else 'were'} stopped"] * bool(stopped) + [f"{unseen} places were not looked at"] * bool(unseen) + self.said_of_nowhere(rva)
+        return [f"{names} {'was' if len(stopped) == 1 else 'were'} stopped"] * bool(stopped) + [f"{unseen} places were not looked at"] * bool(unseen) + self.said_of_nowhere(rva, but)
 
     @property
     def stopped(self):

@@ -318,6 +318,16 @@ def test_what_is_proved(body, wanted):
     assert bool(changed) == bool(wanted) and (not wanted or wanted in ir), ir
 
 
+@pytest.mark.parametrize("times, how, wanted", [(5, "eq", "false"), (5, "ne", "true"), (4, "eq", None)])
+def test_two_values_that_have_nothing_in_common(times, how, wanted):
+    """3 * (0, 1, 8 or 9) + 1 is 1, 4, 25 or 28, and (0, 2, 4 or 6) * 5 + 2 is 2, 12, 22 or 32; * 4 it is 2, 10, 18 or 26, and + 2 of
+    the other one gives 4 for some. That is so whatever the two are computed from."""
+    more = 2 if wanted else 4
+    ir, _ = proved.simplify(FUNCTION.format(f"  %a = and i64 %rcx, 9\n  %b = mul i64 %a, 3\n  %c = add i64 %b, 1\n  %d = and i64 %rdx, 6\n  %e = mul i64 %d, {times}\n"
+                                            f"  %f = add i64 %e, {more}\n  %is = icmp {how} i64 %c, %f\n  %out = zext i1 %is to i64"), "sub_1000")
+    assert (f"%is = add i1 {wanted}, false" in ir) if wanted else ("%is = icmp" in ir), ir
+
+
 @pytest.mark.parametrize("name", VALUES)
 def test_proofs_know_what_linear_knows(name):
     """Each function of LLVM that linear can evaluate, translated for a proof, has the same value."""

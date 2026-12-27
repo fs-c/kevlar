@@ -740,7 +740,7 @@ class Read(cli.Result, collections.namedtuple("Read", "reader ir presumed")):
 
     @property
     def why(self):
-        lacks = self.reader.jumps.lacks(self.reader.entry)
+        lacks = self.reader.jumps.lacks(self.reader.entry, ruled_out(self.reader, self.ir))
         return "; ".join(self.reasons([f"code can be missing, as the jumps are not complete: {'; '.join(lacks)}"] * bool(lacks))) or None
 
     def unresolved(self):
@@ -751,7 +751,7 @@ class Read(cli.Result, collections.namedtuple("Read", "reader ir presumed")):
         """What is missing, as sentences. lacks: those about the jumps, if others than in the heading."""
         left, failed = len(calls_of(self.ir, "jump_unresolved")), len(self.reader.failed)
         parts = [f"{left} jumps are not resolved"] * bool(left) + [f"{failed} blocks are not lifted"] * bool(failed)
-        return [*[f"{' and '.join(parts)}: what comes after them is missing"] * bool(parts), *more_targets(self.ir), *no_code_in_pieces(self.reader, self.ir), *(incomplete(self.reader) if lacks is None else lacks), *self.reader.not_tried()]
+        return [*[f"{' and '.join(parts)}: what comes after them is missing"] * bool(parts), *more_targets(self.ir), *no_code_in_pieces(self.reader, self.ir), *(incomplete(self.reader, self.ir) if lacks is None else lacks), *self.reader.not_tried()]
 
 
 def read(image, jumps, entry, names, pieces=(), looking=False, largest=None, jobs=1, patience=None, callee_patience=None):
@@ -872,15 +872,25 @@ SHOWN_BY = {
     "tried": "for the values tried of what the address is computed from", "ran": "in the runs that `feedback --ran` got", ELSEWHERE: "in what `read` made of another function that has the same code"}
 
 
-def incomplete(reader):
+def ends_in_no_code(reader):
+    """{block of the function that runs into bytes that are no code: where these are}"""
+    return {leader: reader.image.behind(block.site) for leader in reader.jumps_here() if (block := reader.resolver.block(leader)).kind == "bad code"}
+
+
+def ruled_out(reader, ir):
+    """Those of these blocks that nothing in the output leads to: a jump had a target too many, which it is shown never to go to."""
+    left = {int(e.args[0]) for e in calls_of(ir, NO_CODE)}
+    return {leader for leader, at in ends_in_no_code(reader).items() if at not in left}
+
+
+def incomplete(reader, ir):
     """That code can be missing, and why in short, as a sentence, if that is so."""
-    return [f"code can be missing: {', '.join(lacks)}"] if (lacks := reader.jumps.lacks_in_short(reader.entry)) else []
+    return [f"code can be missing: {', '.join(lacks)}"] if (lacks := reader.jumps.lacks_in_short(reader.entry, ruled_out(reader, ir))) else []
 
 
 def no_code_in_pieces(reader, ir):
     """The ways in the output that run into bytes that are no code, as a sentence, but for those of the function itself, which incomplete() has."""
-    own = {reader.image.behind(block.site) for block in map(reader.resolver.block, reader.jumps_here()) if block.kind == "bad code"}
-    sites = sorted({int(e.args[0]) for e in calls_of(ir, NO_CODE)} - own)
+    sites = sorted({int(e.args[0]) for e in calls_of(ir, NO_CODE)} - set(ends_in_no_code(reader).values()))
     return [f"{len(sites)} ways in pieces that it calls run into bytes that are no code ({', '.join(map(hex, sites[:6]))}{', ...' * (len(sites) > 6)})"] if sites else []
 
 
@@ -969,7 +979,7 @@ def heading(entry, reader, ir, presumed, text=""):
     """What the output rests on, as comments."""
     blocks = reader.jumps_here()
     out = [f"// The function at {entry:#x} ({len(blocks)} blocks), for reading: not proved to be the same."]
-    out += [f"// {what[0].upper()}{what[1:]}." for what in incomplete(reader)]
+    out += [f"// {what[0].upper()}{what[1:]}." for what in incomplete(reader, ir)]
     if reader.jumps.of_unknown_origin():
         out.append("// The jumps do not say what they were made from, nor whether they are complete.")
     if reader.jumps.stale is None:
