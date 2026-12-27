@@ -6,7 +6,7 @@ import time
 
 import pytest
 
-from deobf import progress
+from deobf.base import progress
 
 
 @pytest.mark.parametrize("terminal", [True, False])

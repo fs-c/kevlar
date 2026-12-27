@@ -5,7 +5,10 @@ import re
 import pytest
 from support import function
 
-from deobf import check_read, large, read, recorded, show, store
+from deobf.base import store
+from deobf.checking import check_read
+from deobf.program import recorded
+from deobf.reading import large, read, show
 
 
 LARGE = function("f", """push r14

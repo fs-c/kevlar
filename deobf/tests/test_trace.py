@@ -6,8 +6,10 @@ import baseline
 import pytest
 from support import function
 
-from deobf import check_jumps, recorded, trace
-from deobf.jumps import Jump
+from deobf.checking import check_jumps
+from deobf.program import recorded
+from deobf.program.jumps import Jump
+from deobf.running import trace
 
 
 def runs(p, name, count=60, **changed):

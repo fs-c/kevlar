@@ -9,8 +9,11 @@ from pathlib import Path
 import pytest
 from support import function
 
-from deobf import cli, origins, read, resolve
-from deobf.image import Image
+from deobf.base import cli
+from deobf.lifting import origins
+from deobf.program.image import Image
+from deobf.reading import read
+from deobf.resolving import resolve
 
 UNPACK = Path(__file__).resolve().parents[1] / "unpack.py"
 # A slot as a linker leaves it, with nothing in the headers that says so.

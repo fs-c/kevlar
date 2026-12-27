@@ -34,14 +34,14 @@ import os
 import sys
 import traceback
 
-from . import cli, progress, stopping, store
+from .base import cli, progress, stopping, store
 
 # The module of each, whose main() it is.
 COMMANDS = {
-    "survey": "survey", "go": "go", "status": "status",
-    "resolve": "resolve", "points": "points", "likely": "likely", "feedback": "feedback", "read": "read_command", "check-read": "check_read", "check-jumps": "check_jumps",
-    "lift": "lift", "check-lift": "check_lift", "check-frame": "check_frame", "frame-claims": "frame_claims",
-    "origins": "origins", "trace": "trace", "cache": "store"}
+    "survey": "steps.survey", "go": "steps.go", "status": "steps.status",
+    "resolve": "resolving.resolve", "points": "resolving.points", "likely": "steps.likely", "feedback": "reading.feedback", "read": "reading.read_command", "check-read": "checking.check_read", "check-jumps": "checking.check_jumps",
+    "lift": "lifting.lift", "check-lift": "running.check_lift", "check-frame": "checking.check_frame", "frame-claims": "checking.frame_claims",
+    "origins": "lifting.origins", "trace": "running.trace", "cache": "base.store"}
 
 NO_CACHE = "--no-cache"
 

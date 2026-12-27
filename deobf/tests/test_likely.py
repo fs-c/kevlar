@@ -4,7 +4,7 @@ import json
 
 from support import function
 
-from deobf import likely
+from deobf.steps import likely
 
 BOTH = """mov eax, ecx
  cmp eax, 0xc0000004

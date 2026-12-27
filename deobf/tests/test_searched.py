@@ -8,7 +8,9 @@ import pytest
 
 import support  # noqa: F401, for how far it searches here
 
-from deobf import ir, junk, linear, locals, plugin, proved, resolver, searched
+from deobf.base import ir, plugin
+from deobf.reading import junk, linear, locals, proved, searched
+from deobf.resolving import resolver
 
 A, B = 0x366FE42BDAD84CA7, 0x6A09E667F3BCC909
 

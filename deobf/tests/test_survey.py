@@ -9,8 +9,9 @@ from support import function
 from test_feedback import recording
 
 from deobf import __main__ as entry
-from deobf import cli, folder, survey
-from deobf.jumps import sha256
+from deobf.base import cli
+from deobf.program.jumps import sha256
+from deobf.steps import folder, survey
 
 SWITCH = """sub rsp, 0x28
  cmp ecx, 3

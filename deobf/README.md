@@ -80,7 +80,7 @@ It writes into `deobf-out/PROGRAM`, or the directory of `--out`:
 | `0x1400.c` | the function. The first lines say what is missing, and what was taken for granted: read them first |
 | `0x1400.json` | its jumps, for the other commands |
 | `pieces/` | the same of pieces of the protector that the functions call |
-| `summary.json` | what `status` prints, for scripts. [`folder.py`](deobf/folder.py) describes it |
+| `summary.json` | what `status` prints, for scripts. [`folder.py`](deobf/steps/folder.py) describes it |
 | `record.conf` | the options for KEVLAR to record what shows where open jumps go |
 
 ### The steps
@@ -128,7 +128,7 @@ deobf finds them.
 
 ### Names and types
 
-`read` takes the names of imports from the program, and the types of kernel functions from `deobf/kernel.h`. More
+`read` takes the names of imports from the program, and the types of kernel functions from `deobf/program/kernel.h`. More
 comes from files:
 
 - `--names FILE` has lines `0xRVA<TAB>NAME[<TAB>TYPE]`, for functions, globals and pointers to kernel functions. The
@@ -136,7 +136,7 @@ comes from files:
 - `--structs FILE` has C structures with the offsets of their fields, like `../kevlar/src/nt/ntoskrnl_struct.h`.
   `--as FIELD=STRUCT` says which one a field without a type points to.
 - `--guesses FILE` has names that you, or a model, made up from the text. They change nothing else, and are listed
-  above it. [`guesses.py`](deobf/guesses.py) describes the lines.
+  above it. [`guesses.py`](deobf/reading/guesses.py) describes the lines.
 
 ## Runs of KEVLAR
 

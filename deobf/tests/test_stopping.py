@@ -20,8 +20,14 @@ from test_likely import BOTH, presume
 from test_points import HASHED
 
 from deobf import __main__ as entry
-from deobf import check_frame, check_lift, check_read, cli, feedback, frame_claims, lift, likely, plugin, points, read, resolver, stopping, trace, workers
-from deobf.jumps import JumpsFile
+from deobf.base import cli, plugin, stopping, workers
+from deobf.checking import check_frame, check_read, frame_claims
+from deobf.lifting import lift
+from deobf.program.jumps import JumpsFile
+from deobf.reading import feedback, read
+from deobf.resolving import points, resolver
+from deobf.running import check_lift, trace
+from deobf.steps import likely
 
 
 @pytest.fixture(autouse=True)
@@ -184,7 +190,7 @@ def test_a_check_that_was_ended_after_it_found_a_difference(monkeypatch, capfd):
 
 def script(text, *arguments):
     """A process of its own group, as a terminal starts one, that runs a program."""
-    text = f"import sys\nsys.path.insert(0, {str(cli.ROOT)!r})\nimport os, time, signal\nfrom deobf import stopping, workers, plugin\n" + textwrap.dedent(text)
+    text = f"import sys\nsys.path.insert(0, {str(cli.ROOT)!r})\nimport os, time, signal\nfrom deobf.base import stopping, workers, plugin\n" + textwrap.dedent(text)
     return subprocess.Popen([sys.executable, "-c", text, *arguments], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
 
 
@@ -307,7 +313,8 @@ def test_a_program_gets_all_of_its_input():
 
 def test_what_a_signal_cut_short_is_not_kept(tmp_path, monkeypatch):
     """What resolve found of a piece until then would be taken for all of it the next time."""
-    from deobf import analysis, store
+    from deobf.base import store
+    from deobf.resolving import analysis
 
     monkeypatch.setattr(store, "WORTH", 0)
     monkeypatch.setattr(stopping, "ASKED", bytearray(1))

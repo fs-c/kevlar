@@ -455,7 +455,7 @@ def arguments(rng):
 def called_as_meant():
     """For what runs a function as any caller could (trace.start): most runs of programs.c would go through a loop of up to
     2^32 passes until they are given up, or fault. They start with arguments() here, and are given up after fewer blocks."""
-    from deobf import trace
+    from deobf.running import trace
 
     def start(rng, old=None, start=trace.start):
         state, seed = start(rng, old)
@@ -472,7 +472,8 @@ def check(seed, name, directory, transforms=TRANSFORMS, trials=40):
     something else than as compiled, or a lift that does, also the one for reading. That resolve leaves a jump
     open, or finds more targets than there are, is no mistake, but counted.
     """
-    from deobf import check_jumps, trace
+    from deobf.checking import check_jumps
+    from deobf.running import trace
     from support import Program, check_lift, outcome_differs, run_function, start_state
 
     assembly, truth = obfuscate(seed, transforms)
@@ -532,9 +533,10 @@ def check(seed, name, directory, transforms=TRANSFORMS, trials=40):
 def read_with_points(p, name, seed):
     """({how runs ended: count}, [what differs]) in what read prints of a function from what points gives, with the pieces of the protector:
     as someone reads the driver. Points presumes that a hash that no value has is that of none."""
-    from deobf import analysis, check_read, points
-    from deobf.jumps import JumpsFile
-    from deobf.pieces import fetch
+    from deobf.checking import check_read
+    from deobf.program.jumps import JumpsFile
+    from deobf.reading.pieces import fetch
+    from deobf.resolving import analysis, points
 
     path = p.directory / f"{name}.points.json"
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):

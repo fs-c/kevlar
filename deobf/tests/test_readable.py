@@ -12,9 +12,13 @@ import pytest
 from support import Program, function
 from test_read import same
 
-from deobf import adders, analysis, check_read, constants, feedback, guesses, hashed, junk, lifetimes, linear, locals, loops, merged, mixed, named, parts, pieces, plugin, points, read, refuted, resolve, show, store, structs
-from deobf.ir import BINARY
-from deobf.jumps import Jump, JumpsFile
+from deobf.base import plugin, store
+from deobf.base.ir import BINARY
+from deobf.checking import check_read
+from deobf.program import named, structs
+from deobf.program.jumps import Jump, JumpsFile
+from deobf.reading import adders, constants, feedback, guesses, hashed, junk, lifetimes, linear, locals, loops, merged, mixed, parts, pieces, read, refuted, show
+from deobf.resolving import analysis, points, resolve
 
 
 def test_a_table_of_constants_is_in_place_of_its_loads(program):
@@ -1729,7 +1733,7 @@ out:
   ret i32 %or
 }
 """
-    code = f"from deobf import loops; print(*loops.formulas({ir!r}, 'f'))"
+    code = f"from deobf.reading import loops; print(*loops.formulas({ir!r}, 'f'))"
     runs = {subprocess.run([sys.executable, "-c", code], env={**os.environ, "PYTHONPATH": str(plugin.ROOT), "PYTHONHASHSEED": str(seed)}, capture_output=True, text=True, check=True).stdout for seed in range(4)}
     assert len(runs) == 1 and "%loop" in runs.pop()
 

@@ -23,8 +23,14 @@ from test_likely import presume
 from test_points import HASHED
 
 from deobf import __main__ as entry
-from deobf import check_frame, check_jumps, check_lift, check_read, cli, conditions, feedback, frame_claims, lift, likely, origins, plugin, points, read_command, resolve, resolver, store, trace, workers
-from deobf.jumps import JumpsFile
+from deobf.base import cli, plugin, store, workers
+from deobf.checking import check_frame, check_jumps, check_read, frame_claims
+from deobf.lifting import lift, origins
+from deobf.program.jumps import JumpsFile
+from deobf.reading import feedback, read_command
+from deobf.resolving import conditions, points, resolve, resolver
+from deobf.running import check_lift, trace
+from deobf.steps import likely
 
 OPEN = "mov rax, [rcx]\n add rax, [rdx]\n jmp rax"
 CLOSED = "lea rax, [rip + one]\n jmp rax\none: mov eax, 1\n ret"
@@ -447,7 +453,7 @@ def test_no_command_builds_anything(program, built):
         (built / "bin" / name).write_text(f"#!/bin/sh\necho > {built}/started\nexit 1\n", encoding="utf-8")
         (built / "bin" / name).chmod(0o755)
     (built / "bin" / "opt").symlink_to(plugin.tool("opt")[0])
-    run = lambda command: python(f"import pathlib, sys\nfrom deobf import __main__, plugin\nplugin.ROOT = pathlib.Path({str(built)!r})\nsys.exit(__main__.main({command!r}.split()))", PATH=str(built / "bin"))
+    run = lambda command: python(f"import pathlib, sys\nfrom deobf import __main__\nfrom deobf.base import plugin\nplugin.ROOT = pathlib.Path({str(built)!r})\nsys.exit(__main__.main({command!r}.split()))", PATH=str(built / "bin"))
     files = lambda: {path: path.stat().st_mtime_ns for path in (built / ".build").iterdir()}
     before, given = files(), f"{p.path} {p.directory}/f.json {p.symbols['f']:x}"
     with ThreadPoolExecutor(4) as several:
@@ -461,8 +467,8 @@ def test_no_command_builds_anything(program, built):
 
 def test_triton_is_only_taken_from_the_solver():
     """Who imports it before would have it ask Bitwuzla without a limit."""
-    code, _, said = python("import triton\nimport deobf.resolver")
-    assert code and "import deobf.solver before triton" in said
+    code, _, said = python("import triton\nimport deobf.resolving.resolver")
+    assert code and "import deobf.base.solver before triton" in said
     of = [path.name for path in (plugin.ROOT / "deobf").rglob("*.py") if re.search(r"^\s*(import|from) triton", path.read_text(encoding="utf-8"), re.M)]
     assert of == ["solver.py"]
 

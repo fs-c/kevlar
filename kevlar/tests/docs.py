@@ -27,7 +27,8 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(ROOT / "deobf"))
 
 from deobf import __main__ as deobf  # noqa: E402
-from deobf import cli, jumps  # noqa: E402
+from deobf.base import cli  # noqa: E402
+from deobf.program import jumps  # noqa: E402
 
 # The documents, where * also stands for directories.
 DOCUMENTS = ["[A-Z]*.md", "docs/*.md", "kevlar/*.md", "deobf/*.md"]
@@ -63,7 +64,7 @@ def options_of_code(path):
 
 
 def module_of(command):
-    return ROOT / f"deobf/deobf/{deobf.COMMANDS[command]}.py"
+    return ROOT / f"deobf/deobf/{deobf.COMMANDS[command].replace('.', '/')}.py"
 
 
 def help_of(command, known={}):
@@ -268,7 +269,7 @@ def check_deobf(documents):
     codes = lambda text, end: {code for found in re.findall(rf"^ *(\d+(?:, \d+)*){end}", text, re.MULTILINE) for code in found.split(", ")}
     compare(f"{readme.name}, exit codes", codes("\n".join(readme.tables.get("Exit codes", [])), " *$"), codes(cli.EXIT_CODES, "  "))
     compare(f"{design.name}, modules", {name for _, *cells in design.rows.get("The parts", []) for name in re.findall(r"`(\w+)`", "".join(cells))},
-            {path.stem for path in (ROOT / "deobf/deobf").glob("*.py") if not path.stem.startswith("__")})
+            {path.stem for path in (ROOT / "deobf/deobf").rglob("*.py") if not path.stem.startswith("__")})
 
     # What each command needs, by its calls of plugin.need(). What only some of its work needs comes after an "also".
     listed, needed = {}, {}

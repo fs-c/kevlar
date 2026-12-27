@@ -1,4 +1,4 @@
-"""Reads the outputs of KEVLAR with what deobf reads them with, such as deobf/deobf/recorded.py: that the two agree on their form.
+"""Reads the outputs of KEVLAR with what deobf reads them with, such as deobf/deobf/program/recorded.py: that the two agree on their form.
 
 From the environment, as for runs.sh: KEVLAR, MODULES, BIN and OUT. Exits with 77 if deobf is not there."""
 
@@ -11,13 +11,13 @@ import sys
 from pathlib import Path
 
 DEOBF = Path(__file__).resolve().parents[2] / "deobf"
-if not (DEOBF / "deobf" / "recorded.py").exists():
+if not (DEOBF / "deobf" / "program" / "recorded.py").exists():
     print("there is no deobf to read the recordings with")
     sys.exit(77)
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(DEOBF))
 
-from deobf import recorded  # noqa: E402
+from deobf.program import recorded  # noqa: E402
 
 KEVLAR, MODULES, BIN, OUT = (Path(os.environ[name]) for name in ("KEVLAR", "MODULES", "BIN", "OUT"))
 DRIVER, PROGRAM, OTHER = BIN / "threads.sys", BIN / "rounds.exe", BIN / "locks.exe"

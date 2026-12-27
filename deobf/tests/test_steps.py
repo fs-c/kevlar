@@ -10,8 +10,12 @@ from test_likely import BOTH, presume
 from test_read import HASH
 
 from deobf import __main__ as entry
-from deobf import analysis, cli, feedback, guesses, likely, pieces, points, read, read_command, resolve, searched, stopping, trace, workers
-from deobf.jumps import JumpsFile
+from deobf.base import cli, stopping, workers
+from deobf.program.jumps import JumpsFile
+from deobf.reading import feedback, guesses, pieces, read, read_command, searched
+from deobf.resolving import analysis, points, resolve
+from deobf.running import trace
+from deobf.steps import likely
 
 HASHED = "mov rax, 0x9E3779B97F4A7C15\n imul rcx, rax\n mov rax, 0x123456789ABCDEF\n cmp rcx, rax\n je 1f\n mov eax, 1\n ret\n1: mov eax, 2\n ret"
 

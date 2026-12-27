@@ -11,8 +11,10 @@ from support import function
 from unicorn import x86_const as ux
 
 from deobf import __main__ as entry
-from deobf import analysis, cli, lift
-from deobf.semantics import FLAGS, GENERAL, WRITES_TOO, XMM, Machine
+from deobf.base import cli
+from deobf.lifting import lift
+from deobf.machine.semantics import FLAGS, GENERAL, WRITES_TOO, XMM, Machine
+from deobf.resolving import analysis
 
 BITS = {"cf": 0, "pf": 2, "af": 4, "zf": 6, "sf": 7, "of": 11}
 CODE, DATA, TOP = 0x10000, 0x100000, 0x7F0000010000

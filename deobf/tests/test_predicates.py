@@ -4,7 +4,7 @@ import random
 
 import pytest
 
-from deobf.predicates import Expr, linear, mask
+from deobf.machine.predicates import Expr, linear, mask
 
 WIDTH = 64
 

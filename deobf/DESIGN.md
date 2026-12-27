@@ -2,7 +2,7 @@
 
 This is for those who change deobf: what the parts are, what they rest on, and why. How a module does its work is in
 its docstring, and is not repeated here. The words for how sure a result is (`proven`, `presumed`, ...) are defined in
-[`jumps.py`](deobf/jumps.py).
+[`jumps.py`](deobf/program/jumps.py).
 
 ## The code that it reads
 
@@ -265,7 +265,7 @@ long as no limit is reached.
 ## Cache
 
 An entry is found by a hash of everything that it depends on: the program, the options, the versions of the packages,
-and the code. For the code, `STAGES` in [`store.py`](deobf/store.py) has the module that each stage begins with, and
+and the code. For the code, `STAGES` in [`store.py`](deobf/base/store.py) has the module that each stage begins with, and
 the hash is of that and all that it imports, also in functions. It leaves out comments and docstrings. So a change of
 `show.py` leaves all proofs there, and one of `semantics.py` none.
 

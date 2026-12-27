@@ -4,13 +4,17 @@ and what follows for the callers of a function that may go to a place that is no
 import pytest
 from support import function
 
-from deobf import abi, analysis, feedback, lift, read, store
-from deobf.image import Image
-from deobf.jumps import JumpsFile
-from deobf.remembered import Remembered
-from deobf.resolver import Clock, Resolver
-from deobf.semantics import CALLEE_SAVED
-from deobf.summaries import Summaries
+from deobf.base import store
+from deobf.lifting import lift
+from deobf.machine import abi
+from deobf.machine.semantics import CALLEE_SAVED
+from deobf.program.image import Image
+from deobf.program.jumps import JumpsFile
+from deobf.reading import feedback, read
+from deobf.resolving import analysis
+from deobf.resolving.remembered import Remembered
+from deobf.resolving.resolver import Clock, Resolver
+from deobf.resolving.summaries import Summaries
 
 # How a chunk starts here: on one way it puts another address over its return address. So where it
 # returns to is not proven.
@@ -292,7 +296,7 @@ def test_a_long_block_is_no_bad_code(program, monkeypatch):
     resolver = Resolver(p.image, 500)
     resolver.explore([p.symbols["f"]])
     assert "ret" in {block.kind for block in resolver.blocks.values()} and "too long" not in {block.kind for block in resolver.blocks.values()}
-    monkeypatch.setattr("deobf.resolver.MAX_BLOCK", 20)
+    monkeypatch.setattr("deobf.resolving.resolver.MAX_BLOCK", 20)
     resolver = Resolver(p.image, 500)
     resolver.explore([p.symbols["f"]])
     long = next(leader for leader, block in resolver.blocks.items() if block.kind == "too long")

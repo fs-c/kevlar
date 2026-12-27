@@ -4,7 +4,8 @@ import signal
 
 import pytest
 
-from deobf import cli, stopping, turns
+from deobf.base import cli, stopping
+from deobf.steps import turns
 
 
 class File(tuple):

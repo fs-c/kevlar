@@ -26,7 +26,7 @@ def pytest_configure(config):
 
 def pytest_sessionstart():
     """Says once what each file would else fail with. An older deobf, in $DEOBF_CODE, builds what it needs itself."""
-    from deobf import cli, plugin
+    from deobf.base import cli, plugin
 
     if hasattr(plugin, "BUILT_FROM"):
         try:

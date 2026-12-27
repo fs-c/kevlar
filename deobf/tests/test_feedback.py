@@ -10,10 +10,16 @@ from pathlib import Path
 import pytest
 from support import function
 
-from deobf import analysis, check_jumps, cli, feedback, lift, linear, read, recorded, remembered, resolve, resolver, store, trace
-from deobf.jumps import Block, Jump, JumpsFile
-from deobf.resolver import MAX_CHAIN, MAX_ROUNDS, PATIENT_TIMEOUT, Clock, Resolver, parallel_map
-from deobf.semantics import Machine
+from deobf.base import cli, store
+from deobf.checking import check_jumps
+from deobf.lifting import lift
+from deobf.machine.semantics import Machine
+from deobf.program import recorded
+from deobf.program.jumps import Block, Jump, JumpsFile
+from deobf.reading import feedback, linear, read
+from deobf.resolving import analysis, remembered, resolve, resolver
+from deobf.resolving.resolver import MAX_CHAIN, MAX_ROUNDS, PATIENT_TIMEOUT, Clock, Resolver, parallel_map
+from deobf.running import trace
 
 HIDDEN = """sub rsp, 0x28
  lea rax, [rip + back]

@@ -111,9 +111,9 @@ def compare(args):
 
 
 def prepare(args):
-    from deobf import read
-    from deobf.image import Image
-    from deobf.jumps import JumpsFile
+    from deobf.program.image import Image
+    from deobf.program.jumps import JumpsFile
+    from deobf.reading import read
 
     image, read.CALLEE_PATIENCE, given_up = Image(str(args.sample)), QUICK, None
     while True:  # without some callees, it looks at others

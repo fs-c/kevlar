@@ -4,8 +4,9 @@ import re
 
 import pytest
 
-from deobf.linear import Expressions
-from deobf import linear, locals, plugin, sets
+from deobf.base import plugin
+from deobf.reading import linear, locals, sets
+from deobf.reading.linear import Expressions
 
 
 def rewritten(body, root="%z"):

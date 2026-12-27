@@ -12,9 +12,13 @@ import pytest
 
 from support import function
 
-from deobf import analysis, cli, feedback, lift, plugin, points, predicates, read, read_command, resolve, resolver, stopping
-from deobf.jumps import JumpsFile
-from deobf.resolver import Clock
+from deobf.base import cli, plugin, stopping
+from deobf.lifting import lift
+from deobf.machine import predicates
+from deobf.program.jumps import JumpsFile
+from deobf.reading import feedback, read, read_command
+from deobf.resolving import analysis, points, resolve, resolver
+from deobf.resolving.resolver import Clock
 
 MASK = predicates.mask(64)
 ODD = 0x366FE42BDAD84CA7

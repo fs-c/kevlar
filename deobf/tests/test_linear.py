@@ -6,7 +6,8 @@ import random
 
 import pytest
 
-from deobf import ir, linear, proved, refuted, tables
+from deobf.base import ir
+from deobf.reading import linear, proved, refuted, tables
 
 LINES = """\
   %a = load i64, ptr %p, align 8

@@ -11,7 +11,7 @@ import pytest
 from support import function
 
 from deobf import __main__ as entry
-from deobf import cli, store
+from deobf.base import cli, store
 
 PACKAGE = store.ROOT / "deobf"
 ALL = {path: path.relative_to(store.ROOT).with_suffix("").as_posix().removesuffix("/__init__").replace("/", ".") for path in sorted(PACKAGE.rglob("*.py"))}

@@ -13,10 +13,13 @@ import pefile
 from unicorn import UC_HOOK_CODE, UcError
 from unicorn import x86_const as ux
 
-from deobf import analysis, check_lift, lift, locals, read, searched, show
-from deobf.image import Image
-from deobf.jumps import JumpsFile
-from deobf.resolver import Resolver, is_chunk_call
+from deobf.lifting import lift
+from deobf.program.image import Image
+from deobf.program.jumps import JumpsFile
+from deobf.reading import locals, read, searched, show
+from deobf.resolving import analysis
+from deobf.resolving.resolver import Resolver, is_chunk_call
+from deobf.running import check_lift
 
 searched.BITS, searched.SEVERAL = 20, 18  # the values that the functions here compare with are small
 

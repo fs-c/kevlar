@@ -14,11 +14,14 @@ from obfuscate import obfuscate
 from support import Program, function
 from test_read import SIMPLE
 
-from deobf import analysis, cli, lift, read, resolve, solver
-from deobf.image import Image
-from deobf.resolver import PATIENT_TIMEOUT, Clock, OutOfTime, Resolver
-from deobf.semantics import FLAGS, GENERAL, STACK, XMM, Machine
-from deobf.solver import SOLVER_STATE, MemoryAccess
+from deobf.base import cli, solver
+from deobf.base.solver import SOLVER_STATE, MemoryAccess
+from deobf.lifting import lift
+from deobf.machine.semantics import FLAGS, GENERAL, STACK, XMM, Machine
+from deobf.program.image import Image
+from deobf.reading import read
+from deobf.resolving import analysis, resolve
+from deobf.resolving.resolver import PATIENT_TIMEOUT, Clock, OutOfTime, Resolver
 
 
 def wrong(why):
@@ -818,7 +821,7 @@ data: .byte 0x06, 0x06, 0x06, 0x06"""))
 
 
 def test_a_clock_counts_processor_time(monkeypatch):
-    from deobf import resolver
+    from deobf.resolving import resolver
 
     now = {"work": 5.0, "process": 1}
     monkeypatch.setattr(resolver, "worked", lambda: now["work"])
@@ -858,7 +861,7 @@ def test_the_solver_gets_its_time_on_a_busy_machine():
 
 
 def test_work_counts_that_of_processes_it_waited_for():
-    from deobf.resolver import worked
+    from deobf.resolving.resolver import worked
 
     before = worked()
     subprocess.run([sys.executable, "-c", "import time\nwhile time.process_time() < 0.3: pass"], check=True)

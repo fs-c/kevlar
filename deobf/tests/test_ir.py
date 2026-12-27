@@ -4,7 +4,7 @@ import random
 
 import pytest
 
-from deobf import ir, plugin
+from deobf.base import ir, plugin
 
 LINES = {
     "add nuw nsw i64 %a, -1": dict(op="add", type="i64", args=("%a", "-1"), flags=("nuw", "nsw"), bits=64, wide=64, sizes=(64, 64)),

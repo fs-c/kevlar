@@ -9,7 +9,10 @@ from pathlib import Path
 import pytest
 from support import function
 
-from deobf import analysis, check_read, feedback, locals, pieces, read, recorded, show, structs
+from deobf.checking import check_read
+from deobf.program import recorded, structs
+from deobf.reading import feedback, locals, pieces, read, show
+from deobf.resolving import analysis
 
 
 def checked(p, name, runs=30, printed=False):
@@ -118,7 +121,7 @@ def test_a_copy_that_crosses_the_edge_of_the_frame(program):
 
 
 def test_a_first_block_that_llvm_named_after_another(tmp_path):
-    from deobf import locals
+    from deobf.reading import locals
 
     ir = "@ram = external global [0 x i8]\ndefine i64 @sub_1000(i64 %rcx, i64 %rdx, i64 %r8, i64 %r9) {\nb_1010:\n  %rsp = call i64 @at_entry.i64(i64 15)\n  %p = getelementptr i8, ptr @ram, i64 %rsp\n  %q = getelementptr i8, ptr %p, i64 -8\n  store i64 %rcx, ptr %q\n  %v = load i64, ptr %q\n  ret i64 %v\n}\n"
     out, changed = locals.to_frame(ir, "sub_1000", read.RSP)
@@ -403,7 +406,7 @@ def test_what_glue_leaves_on_the_stack_is_for_nobody(program):
 
 def test_the_address_of_a_function_with_a_name(program):
     """It was taken to be what is stored there."""
-    from deobf import compiled
+    from deobf.checking import compiled
     text = "u64 sub_10(u64 rcx)\n{\n    return rcx == DispatchRead ? 1 : g_Pointer;\n}\n"
     code, _ = compiled.source(text, 0x10, 0x140000000, names={0x1ECA: "DispatchRead", 0x2A000: "g_Pointer"}, code={0x1ECA})
     assert "== 0x140001ecaul" in code and "*(u64 *)0x14002a000ul" in code, code

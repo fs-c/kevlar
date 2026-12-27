@@ -6,8 +6,14 @@ import pytest
 from obfuscate import FIRST, arguments, obfuscate
 from support import Program, function
 
-from deobf import abi, adders, calls, check_read, junk, lift, linear, locals, parts, plugin, prototypes, proved, read, show, structs, summaries
-from deobf.ir import VALUES
+from deobf.base import plugin
+from deobf.base.ir import VALUES
+from deobf.checking import check_read
+from deobf.lifting import lift
+from deobf.machine import abi
+from deobf.program import prototypes, structs
+from deobf.reading import adders, calls, junk, linear, locals, parts, proved, read, show
+from deobf.resolving import summaries
 
 SIMPLE = [t for t in FIRST if t not in ("masks", "loops", "shared")]
 # Seeds that rules of read got wrong once: hashes that shared code makes, comparisons within sums. test_obfuscated.py has more.

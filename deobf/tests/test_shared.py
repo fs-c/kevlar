@@ -8,9 +8,13 @@ import re
 import pytest
 from support import Program, function
 
-from deobf import analysis, check_read, cli, feedback, lift, read_command
-from deobf.jumps import DONE, JumpsFile
-from deobf.resolver import Resolver
+from deobf.base import cli
+from deobf.checking import check_read
+from deobf.lifting import lift
+from deobf.program.jumps import DONE, JumpsFile
+from deobf.reading import feedback, read_command
+from deobf.resolving import analysis
+from deobf.resolving.resolver import Resolver
 
 # Both go on in the same block, f to a place that it knows, g to one that it is given.
 KNOWN, GIVEN = (f"{how}\n test ecx, ecx\n je shared\n nop\n jmp shared" for how in ("lea r8, [rip + one]", "mov r8, rdx"))

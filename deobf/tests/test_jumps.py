@@ -5,8 +5,15 @@ import json
 import pytest
 from support import function
 
-from deobf import analysis, check_frame, check_jumps, check_lift, check_read, cli, feedback, jumps, lift, likely, points, read_command, resolve, trace
-from deobf.jumps import Jump, JumpsFile
+from deobf.base import cli
+from deobf.checking import check_frame, check_jumps, check_read
+from deobf.lifting import lift
+from deobf.program import jumps
+from deobf.program.jumps import Jump, JumpsFile
+from deobf.reading import feedback, read_command
+from deobf.resolving import analysis, points, resolve
+from deobf.running import check_lift, trace
+from deobf.steps import likely
 
 SOME = "test ecx, ecx\n je 1f\n lea rax, [rip + 2f]\n jmp rax\n1: mov eax, 1\n ret\n2: mov eax, 2\n ret"
 COMMANDS = {

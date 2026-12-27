@@ -11,8 +11,9 @@ from support import function
 from test_points import HASHED, MASK, hashed
 
 from deobf import __main__ as entry
-from deobf import cli, searched
-from deobf.jumps import sha256
+from deobf.base import cli
+from deobf.program.jumps import sha256
+from deobf.reading import searched
 
 README = Path(__file__).resolve().parent.parent / "README.md"
 GUIDE = README.parent.parent / "docs/getting-started.md"
