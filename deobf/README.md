@@ -214,6 +214,8 @@ What took long is kept in `~/.cache/deobf` (`$DEOBF_CACHE`), up to 2 GB, and use
 of the same command takes seconds. The last line of a command says what came from there. An entry is only used for the
 same program, options and code of deobf, so there is no need to clear it. `deobf cache` lists what is there,
 `deobf cache clear` removes it, and `deobf --no-cache COMMAND` does without.
+What the solver gave up is kept, too, and on a busy machine that is more than otherwise: `read` asks again after
+`deobf cache clear questions` and `deobf cache clear read`.
 
 ## Known limits
 

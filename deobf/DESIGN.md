@@ -289,8 +289,10 @@ For a change, this means:
 
 - A new import counts by itself. One from `remembered.py`, or from what that imports, makes all proofs depend on one
   more module: a function that two of them need may be better off in the smaller one.
-- Nothing old can come out, so there is no version to raise by hand. The searches of `points` outlast changes of the
-  code, as they are found by the C that searches. When you measure time, use `--no-cache` or a `DEOBF_CACHE` of your own.
+- Nothing old can come out, so there is no version to raise by hand. What only depends on what was asked
+  outlasts changes of the code: the searches of `points`, by the C that searches, and what the solver answered to
+  `read`, by how the question was made. So keep the cache when you try a change: with an empty one, a few functions
+  take minutes. When you measure time, use `--no-cache` or a `DEOBF_CACHE` of your own.
 
 What was given up is kept with the time that it had, and is tried again if there is more. The last line of a command
 says how often the solver gave up, and `unsolved` in a jumps file, of which blocks and callees more could be known.

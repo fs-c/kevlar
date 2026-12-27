@@ -7,7 +7,9 @@ of the inputs for which the two differ, and what it says is computed again by th
 a value as it is.
 """
 
-from ..base import ir as llvm, solver
+import importlib.metadata
+
+from ..base import ir as llvm, solver, stopping, store
 from ..base.solver import SOLVER_STATE
 from . import places
 from .algebra import Translated
@@ -17,13 +19,42 @@ MOST = 200  # operations of what is asked about
 SHORT = 3  # terms of a sum that is asked about in place of what computes it
 ARITHMETIC = ("add", "sub", "mul")
 UNKNOWN = "unknown"  # what counterexample() gives where the solver does not find out
+TRITON = importlib.metadata.version("triton-library")
+QUICK = 0.05  # seconds: what takes less is asked again, and not kept
 KERNEL_STACK = 0xFFFFF80000000008  # as Expressions.drawn_from() has the addresses of a stack: up to 2^44 above, and as aligned
+
+
+class Written:
+    """Triton's AstContext, and how each node was made: that says all of a question, whatever the values are called that it is of, and does not grow
+    with how often a node is used, as str() of one does."""
+
+    def __init__(self, ast):
+        self.ast, self.lines, self.nodes, self.numbers = ast, [], [], {}
+
+    def __getattr__(self, name):
+        make = getattr(self.ast, name)
+        return lambda *args: self.add(make(*args), name, *args)
+
+    def add(self, node, *how):
+        """Notes how a node was made, which it returns."""
+        self.lines.append(self.of(how))
+        self.numbers[id(node)] = len(self.nodes)
+        self.nodes.append(node)  # as long as it is there, no other has its id
+        return node
+
+    def of(self, what):
+        """What a node was made of, for repr()."""
+        if isinstance(what, (str, int)):
+            return what
+        if isinstance(what, (list, tuple)):
+            return tuple(map(self.of, what))
+        return ("node", self.numbers[id(what)]) if id(what) in self.numbers else ("variable", what.getId(), what.getBitSize())
 
 
 class Question:
     def __init__(self, expressions):
         self.expressions, self.ctx = expressions, solver.context()
-        self.ast, self.nodes, self.variables, self.limits = self.ctx.getAstContext(), {}, {}, []
+        self.ast, self.nodes, self.variables, self.limits = Written(self.ctx.getAstContext()), {}, {}, []
 
     def input(self, v, on_stack, any=False):
         """A variable for an input, and what it can be, unless it is to be any."""
@@ -80,7 +111,8 @@ class Question:
 
     def formula(self, text, args, n):
         """The node of Python code of some operands of n bits, {0} and so on, as ir.formula() has it."""
-        return eval(text.format(*(f"of[{k}]" for k in range(len(args)))), {"of": [self.operand(o, n) for o in args]})
+        of = [self.operand(o, n) for o in args]
+        return self.ast.add(eval(text.format(*(f"of[{k}]" for k in range(len(args)))), {"of": of}), "formula", text, of)
 
     def sum(self, constant, factors, n):
         """The node of constant + factor * value + ..., in n bits."""
@@ -88,6 +120,22 @@ class Question:
         for v, factor in factors.items():
             out = self.ast.bvadd(out, self.ast.bvmul(self.operand(v, n), self.ast.bv(factor % 2**n, n)))
         return out
+
+    def answer(self, wanted):
+        """{the number of a variable: its value} for which a condition and the limits hold, None if there are none, or UNKNOWN. What took long is kept: it
+        depends on nothing but the question, so that it is still there after a change of the code."""
+        query = self.ast.land([wanted, *self.limits]) if self.limits else wanted
+        at = store.key("questions", TRITON, self.ast.lines, self.ast.of(query))
+        if kept := store.load("questions", at, TIMEOUT):
+            store.note("questions", kept=1, unsolved=kept[0] == UNKNOWN)
+            return kept[0]
+        before = store.worked()
+        model, state = solver.ask(self.ctx, query, TIMEOUT)
+        found = {k: value.getValue() for k, value in model.items()} if state == SOLVER_STATE.SAT else None if state == SOLVER_STATE.UNSAT else UNKNOWN
+        if (took := store.worked() - before) >= QUICK and not stopping.asked():
+            store.note("questions", made=1, seconds=took, unsolved=found == UNKNOWN)
+            store.save("questions", at, (found,), took, TIMEOUT if found == UNKNOWN else None)
+        return found
 
 
 def counterexample(expressions, x, seems, stack, cut=None):
@@ -156,8 +204,6 @@ def differing(expressions, roots, differ, stack, short=None, cut=None):
         question.input(v, stack in expressions.definitions[v].text, any=bool(cut))
     for v in operations:
         question.add(v, short.sum(v) if v in sums else None)
-    wanted = differ(question)
-    model, state = solver.ask(question.ctx, question.ast.land([wanted, *question.limits]) if question.limits else wanted, TIMEOUT)
-    if state != SOLVER_STATE.SAT:
-        return None if state == SOLVER_STATE.UNSAT else UNKNOWN
-    return {**dict.fromkeys(inputs, 0), **{question.variables[k]: value.getValue() for k, value in model.items()}}
+    if (found := question.answer(differ(question))) in (None, UNKNOWN):
+        return found
+    return {**dict.fromkeys(inputs, 0), **{question.variables[k]: value for k, value in found.items()}}
