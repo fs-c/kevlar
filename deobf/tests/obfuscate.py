@@ -532,14 +532,15 @@ def check(seed, name, directory, transforms=TRANSFORMS, trials=40):
 def read_with_points(p, name, seed):
     """({how runs ended: count}, [what differs]) in what read prints of a function from what points gives, with the pieces of the protector:
     as someone reads the driver. Points presumes that a hash that no value has is that of none."""
-    from deobf import analysis, check_read, points, read
+    from deobf import analysis, check_read, points
     from deobf.jumps import JumpsFile
+    from deobf.pieces import fetch
 
     path = p.directory / f"{name}.points.json"
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
         points.main(["--multi", "--bits", "20", "--multi-bits", "20", "-o", str(path), str(p.path), str(p.directory / f"{name}.json")])
     jumps, at = JumpsFile.load(path), p.symbols[name]
-    pieces = read.fetch(p.image, analysis.load(p.image, path), p.directory / "pieces").files
+    pieces = fetch(p.image, analysis.load(p.image, path), p.directory / "pieces").files
     with called_as_meant():
         return check_read.check(p.image, jumps, at, 40, seed, p.directory, printed=True, pieces=pieces)[:2]
 

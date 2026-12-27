@@ -54,6 +54,7 @@ from .check_lift import EFLAGS, PAGE, SPECIAL, load_elf
 from .image import Image, byte_range, direct_target
 from .ir import calls as calls_of, parse, split_call
 from .jumps import JumpsFile
+from .pieces import fetch
 from .semantics import CALLEE_SAVED, GENERAL, IMPORTS, XMM
 
 # Where the compiled code, its stack and the functions that the IR calls are (16 bytes apart: nothing is
@@ -903,7 +904,7 @@ def main(argv=None):
     plugin.need(*check_lift.TOOLS)
     entries, pieces = args.rvas or jumps.entries, ()
     if args.pieces:
-        pieces, notes, _ = reading.fetch(image, analysis.resolver_of(image, jumps), args.pieces, jobs=args.jobs)
+        pieces, notes, _ = fetch(image, analysis.resolver_of(image, jumps), args.pieces, jobs=args.jobs)
         for note in notes:
             print(note, file=sys.stderr)
     if args.places:

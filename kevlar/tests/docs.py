@@ -63,7 +63,7 @@ def options_of_code(path):
 
 
 def module_of(command):
-    return ROOT / f"deobf/deobf/{deobf.module_of(command)}.py"
+    return ROOT / f"deobf/deobf/{deobf.COMMANDS[command]}.py"
 
 
 def help_of(command, known={}):

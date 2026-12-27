@@ -26,9 +26,9 @@ never has a certain value is not true, only that code never has that value there
 
 ## The parts
 
-A command is a module with the same name. The steps from a program to a text are `resolve`, `feedback`, `points`,
-`likely` and `read`, or `lift`. They hand on a file of jumps, which says what each result rests on. `go`
-[takes them by turns](#how-go-decides).
+A command is a module with the same name, but for `cache`, which is in `store`, and `read`, which is in
+`read_command`. The steps from a program to a text are `resolve`, `feedback`, `points`, `likely` and `read`, or
+`lift`. They hand on a file of jumps, which says what each result rests on. `go` [takes them by turns](#how-go-decides).
 
 | Part | Modules |
 | --- | --- |
@@ -41,6 +41,7 @@ A command is a module with the same name. The steps from a program to a text are
 | Going on from the whole function, or from runs | `feedback`, `recorded`, `trace` |
 | The file of jumps, and going on from one | `jumps`, `analysis`, `remembered` |
 | LLVM IR | `lift`, `ir`, `frame_claims`, `origins`, `plugin` |
+| Reading: the command, and the pieces that a function calls | `read_command`, `pieces` |
 | Reading: the stack as variables | `read`, `locals`, `lifetimes`, `parts`, `large` |
 | Reading: arithmetic | `linear`, `refuted`, `mixed`, `proved`, `adders`, `loops`, `constants` |
 | Reading: hashes, conditions and calls | `hashed`, `searched`, `junk`, `sets`, `tables`, `merged`, `calls` |

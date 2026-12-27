@@ -5,12 +5,12 @@ import json
 import pytest
 from support import function
 
-from deobf import analysis, check_frame, check_jumps, check_lift, check_read, cli, feedback, jumps, lift, likely, points, read, resolve, trace
+from deobf import analysis, check_frame, check_jumps, check_lift, check_read, cli, feedback, jumps, lift, likely, points, read_command, resolve, trace
 from deobf.jumps import Jump, JumpsFile
 
 SOME = "test ecx, ecx\n je 1f\n lea rax, [rip + 2f]\n jmp rax\n1: mov eax, 1\n ret\n2: mov eax, 2\n ret"
 COMMANDS = {
-    "lift": lambda p, path, at: lift.main([p, path, at]), "read": lambda p, path, at: read.main([p, path, at]), "trace": lambda p, path, at: trace.main([p, path, at, "-o", "/dev/null"]),
+    "lift": lambda p, path, at: lift.main([p, path, at]), "read": lambda p, path, at: read_command.main([p, path, at]), "trace": lambda p, path, at: trace.main([p, path, at, "-o", "/dev/null"]),
     "check-lift": lambda p, path, at: check_lift.main([p, path, at]), "check-read": lambda p, path, at: check_read.main([p, path, at]), "check-frame": lambda p, path, at: check_frame.main([p, path, at]),
     "feedback": lambda p, path, at: feedback.main(["-o", "/dev/null", p, path, at]),
 }
@@ -80,7 +80,7 @@ def test_a_file_from_before_is_used_with_one_warning(program, capsys):
     path, at = from_before(resolved(p)), hex(p.symbols["f"])
     capsys.readouterr()
     for _ in range(2):
-        assert read.main([str(p.path), str(path), at]) == 0
+        assert read_command.main([str(p.path), str(path), at]) == 0
     said = capsys.readouterr()
     assert len(said.err.splitlines()) == 1 and "resolve --from" in said.err
     assert "do not say what they were made from" in said.out and "? 1 : 2;" in said.out
@@ -111,7 +111,7 @@ def test_a_file_says_that_it_is_not_complete(program, capsys, options, why):
     assert why in file.made["stopped"]["resolve"] and file.not_looked_at()[1] and why in "".join(file.lacks())
     if p.symbols["f"] in file.blocks:
         capsys.readouterr()
-        assert read.main([str(p.path), str(path), hex(p.symbols["f"])]) == cli.INCOMPLETE
+        assert read_command.main([str(p.path), str(path), hex(p.symbols["f"])]) == cli.INCOMPLETE
         assert "Code can be missing" in capsys.readouterr().out
     assert resolve.main(["--from", str(path), "--quiet", "--json", str(path), str(p.path)]) == 0
     assert not JumpsFile.load(path).lacks()
@@ -121,11 +121,11 @@ def test_read_is_incomplete_where_its_jumps_are(program, capsys):
     """Its heading said that code can be missing, and its exit code that all was there."""
     p = program(function("f", SOME))
     path, call = resolved(p), [str(p.path), str(p.directory / "resolved.json"), hex(p.symbols["f"])]
-    assert read.main(call) == cli.DONE and "Code can be missing" not in capsys.readouterr().out
+    assert read_command.main(call) == cli.DONE and "Code can be missing" not in capsys.readouterr().out
     file = JumpsFile.load(path)
     file.stops("points", "the time ran out")
     file.save(path)
-    assert read.main(call) == cli.INCOMPLETE
+    assert read_command.main(call) == cli.INCOMPLETE
     said = capsys.readouterr()
     assert "// Code can be missing: points was stopped.\n" in said.out and "incomplete: code can be missing, as the jumps are not complete: points stopped: the time ran out\n" in said.err
 

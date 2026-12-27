@@ -1,45 +1,34 @@
-"""Writes a function for reading: what it does, without what only the obfuscation needs.
+"""Makes a function readable, for the command `read` (read_command.py), and for go, check-read and feedback.
 
-Usage: python -m deobf read [--names FILE]... [--structs FILE]... [--ir] [-o FILE] DRIVER JUMPS RVA
-
-JUMPS is from `resolve`, and for a function with hashed conditions then from `points`, without which
-most of what the obfuscation added stays. It starts from the lift, and unlike `lift` drops and presumes things: that calls follow the calling
+read() starts from the lift, and unlike `lift` drops and presumes things: that calls follow the calling
 convention, that a test of a hash fails, that arithmetic which gives a sum for all values tried is
-that sum, that a callee touches no locals but those that it is given. The output begins with what
-it presumed. Do not take it for a proof, and do not run it. Exits with 3 if jumps in it are not resolved, or blocks
-not lifted: what comes after those is missing.
+that sum, that a callee touches no locals but those that it is given. written() has the C, which begins with what
+it presumed.
 """
 
 import collections
 import copy
 import functools
 import re
-import sys
-from pathlib import Path
 
-import pefile
 from capstone import x86_const as cx
 
-from . import abi, adders, analysis, calls, cli, constants, guesses, junk, large, lifetimes, lift, linear, locals, loops, merged, mixed, parts, plugin, points, progress, prototypes, proved, resolve, searched, sets, show, stopping, store, structs, tables
-from .image import Image, direct_target, names_in
+from . import abi, adders, analysis, calls, cli, constants, guesses, junk, large, lifetimes, lift, linear, locals, loops, merged, mixed, parts, plugin, progress, prototypes, proved, searched, sets, show, store, structs, tables
+from .image import direct_target, names_in
 from .ir import calls as calls_of, definitions as definitions_of
-from .jumps import BASES, CHECKED, DONE, JumpsFile, write
+from .jumps import BASES, CHECKED, JumpsFile
 from .resolver import Block, Clock
 from .semantics import CALLEE_SAVED, FLAGS, GENERAL, IMPORTS
 
 HIDDEN = {"__security_check_cookie", "__chkstk"}  # calls that say nothing of what the function is for, and keep all registers
 STRUCTS = sorted((cli.ROOT / "include").glob("*.h"))  # that are always known
 ROUNDS = 8  # of moving the stack to locals
-SAVED_VECTOR = re.compile(r"movdq[ua] xmmword ptr \[rsp(?: \+ \w+)?\], xmm[0-5]")
 PASSES = 4  # over a function, each with the calls and jumps that the one before found the targets of
 ATTEMPTS = 8  # at finding what is on the stack
 ARGUMENTS = ("rcx", "rdx", "r8", "r9")
 LOOKS = {"str", "sldt", "sgdt", "sidt"}  # instructions that only read: without use for what they read, they are nothing
 SPECIAL = {"swapgs", "iretq", "syscall", "sysenter", "vmlaunch", "vmresume", "vmrun", "int", "int1", "int3", "into", "ud2"}  # that change more than capstone says
 ARITY = prototypes.ARITY
-PIECE_ROUNDS = 12  # of feedback for one with open jumps, each of which goes on from the targets that the one before found
-LARGEST_OPEN = 200  # blocks of a piece of the protector whose open jumps are looked into
-PATIENCE = 60  # seconds for a piece of the protector, after which one is shown as a call
 CALLEE_PATIENCE = 120  # seconds for what a callee keeps, after which it is taken to follow the calling convention
 STOLEN = 16  # bytes that the protector does itself of a function that it jumps into
 WRITE_MEMORY = LOOKS | {"vmptrst"}
@@ -802,79 +791,6 @@ def named(ir, reader):
     return "".join(out)
 
 
-Fetched = collections.namedtuple("Fetched", "files notes all", defaults=(True,))
-
-
-def fetch(image, resolver, directory, given=(), jobs=1, patience=None):
-    """The files of jumps in a directory of the pieces of the protector that a function calls, and of those
-    that these call; made there where it has none; what is to be said of them, as sentences; and whether that is all. given: files that are there
-    without it. patience: seconds by the clock on the wall, after which those that are not there yet are left out."""
-    out, files = [], analysis.Files(directory, image)
-    try:
-        with stopping.within(patience):
-            for path in fetching(image, resolver, files, given, jobs):
-                out.append(path)
-    except stopping.OutOfTime:
-        stopping.heed()  # if not only this is over
-        return Fetched(out, files.notes(), all=False)
-    return Fetched(out, files.notes())
-
-
-def fetching(image, resolver, files, given, jobs):
-    """The path of each, once it is there."""
-    given = {entry for file in given for entry in JumpsFile.load(file, image).entries}
-    seen, stack = set(given), [resolver]
-    while stack:
-        resolver = stack.pop()
-        called = {direct_target(insn) for leader in list(resolver.blocks) for insn in resolver.block(leader).insns if insn.mnemonic == "call"} - {None}
-        for rva in sorted(called - seen):
-            seen.add(rva)
-            if image.is_first_code(rva) or not image.is_code(rva) or image.insn(rva).mnemonic != "push":
-                continue
-            jumps = files.get(f"piece-{rva:x}.json", "resolve", {"patience": PATIENCE}, lambda **options: resolve.resolve(image, [rva], **options).file)
-            if jumps.failed:
-                continue
-            if any(jump.status not in (*DONE, "returns") for jump in jumps.jumps().values()):
-                # Often its opaque predicates keep the way to such a jump from being taken.
-                jumps = files.get(f"piece-{rva:x}.closed.json", "feedback", {"read": True, "callee_patience": PATIENCE, "rounds": PIECE_ROUNDS},
-                                  lambda **options: closed(image, jumps, rva, jobs=jobs, **options), of=jumps, once=len(jumps.blocks) > LARGEST_OPEN)
-                if jumps is None:
-                    continue
-            found = analysis.resolver_of(image, jumps)
-            insns = [insn for leader in found.blocks for insn in found.block(leader).insns]
-            if not any(insn.mnemonic == "pop" and insn.ops in set(GENERAL) - set(CALLEE_SAVED) or SAVED_VECTOR.fullmatch(f"{insn.mnemonic} {insn.ops}") for insn in insns):
-                if rva in image.led_to():
-                    continue  # a function: no compiler restores what callees may change
-            searched = files.get(f"piece-{rva:x}.points.json", "points", {"multi": True, "bits": 24, "multi_bits": 24},  # without, its opaque predicates would show in what calls it
-                                 lambda **options: search(image, jumps, rva, jobs=jobs, **options), of=jumps)
-            if searched is None:
-                continue
-            yield searched.path
-            stack.append(found)
-
-
-def search(image, file, rva, jobs, **options):
-    """What points presumes of a piece, or None where a process was killed. Where that shows a jump to go to code that resolve
-    has not seen, feedback goes on from there."""
-    from . import feedback  # which reads
-
-    more = {"read": True, "callee_patience": PATIENCE, "rounds": PIECE_ROUNDS}
-    for _ in range(PIECE_ROUNDS):
-        found = points.presume(image, file, jobs=jobs, **options)
-        if found.incomplete or not feedback.not_followed(found.file):
-            break
-        file = feedback.go_on(image, found.file, rva, jobs=jobs, options=more, **more).file
-    return None if found.incomplete else found.file
-
-
-def closed(image, file, rva, **options):
-    """What feedback makes of a piece, or why that is of no use."""
-    from . import feedback  # which reads
-
-    went = feedback.go_on(image, file, rva, **options)
-    return "some of its jumps stay open" if went.open or went.stopped else went.file  # but not for those that read has no way to
-
-
 def load_names(paths):
     """({rva: name}, {rva: type}) from files with a line `0xRVA<TAB>NAME[<TAB>TYPE]` for each. The type
     of a global is such as `DRIVER_OBJECT *`, that of a function is that of its parameters."""
@@ -1073,58 +989,6 @@ def known_fields():
     return {name: field for path in STRUCTS for name, field in structs.load(path.read_text(encoding="utf-8")).items()}
 
 
-def main(argv=None):
-    parser = cli.parser("read", __doc__)
-    parser.add_argument("driver", **cli.PROGRAM)
-    parser.add_argument("jumps", **cli.JUMPS)
-    parser.add_argument("rva", **cli.RVA)
-    parser.add_argument("--names", type=Path, action="append", default=[], metavar="FILE", help="names of functions and globals, `0xRVA<TAB>NAME[<TAB>TYPE]` a line, as KEVLAR's --dump-image writes them; repeatable")
-    parser.add_argument("--structs", type=Path, action="append", default=[], metavar="FILE", help="C structures with the offsets of their fields, like kevlar/src/nt/ntoskrnl_struct.h; repeatable")
-    parser.add_argument("--piece", type=Path, action="append", default=[], metavar="FILE", help="jumps, as JUMPS, of a piece of the protector that the function calls, to show what it does in place of the call; repeatable")
-    parser.add_argument("--pieces", type=Path, metavar="DIR", help="the same for every such piece, with files that are made in DIR where it has none")
-    parser.add_argument("--largest", type=int, metavar="N", help="leave the pieces of the protector with more than N blocks, that resolve followed as part of the function, as calls")
-    parser.add_argument("--as", dest="views", action="append", default=[], metavar="FIELD=STRUCT", help="what a field that points to anything points to here, as SystemBuffer=REQUEST, with REQUEST from a file of --structs; repeatable")
-    parser.add_argument("--guesses", type=Path, action="append", default=[], metavar="FILE", help="names that were made up from reading the output, see guesses.py; repeatable")
-    parser.add_argument("--ir", action="store_true", help="write the LLVM IR instead")
-    parser.add_argument("--assumed", type=cli.output, metavar="FILE", help="write what the output takes for granted to FILE, case by case")
-    parser.add_argument("--jobs", **cli.JOBS)
-    parser.add_argument("-o", "--output", **cli.out("where to write the C (stdout)"))
-    args = parser.parse_args(argv)
-    try:
-        image = Image(args.driver)
-        jumps = JumpsFile.load(args.jumps, image)
-        jumps.need(args.rva)
-        names, types = load_names(args.names)
-        guessed = [guess for path in args.guesses for guess in guesses.load(path.read_text(encoding="utf-8"))]
-        fields = {name: field for path in args.structs for name, field in structs.load(path.read_text(encoding="utf-8")).items()}
-        if fields and (unsized := structs.unknown({**known_fields(), **fields})):
-            print(f"--structs: no size is known for {', '.join(unsized)}, so a field after one of these that has no offset of its own is at a wrong one", file=sys.stderr)
-    except (OSError, ValueError, pefile.PEFormatError) as error:
-        print(error, file=sys.stderr)
-        return cli.BAD_INPUT
-    plugin.need("opt")
-    if args.pieces:
-        fetched = fetch(image, analysis.resolver_of(image, jumps), args.pieces, args.piece, args.jobs)
-        args.piece += fetched.files
-        for note in fetched.notes:
-            print(note, file=sys.stderr)
-    if args.ir:  # also where what prints the C fails
-        found = read(image, jumps, args.rva, {**image.imports, **names}, args.piece, largest=args.largest, jobs=args.jobs)
-        text, unused = found.ir, ()
-    else:
-        text, unused, found = written(image, jumps, args.rva, names=names, types=types, fields=fields, views=dict(v.split("=", 1) for v in args.views), guessed=guessed, pieces=args.piece,
-                                      largest=args.largest, jobs=args.jobs)
-    for reason in unused:
-        print(f"guess not used: {reason}", file=sys.stderr)
-    if args.assumed:
-        write(args.assumed, "".join(f"{what}\n" + "".join(f"  {case}\n" for case in cases) for what, cases in assumptions(args.rva, *found)))
-    if args.output:
-        write(args.output, text)
-    else:
-        sys.stdout.write(text)
-    return cli.ended(found)
-
-
 def goes_through(image, rva):
     """The import table slot that a function does nothing but jump to, "rax" for one that jumps to
     where that points, or None."""
@@ -1182,7 +1046,3 @@ def left_to(image, ir):
             known = abi.loaded_from(image, definitions[value]) is not None or definitions[value].op == "call"
         out.setdefault(int(site), set()).add((to, bool(known) and moved == "0"))
     return {site: next(iter(found))[0] for site, found in out.items() if len(found) == 1 and next(iter(found))[1]}
-
-
-if __name__ == "__main__":
-    sys.exit(main())

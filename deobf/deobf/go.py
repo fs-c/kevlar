@@ -22,6 +22,7 @@ from . import analysis, check_jumps, check_lift, check_read, cli, feedback, fold
 from . import read as reading
 from .image import Image
 from .jumps import BASES, JumpsFile, write
+from .pieces import fetch
 
 BUDGET = 600  # seconds
 SEARCHING = 0.8  # of the budget; the rest is for reading and for the checks
@@ -211,7 +212,7 @@ class Function:
         work, file, path = self.work, self.best.file, self.path.with_suffix(".c")
         if not stopping.heeded:
             left = stopping.left()
-            fetched = reading.fetch(work.image, analysis.resolver_of(work.image, file), work.folder.path / "pieces", jobs=work.jobs, patience=left and left * FETCHING)
+            fetched = fetch(work.image, analysis.resolver_of(work.image, file), work.folder.path / "pieces", jobs=work.jobs, patience=left and left * FETCHING)
             self.pieces, self.all_pieces = fetched.files, fetched.all
             for note in fetched.notes:
                 self.say("read", note)

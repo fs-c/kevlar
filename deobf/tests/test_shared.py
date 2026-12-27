@@ -8,7 +8,7 @@ import re
 import pytest
 from support import Program, function
 
-from deobf import analysis, check_read, cli, feedback, lift, read
+from deobf import analysis, check_read, cli, feedback, lift, read_command
 from deobf.jumps import DONE, JumpsFile
 from deobf.resolver import Resolver
 
@@ -54,7 +54,7 @@ def test_what_feedback_shows_is_of_one_function(program, capsys, how):
     assert ("@jump_unresolved(" in lift_of(p, out, "f")) == (how == "read") and lift_of(p, out, "g").count("call void @jump_unresolved(") == 2
     capsys.readouterr()
     for rva, code in (f, cli.DONE), (g, cli.INCOMPLETE):
-        assert read.main([str(p.path), str(out), hex(rva)]) == code
+        assert read_command.main([str(p.path), str(out), hex(rva)]) == code
         said = capsys.readouterr()
         assert ("jumps go only where they do" in said.out) == (rva == f and how == "read")
         assert ("goes_elsewhere_too(" in said.out) == ("that code is missing" in said.out) == ("that code is missing" in said.err) == (rva == g)
@@ -126,7 +126,7 @@ def test_read_says_of_which_function_it_took_a_jump_to_be_a_call(program, capsys
     feedback.main(["--read", "--names", str(names), "-o", str(out), str(p.path), str(path), hex(p.symbols["f"])])
     capsys.readouterr()
     for name, says in ("f", "of what was known of the function"), ("g", "of another function that has the same code"):
-        read.main(["--names", str(names), str(p.path), str(out), hex(p.symbols[name])])
+        read_command.main(["--names", str(names), str(p.path), str(out), hex(p.symbols[name])])
         said = capsys.readouterr().out
         assert "jumps are calls" in said and says in said and "Report(" in said
 

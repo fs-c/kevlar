@@ -10,7 +10,7 @@ from test_likely import BOTH, presume
 from test_read import HASH
 
 from deobf import __main__ as entry
-from deobf import analysis, cli, feedback, guesses, likely, points, read, resolve, searched, stopping, trace, workers
+from deobf import analysis, cli, feedback, guesses, likely, pieces, points, read, read_command, resolve, searched, stopping, trace, workers
 from deobf.jumps import JumpsFile
 
 HASHED = "mov rax, 0x9E3779B97F4A7C15\n imul rcx, rax\n mov rax, 0x123456789ABCDEF\n cmp rcx, rax\n je 1f\n mov eax, 1\n ret\n1: mov eax, 2\n ret"
@@ -120,7 +120,7 @@ def test_a_piece_is_closed_by_what_feedback_says(program, tmp_path, monkeypatch,
     p = program(function("f", "sub rsp, 0x28\n call piece\n add rsp, 0x28\n ret") + '.section .prot,"xr"\npiece: push r9\n sub rsp, 0x20\n' + HIDDEN_CALL.replace("sub rsp, 0x28\n", "").replace("add rsp, 0x28\n", "add rsp, 0x20\n pop r9\n") + "\n.data\nthere: .quad 0\n")
     p.resolve("f")
     piece = p.symbols["piece"]
-    files = read.fetch(p.image, analysis.load(p.image, p.jumps), tmp_path / "closed").files
+    files = pieces.fetch(p.image, analysis.load(p.image, p.jumps), tmp_path / "closed").files
     assert [file.name for file in files] == [f"piece-{piece:x}.points.json"]
     file = JumpsFile.load(files[0])
     commands, made = [], file.made
@@ -128,12 +128,12 @@ def test_a_piece_is_closed_by_what_feedback_says(program, tmp_path, monkeypatch,
         commands.append(made["command"])
         made = (made["from"] or [None])[0]
     assert commands == ["points", "feedback", "resolve"] and p.symbols["back"] in file.blocks and not file.lacks()
-    monkeypatch.setattr(read, "PIECE_ROUNDS", 1)  # which finds where it goes, and ends before it looks at that
-    assert read.fetch(p.image, analysis.load(p.image, p.jumps), tmp_path / "open").files == []
+    monkeypatch.setattr(pieces, "PIECE_ROUNDS", 1)  # which finds where it goes, and ends before it looks at that
+    assert pieces.fetch(p.image, analysis.load(p.image, p.jumps), tmp_path / "open").files == []
     kept = json.loads((tmp_path / "open" / f"piece-{piece:x}.closed.json").read_text())
     assert kept["none"] == "some of its jumps stay open" and kept["made"]["options"]["rounds"] == 1 and capsys.readouterr().out == ""
     monkeypatch.setattr(feedback, "go_on", None)  # that is known then
-    assert read.fetch(p.image, analysis.load(p.image, p.jumps), tmp_path / "open").files == []
+    assert pieces.fetch(p.image, analysis.load(p.image, p.jumps), tmp_path / "open").files == []
 
 
 def test_the_c_of_a_function_comes_with_its_heading_and_what_it_rests_on(program, capsys):
@@ -146,7 +146,7 @@ def test_the_c_of_a_function_comes_with_its_heading_and_what_it_rests_on(program
     file.save(path := p.directory / "jumps.json")
     (p.directory / "names").write_text(f"{g:#x}\tmade_up\n", encoding="utf-8")
     (p.directory / "guesses").write_text("*\tmade_up\tbetter\t\tof no use here\n", encoding="utf-8")
-    assert read.main(["--names", str(p.directory / "names"), "--guesses", str(p.directory / "guesses"), str(p.path), str(path), hex(f)]) == cli.DONE and capsys.readouterr().out == text
+    assert read_command.main(["--names", str(p.directory / "names"), "--guesses", str(p.directory / "guesses"), str(p.path), str(path), hex(f)]) == cli.DONE and capsys.readouterr().out == text
     done = read.written(p.image, resolve.resolve(p.image, [p.symbols["open"]]).file, p.symbols["open"])
     assert done.incomplete and done.why.startswith("1 jumps are not resolved") and "// 1 jumps are not resolved.\n" in done.text
 

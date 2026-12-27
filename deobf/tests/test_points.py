@@ -12,7 +12,7 @@ import pytest
 
 from support import function
 
-from deobf import analysis, cli, feedback, lift, plugin, points, predicates, read, resolve, resolver, stopping
+from deobf import analysis, cli, feedback, lift, plugin, points, predicates, read, read_command, resolve, resolver, stopping
 from deobf.jumps import JumpsFile
 from deobf.resolver import Clock
 
@@ -338,7 +338,7 @@ def presumed_of(p, how, name="f"):
 
 def read_of(p, path, name="f"):
     with contextlib.redirect_stdout(io.StringIO()) as out:
-        read.main([str(p.path), str(path), hex(p.symbols[name])])
+        read_command.main([str(p.path), str(path), hex(p.symbols[name])])
     return out.getvalue()
 
 

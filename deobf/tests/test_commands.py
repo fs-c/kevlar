@@ -23,7 +23,7 @@ from test_likely import presume
 from test_points import HASHED
 
 from deobf import __main__ as entry
-from deobf import check_frame, check_jumps, check_lift, check_read, cli, conditions, feedback, frame_claims, lift, likely, origins, plugin, points, read, resolve, resolver, store, trace, workers
+from deobf import check_frame, check_jumps, check_lift, check_read, cli, conditions, feedback, frame_claims, lift, likely, origins, plugin, points, read_command, resolve, resolver, store, trace, workers
 from deobf.jumps import JumpsFile
 
 OPEN = "mov rax, [rcx]\n add rax, [rdx]\n jmp rax"
@@ -92,7 +92,7 @@ def test_a_jump_that_is_left_open(program, capsys, code, ends):
     assert resolve.main(["--json", str(jumps), str(p.path), rva]) == ends and last() == ("incomplete: 1 jumps and calls are left open" if ends else "")
     assert lift.main([str(p.path), str(jumps), rva]) == ends
     assert last() == "incomplete: 1 jumps are left open" if ends else "0 jumps are left open" in last()
-    assert read.main([str(p.path), str(jumps), rva]) == ends and last().startswith("incomplete: 1 jumps are not resolved") == bool(ends)
+    assert read_command.main([str(p.path), str(jumps), rva]) == ends and last().startswith("incomplete: 1 jumps are not resolved") == bool(ends)
     # Without rounds it said the same for both.
     assert feedback.main(["--rounds", "0", "-o", str(p.directory / "out.json"), str(p.path), str(jumps), rva]) == ends and last() == ("incomplete: 1 jumps are left open" if ends else "")
 
@@ -487,7 +487,7 @@ def arguments_of(name, monkeypatch):
     parsers, parse = [], argparse.ArgumentParser.parse_args
     with monkeypatch.context() as patched, pytest.raises(SystemExit):
         patched.setattr(argparse.ArgumentParser, "parse_args", lambda parser, *given: parsers.append(parser) or parse(parser, ["--help"]))
-        importlib.import_module(f"deobf.{entry.module_of(name)}").main([])
+        importlib.import_module(f"deobf.{entry.COMMANDS[name]}").main([])
     for parser in parsers:
         for action in parser._actions:
             if isinstance(action, argparse._SubParsersAction):

@@ -36,7 +36,12 @@ import traceback
 
 from . import cli, progress, stopping, store
 
-COMMANDS = ("survey", "go", "status", "resolve", "points", "likely", "feedback", "read", "check-read", "check-jumps", "lift", "check-lift", "check-frame", "frame-claims", "origins", "trace", "cache")
+# The module of each, whose main() it is.
+COMMANDS = {
+    "survey": "survey", "go": "go", "status": "status",
+    "resolve": "resolve", "points": "points", "likely": "likely", "feedback": "feedback", "read": "read_command", "check-read": "check_read", "check-jumps": "check_jumps",
+    "lift": "lift", "check-lift": "check_lift", "check-frame": "check_frame", "frame-claims": "frame_claims",
+    "origins": "origins", "trace": "trace", "cache": "store"}
 
 NO_CACHE = "--no-cache"
 
@@ -60,15 +65,11 @@ def main(arguments):
     return cli.ENDED + ended_by if ended_by and code not in (cli.BAD_INPUT, cli.INTERNAL) else code
 
 
-def module_of(command):
-    return "store" if command == "cache" else command.replace("-", "_")
-
-
 def run(command, *arguments):
     """The exit code of a command, unless a signal ended it."""
     try:
         # Imported here: check-jumps has to work without the other commands' packages.
-        code = importlib.import_module(f".{module_of(command)}", __package__).main(arguments)
+        code = importlib.import_module(f".{COMMANDS[command]}", __package__).main(arguments)
         sys.stdout.flush()
         return code
     except stopping.OutOfTime:
