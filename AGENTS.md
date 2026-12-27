@@ -20,6 +20,8 @@ then `.venv/bin/python -m pytest -q -n 8 --dist worksteal tests`. For one test, 
 
 - A run of KEVLAR on a real driver can go on for ever: always give `--timeout`. The commands of deobf can take many
   minutes for a large function. Run them in the background, and with their limits.
+- Try a change of deobf on a program of a few instructions first, and on all samples and tests once, when it is done:
+  [how](CONTRIBUTING.md#deobf). `deobf/tests/shrink.py` makes such a program from a function that shows a mistake.
 - Leave out `--out`, or give a new directory each time: a run replaces what an earlier one wrote there.
   `kevlar-out/latest` is the newest without it.
 - Look at `summary.json` (`run`, `problems`, `gaps`) instead of the whole log: [outputs](kevlar/docs/output.md). The

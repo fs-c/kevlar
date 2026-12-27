@@ -115,7 +115,20 @@ once it is [set up](deobf/README.md#setup); without `mise`, take `.venv/bin/pyth
 | `mise run test:thorough` | also those that take long and find next to nothing more |
 | `mise run baseline` | compares what deobf finds in the samples with the accepted baseline |
 | `python tests/obfuscate.py --seeds 20-29` | obfuscates the functions of `tests/programs.c` as the protector does, and checks what deobf makes of them. For a mistake, it names the fewest transforms that show it |
+| `python tests/shrink.py PROGRAM JUMPS RVA -o DIR` | cuts a function down to the few instructions that show a mistake of `read` |
 | `python tests/speed.py record -o FILE` | measures how much work deobf has with some functions of the samples |
+
+Try a change on something small first, and on everything once, at the end:
+
+1. **A program of a few instructions** that shows the mistake. To resolve, read and check it takes about a second.
+   Write it with `support.Program`, as the tests do, or have `tests/shrink.py` make it from a function of the samples.
+   It becomes the test of the change.
+2. **The test files of what you change**, and the few functions of the samples that it is about.
+3. **All of it, once the change is done**: `mise run test:thorough` and `mise run baseline`. They find what the small
+   programs miss, so do not leave them out. But they take minutes on all processors, and most changes show in two
+   functions of the samples or fewer: they are no way to find out whether an idea works.
+
+Keep the cache for all of these, also for copies of the code: with an empty one, a few functions take minutes.
 
 - `tests/test_mechanisms.py` has a small function for each thing that deobf has to get right, `tests/test_read.py` the
   same for `read`, and `tests/test_instructions.py` the forms of instructions. A test for a known mistake is marked
