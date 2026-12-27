@@ -3,7 +3,7 @@
 adders.py knows how the protector writes a sum, and a copy bit by bit, with 64 bits. It also does so with
 8 and 32, on values that LLVM put into others, and with more than one value that comes from before the loop.
 This looks at what comes out instead: it runs a loop of one block, without memory and calls, from random
-values, and tries whether each value that is used after it is
+values and some at the edges, and tries whether each value that is used after it is
 
 - a sum of what the loop starts from, times constants, of all bits or of the low ones with 0 above, or
 - bit by bit what one round makes of what it starts from, with all bits at once instead of one.
@@ -17,6 +17,7 @@ from ..base.ir import SERIAL, Blocks, is_number, merge, number, parse, renamed, 
 from .linear import Expressions, note, possible, to_signed
 
 TRIED = 60  # sets of values
+EDGES = 40  # sets where most values are 0, 1, or all ones: `x >> n` is x for one n of 32 only
 ROUNDS = 130  # of a loop, at most
 MOST = 8  # values that a loop is of
 LARGEST = 60  # lines
@@ -169,6 +170,12 @@ def solve(loop, asked):
         if (result := run(start, given)) is None:
             return None
         results.append(result)
+    edge = lambda n: rng.choice((0, 0, 1, 2**n - 1, pick(n)))
+    for _ in range(EDGES):
+        start, given = [rng.choice(loop.fixed[v]) if v in loop.fixed else rng.choice((edge, pick))(loop.width[v]) & may[v] for v in loop.phis], [edge(n) for n in widths]
+        if (result := run(start, given)) is not None:
+            values.append((start, given))
+            results.append(result)
     found = {}
     for k, v in enumerate(used):
         n = loop.expressions.width_of(v)

@@ -1848,6 +1848,27 @@ done:
     assert changed == 1 and "phi" not in out and re.search(r"and i64 %x, 127", out), out
 
 
+def test_a_loop_that_is_no_formula_for_a_shift_by_nothing():
+    """`x = -x >> n` in each round leaves 0 or 1 of nearly all x, but x where n is 0."""
+    ir = """define i32 @f(i32 %x, i32 %by) {
+entry:
+  %n = and i32 %by, 31
+  br label %b
+b:
+  %y = phi i32 [ %x, %entry ], [ %more, %b ]
+  %left = phi i32 [ 66, %entry ], [ %less, %b ]
+  %minus = sub i32 0, %y
+  %more = ashr i32 %minus, %n
+  %less = add i32 %left, -1
+  %end = icmp eq i32 %less, 0
+  br i1 %end, label %out, label %b
+out:
+  ret i32 %more
+}
+"""
+    assert loops.formulas(ir, "f")[1] == 0
+
+
 def test_a_formula_is_the_same_in_each_run():
     """The order of a set of texts is another one in each process."""
     ir = """define i32 @f(i32 %x, i32 %y, i32 %z) {
