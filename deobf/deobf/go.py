@@ -403,7 +403,7 @@ def main(argv=None):
     parser.add_argument("program", **cli.PROGRAM)
     parser.add_argument("places", nargs="+", metavar="PLACE", help="where a function starts, as KEVLAR writes it: 0x1234, drv+0x1234, or the name of an export")
     parser.add_argument("--run", dest="runs", type=Path, action="append", default=[], metavar="DIR", help="the output directory of a KEVLAR run with --record, which shows where jumps go, and what calls give; repeatable")
-    parser.add_argument("--budget", type=duration, default=BUDGET, metavar="TIME", help="how long to work on each function, such as 90s or 1h (10m; 0: no limit). By the clock on the wall, so a busy machine gets less far")
+    parser.add_argument("--budget", type=duration, default=BUDGET, metavar="TIME", help="how long to work on each function, such as 90s or 1h (10m; 0: no limit), with the text and the checks. If there is no text of what was found by then, that takes up to half a minute more, and what the solver is at goes on to its end: 30s can become more than a minute. By the clock on the wall, so a busy machine gets less far")
     parser.add_argument("--out", type=Path, metavar="DIR", help=f"where to write, the same directory for all functions of a program ({folder.OUT}/PROGRAM)")
     parser.add_argument("--names", type=Path, action="append", default=[], metavar="FILE", help="names of functions and globals, as for read; repeatable")
     parser.add_argument("--jobs", **{**cli.JOBS, "help": "processes at a time, each for a function, or for parts of the work on one (1)"})
