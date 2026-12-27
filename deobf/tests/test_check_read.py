@@ -319,6 +319,22 @@ def test_a_result_that_is_tested_as_32_bits_and_returned(program, whole):
     assert not bad and ends["same"] > 10
 
 
+AGAIN = {
+    "after a store to it": "mov rax, [rcx]\n inc rax\n mov [rcx], rax\n ret",
+    "after a store to anything": "mov rax, [rcx]\n add rax, 8\n mov [rdx], rax\n mov byte ptr [r8], 1\n ret",
+    "after a call": "push rbx\n sub rsp, 0x20\n mov rbx, [rcx]\n inc rbx\n mov [rcx], rbx\n call g\n mov rax, rbx\n add rsp, 0x20\n pop rbx\n ret",
+}
+
+
+@pytest.mark.parametrize("name", AGAIN)
+def test_what_was_loaded_is_not_loaded_again_later(program, name):
+    """A value of one term is written at each place that uses it. What it loads was then loaded there, after the store."""
+    p = program(function("f", AGAIN[name]) + G)
+    assert p.shown("f").count("(u64 *)rcx") == 1 + ("[rcx], r" in AGAIN[name])
+    ends, bad = checked(p, "f")
+    assert not bad and ends["same"] > 10
+
+
 def test_a_loop_that_is_shown_as_a_call(program):
     p = program(function("f", "xor eax, eax\n2:\n cmp byte ptr [rcx + rax], 0\n je 3f\n inc rax\n jmp 2b\n3:\n ret"))
     ends, bad = checked(p, "f")

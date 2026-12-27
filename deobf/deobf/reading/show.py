@@ -571,14 +571,16 @@ class Printer:
                 users[v].append(("use", key))
                 stack.append(v)
         self.wanted, self.users, self.inline, at, weight = wanted, users, set(), {}, {}
+        places = {}  # {value: (block, where in it) of all that its text is written in}, as what is trivial is at each use
         for b, keys in self.blocks.items():
             for i in range(len(keys) - 1, -1, -1):
                 key = keys[i]
                 op = self.ops[key]
+                at[key], places[key] = (b, i), {(b, i)}
                 if key not in wanted or op.op in ("phi", "store", "raw", "alloca"):
-                    at[key] = b, i
                     continue
                 uses, spot = users[key], None
+                every = set().union(*(places.get(user, {self.where[user]}) if kind == "use" else {(user, len(self.blocks[user]))} for kind, user in uses))
                 if len(uses) == 1:
                     kind, user = uses[0]
                     spot = (user, len(self.blocks[user])) if kind != "use" else at.get(user, self.where[user])
@@ -587,18 +589,18 @@ class Printer:
                     fine = len(uses) == 1 and (spot[0] == b or not self.loops) or self.trivial(key)
                 elif op.op == "load" and self.kept and (place := self.address(op.args[0]))[0] == "@arguments" and not place[1]:
                     fine = True  # as an argument in a register
-                elif spot is None or spot[0] != b:
+                elif spot is None or spot[0] != b or any(block != b for block, _ in every):
                     fine = False
                 else:
-                    between = [k for k in keys[i + 1 : spot[1]] if k in wanted and k != user]  # which takes it before it does anything
+                    between = [k for k in keys[i + 1 : max(every)[1]] if k in wanted and k != user]  # which takes it before it does anything
                     if op.op == "load":
                         fine = not any(self.effect(k) and self.clobbers(k, key) for k in between) and op.type != "i1"
-                        fine = fine and not ("volatile" in op.flags and any(self.effect(k) or "volatile" in self.ops[k].flags for k in between))  # a clock is read when it is
+                        fine = fine and not ("volatile" in op.flags and (len(every) > 1 or any(self.effect(k) or "volatile" in self.ops[k].flags for k in between)))  # a clock is read when it is
                     else:
                         fine = spot[1] == len(keys) and not any(self.effect(k) or self.ops[k].op == "load" for k in between) and self.decides(key)
                 if fine and key not in self.heads:
                     self.inline.add(key)
-                at[key] = spot if fine and spot else (b, i)
+                    at[key], places[key] = spot or at[key], every or places[key]
         for keys in self.blocks.values():  # expressions that get too long
             for key in keys:
                 if key in wanted:
