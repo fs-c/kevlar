@@ -19,7 +19,7 @@ depends = ["build"]
 run = "uv pip install triton-library==1.0.0rc4 capstone==5.0.9 pefile==2024.8.26 unicorn==2.1.4 pytest==9.2.0 pytest-xdist==3.9.0"
 
 [tasks.test]
-description = "Run the tests that need no samples (about half a minute)"
+description = "Run the tests that need no samples (about a minute)"
 depends = ["build"]
 run = "python -m pytest -q -n 9 --dist worksteal tests"
 

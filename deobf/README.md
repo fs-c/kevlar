@@ -11,8 +11,9 @@ read, too.
 
 ## Setup
 
-deobf runs on Linux. It needs a C compiler, `make`, and [mise](https://mise.jdx.dev), which installs Python and the
-rest, and most commands need tools of LLVM. It was tried with LLVM 23, and warns of other versions.
+deobf runs on Linux. It needs a C compiler, `make`, [mise](https://mise.jdx.dev), which installs Python, CMake and the
+packages, and LLVM: its tools, and for some commands its headers and a C++ compiler. It was tried with LLVM 23, and
+warns of other versions.
 
 ```sh
 cd deobf

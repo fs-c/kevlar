@@ -11,7 +11,8 @@ build/kevlar --timeout 120 --json --dump-image build/tests/example.sys
 ```
 
 The last line of the log says where the outputs are: `kevlar-out/example.sys`, and `kevlar-out/example.sys-2` after
-the next run. `kevlar-out/latest` leads to the newest. `--out DIR` takes a directory of your choice.
+the next run. `kevlar-out/latest` leads to the newest. `--out DIR` takes a directory of your choice. `--json` adds
+`events.jsonl`, with every call and log message for scripts, and `--dump-image` the driver as it was in memory at the end.
 
 A real driver looks at the kernel and at other drivers, and needs their files. Put these of a Windows 11 24H2 into one
 directory: `ntoskrnl.exe`, `hal.dll`, `ci.dll` and `ntdll.dll` from `C:\Windows\System32`, and `fltMgr.sys` and
@@ -26,11 +27,12 @@ build/kevlar --timeout 120 --json --dump-image --modules /path/to/modules driver
 1. **The end of the log**, which is also in `kevlar.log`: how the run ended, then its *problems* and its *gaps*. A
    problem is something that did not go as you asked. A gap is a place where KEVLAR differs from Windows: if the
    driver gives up early, look at the gaps right before that. The goal is to have
-   [none left](../kevlar/README.md#no-gaps-left).
+   [none left](../kevlar/README.md#no-gaps-left). `example.sys` has one: `ntoskrnl.exe` is missing, as there was no
+   `--modules`.
 2. **`summary.json`**: `driver_entry` is the driver's result. `callbacks` and `dispatch` say what it waits for, and
    where in the driver: `drv+0x1234` is RVA `0x1234`. `missing_modules` lists files to add to those of `--modules`.
 3. **`coverage.json`**: `frontier` lists the comparisons where the driver turned back. `coverage.drcov` shows in a
-   disassembler what ran. Load it onto `image/example.sys`, the driver as it was in memory at the end.
+   disassembler what ran. Load it onto `image/example.sys`, which `--dump-image` wrote.
 
 [Outputs](../kevlar/docs/output.md) describes all files.
 
@@ -67,7 +69,8 @@ build/kevlar --timeout 120 --json build/tests/system.sys --program build/tests/d
 ```
 
 The program runs once the driver has started, and the run ends when all programs have. A service does not end by
-itself, so keep `--timeout`. `run.programs` in `summary.json` has the exit codes, and `console.txt` the output.
+itself, so keep `--timeout`. `run.programs` in `summary.json` has the exit codes: 42 is what `device.exe` ends with if
+all went well. What programs print is in `console.txt`, but this one prints nothing, so there is none.
 
 A real program needs the DLLs of a Windows, and its registry files if it checks signatures: `SOFTWARE` and `SYSTEM`
 from `System32\config`.
@@ -86,8 +89,11 @@ the output of step 1:
 
 ```sh
 deobf/bin/deobf survey --run kevlar-out/driver.sys /path/to/driver.sys
-deobf/bin/deobf go --run kevlar-out/driver.sys /path/to/driver.sys 0x1400
+deobf/bin/deobf go /path/to/driver.sys 0x1400
 ```
+
+Give both the file of the driver that you ran, not the one in `image/`: that is for [packed](../deobf/README.md#packed-programs)
+drivers.
 
 1. `survey` lists the functions. What Windows calls is at the top, such as the dispatch routines, and `protected` says
    that a function needs deobf.
@@ -101,4 +107,5 @@ If jumps stay open, a run in which the function is called can show where they go
 build/kevlar --timeout 600 --modules /path/to/modules --config deobf-out/driver.sys/record.conf --scenario events.txt driver.sys
 ```
 
-Then use `deobf go --run` again, with the output of this run.
+Then use `deobf go --run DIR` with the output of this run. That of step 1 would not help: only runs with such options
+record where jumps go.
