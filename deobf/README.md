@@ -204,8 +204,9 @@ judge what `points` presumed, `origins` lists where the conditions of these bran
 | 130, 143 | ended by Ctrl-C or SIGTERM: what was found is written, if it is of use without the rest |
 
 A second Ctrl-C ends a command at once, and leaves the output file as it was. All limits but the budget of `go` are of
-processor time, so that results do not depend on what else the machine does; for one by the clock, use
-`timeout 600 deobf ...`.
+processor time, so that results depend little on what else the machine does; for one by the clock, use
+`timeout 600 deobf ...`. A question that takes about as long as its limit can be answered in one run and not in the
+next: then the heading of a text lists one thing more, or less, that was only tried.
 
 ## Cache
 
