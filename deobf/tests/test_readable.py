@@ -780,7 +780,10 @@ entry:
   ret i64 %y
 }
 """
-    assert "ret i64 7" in plugin.optimize(junk.unset(ir, "f")[0], outline=False)
+    assert "ret i64 7" in plugin.optimize(junk.unset(ir, "f", noted := {})[0], outline=False)
+    assert noted == {"unset": {"entry": {"some bits of a local, as shl takes them"}}}
+    given = ir.replace("  ret i64 %y", "  %z = call i64 (...) @other(i64 %y)\n  ret i64 %z")
+    assert junk.unset(given, "f", noted := {})[1] and not noted  # a callee gets them above an argument of 32 bits
 
 
 def test_calls_that_differ_in_where_they_return_to_only():

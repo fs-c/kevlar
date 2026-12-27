@@ -379,9 +379,9 @@ def arguments(ir, name):
     return before + "\n".join(out) + "\n" + after, changed
 
 
-def unset(ir, name):
+def unset(ir, name, sampled=None):
     """(the IR with 0 for bits that are taken out of a variable that nothing has been written to, how
-    many). A callee gets them above an argument of 32 bits or less."""
+    many). A callee gets them above an argument of 32 bits or less: where anything else is made of them, that is noted."""
     before, lines, after = split_function(ir, name)
     definitions, uses = definitions_of(lines), collections.defaultdict(list)
     for e in map(parse, lines):
@@ -390,11 +390,19 @@ def unset(ir, name):
     empty = {v for v, e in definitions.items() if e.op == "alloca" and all(u.op == "load" or "@uninitialized" in u.text or u.how.startswith("llvm.lifetime") for u in uses[v])}
     nothing = {v for v, e in definitions.items() if e.op == "load" and e.bits and (e.args[0] in empty or "@uninitialized" in e.text)}
     nothing |= {v for v, e in definitions.items() if e.op in ("zext", "trunc") and e.args[0] in nothing}
+
+    def passed(v, seen=()):
+        """Whether only callees get what a value is in."""
+        return all(u.op == "call" and not u.how.startswith("llvm.") or u.name and u.op in ("or", "add", "zext", "trunc") and u.name not in seen and passed(u.name, (*seen, v)) for u in uses[v])
+
     changed = 0
-    for k, e in enumerate(map(parse, lines)):
+    for k, (block, line) in enumerate(placed(lines)):
+        e = parse(line)
         if e.op in ("and", "shl", "lshr", "mul") and e.args[0] in nothing and is_number(e.args[1]):
             lines[k] = f"  {e.name} = add {e.type} 0, 0"
             changed += 1
+            if not passed(e.name):
+                note(sampled, "unset", block, f"some bits of a local, as {e.op} takes them")
     return before + "\n".join(lines) + "\n" + after, changed
 
 
