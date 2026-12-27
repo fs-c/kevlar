@@ -6,7 +6,7 @@ import baseline
 import pytest
 from support import function
 
-from deobf import check_jumps, trace
+from deobf import check_jumps, recorded, trace
 from deobf.jumps import Jump
 
 
@@ -18,7 +18,7 @@ def runs(p, name, count=60, **changed):
     seen = trace.trace(p.image, jumps, p.symbols[name], count, 20)
     path = p.directory / "run.json"
     path.write_text(json.dumps(trace.merge([seen])), encoding="utf-8")
-    return seen, check_jumps.compare(jumps, *check_jumps.read_trace(path))
+    return seen, check_jumps.compare(jumps, *recorded.read_trace(path))
 
 
 def wrong(result):

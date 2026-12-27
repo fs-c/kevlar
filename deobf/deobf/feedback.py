@@ -50,7 +50,7 @@ from pathlib import Path
 
 import pefile
 
-from . import abi, analysis, check_jumps, cli, conditions, lift, linear, plugin, points, progress, recorded, remembered, resolve, stopping, trace, workers
+from . import abi, analysis, cli, conditions, lift, linear, plugin, points, progress, recorded, remembered, resolve, stopping, trace, workers
 from . import read as reading
 from .image import Image
 from .ir import Blocks, calls, definitions as definitions_of, folded, is_number, split_function
@@ -285,7 +285,7 @@ def still_open(image, file, rva, partial=False):
 def seen_in(run, program=None):
     """(where jumps and calls went, {site: where the kernel came back to, as recorded.read() has it}) in a run. program: the file, as a run can have several."""
     if run.is_file():
-        return check_jumps.read_trace(run)[0], {}
+        return recorded.read_trace(run)[0], {}
     if not (recordings := recorded.find(run, program)):
         raise ValueError(f"{run} has no record-*.bin of the driver, as KEVLAR writes with --record")
     targets, _, rets, returned = recorded.merged(recordings)

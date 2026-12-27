@@ -1,5 +1,5 @@
 """Reads what KEVLAR records of a thread (--record): for check-jumps and feedback, where its jumps went, and
-for check-read, what it had where a function began and where calls came back to it.
+for check-read, what it had where a function began and where calls came back to it. And what `deobf trace` wrote.
 
 The form of the files is in kevlar/src/engine/record_format.h. Where each jump, call or return went is the instruction
 after it, or what the thread ran outside the driver.
@@ -276,3 +276,12 @@ def states(recordings, to):
                             memory.setdefault(address + n, value >> 8 * n & 0xFF)
         out.append(dict(found))
     return out
+
+
+def read_trace(path):
+    """What `deobf trace` wrote, as check_jumps.observe() gives it. A side is where the jump went."""
+    data = json.loads(cli.regular(path).read_text(encoding="utf-8"))
+    if data.get("kind") != "deobf trace":
+        raise ValueError(f"{path} is not from deobf trace")
+    number = lambda where: int(where, 16) if where.startswith("0x") else where
+    return tuple({int(site, 16): {number(where): n for where, n in seen.items()} for site, seen in data[what].items()} for what in ("targets", "sides"))

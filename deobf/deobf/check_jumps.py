@@ -80,15 +80,6 @@ def observe(run, jumps, program=None):
     return targets, sides
 
 
-def read_trace(path):
-    """What `deobf trace` wrote, as observe() gives it. A side is where the jump went."""
-    data = json.loads(cli.regular(path).read_text(encoding="utf-8"))
-    if data.get("kind") != "deobf trace":
-        raise ValueError(f"{path} is not from deobf trace")
-    number = lambda where: int(where, 16) if where.startswith("0x") else where
-    return tuple({int(site, 16): {number(where): n for where, n in seen.items()} for site, seen in data[what].items()} for what in ("targets", "sides"))
-
-
 class Compared(cli.Result, collections.namedtuple("Compared", "counts wrong_targets wrong_one_way one_target_seen unresolved_seen")):
     """What compare() found. counts: a Counter of what jumps did; the others: [{"site", "found": what the file says, "seen": {where: how often}}] of
     those that went elsewhere than it says, of those of which it has more than were seen, and of those that it leaves open."""
@@ -192,7 +183,7 @@ def main(argv=None):
             if not count:
                 print(f"{args.jumps} has no jumps to probe", file=sys.stderr)
             return cli.DONE if count else cli.NOTHING
-        targets, sides = read_trace(args.run) if args.run.is_file() else observe(args.run, jumps, args.image)
+        targets, sides = recorded.read_trace(args.run) if args.run.is_file() else observe(args.run, jumps, args.image)
     except (OSError, ValueError, pefile.PEFormatError) as error:
         print(error, file=sys.stderr)
         return cli.BAD_INPUT
