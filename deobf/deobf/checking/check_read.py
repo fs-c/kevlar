@@ -777,10 +777,11 @@ def points_to_frames(want, got, address, frame, local):
 DECLINED = "not checked: "
 
 
-class Checked(cli.Result, collections.namedtuple("Checked", "ends bad missed blocks stopped unsure apart where", defaults=((), None, ()))):
+class Checked(cli.Result, collections.namedtuple("Checked", "ends bad missed blocks stopped unsure apart where unsaid", defaults=((), None, (), None))):
     """What check() found. ends: a Counter of how runs ended; bad: [what differs]; missed: the blocks of what read wrote that no run came to, of so
     many blocks; stopped: why there were fewer runs than asked for, or None; unsure: where a local or an argument may be too short for what callees do
-    with it, as sentences; apart: why only the IR was compared, and not the text, or None; where: in which of TEXT and IR something differs."""
+    with it, as sentences; apart: why only the IR was compared, and not the text, or None; where: in which of TEXT and IR something differs;
+    unsaid: what read only presumed, and was not compared, or None."""
 
     @property
     def compared(self):
@@ -913,7 +914,8 @@ def compared(image, jumps, entry, runs, seed, directory, only=None, names=None, 
             bad.append(f"run {number}: " + "; ".join(f"{' and '.join(where)}: {what}" for what, where in list(found.items())[:3]))
     unsure = uses.unsure(image.base, lambda address: image.insn(address - image.base).mnemonic == "call") + [short[key] for key in sorted(short)]
     first = every[0]
-    return Checked(ends, bad, [name for at, name in first.blocks.items() if at not in first.ran], len(first.blocks), stopping.why() if ends.total() < runs else None, unsure, apart, tuple(sorted(wrong)))
+    return Checked(ends, bad, [name for at, name in first.blocks.items() if at not in first.ran], len(first.blocks), stopping.why() if ends.total() < runs else None, unsure, apart, tuple(sorted(wrong)),
+                   "what it returns was not compared: read takes it to be left over from something else" if junk.lost(presumed, image) else None)
 
 
 def recordings(image, run):
@@ -994,7 +996,7 @@ def main(argv=None):
             print("  did not run: " + " ".join(re.sub(r"^b_(?=[0-9a-f]+)", "0x", name) for name in missed))
         for line in bad[:5]:
             print(f"  {line}")
-        for line in [*found.unsure, *[found.apart] * bool(found.apart)]:
+        for line in [*found.unsure, *filter(None, [found.apart, found.unsaid])]:
             print(f"  {line}")
         apart += [hex(entry)] * bool(found.apart)
         unsure += [hex(entry)] * bool(found.unsure)

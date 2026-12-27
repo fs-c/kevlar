@@ -20,13 +20,14 @@ import functools
 import itertools
 import math
 import random
+import re
 
 from ..base.ir import NOTHING, SERIAL, Blocks, definitions as definitions_of, inserted, is_number, merge, number, parse, placed, renamed, split_call, split_function
 from ..machine import predicates
 from . import hashed, refuted, searched
 from .linear import STACK, Expressions, note
 
-RESULT = "result"  # among what is presumed of blocks: that of what the function returns
+RESULT, NO_RESULT = "result", "no result"  # among what is presumed of blocks: that only a byte of what the function returns counts, or nothing of it
 
 
 def tests(ir, name, presumed, spare=(), sampled=None):
@@ -397,8 +398,9 @@ def unset(ir, name):
     return before + "\n".join(lines) + "\n" + after, changed
 
 
-def result(ir, name):
-    """(the IR returning nothing if what it returns is left over on some way, whether it changed)
+def result(ir, name, presumed):
+    """(the IR returning nothing if what it returns is left over on some way, whether it changed). What is lost with that is
+    noted in presumed: a caller that knows which way the function took could use what it returns on the others.
 
     Arithmetic on what is left over counts only if its value changes with it: noise that cancels out
     does not. Where the same is also in a value of another block, which the noise may cancel out
@@ -428,11 +430,45 @@ def result(ir, name):
                 stack += definitions[w].uses
         return not seen.isdisjoint(wanted)
 
+    def returned(v):
+        """What a value is, in words, or None if all of it is left over."""
+        if is_number(v):
+            return hex(number(v, 64))
+        if left_over(v, set()):
+            said = [w for w in expressions.order(v)[1] if not definitions[w].how.startswith(hashed.OPAQUE)]
+            return "a value that is left over in part" if said and v not in said and expressions.depends(v, said) else None
+        while definitions[v].op in ("zext", "sext", "trunc", "freeze"):
+            v = definitions[v].args[0]
+        return None if (e := definitions[v]).op in ("poison", "undef") else f"what {e.how} gave" if e.op == "call" else "a value that is computed"
+
     for k, e in enumerate(map(parse, lines)):
         if e.op == "ret" and e.bits == 64 and e.uses and left_over(e.args[0], set()):
             lines[k] = "  ret i64 poison"
             changed += 1
+            if others := {f"{block}: {what}" for v, block in ways(e.args[0], definitions) if (what := returned(v))}:
+                presumed[NO_RESULT] = others
     return before + "\n".join(lines) + "\n" + after, changed
+
+
+def lost(presumed, image):
+    """What result() noted, but for addresses of code: these are left over from jumps."""
+    return sorted(case for case in presumed.get(NO_RESULT, ()) if not re.search(r": 0x[0-9a-f]+$", case) or not image.is_code(int(case.split(": ")[1], 16) - image.base))
+
+
+def ways(v, definitions, block="entry"):
+    """[(a value, the block that it comes from)] of all that a value can be, whichever way was taken."""
+    out, stack, seen = [], [(v, block)], set()
+    while stack:
+        if (one := stack.pop()) not in seen:
+            seen.add(one)
+            v, block = one
+            if v.startswith("%") and (e := definitions[v]).op == "phi":
+                stack += e.ways
+            elif v.startswith("%") and e.op == "select":
+                stack += [(w, block) for w in e.args[1:]]
+            else:
+                out.append(one)
+    return out
 
 
 LEAST_BYTES = 4

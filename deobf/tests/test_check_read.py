@@ -310,6 +310,34 @@ def test_a_result_of_one_byte(program):
     assert not bad and ends["same"] == 30
 
 
+CALLS_G = "sub rsp, 0x28\n call g\n add rsp, 0x28\n"
+
+
+@pytest.mark.parametrize("body, lost", [
+    ("test ecx, ecx\n je 1f\n mov eax, 5\n1: ret", ["0x5"]),
+    ("test ecx, ecx\n je 1f\n mov eax, 5\n ret\n1: inc rax\n ret", ["0x5"]),
+    (f"test ecx, ecx\n je 1f\n {CALLS_G}1: ret", ["what {g} gave"]),
+    (f"test ecx, ecx\n je 1f\n {CALLS_G} lea rax, [rax + rax*2]\n ret\n1: test edx, edx\n je 2f\n mov eax, 7\n2: ret", ["0x7", "a value that is computed"]),
+    ("rcr rcx, 5\n mov rax, rcx\n ret", ["a value that is left over in part"]),
+    ("mov [rcx], rdx\n ret", []),
+    ("test ecx, ecx\n je 1f\n lea rax, [rip + 2f]\n jmp rax\n1: ret\n2: mov [rcx], rdx\n ret", []),
+    (f"{CALLS_G} mov rax, r10\n ret", []),
+])
+def test_a_result_that_is_not_shown(program, capsys, body, lost):
+    """Where it is left over on one way, the text returns nothing on all of them. Neither the heading nor the check said so."""
+    p = program(function("f", body) + G)
+    ir = p.read("f")
+    presumed, g = read.read(p.image, p.file("f"), p.symbols["f"], {}).presumed, f"sub_{p.symbols['g']:x}"
+    assert "ret i64 poison" in ir[0] and "void sub_" in p.shown("f")
+    assert sorted(case.split(": ")[1] for case in junk.lost(presumed, p.image)) == [case.format(g=g) for case in lost], presumed
+    said = f"it returns nothing, as the result is left over from something else on some way, or in part: {len(lost)} values are not shown for that"
+    assert (said in read.written(p.image, p.file("f"), p.symbols["f"]).text) == bool(lost)
+    found = check_read.check(p.image, p.file("f"), p.symbols["f"], 10, 1, p.directory)
+    assert not found.ends["differ"] and bool(found.unsaid) == bool(lost)
+    check_read.main([str(p.path), str(p.directory / "f.json"), hex(p.symbols["f"]), "--runs", "10"])
+    assert ("what it returns was not compared" in capsys.readouterr().out) == bool(lost)
+
+
 @pytest.mark.parametrize("whole", [True, False])
 def test_a_result_that_is_tested_as_32_bits_and_returned(program, whole):
     """It was a u32 in the text, also where the function gives 64 bits: the upper half was gone."""

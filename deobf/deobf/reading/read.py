@@ -690,7 +690,7 @@ def settle(ir, name, presumed, spare, doubts=None, callees=None, image=None, sam
 def finish(ir, name, presumed, spare, sampled=None, saved=()):
     """The IR with local variables in place of the frame, and without what they leave of no use."""
     steps = (lambda ir: locals.split(ir, name, RSP, saved=saved), lambda ir: constants.unrolled(ir, name), lambda ir: locals.unread(ir, name), lambda ir: lifetimes.apart(ir, name), lambda ir: merged.phis(ir, name), lambda ir: merged.asked_again(ir, name), lambda ir: linear.simplify(ir, name, sampled), lambda ir: linear.masks(ir, name), lambda ir: linear.under(ir, name), lambda ir: junk.tests(ir, name, presumed, spare, sampled),
-             lambda ir: junk.arguments(ir, name), lambda ir: junk.unset(ir, name), lambda ir: junk.result(ir, name), lambda ir: junk.low_byte(ir, name, presumed), lambda ir: junk.choices(ir, name), lambda ir: sets.conditions(ir, name, sampled), lambda ir: tables.choices(ir, name), lambda ir: linear.comparisons(ir, name, sampled),
+             lambda ir: junk.arguments(ir, name), lambda ir: junk.unset(ir, name), lambda ir: junk.result(ir, name, presumed), lambda ir: junk.low_byte(ir, name, presumed), lambda ir: junk.choices(ir, name), lambda ir: sets.conditions(ir, name, sampled), lambda ir: tables.choices(ir, name), lambda ir: linear.comparisons(ir, name, sampled),
              lambda ir: proved.simplify(ir, name))
     ir = run(ir, steps * 3, len(steps))
     # Where no step had anything to do, as in a function that only stores to an address that it gets, the
@@ -921,6 +921,11 @@ SAMPLED = {
     "loops": "loops end, and what they compute is what they did for all values tried"}
 
 
+def address_of(entry, block, case):
+    """What is taken for granted in a block, with its address in front."""
+    return f"{f'{entry:#x}' if block == 'entry' else block.replace('b_', '0x').split('.')[0]}: {case}"
+
+
 def assumptions(entry, reader, ir, presumed):
     """[(what the output takes to be so, [each case])]"""
     one, several = ([line for _, n, line in tried(reader.jumps) if (n > 1) == more] for more in (False, True))
@@ -932,14 +937,16 @@ def assumptions(entry, reader, ir, presumed):
         out.append((f"{len(several)} branches always go one way: the same with several inputs, for which far fewer values were tried", several))
     if old := [line for line in one + several if line.endswith(OLD)]:
         out.append((f"{len(old)} of these still do, as more ways to them were found since then: `points` looks again", old))
-    if blocks := [b.replace("b_", "0x") for b in presumed if b != junk.RESULT]:
+    if blocks := [b.replace("b_", "0x") for b in presumed if b not in (junk.RESULT, junk.NO_RESULT)]:
         out.append((f"tests in {len(blocks)} blocks fail: they are of a hash of what a register or the stack is left with (a rule of thumb)", blocks))
     out += by_basis(reader)
     for what, says in SAMPLED.items():
-        if cases := [f"{f'{entry:#x}' if block == 'entry' else block.replace('b_', '0x').split('.')[0]}: {case}" for block, those in sorted(reader.sampled.get(what, {}).items()) for case in sorted(those)]:
+        if cases := [address_of(entry, block, case) for block, those in sorted(reader.sampled.get(what, {}).items()) for case in sorted(those)]:
             out.append((f"{len(cases)} {says}", cases))
     if junk.RESULT in presumed:
         out.append(("the result is one byte, and what is above it is what a register is left with", []))
+    if others := junk.lost(presumed, reader.image):
+        out.append((f"it returns nothing, as the result is left over from something else on some way, or in part: {len(others)} values are not shown for that", [address_of(entry, *case.split(": ", 1)) for case in others]))
     if "call i64 (...) @" in ir:
         out.append(("callees follow the calling convention, and touch no locals but those that they, or calls before them, are given", []))
     if back := locals.handed_back(ir, f"sub_{entry:x}"):
