@@ -152,12 +152,14 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         image = Image(args.program)
-        written, runs = folder.summary_of(folder.place_of(image, args.out)), []
+        written, runs, recording = folder.summary_of(folder.place_of(image, args.out)), [], ""
         for path in args.runs:
             if (found := coverage(path, image)) is None:
                 print(f"{path} has no coverage of {Path(args.program).name}, so it does not show what ran", file=sys.stderr)
             else:
                 runs.append(found)
+            if recorded.find(path, image.path):  # go only makes use of those
+                recording += f"--run {path} "
     except (OSError, ValueError, pefile.PEFormatError) as error:
         print(error, file=sys.stderr)
         return cli.BAD_INPUT
@@ -167,5 +169,5 @@ def main(argv=None):
     if left := collections.Counter(one.kind for one in found) - collections.Counter(one.kind for one in listed):
         print(f"\nnot listed: {', '.join(f'{n} {WHAT[kind]}' for kind, n in left.items())} (--all lists them)")
     if first := next((one for one in found if one.kind == PROTECTED and one.text != "complete"), None):
-        print(f"\nto read the first one: deobf go {''.join(f'--run {path} ' for path in args.runs)}{args.program} {first.rva:#x}")
+        print(f"\nto read the first one: deobf go {recording}{args.program} {first.rva:#x}")
     return cli.DONE

@@ -6,6 +6,7 @@ import re
 import pytest
 
 from support import function
+from test_feedback import recording
 
 from deobf import __main__ as entry
 from deobf import cli, folder, survey
@@ -81,14 +82,18 @@ def test_what_to_read_first(surveyed, tmp_path, capsys):
     rows, more = listed(capsys, "--run", run_of(p, tmp_path / "run"), "--out", tmp_path / "out", p.path)
     assert [row[:2] for row in rows] == [[at("calls_glue"), "protected"], [at("computed"), "protected"], [at("moved"), "protected"], [at("plain"), "plain"]]
     assert "create, read dispatch routine, image load callback" in rows[0] and "7" in rows[1] and "export plain" in rows[3]
-    assert "2 plain functions without a role" in more and "2 of glue" in more and f"deobf go --run {tmp_path / 'run'} {p.path} {at('calls_glue')}\n" in more
+    assert "2 plain functions without a role" in more and "2 of glue" in more and f"deobf go {p.path} {at('calls_glue')}\n" in more
     assert not (tmp_path / "out").exists()  # it only looks
+    recording(p, tmp_path / "run", ["plain"])  # without one, go only says that the run shows no jumps
+    assert f"deobf go --run {tmp_path / 'run'} {p.path} {at('calls_glue')}\n" in listed(capsys, "--run", tmp_path / "run", p.path)[1]
     # What go has written comes last, and is not what it says to begin with.
     (tmp_path / "out").mkdir()
     record = {"state": "complete"}
     (tmp_path / "out" / folder.SUMMARY).write_text(json.dumps({"made": {"program": folder.program_of(p.image)}, "functions": {at("calls_glue"): record, at("computed"): {"state": "incomplete"}}}))
     rows, more = listed(capsys, "--all", "--out", tmp_path / "out", p.path)
     assert len(rows) == len(FUNCTIONS) and [row[-1] for row in rows[:3]] == ["incomplete", "-", "complete"] and "not listed" not in more and more.endswith(f"{at('computed')}\n")
+    (tmp_path / "out" / folder.SUMMARY).write_text(json.dumps({"made": {"program": folder.program_of(p.image)}, "functions": {at(name): record for name in ("calls_glue", "computed", "moved")}}))
+    assert "to read the first one" not in listed(capsys, "--out", tmp_path / "out", p.path)[1]
 
 
 def test_a_run_without_coverage(surveyed, tmp_path, capsys):
