@@ -10,7 +10,7 @@ from deobf.machine import abi
 from deobf.machine.semantics import CALLEE_SAVED
 from deobf.program.image import Image
 from deobf.program.jumps import JumpsFile
-from deobf.reading import feedback, read
+from deobf.reading import feedback, read, refuted, sets
 from deobf.resolving import analysis
 from deobf.resolving.remembered import Remembered
 from deobf.resolving.resolver import Clock, Resolver
@@ -72,7 +72,9 @@ def test_the_way_that_proves_a_target_is_kept(program):
 
 
 def test_the_heading_says_what_was_only_tried(program, monkeypatch):
-    """It said nothing of conditions that were written shorter as that is the same for all values tried."""
+    """It said nothing of conditions that were written shorter as that is the same for all values tried, where the solver does not find out."""
+    monkeypatch.setattr(refuted, "counterexample", lambda *a, **k: refuted.UNKNOWN)
+    monkeypatch.setattr(sets, "SHAPES", {})
     p = program(function("f", "lea rax, [rcx - 4]\n test rax, -5\n je 1f\n mov eax, 1\n ret\n1: mov eax, 2\n ret"))
     monkeypatch.setattr(store, "WORTH", 0)
     for _ in range(2):  # the second one takes what was kept

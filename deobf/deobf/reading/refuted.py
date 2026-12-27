@@ -25,12 +25,14 @@ class Question:
         self.expressions, self.ctx = expressions, solver.context()
         self.ast, self.nodes, self.variables, self.limits = self.ctx.getAstContext(), {}, {}, []
 
-    def input(self, v, on_stack):
-        """A variable for an input, and what it can be."""
+    def input(self, v, on_stack, any=False):
+        """A variable for an input, and what it can be, unless it is to be any."""
         ast, n, of = self.ast, self.expressions.width_of(v), self.expressions
         variable = self.ctx.newSymbolicVariable(n)
         self.variables[variable.getId()] = v
         node = self.nodes[v] = ast.variable(variable)
+        if any:
+            return
         if on_stack and n == 64:
             above = ast.bvsub(node, ast.bv(KERNEL_STACK, 64))
             self.limits += [ast.bvult(above, ast.bv(1 << 44, 64)), ast.equal(ast.extract(3, 0, above), ast.bv(0, 4))]
@@ -88,16 +90,17 @@ class Question:
         return out
 
 
-def counterexample(expressions, x, seems, stack):
+def counterexample(expressions, x, seems, stack, cut=None):
     """Values of the inputs of x for which its highest bit is not what it seems to be: seems makes a condition of a
-    Question. None if there are none, UNKNOWN if the solver does not find out in time."""
+    Question. None if there are none, UNKNOWN if the solver does not find out in time. cut: (operations, the values that
+    these are of, whatever computes them), where that is not all that x is of."""
     top = expressions.width_of(x) - 1
 
     def differ(question):
         ast = question.ast
         return ast.lxor([ast.equal(ast.extract(top, top, question.nodes[x]) if top else question.nodes[x], ast.bv(1, 1)), seems(question)])
 
-    return differing(expressions, (x,), differ, stack)
+    return differing(expressions, (x,), differ, stack, cut=cut)
 
 
 def no_sum(expressions, x, constant, factors, stack):
@@ -114,18 +117,20 @@ def algebra(expressions, x):
     return Translated(expressions, x) if len(operations) <= MOST and all((e := expressions.parse(v)).known or e.op == "formula" for v in operations) else None
 
 
-def differing(expressions, roots, differ, stack, short=None):
+def differing(expressions, roots, differ, stack, short=None, cut=None):
     """The same, of all inputs of some values, for a condition that a function makes of a Question. short: the Translated of the first one."""
-    orders = [expressions.order(x) for x in roots]
+    orders = [cut] if cut else [expressions.order(x) for x in roots]
     operations, inputs = (list(dict.fromkeys(v for order in orders for v in order[k])) for k in range(2))
     if len(operations) > MOST or not all((e := expressions.parse(v)).known or e.op == "formula" for v in operations):
         return UNKNOWN
-    question, short = Question(expressions), short or algebra(expressions, roots[0])
-    # Sums that something else is computed from, or the end of all, as short as they are proven to be.
-    asked = {o for v in operations if (e := expressions.parse(v)).op not in ARITHMETIC for o in e.args} | set(roots)
-    sums = {v for v in short.operations if v in asked and expressions.parse(v).op in ARITHMETIC}
+    question, sums = Question(expressions), set()
+    if not cut:
+        short = short or algebra(expressions, roots[0])
+        # Sums that something else is computed from, or the end of all, as short as they are proven to be.
+        asked = {o for v in operations if (e := expressions.parse(v)).op not in ARITHMETIC for o in e.args} | set(roots)
+        sums = {v for v in short.operations if v in asked and expressions.parse(v).op in ARITHMETIC}
     for v in inputs:
-        question.input(v, stack in expressions.definitions[v].text)
+        question.input(v, stack in expressions.definitions[v].text, any=bool(cut))
     for v in operations:
         question.add(v, short.sum(v) if v in sums else None)
     wanted = differ(question)

@@ -23,8 +23,8 @@ import random
 
 from ..base.ir import NOTHING, SERIAL, Blocks, definitions as definitions_of, inserted, is_number, merge, number, parse, placed, renamed, split_call, split_function
 from ..machine import predicates
-from . import hashed, searched
-from .linear import Expressions, note
+from . import hashed, refuted, searched
+from .linear import STACK, Expressions, note
 
 RESULT = "result"  # among what is presumed of blocks: that of what the function returns
 
@@ -57,10 +57,12 @@ def tests(ir, name, presumed, spare=(), sampled=None):
             continue
         never = failing and (found and found[0] != "is" or asked[v].never())
         if never and (e.how == "eq") in (tried := {bool(x) for x in everywhere.outcomes(v, set(everywhere.order(v)[1]) - hashes.meaningless(v, deep=True))}):
-            if len(tried) == 1:
-                out.append(f"  {v} = xor i1 false, {(value := str(tried.pop()).lower())}")
-                note(sampled, "conditions", block, f"always {value}")
+            value = tried.pop()
+            if not tried and (proven := always(everywhere, v, value)) is not False:
+                out.append(f"  {v} = xor i1 false, {str(value).lower()}")
                 changed += 1
+                if proven is None:
+                    note(sampled, "conditions", block, f"always {str(value).lower()}")
             else:
                 out.append(line)
             continue
@@ -100,6 +102,17 @@ def tests(ir, name, presumed, spare=(), sampled=None):
     if starts:
         out = inserted(out, starts, ends)
     return before + "\n".join(out) + "\n" + after, changed
+
+
+ALWAYS = {}  # what always() found, by the shape of the condition
+
+
+def always(expressions, v, value):
+    """Whether a condition is that value for all inputs, or None if the solver does not find out."""
+    if (key := (expressions.shape(v)[0], value)) not in ALWAYS:
+        other = refuted.counterexample(expressions, v, lambda question: question.ast.equal(question.ast.bv(value, 1), question.ast.bv(1, 1)), STACK)
+        ALWAYS[key] = None if other == refuted.UNKNOWN else other is None
+    return ALWAYS[key]
 
 
 CHOICES = 24  # of the ways into the merges that a test is of

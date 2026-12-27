@@ -1,11 +1,12 @@
 """What conditions of a single value ask for (sets.py)."""
 
+import itertools
 import re
 
 import pytest
 
 from deobf.base import plugin
-from deobf.reading import linear, locals, sets
+from deobf.reading import linear, locals, refuted, sets
 from deobf.reading.linear import Expressions
 
 
@@ -39,11 +40,45 @@ def test_value_that_a_condition_asks_for(body, wanted):
     assert agrees(body, out, [0, 1, 2, 4, 5, 7, 8, 9, 12, 63, 64, 2**63, 2**64 - 1, 2**64 - 6])
 
 
-def test_what_was_only_tried_is_noted():
-    """Not where all values of the condition were tried."""
-    for n, noted in (64, {"conditions": {"entry": {"== 4 or 8 in place of 3 operations"}}}), (8, {}):
+def test_what_was_only_tried_is_noted(monkeypatch):
+    """Not where all values of the condition were tried, or the solver proves it."""
+    ask = refuted.counterexample
+    for n, answers, noted in (64, False, {"conditions": {"entry": {"== 4 or 8 in place of 3 operations"}}}), (64, True, {}), (8, False, {}):
+        monkeypatch.setattr(refuted, "counterexample", ask if answers else lambda *a, **k: refuted.UNKNOWN)
+        monkeypatch.setattr(sets, "SHAPES", {})
         body = f"  %rcx = load i64, ptr @ram\n{OF_TWO}".replace("i64", f"i{n}")
         assert sets.conditions(f"define i1 @f() {{\nentry:\n{body}\n  ret i1 %z\n}}\n", "f", said := {})[1] and said == noted
+
+
+@pytest.mark.parametrize("body, more", [
+    ("  %x = trunc i64 %rcx to i32\n  %a = mul i32 %x, 5\n  %b = icmp eq i32 %a, 19088743\n  %c = icmp eq i32 %x, 7\n  %z = or i1 %b, %c", 0x66A0A77B),
+    ("  %x = trunc i64 %rcx to i32\n  %a = mul i32 %x, 9\n  %d = xor i32 %a, 21930\n  %e = add i32 %d, 3\n  %b = icmp ne i32 %e, 124076833\n  %c = icmp ugt i32 %x, 7\n  %z = and i1 %b, %c", 0x39B5E614),
+])
+def test_a_value_that_is_not_tried(body, more):
+    """The part of the condition that holds for one value was left out, as none of those tried is that."""
+    out, _ = rewritten(body)
+    assert agrees(body, out, [0, 6, 7, 8, more - 1, more, more + 1, more + 2**32, 7 + 2**32, 2**64 - 1])
+
+
+CASES = [("in", [5], True), ("in", [5, 9], False), ("in", [], True), ("range", [5, 9], True), ("range", [5, 9], False), ("ult", [77], True), ("slt", [77], False)]
+
+
+@pytest.mark.parametrize("n", [64, 32, 8])
+def test_what_is_asked_of_the_solver(n):
+    """It has to have the same condition as what is written, for each case of a single bit."""
+    for case, other in itertools.product(CASES, CASES):
+        lines = [] if n == 64 else [f"  %low = trunc i64 %rcx to i{n}"]
+        v = "%rcx" if n == 64 else "%low"
+        for k, one in enumerate((case, other)):
+            sets.write(f"%c{k}", v, n, one, lines)
+        lines += ["  %z = select i1 %bit, i1 %c1, i1 %c0"]
+        expressions = Expressions(lines, lambda v: True)
+        operations = expressions.order("%z")[0]
+        ask = lambda cases: refuted.counterexample(expressions, "%z", lambda question: sets.formula(question, "%rcx", n, cases, ["%bit"]), linear.STACK, cut=(operations, ["%rcx", "%bit"]))
+        assert ask([case, other]) is None
+        if case != other:
+            found = ask([other, case])
+            assert bool(expressions.value(operations, "%z", found)) != bool(expressions.value(operations, "%z", {**found, "%bit": 1 - found["%bit"]}))
 
 
 def test_nothing_is_rewritten_as_itself():

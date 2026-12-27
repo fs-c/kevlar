@@ -4,9 +4,10 @@ The protector writes `x != 0` as the sign of `(x > 63 ? 0 : x >> min(x, 63)) - x
 as `(x - 4 & -5) == 0`. conditions() looks for a value that all of a condition goes through, tries
 the condition with values of it: numbers in the condition and around them, sums of two, powers of two,
 random ones, and all of up to 16 bits. If it is the other way for a few of them only, it is a comparison with those; if it
-changes once from the lowest to the highest, with or without sign, it is a bound. What this finds holds for
-all values that were tried: a test, and no proof. So it is only for conditions of that one value, without
-products that mix its bits, and of single bits, for each case: of another value, or of a hash, a part that holds for few would go unseen.
+changes once from the lowest to the highest, with or without sign, it is a bound. That holds for the values that were tried, and
+a part that holds for few others would go unseen: `x == 7 || x * 5 == 0x1234567`. So a solver is asked for a value for which
+the two differ (refuted.py), which is then tried with the others. Where it does not find out, the heading says so. This is only for
+conditions of that one value, without products that mix its bits, and of single bits, for each case.
 """
 
 import bisect
@@ -15,7 +16,8 @@ import random
 
 from ..base.ir import NOTHING, SERIAL, parse, placed, split_function
 from ..machine.predicates import patternless
-from .linear import SIZES, WRITTEN, Expressions, note, to_signed
+from . import refuted
+from .linear import SIZES, STACK, WRITTEN, Expressions, note, to_signed
 
 NEAR = 24  # values that are looked at as the one that a condition is of, from the condition on
 MOST = 400  # operations between the two: the lowest bit that is set (bsf) is 200
@@ -24,6 +26,7 @@ TRIALS = 200
 ALL_OF = 16  # bits of a value of which all numbers are tried
 BITS = 2  # single bits that a condition may be of too: all cases of them are looked at
 LEAST = 2  # operations that it then has more of: two are one with a bit, as they should be
+ROUNDS = 8  # how often what is found is something else for a value that the solver gives
 
 
 def cuts(expressions, root):
@@ -69,14 +72,14 @@ def mixes(e):
     return e.op == "mul" and (e.args[1].startswith("%") or patternless(e.args[1], e.bits))
 
 
-def tried(expressions, operations, n, rng):
+def tried(expressions, operations, n, rng, more=()):
     numbers = {c % 2**n for c in expressions.numbers(operations)}
     numbers |= {-c % 2**n for c in numbers} | {~c % 2**n for c in numbers}
     some = sorted(numbers, key=lambda k: min(k, 2**n - k))[:16]
     near = {(a + b) % 2**n for a, b in itertools.combinations_with_replacement(some, 2)} | numbers | {0}
     near |= {2**k for k in range(n)} | {2**n - 2**k for k in range(n)}
     near = {(v + by) % 2**n for v in near for by in (-1, 0, 1)}
-    return near | {rng.getrandbits(rng.choice((n, n, n // 2, 16, 8))) for _ in range(TRIALS)}
+    return near | {rng.getrandbits(rng.choice((n, n, n // 2, 16, 8))) for _ in range(TRIALS)} | {x % 2**n for x in more}
 
 
 def related(numbers, n, rng):
@@ -92,28 +95,71 @@ def related(numbers, n, rng):
     return out
 
 
-def wanted(expressions, root):
+def wanted(expressions, root, more):
     """(value, how many of its low bits, [what asks() says of these for each case of the single bits], the
-    single bits), or None."""
+    single bits, the operations from it on), or None. more: values to try, too."""
     for v, operations, bits in cuts(expressions, root):
         whole = expressions.width_of(v)
         for n in (whole, 32, 8) if whole == 64 else (whole,):
-            cases = asked(expressions, root, v, n, operations, bits)
+            cases = asked(expressions, root, v, n, operations, bits, more)
             # A range is two operations, and a part one more: what is found should not be found again.
             shortest = 1 + (n < whole) + any(case and case[0] == "range" for case in cases or ())
             if cases and any(numbers for _, numbers, _ in cases) and len(operations) > shortest:
-                return v, n, cases, bits
+                return v, n, cases, bits, operations
     return None
+
+
+def settled(expressions, root):
+    """(value, bits, cases, single bits as wanted() has them, whether this is proven), or None if the solver has values
+    against all that is found."""
+    more = []
+    for _ in range(ROUNDS):
+        if not (found := wanted(expressions, root, more)):
+            return None
+        v, n, cases, bits, operations = found
+        if n == expressions.width_of(v) <= ALL_OF:
+            return *found[:4], True  # all of them were tried
+        other = refuted.counterexample(expressions, root, lambda question: formula(question, v, n, cases, bits), STACK, cut=(operations, [v, *bits]))
+        if other in (None, refuted.UNKNOWN):
+            return *found[:4], other is None
+        more.append(other[v])
+    return None
+
+
+def formula(question, v, n, cases, bits):
+    """What `cases` say of a value, as a condition for the solver."""
+    ast, x = question.ast, question.operand(v, n)
+    one, no = ast.bv(1, 1), ast.bv(0, 1)
+
+    def of(case):
+        how, numbers, positive = case
+        some = [ast.bv(number, n) for number in numbers]
+        if how == "range":
+            holds = ast.bvult(ast.bvsub(x, some[0]), ast.bvsub(some[1], some[0]))
+        elif how == "in":
+            same = [ast.equal(x, number) for number in some]
+            holds = ast.lor(same) if len(same) > 1 else same[0] if same else ast.equal(one, no)
+        else:
+            holds = getattr(ast, f"bv{how}")(x, some[0])
+        return ast.ite(holds, *((one, no) if positive else (no, one)))
+
+    values = [of(case) for case in cases]
+    for bit in reversed(bits):  # the last bit changes fastest
+        node = question.nodes[bit]
+        size = node.getBitvectorSize()
+        question.limits.append(ast.bvule(node, ast.bv(1, size)))
+        values = [ast.ite(ast.equal(node, ast.bv(1, size)), values[k + 1], values[k]) for k in range(0, len(values), 2)]
+    return ast.equal(values[0], one)
 
 
 class Above(Exception):
     """A condition of a part of a value changes with what is above the part."""
 
 
-def asked(expressions, root, v, n, operations, bits):
+def asked(expressions, root, v, n, operations, bits, more):
     """[what asks() says of the low n bits of a value, for each case of the single bits], or None."""
     whole, rng, cases = expressions.width_of(v), random.Random(3), []
-    order = sorted(tried(expressions, operations, n, random.Random(1)))
+    order = sorted(tried(expressions, operations, n, random.Random(1), more))
     value, values = (expressions.compiled(operations, root, [v, *bits], each) for each in (False, True))
 
     def holds(x):
@@ -121,7 +167,7 @@ def asked(expressions, root, v, n, operations, bits):
         # is 0 or -1: 0 was tried below a number, and 1 below 0.
         if n == whole:
             return value(x, *known)
-        some = {bool(value(x | above >> n << n, *known)) for above in (0, 2**whole - 1, rng.getrandbits(whole), 1 << rng.randrange(n, whole))}
+        some = {bool(value(x | above >> n << n, *known)) for above in (0, 2**whole - 1, rng.getrandbits(whole), 1 << rng.randrange(n, whole), *more)}
         if len(some) > 1:
             raise Above
         return some.pop()
@@ -132,7 +178,7 @@ def asked(expressions, root, v, n, operations, bits):
             return values(numbers, *known)
         drawn = [(rng.getrandbits(whole), 1 << rng.randrange(n, whole)) for _ in numbers]
         first = values(numbers, *known)
-        for above in ([2**whole - 1] * len(drawn), *zip(*drawn)):
+        for above in ([2**whole - 1] * len(drawn), *zip(*drawn), *([x] * len(drawn) for x in more)):
             if values([x | a >> n << n for x, a in zip(numbers, above)], *known) != first:
                 raise Above
         return first
@@ -209,7 +255,7 @@ def said(asked, n):
     return f"{'' if positive else 'not '}{f'from {numbers[0]} to before {numbers[1]}' if how == 'range' else f'{WRITTEN[how]} {numbers[0]}'}"
 
 
-SHAPES = {}  # {shape of a condition: what wanted() found, with the numbers of the values}
+SHAPES = {}  # {shape of a condition: what settled() found, with the numbers of the values}
 
 
 def conditions(ir, name, sampled=None):
@@ -221,12 +267,12 @@ def conditions(ir, name, sampled=None):
         if e.bits == 1 and e.op in ("icmp", "trunc", "and", "or", "xor") and len(expressions.order(e.name)[0]) > 1:
             shape, names = expressions.shape(e.name)
             if shape not in SHAPES:
-                found = wanted(expressions, e.name)
-                SHAPES[shape] = found and (names.index(found[0]), *found[1:3], [names.index(b) for b in found[3]])
+                found = settled(expressions, e.name)
+                SHAPES[shape] = found and (names.index(found[0]), *found[1:3], [names.index(b) for b in found[3]], found[4])
             if found := SHAPES[shape]:
                 v, n, cases, bits = names[found[0]], *found[1:3], [names[k] for k in found[3]]
                 prefix = f"%of{tag}.{e.name[1:]}"
-                if n > ALL_OF or n < expressions.width_of(v):
+                if not found[4]:
                     for case in cases:
                         note(sampled, "conditions", block, f"{said(case, n)} in place of {len(expressions.order(e.name)[0])} operations")
                 if n < expressions.width_of(v):
