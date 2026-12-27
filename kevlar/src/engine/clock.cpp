@@ -199,8 +199,10 @@ void RunTicker(std::chrono::milliseconds LongestWork) {
                 for (auto P : Who)
                     if (!std::exchange(P->Reported, true)) Reports.push_back(Describe(P));
             }
-            Skip();
-            LastProgress = Now;
+            if (Reports.empty()) { // else next time: a run that this ends would not have them
+                Skip();
+                LastProgress = Now;
+            }
         }
         for (auto& Who : Reports) {
             auto Text = Who + " blocks without the clock, so timeouts of others can end too early";
