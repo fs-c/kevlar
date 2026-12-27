@@ -987,7 +987,7 @@ def assumptions(entry, reader, ir, presumed):
             + (f"; may read {', '.join(xmm)}, too" if (xmm := [r for r in p.reads if r not in GENERAL]) else "")
             + (f"; {p.unsure} instructions touch locals at places that differ" if p.unsure else "") for rva, p in sorted(reader.large.items())]))
     if late := sorted((reader.summaries.given_up | reader.resolver.given_up) & set(called(reader, reader.jumps_here()))):
-        out.append((f"so do {len(late)} that took too long to look at", [hex(rva) for rva in late]))
+        out.append((f"{len(late)} callees that took too long to look at follow the calling convention, too", [hex(rva) for rva in late]))
     if reader.returns:
         sites = sorted({hex(site) for site in reader.returns})
         out.append((f"{', '.join(sites)} {'returns' if len(sites) == 1 else 'return'}, though the stack pointer is not known there", []))
