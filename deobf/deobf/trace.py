@@ -35,7 +35,7 @@ from unicorn import UC_HOOK_BLOCK, UC_HOOK_CODE, UC_HOOK_MEM_UNMAPPED, UC_PROT_A
 from unicorn import UC_ARCH_X86, UC_MODE_64
 from unicorn import x86_const as ux
 
-from . import cli, lift, semantics, stopping, workers
+from . import cli, lift, segment, semantics, stopping, workers
 from .check_lift import CR0, EFLAGS, FS, FS_BASE, GS_BASE, PAGE, Memory, random_state, run_helper
 from .image import Image, direct_target, is_branch
 from .jumps import Jump, JumpsFile, write
@@ -140,7 +140,7 @@ class Known:
             at, size = block
             end, insn = at + size, None
             while at < end and (insn := self.image.insn(at)):
-                if insn.mnemonic in lift.HELPERS or insn.mnemonic in SKIPPED or insn.mnemonic in LEAVES or insn.mnemonic == "smsw" or semantics.special_move(insn):
+                if insn.mnemonic in segment.HELPERS or insn.mnemonic in SKIPPED or insn.mnemonic in LEAVES or insn.mnemonic == "smsw" or semantics.special_move(insn):
                     self.special[self.image.base + at] = insn
                 at += insn.size
             if insn and insn.mnemonic.startswith(("j", "loop")):

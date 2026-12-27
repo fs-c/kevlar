@@ -44,7 +44,7 @@ from capstone import x86_const as cx
 from unicorn import UC_ARCH_X86, UC_HOOK_CODE, UC_HOOK_MEM_UNMAPPED, UC_HOOK_MEM_WRITE, UC_MODE_64, UC_PROT_ALL, Uc, UcError
 from unicorn import x86_const as ux
 
-from . import analysis, cli, lift, plugin, semantics, workers
+from . import analysis, cli, lift, plugin, segment, semantics, workers
 from .image import Image, byte_range
 from .jumps import JumpsFile
 from .semantics import FLAGS, GENERAL, IMPORTS, UNDEFINED_FLAGS, XMM
@@ -391,7 +391,7 @@ def run_original(image, leader, ran, state, memory):
             uc.reg_write(uc_reg, CR0 & ((1 << (8 * reg.size)) - 1) & 0xFFFFFFFF)
         pending.clear()
 
-    helpers = {image.base + insn.rva: insn for insn in ran if insn.mnemonic in lift.HELPERS or semantics.special_move(insn)}
+    helpers = {image.base + insn.rva: insn for insn in ran if insn.mnemonic in segment.HELPERS or semantics.special_move(insn)}
 
     def code(uc, address, size, data):
         fix_smsw()

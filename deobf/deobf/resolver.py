@@ -12,6 +12,7 @@ from capstone import x86_const as cx
 from . import stopping, workers
 from .image import Image, direct_target, is_branch, is_chunk_call
 from .jumps import DONE, LATE, Jump, joined, unsolved, weakest
+from .segment import LiftError, Segment, strip
 from .semantics import CALLEE_SAVED, ENTRY, FLAGS, GENERAL, LEAVES, STACK, XMM, Facts, Machine, entry_of
 from .solver import AST_NODE, SOLVER_STATE, MemoryAccess
 from .stopping import OutOfTime
@@ -610,8 +611,6 @@ class Resolver:
     def pointer_read(self, block):
         """The RVA that a block's computed jump loads its target from, unchanged, or None if that
         is not one address that the block has as a constant."""
-        from .lift import LiftError, Segment, strip  # lift imports this module
-
         op = block.insns[-1].raw.operands[0]
         if op.type == cx.X86_OP_MEM and op.mem.base == cx.X86_REG_RIP and not op.mem.index:
             return block.insns[-1].rva + block.insns[-1].size + op.mem.disp

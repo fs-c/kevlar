@@ -35,7 +35,7 @@ A command is a module with the same name. The steps from a program to a text are
 | All steps in one command, and what it writes | `survey`, `go`, `turns`, `folder`, `status` |
 | The program: bytes, instructions, imports, unwind data | `image` |
 | What is known of Windows | `prototypes`, `structs`, `named`, `headers` |
-| Running instructions with unknown values | `solver`, `termination`, `semantics`, `predicates` |
+| Running instructions with unknown values | `solver`, `termination`, `semantics`, `segment`, `predicates` |
 | Finding the code | `resolve`, `resolver`, `summaries`, `conditions`, `abi` |
 | Searching what cannot be proven | `points`, `likely` |
 | Going on from the whole function, or from runs | `feedback`, `recorded`, `trace` |

@@ -48,7 +48,7 @@ import pefile
 from unicorn import UC_ARCH_X86, UC_MODE_64, UC_HOOK_BLOCK, UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE, UC_PROT_ALL, UC_PROT_READ, UC_PROT_WRITE, Uc, UcError
 from unicorn import x86_const as ux
 
-from . import analysis, check_lift, cli, compiled, junk, lift, locals, plugin, prototypes, recorded, show, stack_use, stopping, trace, wishes, workers
+from . import analysis, check_lift, cli, compiled, junk, lift, locals, plugin, prototypes, recorded, segment, show, stack_use, stopping, trace, wishes, workers
 from . import read as reading
 from .check_lift import EFLAGS, PAGE, SPECIAL, load_elf
 from .image import Image, byte_range, direct_target
@@ -72,7 +72,7 @@ UNKNOWN = "went where resolve does not know of"  # how the function's own run en
 STOPS = ("jump_unresolved", "unexpected_target", "lift_failed")  # it is not known what comes then
 TRAPS = {"__debugbreak": "int3", "__fastfail": "int", **{f"x86_{name}": name for name in ("int", "int1", "ud2")}}  # a run ends there
 QUIET = ("touches_locals", "goes_elsewhere_too", "x86_df", *(f"x86_{name}" for name in trace.SKIPPED))  # nothing to see in a run
-HELPERS = tuple(f"x86_{name}" for name in lift.HELPERS)  # instructions with made-up results, which check_lift.RUNTIME gives
+HELPERS = tuple(f"x86_{name}" for name in segment.HELPERS)  # instructions with made-up results, which check_lift.RUNTIME gives
 FILLS = ("memcpy", "memmove", "memset")
 LOOPS = {"strlen": 1, "wcslen": 2}  # {what LLVM makes of a loop: the bytes of a character}
 RUNTIME = """

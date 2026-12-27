@@ -20,7 +20,7 @@ reads(): (R, L), the registers whose values at the entry the callee may read, R,
 ones that may reach what it gives back in the registers that it does not keep (preserved), L, on
 every way that returns. A register not in L need not be in the state at the call, where the caller
 goes on with its own values of the registers that are kept (lift.Function.call).
-Found by liveness over the callee's blocks, run as lift runs them (lift.Segment): a register is
+Found by liveness over the callee's blocks, run as lift runs them (segment.Segment): a register is
 read where a load, store, call, condition or jump target, or a register that is read later,
 depends on its value.
 
@@ -42,10 +42,9 @@ from capstone import x86_const as cx
 from . import abi
 from .image import direct_target
 from .resolver import DONE, Clock, OutOfTime, Resolver
-from .semantics import CALLEE_SAVED, FLAGS, GENERAL, KEPT, LEAVES, STACK, XMM, Machine, entry_of
+from .segment import REGISTERS, LiftError, Segment, splits
+from .semantics import CALLEE_SAVED, KEPT, LEAVES, STACK, Machine, entry_of
 from .solver import AST_NODE
-
-REGISTER_NAMES = GENERAL + ["rsp", "gs"] + XMM + FLAGS  # as lift.REGISTERS
 
 CHANGES_GS_OR_DF = {"swapgs", "wrmsr", "iretq", "iret", "std", "popf", "popfq", "sysret", "sysexit"}
 TOO_LONG = "looking at it took too long"
@@ -364,7 +363,7 @@ def segment_effects(machine):
         else:
             nodes += [n for n in event[1:3] if not isinstance(n, int)]
     outputs = {}
-    for name in REGISTER_NAMES:
+    for name in REGISTERS:
         node = machine.ctx.getRegisterAst(getattr(machine.ctx.registers, name))
         outputs[name] = variables_of(machine, [node])
     return variables_of(machine, nodes), outputs
@@ -374,8 +373,6 @@ def reads(self, rva):
     """(R, L) for the callee at rva, as frozensets of names (see the module), or None where they
     are not known: a jump on a returning way not proven, a call to a place that is not known or
     whose reads are not known, or an instruction that lift does not run."""
-    from .lift import LiftError  # lift imports this module
-
     if self.image.is_stack_probe(rva):
         return frozenset({"rax"}), frozenset({"rax"})  # how much of the stack it touches
     if rva in self.given_up:
@@ -400,7 +397,7 @@ def reads(self, rva):
             self.fails(rva, error)
             return None
     result = []
-    for exit_live in (frozenset(), frozenset(REGISTER_NAMES) - self.preserved(rva)[0]):
+    for exit_live in (frozenset(), frozenset(REGISTERS) - self.preserved(rva)[0]):
         live_in = {leader: frozenset() for leader in returning}
         changed = True
         while changed:
@@ -431,8 +428,6 @@ def reads(self, rva):
 
 def block_pieces(self, resolver, leader, callees):
     """A block as lift runs it: [("segment", registers read, outputs) or ("call", callee)]."""
-    from .lift import Segment, splits  # lift imports this module
-
     block = resolver.block(leader)
     kind = resolver.blocks[leader].kind
     pieces = []
