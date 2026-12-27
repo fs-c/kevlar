@@ -413,6 +413,32 @@ def test_a_store_of_another_size_to_a_global_of_a_known_type(program, monkeypatc
     assert not bad and ends["same"] > 10
 
 
+@pytest.mark.parametrize("body, shown", [
+    ("mov eax, [rip + g]\n mov byte ptr [rip + g], cl\n ret", r"\*\(u8 \*\)&(g_\w+) = \(u8\)rcx;"),
+    ("mov byte ptr [rip + g], 0\n mov dword ptr [rip + g], ecx\n mov byte ptr [rip + g], dl\n mov eax, ecx\n ret", r"\*\(u8 \*\)&(g_\w+) = \(u8\)rdx;"),
+    ("mov [rip + g], rcx\n lock or dword ptr [rsp - 0x40], 0\n movzx eax, word ptr [rip + g]\n ret", None),
+    ("mov [rip + g], rcx\n mov [rdx], r8\n movzx eax, word ptr [rip + g]\n ret", r"\(u16\)(g_\w+)"),
+])
+def test_a_part_of_a_global(program, body, shown):
+    """The text wrote all of the global, as it was declared with the size of the widest access."""
+    p = program(function("f", body) + "\n.data\ng: .quad 0x1122334455667788, 0\n.text")
+    text = p.shown("f")
+    assert not shown or re.search(shown, text), text
+    assert set(check_read.check(p.image, p.file("f"), p.symbols["f"], 30, 1, p.directory).ends) <= {"same", "faulted"}
+
+
+@pytest.mark.parametrize("body", [
+    "add rdx, r8\n rcl ecx, 3\n mov eax, ecx\n ret", "add rdx, r8\n rcr rcx, 5\n mov rax, rcx\n ret", "add rdx, r8\n rcl cl, 3\n movzx eax, cl\n ret",
+    "add edx, r8d\n rcr cx, 4\n movzx eax, cx\n ret", "add edx, r8d\n rcl ecx, 3\n rcr dx, 2\n mov eax, ecx\n xor eax, edx\n ret",
+    "mov eax, edx\n mov ecx, r8d\n shld eax, r9d, cl\n ret", "mov eax, ecx\n mul edx\n shrd rax, rdx, 7\n ret",
+])
+def test_rotations_through_the_carry(program, body):
+    """They have 9, 17, 33 and 65 bits, which no type of C has."""
+    p = program(function("f", body))
+    found = check_read.check(p.image, p.file("f"), p.symbols["f"], 60, 1, p.directory)
+    assert found.ends == {"same": 60} and not found.apart, (found, p.shown("f"))
+
+
 def test_blocks_without_a_name_are_not_counted():
     """clang numbers a block that nothing goes to, and LLVM takes no address of it: 0x2ce8 could not be checked."""
     table = check_read.reached(["define i64 @sub_10() {", "entry:", "  br label %b", "178:", "  unreachable", "b:", "  ret i64 0", "}"], 0x10)

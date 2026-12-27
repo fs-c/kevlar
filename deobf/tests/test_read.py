@@ -893,7 +893,7 @@ def test_a_pointer_that_walks_a_local_array(program):
 
 def test_a_comparison_with_signs_has_them_on_both_sides(program):
     text = program(function("f", "xor eax, eax\n cmp ecx, edx\n setl al\n cmp ecx, 0x90000000\n jg 2f\n mov eax, 7\n2:\n ret")).shown("f")
-    assert "(s32)(u32)rcx < (s32)(u32)rdx" in text or "(s32)(u32)rdx > (s32)(u32)rcx" in text
+    assert "(s32)rcx < (s32)rdx" in text or "(s32)rdx > (s32)rcx" in text
     assert "(s32)0x9000000" in text
 
 

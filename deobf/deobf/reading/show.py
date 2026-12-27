@@ -1,8 +1,8 @@
 """Prints the LLVM IR of a function lifted for reading (read.py) as C-like code.
 
-It is for people, and compiles nowhere: types are those of the accesses, `name` stands for the
-address that has the name, and a cast is left out where only the width of a value changes. Control
-flow follows the dominator tree: blocks nest in the branches that lead to them, and what several
+It is for people, and lacks the declarations that a compiler asks for (compiled.py): types are those of the accesses, and `name` stands for the
+address that has the name. What it computes is what C computes: a cast stands where that would be another number (typed.py), and nowhere else.
+Control flow follows the dominator tree: blocks nest in the branches that lead to them, and what several
 branches lead to comes after them, with a goto where the end of a branch does not get there.
 """
 
@@ -15,15 +15,15 @@ from ..lifting import lift
 from ..machine import abi
 from ..machine.semantics import IMPORTS
 from ..program import headers, named, prototypes, structs as structures
-from . import kinds, shared
+from . import kinds, shared, typed
 from .linear import to_signed
 from .locals import RETURN
+from .typed import ATOM, CAST, Typed
 
 # What the kernel's routines give back and take, as far as it helps to read a call.
 SHARED = 0xFFFFF78000000000  # KUSER_SHARED_DATA
 MAJOR = {0: "IRP_MJ_CREATE", 2: "IRP_MJ_CLOSE", 3: "IRP_MJ_READ", 4: "IRP_MJ_WRITE", 14: "IRP_MJ_DEVICE_CONTROL", 15: "IRP_MJ_INTERNAL_DEVICE_CONTROL"}
-BINARY = {"add": ("+", 9), "sub": ("-", 9), "mul": ("*", 10), "udiv": ("/", 10), "sdiv": ("/", 10), "urem": ("%", 10), "srem": ("%", 10),
-          "shl": ("<<", 8), "lshr": (">>", 8), "ashr": (">>", 8), "and": ("&", 5), "xor": ("^", 4), "or": ("|", 3)}
+BINARY = typed.OPERATORS
 COMPARE = {"eq": "==", "ne": "!=", "ult": "<", "ule": "<=", "ugt": ">", "uge": ">=", "slt": "<", "sle": "<=", "sgt": ">", "sge": ">="}
 OPPOSITE = {"eq": "ne", "ult": "uge", "ule": "ugt", "slt": "sge", "sle": "sgt"}
 OPPOSITE |= {b: a for a, b in OPPOSITE.items()}
@@ -32,7 +32,8 @@ DEEP = 4  # blocks in blocks that are worth a goto
 UNNAMED = {"Parameter1", "Parameter2", "Parameter3", "Parameter4", "String", "String1", "String2", "Value", "Size", "Length", "Source", "Destination"}  # say little of a value
 SEVERAL = {"cpuid": ("eax", "ebx", "ecx", "edx"), "rdtscp": ("tsc", "aux"), "vmread": ("value", "status")}  # instructions with more than one result
 SELF = ".self"  # after the name of a function that calls itself: LLVM has no other of its name
-ATOM = 12  # what binds tightest
+TYPES = {"bool": (8, False), "BOOLEAN": (8, False), "NTSTATUS": (32, True), **{f"u{n}": (n, False) for n in typed.WIDTHS}}  # the others have 64 bits here
+SIGNED = {"CHAR", "CCHAR", "SHORT", "LONG", "LONGLONG", "LONG_PTR", "NTSTATUS", "char", "short", "int", "longlong"}
 NOTES = {"goes_elsewhere_too": "  // to code that is not known, and missing here", "no_code": "  // the code goes on with these bytes, which are none"}  # behind a call of these
 
 WRITTEN = (*BINARY, *CASTS, "icmp", "select", "phi", "freeze", "load", "store", "getelementptr", "ptrtoint", "inttoptr", "bitcast", "call", "extractvalue", "alloca")
@@ -102,8 +103,7 @@ class Printer:
         self.result_below = m[1] if (m := re.match(r"define [^@]*range\(i64 0, (\d+)\)", lines[0])) else None
         self.blocks, self.ops, self.where, self.ends = {}, {}, {}, {}
         self.asking = 0  # see asked()
-        self.strict = False  # for compiled.py: with what a compiler needs to know, and a reader does not
-        self.in_range = set()  # sums and the like that LLVM knows not to go past the bits of their type
+        self.strict = False  # for compiled.py: with calls of touches_locals, which are in the heading for a reader, and names for what LLVM copies that no callee has
         self.unset = set()  # what is loaded from the stack before anything is written there
         for block, line in placed(lines):
             keys, e = self.blocks.setdefault(block, []), parse(line)
@@ -114,7 +114,6 @@ class Printer:
             elif e:
                 key = e.name or f"!{block}.{len(keys)}"
                 self.ops[key], self.where[key] = understood(e), (block, len(keys))
-                self.in_range |= {key} if "nuw" in e.flags else set()
                 keys.append(key)
         self.flow()
         self.statuses()
@@ -138,6 +137,7 @@ class Printer:
         self.kinds = kinds.Kinds(self, parameters_of, returns)
         self.types_of = {}  # again, by those
         self.plan()
+        self.result = self.type_of_result()
         self.globals = {}  # {rva of what is written: whether by its address}
 
     # Control flow
@@ -322,7 +322,7 @@ class Printer:
             if not self.varies and 0x20 <= constant < 8 * self.arity or self.kept and not terms and constant - constant % 8 in self.passed:
                 name = self.parameter(constant // 8)
             elif self.varies:
-                name = f"arguments[{self.sum(*index)[0]}]"
+                name = f"arguments[{self.sum(*index).text}]"
             else:
                 return None
             if size == 8:
@@ -496,7 +496,7 @@ class Printer:
         found = structures.find(self.structs, self.pointee(owner), constant, size)
         if found and found[1].count and re.fullmatch(r"\w+\[\d+\]", found[0]) and all(f % found[1].size == 0 for f in rest.values()):
             index = int(found[0].split("[")[1][:-1])
-            text = self.sum({t: f // found[1].size for t, f in rest.items()}, index)[0]
+            text = self.sum({t: f // found[1].size for t, f in rest.items()}, index).text
             return f"{self.text(owner, ATOM)}->{found[1].name}[{text}]", found[1]
         return None
 
@@ -571,6 +571,10 @@ class Printer:
                 users[v].append(("use", key))
                 stack.append(v)
         self.wanted, self.users, self.inline, at, weight = wanted, users, set(), {}, {}
+        self.widest = {}  # {rva: the size of the widest access that starts there}
+        for op in (self.ops[key] for key in wanted):
+            if op.op in ("load", "store") and (found := self.address(op.args[0]))[0] == "@ram" and (rva := self.rva(found[2])) is not None:
+                self.widest[rva] = max(self.widest.get(rva, 0), width(op.type))
         places = {}  # {value: (block, where in it) of all that its text is written in}, as what is trivial is at each use
         for b, keys in self.blocks.items():
             for i in range(len(keys) - 1, -1, -1):
@@ -687,6 +691,15 @@ class Printer:
         fine = lambda v: self.status_merged(v) or v in self.ops and self.ops[v].op == "call" and returns(self.ops[v].how) == "NTSTATUS"
         return any(v.startswith("%") for v in given) and all(v.isdigit() or fine(v) for v in given)
 
+    def type_of_result(self):
+        result = {"4294967296": "u32", "65536": "u16", "256": "u8", "2": "bool"}.get(self.result_below, "u64")
+        return "NTSTATUS" if self.gives_status() else "u32" if result == "u64" and self.gives_small(self.small) else result
+
+    def callees(self):
+        """{callee: the type of what it gives}, as far as it is taken for one with less than 64 bits here."""
+        names = {op.how.removesuffix(SELF) for op in self.ops.values() if op.op == "call"}
+        return {name: t for name in names if name != "call_pointer" and (t := self.given_by(name)) != "u64"}
+
     def small_callees(self):
         """The callees whose results all have 32 bits."""
         name = lambda v: self.ops[v].how.removesuffix(SELF)
@@ -733,7 +746,7 @@ class Printer:
         """The name that what computes a value gives it, or ""."""
         op, name = self.ops[v], ""
         if op.op == "load":
-            name = camel(self.access(op.args[0], width(op.type))) if self.address(op.args[0])[0] != "@arguments" else "argument"
+            name = self.accessed(op) if self.address(op.args[0])[0] != "@arguments" else "argument"
         elif op.type in SEVERAL:
             name = "info" if op.type == "cpuid" else "read"
         elif op.op == "extractvalue":
@@ -744,10 +757,14 @@ class Printer:
             inner = [self.ops[a] for a in op.args if a in self.inline]
             while inner and inner[-1].op in ("zext", "select"):
                 inner = [self.ops[a] for a in inner[-1].args if a in self.inline]
-            name = camel(self.access(inner[-1].args[0], width(inner[-1].type))) if inner and inner[-1].op == "load" else ""
+            name = self.accessed(inner[-1]) if inner and inner[-1].op == "load" else ""
         elif op.op == "phi" and all(a.isdigit() for a in op.args):
             name = "result" if self.returned(v) else "flag" if set(op.args) <= {"0", "1"} else "index"
         return name
+
+    def accessed(self, op):
+        """The name of what a load is of, or ""."""
+        return camel(re.sub(r"^\*\(u\d+ \*\)&(?=\w+$)", "", self.access(op.args[0], width(op.type))))
 
     def returned(self, v):
         """Whether a value is what the function returns."""
@@ -771,7 +788,7 @@ class Printer:
         n %= 2**bits
         said = named.characters(n, bits // 8) if bits in (32, 64) else None
         if n >= 2**64:
-            return f"((u128){hex(n >> 64)} << 0x40 | {hex(n % 2**64)})"
+            return typed.digits(n)
         if 0xC0000000 < n < 0xC0010000 and bits in (32, 64) and (code := named.status(n)):
             return code  # as nothing else is such a number; 0x80000005 may be a leaf of cpuid
         return str(n) if n < 10 else hex(n) + (f' /* "{said}" */' if said else "")
@@ -798,28 +815,104 @@ class Printer:
         finally:
             self.asking -= 1
 
+    def literal(self, v, t="i64", signed=True):
+        """A number, an address or another constant."""
+        text, n = self.constant(v, t, signed), bits_of(t) or 64
+        if is_number(v):
+            if n == 64 and self.rva(int(v)) is not None:
+                return typed.of(text, 64, CAST if text.startswith("&") else ATOM)
+            return typed.literal(int(v) if text.startswith("-") else int(v) % 2**n, text)
+        return typed.literal(int(v == "true"), text) if v in ("true", "false", "null") else typed.of(text, 64)
+
+    def typed(self, v, t="i64", signed=True):
+        """A value as the Typed of its text. signed: whether a number is written with a sign."""
+        n = bits_of(t) or 64
+        if self.asking:
+            return typed.of("", 64)
+        if folded(v):
+            return self.pointed(v)
+        if not v.startswith("%"):
+            return self.literal(v, t, signed)
+        if v in self.unset:
+            return typed.of("uninitialized", 64)
+        if v not in self.ops:
+            return self.plain(self.argument(v), n)
+        if v in self.locals:
+            return self.pointed(v)
+        x = self.expression(v) if v in self.inline else self.of_variable(v)
+        return typed.number(x, self.bits(v)) if self.bits(v) < n else x
+
+    def exact(self, v, t="i64", signed=False):
+        """A value as the number that its bits are, without a sign or with one."""
+        return typed.number(self.typed(v, t, signed), bits_of(t) or 64, signed)
+
     def text(self, v, least=0, t="i64", signed=True):
         """A value, in parentheses if it binds less than `least`."""
-        if self.asking:
-            return ""
-        text, binds = self.value(v, t) if signed or v.startswith("%") else (self.constant(v, t, False), ATOM)
-        return f"({text})" if binds < least else text
+        return self.typed(v, t, signed).within(least)
 
-    def sum(self, terms, constant):
-        parts = []
-        for v, f in sorted(terms.items(), key=lambda t: t[1] < 0):
-            f = f - 2**64 if f >= 2**63 else f
-            text = self.text(v, 10 if abs(f) == 1 else 11)
-            parts.append(("- " if f < 0 else "+ ") + (text if abs(f) == 1 else f"{text} * {abs(f) if abs(f) < 10 else hex(abs(f))}"))
-        constant = (constant + 2**63) % 2**64 - 2**63
-        rva = self.rva(constant)
-        if rva is not None:
-            parts.insert(0, "+ " + ("(u64)" if parts and not self.image.is_code(rva) else "") + self.place(rva))
-        elif constant or not parts:
-            small = abs(constant) < 2**63
-            parts.append(("- " if constant < 0 else "+ ") + self.constant(str(abs(constant) if small else constant), "i64"))
-        text = " ".join(parts)
-        return (text[2:] if text.startswith("+ ") else "-" + text[2:]), 9 if len(parts) > 1 or text.startswith("-") else 10 if "*" in text else 11 if text.startswith("&") else ATOM
+    def whole(self, v, t="i64", bits=128):
+        """The text of a value that is all of what is stored, passed or returned, of which so many low bits count."""
+        while v in self.inline and (op := self.ops[v]) and bits == 32 and (op.op == "zext" and op.wide >= bits or op.op == "and" and op.args[1] == str(2**32 - 1)):
+            v, t = op.args[0], op.of or op.type
+        t = f"i{bits}" if bits_of(t) > bits else t
+        return self.said(v, self.typed(v, t), bits_of(t) or 64).text
+
+    def said(self, v, x, n):
+        """What a value of n bits is, where a type cuts it off or not: a cast says that the program does."""
+        cut = v in self.ops and (v in self.inline or v not in self.one) and self.ops[v].op == "trunc"
+        return typed.number(x, n) if cut or n not in (1, *typed.WIDTHS) else typed.needed(x, n)
+
+    def plain(self, text, n, binds=ATOM):
+        """What has a type of n bits, or the next one that there is."""
+        return typed.of(text, 8, binds, high=1) if n == 1 else typed.of(text, typed.container(n), binds, high=2**n - 1)
+
+    def of_variable(self, v):
+        bits, sign = TYPES.get(self.kind(v).strip(), (64, False))
+        return typed.of(self.variable(v), bits, sign=sign, high=None if sign else self.bound(v))
+
+    def bound(self, v, n=64, seen=()):
+        """A number that a value of n bits is never above, from what computes it."""
+        if is_number(v):
+            return int(v) % 2**n
+        op = self.ops.get(v)
+        most = 2 ** (op.bits or 64) - 1 if op else 2**n - 1
+        if not op or v in seen or len(seen) > 20:
+            return most
+        of = lambda a, bits=op.bits or 64: self.bound(a, bits, (*seen, v))
+        if op.op in ("zext", "trunc"):
+            most = min(most, of(op.args[0], op.wide))
+        elif op.op == "and":
+            most = min(map(of, op.args))
+        elif op.op in ("phi", "select"):
+            most = max(map(of, op.args[op.op == "select" :]))
+        elif op.op in ("lshr", "udiv", "urem") and is_number(op.args[1]) and (by := int(op.args[1])) > 0:
+            most = of(op.args[0]) >> by if op.op == "lshr" else of(op.args[0]) // by if op.op == "udiv" else min(of(op.args[0]), by - 1)
+        elif op.op in ("add", "mul", "or", "xor"):
+            most = min(most, typed.bounds(op.op, *((0, of(a)) for a in op.args))[1])
+        return most
+
+    def sum(self, terms, constant, start=None):
+        """{value: factor} and a number, added up, after what it starts with."""
+        constant, whole = (constant + 2**63) % 2**64 - 2**63, start
+        several = len(terms) + bool(constant) + bool(start) > 1
+        if (rva := self.rva(constant)) is not None:
+            place = self.literal(str(constant))
+            whole, constant = typed.cast(place, 64, False)._replace(of=None) if several and not self.image.is_code(rva) else place, 0
+        for v, f in sorted(((v, f - 2**64 if f >= 2**63 else f) for v, f in terms.items()), key=lambda t: t[1] < 0):
+            part = self.typed(v)
+            if several and v in self.variables and self.kind(v).endswith("*"):
+                part = typed.cast(part, 64, False)._replace(of=None)
+            if abs(f) != 1:
+                part = typed.computed("mul", part, typed.literal(abs(f)), 64)
+            whole = typed.computed("add" if f > 0 else "sub", whole, part, 64) if whole else part if f > 0 else typed.negated(part, 64)
+        if whole is None:
+            return self.literal(str(constant))
+        return typed.computed("add" if constant > 0 else "sub", whole, self.literal(str(abs(constant))), 64) if constant else whole
+
+    def size_of(self, rva, size):
+        """How many bytes the declaration of a global says that it has. size: of an access to it."""
+        kind = str(self.types.get(rva) or self.kinds and self.kinds.of_global(rva) or "").strip()
+        return (0 if kind in self.structs else 8 if "*" in kind else structures.SIZES.get(kind, 8)) if kind else self.sizes.get(rva) or self.widest.get(rva, size)
 
     def access(self, p, size):
         """What is at an address."""
@@ -828,11 +921,9 @@ class Printer:
             place = self.place(rva)
             if self.sizes.get(rva) == size:
                 return place + "[0]"
-            kind = self.types.get(rva) or self.kinds and self.kinds.of_global(rva)
-            whole = not kind or size == (8 if "*" in str(kind) else structures.SIZES.get(str(kind).strip(), 8))  # not two pointers at once
-            return place[1:] if place.startswith("&") and whole else f"*(u{size * 8} *){place}"
+            return place[1:] if place.startswith("&") and size == self.size_of(rva, size) else f"*(u{size * 8} *){place}"
         if base == "@ram" and self.sizes.get(rva := self.rva(constant)) == size and all(f % size == 0 for f in terms.values()):
-            return f"{self.place(rva)}[{self.sum({t: f // size for t, f in terms.items()}, 0)[0]}]"
+            return f"{self.place(rva)}[{self.sum({t: f // size for t, f in terms.items()}, 0).text}]"
         if found := self.field(base, terms, constant, size):
             return found[0]
         if base == "@arguments" and (found := self.of_caller(terms, constant, size)):
@@ -840,125 +931,122 @@ class Printer:
         if base in self.locals and not terms and not constant and self.locals[base] == f"u{size * 8}":
             return self.local_names[base]
         if base in self.locals and size == 1 and not self.locals[base]:
-            return f"{self.local_names[base]}[{self.sum(terms, constant)[0]}]"
-        text = self.pointer(p, 11)
+            return f"{self.local_names[base]}[{self.sum(terms, constant).text}]"
+        text = self.pointer(p, CAST)
         return f"*{text}" if size == 8 and text in self.imported else f"*(u{size * 8} *){text}"
 
+    def loaded(self, op):
+        size, address, p = width(op.type), self.address(op.args[0]), op.args[0]
+        base, terms, constant = address
+        found, rva = self.field(*address, size), self.rva(constant) if base == "@ram" and not terms else None
+        low = None  # of what this is the low part
+        if not found and (wider := next((f for k in (2, 4, 8) if k > size and (f := self.field(*address, k))), None)):
+            low = wider[0]
+        elif base == "@arguments" and size < 8 and not constant % 8:
+            low = self.of_caller(terms, constant, 8)
+        elif rva is not None and self.size_of(rva, size) > size and (place := self.place(rva)).startswith("&"):
+            low = place[1:]
+        if low:
+            return typed.of(f"(u{size * 8}){low}", size * 8, CAST)
+        text, kind = self.access(p, size), found[1].type if found and found[1] and not found[1].pointer else rva is not None and (self.types.get(rva) or self.kinds and self.kinds.of_global(rva))
+        return typed.of(text, size * 8, CAST if text.startswith("*") else ATOM, sign=kind in SIGNED and structures.SIZES[kind] == size)
+
     def pointer(self, p, least=0):
+        return self.pointed(p).within(least)
+
+    def pointed(self, p):
+        """An address."""
         base, terms, constant = self.address(p)
+        at = lambda text: typed.of(text, 64, CAST if text.startswith("&") else ATOM)
         if base in self.locals:
             if not terms and not constant:
-                return ("&" if self.locals[base] else "") + self.local_names[base]
+                return at(("&" if self.locals[base] else "") + self.local_names[base])
             if found := self.field(base, terms, constant, None):
-                return "&" + found[0]
-            return f"&{self.local_names[base]}[{self.sum(terms, constant)[0]}]"
+                return at("&" + found[0])
+            return at(f"&{self.local_names[base]}[{self.sum(terms, constant).text}]")
         if base == "@arguments" and (found := self.of_caller(terms, constant, 8)):
-            return "&" + found
+            return at("&" + found)
         if base != "@ram":
-            text, binds = self.value(base) if base != "@arguments" else ("(u64)arguments", 11) if self.varies else ("rsp_at_entry", ATOM)
-            constant += 8 if text == "rsp_at_entry" else 0
-            if terms or constant:
-                text, binds = f"{text} + {self.sum(terms, constant)[0]}", 9
-        elif found := self.field(base, terms, constant, None):
-            return "&" + found[0]
-        elif not terms and constant % 2**64 >= 2**63:  # of the kernel
-            text, binds = f"{constant % 2**64:#x}", ATOM
-        else:
-            text, binds = self.sum(terms, constant)
-        return f"({text})" if binds < least else text
-
-    def value(self, v, t="i64"):
-        if folded(v):
-            return self.pointer(v), 9
-        if not v.startswith("%"):
-            text = self.constant(v, t)
-            return text, 9 if text.startswith("-") else ATOM
-        if v in self.unset:
-            return "uninitialized", ATOM
-        if v not in self.ops:
-            return self.argument(v), ATOM
-        if v in self.locals:
-            return self.pointer(v), 11
-        if v not in self.inline:
-            return self.variable(v), ATOM
-        return self.expression(v)
+            start = self.typed(base) if base != "@arguments" else typed.of("(u64)arguments", 64, CAST) if self.varies else at("rsp_at_entry")
+            constant += 8 if start.text == "rsp_at_entry" else 0
+            return self.sum(terms, constant, start) if terms or constant else start
+        if found := self.field(base, terms, constant, None):
+            return at("&" + found[0])
+        if not terms and constant % 2**64 >= 2**63:  # of the kernel
+            return at(f"{constant % 2**64:#x}")
+        return self.sum(terms, constant)
 
     def expression(self, v):
-        """(what an instruction computes, how tightly it binds)"""
+        """What an instruction computes, as a Typed that is right in as many low bits as that has."""
         op = self.ops[v]
+        n = op.bits or 64
         if op.op == "load":
-            size, address = width(op.type), self.address(op.args[0])
-            if not self.field(*address, size) and (wider := next((f for k in (2, 4, 8) if k > size and (f := self.field(*address, k))), None)):
-                return f"(u{size * 8}){wider[0]}", 11  # the low part of a field
-            if address[0] == "@arguments" and size < 8 and not address[2] % 8 and (whole := self.of_caller(*address[1:], 8)):
-                return f"(u{size * 8}){whole}", 11
-            text = self.access(op.args[0], size)
-            return text, 11 if text.startswith("*") else ATOM
+            return self.loaded(op)
         if op.op == "getelementptr":
-            return self.pointer(v), 9
-        if op.op == "call" and self.strict and self.bits(v) == 32:  # which a build has as a u64
-            return f"(u32){self.called(op)}", 11
+            return self.pointed(v)
         if op.op == "call":
-            return self.called(op), ATOM
+            return self.called(op)
         if op.op == "extractvalue":
-            of = self.ops[op.args[0]]
-            return f"{self.text(op.args[0], ATOM)}.{SEVERAL[of.type][int(op.how)]}", ATOM
+            return self.plain(f"{self.text(op.args[0], ATOM)}.{SEVERAL[self.ops[op.args[0]].type][int(op.how)]}", n)
         if op.op in ("ptrtoint", "inttoptr", "freeze", "bitcast"):
-            return (self.pointer(op.args[0]), 9) if op.op == "ptrtoint" else self.value(op.args[0])
+            return self.pointed(op.args[0]) if op.op == "ptrtoint" else self.typed(op.args[0], op.of or op.type)
         if op.op == "zext":
-            of = self.ops.get(op.args[0])  # what goes past 16 bits stays in an int of C
-            if of and op.args[0] in self.inline and op.of in ("i8", "i16") and of.op in BINARY and op.args[0] not in self.in_range and not (of.op == "shl" and self.fits(of, op.wide)):
-                return f"(u{op.type[1:]})" * self.strict + self.exact(op.args[0], 11, op.of), 11
-            if self.strict and op.of != "i1":  # u32 * 8 is a u32 in C
-                return f"(u{op.type[1:]}){self.text(op.args[0], 11, op.of)}", 11
-            return self.value(op.args[0], op.of)
+            x = self.exact(op.args[0], op.of)
+            return x.no_more_than(op.wide - 1) if "nneg" in op.flags else x
+        if op.op == "sext" and op.of == "i1":
+            return Typed(f"{self.condition(op.args[0], least=3)} ? -1 : 0", 2.5, 32, True, -1, 0)
         if op.op == "sext":
-            if op.of == "i1":
-                return f"{self.condition(op.args[0], least=3)} ? -1 : 0", 2.5
-            wide = f"s{op.type[1:]}" if op.type == "i64" else f"u{op.type[1:]}"  # a number without a sign is what it is if it is widened again
-            return f"({wide})(s{op.wide}){self.text(op.args[0], 11, op.of)}", 11
+            return self.exact(op.args[0], op.of, True)
         if op.op == "trunc":
-            if self.bits(op.args[0]) <= op.bits:
-                return self.value(op.args[0])
-            if op.bits not in (8, 16, 32, 64):
-                return f"{self.text(op.args[0], 6)} & {hex(2 ** op.bits - 1)}", 5
-            return f"(u{op.type[1:]}){self.text(op.args[0], 11)}", 11
-        if op.op == "select":
-            return f"{self.condition(op.args[0], least=2)} ? {self.text(op.args[1], 2, op.type)} : {self.text(op.args[2], 2, op.type)}", 1
-        if op.op == "icmp" or op.type == "i1":
+            x = self.typed(op.args[0], op.of)
+            return x if n > 1 else typed.computed("and", x, typed.literal(1), 1)
+        if op.op == "select" and not (n == 1 and (op.args[1] == "true" or op.args[2] == "false")):
+            a, b, rest = typed.either(*(self.typed(a, op.type) for a in op.args[1:]), n)
+            return Typed(f"{self.condition(op.args[0], least=2)} ? {a.within(2)} : {b.within(2)}", 1, *rest)
+        if op.op == "icmp" or n == 1:
             self.open, before = v, self.open  # its own text, also where it has a variable
             text = self.condition(v)
             self.open = before
-            return text, 2
+            return Typed(text, 2, *(typed.common(*(self.typed(a, "i1") for a in op.args)) if op.op == "xor" else (32, True)), 0, 1)
         if op.op in BINARY:
-            if v in self.heads and not self.strict and op.args[1] in self.inline and self.pointee(op.args[0]):
-                return f"{self.text(op.args[0], 9)} + {self.text(self.ops[op.args[1]].args[0], 10, 'i32')}", 9
-            if op.type == "i64":
-                terms, constant = self.linear(v)
-                if list(terms) != [v]:
-                    if any(f == 1 and self.pointee(t) for t, f in terms.items()) and (found := self.field("@ram", terms, constant, None)):
-                        return "&" + found[0], 11
-                    return self.sum(terms, constant)
-                if op.op == "ashr" and (kept := {"56": 8, "48": 16, "32": 32}.get(op.args[1])):  # the low bits of a sum, with their sign
-                    terms, constant = self.linear(op.args[0])
-                    by = 2 ** (64 - kept)
-                    if all(f % by == 0 for f in (*terms.values(), constant)):
-                        text, binds = self.sum({t: f % 2**64 // by for t, f in terms.items()}, to_signed(constant // by, kept))
-                        return f"(s64)(s{kept}){text if binds >= 11 else f'({text})'}", 11
-            sign, binds = BINARY[op.op]
-            a, b = op.args
-            if op.op == "xor" and b == "-1":
-                return "~" + self.text(a, 11, op.type), 11
-            if op.op == "and" and op.type in ("i32", "i64") and is_number(b) and (cleared := ~int(b) % 2 ** op.bits) < 2**16:
-                return f"{self.text(a, binds, op.type)} & ~{self.constant(str(cleared), op.type)}", binds
-            if op.op == "add" and re.fullmatch(r"-\d+", b):
-                sign, b = "-", b[1:]
-            cast = f"(s{op.type[1:]})" if op.op in ("ashr", "sdiv", "srem") else ""
-            if op.op == "shl" and op.type == "i64" and (a.isdigit() and int(a) < 2**32 or a in self.inline and (of := self.ops[a]).op == "zext" and of.of == "i1"):
-                cast = "(u64)"  # C shifts a small number, or what a comparison gives, in 32 bits
-            unsigned = op.op in ("lshr", "udiv", "urem")  # -0x80 >> n is another number than 0x80 >> n
-            return f"{cast}{self.text(a, 11 if cast else binds, op.type, not unsigned)} {sign} {self.text(b, binds + 1, op.type, not unsigned and op.op not in ('and', 'or', 'xor'))}", binds
-        return f"/* {op.text} */", ATOM
+            return self.computed(v, op, n)
+        return typed.of(f"/* {op.text} */", 64)
+
+    def computed(self, v, op, n):
+        if v in self.heads and op.args[1] in self.inline and self.pointee(op.args[0]):
+            return typed.of(f"{self.text(op.args[0], 9)} + {self.text(self.ops[op.args[1]].args[0], 10, 'i32')}", 64, 9)
+        if op.type == "i64":
+            terms, constant = self.linear(v)
+            if list(terms) != [v]:
+                if any(f == 1 and self.pointee(t) for t, f in terms.items()) and (found := self.field("@ram", terms, constant, None)):
+                    return typed.of("&" + found[0], 64, CAST)
+                return self.sum(terms, constant)
+            if op.op == "ashr" and (kept := {"56": 8, "48": 16, "32": 32}.get(op.args[1])):  # the low bits of a sum, with their sign
+                terms, constant = self.linear(op.args[0])
+                by = 2 ** (64 - kept)
+                if all(f % by == 0 for f in (*terms.values(), constant)):
+                    return typed.number(self.sum({t: f % 2**64 // by for t, f in terms.items()}, to_signed(constant // by, kept)), kept, True)
+        how, (a, b) = op.op, op.args
+        if how == "xor" and b == "-1":
+            return typed.inverted(self.typed(a, op.type), n)
+        signed = how in ("ashr", "sdiv", "srem")
+        if signed or how in ("lshr", "udiv", "urem"):
+            x, y = self.exact(a, op.type, signed), self.exact(b, op.type, signed and how != "ashr")
+            if how not in typed.SHIFTS and n <= 64:  # and not with 128 bits, which no processor does at once
+                x, y = (typed.cast(z, 64, signed) if z.bits > 64 else z for z in (x, y))
+        elif how == "and" and op.type in ("i32", "i64") and is_number(b) and (cleared := ~int(b) % 2**n) < 2**16:
+            x, y = self.typed(a, op.type), typed.inverted(typed.literal(cleared, self.constant(str(cleared), op.type)), n)
+        elif how == "add" and re.fullmatch(r"-\d+", b):
+            how, x, y = "sub", self.typed(a, op.type), self.literal(b[1:], op.type)
+        else:
+            x = self.typed(a, op.type, how != "shl")
+            y = self.exact(b, op.type) if how == "shl" else self.typed(b, op.type, how in ("add", "sub", "mul"))
+        out = typed.computed(how, x, y, n, exact=how in ("udiv", "urem", "sdiv", "srem"))
+        if "nuw" in op.flags and how == op.op and all(typed.has_room(z, n, False) for z in (x, y)):  # LLVM knows that it is no more
+            same = typed.computed(how, x, y, n, keep=True)
+            same = same._replace(low=max(same.low, 0)) if how == "sub" and same.sign else same.no_more_than(n)
+            return same if same.text == out.text else same._replace(of=(out, n))
+        return out
 
     def status(self, v):
         """The call whose NTSTATUS a value is, if it is one."""
@@ -968,40 +1056,13 @@ class Printer:
         return v if op and op.op == "call" and (returns(op.how) == "NTSTATUS" or v in self.tested) else None
 
     def bits(self, v):
-        """How many bits a value has in C, as far as that is less than its type."""
+        """How many bits a value has, as far as that is less than its type."""
         op = self.ops.get(v)
         if v in self.small or op and op.op == "phi" and self.status_merged(v):
             return 32
         if op and op.op == "call":
-            return {"BOOLEAN": 8, "NTSTATUS": 32}.get(returns(op.how), 64)
-        return op.wide if op and op.op == "zext" else 64
-
-    def fits(self, op, bits):
-        """Whether a shift to the left moves nothing out."""
-        of = self.ops.get(op.args[0])
-        return op.args[1].isdigit() and of is not None and of.op in ("zext", "icmp") and (1 if of.op == "icmp" else of.wide) + int(op.args[1]) <= bits
-
-    def exact(self, v, least, t, signed=True):
-        """A value where it matters that arithmetic on a u8 or u16 is done as int in C."""
-        op, bits = self.ops.get(v), width(t) * 8
-        if op and v in self.inline and op.op in BINARY and bits < 32 and (op.op in ("add", "sub", "mul", "shl") or op.op == "xor" and op.args[1] == "-1"):
-            return f"(u{bits})({self.text(v, 0, t)})"
-        return self.text(v, least, t, signed)
-
-    def signed(self, v, t):
-        """A value as a number with a sign: of both that C compares, for it takes both to have none if one has none."""
-        bits, op = bits_of(t), self.ops.get(v)
-        if is_number(v):
-            n = to_signed(int(v) % 2**bits, bits)
-            return self.constant(str(n), t) if n > -4096 else f"(s{bits}){self.constant(str(n), t, False)}"
-        text = self.exact(v, 11, t)
-        if op and op.op in ("call", "phi") and self.bits(v) == bits == 32 and v not in self.small:  # NTSTATUS has one
-            return text
-        if v in self.inline and op.op == "call" and op.how.startswith(("llvm.s", "llvm.abs")):
-            return text.removeprefix(f"(u{bits})")
-        if text.startswith(f"(u{bits})(s"):
-            return f"(s{bits})" + text[len(f"(u{bits})") :]
-        return text if text.startswith(f"(s{bits})") else f"(s{bits}){text}"
+            return {"BOOLEAN": 8, "NTSTATUS": 32}.get(returns(op.how), op.bits or 64)
+        return (op.wide if op.op == "zext" else op.bits or 64) if op else 64
 
     def range_of(self, how, a, b, t):
         """(x, first, last, whether x is one of these) for x - first < number, or None if it is no such test."""
@@ -1022,7 +1083,7 @@ class Printer:
         if not found or found[0] in self.inline or found[0] in self.ops and found[0] not in self.one and found[0] not in self.locals:
             return None  # shown as a part of what it is in: `x * 2` of `x * 2 + 1`
         v, first, last, inside = found
-        x, number = self.text(v, 8, t), lambda n: self.constant(str(n), t, False)
+        x, number = self.exact(v, t).within(8), lambda n: self.constant(str(n), t, False)
         if first == last:
             return f"{x} {'==' if inside else '!='} {number(first)}", 6
         if first == 0:
@@ -1054,14 +1115,15 @@ class Printer:
             if whole and self.status(whole):
                 text, binds = ("" if how in ("eq", "sge") else "!") + f"NT_SUCCESS({self.text(self.status(whole))})", 11
             elif sign:
-                text, binds = f"(s{left.type[1:]}){self.text(whole, 11, left.type)} {'>=' if how == 'eq' else '<'} 0", 7
+                text, binds = f"{self.exact(whole, left.type, True).within(8)} {'>=' if how == 'eq' else '<'} 0", 7
             elif b == "0" and how in ("eq", "ne") and left and (left.op == "call" or t == "i1"):
-                text = ("!" if how == "eq" else "") + self.text(a, 11, t)
+                text = ("!" if how == "eq" else "") + self.exact(a, t).within(11)
                 binds = 11
             else:
                 if between := self.between(how, a, b, t):
                     return f"({between[0]})" if between[1] < least else between[0]
-                x, y = (self.signed(v, t) if signed else self.exact(v, 8, t, signed) for v in (a, b))
+                x, y = typed.compared(how, *(self.typed(v, t, signed) for v in (a, b)), bits_of(t) or 64)
+                x, y = x.within(8), y.within(8)
                 if how in ("eq", "ne") and t == "i32" and is_number(b) and (self.status(a) or self.status_merged(a)):
                     y = named.status(int(b)) or y
                 text = f"{x} {COMPARE[how]} {y}"
@@ -1082,48 +1144,67 @@ class Printer:
             if op and (v in self.inline or v == self.open) and op.op in BINARY and op.type == "i1":
                 sign, _ = BINARY[op.op]
                 text, binds = f"{self.condition(op.args[0], least=6)} {sign} {self.condition(op.args[1], least=6)}", 3
-            elif op and (v in self.inline or v == self.open) and op.op == "trunc":
-                text, binds = f"{self.text(op.args[0], 6)} & 1", 5
             elif op and (v in self.inline or v == self.open) and op.op not in ("icmp",):
-                text, binds = self.expression(v)
+                text, binds = self.expression(v)[:2]
             else:
                 text, binds = self.variable(v) if op else v[1:], ATOM
             if negate:
                 text, binds = f"!({text})" if binds < 11 else f"!{text}", 11
         return f"({text})" if binds < least else text
 
+    def given_by(self, name):
+        """The type of what a function gives here."""
+        return returns(name) if returns(name) in TYPES else "u32" if name in self.small_callees() else "u64"
+
     def called(self, op):
-        name = op.how
+        name, n = op.how, op.bits or 64
         if m := re.match(r"(at_entry|left_by_call)\.", name):
             if int(op.args[-1]) == RETURN:
-                return "return_address"
-            register = lift.REGISTERS[int(op.args[-1])]
-            return f"{register}_{'at_entry' if m[1] == 'at_entry' else 'left_by_call'}"
-        arguments = [self.pointer(a) if t == "ptr" and a != "null" else self.text(a, t=t) for a, t in zip(op.args, op.types)]
+                return typed.of("return_address", 64)
+            return self.plain(f"{lift.REGISTERS[int(op.args[-1])]}_{m[1]}", n)
+        if (m := re.match(r"llvm\.([\w.]+)\.i(\d+)$", name)) and "." not in m[1].removesuffix(".sat"):
+            return self.intrinsic(m[1], op, n)
+        arguments = [self.pointer(a) if t == "ptr" and a != "null" else self.whole(a, t) for a, t in zip(op.args, op.types)]
         known = parameters_of(op)
         objects = next((self.kinds.object_type(a) for a, p in known if p.name == "ObjectType"), None)
         for k, (a, parameter) in enumerate(known):
             if (is_number(a) or a == "null") and (said := named.argument(number(a), parameter, objects)):
                 arguments[k] = said
         if name == "call_pointer":
-            return f"(*{arguments[0]})({', '.join(arguments[2:])})"
+            text, small = f"(*{arguments[0]})({', '.join(arguments[2:])})", op.name in self.small
+            return typed.of(f"{'(u32)' * (small and self.strict)}{text}", 32 if small else 64, CAST if small and self.strict else ATOM)
         if name == "llvm.memcpy.p0.p0.i64" or name == "llvm.memmove.p0.p0.i64" or name == "llvm.memset.p0.i64":
-            return f"{'llvm_' * self.strict}{name.split('.')[1]}({', '.join(arguments[:3])})"
-        if m := re.match(r"llvm\.(\w+)\.i(\d+)$", name):
-            what, bits = m.groups()
-            if what in ("smin", "smax", "umin", "umax", "abs"):
-                every = op.args[:1] if what == "abs" else op.args
-                return ("" if what[0] == "u" else f"(u{bits})") + f"{what.lstrip('su') if what != 'abs' else what}({', '.join(self.signed(a, f'i{bits}') if what[0] != 'u' else self.text(a, t=f'i{bits}') for a in every)})"
-            if what in ("fshl", "fshr") and op.args[0] == op.args[1]:
-                return f"rot{what[-1]}{bits}({arguments[0]}, {self.constant(op.args[2], 'i8') if op.args[2].isdigit() else arguments[2]})"
-            if what in ("fshl", "fshr") and op.args[2].isdigit() and (by := int(op.args[2]) % int(bits)):
-                left = by if what == "fshl" else int(bits) - by
-                a, b = (self.exact(v, 11, f"i{bits}") for v in op.args[:2])
-                return f"(u{bits})({a} << {self.constant(str(left), 'i8')} | {b} >> {self.constant(str(int(bits) - left), 'i8')})"
-            return f"{what}{bits}({', '.join(a for a in arguments if a not in ('true', 'false'))})"
+            return typed.of(f"{'llvm_' * self.strict}{name.split('.')[1]}({', '.join(arguments[:3])})", 64)
         if name == "jump_unresolved":
-            return f"jump_unresolved({arguments[0]}, {arguments[1]})"
-        return f"{name.removesuffix(SELF)}({', '.join(arguments)})"
+            return typed.of(f"jump_unresolved({arguments[0]}, {arguments[1]})", 64)
+        name = name.removesuffix(SELF)
+        bits, sign = TYPES.get(self.given_by(name), (64, False))
+        return typed.of(f"{name}({', '.join(arguments)})", bits, sign=sign)
+
+    def intrinsic(self, what, op, n):
+        """What LLVM has a function for, and compiled.py too."""
+        args, t = op.args, f"i{n}"
+        if what in ("smin", "smax", "umin", "umax"):
+            signed, least = what[0] == "s", what.endswith("min")
+            a, b = typed.compared(f"{what[0]}lt", *(self.typed(v, t, signed) for v in args), n)
+            bits, sign = typed.common(a, b)
+            low, high = map(min if least else max, typed.turned(a, bits, sign), typed.turned(b, bits, sign))
+            return Typed(f"{what[1:]}({a.text}, {b.text})", ATOM, bits, sign, low, high)
+        if what == "abs":
+            x = self.exact(args[0], t, True)
+            x = typed.widened(x, n) if x.bits < n and x.low == typed.room(x.bits, x.sign)[0] < 0 else x  # C has no such number without the sign
+            bits, sign = typed.promoted(x)
+            high = max(abs(x.low), abs(x.high))  # of the least number that is that itself
+            return Typed(f"abs({x.text})", ATOM, bits, sign, *((0, high) if high <= typed.room(bits, sign)[1] else typed.room(bits, sign)))
+        if what in ("fshl", "fshr") and args[0] != args[1] and args[2].isdigit() and (by := int(args[2]) % n):
+            left = by if what == "fshl" else n - by
+            high = typed.computed("shl", self.typed(args[0], t), typed.literal(left), n)
+            return typed.computed("or", high, typed.computed("lshr", self.exact(args[1], t), typed.literal(n - left), n), n)
+        if what in ("fshl", "fshr"):
+            by = self.exact(args[2], t).text if n not in typed.WIDTHS or not args[2].isdigit() else self.constant(args[2], "i8")
+            some = [typed.needed(self.typed(a, t), n).text for a in dict.fromkeys(args[:2])]
+            return self.plain(f"{'rot' + what[-1] if len(some) == 1 else what}{n}({', '.join([*some, by])})", n)
+        return self.plain(f"{what.replace('.', '_')}{n}({', '.join(typed.needed(self.typed(a, t), n).text for a in args if a not in ('true', 'false'))})", n)
 
     # Statements
 
@@ -1144,7 +1225,7 @@ class Printer:
                 return out
         if v in self.unset and self.address(p)[0] in self.locals:
             return []  # it stays what it is
-        return [f"{self.access(p, size)} = {self.text(v, t=op.type)};"]
+        return [f"{self.access(p, size)} = {self.whole(v, op.type)};"]
 
     def copy(self, key):
         """(to, from, bytes) of a store of what a load just before gives, else None."""
@@ -1202,12 +1283,12 @@ class Printer:
             op = self.ops[key]
             if key not in self.wanted or key in self.inline or op.op in ("phi", "alloca"):
                 continue
-            if op.op == "store" and not self.strict and self.puts_back_an_import(op):
+            if op.op == "store" and self.puts_back_an_import(op):
                 continue
-            if key in written and not self.strict:
+            if key in written:
                 if written[key]:
                     base, at, size, text = written[key]
-                    out.append(f"memcpy({self.local_names[base] if not at else f'&{self.local_names[base]}[{self.constant(str(at))}]'}, {text}, {self.constant(str(size), 'i32')});")
+                    out.append(f"{'llvm_' * self.strict}memcpy({self.local_names[base] if not at else f'&{self.local_names[base]}[{self.constant(str(at))}]'}, {text}, {self.constant(str(size), 'i32')});")
                 continue
             copied_now = self.copy(key)
             if copied and copied_now:
@@ -1229,9 +1310,9 @@ class Printer:
                     out.append(f"{key + ' = ' if key.startswith('%') else ''}{op.text};  // not understood")
             elif op.op == "call" and not (key.startswith("%") and self.users[key]):
                 if self.strict or op.how != "touches_locals":  # which the heading counts
-                    out.append(self.called(op) + ";" + NOTES.get(op.how, ""))
+                    out.append(self.called(op).text + ";" + NOTES.get(op.how, ""))
             else:
-                text = self.expression(key)[0] if op.op != "call" else self.called(op)
+                text = self.said(key, self.expression(key), op.bits or 64).text
                 out.append(f"{self.declared(key) if len(self.members[self.one[key]]) == 1 else self.variable(key)} = {text};")
         return out
 
@@ -1250,10 +1331,9 @@ class Printer:
             return "NTSTATUS " if v in self.tested else "u32 "
         if not kind and op.type == "i64" and (found := self.kinds.of(v)) and found != "NTSTATUS":
             return f"{found} " if not found.endswith("*") else found
-        if op.op == "call" and self.bits(v) < 64 and v not in self.small:
+        if op.op == "call" and self.bits(v) < op.bits and v not in self.small:
             return f"{returns(op.how)} "
-        bits = 1 if op.op == "icmp" else width(op.type) * 8 if op.type != "i1" else 1
-        return f"{kind} *" if kind else "bool " if bits == 1 else f"u{bits} "
+        return f"{kind} *" if kind else "bool " if op.type == "i1" else f"u{typed.container(op.bits or 64)} "
 
     def is_already(self, source, to):
         """(value, number) that a jump is only made for, or (None, None): `if (!buffer) buffer = 0;`"""
@@ -1284,11 +1364,11 @@ class Printer:
         written = set()
         for key, v in moves:
             reads = {self.one.get(w, w) for w in (v, *self.reads(v))}
-            text = self.text(v, t=self.ops[key].type) if self.ops[key].type != "ptr" else self.pointer(v)
+            text = self.whole(v, self.ops[key].type, self.bits(key)) if self.ops[key].type != "ptr" else self.pointer(v)
             if is_number(v) and self.status_merged(key):
                 text = named.status(int(v)) or text
             if reads & written:
-                out.insert(0, f"u64 {self.variable(key)}_next = {text};")
+                out.insert(0, f"{self.declared(key)}_next = {text};")
                 late.append(f"{self.variable(key)} = {self.variable(key)}_next;")
             else:
                 out.append(assigned(self.variable(key), text))
@@ -1309,7 +1389,7 @@ class Printer:
                 v, t = (op.args[op.blocks.index(source)] if op.op == "phi" else op.args[0]), op.type if op.op == "phi" else t
             same, number = self.is_already(source, to)
             v = number if number is not None and v == same else v
-            return ["return;" if v in ("poison", "undef") else f"return {self.text(v, t=t)};"], True
+            return [self.gives(v, t)], True
         lines = self.edge(source, to)
         if self.dominates(to, source) or self.merges(to):
             if to == follow:
@@ -1322,6 +1402,13 @@ class Printer:
             return [*lines, f"goto {label(to)};"], True
         more, leaves = self.tree(to, follow, loop)
         return lines + more, leaves
+
+    def gives(self, v, t):
+        """The statement that returns a value."""
+        if v in ("poison", "undef"):
+            return "return;"
+        bits = TYPES[self.result][0]
+        return f"return {self.exact(v, t).text if bits_of(t) < bits else self.whole(v, t, 32 if bits == 32 else 64)};"  # less than it has was widened on the way out
 
     def returns(self, block):
         """Whether a block does nothing but return, which is then written where a jump to it is."""
@@ -1395,7 +1482,8 @@ class Printer:
             return lines, a_leaves and b_leaves
         if end.op == "switch":
             (asked, *codes), (other, *blocks), t = end.args, end.blocks, end.of
-            lines.append(f"switch ({self.text(asked, t=t)}) {{")
+            x = self.exact(asked, t)
+            lines.append(f"switch ({x.text}) {{")
             controls = "IoControlCode" in lines[-1]
             ways = defaultdict(list)
             for n, to in zip(codes, blocks):
@@ -1407,11 +1495,11 @@ class Printer:
                 everyone &= leaves
                 if numbers is None and not more:
                     continue
-                lines += [f"case {self.constant(n, t, t not in ('i8', 'i16'))}:{f'  // {named.control_code(int(n))}' if controls and int(n) > 0xffff else ''}" for n in numbers or ()] + (["default:"] if numbers is None else [])
+                lines += [f"case {self.constant(n, t, x.bits >= max(bits_of(t), 32))}:{f'  // {named.control_code(int(n))}' if controls and int(n) > 0xffff else ''}" for n in numbers or ()] + (["default:"] if numbers is None else [])
                 lines += indent(more if leaves else [*more, "break;"])
             return [*lines, "}"], everyone
         if end.op == "ret" and end.args:
-            return [*lines, "return;" if end.args[0] in ("poison", "undef") else f"return {self.text(end.args[0], t=end.type)};"], True
+            return [*lines, self.gives(end.args[0], end.type)], True
         if lines and lines[-1].startswith(("__fastfail(", "no_code(")):
             return lines, True
         return ([*lines, "return;"] if end.op == "ret" else [*lines, "unreachable;"]), True
@@ -1432,7 +1520,7 @@ class Printer:
                         sizes.add(width(op.type))
                         stored |= op.op == "store"
                         among |= bool(terms)
-            size = max(sizes, default=1)
+            size = self.sizes.get(rva) or max(sizes, default=1)
             kind = self.types.get(rva) or self.kinds.of_global(rva) or (f"u{8 * size}" if sizes else "u8")
             data = self.image.data[rva : rva + size]
             starts = int.from_bytes(data, "little")
@@ -1453,17 +1541,10 @@ class Printer:
         if not self.parameters():
             params = params[: max((lift_arguments.index(v) + 1 for v in used), default=0) if self.varies or not self.arity else None]
             params += ["..."] if self.varies else [f"u64 {self.parameter(n)}" for n in range(4, self.arity)]
-        result = {"4294967296": "u32", "65536": "u16", "256": "u8", "2": "bool"}.get(self.result_below, "u64")
-        if self.gives_status():
-            result = "NTSTATUS"
-        elif result == "u64" and self.gives_small(self.small):
-            result = "u32"
-        if result in ("NTSTATUS", "u32"):  # which cuts it off as well
-            lines = [re.sub(r"^( *return \w+) & 0xffffffff;$", r"\1;", line) if isinstance(line, str) else line for line in lines]
         void = not any(e.op == "ret" and e.args and e.args[0] not in ("poison", "undef") for b, e in self.ends.items() if b in self.order)
         rva = int(self.name[4:], 16) if self.name.startswith("sub_") else None
         self.taken_globals = self.declarations()
-        out = [*self.taken_globals, f"{'void' if void else result} {self.names.get(rva, self.name)}({', '.join(params) or 'void'})", "{"]
+        out = [*self.taken_globals, f"{'void' if void else self.result} {self.names.get(rva, self.name)}({', '.join(params) or 'void'})", "{"]
         for v, kind in self.locals.items():
             held = self.kinds.of(f"l:{v}:0:i64") if kind == "u64" else None
             out.append(f"    {held}{'' if held.endswith('*') else ' '}{self.local_names[v]};" if held else f"    {kind} {self.local_names[v]};" if kind else f"    u8 {self.local_names[v]}[{hex(width(self.ops[v].of))}];")

@@ -830,7 +830,7 @@ def judged(only, image, entry, directory, reader, ir, presumed):
         try:
             printer = show.Printer(ir, f"sub_{entry:x}", image, reader.names)
             printer.strict = True
-            code, shown = compiled.to_ir(printer.show(), entry, image.base, directory, printer.small_callees(), reader.names, {rva for rva in reader.names if image.is_code(rva)})
+            code, shown = compiled.to_ir(printer.show(), entry, image.base, directory, printer.callees(), reader.names, {rva for rva in reader.names if image.is_code(rva)})
             out.append(Judged(TEXT, code, min(shown, bits), reader, entry, directory / "text"))
         except compiled.Uncompiled as error:
             apart = f"the text does not compile: {error}"

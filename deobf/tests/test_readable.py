@@ -799,7 +799,7 @@ def test_a_shift_out_of_16_bits_is_cut_off_in_the_text(program):
 
 def test_a_rotation_of_two_values():
     ir = "declare i16 @llvm.fshl.i16(i16, i16, i16)\ndefine i64 @sub_1000(i64 %rcx, i64 %rdx) {\nentry:\n  %a = trunc i64 %rcx to i16\n  %b = trunc i64 %rdx to i16\n  %v = call i16 @llvm.fshl.i16(i16 %a, i16 %b, i16 3)\n  %w = zext i16 %v to i64\n  ret i64 %w\n}\n"
-    assert "(u16)((u16)rcx << 3 | (u16)rdx >> 0xd)" in show.Printer(ir, "sub_1000").show()
+    assert "(u16)(rcx << 3 | (u16)rdx >> 0xd)" in show.Printer(ir, "sub_1000").show()
 
 
 def test_a_variable_that_is_used_after_the_loop_that_sets_it():
@@ -1470,7 +1470,7 @@ def test_loops_that_copy_32_bits_are_values(program):
     """A loop over the bits of a value that is kept in 64."""
     body = "mov edx, ecx\n not edx\n xor r8d, r8d\n mov eax, 1\n.Lf.1:\n mov r9, rax\n and r9, rdx\n or r8, r9\n test eax, 0x7fffffff\n lea eax, [rax + rax]\n jne .Lf.1\n mov rax, r8\n ret"
     text = program(function("f", body)).shown("f")
-    assert "for (" not in text and "while" not in text and "~(u32)rcx" in text, text
+    assert "for (" not in text and "while" not in text and "return ~rcx;" in text, text
 
 
 def test_what_a_loop_computes_from_its_counter_is_no_variable_of_its_own(program):
@@ -1581,14 +1581,16 @@ entry:
     assert changed and "-108" in out and "i64 77" not in out.split("%h = ")[1], out
 
 
-@pytest.mark.parametrize("flag, shown", [("", "(u8)((u8)rcx - 0x44)"), ("nuw ", "(u8)rcx - 0x44")])
-def test_arithmetic_of_bytes_that_goes_below_0(flag, shown):
-    """In C it is done as int: `x | (u8)y - 0x44` was all ones above the byte."""
+@pytest.mark.parametrize("flag, number, shown", [("", -68, "(u8)(*(u8 *)rcx - 0x44)"), ("nuw ", -68, "(u8)(*(u8 *)rcx - 0x44)"), ("", 68, "(u8)(*(u8 *)rcx + 0x44)"), ("nuw ", 68, "*(u8 *)rcx + 0x44")])
+def test_arithmetic_of_bytes_that_goes_below_0(flag, number, shown):
+    """In C it is done as int: `x | (u8)y - 0x44` was all ones above the byte. nuw says that the sum fits, also that with 188, which
+    is written as -68: then the difference is one below 0."""
     ir = f"""define i64 @f(i64 %rcx, i64 %rdx) {{
 entry:
   %x = and i64 %rdx, -256
-  %a = trunc i64 %rcx to i8
-  %b = add {flag}i8 %a, -68
+  %p = inttoptr i64 %rcx to ptr
+  %a = load i8, ptr %p, align 1
+  %b = add {flag}i8 %a, {number}
   %z = zext i8 %b to i64
   %o = or disjoint i64 %x, %z
   ret i64 %o

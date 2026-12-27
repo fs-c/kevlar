@@ -5,7 +5,7 @@ import re
 from ..base import plugin
 from ..lifting import lift
 from ..program import named
-from ..reading import kinds, locals, show
+from ..reading import kinds, locals, show, typed
 
 UNWRITTEN = 0xA5  # each byte of what nothing wrote, in the function's own frame and in what read wrote
 HEAD = """typedef unsigned char u8; typedef unsigned short u16; typedef unsigned int u32; typedef unsigned long u64; typedef unsigned __int128 u128;
@@ -29,7 +29,22 @@ static rdtscp x86_rdtscp(void) { return (rdtscp){0x1122334455667788, 0xABCDEF01}
 static vmread x86_vmread(u64 f) { return (vmread){f * 7 + 1, f % 3}; }
 void __debugbreak(void); void __fastfail(u32) __attribute__((noreturn)); void jump_unresolved(u64, u64); void goes_elsewhere_too(u64);
 void no_code(u64) __attribute__((noreturn)); void lift_failed(void *, u64);
-""".replace("UNWRITTEN", f"{UNWRITTEN:x}" * 8 + "ul") + "".join(f"#define {how}{bits}(x, n) __builtin_rotate{side}{bits}(x, n)\n" for how, side in (("rotl", "left"), ("rotr", "right")) for bits in (8, 16, 32, 64)) + "".join(f"#define bswap{bits}(x) __builtin_bswap{bits}(x)\n" for bits in (16, 32, 64))
+""".replace("UNWRITTEN", f"{UNWRITTEN:x}" * 8 + "ul")
+# What LLVM has a function for, for numbers x and y of N bits in a type T that has MOST for the greatest of them, and an S with a sign.
+LEFT, RIGHT = "x << k | (k ? {} >> N - k : 0)", "{} >> k | (k ? x << N - k : 0)"
+BY = "u64 k = ((u64)((u128)n >> 32) * (0x100000000 % N) + (u32)n) % N"  # n % N, without the function that LLVM has for this with 128 bits
+SATURATED = "s128 r = (s128)((S)(x << sizeof(T) * 8 - N) >> sizeof(T) * 8 - N) {} ((S)(y << sizeof(T) * 8 - N) >> sizeof(T) * 8 - N), most = MOST >> 1; r = r > most ? most : r < -most - 1 ? -most - 1 : r"
+HELPERS = {
+    "rotl": ("T x, T n", BY, LEFT.format("x")), "rotr": ("T x, T n", BY, RIGHT.format("x")),
+    "fshl": ("T x, T y, T n", f"y &= MOST; {BY}", LEFT.format("y")), "fshr": ("T x, T y, T n", f"y &= MOST; {BY}", RIGHT.format("y")),
+    "bswap": ("T x", "T r = 0; for (int i = 0; i < N; i += 8) r = r << 8 | (x >> i & 0xff)", "r"),
+    "bitreverse": ("T x", "T r = 0; for (int i = 0; i < N; i++) r = r << 1 | (x >> i & 1)", "r"),
+    "ctpop": ("T x", "T r = 0; for (; x; x &= x - 1) r++", "r"),
+    "ctlz": ("T x", "T r = N; for (; x; x >>= 1) r--", "r"),
+    "cttz": ("T x", "T r = 0; for (; r < N && !(x >> r & 1); r++)", "r"),
+    "usub_sat": ("T x, T y", "y &= MOST", "x > y ? x - y : 0"), "uadd_sat": ("T x, T y", "y &= MOST", "MOST - x < y ? MOST : x + y"),
+    "sadd_sat": ("T x, T y", SATURATED.format("+"), "r"), "ssub_sat": ("T x, T y", SATURATED.format("-"), "r"),
+}
 HEAD += "".join(f"#define STATUS_{name} {n:#x}\n" for n, name in named.STATUS.items()) + "".join(f"#define {named.PREFIX[k]}{name} {n:#x}\n" for k, d in named.RIGHTS.items() for n, name in d.items())
 HEAD += "".join(f"#define {name} {n:#x}\n" for n, name in (*named.GENERIC.items(), *named.POOLS.items())) + "#define KernelMode 0\n#define UserMode 1\n#define FALSE 0\n#define TRUE 1\n#define ZwCurrentProcess() -1ul\n#define ZwCurrentThread() -2ul\n"
 BITS = {"bool": 1, "BOOLEAN": 8, "u8": 8, "u16": 16, "u32": 32, "NTSTATUS": 32}
@@ -62,6 +77,37 @@ def through_pointers(text):
     return text
 
 
+def helper(what, n):
+    """The definition of what LLVM has a function for."""
+    takes, first, gives = HELPERS[what]
+    wide = typed.container(n)
+    text = f"static T {what}{n}({takes}) {{ x &= MOST; {first}; return ({gives}) & MOST; }}"
+    return re.sub(r"\b(T|S|N|MOST)\b", lambda m: {"T": f"u{wide}", "S": f"s{wide}", "N": str(n), "MOST": f"((u{wide})-1 >> {wide - n})"}[m[1]], text)
+
+
+def with_registers(text, called):
+    """The text with each argument of a call as what a register gets of it."""
+    out, at = [], 0
+    for m in re.finditer(r"\b(\w+)\(", text):
+        if m[1] in called and m.end() > at:
+            end = closing(text, m.end() - 1)
+            out += [text[at : m.end()], ", ".join(f"(u64)({with_registers(a, called)})" for a in apart(text[m.end() : end]))]
+            at = end
+    return "".join([*out, text[at:]])
+
+
+def apart(text):
+    """The arguments that a list has."""
+    out, depth = [""], 0
+    for part in re.split(r"([(),\[\]])", text):
+        depth += (part in ("(", "[")) - (part in (")", "]"))
+        if part == "," and not depth:
+            out.append("")
+        else:
+            out[-1] += part
+    return [a.strip() for a in out if a.strip()]
+
+
 def left(m):
     """What a register had at the entry, or was left with."""
     number = lift.REGISTERS.index(m[1])
@@ -69,14 +115,14 @@ def left(m):
     return f"at_entry_{kind}({number})" if m[2] == "at_entry" else f"left_by_call_{kind}(0, {number})"
 
 
-def source(text, entry, base, small=(), names=None, code=()):
-    """(C that compiles, how many bits the result has). small: callees whose result has 32 bits; names: {rva: name}, of
-    pointers and, if in `code`, of functions."""
+def source(text, entry, base, gives=None, names=None, code=()):
+    """(C that compiles, how many bits the result has). gives: {callee: the type of its result} where that is not u64;
+    names: {rva: name}, of pointers and, if in `code`, of functions."""
     head, _, body = text.partition("\n{\n")
     if m := re.match(r"(?:    [^=(]+;\n)+(?=\n)", body):  # its locals, and what else is not set where it is declared
         body = m[0] + "".join(f"    __builtin_memset(&{name}, {UNWRITTEN:#x}, sizeof {name});\n" for name in re.findall(r"(\w+)(?:\[\w+\])?;$", m[0], re.M)) + body[m.end() :]
     signature = head.splitlines()[-1]
-    gives = signature.split(" ")[0]
+    result = signature.split(" ")[0]
     declared = {m[2]: (m[1].strip(), bool(m[3]), int(m[4], 16)) for m in re.finditer(r"^(\S.*?)(\w+)(\[\])?;  // 0x([0-9a-f]+)", head, re.M)}
     slots = {name.split("!")[-1]: ("u64", False, rva) for rva, name in (names or {}).items() if name}
     values = set(re.findall(r"\b([A-Za-z_]\w*)\b(?! ?\()", body)) - set(re.findall(r"^    +(?:\w+ \*?)(\w+)(?: = |;)", body, re.M))
@@ -104,21 +150,22 @@ def source(text, entry, base, small=(), names=None, code=()):
         return f"{base + rva:#x}ul" if m[2] or array else f"(*({kind} *){base + rva:#x}ul)"
 
     body = re.sub(r"(?:\b(u\d+|s\d+|bool|NTSTATUS|HANDLE|BOOLEAN) )?(&?)\b([A-Za-z_]\w*)\b(?!\()", place, body)
-    odd = {n for n in re.findall(r"\bu(\d+)\b", body) if n not in ("8", "16", "32", "64", "128")}
-    called = set(re.findall(r"\b([A-Za-z_]\w*)\(", body)) - KEYWORDS - set(re.findall(r"\b(\w+)\(", HEAD))
-    out = [HEAD, *(f"typedef unsigned _BitInt({n}) u{n};" for n in sorted(odd)), *(f"void {f}(u64);" if f.startswith("set_") else f"{'u32' if f.replace('_self', '') in small else 'u64'} {f}(...);" for f in sorted(called)),
-           f"static {gives} written(u64 rcx, u64 rdx, u64 r8, u64 r9)\n{{", f"    u64 *arguments = (u64 *)(at_entry_i64({locals.RSP}) + {locals.ARGUMENTS});", home, body,
+    helpers = sorted(set(re.findall(rf"\b({'|'.join(HELPERS)})(\d+)\(", body)))
+    called = set(re.findall(r"\b([A-Za-z_]\w*)\(", body)) - KEYWORDS - set(re.findall(r"\b(\w+)\(", HEAD)) - {what + n for what, n in helpers}
+    body, type_of = with_registers(body, called), lambda f: "void" if f.startswith("set_") else (gives or {}).get(f.replace("_self", ""), "u64")
+    out = [HEAD, *(helper(what, int(n)) for what, n in helpers), *(f"{type_of(f)} {f}({'u64' if type_of(f) == 'void' else '...'});" for f in sorted(called)),
+           f"static {result} written(u64 rcx, u64 rdx, u64 r8, u64 r9)\n{{", f"    u64 *arguments = (u64 *)(at_entry_i64({locals.RSP}) + {locals.ARGUMENTS});", home, body,
            f"u64 sub_{entry:x}(u64 rcx, u64 rdx, u64 r8, u64 r9)\n{{"]
-    out.append("    written(rcx, rdx, r8, r9);\n    return 0;\n}" if gives == "void" else f"    return {'(u32)' if gives == 'NTSTATUS' else ''}written(rcx, rdx, r8, r9);\n}}")
-    return "\n".join(out) + "\n", BITS.get(gives, 64)
+    out.append("    written(rcx, rdx, r8, r9);\n    return 0;\n}" if result == "void" else f"    return {'(u32)' if result == 'NTSTATUS' else ''}written(rcx, rdx, r8, r9);\n}}")
+    return "\n".join(out) + "\n", BITS.get(result, 64)
 
 
-def to_ir(text, entry, base, directory, small=(), names=None, code=()):
+def to_ir(text, entry, base, directory, gives=None, names=None, code=()):
     """(the IR of what show.py wrote, how many bits the result has)"""
-    code, bits = source(text, entry, base, small, names, code)
+    code, bits = source(text, entry, base, gives, names, code)
     path = directory / f"{entry:x}.c"
     path.write_text(code, encoding="utf-8")
-    done = plugin.run(["clang", "-std=c23", "-O0", "-w", "-Wno-error=int-conversion", "-Wno-error=incompatible-pointer-types", "-fwrapv", "-fno-strict-aliasing", "-ffreestanding", "-fno-builtin", "-fno-stack-protector",
+    done = plugin.run(["clang", "-std=c23", "-O0", "-w", "-Wno-error=int-conversion", "-Wno-error=incompatible-pointer-types", "-fwrapv", "-fshort-wchar", "-fno-strict-aliasing", "-ffreestanding", "-fno-builtin", "-fno-stack-protector",
                            "--target=x86_64-unknown-linux-gnu", "-S", "-emit-llvm", "-fno-discard-value-names", "-o", "-", path], capture_output=True, text=True)
     if done.returncode:
         raise Uncompiled(next((line for line in done.stderr.splitlines() if "error:" in line), "clang failed"))

@@ -50,7 +50,7 @@ functions. `tests/test_layers.py` checks that, and that no two modules have the 
 | | The passes, and the stack as variables | `read`, `locals`, `lifetimes`, `parts`, `large` |
 | | Arithmetic | `linear`, `refuted`, `places`, `algebra`, `mixed`, `proved`, `adders`, `loops`, `constants` |
 | | Hashes, conditions and calls | `hashed`, `searched`, `junk`, `sets`, `tables`, `merged`, `calls` |
-| | The text | `show`, `kinds`, `shared`, `guesses` |
+| | The text | `show`, `typed`, `kinds`, `shared`, `guesses` |
 | | Going on from what the whole function shows | `feedback` |
 | `checking` | Comparing what the others made with runs | `check_jumps`, `check_frame`, `frame_claims`, `check_read`, `compiled`, `wishes`, `stack_use` |
 | `steps` | All steps in one command, and what it writes | `survey`, `go`, `turns`, `likely`, `folder`, `status` |
@@ -213,7 +213,8 @@ known. So they are repeated until nothing changes. `read.settle` and `read.finis
 - **Hashes** are solved where that is possible, searched as `points` does where it is not, and else taken to fail if
   they are of something that means nothing (`hashed`, `searched`, `junk`).
 - **The text** is printed from the IR by the dominator tree (`show`). Names and types come from what a value is given
-  to: the parameters in `kernel.h`, the fields of structures.
+  to: the parameters in `kernel.h`, the fields of structures. `typed` knows the type that C gives each expression, and
+  between which numbers it is, and has a cast where C would compute something else than the IR, and nowhere else.
 
 ### What read takes for granted
 
