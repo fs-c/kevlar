@@ -6,7 +6,7 @@ import random
 import pytest
 from support import Program, compile_read, function, outcome_differs, run_function, start_state
 
-from deobf.checking import compiled
+from deobf.checking import check_read, compiled
 from deobf.reading import junk, read, show
 from deobf.running import check_lift
 
@@ -140,3 +140,42 @@ def test_random_functions(tmp_path, kinds, seed):
     program = Program(tmp_path, "\n".join(function(f"f{k}", code.text) for k, code in enumerate(codes)) + "\n.data\ng: .fill 64, 1, 0x5a\n")
     for k, code in enumerate(codes):
         assert not (found := differences(program, f"f{k}", code.numbers, rng, 25)), f"{found[0]}\n{code.text}"
+
+
+FIRST, LAST = 0x20, 0x98  # what is on the stack of an_array_function(), from rsp
+SAVES = "push rbx\n push rsi\n push rdi\n push rbp\n sub rsp, 0xa8\n mov rdi, rdx\n mov rsi, r8\n xor ebp, ebp"
+RESTORES = "mov rax, rbp\n add rsp, 0xa8\n pop rbp\n pop rdi\n pop rsi\n pop rbx\n ret"
+
+
+def with_index(rng):
+    """(instructions that leave in rcx what is to be added to the address of an array on the stack, where that array is). The code says how far
+    the index goes, or it does not: read does not know what bsf gives. It is below 0 for an array of which rcx has the end."""
+    size, most = rng.choice([(size, most) for size in (8, 16, 24) for most in (1, 3, 7) if size * most <= LAST - FIRST])
+    below, says = rng.random() < 0.4, rng.random() < 0.7
+    least, top = (-(most + 1) * size, -size) if below else (0, most * size)
+    lines = [f"mov rcx, [rdi + {rng.choice((0, 8))}]", f"and ecx, {most}" if says else f"or ecx, {1 << most}\n bsf ecx, ecx"]
+    lines += [f"sub rcx, {most + 1}" if says else "not ecx\n movsxd rcx, ecx"] * below
+    lines.append({8: "shl rcx, 3", 16: "shl rcx, 4", 24: "lea rcx, [rcx + rcx*2]\n shl rcx, 3"}[size])
+    return lines, rng.choice([at for at in range(FIRST, LAST + 1 + size, 8) if FIRST <= at + least and at + top <= LAST])
+
+
+def an_array_function(rng):
+    """A function that stores to arrays on its stack, loads from them, and gives a callee addresses in them. They are where they happen to be, so
+    that one can be a part of another, but no index goes out of what is on the stack."""
+    lines = [SAVES, *(f"mov [rsp + {at}], rsi\n add rsi, 7" for at in range(FIRST, LAST + 1, 8))]
+    for _ in range(rng.randrange(3, 8)):
+        index, at = with_index(rng) if rng.random() < 0.5 else ([], rng.randrange(FIRST, LAST + 1, 8))
+        place = f"[rsp + rcx + {at}]" if index else f"[rsp + {at}]"
+        lines += [*index, rng.choice((f"lea rcx, {place}\n call other", f"lea rcx, {place}\n call other", f"mov {place}, rsi\n add rsi, 0x11", f"add rbp, {place}"))]
+    return "\n ".join([*lines, RESTORES])
+
+
+@pytest.mark.parametrize("seed", [0, *(pytest.param(n, marks=pytest.mark.thorough) for n in range(1, 12))])
+def test_random_arrays(tmp_path, seed):
+    """What differs has to be where the text says that it does not know how far an index goes."""
+    rng = random.Random(seed)
+    codes = [an_array_function(rng) for _ in range(8)]
+    program = Program(tmp_path, "\n".join(function(f"f{k}", code) for k, code in enumerate(codes)) + function("other", "sub rsp, 0x28\n call [rip + slot]\n add rsp, 0x28\n ret") + ".data\nslot: .quad 0\n")
+    for k, code in enumerate(codes):
+        found = check_read.check(program.image, program.file(f"f{k}"), program.symbols[f"f{k}"], 20)
+        assert found.compared and (not found.bad or found.unsure), f"{found}\n{code}"
