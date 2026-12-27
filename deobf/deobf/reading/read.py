@@ -646,14 +646,18 @@ def consistent(start, name, callees=None, image=None, sampled=None, saved=(), us
         presumed, doubts = {}, locals.Doubts(facts)
         if sampled is not None:
             sampled.clear()
-        ir = settle(locals.known(start, name, facts, buffers, watch, pointed), name, presumed, (), doubts, callees, image, sampled)
+        ir = locals.known(start, name, facts, buffers, watch, pointed)
+        early = locals.of_arrays(ir, name, saved, RSP)  # of an index that has two values LLVM makes two addresses
+        ir = settle(ir, name, presumed, (), doubts, callees, image, sampled)
         # With the buffers that calls get apart from what else is on the stack, more of that is known after a call.
         lines = locals.split_function(ir, name)[1]
         ir, apart = locals.split(ir, name, RSP, last=False, saved=saved, used=used | locals.asked(lines, locals.Addresses(lines, RSP), own))
         before, pointed = pointed, pointed | locals.pointed_to(locals.split_function(ir, name)[1], RSP) | locals.escaped(ir)
+        arrays = locals.of_arrays(ir, name, saved)  # before LLVM drops what is stored there
         if apart:
             ir = settle(plugin.optimize(ir, outline=False), name, presumed, (), doubts, callees, image, sampled)
-        found, buffers = buffers, [(first, next((at for at in saved if first < at < last), last)) for first, last in locals.joined([*buffers, *locals.buffers_of(ir, name)])]
+        every = [*buffers, *locals.buffers_of(ir, name), *early, *arrays, *locals.of_arrays(ir, name, saved)]
+        found, buffers = buffers, [(first, next((at for at in saved if first < at < last), last)) for first, last in locals.joined(every)]
         ir, wrong = locals.verdicts(ir, name, facts, watch, doubts)
         # One that comes to another place, now that more is known, is there; one that does so again is taken to vary.
         fixed = {key: wrong[key] if key in wrong and key not in corrected else None if key in wrong else offset for key, offset in facts.items()}

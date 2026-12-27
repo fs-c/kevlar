@@ -3,7 +3,9 @@
 The lift has all memory in @ram. Once LLVM has folded the addresses, most accesses of the stack are
 at rsp at the entry plus a constant: to_frame() moves those to an alloca, %frame, which lets LLVM
 fold more, so that read.py repeats it until nothing changes. split() then gives each buffer whose
-address a call gets an alloca of its own, so that LLVM drops what else is stored in the frame.
+address a call gets an alloca of its own, so that LLVM drops what else is stored in the frame. One
+alloca is not seen to change by a store to another: so an array is not to be in two, and reached()
+says how far an address with an index goes (indexes.py).
 
 An address that is not understood is taken to be elsewhere, for as long as nothing says that it is of
 the frame: Doubts keeps account of them. One that turns out to be of it only later may have read
@@ -30,6 +32,7 @@ import re
 from ..base.ir import FOLDED, LABEL, SERIAL, Blocks, definitions as definitions_of, folded, is_number, merge, parse, placed, renamed, size as size_of, split_call, split_function
 from ..machine.semantics import CALLEE_SAVED, GENERAL, XMM
 from ..program import prototypes
+from .indexes import Indexes
 
 FRAME = 0x10000  # bytes below rsp at the entry: what is further down is not taken to be of the stack
 MOST_BEHIND = 0x1000  # bytes that a number after the address of a local is taken to be the size of
@@ -70,6 +73,11 @@ class Doubts:
 def signed(n):
     n %= 2**64
     return n - 2**64 if n >= 2**63 else n
+
+
+# How far an address with an index goes, as offsets: first: the lowest that the code says, or where it starts; least: the lowest that its type leaves; most: the
+# highest; close: whether the code says so; start, top: where it starts, at least and at most; step: how far apart its places are; away: whether it never comes to where it starts.
+Ends = collections.namedtuple("Ends", "first least most close start top step away")
 
 
 class Addresses:
@@ -145,9 +153,9 @@ class Addresses:
         pointer = v.startswith("getelementptr") or (e := self.definitions[v]).type == "ptr" and e.op in ("getelementptr", "phi", "select")
         return self.pointer(v) if pointer else (None, *self.integer(v))
 
-    def home(self, offset, low, terms=()):
-        """(alloca, offset in it) of an offset from rsp at the entry; low: where %scratch ends; terms: what else is added to it."""
-        places = self.may_be(terms, offset)
+    def home(self, offset, low, terms=(), blocks=()):
+        """(alloca, offset in it) of an offset from rsp at the entry; low: where %scratch ends; terms: what else is added to it; blocks: where that is used."""
+        places = self.comes_to(terms, offset, blocks, -FRAME)
         for v, start, end in self.buffers:
             if all(start <= at + FRAME < end for at in places):
                 return v, offset + FRAME - start
@@ -170,6 +178,46 @@ class Addresses:
         for term in terms:
             ways = {int(way) for way, _ in self.ways(term) if is_number(way)} or {0}
             out = {signed(at + way) for at in out for way in ways}
+        return out
+
+    def index(self, terms):
+        """Those of the terms of an address that are more than a choice of constants."""
+        return [term for term in terms if not (ways := self.ways(term)) or not all(is_number(way) for way, _ in ways)]
+
+    @functools.cached_property
+    def indexes(self):
+        return Indexes(self.lines)
+
+    def ends(self, terms, offset, block, bottom):
+        """The Ends of an address with an index in a block. bottom: no address is below that."""
+        index = self.index(terms)
+        ranges, places = [self.indexes.of(v, block) for v in index], self.may_be([t for t in terms if t not in index], offset)
+        least, most = min(places) + sum(r.least for r in ranges), max(places) + sum(r.most for r in ranges)
+        floor, close = least >= bottom and all(r.floor for r in ranges), all(r.close for r in ranges)
+        if away := floor and close and (most < min(places) or least > max(places)):
+            places = {least, most}
+        start, first = min(places), min(least, *places) if floor else min(places)
+        return Ends(first, max(min(first, least), bottom), most, close, start, max(places), math.gcd(*map(self.indexes.step, index)) or 1, away)
+
+    def comes_to(self, terms, offset, blocks, bottom):
+        """may_be(), but for an index that never comes to where it starts, as one from the end of an array: the place next to that which it does come to.
+        That one is sure: how far it goes at most can be more than it does."""
+        found = [self.ends(terms, offset, block, bottom) for block in blocks] if self.index(terms) else []
+        if not found or not all(ends.away for ends in found):
+            return self.may_be(terms, offset)
+        return {min((ends.first, ends.most), key=lambda at: abs(at - offset)) for ends in found}
+
+    @functools.cached_property
+    def used_in(self):
+        """{an address: the blocks where something is loaded from it, stored to it or given it}, which know more than the one that computes it."""
+        out = collections.defaultdict(set)
+        for block, line in placed(self.lines):
+            if (e := parse(line)).op in ("load", "store", "call"):
+                for v in e.uses:
+                    out[v].add(block)
+            elif e.op != "getelementptr":
+                for v in e.uses:
+                    out[v].add(self.indexes.blocks.homes.get(v, block))
         return out
 
     def from_entry(self, p):
@@ -332,19 +380,64 @@ def with_arguments(ir, name):
 
 def lowest(lines, addresses):
     """The lowest offset from rsp at the entry among the addresses that are more than a step to
-    another address or to an access: stored, compared, given to calls, ..."""
+    another address or to an access: stored, compared, given to calls, ...; and of accesses
+    with an index, which can be to all that is above."""
     low = 0
-    for e in map(parse, lines):
+
+    def lowest_of(terms, offset):
+        if not addresses.index(terms):
+            return min(addresses.may_be(terms, offset))
+        ends = addresses.ends(terms, offset, block, -FRAME)
+        return ends.least if ends.step > 1 else ends.first  # one of bytes is more often only not understood
+
+    for block, line in placed(lines):
+        e = parse(line)
         if e.op in ("add", "sub", "getelementptr") or e.op == "or" and e.flags:
             continue
         for v in e.uses:
-            if addresses.definitions[v].op in ("add", "sub", "or"):
-                found = addresses.of_rsp(*addresses.integer(v))
-                low = min(low, *addresses.may_be(*found)) if found else low
+            if addresses.definitions[v].op in ("add", "sub", "or") and (found := addresses.of_rsp(*addresses.integer(v))):
+                low = min(low, lowest_of(*found))
         for p in (p for p, t in zip(e.args, e.types) if t == "ptr") if e.variadic else ():
             base, terms, constant = addresses.pointer(p)
-            low = min(low, *addresses.may_be(terms, constant - FRAME)) if base in STACK else low
+            low = min(low, lowest_of(terms, constant - FRAME)) if base in STACK else low
+        for p in e.args if e.op in ("load", "store") else ():
+            base, terms, constant = addresses.pointer(p)
+            found = (terms, constant - FRAME) if base in STACK else addresses.of_rsp(terms, constant) if base == "@ram" else None
+            low = min(low, lowest_of(*found)) if found and addresses.index(found[0]) else low
     return low
+
+
+def reached(lines, addresses, saved=()):
+    """[(the first byte that an address with an index is known to come to, the last)], as offsets in %frame. An index goes as far as the
+    code says, by a mask, a comparison or a loop. Where it does not, it still goes one step, as from a struct of an array to the next.
+    saved: what is not a part of an array, nor what is behind it."""
+    out, saved = [], sorted(saved)
+    for block, line in placed(lines):
+        e = parse(line)
+        for p in dict.fromkeys(p for p in e.args if p.startswith("%")) if e.op in ("load", "store", "call") else ():
+            base, terms, offset = addresses.pointer(p)
+            if base == "@ram" and (found := addresses.of_rsp(terms, offset)):
+                base, terms, offset = "%frame", found[0], found[1] + FRAME
+            if base not in STACK or not addresses.index(terms):
+                continue
+            first, _, most, close, start, top, step, _ = addresses.ends(terms, offset, block, 0)
+            end = next((at for at in saved if at > start), FRAME)
+            last = most if close and most < end else min(top + step, most, end - 1)
+            last = max(start, last) + (1 if e.op == "call" else size_of(e.type) or 16) - 1
+            out.append((first, last))
+    return out
+
+
+def of_arrays(ir, name, saved=(), rsp="\0"):
+    """[(first offset in %frame, the one after its last)] of buffers that an index goes on to, with where it starts."""
+    lines = split_function(ir, name)[1]
+    addresses = Addresses(lines, rsp)
+    ends = {start: end for _, start, end in addresses.buffers}
+    first_of = lambda at: next((s for s, e in ends.items() if s <= at < e), at)
+    end_of = lambda at: next((e for s, e in ends.items() if s <= at < e), None)
+    found = reached(lines, addresses, saved)
+    spans = [(first_of(first), end_of(at)) for first, last in found for at in (last, *ends) if first < at <= last and end_of(at)]
+    return spans + [(first_of(first), last + 1) for first, last in found if end_of(first) and last >= end_of(first)]
 
 
 # nomerge: of the checks in two blocks LLVM made one, of an address and a number that depend on the way to it.
@@ -651,7 +744,7 @@ def to_frame(ir, name, rsp, doubts=None):
     offsets = {node for v in [*(c[2] for c in chosen.values()), *moved] for node in addresses.merged(v)[1]}
     way = lambda v: to + FRAME if isinstance(to := addresses.leads(v), int) else f"%off{tag}.{to[1:]}"
     after_phis = []
-    for line in lines:
+    for block, line in placed(lines):
         e = parse(line)
         if after_phis and e and e.op != "phi":
             out += after_phis
@@ -692,7 +785,7 @@ def to_frame(ir, name, rsp, doubts=None):
                 doubts.elsewhere(v)
             if found:
                 doubts.of_frame(v, None if found[0] else found[1])
-                home, at = addresses.home(found[1], low, found[0])
+                home, at = addresses.home(found[1], low, found[0], addresses.used_in[v])
                 line = f"  {v} = getelementptr i8, ptr {added(home, found[0], f'%x{tag}.{v[1:]}', out)}, i64 {at}"
                 changed += base == "@ram" or v in used and addresses.allocated(v) != home
             elif base == "@ram" and addresses.by_way_of_frame(v):
@@ -705,7 +798,7 @@ def to_frame(ir, name, rsp, doubts=None):
                 found = addresses.of_rsp(*addresses.integer(a)) if t == "i64" else None
                 if found:
                     doubts.of_frame(key, None if found[0] else found[1])
-                    pointer, (home, at) = f"%arg{tag}.{len(out)}.{number}", addresses.home(found[1], -FRAME, found[0])
+                    pointer, (home, at) = f"%arg{tag}.{len(out)}.{number}", addresses.home(found[1], -FRAME, found[0], [block])
                     out.append(f"  {pointer} = getelementptr i8, ptr {added(home, found[0], pointer, out)}, i64 {at}")
                     given[number] = passed(pointer, home, e.how, number)
                     changed += 1
@@ -830,7 +923,7 @@ def uses_of_frame(lines, addresses):
             elif e.variadic:
                 found = [addresses.of_rsp(*addresses.integer(v)) for arg, t in zip(e.args, e.types) if t == "i64" for v in (arg, *(way for way, _ in addresses.ways(arg)))]
                 found += [(terms, at - FRAME) for base, terms, at in (addresses.pointer(p) for p, t in zip(e.args, e.types) if t == "ptr") if base in STACK]
-                uses[block].append(Called(n, frame, {at for place in filter(None, found) for at in addresses.may_be(*place) if at < 0}))
+                uses[block].append(Called(n, frame, {at for place in filter(None, found) for at in addresses.comes_to(*place, [block], -FRAME) if at < 0}))
                 frame = None
             # Not one to a constant address, as of a global. An address of the frame that is stored there tells the same as others, but
             # with a local that starts before it, a function that also has pointers into it by way of phis was read wrong.
@@ -948,7 +1041,7 @@ def split(ir, name, rsp, last=True, saved=(), used=()):
     lines = [part for number, line in enumerate(lines) for part in smaller(line, addresses, number)]
     addresses = Addresses(lines, "\0")
     given, least, filled, whole, unsure, varying = {}, {}, set(), set(), set(), []  # unsure: those that a callee gets of which it is not known how much it takes
-    for line in lines:
+    for block, line in placed(lines):
         e = parse(line)
         if not e.variadic:
             continue
@@ -967,7 +1060,7 @@ def split(ir, name, rsp, last=True, saved=(), used=()):
                     least[offset] = max(least.get(offset, 0), behind if behind <= MOST_BEHIND else 0)
                 (filled if e.how in COPIES else whole).add(offset)
             elif base == "%frame" and terms:
-                varying.append(({at for at in addresses.may_be(terms, offset) if 0 <= at < FRAME + ABOVE}, prototypes.keeps(e.how, number)))
+                varying.append(({at for at in addresses.comes_to(terms, offset, [block], 0) if 0 <= at < FRAME + ABOVE}, prototypes.keeps(e.how, number)))
     for places, stays in varying:  # one local has all that a callee may get; with an index, only where it matters later, or has to be told from others
         if len(places) > 1 or places and stays or places & {at + FRAME for calls, *_ in used for at in calls}:
             given.update(dict.fromkeys(places - given.keys(), 0))
@@ -981,19 +1074,30 @@ def split(ir, name, rsp, last=True, saved=(), used=()):
     whole |= pointed
     unsure |= pointed
     kept = escaped(ir)
-    for calls, first, end, placed in used:
+    for calls, first, end, sure in used:
         calls, first, end = {at + FRAME for at in calls} & given.keys(), first + FRAME, end + FRAME
         if any(at <= first and end <= at + given[at] for at in calls):
             continue
         least.update({at: max(least.get(at, 0), end - at) for at in calls & varied if at <= first})
         # A part of the nearest of those that may be longer, which more likely starts before it.
-        near = lambda of: [at for at in of if not any(min(at, first) < s <= max(at, first) for s in saved) and (at <= first or placed)]
+        near = lambda of: [at for at in of if not any(min(at, first) < s <= max(at, first) for s in saved) and (at <= first or sure)]
         if found := near(calls & unsure) or near(unsure) or near(calls):
             if (start := max((at for at in found if at <= first), default=None)) is None:
                 start = min(found)
                 given[first], end = 0, start + 1
             least[min(start, first)] = max(least.get(min(start, first), 0), end - min(start, first))
             kept |= {start} - calls
+    found, was = reached(lines, addresses, saved), None
+    while was != (given, least):  # one that begins earlier now can be where another index comes to
+        was = dict(given), dict(least)
+        for at, end in found:
+            # What the address is in, or starts there, goes on into the others that the index comes to, and behind what a callee takes.
+            starts = {*given, *(start for _, start, _ in addresses.buffers)}
+            first = max([s for s, size in given.items() if s <= at and (not size or at < s + size)] + [s for _, s, e in addresses.buffers if s <= at < e], default=at)
+            if behind := [start for start in starts if first < start and at < start <= end]:
+                given[first], least[first] = 0, max(least.get(first, 0), max(behind) - first + 1)
+            elif given.get(first) and end >= first + given[first]:
+                given[first] = 0
     parts = {start for start in filled - whole}
     found = [addresses.pointer(v) for v, e in addresses.definitions.items() if e.op == "getelementptr"]
     indexed = {offset for base, terms, offset in found if base == "%frame" and terms}
@@ -1050,7 +1154,7 @@ def split(ir, name, rsp, last=True, saved=(), used=()):
                 line = renamed(line, {v: p})
         if e.op == "getelementptr":
             base, terms, offset = addresses.pointer(e.name)
-            places = addresses.may_be(terms, offset) if base == "%frame" else ()
+            places = addresses.comes_to(terms, offset, addresses.used_in[e.name], 0) if base == "%frame" else ()
             home = next((b for b in buffers if places and all(b[0] <= at < b[1] for at in places)), None)
             if home:
                 p = added(f"%local_{FRAME - home[0]:x}", terms, f"%y{tag}.{e.name[1:]}", out)

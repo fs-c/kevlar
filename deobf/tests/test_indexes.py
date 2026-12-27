@@ -1,0 +1,96 @@
+"""Arrays on the stack: how far an index goes (reading/indexes.py), and that all of an array is one local (reading/locals.py)."""
+
+import math
+
+import pytest
+
+from deobf.checking import check_read
+from deobf.reading.indexes import Indexes, Range
+from deobf.reading.locals import Addresses
+from support import function
+
+TOP = 2**63 - 1
+LOOP = "  br label %l\nl:\n  %i = phi i64 [ {start}, %entry ], [ %n, %l ]\n  %n = add i64 %i, {by}\n  %c = icmp {ends}\n  br i1 %c, label %o, label %l\no:\n  ret i64 0"
+
+
+@pytest.mark.parametrize("body, v, block, step, found", [
+    ("  %a = and i64 %x, 3\n  %v = mul i64 %a, 24\n  ret i64 %v", "%v", "entry", 24, Range(0, 72, True, True)),
+    ("  %a = zext i32 %y to i64\n  %v = shl i64 %a, 3\n  ret i64 %v", "%v", "entry", 8, Range(0, 8 * (2**32 - 1), True, False)),
+    ("  %a = shl i64 %x, 32\n  %v = ashr exact i64 %a, 32\n  ret i64 %v", "%v", "entry", 1, Range(-(2**31), 2**31 - 1, False, False)),
+    ("  %c = icmp ugt i32 %y, 8\n  br i1 %c, label %f, label %t\nt:\n  %a = zext i32 %y to i64\n  %v = mul i64 %a, 24\n  ret i64 %v\nf:\n  ret i64 0", "%v", "t", 24, Range(0, 192, True, True)),
+    ("  %w = select i1 %z, i32 4, i32 6\n  %v = shl i32 1, %w\n  ret i32 %v", "%v", "entry", 1, Range(16, 64, True, True)),
+    ("  %a = and i64 %x, 1\n  %b = mul i64 %a, 24\n  %c = and i64 %x, 8\n  %d = add i64 %c, 4\n  %v = select i1 %z, i64 %b, i64 %d\n  ret i64 %v", "%v", "entry", 4, Range(0, 24, True, True)),
+    ("  %a = zext i1 %z to i64\n  %v = mul i64 %a, 24\n  ret i64 %v", "%v", "entry", 24, Range(0, 24, True, True)),
+    ("  %a = and i64 %x, 7\n  %v = sub i64 0, %a\n  ret i64 %v", "%v", "entry", 1, Range(-7, 0, True, True)),
+    ("  %v = or i64 %x, -4\n  ret i64 %v", "%v", "entry", 1, Range(-4, -1, True, True)),
+    ("  %a = shl i64 %x, 4\n  %v = or i64 %a, -64\n  ret i64 %v", "%v", "entry", 16, Range(-64, -16, True, True)),
+    (LOOP.format(start=0, by=1, ends="eq i64 %n, 16"), "%i", "l", 1, Range(0, 15, True, True)),
+    (LOOP.format(start=5, by=24, ends="sge i64 %n, 100"), "%i", "l", 24, Range(5, 77, True, True)),
+    (LOOP.format(start=240, by=-24, ends="eq i64 %i, 0"), "%i", "l", 24, Range(0, 240, True, True)),
+    (LOOP.format(start=-8, by=1, ends="eq i64 %n, 0"), "%i", "l", 1, Range(-8, -1, True, True)),
+    (LOOP.format(start=0, by=1, ends="eq i64 %n, %x"), "%i", "l", 1, Range(0, TOP, True, False)),
+    (LOOP.format(start=0, by=1, ends="eq i64 %n, %x").replace("  %c", "  %v = shl i64 %i, 3\n  %c"), "%v", "l", 8, Range(0, TOP, True, False)),
+    ("  ret i64 %x", "%x", "entry", 1, Range(-TOP - 1, TOP, False, False)),
+], ids=["mask", "32 bits", "sign", "compared", "chosen", "one of two", "a condition", "below", "the same, shorter", "the same of structs", "loop", "loop by more", "loop down", "loop from below", "loop of unknown length", "loop of unknown length, by the size of an element", "anything"])
+def test_what_an_index_can_be(body, v, block, step, found):
+    indexes = Indexes(["define i64 @f(i64 %x, i32 %y, i1 %z) {", "entry:", *body.split("\n"), "}"])
+    assert (indexes.step(v), indexes.of(v, block)) == (step, found)
+
+
+EXT = "sub rsp, 0x28\n call [rip + slot]\n add rsp, 0x28\n ret"
+
+
+def with_array(program, body):
+    """A function with four structs of 0x18 bytes at rsp + 0x20. rsi is its second argument, and rbx its first."""
+    p = program(function("f", f"push rbx\n push rsi\n sub rsp, 0x88\n mov ebx, ecx\n mov rsi, rdx\n {body} add rsp, 0x88\n pop rsi\n pop rbx\n ret") + function("ext", EXT) + ".data\nslot: .quad 0\nchosen: .long 1\nbelow: .long -3\n")
+    p.resolve("f")
+    return p
+
+
+GIVE, ELEMENT = "lea rcx, [rsp + {:#x}]\n call ext\n ".format, "lea rcx, [rbx + rbx*2]\n "
+STORE = f"and ebx, 3\n {ELEMENT}mov [rsp + rcx*8 + 0x20], rsi\n "
+
+
+@pytest.mark.parametrize("body, lines", [
+    (GIVE(0x20) + STORE + "mov rax, [rsp + 0x20]\n", ["local_78[(rcx & 3) * 0x18]", "return *(u64 *)local_78;"]),
+    (GIVE(0x38) + STORE + "mov rax, [rsp + 0x38]\n", ["local_78[(rcx & 3) * 0x18]", "return *(u64 *)&local_78[0x18];"]),
+    (GIVE(0x68) + STORE + "mov rax, [rsp + 0x68]\n", ["local_78[(rcx & 3) * 0x18]", "return *(u64 *)&local_78[0x48];"]),
+    (GIVE(0x38) + f"mov [rsp + 0x38], rsi\n and ebx, 3\n {ELEMENT}lea rcx, [rsp + rcx*8 + 0x20]\n call ext\n mov rax, [rsp + 0x38]\n", ["(&local_78[(rcx & 3) * 0x18]", "return *(u64 *)&local_78[0x18];"]),
+    (GIVE(0x38) + GIVE(0x80) + STORE.replace("ebx, 3", "ebx, 3\n sub rbx, 4").replace("0x20", "0x80") + "mov rax, [rsp + 0x38]\n", ["local_78[", "] = rdx;", "return *(u64 *)&local_78[0x18];"]),
+    (GIVE(0x40) + STORE.replace("ebx, 3", "ebx, 3\n sub rbx, 4").replace("0x20", "0x88") + "mov rax, [rsp + 0x40]\n", ["local_70[", "] = rdx;", "return *(u64 *)&local_70[0x18];"]),
+    ("mov [rsp + 0x20], rsi\n " + GIVE(0x38) + f"or ebx, 2\n bsf ebx, ebx\n {ELEMENT}mov rax, [rsp + rcx*8 + 0x20]\n", ["u8 local_78["]),
+    ("".join(f"mov [rsp + {at:#x}], rsi\n add rsi, 1\n " for at in (0x20, 0x38, 0x50, 0x68)) + f"and ebx, 3\n sub rbx, 4\n {ELEMENT}mov rax, [rsp + rcx*8 + 0x80]\n",
+     ["*(u64 *)&frame[0xff88] = rdx;", "return *(u64 *)&frame["]),
+    (f"mov [rsp + 0x38], rdx\n mov [rsp + 0x50], rcx\n movsxd rbx, [rip + below]\n {ELEMENT}mov [rsp + rcx*8 + 0x80], rsi\n mov rax, [rsp + 0x38]\n", ["* 0x18 + 0xffe8] = rdx;", "return *(u64 *)&frame[0xffa0];"]),
+    (GIVE(0x38) + STORE.replace("and ebx, 3", "mov ebx, [rip + chosen]") + "mov rax, [rsp + 0x38]\n", ["* 0x18] = rdx;", "return *(u64 *)&local_78[0x18];"]),
+], ids=["the first", "the second", "the last", "for a callee", "from its end", "from its end, where a register is saved", "one of two", "from its end, in the frame", "from its end, by one that is not known", "an index that is not known"])
+def test_an_array_is_one_local(program, body, lines):
+    """One of its structs has a constant address, and a callee gets it. That was a local of its own, and the store with an index was gone."""
+    p = with_array(program, body)
+    text = p.shown("f")
+    assert all(line in text for line in lines), text
+    assert check_read.check(p.image, p.file("f"), p.symbols["f"], 30).ends == {"same": 30}
+
+
+def test_an_array_that_another_one_goes_on_into(program):
+    """What is loaded with an index starts a local that ends where a callee's starts, and only then does what is stored come to that one."""
+    index = "mov rcx, [rsi{}]\n and ecx, {}\n ".format
+    p = with_array(program, "".join(f"mov [rsp + {at:#x}], rbx\n inc rbx\n " for at in range(0x20, 0x88, 8)) + index(" + 8", 1) + "shl rcx, 4\n mov rdi, [rsp + rcx + 0x30]\n "
+                   + index(" + 8", 1) + "lea rcx, [rcx + rcx*2]\n mov [rsp + rcx*8 + 0x20], rbx\n " + index("", 7) + "lea rcx, [rsp + rcx*8 + 0x40]\n call ext\n "
+                   + index("", 1) + "sub rcx, 2\n lea rcx, [rcx + rcx*2]\n lea rcx, [rsp + rcx*8 + 0x78]\n call ext\n mov rax, rdi\n")
+    ends = check_read.check(p.image, p.file("f"), p.symbols["f"], 60).ends
+    assert ends["same"] > 40 and not ends["differ"], ends
+
+
+def test_where_an_index_that_never_is_0_comes_to():
+    """The local is that of the place that it comes to first: how far it goes at most can be more than it does."""
+    code = LOOP.format(start=64, by=64, ends="uge i64 %n, 576").replace("  %c", "  %j = or i64 %x, -4\n  %k = and i64 %x, 7\n  %c")
+    addresses = Addresses(["define i64 @f(i64 %x) {", "entry:", *code.split("\n"), "}"], "\0")
+    comes_to = [addresses.comes_to((v,), 1000, ["l"], 0) for v in ("%i", "%j", "%k")]
+    assert comes_to == [{1064}, {999}, {1000}]
+
+
+def test_what_a_callee_takes_is_not_all_of_an_array(program):
+    p = with_array(program, f"lea rcx, [rsp + 0x20]\n xor edx, edx\n xor r8d, r8d\n call [rip + slot]\n and ebx, 3\n {ELEMENT}mov [rsp + rcx*8 + 0x24], esi\n mov eax, [rsp + 0x3c]\n add eax, [rsp + 0x24]\n")
+    text = p.shown("f", {"slot": "KeInitializeEvent"})
+    assert "return *(u32 *)&local_78[4] + *(u32 *)&local_78[0x1c];" in text or "return *(u32 *)&local_78[0x1c] + *(u32 *)&local_78[4];" in text, text

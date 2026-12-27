@@ -47,7 +47,7 @@ functions. `tests/test_layers.py` checks that, and that no two modules have the 
 | `lifting` | A function as LLVM IR that does the same | `lift`, `origins` |
 | `running` | Running the lift and the program's code in an emulator | `check_lift`, `trace` |
 | `reading` | A function as C for a reader: the command, and the pieces that a function calls | `read_command`, `pieces` |
-| | The passes, and the stack as variables | `read`, `locals`, `lifetimes`, `parts`, `large` |
+| | The passes, and the stack as variables | `read`, `locals`, `indexes`, `lifetimes`, `parts`, `large` |
 | | Arithmetic | `linear`, `refuted`, `places`, `algebra`, `mixed`, `proved`, `adders`, `loops`, `constants` |
 | | Hashes, conditions and calls | `hashed`, `searched`, `junk`, `sets`, `tables`, `merged`, `calls` |
 | | The text | `show`, `typed`, `kinds`, `shared`, `guesses` |
@@ -203,7 +203,8 @@ room for each other: a sum that is found makes an address known, which makes a l
 known. So they are repeated until nothing changes. `read.settle` and `read.finish` have the order.
 
 - **The stack** becomes variables (`locals`). This has to know each address. One that is not understood is taken to be
-  elsewhere, and if it turns out later to be in the frame, `read` begins again with that knowledge.
+  elsewhere, and if it turns out later to be in the frame, `read` begins again with that knowledge. What an index can
+  reach is one variable (`indexes`).
 - **Arithmetic** is mostly not transformed, but asked: a step runs an expression on random values, looks which short
   form fits, and compares both on more values (`linear`, `mixed`, `loops`). It does not matter then by which rules the
   protector made it. But what holds for all but a few values can be missed: `add al, 5` adds 5 to all of `rax` but
