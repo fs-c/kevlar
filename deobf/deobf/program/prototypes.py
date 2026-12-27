@@ -52,6 +52,9 @@ def keeps(name, number):
     return known is None or number >= len(known.parameters) or known.parameters[number].kept
 
 
+GIVES_BACK = "memcpy", "memmove", "memset", "wcsncat", "wcsstr", "_wcslwr"  # those that return an address in what they get
+
+
 def result_name(name):
     """What to call what a function returns: `currentProcess` for IoGetCurrentProcess, or ""."""
     m = re.match(r"(?:[A-Z][a-z]+?|Mm|Io)(?:Get|Allocate)([A-Z]\w*?)(?:WithTag)?$", name)

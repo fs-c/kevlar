@@ -931,6 +931,8 @@ def assumptions(entry, reader, ir, presumed):
         out.append(("the result is one byte, and what is above it is what a register is left with", []))
     if "call i64 (...) @" in ir:
         out.append(("callees follow the calling convention, and touch no locals but those that they, or calls before them, are given", []))
+    if back := locals.handed_back(ir, f"sub_{entry:x}"):
+        out.append((f"{len(back)} addresses that callees give back, or leave in what they get, are of no local variable that one of them got", back))
     if reader.large:
         out.append((f"{len(reader.large)} large pieces of the protector, shown as calls, read only the registers and touch only the locals that they are given, as far as runs show the latter", [
             f"sub_{rva:x}: {len(p.blocks)} blocks, changes {', '.join(p.changes) or 'nothing'}"

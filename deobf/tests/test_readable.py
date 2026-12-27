@@ -1221,6 +1221,22 @@ def test_too_few_attempts_at_the_stack_are_told(program, monkeypatch, attempts, 
     assert (found.read.why is None) == settled and ("The local variables were still changing" not in found.text) == settled, found
 
 
+@pytest.mark.parametrize("body, name, case", [
+    ("lea rcx, [rsp + 0x20]\n call [rip + g]\n mov dword ptr [rsp + 0x30], 5\n inc dword ptr [rax + 0x10]\n", "Find", "what Find gives back"),
+    ("lea rcx, [rsp + 0x20]\n lea rdx, [rsp + 0x40]\n call [rip + g]\n mov rdx, [rsp + 0x40]\n mov dword ptr [rsp + 0x30], 5\n inc dword ptr [rdx]\n", "Find", "what is in local_28"),
+    ("lea rcx, [rsp + 0x20]\n mov edx, 0x41\n mov r8d, 8\n call [rip + g]\n mov dword ptr [rsp + 0x30], 5\n", "Find", None),
+    ("call [rip + g]\n inc dword ptr [rax + 0x10]\n lea rcx, [rsp + 0x20]\n call [rip + h]\n mov dword ptr [rsp + 0x30], 5\n", "Find", None),
+    ("lea rcx, [rsp + 0x20]\n lea rdx, [rsp + 0x40]\n call [rip + g]\n mov rdx, [rsp + 0x40]\n mov dword ptr [rsp + 0x30], 5\n inc dword ptr [rdx]\n", "PsLookupProcessByProcessId", None),
+], ids=["a result", "left in another", "nothing uses it", "before a callee got one", "a documented one, of an object"])
+def test_an_address_of_a_local_that_may_come_back(program, body, name, case):
+    """It is taken to be elsewhere, so that the 5 is still there: the heading says so."""
+    p = program(function("f", f"sub rsp, 0x68\n {body} mov eax, [rsp + 0x30]\n add rsp, 0x68\n ret") + "\n.data\ng: .quad 0\nh: .quad 0\n")
+    p.resolve("f")
+    found = read.written(p.image, p.file("f"), p.symbols["f"], names={p.symbols["g"]: name, p.symbols["h"]: "Later"})
+    assumed = [cases for what, cases in read.assumptions(p.symbols["f"], found.read.reader, found.read.ir, found.read.presumed) if "of no local variable that one of them got" in what]
+    assert assumed == ([[case]] if case else []) and ("give back, or leave" in found.text) == bool(case), found.text
+
+
 def test_an_address_that_only_looks_like_one_of_the_stack(program):
     """It is computed from rsp, and taken to be elsewhere."""
     p = program(function("f", "mov rax, rsp\n imul rax, rax, 3\n mov [rax], rcx\n ret"))

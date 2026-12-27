@@ -27,7 +27,7 @@ import itertools
 import math
 import re
 
-from ..base.ir import FOLDED, LABEL, SERIAL, Blocks, definitions as definitions_of, folded, is_number, merge, parse, renamed, size as size_of, split_call, split_function
+from ..base.ir import FOLDED, LABEL, SERIAL, Blocks, definitions as definitions_of, folded, is_number, merge, parse, placed, renamed, size as size_of, split_call, split_function
 from ..machine.semantics import CALLEE_SAVED, GENERAL, XMM
 from ..program import prototypes
 
@@ -1061,6 +1061,49 @@ def split(ir, name, rsp, last=True, saved=(), used=()):
     out[at:at] = first  # what the ways of phis are is computed before all blocks that these come from
     old = {(start, end) for _, start, end in addresses.buffers}
     return before + "\n".join(with_buffers(out, buffers, () if last else pointed | kept)) + "\n" + after, sum((start, end) not in old for start, end in buffers)
+
+
+def handed_back(ir, name):
+    """What the function uses for an address, and may have from a callee that knows one of its locals: what a call gives back, or
+    what is in a local that a callee got. All of these are taken to be elsewhere."""
+    lines = split_function(ir, name)[1]
+    addresses, blocks, out, reached = Addresses(lines, "\0"), Blocks(lines), set(), {}
+    e_of, given = addresses.definitions, []  # given: (block, line, the call, the locals that may come back)
+    root = lambda p: v if (v := addresses.allocated(p)) in STACK or e_of[v].op == "alloca" else None
+    for n, (block, line) in enumerate(placed(lines)):
+        e = parse(line)
+        if e.variadic and (own := {root(p) for number, (p, t) in enumerate(zip(e.args, e.types)) if t == "ptr" and (prototypes.keeps(e.how, number) or e.how in prototypes.GIVES_BACK)} - {None}):
+            given.append((block, n, e, own))
+
+    def after(block):
+        """The blocks that it leads to."""
+        if block not in reached:
+            reached[block], todo = set(), [block]
+            while todo:
+                more = set(blocks.after.get(todo.pop(), ())) - reached[block]
+                reached[block] |= more
+                todo += more
+        return reached[block]
+
+    def comes_from(v):
+        """The calls and loads that a value is from, by way of phis."""
+        todo, seen = [v], set()
+        while todo:
+            if (v := todo.pop()) not in seen and v.startswith("%"):
+                seen.add(v)
+                yield e_of[v]
+                todo += [w for w, _ in addresses.ways(v)]
+
+    for e in map(parse, lines) if given else ():
+        base, terms, _ = addresses.pointer(e.args[0]) if e.op in ("load", "store") else (None, (), 0)
+        for source in {s.name: s for v in terms for s in comes_from(v)}.values() if base == "@ram" else ():
+            block, n = blocks.homes.get(source.name), blocks.at.get(source.name)
+            before = [(call, own) for b, m, call, own in given if (b == block and m <= n or block in after(b)) and (call.how not in prototypes.GIVES_BACK or call.name == source.name)]
+            if source.variadic and before and (source.how not in prototypes.KNOWN or source.how in prototypes.GIVES_BACK):
+                out.add(f"what {source.how} gives back")
+            elif source.op == "load" and source.type == "i64" and (home := root(source.args[0])) and any(home in own for _, own in before):
+                out.add(f"what is in {home[1:]}")
+    return sorted(out)
 
 
 def copied_out(lines, addresses):
