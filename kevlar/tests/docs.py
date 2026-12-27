@@ -268,8 +268,12 @@ def check_deobf(documents):
         mistake(readme.name, f"the bases are {', '.join(jumps.BASES)}, in this order")
     codes = lambda text, end: {code for found in re.findall(rf"^ *(\d+(?:, \d+)*){end}", text, re.MULTILINE) for code in found.split(", ")}
     compare(f"{readme.name}, exit codes", codes("\n".join(readme.tables.get("Exit codes", [])), " *$"), codes(cli.EXIT_CODES, "  "))
-    compare(f"{design.name}, modules", {name for _, *cells in design.rows.get("The parts", []) for name in re.findall(r"`(\w+)`", "".join(cells))},
-            {path.stem for path in (ROOT / "deobf/deobf").rglob("*.py") if not path.stem.startswith("__")})
+    placed, package = set(), ""
+    for first, _, modules in design.rows.get("The parts", [])[2:]:
+        package = first.strip(" `") or package
+        placed |= {f"{package}/{name}" for name in re.findall(r"`(\w+)`", modules)}
+    compare(f"{design.name}, modules", placed,
+            {path.relative_to(ROOT / "deobf/deobf").with_suffix("").as_posix() for path in (ROOT / "deobf/deobf").rglob("*.py") if not path.stem.startswith("__")})
 
     # What each command needs, by its calls of plugin.need(). What only some of its work needs comes after an "also".
     listed, needed = {}, {}

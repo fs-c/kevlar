@@ -30,24 +30,30 @@ A command is a module with the same name, but for `cache`, which is in `store`, 
 `read_command`. The steps from a program to a text are `resolve`, `feedback`, `points`, `likely` and `read`, or
 `lift`. They hand on a file of jumps, which says what each result rests on. `go` [takes them by turns](#how-go-decides).
 
-| Part | Modules |
-| --- | --- |
-| All steps in one command, and what it writes | `survey`, `go`, `turns`, `folder`, `status` |
-| The program: bytes, instructions, imports, unwind data | `image` |
-| What is known of Windows | `prototypes`, `structs`, `named`, `headers` |
-| Running instructions with unknown values | `solver`, `termination`, `semantics`, `segment`, `predicates` |
-| Finding the code | `resolve`, `resolver`, `summaries`, `conditions`, `abi` |
-| Searching what cannot be proven | `points`, `likely` |
-| Going on from the whole function, or from runs | `feedback`, `recorded`, `trace` |
-| The file of jumps, and going on from one | `jumps`, `analysis`, `remembered` |
-| LLVM IR | `lift`, `ir`, `frame_claims`, `origins`, `plugin` |
-| Reading: the command, and the pieces that a function calls | `read_command`, `pieces` |
-| Reading: the stack as variables | `read`, `locals`, `lifetimes`, `parts`, `large` |
-| Reading: arithmetic | `linear`, `refuted`, `mixed`, `proved`, `adders`, `loops`, `constants` |
-| Reading: hashes, conditions and calls | `hashed`, `searched`, `junk`, `sets`, `tables`, `merged`, `calls` |
-| Reading: the text | `show`, `kinds`, `shared`, `guesses` |
-| Checks | `check_jumps`, `check_lift`, `check_frame`, `check_read`, `compiled`, `wishes`, `stack_use` |
-| What all commands use | `cli`, `stopping`, `progress`, `workers`, `store` |
+The packages are layers: a module only imports from its own package and from those above it in this table, also inside
+functions. `tests/test_layers.py` checks that, and that no two modules have the same name.
+
+| Package | What it has | Modules |
+| --- | --- | --- |
+| `base` | What all commands use: exit codes, limits, processes, the cache | `cli`, `stopping`, `progress`, `workers`, `store` |
+| | The tools of LLVM, the text of its IR, the solver | `plugin`, `ir`, `solver`, `termination` |
+| `program` | The program: bytes, instructions, imports, unwind data | `image` |
+| | What is known of Windows | `prototypes`, `structs`, `named`, `headers` |
+| | Files: the jumps that were found, and what a run did | `jumps`, `recorded` |
+| `machine` | Running instructions with unknown values, and the calling convention | `semantics`, `segment`, `predicates`, `abi` |
+| `resolving` | Finding the code, and what callees keep | `resolve`, `resolver`, `summaries`, `conditions` |
+| | Searching what cannot be proven | `points` |
+| | Going on from a file of jumps, and from what the cache has | `analysis`, `remembered` |
+| `lifting` | A function as LLVM IR that does the same | `lift`, `origins` |
+| `running` | Running the lift and the program's code in an emulator | `check_lift`, `trace` |
+| `reading` | A function as C for a reader: the command, and the pieces that a function calls | `read_command`, `pieces` |
+| | The passes, and the stack as variables | `read`, `locals`, `lifetimes`, `parts`, `large` |
+| | Arithmetic | `linear`, `refuted`, `mixed`, `proved`, `adders`, `loops`, `constants` |
+| | Hashes, conditions and calls | `hashed`, `searched`, `junk`, `sets`, `tables`, `merged`, `calls` |
+| | The text | `show`, `kinds`, `shared`, `guesses` |
+| | Going on from what the whole function shows | `feedback` |
+| `checking` | Comparing what the others made with runs | `check_jumps`, `check_frame`, `frame_claims`, `check_read`, `compiled`, `wishes`, `stack_use` |
+| `steps` | All steps in one command, and what it writes | `survey`, `go`, `turns`, `likely`, `folder`, `status` |
 
 `native/` has what is in C and C++: `termination.c` for the [limits](#limits-of-time), and two passes for LLVM,
 `Sinks.cpp` for `lift --opt` and `Origins.cpp` for `origins`. Nothing in Python compiles them: a command refuses a
