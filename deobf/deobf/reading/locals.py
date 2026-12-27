@@ -56,7 +56,8 @@ class Doubts:
         self.facts = facts or {}  # {pointer, or call#argument: offset in the frame, None for one that varies}
         self.unknown = set()  # those that a step did not take to be of the frame
         self.late = {}  # those of them that a later one did: as facts
-        self.open = set()  # computed from rsp, and not understood: at the last step
+        self.open = set()  # computed from rsp, but not understood, and taken to be elsewhere all the same: at the last step
+        self.settled = True  # whether the last attempt was
 
     def of_frame(self, key, offset):
         if first_name(key) in self.unknown and first_name(key) not in self.facts:
@@ -678,9 +679,10 @@ def to_frame(ir, name, rsp, doubts=None):
         if e.op in ("load", "store"):
             base, terms, constant = addresses.pointer(p := e.args[0])
             if base not in STACK and p not in chosen and base not in moved and not addresses.of_rsp(terms, constant) and addresses.from_rsp(p):
-                doubts.open.add(p)
                 if first_name(p) in doubts.facts or addresses.either(p):
                     out.append(MARK)
+                else:
+                    doubts.open.add(p)
         if e.op == "getelementptr":
             base, terms, constant = addresses.pointer(v)
             found = addresses.of_rsp(terms, constant) if base == "@ram" else None
@@ -710,9 +712,10 @@ def to_frame(ir, name, rsp, doubts=None):
                 elif t == "i64" and not is_number(a):
                     doubts.elsewhere(key)
                     if addresses.from_rsp(a):
-                        doubts.open.add(key)
                         if first_name(key) in doubts.facts or addresses.either(a):
                             out.append(MARK)
+                        else:
+                            doubts.open.add(key)
             # A tail call promises not to use the locals of the caller, which the stack was none of.
             line = head.replace(" tail call ", " call ") + ", ".join(given) + tail
         out.append(line)

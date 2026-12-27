@@ -1184,6 +1184,23 @@ def test_a_callee_takes_more_than_another(program, name, first, then):
     assert "= (u32)rdx;" in text and "&local_48[0x18];" in text, text
 
 
+@pytest.mark.parametrize("attempts, settled", [(1, False), (read.ATTEMPTS, True)])
+def test_too_few_attempts_at_the_stack_are_told(program, monkeypatch, attempts, settled):
+    """The first one takes all to be elsewhere, and finds out what is not. Where that was the last, nothing said that the text rests on it."""
+    p = program(function("f", f"sub rsp, 0x68\n {give(0x20)}mov eax, [rsp + 0x30]\n add rsp, 0x68\n ret") + function("sets", "sub rsp, 0x28\n call [rip + slot]\n add rsp, 0x28\n ret") + "\n.data\nslot: .quad 0\n")
+    p.resolve("f")
+    monkeypatch.setattr(read, "ATTEMPTS", attempts)
+    found = read.written(p.image, p.file("f"), p.symbols["f"])
+    assert (found.read.why is None) == settled and ("The local variables were still changing" not in found.text) == settled, found
+
+
+def test_an_address_that_only_looks_like_one_of_the_stack(program):
+    """It is computed from rsp, and taken to be elsewhere."""
+    p = program(function("f", "mov rax, rsp\n imul rax, rax, 3\n mov [rax], rcx\n ret"))
+    text = read.written(p.image, p.file("f"), p.symbols["f"]).text
+    assert "1 addresses that are computed from the stack pointer, and not understood, are of no local variables" in text, text
+
+
 SET = "mov dword ptr [rsp + {:#x}], 0x1234567\n ".format
 
 

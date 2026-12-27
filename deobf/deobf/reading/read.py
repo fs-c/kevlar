@@ -95,6 +95,8 @@ class Reader(lift.Function):
         self.sampled = {}  # {what: {block: {case}}} that the output says as it was so for all values tried, see linear.note()
         self.returns = []  # the sites of `ret` with an address that resolve does not know
         self.untried = 0  # hashes that there was no time to try all values for
+        self.unsettled = False  # whether the local variables were still changing after as many ATTEMPTS
+        self.strays = 0  # addresses computed from rsp that are taken to be of no local variable, as they are not understood
         self.results = self.own_results()  # the registers it gives results in, if it has a convention of its own
 
     def own_results(self):
@@ -107,8 +109,9 @@ class Reader(lift.Function):
         return sorted(set(GENERAL) - kept - {"rsp"}, key=GENERAL.index)
 
     def not_tried(self):
-        """That there was too little time for the searches, as sentences."""
-        return [f"there was no time for {self.untried} hashes: their tests are left, and code that they never lead to"] if self.untried else []
+        """That there was too little time for the searches, or too few attempts at the stack, as sentences."""
+        return [f"there was no time for {self.untried} hashes: their tests are left, and code that they never lead to"] * bool(self.untried) + [
+            f"the local variables were still changing after {ATTEMPTS} attempts: what is stored in them, or read from them, can be wrong"] * self.unsettled
 
     def opaque(self, t, what, *arguments):
         """A value that nothing is known of, and that LLVM drops where nothing needs it."""
@@ -604,7 +607,7 @@ RSP = f"@at_entry.i64(i64 {lift.REGISTERS.index('rsp')})"
 
 
 def simplify(ir, entry, callees=None, image=None, sampled=None):
-    """(the IR for reading after LLVM, {block: what the tests in it that are taken to fail are of})
+    """(the IR for reading after LLVM, {block: what the tests in it that are taken to fail are of}, the Doubts left)
 
     Registers for arguments that hashes are of may be no arguments, but what the caller left. They
     are taken to be that if then nothing uses them in the end. sampled: takes what the output says for the values
@@ -626,9 +629,9 @@ def simplify(ir, entry, callees=None, image=None, sampled=None):
         used = {r for r in spare if re.search(rf"%{r}\b", body)}
         if not used:
             sampled |= more
-            return out, also
+            return out, also, doubts
         spare = spare - used
-    return finish(base, name, presumed, (), sampled, saved), presumed
+    return finish(base, name, presumed, (), sampled, saved), presumed, doubts
 
 
 def consistent(start, name, callees=None, image=None, sampled=None, saved=(), used=frozenset(), own=()):
@@ -659,6 +662,8 @@ def consistent(start, name, callees=None, image=None, sampled=None, saved=(), us
         if not doubts.late and fixed == facts and found == buffers and before == pointed:
             break
         facts = {**fixed, **doubts.late}
+    else:
+        doubts.settled = False
     return ir, presumed, doubts
 
 
@@ -768,22 +773,23 @@ def read(image, jumps, entry, names, pieces=(), looking=False, largest=None, job
         reader.leave_large(largest)
 
     def make():
-        ir, presumed = simplify(reader.for_reading(), entry, Pointers(names), image, reader.sampled)
+        ir, presumed, doubts = simplify(reader.for_reading(), entry, Pointers(names), image, reader.sampled)
         for number in range(PASSES):  # again, now that it is known what the computed calls call, and so take
             known = {**reader.pointers, **pointers(image, ir)}, {**reader.tails, **left_to(image, ir)}, {**reader.constant, **constant_calls(image, ir)}, reader.endless | loops_without_end(ir, entry)
             if known == (reader.pointers, reader.tails, reader.constant, reader.endless):
                 break
             reader.pointers, reader.tails, reader.constant, reader.endless = known
             with progress.doing(f"with what is known of its calls, for the {number + 2}. time"):
-                ir, presumed = simplify(reader.for_reading(), entry, Pointers(names), image, reader.sampled)
+                ir, presumed, doubts = simplify(reader.for_reading(), entry, Pointers(names), image, reader.sampled)
         ir = re.sub(rf"^.*@{AGAIN}\(.*\n", "", ir, flags=re.M)
         return {"ir": ir, "presumed": presumed, "untried": len(searched.UNTRIED), "names": dict(names.asked), "thunks": reader.names.thunks, "given up": sorted(reader.summaries.given_up),
+                "unsettled": not doubts.settled, "strays": len(doubts.open),
                 **{what: getattr(reader, what) for what in ("pointers", "tails", "constant", "returns", "sampled", "failed")}}
 
     depends = image, plugin.version(), [file.text() for file in files], entry, looking, largest, callee_patience, searched.BITS, searched.SEVERAL
     with progress.doing(f"reading {entry:#x}"):
         made = store.result("read", depends, make, lambda made: all(names.matters(rva) == name for rva, name in made["names"].items()), lambda: not reader.summaries.failed and not searched.UNTRIED)
-    for what in ("pointers", "tails", "constant", "returns", "sampled", "failed", "untried"):
+    for what in ("pointers", "tails", "constant", "returns", "sampled", "failed", "untried", "unsettled", "strays"):
         setattr(reader, what, made[what])
     reader.names = Names(names, image, thunks=made["thunks"])
     reader.summaries.given_up.update(made["given up"])
@@ -937,6 +943,8 @@ def assumptions(entry, reader, ir, presumed):
         out.append((f"{', '.join(sites)} {'returns' if len(sites) == 1 else 'return'}, though the stack pointer is not known there", []))
     if n := len(calls_of(ir, "touches_locals")):
         out.append((f"{n} addresses that are not understood may be of local variables", []))
+    if reader.strays:
+        out.append((f"{reader.strays} addresses that are computed from the stack pointer, and not understood, are of no local variables", []))
     return out
 
 
