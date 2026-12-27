@@ -463,7 +463,7 @@ def test_triton_is_only_taken_from_the_solver():
     """Who imports it before would have it ask Bitwuzla without a limit."""
     code, _, said = python("import triton\nimport deobf.resolver")
     assert code and "import deobf.solver before triton" in said
-    of = [path.name for path in (plugin.ROOT / "deobf").glob("*.py") if re.search(r"^\s*(import|from) triton", path.read_text(encoding="utf-8"), re.M)]
+    of = [path.name for path in (plugin.ROOT / "deobf").rglob("*.py") if re.search(r"^\s*(import|from) triton", path.read_text(encoding="utf-8"), re.M)]
     assert of == ["solver.py"]
 
 

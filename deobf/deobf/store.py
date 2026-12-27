@@ -21,6 +21,7 @@ import ast
 import functools
 import hashlib
 import importlib.metadata
+import importlib.util
 import multiprocessing
 import os
 import pickle
@@ -39,7 +40,7 @@ LIMIT = 2 * 2**30  # bytes, after which the oldest go
 WORTH = 1  # seconds that something has to take to be kept, where making it anew is little work otherwise
 RECENT = 24 * 3600  # seconds: an entry says that it was used if that was not said for so long
 
-# module: where what makes an entry begins, None where the key says all. does: what is said of one that is not there yet.
+# module: where what makes an entry begins, without "deobf.", None where the key says all. does: what is said of one that is not there yet.
 Stage = namedtuple("Stage", "module does", defaults=(None, "made"))
 STAGES = {
     "callees": Stage("remembered", "proved"),
@@ -114,28 +115,46 @@ def version(name):
     """The hash of the code of a stage, of what lies beside it, and of the packages."""
     if STAGES[name].module is None:
         return ""
-    files = [(path.name, hashlib.sha256(path.read_bytes()).hexdigest()) for path in sorted([*(ROOT / "deobf").glob("*.h"), *(ROOT / "native").iterdir()]) if path.is_file()]
+    files = [(path.name, hashlib.sha256(path.read_bytes()).hexdigest()) for path in sorted([*(ROOT / "deobf").rglob("*.h"), *(ROOT / "native").iterdir()]) if path.is_file()]
     packages = [importlib.metadata.version(package) for package in PACKAGES]
     return hashlib.sha256(repr((sorted(modules(STAGES[name].module).items()), files, packages)).encode()).hexdigest()[:16]
 
 
 def modules(first):
-    """{module: the hash of its code} of a module and all that it needs."""
-    out, todo = {}, [first]
+    """{module: the hash of its code} of a module and all that Python loads for it."""
+    out, todo = {}, [f"deobf.{first}"]
     while todo:
         if (module := todo.pop()) not in out:
-            out[module], more = code(module)
-            todo += more
+            out[module], imports = code(module)
+            todo += needs(module, imports)
+    return out
+
+
+def path_of(module):
+    """Where a module is, or the __init__.py of a package. There may be none."""
+    at = ROOT / module.replace(".", "/")
+    return package if (package := at / "__init__.py").exists() else at.with_suffix(".py")
+
+
+def needs(module, imports):
+    """The modules that one needs with such imports, as code() gives them. For `from .x import y`, y is a module of the package x if there is one of
+    that name, or else something that x has. Python loads the package of a module before it."""
+    around = module.rpartition(".")[0]
+    package, out = module if path_of(module).name == "__init__.py" else around, {around} - {""}
+    for level, of, names in imports:
+        base = importlib.util.resolve_name("." * level + of, package)
+        out |= {base, *(one for name in names if path_of(one := f"{base}.{name}").exists())}
     return out
 
 
 def code(module):
-    """The hash of a module without comments and docstrings, and the modules that it imports, also in a function. Taking it is slow, so that it is kept, too."""
-    text = (ROOT / "deobf" / f"{module}.py").read_bytes()
-    name = f"{sys.version_info[:2]} {hashlib.sha256(text).hexdigest()} with imports"  # another Python may write the tree in another way
+    """The hash of a module without comments and docstrings, and [(dots, module, names)] of what it imports from others of deobf, also in a function.
+    Taking it is slow, so that it is kept, too: not which modules these are, as that is for the other files to say."""
+    text = path_of(module).read_bytes()
+    name = f"{sys.version_info[:2]} {hashlib.sha256(text).hexdigest()} with names"  # another Python may write the tree in another way
     if (found := load("code", name)) is None:
         tree = ast.parse(text)
-        imports = {name for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.level for name in ([node.module] if node.module else [alias.name for alias in node.names])}
+        imports = {(node.level, node.module or "", tuple(alias.name for alias in node.names)) for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.level}
         found = hashlib.sha256(ast.dump(without_docstrings(tree)).encode()).hexdigest(), sorted(imports)
         save("code", name, found)
     return found

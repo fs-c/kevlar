@@ -10,38 +10,43 @@ from pathlib import Path
 import pytest
 from support import function
 
+from deobf import __main__ as entry
 from deobf import cli, store
 
-PACKAGE = Path(store.__file__).parent
-ALL = sorted(path.stem for path in PACKAGE.glob("*.py") if path.stem not in ("__init__", "__main__"))
-STAGES = [name for name, stage in store.STAGES.items() if stage.module]
+PACKAGE = store.ROOT / "deobf"
+ALL = {path: path.relative_to(store.ROOT).with_suffix("").as_posix().removesuffix("/__init__").replace("/", ".") for path in sorted(PACKAGE.rglob("*.py"))}
+# What a program loads that has this module, and then all that is imported anywhere in the modules of deobf that it has.
+LOADS = """
+import ast, importlib, sys
+importlib.import_module(sys.argv[1])
+done = set()
+while todo := [name for name in sys.modules if name.split(".")[0] == "deobf" and name not in done]:
+    for module in map(sys.modules.get, todo):
+        done.add(module.__name__)
+        with open(module.__file__, encoding="utf-8") as file:
+            imports = [node for node in ast.walk(ast.parse(file.read())) if isinstance(node, ast.ImportFrom)]
+        exec(compile(ast.Module(imports, []), module.__file__, "exec"), vars(module))
+print(*done)
+"""
 
 
-@pytest.mark.parametrize("name", sorted({store.STAGES[name].module for name in STAGES}))
-def test_the_version_of_a_stage_is_of_all_that_python_imports_for_it(name):
-    """With what it imports in functions, which the others that it needs import, too, once they are asked for something."""
-    found = store.modules(name)
-    asked = "import sys, importlib\nfor name in sys.argv[1:]: importlib.import_module(name)\nprint(*(name for name in sys.modules if name.startswith('deobf.')))"
-    done = subprocess.run([sys.executable, "-c", asked, *(f"deobf.{module}" for module in found)], cwd=PACKAGE.parent, capture_output=True, text=True, check=True).stdout.split()
-    assert {module.removeprefix("deobf.") for module in done} == found.keys()
-    inside = {alias.name for module in found for node in ast.walk(tree_of(module)) if isinstance(node, ast.ImportFrom) and node.level and not node.module for alias in node.names}
-    assert inside <= found.keys()
-
-
-def tree_of(module):
-    return ast.parse((PACKAGE / f"{module}.py").read_text(encoding="utf-8"))
+@pytest.mark.parametrize("name", sorted({stage.module for stage in store.STAGES.values() if stage.module} | {*entry.COMMANDS.values()}))
+def test_the_version_of_a_stage_is_of_all_that_python_loads_for_it(name):
+    """Also for what no stage begins with, as each command."""
+    done = subprocess.run([sys.executable, "-c", LOADS, f"deobf.{name}"], cwd=store.ROOT, capture_output=True, text=True, check=True).stdout.split()
+    assert sorted(done) == sorted(store.modules(name)) and set(done) <= {*ALL.values()}
 
 
 def test_the_version_of_a_stage_is_of_all_packages():
     """And nothing is imported in a way that store.code() does not see."""
     others, names = set(), set()
-    for node in (node for module in ALL for node in ast.walk(tree_of(module))):
+    for node in (node for path in ALL if path.name != "__main__.py" for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))):
         if isinstance(node, ast.Import):
             others |= {alias.name.split(".")[0] for alias in node.names}
         elif isinstance(node, ast.ImportFrom) and not node.level:
             others.add(node.module.split(".")[0])
         elif isinstance(node, ast.ImportFrom):
-            assert node.level == 1 and "." not in (node.module or "")
+            assert "*" not in {alias.name for alias in node.names}
         elif isinstance(node, ast.Name | ast.Attribute):
             names.add(node.id if isinstance(node, ast.Name) else node.attr)
     known = importlib.metadata.packages_distributions()
@@ -49,28 +54,48 @@ def test_the_version_of_a_stage_is_of_all_packages():
     assert not names & {"import_module", "__import__"} and "deobf" not in others
 
 
-def test_what_changes_the_version_of_a_stage(tmp_path, monkeypatch):
+CODE = {
+    "deobf/__init__.py": "", "deobf/one.py": "from .low.two import f\n", "deobf/four.py": "X = 1\n",
+    "deobf/low/__init__.py": "NAME = 1\n", "deobf/low/two.py": "from . import NAME\ndef f():\n    from . import three\n    return 1\n", "deobf/low/three.py": "from .. import high, one\nX = 1\n",
+    "deobf/high/__init__.py": "from .five import X\n", "deobf/high/five.py": "X = 1\n", "deobf/high/six.py": "X = 1\n",
+    "deobf/low/data.h": "1", "native/code.c": "1"}
+
+
+@pytest.fixture
+def written(tmp_path, monkeypatch):
+    """Gives the version of a stage for CODE with some files changed: of those, the names without a directory."""
     monkeypatch.setattr(store, "ROOT", tmp_path)
     monkeypatch.setitem(store.STAGES, "callees", store.Stage("one"))
-    (tmp_path / "native").mkdir()
-    (tmp_path / "deobf").mkdir()
-    files = {"deobf/one.py": "from .two import f\n", "deobf/two.py": "def f():\n    from . import three\n    return 1\n", "deobf/three.py": "from . import one\nX = 1\n", "deobf/four.py": "X = 1\n", "deobf/data.h": "1", "native/code.c": "1"}
 
     def version(**changed):
-        for name, text in files.items():
-            (tmp_path / name).write_text(changed.get(name.split("/")[-1].split(".")[0], text))
+        for name, text in CODE.items():
+            (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+            (tmp_path / name).write_text(changed.get(Path(name).parent.name if name.endswith("__init__.py") else Path(name).stem, text), encoding="utf-8")
         store.version.cache_clear()
         return store.version("callees")
 
-    try:
-        same = version()
-        assert version(two='"""Says."""\n\n# this\ndef f():\n    """What it does."""\n    from . import three\n    return 1  # one\n') == same == version(four="X = 2\n")
-        others = [version(one="from .two import f\nY = 1\n"), version(two="def f():\n    return 1\n"), version(three="X = 2\n"), version(data="2"), version(code="2")]
-        assert len({same, *others}) == 6 and version() == same
-        monkeypatch.setattr(store, "PACKAGES", store.PACKAGES[1:])
-        assert version() != same
-    finally:
-        store.version.cache_clear()
+    yield version
+    store.version.cache_clear()
+
+
+def test_what_changes_the_version_of_a_stage(written, monkeypatch):
+    same = written()
+    assert store.modules("one").keys() == {"deobf", "deobf.one", "deobf.low", "deobf.low.two", "deobf.low.three", "deobf.high", "deobf.high.five"}
+    commented = '"""Says."""\n\n# this\nfrom . import NAME\ndef f():\n    """What it does."""\n    from . import three\n    return 1  # one\n'
+    assert written(two=commented) == same == written(four="X = 2\n") == written(six="X = 2\n")
+    others = [written(one="from .low.two import f\nY = 1\n"), written(two="def f():\n    return 1\n"), written(three="X = 2\n"), written(low="NAME = 2\n"), written(high="X = 1\n"),
+              written(five="X = 2\n"), written(deobf="X = 1\n"), written(data="2"), written(code="2")]
+    assert len({same, *others}) == 10 and written() == same
+    monkeypatch.setattr(store, "PACKAGES", store.PACKAGES[1:])
+    assert written() != same
+
+
+def test_a_name_becomes_a_module(written, tmp_path):
+    """What is kept of a file does not say whether what it imports is one."""
+    same = written()
+    (tmp_path / "deobf/low/NAME.py").write_text("X = 1\n", encoding="utf-8")
+    store.version.cache_clear()
+    assert "deobf.low.NAME" in store.modules("one") and store.version("callees") != same
 
 
 def test_a_key_tells_what_it_was_given_apart():
