@@ -138,28 +138,25 @@ def doubled(ir, name):
     expressions = Expressions(lines)
     phis = {block: {e.name: (e.bits, {b: w for w, b in e.ways}) for e in code if e.op == "phi" and e.bits} for block, code in Blocks(lines).code.items()}  # {block: {phi: (bits, {from: value})}}
 
-    def cut(v, at, bits):
-        """(value, from which bit, how many) that some bits of a value are, by way of casts and shifts."""
-        while not is_number(v):
-            e, wide = expressions.definitions[v], expressions.width_of(v)
-            bits = min(bits, wide - at)
-            if bits <= 0:
-                return "0", 0, 0
+    def cut(v, wide, at, bits):
+        """(value, from which bit, how many) that some bits of a value are, by way of casts and shifts. wide: the bits that it has."""
+        while (bits := min(bits, wide - at)) > 0 and not is_number(v):
+            e = expressions.definitions[v]
             if e.op in ("trunc", "zext"):
-                v = e.args[0]
+                v, wide = e.args[0], e.wide
             elif e.op == "lshr" and e.args[1].isdigit():
                 v, at = e.args[0], at + int(e.args[1])
             else:
                 return v, at, bits
-        n = (int(v) >> at) % 2**bits
+        n = (int(v) >> at) % 2**bits if bits > 0 else 0
         return str(n), 0, n.bit_length()
 
     pairs = {(p, q, at) for every in phis.values() for p, (n, _) in every.items() for q, (wide, _) in every.items() if n < wide <= 64 for at in range(0, wide, 8)}
     home = {p: block for block, every in phis.items() for p in every}
 
     def fits(p, q, at):
-        (n, ways), (_, others) = phis[home[p]][p], phis[home[q]][q]
-        found = [(cut(v, 0, n), cut(others[b], at, n)) for b, v in ways.items()]
+        (n, ways), (wide, others) = phis[home[p]][p], phis[home[q]][q]
+        found = [(cut(v, n, 0, n), cut(others[b], wide, at, n)) for b, v in ways.items()]
         return all(a == b or a[1] == 0 and (a[0], b[0], b[1]) in pairs and phis[home[a[0]]][a[0]][0] == n for a, b in found)
 
     while wrong := {pair for pair in pairs if not fits(*pair)}:

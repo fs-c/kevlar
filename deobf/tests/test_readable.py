@@ -874,6 +874,33 @@ declare i64 @g(i16, i32, i16)
     plugin.optimize(out, outline=False)
 
 
+def test_a_number_has_no_more_bits_than_its_phi():
+    """Above the highest byte of the wide one there is 0, and above that of -1 is not."""
+    ir = """define i64 @f(i64 %x, i1 %c) {
+entry:
+  br i1 %c, label %a, label %b
+a:
+  %s = lshr i64 %x, 56
+  %t = trunc i64 %s to i16
+  %u = trunc i64 %s to i8
+  br label %m
+b:
+  br label %m
+m:
+  %p = phi i16 [ %t, %a ], [ -1, %b ]
+  %o = phi i8 [ %u, %a ], [ -1, %b ]
+  %q = phi i64 [ %x, %a ], [ -1, %b ]
+  %z = zext i16 %p to i64
+  %y = zext i8 %o to i64
+  %v = mul i64 %z, %y
+  %r = xor i64 %v, %q
+  ret i64 %r
+}
+"""
+    out, changed = parts.doubled(ir, "f")
+    assert changed == 1 and "%p = phi i16" in out, out
+
+
 def test_a_jump_to_what_a_call_returned(program):
     p = program(function("f", "sub rsp, 0x28\n call [rip + find]\n add rsp, 0x28\n jmp rax") + ".data\nfind: .quad 0\n")
     p.resolve("f")
