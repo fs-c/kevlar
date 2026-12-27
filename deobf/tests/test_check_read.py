@@ -310,6 +310,15 @@ def test_a_result_of_one_byte(program):
     assert not bad and ends["same"] == 30
 
 
+@pytest.mark.parametrize("whole", [True, False])
+def test_a_result_that_is_tested_as_32_bits_and_returned(program, whole):
+    """It was a u32 in the text, also where the function gives 64 bits: the upper half was gone."""
+    p = program(function("f", f"push rbx\n sub rsp, 0x20\n mov rbx, rcx\n call g\n test eax, eax\n jne 2f\n mov {'rax, [rbx]' if whole else 'eax, 5'}\n2:\n add rsp, 0x20\n pop rbx\n ret") + G)
+    assert ("u64 sub_" in p.shown("f")) == whole and ("u32 result" in p.shown("f")) != whole
+    ends, bad = checked(p, "f")
+    assert not bad and ends["same"] > 10
+
+
 def test_a_loop_that_is_shown_as_a_call(program):
     p = program(function("f", "xor eax, eax\n2:\n cmp byte ptr [rcx + rax], 0\n je 3f\n inc rax\n jmp 2b\n3:\n ret"))
     ends, bad = checked(p, "f")

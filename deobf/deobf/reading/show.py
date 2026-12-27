@@ -116,13 +116,13 @@ class Printer:
                 self.ops[key], self.where[key] = understood(e), (block, len(keys))
                 self.in_range |= {key} if "nuw" in e.flags else set()
                 keys.append(key)
+        self.flow()
         self.statuses()
         self.scaled, self.headers, self.heads, self.within = {}, {}, {}, {}
         self.twins()
         headers.find(self)
         self.scale()
         headers.sections(self)
-        self.flow()
         self.on_stack()
         self.naming, self.kinds = set(), None
         self.memo, self.types_of, self.labels, self.taken = {}, {}, set(), set()
@@ -197,8 +197,8 @@ class Printer:
         return sum(not self.dominates(b, p) for p in self.before[b]) > 1
 
     def results(self):
-        """What callees give that is only looked at as 32 bits, or returned as it is, and what merges
-        nothing else: taken to have no more bits."""
+        """What callees give that is only looked at as 32 bits, or returned as it is where the function gives no
+        more, and what merges nothing else: taken to have no more bits."""
         users, small = defaultdict(list), set()
         for v, op in self.ops.items():
             for a in op.args:
@@ -214,11 +214,24 @@ class Printer:
             if op.op == "call" and op.type == "i64" and not op.how.startswith(("llvm.", "at_entry.", "left_by_call.", "x86_")) and op.how not in prototypes.KNOWN:
                 if any(u and half(u) for u in every(v)) and all(u and (half(u) or passed(u)) for u in every(v)):
                     small.add(v)
-        phis = {v for v, op in self.ops.items() if passed(op) and all(u and (half(u) or passed(u)) for u in every(v))}
-        fits = lambda a: a in small or a in phis or a.isdigit() and int(a) < 2**32 or (op := self.ops.get(a)) and (op.op == "zext" or half(op))
-        while wrong := {v for v in phis if not all(fits(a) for a in merges(v)) or not all(u in phis or half(self.ops[u]) for u in users[v])}:
-            phis -= wrong
-        return small | {v for v in phis if any(a in small or a in phis for a in merges(v))}
+
+        def merged():
+            phis = {v for v, op in self.ops.items() if passed(op) and all(u and (half(u) or passed(u)) for u in every(v))}
+            fits = lambda a: a in small or a in phis or a.isdigit() and int(a) < 2**32 or (op := self.ops.get(a)) and (op.op == "zext" or half(op))
+            while wrong := {v for v in phis if not all(fits(a) for a in merges(v)) or not all(u in phis or half(self.ops[u]) for u in users[v])}:
+                phis -= wrong
+            return {v for v in phis if any(a in small or a in phis for a in merges(v))}
+
+        phis = merged()
+        if not self.gives_small(small | phis):  # what it returns, on any way, is all of it
+            todo, whole = self.given(), set()
+            while todo:
+                if (v := todo.pop()) not in whole:
+                    whole.add(v)
+                    todo += merges(v) if v in self.ops and passed(self.ops[v]) else ()
+            small -= whole
+            phis = merged() - whole
+        return small | phis
 
     def statuses(self):
         """Has the low half of an NTSTATUS, or of another result of 32 bits, be that: it is all there is of one."""
@@ -678,8 +691,8 @@ class Printer:
         calls = [v for v, op in self.ops.items() if op.op == "call" and self.users.get(v)]
         return {name(v) for v in calls if v in self.small} - {name(v) for v in calls if v not in self.small}
 
-    def gives_small(self):
-        """Whether what the function returns has 32 bits: at least one result of a callee, and numbers."""
+    def gives_small(self, small):
+        """Whether what the function returns has 32 bits: at least one result of a callee that is in small, and numbers."""
         todo, seen, some = self.given(), set(), False
         while todo:
             v = todo.pop()
@@ -687,7 +700,7 @@ class Printer:
             if v in seen or v.isdigit() and int(v) < 2**32 or v in ("poison", "undef"):
                 continue
             seen.add(v)
-            if v in self.small:
+            if v in small:
                 some = True
             elif op and op.op in ("phi", "select"):
                 todo += op.args[op.op == "select" :]
@@ -1441,7 +1454,7 @@ class Printer:
         result = {"4294967296": "u32", "65536": "u16", "256": "u8", "2": "bool"}.get(self.result_below, "u64")
         if self.gives_status():
             result = "NTSTATUS"
-        elif result == "u64" and self.gives_small():
+        elif result == "u64" and self.gives_small(self.small):
             result = "u32"
         if result in ("NTSTATUS", "u32"):  # which cuts it off as well
             lines = [re.sub(r"^( *return \w+) & 0xffffffff;$", r"\1;", line) if isinstance(line, str) else line for line in lines]
