@@ -4,7 +4,9 @@ import math
 
 import pytest
 
+from deobf.base import cli
 from deobf.checking import check_read
+from deobf.reading import read
 from deobf.reading.indexes import Indexes, Range
 from deobf.reading.locals import Addresses
 from support import function
@@ -94,3 +96,24 @@ def test_what_a_callee_takes_is_not_all_of_an_array(program):
     p = with_array(program, f"lea rcx, [rsp + 0x20]\n xor edx, edx\n xor r8d, r8d\n call [rip + slot]\n and ebx, 3\n {ELEMENT}mov [rsp + rcx*8 + 0x24], esi\n mov eax, [rsp + 0x3c]\n add eax, [rsp + 0x24]\n")
     text = p.shown("f", {"slot": "KeInitializeEvent"})
     assert "return *(u32 *)&local_78[4] + *(u32 *)&local_78[0x1c];" in text or "return *(u32 *)&local_78[0x1c] + *(u32 *)&local_78[4];" in text, text
+
+
+def test_an_index_that_may_come_to_another_local(program, capsys):
+    """Four structs, or three and something else: the store is gone from the text, which says so."""
+    p = with_array(program, GIVE(0x68) + STORE.replace("and ebx, 3", "mov ebx, [rip + chosen]") + "mov rax, [rsp + 0x68]\n")
+    found = read.written(p.image, p.file("f"), p.symbols["f"])
+    says = "it is not known how far an index goes: local_30 may be a part of frame[0xff88]"
+    assert says in found.read.why and says[1:] in found.text and "* 0x18]" not in found.text, found.text
+    assert check_read.main([str(p.path), str(p.jumps), hex(p.symbols["f"])]) == cli.INCOMPLETE and says in capsys.readouterr().out
+
+
+def test_an_index_that_may_come_to_a_local_below(program):
+    p = with_array(program, GIVE(0x20) + GIVE(0x50) + f"movsxd rbx, [rip + below]\n {ELEMENT}mov [rsp + rcx*8 + 0x68], rsi\n mov rax, [rsp + 0x20]\n")
+    found = read.written(p.image, p.file("f"), p.symbols["f"])
+    assert "local_78 may be a part of local_48" in found.read.why, found.text
+
+
+def test_an_index_that_stays_below_another_local(program):
+    p = with_array(program, GIVE(0x68) + STORE.replace("ebx, 3", "ebx, 1") + "mov rcx, [rsp + 0x20]\n call ext\n mov rax, [rsp + 0x68]\n")
+    text = read.written(p.image, p.file("f"), p.symbols["f"]).text
+    assert "how far an index goes" not in text and "return *(u64 *)local_30;" in text, text

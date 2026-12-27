@@ -96,6 +96,7 @@ class Reader(lift.Function):
         self.returns = []  # the sites of `ret` with an address that resolve does not know
         self.untried = 0  # hashes that there was no time to try all values for
         self.unsettled = False  # whether the local variables were still changing after as many ATTEMPTS
+        self.beside = {}  # {a local: [what may go on into it]}, as locals.apart_still() gives them
         self.strays = 0  # addresses computed from rsp that are taken to be of no local variable, as they are not understood
         self.results = self.own_results()  # the registers it gives results in, if it has a convention of its own
 
@@ -112,6 +113,10 @@ class Reader(lift.Function):
         """That there was too little time for the searches, or too few attempts at the stack, as sentences."""
         return [f"there was no time for {self.untried} hashes: their tests are left, and code that they never lead to"] * bool(self.untried) + [
             f"the local variables were still changing after {ATTEMPTS} attempts: what is stored in them, or read from them, can be wrong"] * self.unsettled
+
+    def overlaps(self):
+        """The locals that an index may come to from another, as sentences: what is stored by way of one is not seen in the other."""
+        return [f"it is not known how far an index goes: {to} may be a part of {' or '.join(found)}, and then what is stored in one is missing in the other" for to, found in self.beside.items()]
 
     def opaque(self, t, what, *arguments):
         """A value that nothing is known of, and that LLVM drops where nothing needs it."""
@@ -638,7 +643,7 @@ def consistent(start, name, callees=None, image=None, sampled=None, saved=(), us
     """(the IR after settle(), the tests presumed, the Doubts left): once with every address that is
     not understood taken to be elsewhere, then again for as long as some turn out to be of the frame.
     saved, used: as locals.split() has them, own as locals.asked()."""
-    facts, buffers, corrected, pointed = {}, [], set(), set()
+    facts, buffers, corrected, pointed, beside = {}, [], set(), set(), {}
     # Names that stay the same: LLVM counts those without one anew.
     start = re.sub(r"^(\d+):", r"n.\1:", re.sub(r"%(\d+)\b", r"%n.\1", start), flags=re.M)
     watch = locals.watched(start, name, RSP)
@@ -647,16 +652,19 @@ def consistent(start, name, callees=None, image=None, sampled=None, saved=(), us
         if sampled is not None:
             sampled.clear()
         ir = locals.known(start, name, facts, buffers, watch, pointed)
-        early = locals.of_arrays(ir, name, saved, RSP)  # of an index that has two values LLVM makes two addresses
+        early, _ = locals.of_arrays(ir, name, saved, RSP)  # of an index that has two values LLVM makes two addresses
         ir = settle(ir, name, presumed, (), doubts, callees, image, sampled)
         # With the buffers that calls get apart from what else is on the stack, more of that is known after a call.
         lines = locals.split_function(ir, name)[1]
         ir, apart = locals.split(ir, name, RSP, last=False, saved=saved, used=used | locals.asked(lines, locals.Addresses(lines, RSP), own))
         before, pointed = pointed, pointed | locals.pointed_to(locals.split_function(ir, name)[1], RSP) | locals.escaped(ir)
-        arrays = locals.of_arrays(ir, name, saved)  # before LLVM drops what is stored there
+        arrays, more = locals.of_arrays(ir, name, saved)  # before LLVM drops what is stored there
+        beside.update(more)
         if apart:
             ir = settle(plugin.optimize(ir, outline=False), name, presumed, (), doubts, callees, image, sampled)
-        every = [*buffers, *locals.buffers_of(ir, name), *early, *arrays, *locals.of_arrays(ir, name, saved)]
+        others, more = locals.of_arrays(ir, name, saved)
+        beside.update(more)
+        every = [*buffers, *locals.buffers_of(ir, name), *early, *arrays, *others]
         found, buffers = buffers, [(first, next((at for at in saved if first < at < last), last)) for first, last in locals.joined(every)]
         ir, wrong = locals.verdicts(ir, name, facts, watch, doubts)
         # One that comes to another place, now that more is known, is there; one that does so again is taken to vary.
@@ -668,6 +676,7 @@ def consistent(start, name, callees=None, image=None, sampled=None, saved=(), us
         facts = {**fixed, **doubts.late}
     else:
         doubts.settled = False
+    doubts.beside = locals.apart_still(beside, buffers)
     return ir, presumed, doubts
 
 
@@ -755,7 +764,7 @@ class Read(cli.Result, collections.namedtuple("Read", "reader ir presumed")):
         """What is missing, as sentences. lacks: those about the jumps, if others than in the heading."""
         left, failed = len(calls_of(self.ir, "jump_unresolved")), len(self.reader.failed)
         parts = [f"{left} jumps are not resolved"] * bool(left) + [f"{failed} blocks are not lifted"] * bool(failed)
-        return [*[f"{' and '.join(parts)}: what comes after them is missing"] * bool(parts), *more_targets(self.ir), *no_code_in_pieces(self.reader, self.ir), *(incomplete(self.reader, self.ir) if lacks is None else lacks), *self.reader.not_tried()]
+        return [*[f"{' and '.join(parts)}: what comes after them is missing"] * bool(parts), *more_targets(self.ir), *no_code_in_pieces(self.reader, self.ir), *(incomplete(self.reader, self.ir) if lacks is None else lacks), *self.reader.not_tried(), *self.reader.overlaps()]
 
 
 def read(image, jumps, entry, names, pieces=(), looking=False, largest=None, jobs=1, patience=None, callee_patience=None):
@@ -787,13 +796,13 @@ def read(image, jumps, entry, names, pieces=(), looking=False, largest=None, job
                 ir, presumed, doubts = simplify(reader.for_reading(), entry, Pointers(names), image, reader.sampled)
         ir = re.sub(rf"^.*@{AGAIN}\(.*\n", "", ir, flags=re.M)
         return {"ir": ir, "presumed": presumed, "untried": len(searched.UNTRIED), "names": dict(names.asked), "thunks": reader.names.thunks, "given up": sorted(reader.summaries.given_up),
-                "unsettled": not doubts.settled, "strays": len(doubts.open),
+                "unsettled": not doubts.settled, "strays": len(doubts.open), "beside": doubts.beside,
                 **{what: getattr(reader, what) for what in ("pointers", "tails", "constant", "returns", "sampled", "failed")}}
 
     depends = image, plugin.version(), [file.text() for file in files], entry, looking, largest, callee_patience, searched.BITS, searched.SEVERAL
     with progress.doing(f"reading {entry:#x}"):
         made = store.result("read", depends, make, lambda made: all(names.matters(rva) == name for rva, name in made["names"].items()), lambda: not reader.summaries.failed and not searched.UNTRIED)
-    for what in ("pointers", "tails", "constant", "returns", "sampled", "failed", "untried", "unsettled", "strays"):
+    for what in ("pointers", "tails", "constant", "returns", "sampled", "failed", "untried", "unsettled", "strays", "beside"):
         setattr(reader, what, made[what])
     reader.names = Names(names, image, thunks=made["thunks"])
     reader.summaries.given_up.update(made["given up"])
@@ -1037,7 +1046,7 @@ def heading(entry, reader, ir, presumed, text=""):
         out.append(f"// Not lifted: {', '.join(f'{site:#x} ({why})' for site, why in reader.failed)}.")
     if n := len(calls_of(ir, "jump_unresolved")):
         out.append(f"// {n} jumps are not resolved.")
-    out += [f"// {what[0].upper()}{what[1:]}." for what in [*more_targets(ir), *no_code_in_pieces(reader, ir), *reader.not_tried()]]
+    out += [f"// {what[0].upper()}{what[1:]}." for what in [*more_targets(ir), *no_code_in_pieces(reader, ir), *reader.not_tried(), *reader.overlaps()]]
     return "\n".join(out) + "\n"
 
 

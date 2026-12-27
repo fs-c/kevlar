@@ -204,7 +204,7 @@ known. So they are repeated until nothing changes. `read.settle` and `read.finis
 
 - **The stack** becomes variables (`locals`). This has to know each address. One that is not understood is taken to be
   elsewhere, and if it turns out later to be in the frame, `read` begins again with that knowledge. What an index can
-  reach is one variable (`indexes`).
+  reach is one variable (`indexes`). If it is not known how far it goes, the heading says so.
 - **Arithmetic** is mostly not transformed, but asked: a step runs an expression on random values, looks which short
   form fits, and compares both on more values (`linear`, `mixed`, `loops`). It does not matter then by which rules the
   protector made it. But what holds for all but a few values can be missed: `add al, 5` adds 5 to all of `rax` but

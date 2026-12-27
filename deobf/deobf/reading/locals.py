@@ -5,7 +5,7 @@ at rsp at the entry plus a constant: to_frame() moves those to an alloca, %frame
 fold more, so that read.py repeats it until nothing changes. split() then gives each buffer whose
 address a call gets an alloca of its own, so that LLVM drops what else is stored in the frame. One
 alloca is not seen to change by a store to another: so an array is not to be in two, and reached()
-says how far an address with an index goes (indexes.py).
+says how far an address with an index goes (indexes.py), or that this is not known.
 
 An address that is not understood is taken to be elsewhere, for as long as nothing says that it is of
 the frame: Doubts keeps account of them. One that turns out to be of it only later may have read
@@ -61,6 +61,7 @@ class Doubts:
         self.late = {}  # those of them that a later one did: as facts
         self.open = set()  # computed from rsp, but not understood, and taken to be elsewhere all the same: at the last step
         self.settled = True  # whether the last attempt was
+        self.beside = {}  # what apart_still() gives
 
     def of_frame(self, key, offset):
         if first_name(key) in self.unknown and first_name(key) not in self.facts:
@@ -407,11 +408,14 @@ def lowest(lines, addresses):
     return low
 
 
-def reached(lines, addresses, saved=()):
-    """[(the first byte that an address with an index is known to come to, the last)], as offsets in %frame. An index goes as far as the
-    code says, by a mask, a comparison or a loop. Where it does not, it still goes one step, as from a struct of an array to the next.
-    saved: what is not a part of an array, nor what is behind it."""
-    out, saved = [], sorted(saved)
+# Of an address with an index, as offsets in %frame: where it starts, the last byte that it is known to come to, and the nearest locals below and above that it may come to, too.
+Reach = collections.namedtuple("Reach", "address first last others")
+
+
+def reached(lines, addresses, buffers=(), saved=()):
+    """[Reach]. An index goes as far as the code says, by a mask, a comparison or a loop. Where it does not, it still goes
+    one step, as from a struct of an array to the next. buffers: [(start, end)] of locals; saved: what is not a part of an array, nor what is behind it."""
+    out, buffers, saved = [], sorted(buffers), sorted(saved)
     for block, line in placed(lines):
         e = parse(line)
         for p in dict.fromkeys(p for p in e.args if p.startswith("%")) if e.op in ("load", "store", "call") else ():
@@ -420,24 +424,39 @@ def reached(lines, addresses, saved=()):
                 base, terms, offset = "%frame", found[0], found[1] + FRAME
             if base not in STACK or not addresses.index(terms):
                 continue
-            first, _, most, close, start, top, step, _ = addresses.ends(terms, offset, block, 0)
+            first, least, most, close, start, top, step, _ = addresses.ends(terms, offset, block, 0)
             end = next((at for at in saved if at > start), FRAME)
             last = most if close and most < end else min(top + step, most, end - 1)
             last = max(start, last) + (1 if e.op == "call" else size_of(e.type) or 16) - 1
-            out.append((first, last))
+            below, above = [s for s, to in buffers if least < to <= first], [s for s, _ in buffers if last < s <= most and s < end]
+            out.append(Reach(p, first, last, below[-1:] + above[:1]))
     return out
 
 
 def of_arrays(ir, name, saved=(), rsp="\0"):
-    """[(first offset in %frame, the one after its last)] of buffers that an index goes on to, with where it starts."""
+    """([(first offset in %frame, the one after its last)] of buffers that an index goes on to, with where it starts,
+    {address with an index: (where it starts, the buffers that it may come to, too)})"""
     lines = split_function(ir, name)[1]
     addresses = Addresses(lines, rsp)
     ends = {start: end for _, start, end in addresses.buffers}
+    found = reached(lines, addresses, ends.items(), saved)
     first_of = lambda at: next((s for s, e in ends.items() if s <= at < e), at)
     end_of = lambda at: next((e for s, e in ends.items() if s <= at < e), None)
-    found = reached(lines, addresses, saved)
-    spans = [(first_of(first), end_of(at)) for first, last in found for at in (last, *ends) if first < at <= last and end_of(at)]
-    return spans + [(first_of(first), last + 1) for first, last in found if end_of(first) and last >= end_of(first)]
+    unsure = {first_name(v): (0, ()) for v, e in addresses.definitions.items() if e.op == "getelementptr"}
+    unsure.update({first_name(r.address): (first_of(r.first), r.others) for r in found})
+    spans = [(first_of(r.first), end_of(at)) for r in found for at in (r.last, *ends) if r.first < at <= r.last and end_of(at)]
+    return spans + [(first_of(r.first), r.last + 1) for r in found if end_of(r.first) and r.last >= end_of(r.first)], unsure
+
+
+def apart_still(unsure, buffers):
+    """{a buffer: [what an index starts in that may come to it]}, as the text has their names, of what of_arrays() is not sure of, but for what is one buffer now."""
+    home = lambda at: next((s for s, e in buffers if s <= at < e), None)
+    name = lambda at: f"frame[{at:#x}]" if home(at) is None else f"local_{FRAME - home(at):x}"
+    out = {}
+    for first, start in sorted({(first, start) for first, others in unsure.values() for start in others}):
+        if name(first) != name(start) and name(first) not in out.setdefault(name(start), []):
+            out[name(start)].append(name(first))
+    return {to: found for to, found in out.items() if found}
 
 
 # nomerge: of the checks in two blocks LLVM made one, of an address and a number that depend on the way to it.
@@ -1087,10 +1106,10 @@ def split(ir, name, rsp, last=True, saved=(), used=()):
                 given[first], end = 0, start + 1
             least[min(start, first)] = max(least.get(min(start, first), 0), end - min(start, first))
             kept |= {start} - calls
-    found, was = reached(lines, addresses, saved), None
+    found, was = reached(lines, addresses, saved=saved), None
     while was != (given, least):  # one that begins earlier now can be where another index comes to
         was = dict(given), dict(least)
-        for at, end in found:
+        for _, at, end, _ in found:
             # What the address is in, or starts there, goes on into the others that the index comes to, and behind what a callee takes.
             starts = {*given, *(start for _, start, _ in addresses.buffers)}
             first = max([s for s, size in given.items() if s <= at and (not size or at < s + size)] + [s for _, s, e in addresses.buffers if s <= at < e], default=at)

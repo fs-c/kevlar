@@ -29,8 +29,8 @@ few calls. --places prints the options for such a run.
 A run says nothing where the function's own code faults or takes too long, and only what the calls get
 that come before it where it goes on past a jump that resolve left open. Tests of hashes that read presumes to fail do fail for random values,
 so this does not check them. Prints what differs, in the text, the IR, or both, and how many runs compared. Exits with 1 if something
-does, with 3 if runs came to a jump that is open, if the code runs into bytes that are none, if a callee may take more than the text gives
-it, if the text does not compile, or if nothing of one of the functions was compared, and with 4 if nothing was of any.
+does, with 3 if runs came to a jump that is open, if the code runs into bytes that are none, if a local or an argument may be larger than
+in the text, if the text does not compile, or if nothing of one of the functions was compared, and with 4 if nothing was of any.
 """
 
 import bisect
@@ -782,7 +782,7 @@ DECLINED = "not checked: "
 class Checked(cli.Result, collections.namedtuple("Checked", "ends bad missed blocks stopped unsure apart where unsaid", defaults=((), None, (), None))):
     """What check() found. ends: a Counter of how runs ended; bad: [what differs]; missed: the blocks of what read wrote that no run came to, of so
     many blocks; stopped: why there were fewer runs than asked for, or None; unsure: where a local or an argument may be too short for what callees do
-    with it, as sentences; apart: why only the IR was compared, and not the text, or None; where: in which of TEXT and IR something differs;
+    with it, and what reader.overlaps() gives, as sentences; apart: why only the IR was compared, and not the text, or None; where: in which of TEXT and IR something differs;
     unsaid: what read only presumed, and was not compared, or None."""
 
     @property
@@ -914,7 +914,7 @@ def compared(image, jumps, entry, runs, seed, directory, only=None, names=None, 
         if found:
             wrong.update(*found.values())
             bad.append(f"run {number}: " + "; ".join(f"{' and '.join(where)}: {what}" for what, where in list(found.items())[:3]))
-    unsure = uses.unsure(image.base, lambda address: image.insn(address - image.base).mnemonic == "call") + [short[key] for key in sorted(short)]
+    unsure = uses.unsure(image.base, lambda address: image.insn(address - image.base).mnemonic == "call") + [short[key] for key in sorted(short)] + reader.overlaps()
     first = every[0]
     return Checked(ends, bad, [name for at, name in first.blocks.items() if at not in first.ran], len(first.blocks), stopping.why() if ends.total() < runs else None, unsure, apart, tuple(sorted(wrong)),
                    "what it returns was not compared: read takes it to be left over from something else" if junk.lost(presumed, image) else None)
@@ -1009,6 +1009,6 @@ def main(argv=None):
     if nothing and not compared:
         print(without, file=sys.stderr)
     why = [workers.missing(results, "functions"), total["left open"] and f"{total['left open']} runs came to what is left open", nothing and compared and without,
-           unsure and f"a callee may take more than the text gives it in {' '.join(unsure)}", *(f"in {entry:#x}, {what}" for entry in entries for what in jumps.said_of_nowhere(entry)),
+           unsure and f"a local or an argument may be larger than in the text of {' '.join(unsure)}", *(f"in {entry:#x}, {what}" for entry in entries for what in jumps.said_of_nowhere(entry)),
            apart and f"the text of {' '.join(apart)} does not compile"]
     return cli.finished("; ".join(filter(None, why)), differs=total["differ"], compared=compared)
