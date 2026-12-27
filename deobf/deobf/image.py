@@ -12,6 +12,7 @@ import pefile
 from capstone import CS_AC_READ, CS_AC_WRITE, CS_ARCH_X86, CS_MODE_64, Cs
 from capstone import x86_const as cx
 
+from . import cli
 
 IGNORED = re.compile("^(bnd |notrack |repz (?=ret))+")  # prefixes of jumps, calls and rets that do not change where these go
 ALSO = {"sal": "shl"}  # another name, for another encoding
@@ -70,11 +71,14 @@ class Image:
 
     def __init__(self, path):
         self.path = path
-        with open(path, "rb"):  # where that fails, pefile raises a mere Exception
+        with open(cli.regular(path), "rb"):  # where that fails, pefile raises a mere Exception
             pass
-        pe = pefile.PE(path, fast_load=True)
+        try:
+            pe = pefile.PE(path, fast_load=True)
+        except pefile.PEFormatError as error:
+            raise ValueError(f"{path} is no driver, program or DLL for Windows: {error.value}") from None
         if pe.FILE_HEADER.Machine != pefile.MACHINE_TYPE["IMAGE_FILE_MACHINE_AMD64"]:
-            raise pefile.PEFormatError("not an x64 program")
+            raise ValueError(f"{path} is not for x64")
         self.path, self.base, self.entry = str(path), pe.OPTIONAL_HEADER.ImageBase, pe.OPTIONAL_HEADER.AddressOfEntryPoint
         self.data = bytes(pe.get_memory_mapped_image())
         self.directory = pe.OPTIONAL_HEADER.DATA_DIRECTORY

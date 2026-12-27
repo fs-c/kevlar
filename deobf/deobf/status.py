@@ -59,12 +59,15 @@ def main(argv=None):
                         + "\n".join(f"  {basis:9} they go where they do {what}" for basis, what in folder.RESTS_ON.items()))
     parser.add_argument("directory", nargs="?", type=Path, metavar="DIR", help=f"what go wrote to, for one program (all in {folder.OUT})")
     args = parser.parse_args(argv)
-    try:
-        found = {path: summary for path in ([args.directory] if args.directory else sorted(folder.OUT.glob("*/"))) if (summary := folder.summary_of(path))}
-    except (OSError, ValueError) as error:
-        print(error, file=sys.stderr)
-        return cli.BAD_INPUT
-    if not found:
+    found, failed = {}, False
+    for path in [args.directory] if args.directory else sorted(folder.OUT.glob("*/")):
+        try:
+            if summary := folder.summary_of(path):
+                found[path] = summary
+        except (OSError, ValueError) as error:
+            print(error, file=sys.stderr)
+            failed = True
+    if not found and not failed:
         print(f"there is no {folder.SUMMARY} in {args.directory or f'the directories of {folder.OUT}'}, as `deobf go` writes it", file=sys.stderr)
         return cli.BAD_INPUT
     now = time.time()
@@ -73,4 +76,4 @@ def main(argv=None):
         print("\n".join(table(TITLES, (row(rva, record, now) for rva, record in summary["functions"].items()), RIGHT)))
         if lines := [line for rva, record in summary["functions"].items() for line in lacking(rva, record)]:
             print("", *lines, sep="\n")
-    return cli.DONE
+    return cli.BAD_INPUT if failed else cli.DONE

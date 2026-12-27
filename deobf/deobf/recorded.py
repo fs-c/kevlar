@@ -18,6 +18,8 @@ import struct
 import sys
 from pathlib import Path
 
+from . import cli
+
 PREFIXES = {*range(0x40, 0x50), 0x66, 0x67, 0xF2, 0xF3, 0x2E, 0x36, 0x3E, 0x26, 0x64, 0x65}
 STATE = 1 + 8 + 16 * 8 + 8 + 16 * 16  # kind, rip, registers, rflags, xmm
 REGISTERS = ("rax", "rbx", "rcx", "rdx", "rsi", "rdi", "rbp", "rsp", *(f"r{n}" for n in range(8, 16)))  # as they are in it
@@ -88,7 +90,7 @@ def kind_of(code):
 
 def header(path):
     """(the Place where a recording began, whether it only has jumps), or None for a file of an older KEVLAR."""
-    with open(path, "rb") as file:
+    with open(cli.regular(path), "rb") as file:
         data = file.read(HEADER.size)
     if data[:8] != MAGIC:
         if data and data[:1] != b"S":
@@ -131,12 +133,12 @@ def places(run):
     """Every Place that a run tells of: of its drivers, and of the programs that it recorded."""
     found = [there[0] for path in sorted(run.glob("record-*.bin")) if (there := header(path))]
     try:
-        drivers = json.loads((run / "summary.json").read_text(encoding="utf-8")).get("drivers", [])
+        drivers = json.loads(cli.regular(run / "summary.json").read_text(encoding="utf-8")).get("drivers", [])
     except (OSError, ValueError):  # a run that was killed has none
         drivers = []
     found += [Place(None, Path(d["path"]).name, int(d["base"], 16), int(d["size"], 16), d["sha256"]) for d in drivers if "sha256" in d]
     if not found and (log := run / "kevlar.log").exists():
-        with open(log, encoding="utf-8", errors="replace") as file:
+        with open(cli.regular(log), encoding="utf-8", errors="replace") as file:
             for line in file:
                 if match := MAPPED.match(line):
                     found.append(Place(None, "a driver", *(int(n, 16) for n in match.groups()), None))

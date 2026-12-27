@@ -25,6 +25,7 @@ import json
 import os
 from pathlib import Path
 
+from . import cli
 from .jumps import sha256, write
 
 OUT, SUMMARY, RECORD = Path("deobf-out"), "summary.json", "record.conf"
@@ -43,14 +44,23 @@ class Unfit(ValueError):
 def summary_of(path):
     """What summary.json of a directory has, or None if there is none."""
     try:
-        text = (path / SUMMARY).read_text(encoding="utf-8")
+        text = cli.regular(path / SUMMARY).read_text(encoding="utf-8")
     except FileNotFoundError:
         return None
-    with contextlib.suppress(ValueError):
+    with contextlib.suppress(AttributeError, KeyError, TypeError, ValueError):
         found = json.loads(text)
-        if isinstance(found, dict) and isinstance(found.get("functions"), dict) and isinstance(found.get("made"), dict) and isinstance(found["made"].get("program"), dict):
+        if all(isinstance(found["made"]["program"][key], str) for key in ("name", "sha256")) and all(int(rva, 16) >= 0 and is_whole(one) for rva, one in found["functions"].items()):
             return found
-    raise Unfit(f"{path / SUMMARY} is not from deobf go")
+    raise Unfit(f"{path / SUMMARY} is not what deobf go writes, or not all of it. Delete it, or let --out name another directory: go goes on from the other files that are there")
+
+
+def is_whole(record):
+    """Whether what a summary.json has of a function has all that is made use of here, in status and in survey. Raises, too, where it has not."""
+    kinds = {"state": str, "asked": str, "why": list, "next": list, "blocks": int, "open": dict, "rests_on": dict, "ended_at": int, "process": int}
+    checks = record.get("checks") or {}
+    counted = [(one, {"compared", "differ"}) for one in checks.get("runs", {}).values()] + [(one, {"compared", "differ", "blocks", "ran"}) for one in [checks.get("text")] if one]
+    return ("state" in record and ("blocks" not in record or {"open", "rests_on"} <= record.keys()) and all(isinstance(record[key], kind) for key, kind in kinds.items() if key in record)
+            and all(isinstance(one[key], int) for one, keys in counted for key in keys))
 
 
 def program_of(image):

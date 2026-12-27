@@ -64,7 +64,7 @@ def observe(run, jumps, program=None):
     base, end = place.base, place.base + place.size
     if not (run / "events.jsonl").exists():
         raise ValueError(f"{run} has neither recordings of {place.name} nor events.jsonl with what probes logged")
-    with open(run / "events.jsonl", encoding="utf-8") as file:
+    with open(cli.regular(run / "events.jsonl"), encoding="utf-8") as file:
         for line in file:
             if '"probe"' not in line:
                 continue
@@ -82,7 +82,7 @@ def observe(run, jumps, program=None):
 
 def read_trace(path):
     """What `deobf trace` wrote, as observe() gives it. A side is where the jump went."""
-    data = json.loads(path.read_text(encoding="utf-8"))
+    data = json.loads(cli.regular(path).read_text(encoding="utf-8"))
     if data.get("kind") != "deobf trace":
         raise ValueError(f"{path} is not from deobf trace")
     number = lambda where: int(where, 16) if where.startswith("0x") else where

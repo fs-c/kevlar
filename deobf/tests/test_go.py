@@ -344,9 +344,44 @@ def test_status_says_what_there_is(program, capsys):
     assert lines[3] == ["0x5", "complete", "3", "1", "3 read", "100 runs, 0 differ", "2 h"] and lines[4][:2] == ["0x6", "killed"] and lines[5][:2] == ["0x7", "running"]
     assert [" ".join(line) for line in lines[7:]] == ["", "0x6 killed: its process is no more", " next: the same command goes on from here",
                                                       "0x8 incomplete: one is missing; so is another", " next: more time; a run"]
-    path.write_text("[]", encoding="utf-8")
-    for where in out, p.directory:
-        assert entry.main(["status", str(where)]) == cli.BAD_INPUT and folder.SUMMARY in capsys.readouterr().err
+    assert entry.main(["status", str(p.directory)]) == cli.BAD_INPUT and folder.SUMMARY in capsys.readouterr().err
+
+
+def test_a_summary_that_is_not_whole(program, monkeypatch, capsys):
+    """That gave a traceback. A device ended only when there was no memory left."""
+    p = program(function("f", CLOSED))
+    monkeypatch.chdir(p.directory)
+    assert entry.main(["go", "program.dll", hex(p.symbols["f"])]) == cli.DONE
+    path, other = folder.OUT / "program.dll" / folder.SUMMARY, folder.OUT / "other"
+    other.mkdir()
+    whole = path.read_text(encoding="utf-8")
+    (other / folder.SUMMARY).write_text(whole, encoding="utf-8")
+    rva, one = next(iter(json.loads(whole)["functions"].items()))
+    without = lambda key: json.dumps({**json.loads(whole), "functions": {rva: {k: v for k, v in one.items() if k != key}}})
+    for text in "", "[]", whole[:-40], without("state"), without("open"), re.sub(r'"compared": \d+', '"compared": null', whole), whole.replace(f'"{rva}": ', '"g": '), whole.replace('"sha256"', '"sha"'), None:
+        path.unlink()
+        path.write_text(text, encoding="utf-8") if text is not None else path.symlink_to("/dev/zero")
+        for command in ["status"], ["survey", "program.dll"], ["go", "program.dll", rva]:
+            capsys.readouterr()
+            assert entry.main(command) == cli.BAD_INPUT, (command, text)
+            said = capsys.readouterr()
+            assert str(path) in said.err and ("is no regular file" if text is None else "Delete it, or let --out name another directory") in said.err and "Traceback" not in said.err
+            assert command != ["status"] or f"{other}, of program.dll\n" in said.out  # the others are printed
+    path.unlink()
+    assert entry.main(["go", "program.dll", rva]) == cli.DONE and "goes on from there" in capsys.readouterr().out
+
+
+def test_what_is_no_program_is_named(program, monkeypatch, tmp_path, capsys):
+    """'DOS Header magic not found.' did not say of what."""
+    p, path = program(function("f", CLOSED)), tmp_path / "some.txt"
+    for data, why in (b"some text", "is no driver, program or DLL for Windows: "), (p.path.read_bytes().replace(b"PE\0\0\x64\x86", b"PE\0\0\x4c\x01"), "is not for x64"), (None, "is no regular file"):
+        path.unlink(missing_ok=True)
+        path.write_bytes(data) if data else path.symlink_to("/dev/zero")
+        for command in ["go", str(path), "0x1000"], ["survey", str(path)], ["resolve", str(path), "0x1000"]:
+            assert entry.main(command) == cli.BAD_INPUT and f"{path} {why}" in capsys.readouterr().err, command
+    link = tmp_path / "jumps.json"
+    link.symlink_to("/dev/zero")
+    assert entry.main(["points", str(p.path), str(link)]) == cli.BAD_INPUT and f"{link} is no regular file" in capsys.readouterr().err
 
 
 def test_several_functions_at_a_time(program, capsys):

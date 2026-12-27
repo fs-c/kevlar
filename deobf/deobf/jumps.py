@@ -51,6 +51,8 @@ import os
 import sys
 from pathlib import Path
 
+from . import cli
+
 VERSION = 3  # 3: rsp is an offset from a stack variable, Facts have pointers
 DONE = ("proven", "settled", "call", "import", "pointer")
 BASES = ("proven", "lifted", "presumed", "read", "tried", "ran")  # see above
@@ -229,7 +231,7 @@ class JumpsFile:
     def load(cls, path, program=None, among=None):
         """program: the Image of the program that it has to be of, if that is known. among: a directory
         of files that somebody made at once, of which only one gets a warning."""
-        with open(path, encoding="utf-8") as file:
+        with open(cli.regular(path), encoding="utf-8") as file:
             try:
                 data = json.load(file)
             except ValueError as error:

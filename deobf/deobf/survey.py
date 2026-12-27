@@ -101,7 +101,7 @@ def coverage(run, image):
     if not (run / "summary.json").exists():
         raise ValueError(f"{run} is no output directory of KEVLAR")
     bases = {place.base for place in recorded.places_of(run, image.path)}
-    found = (json.loads(path.read_text(encoding="utf-8")) for path in sorted(run.glob("coverage*.json")))
+    found = (json.loads(cli.regular(path).read_text(encoding="utf-8")) for path in sorted(run.glob("coverage*.json")))
     return next((one for one in found if int(one["base"], 16) in bases), None)
 
 

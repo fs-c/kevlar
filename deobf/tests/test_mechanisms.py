@@ -605,7 +605,7 @@ def test_32_bit_file_is_refused(tmp_path):
     (tmp_path / "f.s").write_text(".globl _f\n_f: ret\n", encoding="utf-8")
     subprocess.run(["clang", "--target=i686-pc-windows-msvc", "-c", tmp_path / "f.s", "-o", tmp_path / "f.obj"], check=True)
     subprocess.run(["lld-link", "/nologo", "/dll", "/noentry", "/safeseh:no", f"/out:{tmp_path / 'f.dll'}", tmp_path / "f.obj"], check=True)
-    with pytest.raises(pefile.PEFormatError):
+    with pytest.raises(ValueError, match="f.dll is not for x64"):
         Image(str(tmp_path / "f.dll"))
 
 

@@ -82,6 +82,13 @@ def limited(kind):
     return limit
 
 
+def regular(path):
+    """The path of a file that somebody else wrote, to be read whole: a device can be without an end, as /dev/zero is, and a pipe makes one wait for ever."""
+    if Path(path).exists() and not Path(path).is_file() and not Path(path).is_dir():  # which open() says
+        raise ValueError(f"{path} is no regular file")
+    return path
+
+
 def output(text):
     """A file to write, checked before the work of hours that it is for."""
     path = Path(text)
