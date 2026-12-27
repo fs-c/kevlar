@@ -1,8 +1,10 @@
 """What ir.py says of a line of LLVM IR, as LLVM and the steps of read write them."""
 
+import random
+
 import pytest
 
-from deobf import ir
+from deobf import ir, plugin
 
 LINES = {
     "add nuw nsw i64 %a, -1": dict(op="add", type="i64", args=("%a", "-1"), flags=("nuw", "nsw"), bits=64, wide=64, sizes=(64, 64)),
@@ -53,6 +55,37 @@ def test_a_line_without_an_instruction(line):
 ])
 def test_what_an_instruction_computes(text, given, wanted):
     assert ir.function(ir.instruction(text))(*given) == wanted
+
+
+def test_operations_compute_what_llvm_folds_them_to():
+    """Of each kind, of all widths, and at the edges: LLVM puts the number in the place of one of constants."""
+    rng, widths, texts, wanted = random.Random(1), (1, 8, 16, 32, 64, 128), [], []
+
+    def constant(n):
+        edges = 0, 1, 2 ** (n - 1) - 1, 2 ** (n - 1), 2**n - 1, n - 1, n
+        return rng.choice(edges) % 2**n if rng.random() < 0.5 else rng.getrandbits(n) >> rng.choice((0, 0, n // 2))
+
+    for _ in range(3000):
+        op, n = rng.choice(sorted(ir.KNOWN)), rng.choice(widths)
+        less, more = sorted(rng.sample(widths, 2))
+        n, to = (more, less) if op == "trunc" else (less, more) if op in ir.CASTS else (n, n)
+        given = [constant(n) for _ in range(1 if op in ir.CASTS else 3 if op in ("fshl", "fshr") else 2)]
+        if op in ("shl", "lshr", "ashr"):  # by more there is no result
+            given[1] %= n
+        a, *others = (str(v - 2**n if v >> n - 1 else v) for v in given)
+        if op == "select":
+            texts.append(f"select i1 {rng.choice(('true', 'false'))}, i{n} {a}, i{n} {others[0]}")
+            given.insert(0, " true," in texts[-1])
+        elif op in ir.VALUES:
+            texts.append(f"call i{n} @llvm.{op}.i{n}({', '.join(f'i{n} {v}' for v in (a, *others))})")
+        else:
+            how = rng.choice(("eq", "ne", *(sign + than for sign in "us" for than in ("lt", "le", "gt", "ge"))))
+            texts.append(f"{op} {how + ' ' if op == 'icmp' else ''}i{n} {a}" + (f" to i{to}" if op in ir.CASTS else f", {others[0]}"))
+        wanted.append(ir.function(ir.instruction(texts[-1]))(*given))
+    types = [ir.instruction(text).type for text in texts]
+    out = plugin.opt(["-passes=instcombine"], "".join(f"define {t} @f{k}() {{\n  %v = {text}\n  ret {t} %v\n}}\n" for k, (t, text) in enumerate(zip(types, texts))))
+    folded = [ir.number(e.args[0], e.bits) for e in map(ir.parse, out.splitlines()) if e.op == "ret"]
+    assert len(folded) == len(texts) and not [(text, one, other) for text, one, other in zip(texts, wanted, folded) if one != other]
 
 
 def test_what_only_a_solver_can_say_has_no_expression():
