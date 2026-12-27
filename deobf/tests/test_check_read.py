@@ -539,6 +539,20 @@ def test_what_is_in_a_local_that_a_call_gets(program, monkeypatch):
     assert "1 bytes behind argument 1 of call 1" in checked(p, "f")[1][0]
 
 
+def test_a_store_that_is_too_wide_where_nothing_but_zeros_is(program, monkeypatch):
+    """What it writes too much is there already, as globals start as they are in the file."""
+    p, was = program(function("f", "mov byte ptr [rip + g], 5\n ret") + "\n.data\ng: .quad 0\n.text"), read.read
+    assert checked(p, "f") == ({"same": 30}, [])
+
+    def wrong(*args, **more):
+        reader, ir, presumed = was(*args, **more)
+        assert (changed := ir.replace("store i8 5,", "store i64 5,")) != ir, ir
+        return reader, changed, presumed
+
+    monkeypatch.setattr(read, "read", wrong)
+    assert "7 bytes of memory are written, first at" in checked(p, "f")[1][0]
+
+
 @pytest.mark.parametrize("only", [check_read.TEXT, check_read.IR, None])
 def test_what_a_callee_before_got_is_changed_by_a_later_one(program, monkeypatch, only):
     """The first keeps the address. What the function stores there then was taken to be still there after the second."""

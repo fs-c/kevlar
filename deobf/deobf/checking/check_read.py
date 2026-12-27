@@ -754,6 +754,8 @@ def differences(image, names, want, got, results, state, bits=64, unsure=None):
         bad = sorted(a for a in written if memory(want, a) != memory(got, a) and not (a - a % 8 in want.written and points_to_frames(want, got, a - a % 8, frame, local)))
         if bad:
             out.append(f"{len(bad)} bytes of memory, first at {bad[0]:#x}")
+        elif more := sorted(written - want.written):  # with what was there before: another run has something else there
+            out.append(f"{len(more)} bytes of memory are written, first at {more[0]:#x}, that the function leaves as they are")
     return out
 
 
