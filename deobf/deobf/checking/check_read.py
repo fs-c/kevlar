@@ -84,6 +84,7 @@ TRAPS = {"__debugbreak": "int3", "__fastfail": "int", **{f"x86_{name}": name for
 QUIET = ("touches_locals", "goes_elsewhere_too", "x86_df", *(f"x86_{name}" for name in trace.SKIPPED))  # nothing to see in a run
 HELPERS = tuple(f"x86_{name}" for name in segment.HELPERS)  # instructions with made-up results, which check_lift.RUNTIME gives
 FILLS = ("memcpy", "memmove", "memset")
+UNSET = re.compile(r"call void @llvm\.memcpy\.p0\.p0\.i64\((ptr [^,]+), ptr [^,]*@uninitialized, (i64 [^,]+), i1 false\)")  # as locals.py and read.py have it, of a local
 LOOPS = {"strlen": 1, "wcslen": 2}  # {what LLVM makes of a loop: the bytes of a character}
 RUNTIME = """
 @uninitialized = constant [{} x i8] c"{}"
@@ -555,6 +556,8 @@ def build(ir, entry, directory):
     """({"segments", "symbols"} of the compiled IR, [(name, how many arguments, bits of the result)] of
     the functions that it calls, by the number that is in their address)."""
     called, lines, ir = {}, [], locals.with_arguments(ir, f"sub_{entry:x}") if "@arguments" in ir else ir
+    ir, unset = UNSET.subn(rf"call void @{compiled.UNSET}(\1, \2)", ir)
+    ir += f"\ndeclare void @{compiled.UNSET}(ptr, i64)\n" * bool(unset)
     declared = {name.strip('"') for name in re.findall(r'^declare .*?@("[^"]+"|[\w.$-]+)\(', ir, re.M)}
     helpers = {name for name in declared if name in HELPERS}
     outside = {name for name in declared if not name.startswith("llvm.") and name not in helpers}
@@ -687,6 +690,8 @@ class Written:
             width = LOOPS[name.split(".")[1]]
             while any(self.memory.read(uc, given[0] + width * value + n) for n in range(width)):
                 value += 1
+        elif name == compiled.UNSET:
+            uc.mem_write(given[0], bytes([compiled.UNWRITTEN]) * given[1])
         elif name.startswith("x86_read_"):
             value = SPECIAL[name[9:]][0]
         elif name not in QUIET:

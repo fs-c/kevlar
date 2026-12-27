@@ -302,6 +302,16 @@ def test_what_nothing_wrote_in_a_local(program, monkeypatch, change):
     assert not bad and ends["same"] > 10 if not change else len(bad) == ends["differ"] > 10 and all("text: 1 bytes behind argument 1 of call 1" in line for line in bad)
 
 
+def test_a_local_is_filled_at_once(program, monkeypatch):
+    """Where it was done byte by byte, Unicorn called two hooks for each: a check of this took 20 times as long, and a run had fewer steps left."""
+    body = "sub rsp, 0x88\n and ecx, 3\n mov [rsp + 0x20], rdx\n mov [rsp + rcx*8 + 0x20], r8\n mov rax, [rsp + 0x28]\n add rsp, 0x88\n ret"
+    real, runs = check_read.together, []
+    monkeypatch.setattr(check_read, "together", lambda want, got, entry: runs.append(got) or real(want, got, entry))
+    ends, bad = checked(program(function("f", body)), "f", 10)
+    assert ends == {"same": 10} and not bad and len(runs) == 20
+    assert max(8 * trace.STEPS - got.steps for got in runs) < 50
+
+
 def test_a_result_of_one_byte(program):
     """The heading says that the rest is left over. The text was compared with all of it."""
     p = program(function("f", "mov rax, rcx\n mov al, dl\n ret"))

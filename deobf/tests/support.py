@@ -13,6 +13,7 @@ import pefile
 from unicorn import UC_HOOK_CODE, UcError
 from unicorn import x86_const as ux
 
+from deobf.checking import compiled
 from deobf.lifting import lift
 from deobf.program.image import Image
 from deobf.program.jumps import JumpsFile
@@ -239,7 +240,11 @@ COPIES = """define ptr @memcpy(ptr %to, ptr %from, i64 %n) noinline {{
 define ptr @memset(ptr %to, i32 %with, i64 %n) noinline {{
   call void asm sideeffect "rep stosb", "{{di}},{{ax}},{{cx}},~{{memory}},~{{dirflag}}"(ptr %to, i32 %with, i64 %n)
   ret ptr %to
-}}""".format()
+}}
+define void @{}(ptr %to, i64 %n) {{
+  call ptr @memset(ptr %to, i32 {}, i64 %n)
+  ret void
+}}""".format(compiled.UNSET, compiled.UNWRITTEN)
 
 
 def compile_read(irs, directory, entry, result):

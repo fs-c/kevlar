@@ -8,6 +8,7 @@ from ..program import named
 from ..reading import kinds, locals, show, typed
 
 UNWRITTEN = 0xA5  # each byte of what nothing wrote, in the function's own frame and in what read wrote
+UNSET = "unset_local"  # fills a local with that: check_read.py does it, as Unicorn would call its hooks for each byte
 HEAD = """typedef unsigned char u8; typedef unsigned short u16; typedef unsigned int u32; typedef unsigned long u64; typedef unsigned __int128 u128;
 typedef signed char s8; typedef short s16; typedef int s32; typedef long s64; typedef __int128 s128;
 typedef s32 NTSTATUS; typedef u64 HANDLE; typedef u8 BOOLEAN;
@@ -29,7 +30,7 @@ static rdtscp x86_rdtscp(void) { return (rdtscp){0x1122334455667788, 0xABCDEF01}
 static vmread x86_vmread(u64 f) { return (vmread){f * 7 + 1, f % 3}; }
 void __debugbreak(void); void __fastfail(u32) __attribute__((noreturn)); void jump_unresolved(u64, u64); void goes_elsewhere_too(u64);
 void no_code(u64) __attribute__((noreturn)); void lift_failed(void *, u64);
-""".replace("UNWRITTEN", f"{UNWRITTEN:x}" * 8 + "ul")
+""".replace("UNWRITTEN", f"{UNWRITTEN:x}" * 8 + "ul") + f"void {UNSET}(void *, u64);\n"
 # What LLVM has a function for, for numbers x and y of N bits in a type T that has MOST for the greatest of them, and an S with a sign.
 LEFT, RIGHT = "x << k | (k ? {} >> N - k : 0)", "{} >> k | (k ? x << N - k : 0)"
 BY = "u64 k = ((u64)((u128)n >> 32) * (0x100000000 % N) + (u32)n) % N"  # n % N, without the function that LLVM has for this with 128 bits
@@ -120,7 +121,7 @@ def source(text, entry, base, gives=None, names=None, code=()):
     names: {rva: name}, of pointers and, if in `code`, of functions."""
     head, _, body = text.partition("\n{\n")
     if m := re.match(r"(?:    [^=(]+;\n)+(?=\n)", body):  # its locals, and what else is not set where it is declared
-        body = m[0] + "".join(f"    __builtin_memset(&{name}, {UNWRITTEN:#x}, sizeof {name});\n" for name in re.findall(r"(\w+)(?:\[\w+\])?;$", m[0], re.M)) + body[m.end() :]
+        body = m[0] + "".join(f"    {UNSET}(&{name}, sizeof {name});\n" for name in re.findall(r"(\w+)(?:\[\w+\])?;$", m[0], re.M)) + body[m.end() :]
     signature = head.splitlines()[-1]
     result = signature.split(" ")[0]
     declared = {m[2]: (m[1].strip(), bool(m[3]), int(m[4], 16)) for m in re.finditer(r"^(\S.*?)(\w+)(\[\])?;  // 0x([0-9a-f]+)", head, re.M)}
