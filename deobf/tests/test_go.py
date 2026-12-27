@@ -323,13 +323,16 @@ def test_status_says_what_there_is(program, capsys):
     path = out / folder.SUMMARY
     data = json.loads(path.read_text(encoding="utf-8"))
     one, = data["functions"].values()
-    data["functions"] |= {"0x5": {**one, "ended_at": one["ended_at"] - 2 * 3600 * 10**9, "open": {"0x7": "why"}, "rests_on": {"read": 3}}, "0x6": {"state": "running", "asked": "0x6", "process": 1 << 22}}
+    data["functions"] |= {"0x5": {**one, "ended_at": one["ended_at"] - 2 * 3600 * 10**9, "open": {"0x7": "why"}, "rests_on": {"read": 3}}, "0x6": {"state": "running", "asked": "0x6", "process": 1 << 22, "why": ["before"]},
+                          "0x7": {"state": "running", "asked": "0x7", "process": os.getpid()}, "0x8": {**one, "state": "incomplete", "why": ["one is missing", "so is another"], "next": ["more time", "a run"]}}
     path.write_text(json.dumps(data), encoding="utf-8")
     capsys.readouterr()
     assert entry.main(["status", str(out)]) == cli.DONE
     lines = [re.split(r"  +", line) for line in capsys.readouterr().out.splitlines()]
     assert lines[1] == list(status.TITLES) and lines[2][:2] == [hex(p.symbols["f"]), "complete"]
-    assert lines[3] == ["0x5", "complete", "3", "1", "3 read", "100 runs, 0 differ", "2 h"] and lines[4][:2] == ["0x6", "killed"]
+    assert lines[3] == ["0x5", "complete", "3", "1", "3 read", "100 runs, 0 differ", "2 h"] and lines[4][:2] == ["0x6", "killed"] and lines[5][:2] == ["0x7", "running"]
+    assert [" ".join(line) for line in lines[7:]] == ["", "0x6 killed: its process is no more", " next: the same command goes on from here",
+                                                      "0x8 incomplete: one is missing; so is another", " next: more time; a run"]
     path.write_text("[]", encoding="utf-8")
     for where in out, p.directory:
         assert entry.main(["status", str(where)]) == cli.BAD_INPUT and folder.SUMMARY in capsys.readouterr().err

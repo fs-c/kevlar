@@ -3,7 +3,7 @@
 From a program to its functions in C:
   survey       list the functions, those first that are worth reading first, and which a protector changed
   go           write functions as C, and check them: takes the steps below, as long as they find more
-  status       what go has written: a table
+  status       what go has written: a table, and what is missing
 
 The steps that go takes, for a closer look at a function, in their order:
   resolve      find where computed jumps and calls go, and what decides them

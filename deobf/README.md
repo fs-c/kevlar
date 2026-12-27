@@ -61,7 +61,7 @@ With `--run DIR`, it knows from a run of KEVLAR what Windows calls, such as disp
 `go` writes the function as C-like code, and compares runs of that with runs of the code. It takes the
 [steps below](#the-steps) by turns until they find nothing more, and prints a line on each. At the end it says whether
 the function is complete or what is missing, what it took for granted, and what can be done for more. `status` prints
-that later, as a table.
+that later: a table of all functions, and below it what is missing in those that are not complete.
 
 - **It ends** after 10 minutes for each function, or what `--budget` says, if the steps are not through by then. That
   time is by the clock on the wall, so it gets less far on a busy machine. After that, or after Ctrl-C, it still

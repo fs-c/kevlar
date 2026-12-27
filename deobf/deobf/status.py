@@ -1,4 +1,4 @@
-"""Prints what go has written of the functions of a program: summary.json in its directory, as a table.
+"""Prints what go has written of the functions of a program, from summary.json in its directory: a table, and what those lack that are not complete.
 
 Usage: python -m deobf status [DIR]
 
@@ -44,6 +44,16 @@ def table(titles, rows, right=()):
     return ["  ".join(cell.rjust(width) if title in right else cell.ljust(width) for cell, width, title in zip(cells, widths, titles)).rstrip() for cells in rows]
 
 
+def lacking(rva, record):
+    """The lines on a function that is not complete: what is missing, and what can be done for more."""
+    state = folder.state_of(record)
+    if state in ("complete", folder.RUNNING):
+        return []
+    # What was killed left the lines of the call before it, if any.
+    why, more = (["its process is no more"], ["the same command goes on from here"]) if state == "killed" else (record.get("why", []), record.get("next", []))
+    return [f"{rva} {state}: {'; '.join(why)}", *[f"  next: {'; '.join(more)}"] * bool(more)]
+
+
 def main(argv=None):
     parser = cli.parser("status", __doc__, f"The columns are those of {folder.SUMMARY}. \"taken for granted\" has how many jumps and branches are not proven, by what they rest on:\n"
                         + "\n".join(f"  {basis:9} they go where they do {what}" for basis, what in folder.RESTS_ON.items()))
@@ -61,4 +71,6 @@ def main(argv=None):
     for number, (path, summary) in enumerate(found.items()):
         print("\n" * bool(number) + f"{path}, of {summary['made']['program']['name']}")
         print("\n".join(table(TITLES, (row(rva, record, now) for rva, record in summary["functions"].items()), RIGHT)))
+        if lines := [line for rva, record in summary["functions"].items() for line in lacking(rva, record)]:
+            print("", *lines, sep="\n")
     return cli.DONE
