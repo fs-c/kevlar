@@ -1204,6 +1204,67 @@ def test_what_is_stored_for_nobody(program, before):
     assert "0x1234567" not in text and "= rcx" not in text, text
 
 
+def test_a_request_that_the_driver_below_fills_in(program):
+    """The function gives its KEVENT and IO_STATUS_BLOCK to what makes the request, and another call changes them. What the
+    function stored there before was taken to be still there."""
+    f = """push rbx
+ push rdi
+ push rsi
+ sub rsp, 0x80
+ mov rbx, rcx
+ mov rsi, rdx
+ lea rcx, [rsp + 0x50]
+ xor edx, edx
+ xor r8d, r8d
+ call [rip + setup]
+ lea rax, [rsp + 0x70]
+ mov [rsp + 0x40], rax
+ lea rax, [rsp + 0x50]
+ mov [rsp + 0x38], rax
+ mov byte ptr [rsp + 0x30], 0
+ mov dword ptr [rsp + 0x28], 0
+ mov qword ptr [rsp + 0x20], 0
+ xor r9d, r9d
+ xor r8d, r8d
+ mov rdx, rbx
+ mov ecx, 0x2d1080
+ call [rip + build]
+ mov [rsp + 0x78], rsi
+ mov rcx, rbx
+ mov rdx, rax
+ call [rip + send]
+ mov edi, eax
+ cmp eax, 0x103
+ jne 1f
+ lea rcx, [rsp + 0x50]
+ xor edx, edx
+ xor r8d, r8d
+ xor r9d, r9d
+ mov qword ptr [rsp + 0x20], 0
+ call [rip + wait]
+ mov edi, [rsp + 0x70]
+1: mov rax, [rsp + 0x78]
+ mov [rbx + 0x10], rax
+ mov eax, edi
+ add rsp, 0x80
+ pop rsi
+ pop rdi
+ pop rbx
+ ret"""
+    p = program(function("f", f) + "\n.data\nsetup: .quad 0\nbuild: .quad 0\nsend: .quad 0\nwait: .quad 0\n")
+    text = p.shown("f", {"setup": "KeInitializeEvent", "build": "IoBuildDeviceIoControlRequest", "send": "IofCallDriver", "wait": "KeWaitForSingleObject"})
+    assert "FALSE, local_48, local_28);" in text and "*(u64 *)&local_28[8] = rdx;" in text and "*(u64 *)(rcx + 0x10) = *(u64 *)&local_28[8];" in text, text
+    assert "return *(u32 *)local_28;" in text, text
+
+
+@pytest.mark.parametrize("name, kept", [("other", True), ("IoAllocateMdl", True), ("IofCallDriver", False), ("RtlGetVersion", False)])
+def test_what_later_calls_may_change(program, name, kept):
+    """Of functions that are not known, any may keep an address that it gets."""
+    f = f"push rbx\n sub rsp, 0x60\n mov rbx, rdx\n lea rcx, [rsp + 0x20]\n call [rip + first]\n mov [rsp + 0x30], rbx\n call [rip + second]\n mov rax, [rsp + 0x30]\n add rsp, 0x60\n pop rbx\n ret"
+    text = program(function("f", f) + "\n.data\nfirst: .quad 0\nsecond: .quad 0\n").shown("f", {"first": name, "second": "KeGetCurrentIrql"})
+    assert ("return *(u64 *)&local_48[0x10];" in text and "= rdx;" in text) == kept and ("return rdx;" in text) != kept, text
+
+
 def test_what_was_popped_can_be_used_again(program):
     p = program(function("f", "push rcx\n pop rdx\n mov rax, [rsp - 8]\n sub rsp, 0x28\n add rsp, 0x28\n ret"))
     assert "return rcx;" in p.shown("f")

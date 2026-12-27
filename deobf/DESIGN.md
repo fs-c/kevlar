@@ -226,6 +226,9 @@ The heading of the output lists what was presumed in this function. It does not 
   or at its cookie. It goes on from there if the function uses what follows as makes sense only for something that a
   callee has: it reads a constant again after the call, or stores what it never reads (`locals.asked`). Too early an
   end loses code, and `check-read` says where there may be one.
+- Once a callee was given a local, any later call may read and change it: drivers have a request made with an
+  `IO_STATUS_BLOCK`, which the call of another driver fills in. Only of functions in `kernel.h` is it known that they
+  keep no address, but for those marked there with `__drv_aliasesMem`.
 - A function that restores registers which no compiler would restore is a piece of the protector. It returns the
   registers that it does not restore: the first as its result, others as `set_REG(...)`.
 

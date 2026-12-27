@@ -10,7 +10,7 @@ import pytest
 from support import function
 
 from deobf.checking import check_read
-from deobf.program import recorded, structs
+from deobf.program import prototypes, recorded, structs
 from deobf.reading import feedback, locals, pieces, read, show
 from deobf.resolving import analysis
 from deobf.running import trace
@@ -338,6 +338,21 @@ def test_what_is_in_a_local_that_a_call_gets(program, monkeypatch):
     assert "1 bytes behind argument 1 of call 1" in checked(p, "f")[1][0]
 
 
+def test_what_a_callee_before_got_is_changed_by_a_later_one(program, monkeypatch):
+    """The first keeps the address. What the function stores there then was taken to be still there after the second."""
+    callee = "sub rsp, 0x28\n call [rip + slot]\n add rsp, 0x28\n ret"
+    p = program(function("f", "push rbx\n sub rsp, 0x60\n mov rbx, rdx\n lea rcx, [rsp + 0x20]\n call first\n mov [rsp + 0x30], rbx\n call second\n mov rax, [rsp + 0x30]\n add rsp, 0x60\n pop rbx\n ret")
+                + function("first", callee) + function("second", callee) + ".data\nslot: .quad 0x7ff812345678\n")
+    p.resolve("f")
+    assert checked(p, "f") == ({"same": 30}, [])
+    with monkeypatch.context() as before:
+        before.setattr(prototypes, "keeps", lambda *_: False)
+        wrong = read.read(p.image, p.file("f"), p.symbols["f"], {})
+    monkeypatch.setattr(read, "read", lambda *_, **__: wrong)
+    bad = checked(p, "f")[1]
+    assert any("may have kept the address of, at call 2" in line for line in bad) and any("rax is" in line for line in bad), bad
+
+
 def with_struct(ask):
     """A function that gives a struct to a callee, and then another one behind it. In between, it asks for what is at 0x30 in the first."""
     callee = "sub rsp, 0x28\n call [rip + slot]\n add rsp, 0x28\n ret"
@@ -411,6 +426,7 @@ def test_what_only_callees_have_a_use_for(program, monkeypatch, body, said):
     found = check("now")
     assert found.ends["same"] == 30 and not found.unsure, found
     monkeypatch.setattr(locals, "asked", lambda *_: frozenset())
+    monkeypatch.setattr(prototypes, "keeps", lambda *_: False)
     found = check("before")
     assert len(found.unsure) == 1 and said in found.unsure[0] and found.why, found
 

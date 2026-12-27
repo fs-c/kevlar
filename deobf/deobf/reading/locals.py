@@ -17,7 +17,8 @@ The arguments on the stack are in @arguments, which starts with the place for th
 places for the first four in a function that goes through them all (relative()), as one with a
 variable number of arguments does; in others they are in %frame, room for what the function likes.
 Other addresses (from memory, from calls) are taken to be elsewhere, and a callee to touch no
-more of the frame than the buffers it is given.
+more of the frame than the buffers that it is given, or that a callee before it was given, which may
+have kept the address (prototypes.keeps()).
 """
 
 import collections
@@ -415,6 +416,12 @@ def escaped(ir):
     return {FRAME - int(at, 16) for at in re.findall(r"@escapes\(ptr %local_([0-9a-f]+)\)", ir)}
 
 
+def passed(p, home, callee, number):
+    """The argument that gives a callee a pointer into home. Where the callee may keep it, any later one may read and change what
+    is there, but that is only said of a buffer: all that split() did not make one yet is in one alloca."""
+    return f"ptr {p}" if home not in STACK and prototypes.keeps(callee, number) else f"ptr captures(none) {p}"
+
+
 def known(ir, name, facts, buffers=(), watch=(), pointed=()):
     """The IR with the addresses of facts in the frame, each with a check for verdicts(), and with buffers.
     Those to watch get one too: LLVM may put another in place of one, and its name is gone."""
@@ -442,7 +449,7 @@ def known(ir, name, facts, buffers=(), watch=(), pointed=()):
                 if facts.get(key) is not None and part.startswith("i64 "):
                     p = f"{was}.{number}"
                     out += [f"  {p} = getelementptr i8, ptr @ram, {part}", f"  call void @same_address(ptr {p}, i64 {numbers[key]})", f"  {p}.f = getelementptr i8, {place(facts[key])}"]
-                    given[number] = f"ptr captures(none) {p}.f"
+                    given[number] = passed(f"{p}.f", homes.home(facts[key], -FRAME)[0], e.how, number)
             line = head.replace(" tail call ", " call ") + ", ".join(given) + tail
         out.append(line)
     return before + CHECK + "\n" + "\n".join(with_stack(out)) + "\n" + after
@@ -698,7 +705,7 @@ def to_frame(ir, name, rsp, doubts=None):
                     doubts.of_frame(key, None if found[0] else found[1])
                     pointer, (home, at) = f"%arg{tag}.{len(out)}.{number}", addresses.home(found[1], -FRAME, found[0])
                     out.append(f"  {pointer} = getelementptr i8, ptr {added(home, found[0], pointer, out)}, i64 {at}")
-                    given[number] = f"ptr captures(none) {pointer}"
+                    given[number] = passed(pointer, home, e.how, number)
                     changed += 1
                 elif t == "i64" and not is_number(a):
                     doubts.elsewhere(key)
@@ -956,13 +963,13 @@ def split(ir, name, rsp, last=True, saved=(), used=()):
                     least[offset] = max(least.get(offset, 0), behind if behind <= MOST_BEHIND else 0)
                 (filled if e.how in COPIES else whole).add(offset)
             elif base == "%frame" and terms:
-                varying.append({at for at in addresses.may_be(terms, offset) if 0 <= at < FRAME + ABOVE})
-    for places in filter(None, varying):  # one local has all that a callee may get; with an index, only where it has to be told from others
-        if len(places) > 1 or places & {at + FRAME for calls, *_ in used for at in calls}:
+                varying.append(({at for at in addresses.may_be(terms, offset) if 0 <= at < FRAME + ABOVE}, prototypes.keeps(e.how, number)))
+    for places, stays in varying:  # one local has all that a callee may get; with an index, only where it matters later, or has to be told from others
+        if len(places) > 1 or places and stays or places & {at + FRAME for calls, *_ in used for at in calls}:
             given.update(dict.fromkeys(places - given.keys(), 0))
             unsure |= places
             least[min(places)] = max(least.get(min(places), 0), max(places) - min(places) + 1)
-    whole_addresses = Addresses(lines, rsp)
+    varied, whole_addresses = set().union(*(places for places, _ in varying)), Addresses(lines, rsp)
     addressed = pointed_to(lines, rsp, [(start, start + size) for start, size in given.items()])
     pointed = {at for at in addressed if not any(start <= at < start + max(size, 1) for start, size in given.items())
                and not any(start < at < end for _, start, end in addresses.buffers)}
@@ -974,7 +981,7 @@ def split(ir, name, rsp, last=True, saved=(), used=()):
         calls, first, end = {at + FRAME for at in calls} & given.keys(), first + FRAME, end + FRAME
         if any(at <= first and end <= at + given[at] for at in calls):
             continue
-        least.update({at: max(least.get(at, 0), end - at) for at in calls.intersection(set().union(*varying)) if at <= first})
+        least.update({at: max(least.get(at, 0), end - at) for at in calls & varied if at <= first})
         # A part of the nearest of those that may be longer, which more likely starts before it.
         near = lambda of: [at for at in of if not any(min(at, first) < s <= max(at, first) for s in saved) and (at <= first or placed)]
         if found := near(calls & unsure) or near(unsure) or near(calls):
@@ -1010,8 +1017,13 @@ def split(ir, name, rsp, last=True, saved=(), used=()):
     for line in lines:
         if "@escapes(" in line and last:
             continue
-        if last and " call i64 (...) " in line:  # LLVM knows by itself what a callee may keep then
-            line = re.sub(r"captures\(none\) (%[\w.$-]+)", lambda m: m[1] if any(start <= addresses.pointer(m[1])[2] < end for start, end in free) else m[0], line)
+        if " call i64 (...) " in line:
+            e, (head, args, tail) = parse(line), split_call(line)
+            for number, p in enumerate(e.args):  # LLVM knows by itself what a callee may keep of those in kept
+                offset = addresses.pointer(p)[2] if e.types[number] == "ptr" else 0
+                if any(start <= offset < end for start, end in free if last) or any(start <= offset < end for start, end in buffers) and prototypes.keeps(e.how, number):
+                    args[number] = args[number].replace("captures(none) ", "")
+            line = head + ", ".join(args) + tail
         if any(line.startswith(f"  {v} = alloca") or "@uninitialized" in line and f" {v}," in line for v in inside):
             continue
         if "@touches_locals(" in line:

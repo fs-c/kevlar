@@ -225,10 +225,10 @@ same program, options and code of deobf, so there is no need to clear it. `deobf
   operand in memory, such as `vmread [rax], rcx`. They say where.
 - `points` takes no number beyond its range for one that code compares with. `likely` covers the usual exceptions
   only.
-- `check-read` does not run callees: in some runs they write made-up values to the locals that they get, and never to
-  other memory. With `--printed`, a function that reads what nothing wrote can differ with no mistake behind it. Nor
-  does it check the tests of hashes that `read` takes to fail: with made-up values they do. It says which functions it
-  cannot compile or run.
+- `check-read` does not run callees: in some runs they write made-up values to the locals that they or calls before
+  them get, and never to other memory. With `--printed`, a function that reads what nothing wrote can differ with no
+  mistake behind it. Nor does it check the tests of hashes that `read` takes to fail: with made-up values they do. It
+  says which functions it cannot compile or run.
 
 How it works, and why, is in [DESIGN.md](DESIGN.md); how to test a change, in
 [CONTRIBUTING.md](../CONTRIBUTING.md#deobf).

@@ -41,7 +41,7 @@ class Slots:
                 self.what[local][n] = "read" if e.op == "load" else "write", at, at + size(e.type)
             elif e.variadic and at == 0 and e.args.count(p) == 1:
                 number, known = e.args.index(p), prototypes.KNOWN.get(e.how)
-                if known and number < len(known.parameters) and known.parameters[number].out and prototypes.BEHIND.get((e.how, number)) == self.size[local]:
+                if known and number < len(known.parameters) and known.parameters[number].out and not known.parameters[number].kept and prototypes.BEHIND.get((e.how, number)) == self.size[local]:
                     self.what[local][n] = "fill" if known.returns == "NTSTATUS" else "set", 0, self.size[local]
                 else:
                     self.odd.add(local)

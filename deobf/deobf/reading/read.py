@@ -647,7 +647,7 @@ def consistent(start, name, callees=None, image=None, sampled=None, saved=(), us
         # With the buffers that calls get apart from what else is on the stack, more of that is known after a call.
         lines = locals.split_function(ir, name)[1]
         ir, apart = locals.split(ir, name, RSP, last=False, saved=saved, used=used | locals.asked(lines, locals.Addresses(lines, RSP), own))
-        pointed |= locals.pointed_to(locals.split_function(ir, name)[1], RSP) | locals.escaped(ir)
+        before, pointed = pointed, pointed | locals.pointed_to(locals.split_function(ir, name)[1], RSP) | locals.escaped(ir)
         if apart:
             ir = settle(plugin.optimize(ir, outline=False), name, presumed, (), doubts, callees, image, sampled)
         found, buffers = buffers, [(first, next((at for at in saved if first < at < last), last)) for first, last in locals.joined([*buffers, *locals.buffers_of(ir, name)])]
@@ -656,7 +656,7 @@ def consistent(start, name, callees=None, image=None, sampled=None, saved=(), us
         fixed = {key: wrong[key] if key in wrong and key not in corrected else None if key in wrong else offset for key, offset in facts.items()}
         fixed = {key: offset for key, offset in fixed.items() if key not in wrong or key in corrected or offset is not None}
         corrected |= set(wrong)
-        if not doubts.late and fixed == facts and found == buffers:
+        if not doubts.late and fixed == facts and found == buffers and before == pointed:
             break
         facts = {**fixed, **doubts.late}
     return ir, presumed, doubts
@@ -924,7 +924,7 @@ def assumptions(entry, reader, ir, presumed):
     if junk.RESULT in presumed:
         out.append(("the result is one byte, and what is above it is what a register is left with", []))
     if "call i64 (...) @" in ir:
-        out.append(("callees follow the calling convention, and touch no locals but those that they are given", []))
+        out.append(("callees follow the calling convention, and touch no locals but those that they, or calls before them, are given", []))
     if reader.large:
         out.append((f"{len(reader.large)} large pieces of the protector, shown as calls, read only the registers and touch only the locals that they are given, as far as runs show the latter", [
             f"sub_{rva:x}: {len(p.blocks)} blocks, changes {', '.join(p.changes) or 'nothing'}"

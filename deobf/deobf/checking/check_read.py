@@ -261,14 +261,14 @@ def fills(run, name, given):
 
 
 def together(want, got, entry):
-    """Runs both, one call after the other, with callees that write the same to the locals that both give them, as far as these go in
-    what read wrote. Gives how what calls get there differs."""
-    first, then, out = want.by_calls(entry), got.by_calls(), []
+    """Runs both, one call after the other, with callees that write the same to the locals that both give them, or gave to one
+    before that may have kept the address, as far as these go in what read wrote. Gives how what calls get there differs."""
+    first, then, out, kept = want.by_calls(entry), got.by_calls(), [], {}  # kept: {a local: (where it is in both, bytes, the call)}
     while next(first, None) and next(then, None):
         number, (name, given), frame = len(want.calls), got.calls[-1], want.frame
         given = given[2:] if name == "call_pointer" else given
         frame.call(name, want.resume[1] + 8 * max(len(given), 4))
-        rng = want.world.chance(number, "writes")
+        rng, gets = want.world.chance(number, "writes"), set()
         for n, (at, real) in enumerate(zip(given, want.calls[-1][2])):
             frame.known = frame.known or real in frame.own
             if name in FILLS or real not in frame.own or not STACK <= at < STACK + 0x100000:
@@ -279,16 +279,29 @@ def together(want, got, entry):
                 if not size:
                     frame.watch(n + 1, real, end)
             most = min(end - place, size or rng.choice((0x20, 0x80, FILLED)))  # what is far behind may be another variable, which a run does not go on without
-            for behind in range(0, most, 8) if rng.random() < want.world.writes else ():
-                if rng.random() < 0.5:
-                    data = (trace.pointer(rng) if rng.random() < 0.3 else trace.number(rng)).to_bytes(8, "little")[: most - behind]
-                    for run, to in (want, real), (got, at):
-                        put(run, dict(enumerate(data, to + behind)))
+            if rng.random() < want.world.writes:
+                write(rng, (want, real), (got, at), most)
+            gets.add((start, end))
+            if prototypes.keeps(name, n) and most > 0:
+                kept[start, end] = real, at, most, f"{number}, {name}"
+        for real, at, most, by in [place for local, place in kept.items() if local not in gets and name not in FILLS]:
+            out += in_local(want, got, real, at, range(most), f"what call {by}, may have kept the address of, at call {number}, {name}")
+            if rng.random() < want.world.writes / 2:
+                write(rng, (want, real), (got, at), most)
     collections.deque(first, 0)
     if want.end in ("returned", "left", UNKNOWN):
         collections.deque(then, 0)
         want.frame.end()
     return out
+
+
+def write(rng, first, second, size):
+    """Writes the same made-up values to both, each (the run, the address), as a callee does."""
+    for behind in range(0, size, 8):
+        if rng.random() < 0.5:
+            data = (trace.pointer(rng) if rng.random() < 0.3 else trace.number(rng)).to_bytes(8, "little")[: size - behind]
+            for run, to in first, second:
+                put(run, dict(enumerate(data, to + behind)))
 
 
 def in_local(want, got, real, at, behind, what):

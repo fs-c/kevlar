@@ -1,6 +1,7 @@
 // The functions of the kernel that drivers call, as documented or known: prototypes.py reads them for
 // how many arguments they take, of which types, and what to name what goes in and comes out.
-// _Out_ is before what they only fill in. A line each, and no typedefs but those of structs.py.
+// _Out_ is before what they only fill in, and __drv_aliasesMem before an address that is of use to later calls:
+// it is kept, or put into something else that the function gets. A line each, and no typedefs but those of structs.py.
 
 VOID *FltGetRoutineAddress(CHAR *RoutineName);
 VOID *MmGetSystemRoutineAddress(UNICODE_STRING *SystemRoutineName);
@@ -22,8 +23,8 @@ VOID *memcpy(VOID *Destination, VOID *Source, SIZE_T Size);
 VOID *memmove(VOID *Destination, VOID *Source, SIZE_T Size);
 VOID __security_check_cookie(ULONG_PTR Cookie);
 
-VOID RtlInitAnsiString(_Out_ STRING *DestinationString, CHAR *SourceString);
-VOID RtlInitUnicodeString(_Out_ UNICODE_STRING *DestinationString, WCHAR *SourceString);
+VOID RtlInitAnsiString(_Out_ STRING *DestinationString, __drv_aliasesMem CHAR *SourceString);
+VOID RtlInitUnicodeString(_Out_ UNICODE_STRING *DestinationString, __drv_aliasesMem WCHAR *SourceString);
 NTSTATUS RtlAnsiStringToUnicodeString(UNICODE_STRING *DestinationString, STRING *SourceString, BOOLEAN AllocateDestinationString);
 NTSTATUS RtlUnicodeStringToAnsiString(STRING *DestinationString, UNICODE_STRING *SourceString, BOOLEAN AllocateDestinationString);
 VOID RtlFreeUnicodeString(UNICODE_STRING *UnicodeString);
@@ -40,10 +41,10 @@ VOID KeInitializeMutex(_Out_ KMUTANT *Mutex, ULONG Level);
 LONG KeReleaseMutex(KMUTANT *Mutex, BOOLEAN Wait);
 NTSTATUS KeWaitForSingleObject(VOID *Object, ULONG WaitReason, KPROCESSOR_MODE WaitMode, BOOLEAN Alertable, LARGE_INTEGER *Timeout);
 NTSTATUS KeDelayExecutionThread(KPROCESSOR_MODE WaitMode, BOOLEAN Alertable, LARGE_INTEGER *Interval);
-VOID KeStackAttachProcess(EPROCESS *Process, _Out_ KAPC_STATE *ApcState);
+VOID KeStackAttachProcess(EPROCESS *Process, _Out_ __drv_aliasesMem KAPC_STATE *ApcState);
 VOID KeUnstackDetachProcess(KAPC_STATE *ApcState);
-VOID KeInitializeApc(_Out_ KAPC *Apc, KTHREAD *Thread, ULONG Environment, VOID *KernelRoutine, VOID *RundownRoutine, VOID *NormalRoutine, KPROCESSOR_MODE ApcMode, VOID *NormalContext);
-BOOLEAN KeInsertQueueApc(KAPC *Apc, VOID *SystemArgument1, VOID *SystemArgument2, LONG Increment);
+VOID KeInitializeApc(_Out_ KAPC *Apc, KTHREAD *Thread, ULONG Environment, VOID *KernelRoutine, VOID *RundownRoutine, VOID *NormalRoutine, KPROCESSOR_MODE ApcMode, __drv_aliasesMem VOID *NormalContext);
+BOOLEAN KeInsertQueueApc(__drv_aliasesMem KAPC *Apc, __drv_aliasesMem VOID *SystemArgument1, __drv_aliasesMem VOID *SystemArgument2, LONG Increment);
 BOOLEAN KeRemoveQueueApc(KAPC *Apc);
 
 VOID *ExAllocatePoolWithTag(ULONG PoolType, SIZE_T NumberOfBytes, ULONG Tag);
@@ -52,9 +53,9 @@ VOID ExFreePoolWithTag(VOID *Pool, ULONG Tag);
 VOID ProbeForRead(VOID *Address, SIZE_T Length, ULONG Alignment);
 VOID ProbeForWrite(VOID *Address, SIZE_T Length, ULONG Alignment);
 VOID ExfUnblockPushLock(VOID *PushLock, VOID *WaitBlock);
-BOOLEAN ExEnumHandleTable(VOID *HandleTable, VOID *EnumHandleProcedure, VOID *EnumParameter, _Out_ HANDLE *Handle);
+BOOLEAN ExEnumHandleTable(VOID *HandleTable, VOID *EnumHandleProcedure, __drv_aliasesMem VOID *EnumParameter, _Out_ HANDLE *Handle);
 
-NTSTATUS PsCreateSystemThread(_Out_ HANDLE *ThreadHandle, ACCESS_MASK DesiredAccess, OBJECT_ATTRIBUTES *ObjectAttributes, HANDLE ProcessHandle, _Out_ CLIENT_ID *ClientId, VOID *StartRoutine, VOID *StartContext);
+NTSTATUS PsCreateSystemThread(_Out_ HANDLE *ThreadHandle, ACCESS_MASK DesiredAccess, OBJECT_ATTRIBUTES *ObjectAttributes, HANDLE ProcessHandle, _Out_ CLIENT_ID *ClientId, VOID *StartRoutine, __drv_aliasesMem VOID *StartContext);
 NTSTATUS PsTerminateSystemThread(NTSTATUS ExitStatus);
 NTSTATUS PsSetCreateProcessNotifyRoutineEx(VOID *NotifyRoutine, BOOLEAN Remove);
 NTSTATUS PsSetCreateThreadNotifyRoutine(VOID *NotifyRoutine);
@@ -89,8 +90,11 @@ EPROCESS *IoGetCurrentProcess(void);
 IRP *IoGetTopLevelIrp(void);
 EPROCESS *IoThreadToProcess(ETHREAD *Thread);
 NTSTATUS IoQueryFileDosDeviceName(FILE_OBJECT *FileObject, _Out_ VOID **ObjectNameInformation);
-MDL *IoAllocateMdl(VOID *VirtualAddress, ULONG Length, BOOLEAN SecondaryBuffer, BOOLEAN ChargeQuota, IRP *Irp);
+MDL *IoAllocateMdl(__drv_aliasesMem VOID *VirtualAddress, ULONG Length, BOOLEAN SecondaryBuffer, BOOLEAN ChargeQuota, IRP *Irp);
 VOID IoFreeMdl(MDL *Mdl);
+IRP *IoBuildDeviceIoControlRequest(ULONG IoControlCode, DEVICE_OBJECT *DeviceObject, __drv_aliasesMem VOID *InputBuffer, ULONG InputBufferLength, __drv_aliasesMem VOID *OutputBuffer, ULONG OutputBufferLength, BOOLEAN InternalDeviceIoControl, __drv_aliasesMem KEVENT *Event, _Out_ __drv_aliasesMem IO_STATUS_BLOCK *IoStatusBlock);
+IRP *IoBuildSynchronousFsdRequest(ULONG MajorFunction, DEVICE_OBJECT *DeviceObject, __drv_aliasesMem VOID *Buffer, ULONG Length, LARGE_INTEGER *StartingOffset, __drv_aliasesMem KEVENT *Event, _Out_ __drv_aliasesMem IO_STATUS_BLOCK *IoStatusBlock);
+NTSTATUS IofCallDriver(DEVICE_OBJECT *DeviceObject, IRP *Irp);
 
 NTSTATUS ObReferenceObjectByHandle(HANDLE Handle, ACCESS_MASK DesiredAccess, OBJECT_TYPE *ObjectType, KPROCESSOR_MODE AccessMode, _Out_ VOID **Object, _Out_ OBJECT_HANDLE_INFORMATION *HandleInformation);
 NTSTATUS ObReferenceObjectByName(UNICODE_STRING *ObjectName, ULONG Attributes, VOID *AccessState, ACCESS_MASK DesiredAccess, OBJECT_TYPE *ObjectType, KPROCESSOR_MODE AccessMode, VOID *ParseContext, _Out_ VOID **Object);
@@ -118,9 +122,9 @@ NTSTATUS ZwClose(HANDLE Handle);
 NTSTATUS ZwOpenFile(_Out_ HANDLE *FileHandle, ACCESS_MASK DesiredAccess, OBJECT_ATTRIBUTES *ObjectAttributes, _Out_ IO_STATUS_BLOCK *IoStatusBlock, ULONG ShareAccess, ULONG OpenOptions);
 NTSTATUS ZwCreateFile(_Out_ HANDLE *FileHandle, ACCESS_MASK DesiredAccess, OBJECT_ATTRIBUTES *ObjectAttributes, _Out_ IO_STATUS_BLOCK *IoStatusBlock, LARGE_INTEGER *AllocationSize, ULONG FileAttributes, ULONG ShareAccess, ULONG CreateDisposition, ULONG CreateOptions, VOID *EaBuffer, ULONG EaLength);
 NTSTATUS ZwQueryInformationFile(HANDLE FileHandle, _Out_ IO_STATUS_BLOCK *IoStatusBlock, VOID *FileInformation, ULONG Length, ULONG FileInformationClass);
-NTSTATUS ZwReadFile(HANDLE FileHandle, HANDLE Event, VOID *ApcRoutine, VOID *ApcContext, _Out_ IO_STATUS_BLOCK *IoStatusBlock, VOID *Buffer, ULONG Length, LARGE_INTEGER *ByteOffset, ULONG *Key);
-NTSTATUS ZwWriteFile(HANDLE FileHandle, HANDLE Event, VOID *ApcRoutine, VOID *ApcContext, _Out_ IO_STATUS_BLOCK *IoStatusBlock, VOID *Buffer, ULONG Length, LARGE_INTEGER *ByteOffset, ULONG *Key);
-NTSTATUS ZwDeviceIoControlFile(HANDLE FileHandle, HANDLE Event, VOID *ApcRoutine, VOID *ApcContext, _Out_ IO_STATUS_BLOCK *IoStatusBlock, ULONG IoControlCode, VOID *InputBuffer, ULONG InputBufferLength, VOID *OutputBuffer, ULONG OutputBufferLength);
+NTSTATUS ZwReadFile(HANDLE FileHandle, HANDLE Event, VOID *ApcRoutine, __drv_aliasesMem VOID *ApcContext, _Out_ __drv_aliasesMem IO_STATUS_BLOCK *IoStatusBlock, __drv_aliasesMem VOID *Buffer, ULONG Length, LARGE_INTEGER *ByteOffset, ULONG *Key);
+NTSTATUS ZwWriteFile(HANDLE FileHandle, HANDLE Event, VOID *ApcRoutine, __drv_aliasesMem VOID *ApcContext, _Out_ __drv_aliasesMem IO_STATUS_BLOCK *IoStatusBlock, __drv_aliasesMem VOID *Buffer, ULONG Length, LARGE_INTEGER *ByteOffset, ULONG *Key);
+NTSTATUS ZwDeviceIoControlFile(HANDLE FileHandle, HANDLE Event, VOID *ApcRoutine, __drv_aliasesMem VOID *ApcContext, _Out_ __drv_aliasesMem IO_STATUS_BLOCK *IoStatusBlock, ULONG IoControlCode, __drv_aliasesMem VOID *InputBuffer, ULONG InputBufferLength, __drv_aliasesMem VOID *OutputBuffer, ULONG OutputBufferLength);
 NTSTATUS ZwOpenKey(_Out_ HANDLE *KeyHandle, ACCESS_MASK DesiredAccess, OBJECT_ATTRIBUTES *ObjectAttributes);
 NTSTATUS ZwQueryValueKey(HANDLE KeyHandle, UNICODE_STRING *ValueName, ULONG KeyValueInformationClass, VOID *KeyValueInformation, ULONG Length, _Out_ ULONG *ResultLength);
 NTSTATUS ZwOpenProcess(_Out_ HANDLE *ProcessHandle, ACCESS_MASK DesiredAccess, OBJECT_ATTRIBUTES *ObjectAttributes, CLIENT_ID *ClientId);
@@ -144,6 +148,6 @@ VOID FltUnregisterFilter(VOID *Filter);
 NTSTATUS FltStartFiltering(VOID *Filter);
 NTSTATUS FltGetFileNameInformation(VOID *CallbackData, ULONG NameOptions, _Out_ VOID **FileNameInformation);
 VOID FltReleaseFileNameInformation(VOID *FileNameInformation);
-NTSTATUS FltReadFile(VOID *Instance, FILE_OBJECT *FileObject, LARGE_INTEGER *ByteOffset, ULONG Length, VOID *Buffer, ULONG Flags, _Out_ ULONG *BytesRead, VOID *CallbackRoutine, VOID *CallbackContext);
+NTSTATUS FltReadFile(VOID *Instance, FILE_OBJECT *FileObject, LARGE_INTEGER *ByteOffset, ULONG Length, __drv_aliasesMem VOID *Buffer, ULONG Flags, _Out_ ULONG *BytesRead, VOID *CallbackRoutine, __drv_aliasesMem VOID *CallbackContext);
 NTSTATUS FltQueryInformationFile(VOID *Instance, FILE_OBJECT *FileObject, VOID *FileInformation, ULONG Length, ULONG FileInformationClass, _Out_ ULONG *LengthReturned);
 EPROCESS *FltGetRequestorProcess(VOID *CallbackData);
