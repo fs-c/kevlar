@@ -278,7 +278,8 @@ out:
     ({"of": "81"}, lambda x, y: y | 81),
     ({"put": "add i64 %y, %one"}, None),
     ({"of": "%y"}, None),  # not the same x in each round
-], ids=["whole", "from", "before", "bits", "early", "when", "xor", "clear", "or by xor", "number", "add", "itself"])
+    ({"of": "%rcx, %bit\n  %is = icmp eq i64 %y, 987654321012\n  %some = select i1 %is, i64 0, i64 %one\n  %rest = and i64 %y", "put": "or i64 %y, %some"}, None),
+], ids=["whole", "from", "before", "bits", "early", "when", "xor", "clear", "or by xor", "number", "add", "itself", "but for one value"])
 def test_copy_bit_by_bit(change, wanted):
     parts = {"start": 1, "of": "%rcx", "put": "or i64 %y, %one", "ends": "%next, 0", "result": "put"} | change
     ir, changed = adders.copies(COPY.format(**parts), "sub_1000")

@@ -630,8 +630,11 @@ class Expressions:
                     key.append((text, *((names.index(w) if w in names else -1) for w in phis), *(self.width_of(w) for w in self.order(v)[1])))
         if (key := tuple(key)) not in BITS:
             found = self.bits_of(root, n, phis, ways)
-            BITS[key] = found and (phis.index(found[0]), *found[1:])
-        return BITS[key] and (phis[BITS[key][0]], *BITS[key][1:])
+            BITS[key] = found and (phis.index(found[0]), *found[1:], root in self.tried)
+        if not BITS[key]:
+            return None
+        self.tried |= {root} if BITS[key][-1] else set()
+        return phis[BITS[key][0]], *BITS[key][1:-1]
 
     def bits_of(self, root, n, phis, ways):
         """bits_by_ways(), for all the ways that there are: what is taken for each."""
@@ -651,8 +654,17 @@ class Expressions:
                 changes |= result ^ first
                 differs |= result ^ first ^ values[v] ^ start[v]
             if changes and not changes & differs:  # each bit is always the same, or goes with that of the phi
-                return v, changes, (first ^ start[v] & changes) & ones
+                flip = (first ^ start[v] & changes) & ones
+                return (v, changes, flip) if all(self.gives(root, bits_line(root, v, n, changes, flip, "ways"), taken) for taken in ways) else None
         return None
+
+    def gives(self, v, lines, taken=None, limits=None):
+        """Whether lines, the last of which gives v anew, compute the same, as far as the solver finds out: what is only tried is kept in
+        `tried`. taken: as for assume(); limits: as for refuted.replaced()."""
+        with self.assume(taken) if taken else contextlib.nullcontext():
+            other = refuted.replaced(self, v, lines, STACK, limits)
+        self.tried |= {v} if other == refuted.UNKNOWN else set()
+        return other in (None, refuted.UNKNOWN)
 
     def sum_by_ways(self, root):
         """sum(), of what is the same sum whichever way some phis of it come from."""
@@ -735,8 +747,8 @@ class Expressions:
         return next((("umin" if pick is min else "umax", inputs[0], k) for k in numbers[1:-1] for pick in (min, max) if fits(pick, k)), None)
 
 
-BITS = {}  # {shape of an expression, for each way that its phis come from: what bits_of() found, with the number of the phi}
-MASKS = {}  # {(shape of an expression, ...): the lines that masks() has for it, with numbers for its values}
+BITS = {}  # {shape of an expression, for each way that its phis come from: what bits_of() found, with the number of the phi, and whether that was only tried}
+MASKS = {}  # {(shape of an expression, ...): (the lines that masks() has for it, with numbers for its values, whether that was only tried)}
 SUMS = {}  # {shape of an expression: the sum that it is, of the numbers of its values, and whether that was only tried, or None}
 
 
@@ -797,13 +809,15 @@ def simplify(ir, name, sampled=None):
         if v not in found and (result := expressions.sum_by_turns(v) or expressions.sum_by_ways(v)) and len(result[1]) + 1 < expressions.size(v):
             found[v] = result
             del SUMS[shape]  # which does not say where the variables start
-        if v not in found and not v.startswith(("%chain.", "%equal.")) and (how := expressions.limited(v)):
+        if v not in found and not v.startswith(("%chain.", "%equal.")) and (how := expressions.limited(v)) and expressions.gives(v, [limit_line(v, how, expressions.width_of(v))]):
             limits[v] = how
             del SUMS[shape]
     found = {v: how for v, how in found.items() if v.startswith(("%chain.", "%equal.")) or not expressions.written(v, *how)}
     for v in found.keys() & expressions.tried:
         said = f"{len(found[v][1])} values" if found[v][1] else f"nothing but {found[v][0]}"
         note(sampled, "sums", where.get(v) or where[v.replace("%equal.", "%")], f"a sum of {said} in place of {expressions.size(v)} operations")
+    for v in limits.keys() & expressions.tried:
+        note(sampled, "sums", where[v], f"u{limits[v][0][1:]} in place of {expressions.size(v)} operations")
     out = []
     for line in lines:
         name = parse(line).name
@@ -833,12 +847,23 @@ def simplify(ir, name, sampled=None):
                 last = p
             line = f"  {name} = add i{n} {last}, 0" if name in found else f"  {name} = icmp {parse(line).how} i64 {last}, 0"
         elif name in limits:
-            (which, v, k), n = limits[name], expressions.width_of(name)
-            line = f"  {name} = call i{n} @llvm.{which}.i{n}(i{n} {v}, i{n} {to_signed(k, n)})"
+            which, n = limits[name][0], expressions.width_of(name)
+            line = limit_line(name, limits[name], n)
             if not re.search(rf"^declare i{n} @llvm\.{which}\.i{n}\(", before + after, re.M):
                 after += f"\ndeclare i{n} @llvm.{which}.i{n}(i{n}, i{n})\n"
         out.append(line)
     return before + "\n".join(out) + "\n" + after, len(found) + len(limits)
+
+
+def limit_line(name, how, n):
+    """The line for what limited() found."""
+    which, v, k = how
+    return f"  {name} = call i{n} @llvm.{which}.i{n}(i{n} {v}, i{n} {to_signed(k, n)})"
+
+
+def bits_line(name, of, n, bits, flip, tag):
+    """The lines of `of & bits ^ flip`."""
+    return [f"  %bits{tag}.0 = and i{n} {of}, {to_signed(bits, n)}", f"  {name} = xor i{n} %bits{tag}.0, {to_signed(flip, n)}"]
 
 
 SIZES = (8, 16, 32, 64)  # bits of what code computes with
@@ -915,39 +940,47 @@ def bitwise(expressions, x, n, inputs=()):
     return None
 
 
-UNDER = {}  # {(the shape of an expression, which value in it, what number it is): the number that it is then, or None}
+UNDER = {}  # {(the shape of an expression, which value in it, what number it is): (the number that it is then, or None, whether that was only tried)}
 
 
-def under(ir, name):
+def under(ir, name, sampled=None):
     """(the IR with numbers for what is a number where it is chosen, how many): `x == 0 ? f(x) : y`"""
     before, lines, after = split_function(ir, name)
     expressions, out, changed, tag = Expressions(lines), [], 0, next(SERIAL)
-    for line in lines:
+    for block, line in placed(lines):
         e = parse(line)
         test = expressions.definitions[e.args[0]] if e.op == "select" and e.bits else NOTHING
         fine = test.op == "icmp" and test.how in ("eq", "ne") and test.args[0].startswith("%") and is_number(test.args[1])
         arm, v = (e.args[1 if test.how == "eq" else 2], test.args[0]) if fine else ("", None)
+
+        def chosen(k):
+            a, b = (to_signed(k, e.bits), e.args[2]) if test.how == "eq" else (e.args[1], to_signed(k, e.bits))
+            return f"  {e.name} = select i1 {e.args[0]}, {e.type} {a}, {e.type} {b}"
+
         if arm.startswith("%") and arm != v and (order := expressions.order(arm))[0] and v in {*order[0], *order[1]} and expressions.sum(arm) is None:
             shape, names = expressions.shape(arm)
             if (key := (shape, names.index(v), test.args[1])) not in UNDER:
                 with expressions.assume({v: test.args[1]}, test.wide):
                     order = expressions.order(arm)
                     found = {expressions.value(order[0], arm, given) for given in telling(expressions, arm)}
-                UNDER[key] = found.pop() if len(found) == 1 else None
-            if UNDER[key] is not None:
-                known = str(to_signed(UNDER[key], e.bits))
-                a, b = (known, e.args[2]) if test.how == "eq" else (e.args[1], known)
-                line = f"  {e.name} = select i1 {e.args[0]}, {e.type} {a}, {e.type} {b}"
+                UNDER[key] = found.pop() if len(found) == 1 else None, False
+                if UNDER[key][0] is not None:
+                    given = expressions.gives(e.name, [chosen(UNDER[key][0])])
+                    UNDER[key] = UNDER[key][0] if given else None, e.name in expressions.tried
+            if UNDER[key][0] is not None:
+                if UNDER[key][1]:
+                    note(sampled, "sums", block, f"{UNDER[key][0]:#x} in place of {len(order[0])} operations")
+                line = chosen(UNDER[key][0])
                 changed += 1
         out.append(line)
     return before + "\n".join(out) + "\n" + after, changed
 
 
-def larger(ir, name):
+def larger(ir, name, sampled=None):
     """(the IR without umax(a, a | b), which is a | b, also of a part of each, how many)"""
     before, lines, after = split_function(ir, name)
     expressions, out, changed, rng = Expressions(lines), [], 0, random.Random(1)
-    for line in lines:
+    for block, line in placed(lines):
         e = parse(line)
         for v in dict.fromkeys(v for w in e.args for v in expressions.order(w)[0]) if e.op == "umax" else ():
             both = expressions.definitions[v]
@@ -956,8 +989,11 @@ def larger(ir, name):
                 continue
             given = [dict(zip(both.args, (rng.getrandbits(both.bits) & rng.getrandbits(both.bits) for _ in range(2)))) for _ in range(TRIALS)]
             pairs = [[expressions.value(operations, w, some) for w, (operations, _) in zip(e.args, orders)] for some in given]
-            if top := next((w for k, w in enumerate(e.args) if all(p | q == (p, q)[k] for p, q in pairs)), None):
+            top = next((w for k, w in enumerate(e.args) if all(p | q == (p, q)[k] for p, q in pairs)), None)
+            if top and expressions.gives(e.name, [f"  {e.name} = add {e.type} {top}, 0"]):
                 line = f"  {e.name} = add {e.type} {top}, 0"
+                if e.name in expressions.tried:
+                    note(sampled, "sums", block, f"one of two in place of {len(expressions.order(e.name)[0])} operations")
                 changed += 1
                 break
         out.append(line)
@@ -978,14 +1014,14 @@ def cuts(expressions, x, n):
                 yield cut
 
 
-def masks(ir, name):
+def masks(ir, name, sampled=None):
     """(the IR with `x & mask` or `(x & mask) ^ bits` in place of what does that part by part, how many):
-    of one value, where each bit of the result is for all values tried what the same bit of it says."""
+    of one value, where each bit of the result is for all values tried what the same bit of it says, and the solver finds no others."""
     before, lines, after = split_function(ir, name)
     expressions, out, changed, tag = Expressions(lines), [], 0, next(SERIAL)
     equal, expressions.homes = equal_in(lines), llvm.Blocks(lines).homes
     ends = {v for line in lines if parse(line).op not in ("add", "sub") for v in used(line)}  # that are not only terms of a sum
-    for line in lines:
+    for block, line in placed(lines):
         e = parse(line)
         v, n, plain = e.name, e.bits, e.op in ("or", "and", "xor", "shl", "add", "sub")
         out.append(line)
@@ -999,12 +1035,16 @@ def masks(ir, name):
             if not made and e.op in ("or", "add") and len(expressions.order(v)[0]) > LEAST_BITWISE:
                 made = next(filter(None, (mask(expressions, v, n, False, False, "NEW", cut) for cut in cuts(expressions, v, n))), None)
             numbers = {w: f"%<{k}>" for k, w in enumerate(names)}
-            MASKS[key] = made and [renamed(text, numbers) for text in made]
-        made = MASKS[key] and [re.sub(r"%<(\d+)>|(?<=%bits|%mask)NEW", lambda m: names[int(m[1])] if m[1] else new, text) for text in MASKS[key]]
+            made = made if made and expressions.gives(v, made) else None
+            MASKS[key] = made and [renamed(text, numbers) for text in made], v in expressions.tried
+        expressions.tried |= {v} if MASKS[key][1] else set()
+        made = MASKS[key][0] and [re.sub(r"%<(\d+)>|(?<=%bits|%mask)NEW", lambda m: names[int(m[1])] if m[1] else new, text) for text in MASKS[key][0]]
         if not made and plain and v in ends and len(expressions.order(v)[0]) >= LEAST_BITWISE and (found := expressions.bits_by_ways(v, equal)):
             of, bits, flip = found
-            made = [f"  %bits{new}.0 = and i{n} {of}, {to_signed(bits, n)}", f"  {v} = xor i{n} %bits{new}.0, {to_signed(flip, n)}"]
+            made = bits_line(v, of, n, bits, flip, new)
         if made:
+            if v in expressions.tried:
+                note(sampled, "sums", block, f"a mask in place of {len(expressions.order(v)[0])} operations")
             out[-1:] = made
             changed += 1
     return before + "\n".join(out) + "\n" + after, changed

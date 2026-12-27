@@ -72,7 +72,7 @@ def sums(ir, name):
     return before + "\n".join(out) + "\n" + after, changed
 
 
-def copies(ir, name):
+def copies(ir, name, sampled=None):
     """(the IR with values in place of the loops that copy them bit by bit, how many)"""
     before, lines, after = split_function(ir, name)
     expressions, blocks, tag, changed = Expressions(lines), Blocks(lines), next(SERIAL), 0
@@ -95,6 +95,8 @@ def copies(ir, name):
                 if y == bit or not (found := each_bit(expressions, others.get(block, ""), y, bit, inside, top)):
                     continue
                 how, x = found
+                if others[block] in expressions.tried:
+                    note(sampled, "loops", block, "a copy, bit by bit")
                 # What y was at the start is a phi of its own, for several ways into the loop.
                 was = f"%copy{tag}.{next(SERIAL)}"
                 lines[blocks.at[y]] += "\n" + merge(was, "i64", [(w if p != block else was, p) for w, p in definitions[y].ways])
@@ -150,8 +152,17 @@ def each_bit(expressions, value, y, bit, inside, top=2**63):
     results = [expressions.value(operations, value, row) for row in rows]
     for how, f in (("or", lambda a, b: a | b), ("clear", lambda a, b: a & ~b), ("xor", lambda a, b: a ^ b)):
         if all(result == f(row[y], row[x] & row[bit]) for row, result in zip(rows, results)):
-            return how, x if from_before else str(x if x < 2**63 else x - 2**64)
+            x = x if from_before else str(x if x < 2**63 else x - 2**64)
+            some = [f"  %each.0 = and i64 {bit}, {x}", *["  %each.1 = xor i64 %each.0, -1"] * (how == "clear")]
+            both = f"{'and' if how == 'clear' else how} i64 {y}, %each.{len(some) - 1}"
+            return (how, x) if expressions.gives(value, [*some, f"  {value} = {both}"], limits=lambda question: is_bit(question, bit, top)) else None
     return None
+
+
+def is_bit(question, v, top):
+    """Whether a value has one bit set, up to that of `top`, as a condition of a refuted.Question."""
+    ast, x = question.ast, question.nodes[v]
+    return ast.land([ast.equal(ast.bvand(x, ast.bvsub(x, ast.bv(1, 64))), ast.bv(0, 64)), ast.distinct(x, ast.bv(0, 64)), ast.bvule(x, ast.bv(top, 64))])
 
 
 def shuffled(ir, name):
@@ -381,7 +392,7 @@ def goes_through_all(expressions, edge, block, bit, start, top=2**63):
     return not goes_on[-1] and all(goes_on[:-1])
 
 
-def rounds(ir, name):
+def rounds(ir, name, sampled=None):
     """(the IR with `a ^ b` and `(a & b) << 1` in place of what is the same in a loop of one block, how many).
     How a round is written may be hidden as well, as in ((b + the number of its lowest bit) & b | a) - (a & b)."""
     before, lines, after = split_function(ir, name)
@@ -401,10 +412,15 @@ def rounds(ir, name):
             tried = [(sparse(rng), sparse(rng) & even) for _ in range(TRIED)]
             gives = lambda v, wanted: all(expressions.value(expressions.order(v, (a, b))[0], v, {a: p, b: q}) % 2**64 == wanted(p, q) for p, q in tried)
             if gives(carried, lambda p, q: (p & q) << 1 & ALL) and gives(x, lambda p, q: p ^ q):
-                lines[blocks.at[x]] = f"  {x} = xor i64 {a}, {b}"
+                both, limits = f"%round{next(SERIAL)}", None if even == ALL else lambda question, b=b: question.has(b, 0, 0)
+                without, twice = [f"  {x} = xor i64 {a}, {b}"], [f"  {both} = and i64 {a}, {b}", f"  {carried} = shl i64 {both}, 1"]
+                if not expressions.gives(x, without, limits=limits) or not expressions.gives(carried, twice, limits=limits):
+                    continue
+                if expressions.tried & {x, carried}:
+                    note(sampled, "loops", block, "a sum, carry by carry")
+                lines[blocks.at[x]] = without[0]
                 if definitions[carried].op != "shl":
-                    both = f"%round{next(SERIAL)}"
-                    lines[blocks.at[carried]] = f"  {both} = and i64 {a}, {b}\n  {carried} = shl i64 {both}, 1"
+                    lines[blocks.at[carried]] = "\n".join(twice)
                 changed += 1
                 break
     return before + "\n".join(lines) + "\n" + after, changed

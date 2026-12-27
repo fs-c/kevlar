@@ -671,8 +671,8 @@ def settle(ir, name, presumed, spare, doubts=None, callees=None, image=None, sam
     """The IR after the steps that make room for each other, until none changes it."""
     steps = (lambda ir: locals.to_frame(ir, name, RSP, doubts), lambda ir: locals.reloads(ir, name, RSP), lambda ir: parts.lanes(ir, name), lambda ir: parts.cut(ir, name), lambda ir: parts.joined(ir, name), lambda ir: parts.doubled(ir, name), lambda ir: parts.narrow(ir, name),
              lambda ir: sets.conditions(ir, name, sampled), lambda ir: junk.tests(ir, name, presumed, spare, sampled), lambda ir: tables.choices(ir, name),
-             lambda ir: calls.apart(ir, name, callees or {}), lambda ir: merged.phis(ir, name), lambda ir: merged.asked_again(ir, name), lambda ir: adders.rounds(ir, name), lambda ir: adders.sums(ir, name),
-             lambda ir: adders.copies(ir, name), lambda ir: adders.shuffled(ir, name), lambda ir: linear.simplify(ir, name, sampled), lambda ir: linear.masks(ir, name), lambda ir: linear.larger(ir, name), lambda ir: linear.under(ir, name), lambda ir: mixed.chosen(ir, name), lambda ir: mixed.sums(ir, name),
+             lambda ir: calls.apart(ir, name, callees or {}), lambda ir: merged.phis(ir, name), lambda ir: merged.asked_again(ir, name), lambda ir: adders.rounds(ir, name, sampled), lambda ir: adders.sums(ir, name),
+             lambda ir: adders.copies(ir, name, sampled), lambda ir: adders.shuffled(ir, name), lambda ir: linear.simplify(ir, name, sampled), lambda ir: linear.masks(ir, name, sampled), lambda ir: linear.larger(ir, name, sampled), lambda ir: linear.under(ir, name, sampled), lambda ir: mixed.chosen(ir, name, sampled), lambda ir: mixed.sums(ir, name, sampled),
              lambda ir: loops.formulas(ir, name, sampled), lambda ir: adders.ran(ir, name), lambda ir: adders.unused(ir, name, sampled), lambda ir: adders.counted(ir, name), *((lambda ir: constants.loads(ir, name, image),) if image else ()))
     seen, idle, settled = set(), set(), set()
     for _ in range(ROUNDS):
@@ -689,7 +689,7 @@ def settle(ir, name, presumed, spare, doubts=None, callees=None, image=None, sam
 
 def finish(ir, name, presumed, spare, sampled=None, saved=()):
     """The IR with local variables in place of the frame, and without what they leave of no use."""
-    steps = (lambda ir: locals.split(ir, name, RSP, saved=saved), lambda ir: constants.unrolled(ir, name), lambda ir: locals.unread(ir, name), lambda ir: lifetimes.apart(ir, name), lambda ir: merged.phis(ir, name), lambda ir: merged.asked_again(ir, name), lambda ir: linear.simplify(ir, name, sampled), lambda ir: linear.masks(ir, name), lambda ir: linear.under(ir, name), lambda ir: junk.tests(ir, name, presumed, spare, sampled),
+    steps = (lambda ir: locals.split(ir, name, RSP, saved=saved), lambda ir: constants.unrolled(ir, name), lambda ir: locals.unread(ir, name), lambda ir: lifetimes.apart(ir, name), lambda ir: merged.phis(ir, name), lambda ir: merged.asked_again(ir, name), lambda ir: linear.simplify(ir, name, sampled), lambda ir: linear.masks(ir, name, sampled), lambda ir: linear.under(ir, name, sampled), lambda ir: junk.tests(ir, name, presumed, spare, sampled),
              lambda ir: junk.arguments(ir, name), lambda ir: junk.unset(ir, name), lambda ir: junk.result(ir, name, presumed), lambda ir: junk.low_byte(ir, name, presumed), lambda ir: junk.choices(ir, name), lambda ir: sets.conditions(ir, name, sampled), lambda ir: tables.choices(ir, name), lambda ir: linear.comparisons(ir, name, sampled),
              lambda ir: proved.simplify(ir, name))
     ir = run(ir, steps * 3, len(steps))
@@ -933,7 +933,7 @@ def by_basis(reader):
 
 SAMPLED = {
     "conditions": "conditions that were written shorter ask for the same: they do for all values tried",
-    "sums": "sums stand for longer code that gives the same: it does for all values tried",
+    "sums": "expressions stand for longer code that gives the same: it does for all values tried",
     "loops": "loops end, and what they compute is what they did for all values tried"}
 
 

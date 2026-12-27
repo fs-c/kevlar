@@ -2509,6 +2509,8 @@ out:
     out = plugin.optimize(adders.sums(plugin.optimize(out, outline=False), "f")[0], outline=False)
     assert "phi" not in out and re.search(r"add i64 %(start, %x|x, %start)", out), out
     assert adders.rounds(ir.replace("shl i64 %y, 1", "add i64 %y, 1"), "f")[1] == 0  # may be odd
+    rare = "%is9 = icmp eq i64 %a, 987654321012\n  %odd = zext i1 %is9 to i64\n  %most = or i64 %same, %a\n  %or = xor i64 %most, %odd"
+    assert adders.rounds(ir.replace("%or = or i64 %same, %a", rare), "f")[1] == 0  # no value tried is that
 
 
 def test_a_test_that_the_next_one_makes_of_no_use(program):

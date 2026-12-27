@@ -207,7 +207,7 @@ known. So they are repeated until nothing changes. `read.settle` and `read.finis
 - **Arithmetic** is mostly not transformed, but asked: a step runs an expression on random values, looks which short
   form fits, and compares both on more values (`linear`, `mixed`, `loops`). It does not matter then by which rules the
   protector made it. But what holds for all but a few values can be missed: `add al, 5` adds 5 to all of `rax` but
-  where `al` overflows. So `refuted` asks a solver for values where a sum or a condition would become another, unless
+  where `al` overflows. So `refuted` asks a solver for values for which the short form gives something else, unless
   algebra proves it, or a look at each bit by itself (`algebra`, `places`). Where the solver does not find out, the
   heading says that it was only tried. `proved` takes the forms that algebra gives.
 - **Hashes** are solved where that is possible, searched as `points` does where it is not, and else taken to fail if

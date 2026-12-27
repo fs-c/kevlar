@@ -4,14 +4,14 @@ The protector writes x + y as `(x ^ y) + 2 * (x & y)`, and much longer: `(a & ~b
 also of values that make no difference in the end. Each such sum is one of `x`, `x & y`, `x & y & z` and so
 on, times constants, and these follow from what it comes to where every value is 0 or all ones: there each
 `&` is 0 or -1. This writes it that way where that is shorter. What it is taken apart to is computed from
-the code; that it is such a sum at all is tried with random values.
+the code; that it is such a sum at all is tried with random values, and asked of a solver.
 """
 
 import itertools
 import random
 
-from ..base.ir import BINARY, CASTS, NOTHING, SERIAL, instruction, is_number, parse, split_function
-from .linear import SIZES, Expressions, to_signed
+from ..base.ir import BINARY, CASTS, NOTHING, SERIAL, instruction, is_number, parse, placed, split_function
+from .linear import SIZES, Expressions, note, to_signed
 
 LEAST = 7  # operations that are worth it
 MOST = 6  # values
@@ -54,12 +54,12 @@ def region(expressions, root):
             return operations, atoms
 
 
-def sums(ir, name):
+def sums(ir, name, sampled=None):
     """(the IR with short sums in place of long ones, how many)"""
     before, lines, after = split_function(ir, name)
     expressions, tag, changed = Expressions(lines, lambda v: True), next(SERIAL), 0
     inside, new = set(), {}
-    for line in reversed(lines):  # the whole of a sum before its terms
+    for block, line in reversed([*placed(lines)]):  # the whole of a sum before its terms
         e = parse(line)
         v, n = e.name, e.bits
         if e.op not in ("add", "sub", "or", "xor", "and", "mul") or v in inside or n not in SIZES:
@@ -70,8 +70,13 @@ def sums(ir, name):
         constant, factors = found
         if 2 * sum(len(s) for s in factors) + 2 > len(operations):
             continue
+        short = written(expressions, v, n, constant, factors, f"%mixed{tag}.{changed}")
+        if not expressions.gives(v, short):
+            continue
+        if v in expressions.tried:
+            note(sampled, "sums", block, f"a sum of {len(atoms)} values in place of {len(operations)} operations")
         inside |= set(operations)
-        new[v] = written(expressions, v, n, constant, factors, f"%mixed{tag}.{changed}")
+        new[v] = short
         changed += 1
     out = []
     for line in lines:
@@ -79,19 +84,22 @@ def sums(ir, name):
     return before + "\n".join(out) + "\n" + after, changed
 
 
-def chosen(ir, name):
+def chosen(ir, name, sampled=None):
     """(the IR with y in place of `x == 0 ? 0 : y` where y is the same as x, how many)"""
     before, lines, after = split_function(ir, name)
     expressions, changed, tag = Expressions(lines, lambda v: True), 0, next(SERIAL)
-    for k, e in enumerate(map(parse, lines)):
+    for k, (block, line) in enumerate(placed(lines)):
+        e = parse(line)
         test = expressions.definitions[e.args[0]] if e.op == "select" and e.bits in SIZES and e.args[1] == "0" and e.args[2].startswith("%") else NOTHING
         if test.how != "eq" or test.of != e.type or test.args[1] != "0":
             continue
         less = f"%less{tag}.{k}"
         expressions.definitions[less] = instruction(f"sub {e.type} {test.args[0]}, {e.args[2]}")
         operations, atoms = region(expressions, less)
-        if 0 < len(atoms) <= MOST and parts(expressions, less, operations, atoms, e.bits) == (0, {}):
+        if 0 < len(atoms) <= MOST and parts(expressions, less, operations, atoms, e.bits) == (0, {}) and expressions.gives(e.name, [f"  {e.name} = add {e.type} {e.args[2]}, 0"]):
             lines[k] = f"  {e.name} = add {e.type} {e.args[2]}, 0"
+            if e.name in expressions.tried:
+                note(sampled, "sums", block, f"one of two in place of {len(operations)} operations")
             changed += 1
     return before + "\n".join(lines) + "\n" + after, changed
 

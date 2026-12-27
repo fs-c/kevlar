@@ -111,6 +111,29 @@ def no_sum(expressions, x, constant, factors, stack):
     return differing(expressions, (x, *factors), lambda question: question.ast.distinct(question.nodes[x], question.sum(constant, factors, n)), stack, short)
 
 
+def replaced(expressions, x, lines, stack, limits=None):
+    """The same, of where x is not what lines compute, of which the last one gives x anew. limits: makes a condition of a Question
+    that the values have to meet."""
+    definitions, before = expressions.definitions, f"{x}.before"
+    made = {e.name: e for e in map(llvm.parse, lines)}
+    given = {v for e in made.values() for v in e.uses if v not in made}
+    was = definitions[x]
+    for v, e in {before: was, **made}.items():
+        definitions[v] = e
+    try:
+        orders = [expressions.order(v, given) for v in (x, before)]
+        distinct = lambda question: question.ast.distinct(question.nodes[x], question.nodes[before])
+        differ = (lambda question: question.ast.land([distinct(question), limits(question)])) if limits else distinct
+        cut = tuple(tuple(dict.fromkeys(v for order in orders for v in order[k])) for k in range(2))
+        if set(cut[1]) <= given and differing(expressions, (x, before), differ, stack, cut=cut) is None:
+            return None  # whatever computes what the lines are of
+        return differing(expressions, (x, before), differ, stack)
+    finally:
+        for v in (before, *made):
+            del definitions[v]
+        definitions[x] = was
+
+
 def algebra(expressions, x):
     """The Translated of a value, or None for one that is too large, or of what is not known."""
     operations = expressions.order(x)[0]

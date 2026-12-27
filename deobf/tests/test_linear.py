@@ -284,3 +284,21 @@ two:
     assert proved.prove(expressions, "%d") == (7, [(1, "%x")])
     ask = lambda number: refuted.counterexample(expressions, "%b", lambda asked: asked.compares("ult", "%x", number, 64), linear.STACK)
     assert ask("5") is None and ask("6") == {"%x": 5}
+
+
+def test_what_replaces_a_value_is_asked_of_the_solver(monkeypatch):
+    """The bits above 16 of `(x + 16858 & 0xffff) - 23` are 0 for all but 23 in 2^16 values, and none of these was tried."""
+    lines = ["  %k = add i64 %x, 16858", "  %l = and i64 %k, 65535", "  %a = add i64 %l, -23", "  %r = and i64 %a, 4294901760", "  %s = and i64 %a, 255", "  %t = xor i64 %s, 255"]
+    expressions = linear.Expressions(lines)
+    ask = lambda v, *new: refuted.replaced(expressions, v, [f"  {line}" for line in new], linear.STACK)
+    other = ask("%r", "%m = and i64 %x, 0", "%r = xor i64 %m, 0")
+    assert (other["%x"] + 16858) % 2**16 < 23 and expressions.definitions["%r"].op == "and" and not expressions.definitions["%m"]
+    assert ask("%t", "%m = sub i64 -16836, %x", "%t = and i64 %m, 255") is None
+    assert ask("%t", "%m = xor i64 %a, -1", "%t = and i64 %m, 255") is None  # of a value on the way
+    assert ask("%t", "%m = xor i64 %a, -1", "%t = and i64 %m, 511")
+    more = ["  %b = and i64 %x, 255", "  %c = or i64 %r, %b", "  %d = xor i64 %c, 3", "  %e = xor i64 %d, 1", "  ret i64 %e", "}"]
+    ir = "\n".join(["define i64 @f(i64 %x) {", "entry:", *lines[:4], *more, ""])
+    assert linear.masks(ir, "f", said := {})[1] == 0 and not said
+    monkeypatch.setattr(linear, "MASKS", {})
+    monkeypatch.setattr(refuted, "MOST", 0)
+    assert linear.masks(ir, "f", said)[1] and "a mask in place of" in "".join(said["sums"]["entry"])
