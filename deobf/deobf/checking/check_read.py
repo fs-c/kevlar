@@ -29,8 +29,8 @@ few calls. --places prints the options for such a run.
 A run says nothing where the function's own code faults or takes too long, and only what the calls get
 that come before it where it goes on past a jump that resolve left open. Tests of hashes that read presumes to fail do fail for random values,
 so this does not check them. Prints what differs, and how many runs compared. Exits with 1 if something does, with 3 if
-runs came to a jump that is open, if the code runs into bytes that are none, if it is not known where a variable ends, or if
-nothing of one of the functions was compared, and with 4 if nothing was of any.
+runs came to a jump that is open, if the code runs into bytes that are none, if a callee may take more than the text gives
+it, or if nothing of one of the functions was compared, and with 4 if nothing was of any.
 """
 
 import bisect
@@ -53,7 +53,7 @@ from ..base.ir import calls as calls_of, parse, split_call
 from ..lifting import lift
 from ..machine import segment
 from ..machine.semantics import CALLEE_SAVED, GENERAL, IMPORTS, XMM
-from ..program import prototypes, recorded
+from ..program import prototypes, recorded, structs
 from ..program.image import Image, byte_range, direct_target
 from ..program.jumps import JumpsFile
 from ..reading import junk, locals, show
@@ -74,6 +74,7 @@ SHORT = 300  # instructions of a recording after a call: enough for what the fun
 ODD = (0, 0.01, 0.03, 0.1, 0.3)  # of the calls, how many do not give what was recorded
 AGAIN = (0.3, 0.7, 0.9, 0.97)  # how often one that comes after the recorded ones gives what the last of these did
 FILLED = locals.FRAME + PAGE  # bytes of an unwritten frame that are the same in both: more than read copies
+UNWRITTEN = b"\xa5"  # what each of them is
 PASSED = tuple(getattr(ux, f"UC_X86_REG_{r}") for r in ("RDI", "RSI", "RDX", "RCX", "R8", "R9"))
 ARGUMENTS = ("rcx", "rdx", "r8", "r9")
 UNKNOWN = "went where resolve does not know of"  # how the function's own run ends at a jump that is open
@@ -223,7 +224,7 @@ class FrameMemory(trace.RunMemory):
             return bytes(data)
         for part in self.unwritten:
             low, high = max(address, part.start) - address, min(address + PAGE, part.stop) - address
-            data = data[:low] + b"\xa5" * (high - low) + data[high:] if low < high else data
+            data = data[:low] + UNWRITTEN * (high - low) + data[high:] if low < high else data
         return data
 
 
@@ -366,7 +367,7 @@ class Original(trace.Run):
     def forget(self, uc, address, length, size):
         """Has nothing in as many bytes below rsp, as what read wrote: see Reader.popped."""
         first = uc.reg_read(trace.REGISTER["rsp"]) - size
-        put(self, dict.fromkeys(range(first, first + size), 0xA5))
+        put(self, dict.fromkeys(range(first, first + size), UNWRITTEN[0]))
         self.frame.forget(first, size)
 
     def wrote(self, address, size, value=0):
@@ -701,8 +702,9 @@ class Written:
         return struct.unpack("<Q", uc.mem_read(rsp, 8))[0]
 
 
-def differences(image, names, want, got, results, state, bits=64):
-    """What a reader of the code would be wrong about. bits: of the result, how many say something."""
+def differences(image, names, want, got, results, state, bits=64, unsure=None):
+    """What a reader of the code would be wrong about. bits: of the result, how many say something. unsure: takes what
+    is only right if a callee takes no more than the text gives it: {(callee, argument): that as a sentence}."""
     out, frame = [], range(state["rsp"] - FILLED, state["rsp"] + 0x28)  # with the home space, which is the function's own
     local = lambda v: STACK <= v < STACK + 0x100000
     is_open = got.end in STOPS or want.end == UNKNOWN  # what comes then is open, and the heading says so
@@ -728,8 +730,11 @@ def differences(image, names, want, got, results, state, bits=64):
             break
         for n, value in enumerate(given):
             real = call[2][n]
-            if value != real and not (local(value) and real in frame) and not narrower(value, real):
-                out.append(f"argument {n + 1} of call {number + 1}, {name}, is {value:#x}, not {real:#x}")
+            if value != real and not (local(value) and real in frame) and not (enough := narrower(value, real, name, n)):
+                if enough is None and unsure is not None:
+                    unsure.setdefault((name, n), f"argument {n + 1} of {name} is {value:#x} in the text, the low part of {real:#x}: it is not known whether {name} takes more")
+                else:
+                    out.append(f"argument {n + 1} of call {number + 1}, {name}, is {value:#x}, not {real:#x}")
     if is_open:
         return out
     if len(want.calls) != len(got.calls):
@@ -751,10 +756,15 @@ def differences(image, names, want, got, results, state, bits=64):
     return out
 
 
-def narrower(value, real):
-    """Whether a value is the low part of the one in the register: what is above it is left over from
-    before, as for an argument of one byte (mov r9b, 1), and read does not show it."""
-    return any(value == real % 2**bits for bits in (8, 16, 32))
+def narrower(value, real, name, number):
+    """Whether an argument has what the callee takes of the one that it gets: what is above that is left over from before, as
+    for one byte (mov r9b, 1), and read does not show it. Where nothing wrote what is above it, on the stack, the callee takes
+    no more. None if it is the low part, and nobody knows how much the callee takes."""
+    if (known := prototypes.KNOWN.get(name)) and number < len(known.parameters):
+        return (value ^ real) % 2 ** (8 * structs.SIZES.get(known.parameters[number].type, 8)) == 0
+    if parts := [bits for bits in (8, 16, 32) if value == real % 2**bits]:
+        return any(real >> bits == int.from_bytes(UNWRITTEN * 8) >> bits for bits in parts) or None
+    return False
 
 
 def points_to_frames(want, got, address, frame, local):
@@ -768,7 +778,7 @@ DECLINED = "not checked: "
 
 class Checked(cli.Result, collections.namedtuple("Checked", "ends bad missed blocks stopped unsure", defaults=((),))):
     """What check() found. ends: a Counter of how runs ended; bad: [what differs]; missed: the blocks of what read wrote that no run came to, of so
-    many blocks; stopped: why there were fewer runs than asked for, or None; unsure: where a local may be too short for what callees do with it, as sentences."""
+    many blocks; stopped: why there were fewer runs than asked for, or None; unsure: where a local or an argument may be too short for what callees do with it, as sentences."""
 
     @property
     def compared(self):
@@ -821,7 +831,7 @@ def compared(image, jumps, entry, runs, seed, directory, printed=False, names=No
     for piece in reader.pieces.values():
         known.add(trace.Known(image, piece.jumps))
     rng, ends, bad = random.Random(f"{seed} {entry}"), collections.Counter(), []
-    uses = stack_use.Uses()
+    uses, short = stack_use.Uses(), {}
     came, good = set(), []  # the function's own blocks that ran, and of runs that came to new ones the start, the World, and how many calls and new blocks
     for number in range(runs):
         if stopping.asked():
@@ -867,12 +877,12 @@ def compared(image, jumps, entry, runs, seed, directory, printed=False, names=No
             ends[want.end.split(":")[0]] += 1
             continue
         ran |= got.ran
-        found = differences(image, reader.names, want, got, results, state, bits) or apart
+        found = differences(image, reader.names, want, got, results, state, bits, short) or apart
         found += uses.add(want.frame)
         ends["differ" if found else "left open" if got.end in STOPS or want.end == UNKNOWN else "same"] += 1
         if found:
             bad.append(f"run {number}: {'; '.join(found[:3])}")
-    unsure = uses.unsure(image.base, lambda address: image.insn(address - image.base).mnemonic == "call")
+    unsure = uses.unsure(image.base, lambda address: image.insn(address - image.base).mnemonic == "call") + [short[key] for key in sorted(short)]
     return Checked(ends, bad, [name for at, name in blocks.items() if at not in ran], len(blocks), stopping.why() if ends.total() < runs else None, unsure)
 
 
@@ -964,5 +974,5 @@ def main(argv=None):
     if nothing and not compared:
         print(without, file=sys.stderr)
     why = [workers.missing(results, "functions"), total["left open"] and f"{total['left open']} runs came to what is left open", nothing and compared and without,
-           unsure and f"it is not known where locals end in {' '.join(unsure)}", *(f"in {entry:#x}, {what}" for entry in entries for what in jumps.said_of_nowhere(entry))]
+           unsure and f"a callee may take more than the text gives it in {' '.join(unsure)}", *(f"in {entry:#x}, {what}" for entry in entries for what in jumps.said_of_nowhere(entry))]
     return cli.finished("; ".join(filter(None, why)), differs=total["differ"], compared=compared)

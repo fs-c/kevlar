@@ -129,9 +129,36 @@ def test_a_first_block_that_llvm_named_after_another(tmp_path):
     assert changed and out.index("entry:") < out.index("= alloca") and "b_1010" not in out
 
 
-def test_only_the_low_bits_of_a_small_argument_have_to_agree():
-    assert check_read.narrower(1, 0x5230_0000_0000_0001) and check_read.narrower(0x1234, 0xFFFF_1234)
-    assert not check_read.narrower(1, 0x5230_0000_0000_0002) and not check_read.narrower(0x1_0000_0001, 0x2_0000_0001)
+def test_an_argument_of_which_nothing_wrote_the_high_bits(program):
+    """The callee takes no more than the function wrote."""
+    p = program(function("f", "sub rsp, 0x38\n mov dword ptr [rsp + 0x20], 1\n call other\n add rsp, 0x38\n ret")
+                + function("other", "sub rsp, 0x28\n mov eax, [rsp + 0x50]\n mov [rip + there], eax\n call [rip + slot]\n add rsp, 0x28\n ret") + ".data\nslot: .quad 0x7ff812345678\nthere: .quad 0\n")
+    p.resolve("f")
+    found = check_read.check(p.image, p.file("f"), p.symbols["f"], 30, 1, p.directory)
+    assert found.ends["same"] == 30 and not found.unsure and ", 1)" in p.shown("f"), (found, p.shown("f"))
+
+
+@pytest.mark.parametrize("name, differ, said", [
+    ("ZwClose", True, ""),
+    ("PsTerminateSystemThread", False, ""),
+    (None, False, "argument 1 of {other} is"),
+], ids=["a handle", "a status", "of a callee that is not known"])
+def test_an_argument_without_its_high_bits(program, monkeypatch, name, differ, said):
+    """That was taken to be right whatever the callee is."""
+    p = program(function("f", "sub rsp, 0x28\n mov rcx, rdx\n call other\n add rsp, 0x28\n ret") + function("other", "jmp [rip + slot]") + ".data\nslot: .quad 0x7ff812345678\n")
+    p.resolve("f")
+    names, was = {p.symbols["other"]: name} if name else {}, read.read
+
+    def low(*args, **more):
+        reader, ir, presumed = was(*args, **more)
+        ir, n = re.subn(r"^(.* call i64 \(\.\.\.\) @\w+\()i64 (%rdx)", r"  %low = and i64 \2, 4294967295\n\1i64 %low", ir, flags=re.M)
+        assert n == 1, ir
+        return reader, ir, presumed
+
+    monkeypatch.setattr(read, "read", low)
+    found = check_read.check(p.image, p.file("f"), p.symbols["f"], 30, 1, p.directory, names=names)
+    assert bool(found.ends["differ"]) == differ and found.ends["differ"] + found.ends["same"] == 30, found
+    assert len(found.unsure) == bool(said) and all(line.startswith(said.format(other=f"sub_{p.symbols['other']:x}")) for line in found.unsure), found
 
 
 def test_the_command(program, capsys):
