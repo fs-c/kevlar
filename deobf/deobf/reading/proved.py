@@ -10,7 +10,8 @@ import random
 
 from ..base import ir as llvm
 from ..base.ir import SERIAL, is_number, number, parse, split_function
-from ..machine.predicates import Expr, linear, mask
+from ..machine.predicates import linear, mask
+from .algebra import Translated
 from .linear import Expressions
 
 LEAST = 4  # operations that an expression has to have
@@ -21,52 +22,6 @@ PROVED = {}  # what prove_once() found
 MOST_TOGETHER = 12  # bits that a side of a comparison is of, to compute all that it can be
 EVERY = {}  # what all_of() found
 MOST_CASES = 5  # conditions of which each is taken to hold and not to
-
-
-class Translated:
-    """An expression of LLVM IR as nodes of an Expr."""
-
-    def __init__(self, expressions, root, cases=None):
-        """cases: {IR value: (bits, number)}, for what it is taken to be, whatever it is computed
-        from: of an input, that can be of its low bits only."""
-        self.expressions, self.expr = expressions, Expr()
-        self.operations, self.inputs = expressions.order(root)
-        self.nodes, self.values = {}, {}  # {IR value: node} and the other way round, for the first of each
-        for number, v in enumerate(self.inputs):
-            width = max(1, expressions.width_of(v))
-            node = self.expr.make("var", width, number)
-            if v in (cases or ()):
-                low, known = cases[v]
-                node = self.expr.const(known, low) if low == width else self.expr.make("concat", width, self.expr.make("extract", width - low, width - 1, low, node), self.expr.const(known, low))
-            self.keep(v, node)
-        for v in self.operations:
-            self.keep(v, self.translate(v) if v not in (cases or ()) else self.expr.const(cases[v][1], expressions.width_of(v)))
-        self.root = self.nodes[root]
-
-    def keep(self, v, node):
-        self.nodes[v] = node
-        self.values.setdefault(node, v)
-
-    def node(self, v, width):
-        """An operand, a value or a constant."""
-        if v.startswith("%"):
-            return self.nodes[v]
-        return self.expr.const(number(v, width), width)
-
-    def translate(self, v):
-        e = self.expressions.definitions[v]
-        if e.op in ("fshl", "fshr") and e.args[2].startswith("%"):
-            return self.expr.make("var", e.bits, v)  # by an amount that is not known
-        return llvm.node(e, self.expr.make, self.expr.const, [self.node(o, n) for o, n in zip(e.args, e.sizes)])
-
-    def sum(self):
-        """(constant, [(factor, IR value)]) of the root, or None where a term is none of the values."""
-        found = linear(self.expr, self.root)
-        terms = [(factor, self.values.get(term) if isinstance(term, int) else None) for term, factor in found.items() if term is not None]
-        width = self.expr.width(self.root)
-        if any(v is None or self.expr.width(self.nodes[v]) != width for _, v in terms):
-            return None
-        return found.get(None, 0), terms
 
 
 def prove_once(expressions, v):

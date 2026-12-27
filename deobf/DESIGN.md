@@ -48,7 +48,7 @@ functions. `tests/test_layers.py` checks that, and that no two modules have the 
 | `running` | Running the lift and the program's code in an emulator | `check_lift`, `trace` |
 | `reading` | A function as C for a reader: the command, and the pieces that a function calls | `read_command`, `pieces` |
 | | The passes, and the stack as variables | `read`, `locals`, `lifetimes`, `parts`, `large` |
-| | Arithmetic | `linear`, `refuted`, `mixed`, `proved`, `adders`, `loops`, `constants` |
+| | Arithmetic | `linear`, `refuted`, `places`, `algebra`, `mixed`, `proved`, `adders`, `loops`, `constants` |
 | | Hashes, conditions and calls | `hashed`, `searched`, `junk`, `sets`, `tables`, `merged`, `calls` |
 | | The text | `show`, `kinds`, `shared`, `guesses` |
 | | Going on from what the whole function shows | `feedback` |
@@ -206,8 +206,10 @@ known. So they are repeated until nothing changes. `read.settle` and `read.finis
   elsewhere, and if it turns out later to be in the frame, `read` begins again with that knowledge.
 - **Arithmetic** is mostly not transformed, but asked: a step runs an expression on random values, looks which short
   form fits, and compares both on more values (`linear`, `mixed`, `loops`). It does not matter then by which rules the
-  protector made it. But a condition that only few values meet can be missed: so `refuted` asks a solver for one where
-  a condition would become another, and `proved` takes the forms that algebra gives.
+  protector made it. But what holds for all but a few values can be missed: `add al, 5` adds 5 to all of `rax` but
+  where `al` overflows. So `refuted` asks a solver for values where a sum or a condition would become another, unless
+  algebra proves it, or a look at each bit by itself (`algebra`, `places`). Where the solver does not find out, the
+  heading says that it was only tried. `proved` takes the forms that algebra gives.
 - **Hashes** are solved where that is possible, searched as `points` does where it is not, and else taken to fail if
   they are of something that means nothing (`hashed`, `searched`, `junk`).
 - **The text** is printed from the IR by the dominator tree (`show`). Names and types come from what a value is given

@@ -7,7 +7,7 @@ import random
 import pytest
 
 from deobf.base import ir
-from deobf.reading import linear, proved, refuted, tables
+from deobf.reading import linear, places, proved, refuted, tables
 
 LINES = """\
   %a = load i64, ptr %p, align 8
@@ -127,6 +127,115 @@ def test_a_sum_of_values_that_come_from_one_input():
     for values in itertools.permutations(["%low", "%high"]):
         assert linear.Expressions(lines).sum("%sum", values) == (7, {"%low": 3, "%high": 5})
     assert linear.Expressions(lines).sum("%sum", ("%low",)) is None
+
+
+LOW = """define i64 @f(i64 %a, i64 %b, i64 %d) {{
+entry:
+  %low = trunc i64 %a to i{0}
+  %n = trunc i64 {1} to i{0}
+  %sum = add i{0} %low, %n
+  %z = zext i{0} %sum to i64
+  %high = and i64 %a, {2}
+  %r = or disjoint i64 %high, %z
+  ret i64 %r
+}}
+"""
+
+
+@pytest.mark.parametrize("wide, by", [*itertools.product((8, 16, 32), ("1", "-3", "%b"))])
+@pytest.mark.parametrize("off", ["", "the solver", "the edges"])
+def test_a_sum_of_the_low_bits_is_none_of_all(monkeypatch, wide, by, off):
+    """`add al, 1` was shown as a sum of all of rax. Random values hardly ever carry there."""
+    if off == "the solver":
+        monkeypatch.setattr(refuted, "MOST", 0)
+    elif off:
+        monkeypatch.setattr(linear.Expressions, "at_edges", lambda *a: ())
+    monkeypatch.setattr(linear, "SUMS", {})
+    assert not linear.simplify(LOW.format(wide, by, -(2**wide)), "f", said := {})[1] and not said
+
+
+HARD = """define i64 @f(i64 %a, i64 %b) {
+entry:
+  %c = icmp eq i64 %b, 77
+  %x = select i1 %c, i64 %a, i64 %b
+  %y = and i64 %x, %a
+  %z = or i64 %x, %a
+  %s = add i64 %y, %z
+  %r = sub i64 %s, %x
+  ret i64 %r
+}
+"""
+
+
+def test_a_sum_without_a_proof_is_noted(monkeypatch):
+    """The heading of what read writes says how many there are."""
+    monkeypatch.setattr(linear, "SUMS", {})
+    assert linear.simplify(HARD, "f", said := {})[1] and not said  # a solver shows it
+    monkeypatch.setattr(linear, "SUMS", {})
+    monkeypatch.setattr(refuted, "MOST", 0)
+    for _ in range(2):  # the second time from what is remembered
+        assert linear.simplify(HARD, "f", said := {})[1] and said == {"sums": {"entry": {"a sum of 1 values in place of 6 operations"}}}
+
+
+PRODUCTS = {  # what no solver proves in a second, and what it is
+    "the algebra": ("""  %n = xor i64 %a, -1
+  %p = mul i64 %n, -1723560259
+  %q = mul i64 %a, -1723560258
+  %s = add i64 %p, -1723560252
+  %r = add i64 %s, %q""", (7, {"%a": 1})),
+    "parts of 16 bits": ("""  %l = trunc i64 %a to i16
+  %m = xor i16 %l, -1
+  %z = zext i16 %m to i64
+  %h = and i64 %a, -65536
+  %i = xor i64 %h, -65536
+  %n = or disjoint i64 %i, %z
+  %o = and i64 %n, %b
+  %p = mul i64 %o, 987654321
+  %q = and i64 %a, %b
+  %s = mul i64 %q, 987654321
+  %r = add i64 %p, %s""", (0, {"%b": 987654321})),
+    "of an address": ("""  %n = xor i64 %b, -1
+  %p = and i64 %a, %n
+  %q = and i64 %a, %b
+  %r = add i64 %p, %q""", (0, {"%a": 1})),
+}
+
+
+@pytest.mark.parametrize("how", PRODUCTS)
+def test_sums_that_no_solver_has_to_prove(monkeypatch, how):
+    """A few of these took most of the time that read has for a function, and the heading had them as only tried."""
+    monkeypatch.setattr(refuted, "TIMEOUT", 0)
+    lines, (constant, factors) = PRODUCTS[how]
+    expressions = linear.Expressions(lines.split("\n"))
+    if how == "of an address":
+        expressions.definitions["%r"] = ir.formula("{0} + {1}", 64, ("%p", "%q"))
+    assert refuted.no_sum(expressions, "%r", constant, factors, linear.STACK) is None
+    for wrong in (constant + 1, factors), (constant, {v: f + 2**40 for v, f in factors.items()}), (constant, {}):
+        assert refuted.no_sum(expressions, "%r", *wrong, linear.STACK) is not None
+
+
+def test_each_bit_by_itself_proves_only_what_is_so():
+    """What it takes for sums of what the bits at each place add gives what that says for all values."""
+    rng, proven = random.Random(1), 0
+    for number in range(300):
+        lines, names = [], ["%a", "%b"]
+        for k in range(rng.randrange(2, 9)):
+            op, x = rng.choice(("and", "or", "xor", "add", "sub", "mul", "shl", "lshr", "ashr")), rng.choice(names)
+            y = str(rng.randrange(1, 5)) if op in ("mul", "shl", "lshr", "ashr") else rng.choice((*names, "-1", "255", "-256"))
+            lines.append(f"  %v{k} = {op} i64 {x}, {y}")
+            names.append(f"%v{k}")
+        expressions = linear.Expressions(lines)
+        root = names[-1]
+        operations, inputs = expressions.order(root)
+        at = lambda **given: expressions.value(operations, root, {"%a": 0, "%b": 0} | {f"%{v}": k for v, k in given.items()})
+        constant = at()
+        factors = {"%a": (at(a=1) - constant) % 2**64, "%b": (at(b=1) - constant) % 2**64}
+        if places.is_sum(expressions, root, constant, factors):
+            proven += 1
+            for _ in range(40):
+                a, b = (rng.choice((rng.getrandbits(64), rng.getrandbits(9), 2**64 - 1 - rng.getrandbits(3))) for _ in range(2))
+                assert at(a=a, b=b) == (constant + factors["%a"] * a + factors["%b"] * b) % 2**64, lines
+    assert proven > 40
 
 
 def test_a_sum_is_not_taken_for_that_of_another_comparison():

@@ -917,6 +917,7 @@ def by_basis(reader):
 
 SAMPLED = {
     "conditions": "conditions that were written shorter ask for the same: they do for all values tried",
+    "sums": "sums stand for longer code that gives the same: it does for all values tried",
     "loops": "loops end, and what they compute is what they did for all values tried"}
 
 

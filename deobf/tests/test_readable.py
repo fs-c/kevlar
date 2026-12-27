@@ -13,7 +13,7 @@ from support import Program, function
 from test_read import same
 
 from deobf.base import plugin, store
-from deobf.base.ir import BINARY
+from deobf.base.ir import BINARY, formula
 from deobf.checking import check_read
 from deobf.program import named, structs
 from deobf.program.jumps import Jump, JumpsFile
@@ -752,6 +752,7 @@ def test_the_solver_is_asked_for_what_the_code_does():
         lines += [f"  %select.{n} = select i1 %ult.{n}, i{n} {b}, i{n} -3"]
     lines += ["  %up = sext i8 %x8 to i32", "  %wide = zext i32 %x32 to i64", "  %less = trunc i64 %x64 to i8"]
     of = linear.Expressions(lines, lambda v: True)
+    of.definitions["%turns"] = formula("{0} + 24 * ({1} & 0xFFFF) + {1}", 64, ("%x64", "%y64"))
     asked, values = refuted.Question(of), {}
     inputs = [v for v in of.definitions if of.definitions[v].op == "load"]
     for v in inputs:

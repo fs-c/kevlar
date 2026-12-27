@@ -1,16 +1,21 @@
-"""Looks for values that show a condition to be another one than it seems by the values tried (linear.py).
+"""Looks for values that show a value to be something else than it seems by the values tried (linear.py).
 
 What a condition of 32 bits asks for can be a few values in 2^32, like the products of the two halves of a
-number, and a simpler condition that holds for one of them is right for all others that were tried. A solver finds
-the rest. It is asked for values of the inputs for which the two differ, and what it says is computed again by
-those who ask: a mistake here can only leave a condition as it is.
+number, and a simpler condition that holds for one of them is right for all others that were tried. A number that is added
+to the low 16 bits seems to be added to all 64, but where these overflow. A solver finds the rest. It is asked for values
+of the inputs for which the two differ, and what it says is computed again by those who ask: a mistake here can only leave
+a value as it is.
 """
 
 from ..base import ir as llvm, solver
 from ..base.solver import SOLVER_STATE
+from . import places
+from .algebra import Translated
 
-TIMEOUT = 1000  # ms of processor time for each question
+TIMEOUT = 2000  # ms of processor time for each question: a third of the sums that one second is not enough for take less than this
 MOST = 200  # operations of what is asked about
+SHORT = 3  # terms of a sum that is asked about in place of what computes it
+ARITHMETIC = ("add", "sub", "mul")
 UNKNOWN = "unknown"  # what counterexample() gives where the solver does not find out
 KERNEL_STACK = 0xFFFFF80000000008  # as Expressions.drawn_from() has the addresses of a stack: up to 2^44 above, and as aligned
 
@@ -60,27 +65,71 @@ class Question:
             return ast.extract(2 * n - 1, n, ast.bvshl(both, by)) if op.endswith("l") else ast.extract(n - 1, 0, ast.bvlshr(both, by))
         return getattr(ast, {"eq": "equal", "ne": "distinct"}.get(op, op if op in ("zx", "sx", "extract", "ite") else f"bv{op}"))(*of)
 
-    def add(self, v):
-        """Adds the node of an operation."""
-        e = self.expressions.definitions[v]
+    def add(self, v, found=None):
+        """Adds the node of an operation. found: what is proven of it, as Translated.sum() gives that."""
+        e = self.expressions.parse(v) or self.expressions.definitions[v]
+        if found and len(found[1]) <= SHORT and v not in [o for _, o in found[1]]:
+            self.nodes[v] = self.sum(found[0], {o: factor for factor, o in found[1]}, e.bits)
+            return
+        if e.op == "formula":
+            self.nodes[v] = self.formula(e.how, e.args, e.bits)
+            return
         self.nodes[v] = llvm.node(e, self.make, lambda k, n: self.ast.bv(k, n), [self.operand(o, n) for o, n in zip(e.args, e.sizes)])
+
+    def formula(self, text, args, n):
+        """The node of Python code of some operands of n bits, {0} and so on, as ir.formula() has it."""
+        return eval(text.format(*(f"of[{k}]" for k in range(len(args)))), {"of": [self.operand(o, n) for o in args]})
+
+    def sum(self, constant, factors, n):
+        """The node of constant + factor * value + ..., in n bits."""
+        out = self.ast.bv(constant % 2**n, n)
+        for v, factor in factors.items():
+            out = self.ast.bvadd(out, self.ast.bvmul(self.operand(v, n), self.ast.bv(factor % 2**n, n)))
+        return out
 
 
 def counterexample(expressions, x, seems, stack):
     """Values of the inputs of x for which its highest bit is not what it seems to be: seems makes a condition of a
     Question. None if there are none, UNKNOWN if the solver does not find out in time."""
-    operations, inputs = expressions.order(x)
-    if len(operations) > MOST or not all(expressions.parse(v).known for v in operations):
+    top = expressions.width_of(x) - 1
+
+    def differ(question):
+        ast = question.ast
+        return ast.lxor([ast.equal(ast.extract(top, top, question.nodes[x]) if top else question.nodes[x], ast.bv(1, 1)), seems(question)])
+
+    return differing(expressions, (x,), differ, stack)
+
+
+def no_sum(expressions, x, constant, factors, stack):
+    """The same, of where x is not constant + factor * value + ..., of any values."""
+    n = expressions.width_of(x)
+    if (short := algebra(expressions, x)) and short.is_sum(constant, factors) or places.is_sum(expressions, x, constant, factors):
+        return None
+    return differing(expressions, (x, *factors), lambda question: question.ast.distinct(question.nodes[x], question.sum(constant, factors, n)), stack, short)
+
+
+def algebra(expressions, x):
+    """The Translated of a value, or None for one that is too large, or of what is not known."""
+    operations = expressions.order(x)[0]
+    return Translated(expressions, x) if len(operations) <= MOST and all((e := expressions.parse(v)).known or e.op == "formula" for v in operations) else None
+
+
+def differing(expressions, roots, differ, stack, short=None):
+    """The same, of all inputs of some values, for a condition that a function makes of a Question. short: the Translated of the first one."""
+    orders = [expressions.order(x) for x in roots]
+    operations, inputs = (list(dict.fromkeys(v for order in orders for v in order[k])) for k in range(2))
+    if len(operations) > MOST or not all((e := expressions.parse(v)).known or e.op == "formula" for v in operations):
         return UNKNOWN
-    question = Question(expressions)
+    question, short = Question(expressions), short or algebra(expressions, roots[0])
+    # Sums that something else is computed from, or the end of all, as short as they are proven to be.
+    asked = {o for v in operations if (e := expressions.parse(v)).op not in ARITHMETIC for o in e.args} | set(roots)
+    sums = {v for v in short.operations if v in asked and expressions.parse(v).op in ARITHMETIC}
     for v in inputs:
         question.input(v, stack in expressions.definitions[v].text)
     for v in operations:
-        question.add(v)
-    ast, top = question.ast, expressions.width_of(x) - 1
-    is_set = ast.equal(ast.extract(top, top, question.nodes[x]) if top else question.nodes[x], ast.bv(1, 1))
-    differ = ast.lxor([is_set, seems(question)])
-    model, state = solver.ask(question.ctx, ast.land([differ, *question.limits]) if question.limits else differ, TIMEOUT)
+        question.add(v, short.sum(v) if v in sums else None)
+    wanted = differ(question)
+    model, state = solver.ask(question.ctx, question.ast.land([wanted, *question.limits]) if question.limits else wanted, TIMEOUT)
     if state != SOLVER_STATE.SAT:
         return None if state == SOLVER_STATE.UNSAT else UNKNOWN
     return {**dict.fromkeys(inputs, 0), **{question.variables[k]: value.getValue() for k, value in model.items()}}

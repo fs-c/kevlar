@@ -3,9 +3,10 @@
 The protector writes a + b + 58 as a hundred operations of &, |, ^, ~ and * by constants. simplify()
 evaluates such an expression with chosen values of what it is computed from, takes it to be
 constant + factor * input + ..., and where that gives the same as the expression for TRIALS random
-values of the inputs, puts it in its place. That is a test and no proof; an expression that such
-code hides and that differs from a sum for few values only would be missed. Random values hardly
-ever make `x == 5` true: a comparison in it that was the same for all of them has to be able to be
+values of the inputs, puts it in its place. That is a test and no proof: `add al, 5` is a sum of all 64 bits
+but where al overflows. So a solver is asked for values that differ (refuted.py). Where it does not find out, the
+output says that the sum was only tried, and what was tried counts: random values hardly
+ever make `x == 5` true, so a comparison in it that was the same for all of them has to be able to be
 either, with the sum still right: with inputs that make it so, if any are found, else for both
 values that it may have.
 
@@ -41,6 +42,7 @@ LEAST_LIMITED = 3
 LEAST_ALIKE = 4  # and one that may be another value of it again
 LEAST_ADDRESS = 3  # and an address: one that is not understood keeps all that is on the stack
 MOST_INPUTS = 10
+MOST_EDGE_NUMBERS = 24  # numbers in an expression that sums are tried next to
 STACK = f"@at_entry.i64(i64 {(*GENERAL, 'rsp').index('rsp')})"
 WRITTEN = {"eq": "==", "ne": "!=", "ult": "u<", "ule": "u<=", "ugt": "u>", "uge": "u>=", "slt": "<", "sle": "<=", "sgt": ">", "sge": ">=", "set": "a bit that is set:", "clear": "a bit that is clear:"}
 COMPARE = {
@@ -142,7 +144,7 @@ class Expressions:
         self.homes = {}  # {phi, or another value: its block}
         self.taken = {}  # {phi: the way that it is taken to come from}
         self.taken_width = None  # of those that are no phis
-        self.tried = set()  # conditions that were written shorter as that is the same for all values tried, without a proof
+        self.tried = set()  # conditions and sums that were written shorter as that is the same for all values tried, without a proof
         self.parsed = {}
         self.last = None, None, None  # (the orders when it was asked for, the value, what every() gave)
         self.codes = {}  # {value: (what it is parsed as, its text() for that)}
@@ -384,8 +386,8 @@ class Expressions:
         return self.last[2]
 
     def sum(self, root, derived=()):
-        """(constant, {value: factor}) if a value is that sum for all values tried, else None.
-        The values are inputs, or `derived` ones, which stand for the inputs that they come from."""
+        """(constant, {value: factor}) if a value is that sum, else None. If that is only so for all values tried, it is in
+        self.tried then. The values are inputs, or `derived` ones, which stand for the inputs that they come from."""
         operations, found = self.order(root)
         orders = {v: self.order(v) for v in derived}
         if not found or len(found) > MOST_INPUTS or any(not set(o[1]) <= set(found) for o in orders.values()):
@@ -417,14 +419,21 @@ class Expressions:
                 return None
         constant = (start - sum(factors[v] * values[v] for v in factors)) % all_
         compared = {v: {} for v in tests}  # {outcome: [how often, values that it is of]}
-        for number in range(TRIALS):
-            given = self.values(found, rng)
+        for given in itertools.chain((self.values(found, rng) for _ in range(TRIALS)), self.at_edges(operations, found, rng)):
             row = every(tuple(given.values()))
             result, values = row[0], {**given, **{v: row[names[v]] for v in orders}}
             if result != (constant + sum(factors[v] * values[v] for v in factors)) % all_:
                 return None
             for v, seen in compared.items():
                 seen.setdefault(row[names[v]], [0, given])[0] += 1
+        out = constant, {v: f for v, f in factors.items() if f}
+        other = refuted.no_sum(self, root, *out, STACK)
+        if other is None:
+            return out
+        if other != refuted.UNKNOWN:
+            result, values = at({**zero, **other})
+            if result != (constant + sum(factors[v] * values[v] for v in factors)) % all_:
+                return None
         same = set()
         for v, seen in compared.items():
             if (rare := self.rare(v, seen)) or len(seen) == 1 and not self.settled(v):
@@ -439,8 +448,20 @@ class Expressions:
             self.set_free(same)
             again = self.sum(root, derived)
             self.set_free(set())
-            return again and self.sum_of_kept(again, (constant, {v: f for v, f in factors.items() if f}))
-        return constant, {v: f for v, f in factors.items() if f}
+            return out if again == out else None
+        self.tried.add(root)
+        return out
+
+    def at_edges(self, operations, inputs, rng):
+        """Random values of inputs, but of one the end of what fits into a part of it, or of what a number leaves of that."""
+        numbers = sorted(self.numbers(operations))[:MOST_EDGE_NUMBERS]
+        for v in inputs:
+            n, most = self.width(v), self.most(v)
+            if self.choices(v) or STACK in self.definitions[v].text:
+                continue
+            for k in dict.fromkeys(k % 2**n for k in (0xFF, 0xFFFF, 0xFFFFFFFF, *(-k + by for k in numbers for by in (-1, 0)))):
+                if most is None or k <= most:
+                    yield self.values(inputs, rng) | {v: k}
 
     def chosen(self, root, small):
         """What sum() may find a value to be of, next to its inputs: one or two of these."""
@@ -669,9 +690,6 @@ class Expressions:
         self.free = self.free | comparisons if comparisons else set()
         self.orders, self.uses = self.others.get(frozenset(self.free), ({}, {}))
 
-    def sum_of_kept(self, one, other):
-        return one if one == other else None
-
     def random(self, v):
         """Whether a comparison is of the size of a hash: that hardly ever is small, or large."""
         e = self.definitions[v]
@@ -719,7 +737,7 @@ class Expressions:
 
 BITS = {}  # {shape of an expression, for each way that its phis come from: what bits_of() found, with the number of the phi}
 MASKS = {}  # {(shape of an expression, ...): the lines that masks() has for it, with numbers for its values}
-SUMS = {}  # {shape of an expression: the sum that it is, of the numbers of its values, or None}
+SUMS = {}  # {shape of an expression: the sum that it is, of the numbers of its values, and whether that was only tried, or None}
 
 
 def simplify(ir, name, sampled=None):
@@ -763,15 +781,19 @@ def simplify(ir, name, sampled=None):
         if shape in SUMS:
             if SUMS[shape]:
                 found[v] = SUMS[shape][0], {names[number]: factor for number, factor in SUMS[shape][1].items()}
+                expressions.tried |= {v} if SUMS[shape][2] else set()
             continue
         SUMS[shape] = None
         small = expressions.small(v)
         for derived in itertools.chain([()], expressions.chosen(v, small), ((s,) for s in expressions.alike(v))):
+            expressions.tried.discard(v)
             result = expressions.sum(v, derived)
             if result and len(result[1]) + 1 < len(expressions.order(v, derived)[0]):
                 found[v] = result
-                SUMS[shape] = result[0], {names.index(w): factor for w, factor in result[1].items()}
+                SUMS[shape] = result[0], {names.index(w): factor for w, factor in result[1].items()}, v in expressions.tried
                 break
+        if v not in found:
+            expressions.tried.discard(v)
         if v not in found and (result := expressions.sum_by_turns(v) or expressions.sum_by_ways(v)) and len(result[1]) + 1 < expressions.size(v):
             found[v] = result
             del SUMS[shape]  # which does not say where the variables start
@@ -779,6 +801,9 @@ def simplify(ir, name, sampled=None):
             limits[v] = how
             del SUMS[shape]
     found = {v: how for v, how in found.items() if v.startswith(("%chain.", "%equal.")) or not expressions.written(v, *how)}
+    for v in found.keys() & expressions.tried:
+        said = f"{len(found[v][1])} values" if found[v][1] else f"nothing but {found[v][0]}"
+        note(sampled, "sums", where.get(v) or where[v.replace("%equal.", "%")], f"a sum of {said} in place of {expressions.size(v)} operations")
     out = []
     for line in lines:
         name = parse(line).name
@@ -799,8 +824,6 @@ def simplify(ir, name, sampled=None):
             line = f"  {name} = getelementptr i8, ptr {last}, i64 {total if total < 2**63 else total - 2**64}"
         elif name in found or equal.get(name) in found:
             constant, factors = found[name if name in found else equal[name]]
-            if not factors:
-                note(sampled, "conditions", where[name], f"a value is always {constant}")
             n = expressions.width_of(name) if name in found else 64
             last = str(to_signed(constant, n))
             for k, (v, factor) in enumerate(factors.items()):
