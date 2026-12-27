@@ -9,17 +9,18 @@ from pathlib import Path
 import pytest
 from support import function
 
+from deobf.base import cli
 from deobf.checking import check_read
 from deobf.program import prototypes, recorded, structs
-from deobf.reading import feedback, locals, pieces, read, show
+from deobf.reading import feedback, junk, locals, pieces, read, show
 from deobf.resolving import analysis
 from deobf.running import trace
 
 
-def checked(p, name, runs=30, printed=False):
+def checked(p, name, runs=30, **options):
     """(how the runs ended, what differs)"""
     p.resolve(name)
-    return check_read.check(p.image, p.file(name), p.symbols[name], runs, 1, p.directory, printed=printed)[:2]
+    return check_read.check(p.image, p.file(name), p.symbols[name], runs, 1, p.directory, **options)[:2]
 
 
 CALLS = """push rbx
@@ -225,10 +226,10 @@ SPECIAL = {
 }
 
 
-@pytest.mark.parametrize("printed", [False, True])
 @pytest.mark.parametrize("name", SPECIAL)
-def test_instructions_with_made_up_results(program, name, printed):
-    ends, bad = checked(program(function("f", SPECIAL[name])), "f", printed=printed)
+def test_instructions_with_made_up_results(program, name):
+    ends, bad = checked(program(function("f", SPECIAL[name])), "f")
+    assert "again" not in ends  # a run that only found where to put a hook
     assert not bad and ends["same"] > 10, ends
 
 
@@ -238,9 +239,8 @@ def test_a_clock_is_read_twice(program):
     p = program(function("f", body))
     text = p.shown("f")
     assert text.count("0xfffff78000000014") >= 2 and "return 0;" not in text, text
-    for printed in (False, True):
-        ends, bad = checked(p, "f", printed=printed)
-        assert not bad and ends["same"] > 10
+    ends, bad = checked(p, "f")
+    assert not bad and ends["same"] > 10
 
 
 PRINTED = "push rbx\n sub rsp, 0x20\n mov rbx, rcx\n call g\n test eax, eax\n je 3f\n xor ecx, ecx\n2:\n mov al, [rbx + rcx]\n cmp al, 0xe3\n je 3f\n movsx eax, al\n add [rip + total], eax\n inc ecx\n cmp ecx, 8\n jb 2b\n3:\n add rsp, 0x20\n pop rbx\n ret"
@@ -251,27 +251,81 @@ def test_what_is_printed_is_checked_too(program, monkeypatch, change):
     p, real = program(function("f", PRINTED) + G.replace("slot:", "total: .long 0, 0\nslot:")), show.Printer.show
     if change:
         monkeypatch.setattr(show.Printer, "show", lambda self: real(self).replace(*change))
-    ends, bad = checked(p, "f", printed=True)
+    ends, bad = checked(p, "f")
     assert bool(bad) == bool(change) and (change or ends["same"] > 10)
+
+
+def test_what_differs_says_where(program, monkeypatch):
+    """The text was only compared on demand, so that `go` said nothing of a mistake of what prints it."""
+    p, real = program(function("f", "lea rax, [rcx + rdx + 5]\n ret")), show.Printer.show
+    monkeypatch.setattr(show.Printer, "show", lambda self: real(self).replace("+ 5;", "+ 6;"))
+    p.resolve("f")
+    found = lambda: check_read.check(p.image, p.file("f"), p.symbols["f"], 10, 1, p.directory)
+    said = lambda: found().bad
+    assert len(said()) == 10 and all(re.match(r"run \d+: text: rax is ", line) for line in said()) and found().where == ("text",)
+    assert not checked(p, "f", only=check_read.IR)[1] and len(checked(p, "f", only=check_read.TEXT)[1]) == 30
+    monkeypatch.setattr(show.Printer, "show", real)
+    monkeypatch.setattr(read, "read", lambda *a, real=read.read, **k: (lambda found: found._replace(ir=re.sub(r", 5$", ", 6", found.ir, flags=re.M)))(real(*a, **k)))
+    assert all(re.match(r"run \d+: IR and text: rax is ", line) for line in said()) and len(said()) == 10
+
+
+def test_a_text_that_does_not_compile(program, monkeypatch, capsys):
+    """Its IR is compared, and the end says that the text was not."""
+    p, real = program(function("f", "lea rax, [rcx + rdx + 5]\n ret")), show.Printer.show
+    monkeypatch.setattr(show.Printer, "show", lambda self: real(self).replace("+ 5;", "+ ;"))
+    p.resolve("f")
+    options = ["--runs", "5", str(p.path), str(p.jumps)]
+    assert check_read.main(options) == cli.INCOMPLETE
+    said = capsys.readouterr()
+    assert "5 same" in said.out and "the text does not compile: " in said.out and f"the text of {p.symbols['f']:#x} does not compile" in said.err
+    assert check_read.main(["--only", "ir", *options]) == cli.DONE and check_read.main(["--only", "text", *options]) == cli.NOTHING
+
+
+LOCAL = """sub rsp, 0x68
+ mov qword ptr [rsp + 0x20], 0
+ mov byte ptr [rsp + 0x30], 7
+ lea rcx, [rsp + 0x20]
+ call g
+ movzx eax, byte ptr [rsp + 0x38]
+ add rsp, 0x68
+ ret"""
+
+
+@pytest.mark.parametrize("change", [None, (r" *local_\w+\[0x10\] = 7;\n", ""), (r"(?m)^( *)(local_\w+)(\[0x10\] = 7;)", r"\1\2\3 \2[0x11] = 7;")], ids=["", "less", "more"])
+def test_what_nothing_wrote_in_a_local(program, monkeypatch, change):
+    """The callee gets the same bytes there in all three, or a store that only one of them has would not show."""
+    p, real = program(function("f", LOCAL) + G), show.Printer.show
+    if change:
+        assert re.search(change[0], p.shown("f"))
+        monkeypatch.setattr(show.Printer, "show", lambda self: re.sub(*change, real(self)))
+    ends, bad = checked(p, "f")
+    assert not bad and ends["same"] > 10 if not change else len(bad) == ends["differ"] > 10 and all("text: 1 bytes behind argument 1 of call 1" in line for line in bad)
+
+
+def test_a_result_of_one_byte(program):
+    """The heading says that the rest is left over. The text was compared with all of it."""
+    p = program(function("f", "mov rax, rcx\n mov al, dl\n ret"))
+    assert junk.RESULT in p.read("f")[1]
+    ends, bad = checked(p, "f")
+    assert not bad and ends["same"] == 30
 
 
 def test_a_loop_that_is_shown_as_a_call(program):
     p = program(function("f", "xor eax, eax\n2:\n cmp byte ptr [rcx + rax], 0\n je 3f\n inc rax\n jmp 2b\n3:\n ret"))
-    ends, bad = checked(p, "f", printed=True)
+    ends, bad = checked(p, "f")
     assert not bad and ends["same"] > 10 and "strlen(rcx" in p.shown("f")
 
 
 def test_a_copy_to_memory_is_printed(program):  # it was dropped, as other functions of LLVM are
     p = program(function("f", "movups xmm0, [rcx]\n movups [rdx], xmm0\n mov rax, [rcx + 0x10]\n mov [rdx + 0x10], rax\n xor eax, eax\n ret"))
-    ends, bad = checked(p, "f", printed=True)
+    ends, bad = checked(p, "f")
     assert not bad and ends["same"] > 10 and "memcpy(" in p.shown("f")
 
 
 def test_a_run_that_ends_in_fastfail(program):
     body = "sub rsp, 0x28\n call g\n test al, 1\n je 2f\n mov ecx, 7\n int 0x29\n2:\n add rsp, 0x28\n ret"
-    for printed in (False, True):
-        ends, bad = checked(program(function("f", body) + G), "f", printed=printed)
-        assert not bad and ends["same"] > 10
+    ends, bad = checked(program(function("f", body) + G), "f")
+    assert not bad and ends["same"] > 10
 
 
 def test_calls_that_are_missing_in_a_loop_without_an_end(program, monkeypatch):
@@ -288,7 +342,7 @@ def test_calls_that_are_missing_in_a_loop_without_an_end(program, monkeypatch):
 
     monkeypatch.setattr(read, "read", mistaken)
     ends, bad = checked(p, "f", 2)
-    assert ends["differ"] == 2 and "returned after 1 calls, but the function makes more" in bad[0]
+    assert ends["differ"] == 2 and "IR and text: returned after 1 calls, but the function makes more" in bad[0]
 
 
 SECTIONS = """movsxd rax, dword ptr [rcx + 0x3c]
@@ -315,14 +369,13 @@ def test_the_sections_of_an_image(program):  # with a pointer that starts at a f
     assert "(IMAGE_DOS_HEADER *rcx)" in text and "IMAGE_NT_HEADERS *ntHeader = rcx + rcx->e_lfanew;" in text
     assert "ntHeader + ntHeader->FileHeader.SizeOfOptionalHeader + 0x18" in text
     assert re.search(r"(\w+)->Characteristics.*\1->VirtualAddress|(\w+)->VirtualAddress.*\2->Characteristics", text)
-    for printed in (False, True):
-        ends, bad = checked(p, "f", printed=printed)
-        assert not bad, bad
+    ends, bad = checked(p, "f")
+    assert not bad, bad
 
 
 def test_what_is_tested_for_failure_is_a_status(program):
     p = program(function("f", "sub rsp, 0x28\n call g\n test eax, eax\n js 2f\n call g\n mov [rip + slot], eax\n2:\n xor eax, eax\n add rsp, 0x28\n ret") + G)
-    ends, bad = checked(p, "f", printed=True)
+    ends, bad = checked(p, "f")
     assert not bad and ends["same"] > 10 and "NT_SUCCESS(sub_" in p.shown("f")
 
 
@@ -331,7 +384,7 @@ def test_a_store_of_another_size_to_a_global_of_a_known_type(program, monkeypatc
     """Two handles that one instruction copies were written as one."""
     p = program(function("f", f"mov rcx, rdx\n {store}\n mov rax, [rip + owner]\n ret") + ".data\n.balign 16\nowner: .quad 1, 2\n")
     monkeypatch.setattr(show.Printer, "__init__", lambda self, *a, real=show.Printer.__init__: (real(self, *a), self.types.update({p.symbols["owner"]: "HANDLE"}))[0])
-    ends, bad = checked(p, "f", printed=True)
+    ends, bad = checked(p, "f")
     assert not bad and ends["same"] > 10
 
 
@@ -365,18 +418,20 @@ def test_what_is_in_a_local_that_a_call_gets(program, monkeypatch):
     assert "1 bytes behind argument 1 of call 1" in checked(p, "f")[1][0]
 
 
-def test_what_a_callee_before_got_is_changed_by_a_later_one(program, monkeypatch):
+@pytest.mark.parametrize("only", [check_read.TEXT, check_read.IR, None])
+def test_what_a_callee_before_got_is_changed_by_a_later_one(program, monkeypatch, only):
     """The first keeps the address. What the function stores there then was taken to be still there after the second."""
     callee = "sub rsp, 0x28\n call [rip + slot]\n add rsp, 0x28\n ret"
     p = program(function("f", "push rbx\n sub rsp, 0x60\n mov rbx, rdx\n lea rcx, [rsp + 0x20]\n call first\n mov [rsp + 0x30], rbx\n call second\n mov rax, [rsp + 0x30]\n add rsp, 0x60\n pop rbx\n ret")
                 + function("first", callee) + function("second", callee) + ".data\nslot: .quad 0x7ff812345678\n")
     p.resolve("f")
-    assert checked(p, "f") == ({"same": 30}, [])
+    assert checked(p, "f", only=only) == ({"same": 30}, [])
     with monkeypatch.context() as before:
         before.setattr(prototypes, "keeps", lambda *_: False)
         wrong = read.read(p.image, p.file("f"), p.symbols["f"], {})
     monkeypatch.setattr(read, "read", lambda *_, **__: wrong)
-    bad = checked(p, "f")[1]
+    bad = checked(p, "f", only=only)[1]
+    assert all(line.split(": ")[1] == (only or f"{check_read.IR} and {check_read.TEXT}") for line in bad), bad
     assert any("may have kept the address of, at call 2" in line for line in bad) and any("rax is" in line for line in bad), bad
 
 

@@ -1070,7 +1070,7 @@ def test_a_piece_that_goes_on_in_a_known_function_calls_it(program, tmp_path):
         reader, ir, presumed = read.read(p.image, jumps, p.symbols["f"], names, given)
         assert ("--pieces" in read.heading(p.symbols["f"], reader, ir, presumed)) == (not given)
     names = {p.symbols["memmove"]: "memmove"}
-    ends, bad, *_ = check_read.check(p.image, jumps, p.symbols["f"], 10, 1, tmp_path, printed=True, names=names, pieces=files)
+    ends, bad, *_ = check_read.check(p.image, jumps, p.symbols["f"], 10, 1, tmp_path, names=names, pieces=files)
     assert ends == {"same": 10}, (ends, bad)
 
 
@@ -1400,7 +1400,7 @@ def test_a_call_whose_result_only_one_way_uses(program):
  pop rbx
  ret"""
     p = program(function("f", body) + function("g", ".rept 30\n add rdx, rcx\n .endr\n jmp h\nh:\n mov rax, rdx\n ret") + ".data\nslot: .quad 0\n")
-    ends, bad, *_ = check_read.check(p.image, p.file("f"), p.symbols["f"], 60, 1, p.directory, printed=True)
+    ends, bad, *_ = check_read.check(p.image, p.file("f"), p.symbols["f"], 60, 1, p.directory)
     assert not bad and ends["same"] > 10
 
 
@@ -1461,9 +1461,8 @@ def test_a_shift_to_the_left_is_one_of_64_bits(program, tmp_path, what):
     """`1 << n` is a shift of 32 bits in C: the bits above were lost."""
     p = program(function("f", f"{what}\n shl rax, cl\n ret"))
     jumps = p.file("f")
-    for printed in (False, True):
-        ends, bad, *_ = check_read.check(p.image, jumps, p.symbols["f"], 60, 1, tmp_path, printed=printed)
-        assert not bad and ends
+    ends, bad, *_ = check_read.check(p.image, jumps, p.symbols["f"], 60, 1, tmp_path)
+    assert not bad and ends
 
 
 def test_loops_that_copy_32_bits_are_values(program):

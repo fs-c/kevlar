@@ -182,7 +182,7 @@ A file of jumps says for each jump on what its targets rest (`"basis"`), from th
 
 | Command | What it compares |
 | --- | --- |
-| `check-read` | what `read` wrote with the function, both run from the same made-up values: calls, their arguments, results, memory. `--printed` takes the text itself instead of its IR |
+| `check-read` | what `read` wrote with the function, both run from the same made-up values: calls, their arguments, results, memory. It compares the C that `read` prints, and the IR that this is made from. `--only text` or `--only ir` leaves out the other, to look for a mistake |
 | `check-jumps compare` | the jumps with a run of KEVLAR, or of `trace`, which runs functions by themselves |
 | `check-lift` | each block of a lift with the instructions |
 | `check-frame` | a lift with `--own-frame` with one without; `check-frame --trusted` one that goes by the calling convention with one that does not |
@@ -226,9 +226,8 @@ same program, options and code of deobf, so there is no need to clear it. `deobf
 - `points` takes no number beyond its range for one that code compares with. `likely` covers the usual exceptions
   only.
 - `check-read` does not run callees: in some runs they write made-up values to the locals that they or calls before
-  them get, and never to other memory. With `--printed`, a function that reads what nothing wrote can differ with no
-  mistake behind it. Nor does it check the tests of hashes that `read` takes to fail: with made-up values they do. It
-  says which functions it cannot compile or run.
+  them get, and never to other memory. Nor does it check the tests of hashes that `read` takes to fail: with made-up
+  values they do. It says which functions it cannot compile or run.
 
 How it works, and why, is in [DESIGN.md](DESIGN.md); how to test a change, in
 [CONTRIBUTING.md](../CONTRIBUTING.md#deobf).

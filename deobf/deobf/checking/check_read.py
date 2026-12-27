@@ -1,11 +1,11 @@
 """Checks what `read` makes of a function against the function itself.
 
-Usage: python -m deobf check-read [--runs N] [--seed N] [--printed] [--verbose] [--keep DIR] [--recorded RUN] PROGRAM JUMPS [RVA...]
+Usage: python -m deobf check-read [--runs N] [--seed N] [--only text|ir] [--verbose] [--keep DIR] [--recorded RUN] PROGRAM JUMPS [RVA...]
        python -m deobf check-read --places NAME PROGRAM JUMPS [RVA...]
 
-read drops and presumes what is likely, so that what it writes is no proof. This compiles it (as the
-IR that --ir gives), runs it and the function's own code in Unicorn from the same random registers
-and memory (as `trace` does), and compares
+read drops and presumes what is likely, so that what it writes is no proof. This compiles it, both the C and
+the IR that this is printed from, which --ir gives. It runs each and the function's own code in Unicorn from the same
+random registers and memory (as `trace` does), and compares
   - the calls: what they call, in which order, and the arguments that read shows (or their low 8,
     16 or 32 bits, where it shows no more),
   - the registers that it gives results in,
@@ -28,9 +28,9 @@ few calls. --places prints the options for such a run.
 
 A run says nothing where the function's own code faults or takes too long, and only what the calls get
 that come before it where it goes on past a jump that resolve left open. Tests of hashes that read presumes to fail do fail for random values,
-so this does not check them. Prints what differs, and how many runs compared. Exits with 1 if something does, with 3 if
-runs came to a jump that is open, if the code runs into bytes that are none, if a callee may take more than the text gives
-it, or if nothing of one of the functions was compared, and with 4 if nothing was of any.
+so this does not check them. Prints what differs, in the text, the IR, or both, and how many runs compared. Exits with 1 if something
+does, with 3 if runs came to a jump that is open, if the code runs into bytes that are none, if a callee may take more than the text gives
+it, if the text does not compile, or if nothing of one of the functions was compared, and with 4 if nothing was of any.
 """
 
 import bisect
@@ -74,10 +74,11 @@ SHORT = 300  # instructions of a recording after a call: enough for what the fun
 ODD = (0, 0.01, 0.03, 0.1, 0.3)  # of the calls, how many do not give what was recorded
 AGAIN = (0.3, 0.7, 0.9, 0.97)  # how often one that comes after the recorded ones gives what the last of these did
 FILLED = locals.FRAME + PAGE  # bytes of an unwritten frame that are the same in both: more than read copies
-UNWRITTEN = b"\xa5"  # what each of them is
+TEXT, IR = "text", "IR"  # what is compared with the function: the C that read prints, and what that is printed from
 PASSED = tuple(getattr(ux, f"UC_X86_REG_{r}") for r in ("RDI", "RSI", "RDX", "RCX", "R8", "R9"))
 ARGUMENTS = ("rcx", "rdx", "r8", "r9")
 UNKNOWN = "went where resolve does not know of"  # how the function's own run ends at a jump that is open
+COMPARED = ("returned", "left", UNKNOWN)  # how the function's own run ends where something can be said
 STOPS = ("jump_unresolved", "unexpected_target", "lift_failed", reading.NO_CODE)  # it is not known what comes then
 TRAPS = {"__debugbreak": "int3", "__fastfail": "int", **{f"x86_{name}": name for name in ("int", "int1", "ud2")}}  # a run ends there
 QUIET = ("touches_locals", "goes_elsewhere_too", "x86_df", *(f"x86_{name}" for name in trace.SKIPPED))  # nothing to see in a run
@@ -99,7 +100,7 @@ define ptr @memmove(ptr %to, ptr %from, i64 %n) noinline {{
   call void asm sideeffect "cmpq %rsi, %rdi; jbe 1f; leaq -1(%rsi,%rcx), %rsi; leaq -1(%rdi,%rcx), %rdi; std; 1: rep movsb; cld", "{{di}},{{si}},{{cx}},~{{memory}},~{{dirflag}},~{{flags}}"(ptr %to, ptr %from, i64 %n)
   ret ptr %to
 }}
-""".format(FILLED, "\\A5" * FILLED)
+""".format(FILLED, f"\\{compiled.UNWRITTEN:X}" * FILLED)
 
 
 class Unchecked(Exception):
@@ -224,7 +225,7 @@ class FrameMemory(trace.RunMemory):
             return bytes(data)
         for part in self.unwritten:
             low, high = max(address, part.start) - address, min(address + PAGE, part.stop) - address
-            data = data[:low] + UNWRITTEN * (high - low) + data[high:] if low < high else data
+            data = data[:low] + bytes([compiled.UNWRITTEN]) * (high - low) + data[high:] if low < high else data
         return data
 
 
@@ -290,7 +291,7 @@ def together(want, got, entry):
             if rng.random() < want.world.writes / 2:
                 write(rng, (want, real), (got, at), most)
     collections.deque(first, 0)
-    if want.end in ("returned", "left", UNKNOWN):
+    if want.end in COMPARED:
         collections.deque(then, 0)
         want.frame.end()
     return out
@@ -367,7 +368,7 @@ class Original(trace.Run):
     def forget(self, uc, address, length, size):
         """Has nothing in as many bytes below rsp, as what read wrote: see Reader.popped."""
         first = uc.reg_read(trace.REGISTER["rsp"]) - size
-        put(self, dict.fromkeys(range(first, first + size), UNWRITTEN[0]))
+        put(self, dict.fromkeys(range(first, first + size), compiled.UNWRITTEN))
         self.frame.forget(first, size)
 
     def wrote(self, address, size, value=0):
@@ -763,7 +764,7 @@ def narrower(value, real, name, number):
     if (known := prototypes.KNOWN.get(name)) and number < len(known.parameters):
         return (value ^ real) % 2 ** (8 * structs.SIZES.get(known.parameters[number].type, 8)) == 0
     if parts := [bits for bits in (8, 16, 32) if value == real % 2**bits]:
-        return any(real >> bits == int.from_bytes(UNWRITTEN * 8) >> bits for bits in parts) or None
+        return any(real >> bits == int.from_bytes([compiled.UNWRITTEN] * 8) >> bits for bits in parts) or None
     return False
 
 
@@ -776,9 +777,10 @@ def points_to_frames(want, got, address, frame, local):
 DECLINED = "not checked: "
 
 
-class Checked(cli.Result, collections.namedtuple("Checked", "ends bad missed blocks stopped unsure", defaults=((),))):
+class Checked(cli.Result, collections.namedtuple("Checked", "ends bad missed blocks stopped unsure apart where", defaults=((), None, ()))):
     """What check() found. ends: a Counter of how runs ended; bad: [what differs]; missed: the blocks of what read wrote that no run came to, of so
-    many blocks; stopped: why there were fewer runs than asked for, or None; unsure: where a local or an argument may be too short for what callees do with it, as sentences."""
+    many blocks; stopped: why there were fewer runs than asked for, or None; unsure: where a local or an argument may be too short for what callees do
+    with it, as sentences; apart: why only the IR was compared, and not the text, or None; where: in which of TEXT and IR something differs."""
 
     @property
     def compared(self):
@@ -795,7 +797,7 @@ class Checked(cli.Result, collections.namedtuple("Checked", "ends bad missed blo
     @property
     def why(self):
         left = self.ends["left open"]
-        return "; ".join([*[self.stopped] * bool(self.stopped), *[f"{left} runs came to what is left open"] * bool(left), *self.unsure]) or None
+        return "; ".join([*[self.stopped] * bool(self.stopped), *[f"{left} runs came to what is left open"] * bool(left), *self.unsure, *[self.apart] * bool(self.apart)]) or None
 
 
 def check(image, jumps, entry, runs=100, seed=1, directory=None, **options):
@@ -808,29 +810,47 @@ def check(image, jumps, entry, runs=100, seed=1, directory=None, **options):
             return Checked(collections.Counter({f"{DECLINED}{error}": runs}), [], [], 0, None)
 
 
-def compared(image, jumps, entry, runs, seed, directory, printed=False, names=None, pieces=(), largest=None, replays=(), jobs=1, read=None):
-    """replays: a Replay for each recorded thread, which the runs follow. printed: of the code that read prints, else of its IR;
-    pieces: the files of jumps that read had for pieces of the protector; jobs: threads that search, for read; read: what it gave for the same, if that is there."""
-    reader, ir, presumed = read or reading.read(image, jumps, entry, {**{rva: name for rva, name in image.imports.items() if name}, **(names or {})}, pieces, largest=largest, jobs=jobs)
-    bits, whole = 8 if junk.RESULT in presumed else 64, ir
-    if printed:
+class Judged:
+    """What read made of a function, compiled: what is TEXT or IR; bits: how many of the result say something."""
+
+    def __init__(self, what, code, bits, reader, entry, directory):
+        directory.mkdir(parents=True, exist_ok=True)
+        self.what, self.bits, own = what, bits, {name.split("!")[-1] for name in reader.names.values() if name}
+        self.program, called = build(code, entry, directory)
+        self.called = [(f"loop.{name}" if name in LOOPS and name not in own else name, *rest) for name, *rest in called]
+        self.blocks, self.ran = blocks_at(self.program, directory, entry), set()
+
+
+def judged(only, image, entry, directory, reader, ir, presumed):
+    """([Judged], why there is none of the text, or None). only: TEXT or IR, or None for both."""
+    bits, out, apart = 8 if junk.RESULT in presumed else 64, [], None
+    if only != TEXT:
+        out.append(Judged(IR, ir, bits, reader, entry, directory))
+    if only != IR:
         try:
             printer = show.Printer(ir, f"sub_{entry:x}", image, reader.names)
             printer.strict = True
-            whole, bits = compiled.to_ir(printer.show(), entry, image.base, directory, printer.small_callees(), reader.names, {rva for rva in reader.names if image.is_code(rva)})
+            code, shown = compiled.to_ir(printer.show(), entry, image.base, directory, printer.small_callees(), reader.names, {rva for rva in reader.names if image.is_code(rva)})
+            out.append(Judged(TEXT, code, min(shown, bits), reader, entry, directory / "text"))
         except compiled.Uncompiled as error:
-            raise Unchecked(f"what is printed does not compile: {error}") from error
-    program, called = build(whole, entry, directory)
-    blocks, ran, wanted = blocks_at(program, directory, entry), set(), wishes.Wishes(ir, f"sub_{entry:x}")
-    own = {name.split("!")[-1] for name in reader.names.values() if name}
-    called = [(f"loop.{name}" if name in LOOPS and name not in own else name, *rest) for name, *rest in called]
-    results = reader.results or ["rax"]
+            apart = f"the text does not compile: {error}"
+            if not out:
+                raise Unchecked(apart) from error
+    return out, apart
+
+
+def compared(image, jumps, entry, runs, seed, directory, only=None, names=None, pieces=(), largest=None, replays=(), jobs=1, read=None):
+    """replays: a Replay for each recorded thread, which the runs follow. only: TEXT or IR, to leave out the other;
+    pieces: the files of jumps that read had for pieces of the protector; jobs: threads that search, for read; read: what it gave for the same, if that is there."""
+    reader, ir, presumed = read or reading.read(image, jumps, entry, {**{rva: name for rva, name in image.imports.items() if name}, **(names or {})}, pieces, largest=largest, jobs=jobs)
+    every, apart = judged(only, image, entry, directory, reader, ir, presumed)
+    wanted, results = wishes.Wishes(ir, f"sub_{entry:x}"), reader.results or ["rax"]
     if "ret i64 poison" in ir or "ret i64 undef" in ir:
         results = []
     callees, known, layout = Callees(reader), trace.Known(image, jumps), (stack_use.locals_of(ir), stack_use.for_later_calls(ir))
     for piece in reader.pieces.values():
         known.add(trace.Known(image, piece.jumps))
-    rng, ends, bad = random.Random(f"{seed} {entry}"), collections.Counter(), []
+    rng, ends, bad, wrong = random.Random(f"{seed} {entry}"), collections.Counter(), [], set()
     uses, short = stack_use.Uses(), {}
     came, good = set(), []  # the function's own blocks that ran, and of runs that came to new ones the start, the World, and how many calls and new blocks
     for number in range(runs):
@@ -861,29 +881,39 @@ def compared(image, jumps, entry, runs, seed, directory, printed=False, names=No
             out.fixed.update(first.fixed)
             return out
 
-        while True:
-            want, got = Original(known, state, memory(), world, callees, *layout), Written(program, called, entry, state, memory(), world, blocks)
-            apart = together(want, got, entry)
-            if want.end != "again":
+        found, left_open = {}, False  # {what differs: in which of them}
+        for one in every:
+            while True:
+                want, got = Original(known, state, memory(), world, callees, *layout), Written(one.program, one.called, entry, state, memory(), world, one.blocks)
+                behind = together(want, got, entry)
+                if want.end != "again":
+                    break
+            if want.end == "took too long":  # the text can still end too soon
+                if got.end not in (None, want.end, *STOPS) and len(want.calls) > len(got.calls):
+                    found.setdefault(f"{got.end} after {len(got.calls)} calls, but the function makes more", []).append(one.what)
+                continue
+            if want.end not in COMPARED:
                 break
+            one.ran |= got.ran
+            left_open = left_open or got.end in STOPS or want.end == UNKNOWN
+            differs = differences(image, reader.names, want, got, results, state, one.bits, short) or behind
+            for what in differs[:3]:
+                found.setdefault(what, []).append(one.what)
+            if one is every[0]:
+                found.update(dict.fromkeys(uses.add(want.frame), [each.what for each in every]))
         if new := want.came - came:
             came |= new
             good.append((state, memory_seed, first.fixed, world, len(want.calls), len(new)))
-        if want.end == "took too long" and got.end not in (None, "took too long", *STOPS) and len(want.calls) > len(got.calls):
-            ends["differ"] += 1
-            bad.append(f"run {number}: {got.end} after {len(got.calls)} calls, but the function makes more")
-            continue
-        if want.end not in ("returned", "left", UNKNOWN):
+        if want.end not in COMPARED and not found:
             ends[want.end.split(":")[0]] += 1
             continue
-        ran |= got.ran
-        found = differences(image, reader.names, want, got, results, state, bits, short) or apart
-        found += uses.add(want.frame)
-        ends["differ" if found else "left open" if got.end in STOPS or want.end == UNKNOWN else "same"] += 1
+        ends["differ" if found else "left open" if left_open else "same"] += 1
         if found:
-            bad.append(f"run {number}: {'; '.join(found[:3])}")
+            wrong.update(*found.values())
+            bad.append(f"run {number}: " + "; ".join(f"{' and '.join(where)}: {what}" for what, where in list(found.items())[:3]))
     unsure = uses.unsure(image.base, lambda address: image.insn(address - image.base).mnemonic == "call") + [short[key] for key in sorted(short)]
-    return Checked(ends, bad, [name for at, name in blocks.items() if at not in ran], len(blocks), stopping.why() if ends.total() < runs else None, unsure)
+    first = every[0]
+    return Checked(ends, bad, [name for at, name in first.blocks.items() if at not in first.ran], len(first.blocks), stopping.why() if ends.total() < runs else None, unsure, apart, tuple(sorted(wrong)))
 
 
 def recordings(image, run):
@@ -908,7 +938,7 @@ def places(image, jumps, entry, names, pieces, largest, jobs):
 
 
 def checked(image, jumps, args, names, pieces, threads, entry):
-    return entry, check(image, jumps, entry, args.runs, args.seed, args.keep, printed=args.printed, names=names, pieces=pieces, largest=args.largest, replays=replays_of(image, entry, args.recorded), jobs=threads)
+    return entry, check(image, jumps, entry, args.runs, args.seed, args.keep, only=args.only and {"ir": IR}.get(args.only, args.only), names=names, pieces=pieces, largest=args.largest, replays=replays_of(image, entry, args.recorded), jobs=threads)
 
 
 def main(argv=None):
@@ -919,14 +949,14 @@ def main(argv=None):
     parser.add_argument("--runs", type=cli.count, default=100, help="of each function (100)")
     parser.add_argument("--seed", **cli.SEED)
     parser.add_argument("--jobs", **cli.JOBS)
-    parser.add_argument("--printed", action="store_true", help="compile the code that read prints, instead of its IR")
+    parser.add_argument("--only", choices=("text", "ir"), help="compare only the C that read prints, or only its IR, to look for a mistake (both)")
     parser.add_argument("--names", type=Path, action="append", default=[], metavar="FILE", help="names of functions and globals, as for read; repeatable")
     parser.add_argument("--pieces", type=Path, metavar="DIR", help="as for read: runs what pieces of the protector do, instead of taking them for calls")
     parser.add_argument("--largest", type=int, metavar="N", help="as for read: takes larger pieces of the protector for calls")
     parser.add_argument("--recorded", type=Path, action="append", default=[], metavar="RUN", help="follow what the calls gave in a KEVLAR run with the recordings that --places lists; repeatable")
     parser.add_argument("--places", metavar="NAME", help="check nothing: print the options of KEVLAR for --recorded, NAME being the file's name in its run")
     parser.add_argument("--keep", type=Path, help="write the builds to this directory")
-    parser.add_argument("--verbose", action="store_true", help="list the blocks that no run came to, by where they are in the program or, with --printed, in the build")
+    parser.add_argument("--verbose", action="store_true", help="list the blocks that no run came to, by where they are in the program or, with --only text, in the build")
     args = parser.parse_args(argv)
     try:
         image = Image(args.program)
@@ -948,7 +978,7 @@ def main(argv=None):
         for at in sorted({at for entry in entries for at in places(image, jumps, entry, names, pieces, args.largest, args.jobs)}):
             print(f'--record "{args.places}+{at:#x} {args.places}+0x10 limit={SHORT}"')
         return cli.DONE
-    total, unseen, blocks, nothing, unsure, results = collections.Counter(), 0, 0, [], [], []
+    total, unseen, blocks, nothing, unsure, apart, results = collections.Counter(), 0, 0, [], [], [], []
     processes = max(min(args.jobs, len(entries)), 1)
     for result in workers.each(checked, entries, processes, "functions", image, jumps, args, names, pieces, args.jobs // processes):
         results.append(result)
@@ -964,8 +994,9 @@ def main(argv=None):
             print("  did not run: " + " ".join(re.sub(r"^b_(?=[0-9a-f]+)", "0x", name) for name in missed))
         for line in bad[:5]:
             print(f"  {line}")
-        for line in found.unsure:
+        for line in [*found.unsure, *[found.apart] * bool(found.apart)]:
             print(f"  {line}")
+        apart += [hex(entry)] * bool(found.apart)
         unsure += [hex(entry)] * bool(found.unsure)
     compared, others = total["same"] + total["differ"], {why: n for why, n in total.items() if why not in ("same", "differ", "left open", "faulted")}
     print((f"{compared} runs compared, {total['differ']} differ, {total['faulted']} faulted, {total['left open']} left open" + "".join(f", {n} {why}" for why, n in others.items())
@@ -974,5 +1005,6 @@ def main(argv=None):
     if nothing and not compared:
         print(without, file=sys.stderr)
     why = [workers.missing(results, "functions"), total["left open"] and f"{total['left open']} runs came to what is left open", nothing and compared and without,
-           unsure and f"a callee may take more than the text gives it in {' '.join(unsure)}", *(f"in {entry:#x}, {what}" for entry in entries for what in jumps.said_of_nowhere(entry))]
+           unsure and f"a callee may take more than the text gives it in {' '.join(unsure)}", *(f"in {entry:#x}, {what}" for entry in entries for what in jumps.said_of_nowhere(entry)),
+           apart and f"the text of {' '.join(apart)} does not compile"]
     return cli.finished("; ".join(filter(None, why)), differs=total["differ"], compared=compared)

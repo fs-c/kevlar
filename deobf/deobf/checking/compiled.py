@@ -7,13 +7,14 @@ from ..lifting import lift
 from ..program import named
 from ..reading import kinds, locals, show
 
+UNWRITTEN = 0xA5  # each byte of what nothing wrote, in the function's own frame and in what read wrote
 HEAD = """typedef unsigned char u8; typedef unsigned short u16; typedef unsigned int u32; typedef unsigned long u64; typedef unsigned __int128 u128;
 typedef signed char s8; typedef short s16; typedef int s32; typedef long s64; typedef __int128 s128;
 typedef s32 NTSTATUS; typedef u64 HANDLE; typedef u8 BOOLEAN;
 #define NT_SUCCESS(status) ((s32)(status) >= 0)
 #define NULL 0
 #define unreachable __builtin_trap()
-#define uninitialized 0
+#define uninitialized 0xUNWRITTEN
 #define min(a, b) ((a) < (b) ? (a) : (b))
 #define max(a, b) ((a) > (b) ? (a) : (b))
 #define abs(a) ((a) < 0 ? -(a) : (a))
@@ -28,7 +29,7 @@ static rdtscp x86_rdtscp(void) { return (rdtscp){0x1122334455667788, 0xABCDEF01}
 static vmread x86_vmread(u64 f) { return (vmread){f * 7 + 1, f % 3}; }
 void __debugbreak(void); void __fastfail(u32) __attribute__((noreturn)); void jump_unresolved(u64, u64); void goes_elsewhere_too(u64);
 void no_code(u64) __attribute__((noreturn)); void lift_failed(void *, u64);
-""" + "".join(f"#define {how}{bits}(x, n) __builtin_rotate{side}{bits}(x, n)\n" for how, side in (("rotl", "left"), ("rotr", "right")) for bits in (8, 16, 32, 64)) + "".join(f"#define bswap{bits}(x) __builtin_bswap{bits}(x)\n" for bits in (16, 32, 64))
+""".replace("UNWRITTEN", f"{UNWRITTEN:x}" * 8 + "ul") + "".join(f"#define {how}{bits}(x, n) __builtin_rotate{side}{bits}(x, n)\n" for how, side in (("rotl", "left"), ("rotr", "right")) for bits in (8, 16, 32, 64)) + "".join(f"#define bswap{bits}(x) __builtin_bswap{bits}(x)\n" for bits in (16, 32, 64))
 HEAD += "".join(f"#define STATUS_{name} {n:#x}\n" for n, name in named.STATUS.items()) + "".join(f"#define {named.PREFIX[k]}{name} {n:#x}\n" for k, d in named.RIGHTS.items() for n, name in d.items())
 HEAD += "".join(f"#define {name} {n:#x}\n" for n, name in (*named.GENERIC.items(), *named.POOLS.items())) + "#define KernelMode 0\n#define UserMode 1\n#define FALSE 0\n#define TRUE 1\n#define ZwCurrentProcess() -1ul\n#define ZwCurrentThread() -2ul\n"
 BITS = {"bool": 1, "BOOLEAN": 8, "u8": 8, "u16": 16, "u32": 32, "NTSTATUS": 32}
@@ -72,6 +73,8 @@ def source(text, entry, base, small=(), names=None, code=()):
     """(C that compiles, how many bits the result has). small: callees whose result has 32 bits; names: {rva: name}, of
     pointers and, if in `code`, of functions."""
     head, _, body = text.partition("\n{\n")
+    if m := re.match(r"(?:    [^=(]+;\n)+(?=\n)", body):  # its locals, and what else is not set where it is declared
+        body = m[0] + "".join(f"    __builtin_memset(&{name}, {UNWRITTEN:#x}, sizeof {name});\n" for name in re.findall(r"(\w+)(?:\[\w+\])?;$", m[0], re.M)) + body[m.end() :]
     signature = head.splitlines()[-1]
     gives = signature.split(" ")[0]
     declared = {m[2]: (m[1].strip(), bool(m[3]), int(m[4], 16)) for m in re.finditer(r"^(\S.*?)(\w+)(\[\])?;  // 0x([0-9a-f]+)", head, re.M)}

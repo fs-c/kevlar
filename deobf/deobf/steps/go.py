@@ -321,7 +321,7 @@ def said_of_text(found):
     if found.unchecked:
         return f"it could not be checked: {found.unchecked}"
     others = "".join(f", {n} {how}" for how, n in found.ends.items() if how not in ("same", "differ"))
-    return f"compared {found.compared} runs of it with the code: {found.ends['differ']} differ{others}" + (f"; {found.blocks - len(found.missed)} of its {found.blocks} blocks ran" if found.blocks else "")
+    return f"compared {found.compared} runs of it with the code: {found.ends['differ']} differ{f' in the {' and the '.join(found.where)}' if found.where else ''}{others}" + (f"; {found.blocks - len(found.missed)} of its {found.blocks} blocks ran" if found.blocks else "")
 
 
 def said_of_jumps(found):

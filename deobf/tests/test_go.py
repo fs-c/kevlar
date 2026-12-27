@@ -145,6 +145,14 @@ def test_a_run_that_says_nothing_of_jumps_is_told(program, capsys):
         assert why in capsys.readouterr().err
 
 
+def test_a_text_with_a_mistake_of_what_prints_it_is_found(program, monkeypatch, capsys):
+    """Only the IR was compared, so that such a function was complete."""
+    p, real = program(function("f", CLOSED)), check_read.show.Printer.show
+    monkeypatch.setattr(check_read.show.Printer, "show", lambda self: re.sub(r"\b1\b", "7", real(self)))
+    code, found, _ = goes(p)
+    assert code == cli.DIFFERS and found[hex(p.symbols["f"])]["state"] == "differs" and re.search(r"\d+ differ in the text", "".join(capsys.readouterr()))
+
+
 def test_a_text_that_does_something_else_is_found(program, monkeypatch, capsys):
     p, real = program(function("f", CLOSED)), read.read
     monkeypatch.setattr(check_read.reading, "read", lambda *a, **k: (lambda found: found._replace(ir=re.sub(r"i64 1\b", "i64 7", found.ir)))(real(*a, **k)))

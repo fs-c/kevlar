@@ -544,7 +544,7 @@ def read_with_points(p, name, seed):
     jumps, at = JumpsFile.load(path), p.symbols[name]
     pieces = fetch(p.image, analysis.load(p.image, path), p.directory / "pieces").files
     with called_as_meant():
-        return check_read.check(p.image, jumps, at, 40, seed, p.directory, printed=True, pieces=pieces)[:2]
+        return check_read.check(p.image, jumps, at, 40, seed, p.directory, pieces=pieces)[:2]
 
 
 def reduce(seed, name, transforms):
