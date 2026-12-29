@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pefile
 
-from ..base import cli, plugin, progress, stopping, workers
+from ..base import cli, plugin, progress, stopping, store, workers
 from ..checking import check_jumps, check_read
 from ..program import recorded
 from ..program.image import Image
@@ -233,7 +233,14 @@ class Function:
         if self.of is not self.best.file:
             return None
         replays = [check_read.Replay(work.image, self.rva, states) for run in work.runs for states in recorded.states(run.full, work.image.base) if states]
-        self.checked = check_read.check(work.image, self.best.file, self.rva, names=work.names, pieces=self.pieces, replays=replays, read=self.written.read)
+
+        def check():
+            self.checked = check_read.check(work.image, self.best.file, self.rva, names=work.names, pieces=self.pieces, replays=replays, read=self.written.read)
+            return self.checked
+
+        # The same text of the same code was checked before, unless a run shows how else the function can start.
+        given = work.image, plugin.version(), self.rva, self.best.file.text(), [JumpsFile.load(piece, work.image).text() for piece in self.pieces], sorted(work.names.items()), self.written.read.ir, self.written.text
+        self.checked = check() if replays else store.result("checks", given, check, sure=lambda: not self.checked.stopped)
         return said_of_text(self.checked)
 
     def check_jumps(self):

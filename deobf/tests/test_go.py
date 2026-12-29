@@ -18,7 +18,7 @@ from test_obfuscated import SIMPLE
 from test_stopping import signalled
 
 from deobf import __main__ as entry
-from deobf.base import cli, plugin, stopping, workers
+from deobf.base import cli, plugin, stopping, store, workers
 from deobf.checking import check_read
 from deobf.program.jumps import JumpsFile
 from deobf.reading import feedback, read
@@ -313,6 +313,17 @@ def test_there_is_a_text_before_all_pieces_are_there(program, monkeypatch, clock
     assert "the same command goes on from here" in one["next"][0] and piece in (out / one["text"]).read_text(encoding="utf-8")
     code, found, _ = goes(p)
     assert code == cli.DONE and piece not in (out / one["text"]).read_text(encoding="utf-8")
+
+
+def test_what_was_checked_is_not_checked_again(program, monkeypatch):
+    """It took as long each time, and one with less time made a function incomplete that was complete."""
+    p, real, runs = program(function("f", "sub rsp, 0x28\n call piece\n lea rax, [rcx + 1]\n add rsp, 0x28\n ret") + PIECE), check_read.check, []
+    monkeypatch.setattr(check_read, "check", lambda *a, **k: runs.append(k) or real(*a, **k))
+    monkeypatch.setattr(store, "WORTH", 0)
+    done = [goes(p)[:2] for _ in range(2)]
+    assert [code for code, _ in done] == [cli.DONE] * 2 and len(runs) == 1 and len({str(found[hex(p.symbols["f"])]["checks"]) for _, found in done}) == 1
+    monkeypatch.setattr(read, "written", lambda *a, _=read.written, **k: (lambda found: found._replace(text=found.text + "\n"))(_(*a, **k)))
+    assert goes(p)[0] == cli.DONE and len(runs) == 2
 
 
 def test_state_of_another_program_is_not_used(program, monkeypatch, capsys, tmp_path):

@@ -11,7 +11,7 @@ instructions took 460 steps down to the last two, half an hour on one busy core.
 
 DIR then has
   case.s       the instructions that are left, as assembly for support.Program. The tool tries whether it shows the mistake, too,
-               as a program of its own: then it is all that a test needs
+               as a program of its own: then it is all that a test needs. That program has no imports: write their slots as in test_imports.py
   PROGRAM      the changed copy, and jumps.json for it: these show the mistake in any case
   text.c       what read makes of that
 

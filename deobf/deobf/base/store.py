@@ -49,6 +49,7 @@ STAGES = {
     "questions": Stage(does="answered"),
     "large": Stage("reading.large"),
     "read": Stage("reading.read"),
+    "checks": Stage("checking.check_read", "done"),
     # Jumps files (analysis.made).
     "resolve": Stage("resolving.resolve"),
     "points": Stage("resolving.points"),

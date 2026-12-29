@@ -211,9 +211,10 @@ next: then the heading of a text lists one thing more, or less, that was only tr
 ## Cache
 
 What took long is kept in `~/.cache/deobf` (`$DEOBF_CACHE`), up to 2 GB, and used again by all commands: a second run
-of the same command is quick, except for `check-read`, which runs the function each time. The last line of a command
-says what came from there. An entry is only used for the same program, options and code of deobf, so there is no need to
-clear it. `deobf cache` lists what is there, `deobf cache clear` removes it, and `deobf --no-cache COMMAND` does without.
+of the same command takes seconds, but `check-read` as a command of its own runs the function each time. The last line
+of a command says what came from there. An entry is only used for the same program, options and code of deobf, so there
+is no need to clear it. `deobf cache` lists what is there, `deobf cache clear` removes it, and
+`deobf --no-cache COMMAND` does without.
 What the solver gave up is kept, too, and on a busy machine that is more than otherwise: `read` asks again after
 `deobf cache clear questions` and `deobf cache clear read`.
 

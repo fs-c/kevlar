@@ -134,7 +134,8 @@ Keep the cache for all of these, also for copies of the code: with an empty one,
   same for `read`, and `tests/test_instructions.py` the forms of instructions. A test for a known mistake is marked
   `wrong`, and fails once the mistake is gone.
 - `DEOBF_CODE=DIR python -m pytest tests/test_read.py` runs tests against another copy of the code, such as a worktree
-  of the commit before. A test for a mistake has to fail there.
+  of the commit before. A test for a mistake has to fail there. With much older code, a file of tests can fail as a
+  whole, if it names something that was not there yet.
 - Nobody knows the truth about the samples, so the baseline compares two versions. What is lost counts as a failure
   until somebody says why it is right: `python tests/baseline.py accept --reason "..." samples/quick.json`. The
   samples are private; [`deobf/samples/README.md`](deobf/samples/README.md) says which files they are.
