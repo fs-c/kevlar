@@ -261,6 +261,12 @@ SHAPES = {}  # {shape of a condition: what settled() found, with the numbers of 
 def conditions(ir, name, sampled=None):
     """(the IR with what conditions ask for in place of how, how many)"""
     before, lines, after = split_function(ir, name)
+    lines, changed = shorter(lines, sampled)
+    return before + "\n".join(lines) + "\n" + after, changed
+
+
+def shorter(lines, sampled=None):
+    """The same of the lines of a function."""
     expressions, out, changed, tag = Expressions(lines, lambda v: True), [], 0, next(SERIAL)
     for block, line in placed(lines):
         e = parse(line)
@@ -287,4 +293,4 @@ def conditions(ir, name, sampled=None):
                 line = f"  {e.name} = xor i1 {values[0]}, false"
                 changed += 1
         out.append(line)
-    return before + "\n".join(out) + "\n" + after, changed
+    return out, changed

@@ -157,6 +157,13 @@ def test_a_loop_that_goes_on_into_another_local(program, jump, counter):
     assert check_read.check(p.image, p.file("f"), p.symbols["f"], 30).ends == {"same": 30}
 
 
+@pytest.mark.parametrize("last, jump", [(11, "jb"), (10, "jbe")])
+def test_a_loop_that_starts_in_a_local(program, last, jump):
+    """The place from which its index counts is below that. The loop ended by flags where it was looked for, so its stores went to %frame, and were lost."""
+    p = with_array(program, GIVE(0x38) + f"and ebx, 1\n add rbx, 8\n2:\n mov [rsp + rbx*8 + 0x18], rsi\n add rbx, 1\n cmp rbx, {last}\n {jump} 2b\n mov rax, [rsp + 0x58]\n add rax, [rsp + 0x60]\n")
+    assert check_read.check(p.image, p.file("f"), p.symbols["f"], 30).ends == {"same": 30}, p.shown("f")
+
+
 BELOW = "mov qword ptr [rsp + 0x48], 0x48\n mov qword ptr [rsp + 0x50], 0x50\n {}\n mov rax, [rsp + 0x48]\n add rax, [rsp + 0x50]\n".format
 
 

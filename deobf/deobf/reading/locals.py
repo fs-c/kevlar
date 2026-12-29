@@ -187,7 +187,9 @@ class Addresses:
 
     @functools.cached_property
     def indexes(self):
-        return Indexes(self.lines)
+        from . import sets  # which needs this module
+
+        return Indexes(sets.shorter(self.lines)[0])  # a loop may end by the flags of a comparison
 
     def ends(self, terms, offset, block, bottom):
         """The Ends of an address with an index in a block. bottom: no address is below that."""
