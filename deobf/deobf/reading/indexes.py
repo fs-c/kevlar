@@ -43,6 +43,20 @@ def both(one, other):
     return Range(least, most, floor, not open)
 
 
+def within(add, how, number, bits):
+    """[(how a value compares, with what)], as numbers with a sign, where `value + add` compares so with a number: that is how LLVM and sets.py ask
+    whether it is between two numbers, or not."""
+    if how in ("uge", "ugt"):  # not one of the first few, but one of the others
+        number, add, how = -(number + (how == "ugt")) % 2**bits, add - number - (how == "ugt"), "ult"
+    size = number + (how == "ule")
+    if how not in ("ult", "ule") or not 0 < size < 2**bits:
+        return []
+    first, last, whole = signed(-add % 2**bits, bits), signed((size - 1 - add) % 2**bits, bits), every(bits)
+    if first > last:
+        return []
+    return [("sge", str(first))] * (first > whole.least) + [("sle", str(last))] * (last < whole.most)
+
+
 class Indexes:
     """Both for programs in which what a loop counts does not overflow, nor what is computed from an index with one bound that is known."""
 
@@ -74,6 +88,9 @@ class Indexes:
         if e.op in ("phi", "select"):
             ways = [way for way in map(self.known, e.args[e.op == "select" :]) if way]
             return like(math.gcd(*(step for step, _ in ways), *(n - ways[0][1] for _, n in ways)), ways[0][1]) if ways else None
+        if e.op in ("ashr", "lshr") and is_number(e.args[1]) and (of := self.known(e.args[0])):  # of `shl`, as a number of 32 bits gets its sign
+            low, by = of[0] & -of[0], 1 << number(e.args[1])
+            return (low // by, of[1] // by % (low // by)) if low and not low % by and not of[1] % by else (1, 0)
         if e.op not in ("add", "sub", "mul", "shl", "and", "or", "zext", "sext", "trunc"):
             return 1, 0
         ways = [self.known(v) for v in e.args]
@@ -171,9 +188,9 @@ class Indexes:
         """The Range of a phi, also of one that a loop adds a constant to."""
         starts, around, whole = [], [], every(e.bits)
         for w, block in e.ways:
-            of = self.definitions[w]
-            if of.op == "add" and of.args[0] == e.name and is_number(of.args[1]):
-                around.append((w, int(of.args[1]), block))
+            root, by, _ = self.counter(w)
+            if root == e.name and by:
+                around.append((w, by, block))
             elif w != e.name:
                 starts.append(self.of(w, block))
         if not starts:
@@ -182,16 +199,22 @@ class Indexes:
         ways = [first]
         for w, by, block in around:  # what it is at most, or at least, after one more round
             last = whole
-            for v, more in ((w, 0), (e.name, by)):
-                for how, bound in self.compared(v, block, home):
+            for v, more in ((w, 0), (e.name, by), (None, 0)):
+                for how, bound in self.compared(v, block, home) if v else self.counted_to(e.name, by, first, block, home):
                     limit = self.of(bound, block)
-                    if how == "ne" and (limit.least + more >= first.most + by if by > 0 else limit.most + more <= first.least + by):  # it goes by all numbers up to that one
+                    past = limit.least + more >= first.most + by if by > 0 else limit.most + more <= first.least + by
+                    if how == "ne" and past and len({n for _, n, _ in around}) == 1 and self.comes_by(e.name, by, bound):
                         how, limit = ("sle", limit._replace(most=limit.most - by)) if by > 0 else ("sge", limit._replace(least=limit.least - by))
                     limit = self.limited(whole, how, limit)
                     last = both(last, limit._replace(least=limit.least + more, most=limit.most + more))
             ways.append(last._replace(least=first.least, floor=first.floor) if by > 0 else last._replace(most=first.most, close=first.close))
         found = self.either(ways)
         return found if whole.least <= found.least and found.most <= whole.most else whole
+
+    def comes_by(self, v, by, bound):
+        """Whether a value that a loop adds a number to is equal to another at some time, if it starts before that: no if it steps over it."""
+        ways = [self.known(v), self.known(bound)]
+        return None not in ways and all(not step % by for step, _ in ways) and not (ways[0][1] - ways[1][1]) % by
 
     @staticmethod
     def limited(found, how, by):
@@ -206,13 +229,45 @@ class Indexes:
 
     def compared(self, v, block, to=None):
         """[(how a value compares, with what)] wherever a block runs, or where it goes `to` another."""
-        out = []
+        out, (root, by) = [], self.moved(v)
         for name, holds in self.conditions(block) + (self.says(block, to) if to else []):
             e = self.definitions[name]
             if e.op == "icmp" and v in e.args:
                 how, other = (e.how, e.args[1]) if e.args[0] == v else (TURNED[e.how], e.args[0])
                 out.append((how if holds else OPPOSITE[how], other if not is_number(other) else str(signed(number(other, e.wide), e.wide))))
+            elif e.op == "icmp" and is_number(e.args[1]) and (moved := self.moved(e.args[0]))[0] == root:  # of `i + 1`, also where it is written as one of i
+                out += within((moved[1] - by) % 2**e.wide, e.how if holds else OPPOSITE[e.how], number(e.args[1], e.wide), e.wide)
         return out
+
+    def counter(self, v):
+        """(another value, a number, bits): what a value is the sum of, as a loop counts, which may be in fewer bits."""
+        e, by, bits = self.definitions.get(v), 0, None
+        if e and e.op in ("zext", "sext"):
+            v, bits = e.args[0], e.wide
+            e = self.definitions.get(v)
+        if e and e.op == "add" and is_number(e.args[1]):
+            v, by, bits = e.args[0], signed(number(e.args[1], e.bits), e.bits), e.bits
+            e = self.definitions.get(v)
+        if e and e.op == "trunc":
+            v, bits = e.args[0], e.bits
+        return v, by, bits
+
+    def counted_to(self, v, by, first, block, to):
+        """compared() of `v + by`, which v is after one more round, by what is asked of the low bits of v or of a sum with these."""
+        out = []
+        for name, holds in self.conditions(block) + self.says(block, to):
+            e = self.definitions[name]
+            root, more, bits = self.counter(e.args[0]) if e.op == "icmp" and is_number(e.args[1]) else (None, 0, None)
+            if root != v or bits != e.wide or first.least < 0 or first.most >> bits - 1:
+                continue
+            how, n = e.how if holds else OPPOSITE[e.how], number(e.args[1], bits)
+            out += within((more - by) % 2**bits, how, n, bits) if how[0] == "u" else [(how, str(signed(n, bits) + by - more))]
+        return out
+
+    def moved(self, v):
+        """(another value, a number): what a value is the sum of, or (itself, 0)."""
+        e = self.definitions.get(v)
+        return (e.args[0], int(e.args[1])) if e and e.op == "add" and is_number(e.args[1]) else (v, 0)
 
     def says(self, block, to):
         """[(a condition, whether it holds)] where a block goes to another."""
@@ -223,6 +278,8 @@ class Indexes:
             e = self.definitions[v]
             if (e.op, holds) in (("and", True), ("or", False)) or e.op == "select" and e.args[2 if holds else 1] == ("false" if holds else "true"):
                 todo += [(w, holds) for w in ((e.args[0], e.args[1 if holds else 2]) if e.op == "select" else e.args)]
+            elif e.op == "xor" and e.args[1] in ("true", "false"):  # with false as sets.conditions() has it
+                todo.append((e.args[0], holds != (e.args[1] == "true")))
             else:
                 out.append((v, holds))
         return out

@@ -652,7 +652,8 @@ def consistent(start, name, callees=None, image=None, sampled=None, saved=(), us
         if sampled is not None:
             sampled.clear()
         ir = locals.known(start, name, facts, buffers, watch, pointed)
-        early, _ = locals.of_arrays(ir, name, saved, RSP)  # of an index that has two values LLVM makes two addresses
+        # Of an index that has two values LLVM makes two addresses, and it unrolls a loop: only here one sees how far that goes.
+        early, first = locals.of_arrays(sets.conditions(ir, name)[0], name, saved, RSP)
         ir = settle(ir, name, presumed, (), doubts, callees, image, sampled)
         # With the buffers that calls get apart from what else is on the stack, more of that is known after a call.
         lines = locals.split_function(ir, name)[1]
@@ -676,7 +677,7 @@ def consistent(start, name, callees=None, image=None, sampled=None, saved=(), us
         facts = {**fixed, **doubts.late}
     else:
         doubts.settled = False
-    doubts.beside = locals.apart_still(beside, buffers)
+    doubts.beside = locals.apart_still({**beside, **{v: seen for v, seen in first.items() if seen[1]}}, buffers)
     return ir, presumed, doubts
 
 

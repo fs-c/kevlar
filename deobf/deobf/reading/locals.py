@@ -408,7 +408,9 @@ def lowest(lines, addresses):
     return low
 
 
-# Of an address with an index, as offsets in %frame: where it starts, the last byte that it is known to come to, and the nearest locals below and above that it may come to, too.
+LOWER = -1  # all that is below where an index starts, and no buffer
+# Of an address with an index, as offsets in %frame: where it starts, the last byte that it is known to come to, and the nearest locals below and above that it may come to, too,
+# or LOWER.
 Reach = collections.namedtuple("Reach", "address first last others")
 
 
@@ -429,7 +431,8 @@ def reached(lines, addresses, buffers=(), saved=()):
             last = most if close and most < end else min(top + step, most, end - 1)
             last = max(start, last) + (1 if e.op == "call" else size_of(e.type) or 16) - 1
             below, above = [s for s, to in buffers if least < to <= first], [s for s, _ in buffers if last < s <= most and s < end]
-            out.append(Reach(p, first, last, below[-1:] + above[:1]))
+            apart = step == 1 or any(s <= first < to for s, to in buffers)  # lowest() does not count what is below the index, or that is no part of a buffer
+            out.append(Reach(p, first, last, below[-1:] + above[:1] + [LOWER] * (least < first and apart)))
     return out
 
 
@@ -451,7 +454,7 @@ def of_arrays(ir, name, saved=(), rsp="\0"):
 def apart_still(unsure, buffers):
     """{a buffer: [what an index starts in that may come to it]}, as the text has their names, of what of_arrays() is not sure of, but for what is one buffer now."""
     home = lambda at: next((s for s, e in buffers if s <= at < e), None)
-    name = lambda at: f"frame[{at:#x}]" if home(at) is None else f"local_{FRAME - home(at):x}"
+    name = lambda at: "what is below on the stack" if at == LOWER else f"frame[{at:#x}]" if home(at) is None else f"local_{FRAME - home(at):x}"
     out = {}
     for first, start in sorted({(first, start) for first, others in unsure.values() for start in others}):
         if name(first) != name(start) and name(first) not in out.setdefault(name(start), []):

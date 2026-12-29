@@ -226,8 +226,7 @@ What the solver gave up is kept, too, and on a busy machine that is more than ot
   run shows it.
 - Functions of Windows that programs use have names, but no types: `kernel.h` is about the kernel.
 - Where the code does not say how far the index of an array on the stack goes, the heading of `read` names the
-  variables that it may come to. It does not name what is below the array and no variable of its own (`frame[...]`): if
-  an index below 0 gets there, a store can be missing in the text.
+  variables that it may come to, or says that it may come to what is below. A store can be missing in the text then.
 - `lift` and `read` leave out blocks with instructions that Triton does not know, or that need a call and have an
   operand in memory, such as `vmread [rax], rcx`. They say where.
 - `points` takes no number beyond its range for one that code compares with. `likely` covers the usual exceptions

@@ -1,5 +1,6 @@
 """Arrays on the stack: how far an index goes (reading/indexes.py), and that all of an array is one local (reading/locals.py)."""
 
+import itertools
 import math
 
 import pytest
@@ -7,12 +8,23 @@ import pytest
 from deobf.base import cli
 from deobf.checking import check_read
 from deobf.reading import read
-from deobf.reading.indexes import Indexes, Range
+from deobf.reading.indexes import Indexes, Range, every, within
 from deobf.reading.locals import Addresses
 from support import function
 
 TOP = 2**63 - 1
 LOOP = "  br label %l\nl:\n  %i = phi i64 [ {start}, %entry ], [ %n, %l ]\n  %n = add i64 %i, {by}\n  %c = icmp {ends}\n  br i1 %c, label %o, label %l\no:\n  ret i64 0"
+
+COUNTER = """  br label %l
+l:
+  %i = phi i64 [ 1, %entry ], [ %w, %l ]
+  %low = trunc i64 %i to i32
+  %n = add i32 %low, 1
+  %w = zext i32 %n to i64
+  %m = add i32 {}
+  br i1 %c, label %o, label %l
+o:
+  ret i64 0"""
 
 
 @pytest.mark.parametrize("body, v, block, step, found", [
@@ -33,10 +45,26 @@ LOOP = "  br label %l\nl:\n  %i = phi i64 [ {start}, %entry ], [ %n, %l ]\n  %n 
     (LOOP.format(start=0, by=1, ends="eq i64 %n, %x"), "%i", "l", 1, Range(0, TOP, True, False)),
     (LOOP.format(start=0, by=1, ends="eq i64 %n, %x").replace("  %c", "  %v = shl i64 %i, 3\n  %c"), "%v", "l", 8, Range(0, TOP, True, False)),
     ("  ret i64 %x", "%x", "entry", 1, Range(-TOP - 1, TOP, False, False)),
-], ids=["mask", "32 bits", "sign", "compared", "chosen", "one of two", "a condition", "below", "the same, shorter", "the same of structs", "loop", "loop by more", "loop down", "loop from below", "loop of unknown length", "loop of unknown length, by the size of an element", "anything"])
+    (LOOP.format(start=1, by=1, ends="%c0").replace("icmp %c0", "xor i1 %in, false").replace("  %c =", "  %m = add i64 %i, -4\n  %in = icmp ult i64 %m, 9223372036854775803\n  %c ="), "%i", "l", 1, Range(1, 4, True, True)),
+    (COUNTER.format("%low, -4\n  %in = icmp ult i32 %m, 2147483643\n  %c = xor i1 %in, false"), "%i", "l", 1, Range(1, 4, True, True)),
+    (COUNTER.format("%low, 1\n  %c = icmp sgt i32 %m, 4"), "%i", "l", 1, Range(1, 4, True, True)),
+    (LOOP.format(start=0, by=4, ends="eq i64 %n, 9"), "%i", "l", 4, every(64)._replace(least=0, floor=True)),
+    (LOOP.format(start=1, by=4, ends="eq i64 %n, 9"), "%i", "l", 4, Range(1, 5, True, True)),
+    (LOOP.format(start=0, by=1, ends="eq i64 %n, 9").replace("%l ]", "%k ], [ %m, %l ]").replace("label %l\no:", "label %k\nk:\n  %m = add i64 %i, 8\n  br i1 %z, label %l, label %l\no:"), "%i", "l", 1, every(64)._replace(least=0, floor=True)),
+    ("  %a = shl i64 %x, 32\n  %v = ashr exact i64 %a, 29\n  ret i64 %v", "%v", "entry", 8, Range(-TOP - 1, TOP, False, False)),
+], ids=["mask", "32 bits", "sign", "compared", "chosen", "one of two", "a condition", "below", "the same, shorter", "the same of structs", "loop", "loop by more", "loop down", "loop from below", "loop of unknown length", "loop of unknown length, by the size of an element", "anything", "loop that ends as a range", "of 32 bits, as a range", "of 32 bits", "loop over its end", "loop to its end by more", "loop by one of two", "sign, by 8"])
 def test_what_an_index_can_be(body, v, block, step, found):
     indexes = Indexes(["define i64 @f(i64 %x, i32 %y, i1 %z) {", "entry:", *body.split("\n"), "}"])
     assert (indexes.step(v), indexes.of(v, block)) == (step, found)
+
+
+def test_what_a_comparison_of_a_sum_says():
+    """For all numbers of 5 bits: it holds for each value that compares so, and for no other one if these are in a row."""
+    compares = {"ult": int.__lt__, "ule": int.__le__, "ugt": int.__gt__, "uge": int.__ge__}
+    for add, number, (how, holds) in itertools.product(range(32), range(32), compares.items()):
+        values = [v for v in range(-16, 16) if holds((v + add) % 32, number)]
+        said = [v for v in range(-16, 16) if all(v >= int(n) if what == "sge" else v <= int(n) for what, n in within(add, how, number, 5))]
+        assert set(values) <= set(said) and (said == values or not values or values[-1] - values[0] >= len(values)), (add, how, number)
 
 
 EXT = "sub rsp, 0x28\n call [rip + slot]\n add rsp, 0x28\n ret"
@@ -117,3 +145,25 @@ def test_an_index_that_stays_below_another_local(program):
     p = with_array(program, GIVE(0x68) + STORE.replace("ebx, 3", "ebx, 1") + "mov rcx, [rsp + 0x20]\n call ext\n mov rax, [rsp + 0x68]\n")
     text = read.written(p.image, p.file("f"), p.symbols["f"]).text
     assert "how far an index goes" not in text and "return *(u64 *)local_30;" in text, text
+
+
+@pytest.mark.parametrize("counter", ["rbx", "ebx"])
+@pytest.mark.parametrize("jump", ["jle", "jbe"])
+def test_a_loop_that_goes_on_into_another_local(program, jump, counter):
+    """LLVM makes a store of each round, and dropped the one that is not in the local where the first is."""
+    p = with_array(program, "mov qword ptr [rsp + 0x60], 0x60\n " + GIVE(0x20) + GIVE(0x60) + f"xor ebx, ebx\n2:\n mov [rsp + rbx*8 + 0x40], rsi\n add {counter}, 1\n cmp {counter}, 4\n {jump} 2b\n mov rax, [rsp + 0x60]\n")
+    found = read.written(p.image, p.file("f"), p.symbols["f"])
+    assert "return rdx;" in found.text and "how far an index goes" not in found.text, found.text
+    assert check_read.check(p.image, p.file("f"), p.symbols["f"], 30).ends == {"same": 30}
+
+
+BELOW = "mov qword ptr [rsp + 0x48], 0x48\n mov qword ptr [rsp + 0x50], 0x50\n {}\n mov rax, [rsp + 0x48]\n add rax, [rsp + 0x50]\n".format
+
+
+@pytest.mark.parametrize("store, says", [("movsxd rcx, ecx\n mov [rsp + rcx*8 + 0x50], rdx", False), ("movsx rcx, cl\n mov [rsp + rcx + 0x50], dl", True)], ids=["of 8 bytes", "of a byte"])
+def test_an_index_below_0(program, store, says):
+    """What is below on the stack is in the text as it was, or the heading says that it may not be."""
+    p = with_array(program, BELOW(store))
+    found, sentence = read.written(p.image, p.file("f"), p.symbols["f"]), "it is not known how far an index goes: what is below on the stack may be a part of frame[0xffb8]"
+    assert (sentence in (found.read.why or "")) == says and (sentence[1:] in found.text) == says, found.text
+    assert (p.runs_as_read("f", trials=1, arguments=lambda rng: {"rcx": 2**64 - 1, "rdx": 0x1111}) == ([], 1)) != says
