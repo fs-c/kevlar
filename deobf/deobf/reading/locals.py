@@ -384,8 +384,8 @@ def with_arguments(ir, name):
 def lowest(lines, addresses):
     """The lowest offset from rsp at the entry among the addresses that are more than a step to
     another address or to an access: stored, compared, given to calls, ...; and of accesses
-    with an index, which can be to all that is above."""
-    low = 0
+    with an index, which can be to all that is above. Not within an access: what is stored in a part of it is not there otherwise."""
+    low, whole = 0, []
 
     def lowest_of(terms, offset):
         if not addresses.index(terms):
@@ -406,7 +406,12 @@ def lowest(lines, addresses):
         for p in e.args if e.op in ("load", "store") else ():
             base, terms, constant = addresses.pointer(p)
             found = (terms, constant - FRAME) if base in STACK else addresses.of_rsp(terms, constant) if base == "@ram" else None
-            low = min(low, lowest_of(*found)) if found and addresses.index(found[0]) else low
+            if found and addresses.index(found[0]):
+                low = min(low, lowest_of(*found))
+            elif found:
+                whole += [(at, at + (size_of(e.type) or 1)) for at in addresses.may_be(*found)]
+    for start, end in sorted(whole, reverse=True):
+        low = start if start < low < end else low
     return low
 
 
@@ -837,7 +842,8 @@ def to_frame(ir, name, rsp, doubts=None):
             # A tail call promises not to use the locals of the caller, which the stack was none of.
             line = head.replace(" tail call ", " call ") + ", ".join(given) + tail
         out.append(line)
-    return (before + "\n".join(with_stack(out)) + "\n" + after, changed) if changed else (ir, 0)
+    out, more = by_local(with_stack(out)) if addresses.buffers else (with_stack(out), 0)
+    return (before + "\n".join(out) + "\n" + after, changed + more) if changed + more else (ir, 0)
 
 
 def reloads(ir, name, rsp):
@@ -1189,7 +1195,8 @@ def split(ir, name, rsp, last=True, saved=(), used=()):
     first = [f"  {v} = getelementptr i8, ptr %local_{FRAME - home:x}, i64 {offset}" for v, (home, offset) in inside.items()] + first
     out[at:at] = first  # what the ways of phis are is computed before all blocks that these come from
     old = {(start, end) for _, start, end in addresses.buffers}
-    return before + "\n".join(with_buffers(out, buffers, () if last else pointed | kept)) + "\n" + after, sum((start, end) not in old for start, end in buffers)
+    out = by_local(with_buffers(out, buffers, () if last else pointed | kept))[0]
+    return before + "\n".join(out) + "\n" + after, sum((start, end) not in old for start, end in buffers)
 
 
 def handed_back(ir, name):
@@ -1271,6 +1278,85 @@ def given_by_ways(lines, frames):
             found = frames.of_rsp(*frames.integer(v))
             if found and not found[0] and -FRAME <= found[1] < 0:
                 out.setdefault(e.name, {})[v] = found[1]
+    return out
+
+
+def by_local(lines):
+    """(the lines with an access that is partly in one local and partly in another, or in none, as one of each part, how many). A compiler sets
+    two locals to 0 with one store, and one that callees get is an alloca of its own: LLVM drops what is stored behind the end of the first."""
+    addresses, out, changed = Addresses(lines, "\0"), [], 0
+    edges = sorted({at for _, start, end in addresses.buffers for at in (start, end)})
+
+    def cuts(p, size):
+        """Where an edge is among so many bytes at a pointer, from its place on."""
+        base, terms, at = addresses.pointer(p)
+        return {edge - at for edge in edges if at < edge < at + size} if base in STACK and not terms else set()
+
+    def part(p, by, name):
+        """Adds a pointer to a part of what another one is of."""
+        base, terms, at = addresses.pointer(p)
+        if base in STACK and not terms and (local := next((b for b in addresses.buffers if b[1] <= at + by < b[2]), None)):
+            p, by = local[0], at + by - local[1]
+        elif base in STACK and not terms and addresses.allocated(p) not in STACK:
+            p, by = "%frame", at + by
+        out.append(f"  {name} = getelementptr i8, ptr {p}, i64 {by}")
+        return name
+
+    for line in lines if edges else ():
+        e, tag = parse(line), f"%part{next(SERIAL)}"
+        if e.op in ("load", "store") and not e.flags and (size := size_of(e.type)) and (found := cuts(e.args[0], size)):
+            place = addresses.pointer(e.args[0])[2]
+            every = [(k - place, n) for start, end in itertools.pairwise(sorted({place, *(place + cut for cut in found), place + size})) for k, n in pieces(start, end - start)]
+            of_parts(e, tag, size, [(by, n, part(e.args[0], by, f"{tag}.{by}.p")) for by, n in every], out)
+        elif m := COPY.match(line):
+            size, given = int(m["size"]), [p for p in e.args[:2] if p.startswith("%") and p in addresses.definitions and addresses.definitions[p].type == "ptr"]
+            found = set() if "@uninitialized" in line else set().union(*(cuts(p, size) for p in given))
+            places = [addresses.pointer(p) for p in given]
+            if not found or len(places) == 2 and places[0][0] == places[1][0] and abs(places[0][2] - places[1][2]) < size:  # one part would change another
+                out.append(line)
+                continue
+            for start, end in itertools.pairwise(sorted({0, *found, size})):
+                to, *source = [part(p, start, f"{tag}.{start}.{number}") for number, p in enumerate(given)]
+                out.append(f"  call void @{e.how}(ptr align 1 {to}, {f'ptr align 1 {source[0]}' if source else f'i8 {e.args[1]}'}, i64 {end - start}, i1 false)")
+        else:
+            out.append(line)
+            continue
+        changed += 1
+    return (out, changed) if edges else (lines, 0)
+
+
+COPY = re.compile(r"  (tail )?call void @llvm\.(memset|memcpy|memmove)\..*, i64 (noundef )?(?P<size>\d+), i1 false\)")
+
+
+def of_parts(e, tag, size, parts, out):
+    """Adds what a load or a store of so many bytes does as one of each part: [(where it begins in the value, bytes, a pointer to it)]."""
+    whole, value = f"i{8 * size}", None
+    how = None if e.type == whole else ("ptrtoint", "inttoptr") if e.type == "ptr" else ("bitcast", "bitcast")
+    if e.op == "store":
+        value = e.args[1]
+        if how:
+            value = f"{tag}.of"
+            out.append(f"  {value} = {how[0]} {e.type} {e.args[1]} to {whole}")
+    for by, n, p in parts:
+        name = f"{tag}.{by}"
+        if e.op == "store":
+            out += [f"  {name}.by = lshr {whole} {value}, {8 * by}", f"  {name} = trunc {whole} {name}.by to i{8 * n}", f"  store i{8 * n} {name}, ptr {p}, align 1"]
+            continue
+        out += [f"  {name} = load i{8 * n}, ptr {p}, align 1", f"  {name}.wide = zext i{8 * n} {name} to {whole}", f"  {name}.by = shl {whole} {name}.wide, {8 * by}"]
+        if value:
+            out.append(f"  {name}.sum = or disjoint {whole} {value}, {name}.by")
+        value = f"{name}.sum" if value else f"{name}.by"
+    if e.op == "load":
+        out.append(f"  {e.name} = {how[1]} {whole} {value} to {e.type}" if how else f"  {e.name} = add {whole} {value}, 0")
+
+
+def pieces(start, size):
+    """[(where, bytes)] of accesses of 8, 4, 2 or 1 bytes that are all of a place, each where a multiple of its size is."""
+    out = []
+    while size:
+        n = next(n for n in (8, 4, 2, 1) if n <= size and not start % n)
+        out.append((start, n))
+        start, size = start + n, size - n
     return out
 
 

@@ -170,6 +170,32 @@ def test_a_loop_that_llvm_makes_a_memset_of(program):
     assert check_read.check(p.image, p.file("f"), p.symbols["f"], 30).ends == {"same": 30}, p.shown("f")
 
 
+TWO = "lea rcx, [rsp + {:#x}]\n call ext\n lea rcx, [rsp + {:#x}]\n call ext\n mov rax, [rsp + {:#x}]\n add rax, [rsp + {:#x}]\n".format
+CROSSING = {
+    "zeros": ("xorps xmm0, xmm0\n movups [rsp + 0x28], xmm0\n " + TWO(0x28, 0x30, 0x28, 0x30), "= 0;\n"),
+    "two values": ("movq xmm0, rsi\n punpcklqdq xmm0, xmm0\n movups [rsp + 0x28], xmm0\n " + TWO(0x28, 0x30, 0x28, 0x30), "= rdx;\n"),
+    "halves": ("mov [rsp + 0x28], rsi\n " + TWO(0x28, 0x2C, 0x28, 0x28), "= (u32)rdx;\n"),
+    "a load": (f"mov [rsp + 0x28], rsi\n mov [rsp + 0x30], rbx\n {GIVE(0x28)}{GIVE(0x30)}movups xmm0, [rsp + 0x28]\n movups [rsp + 0x40], xmm0\n {GIVE(0x40)}", " << 0x40 | "),
+    "parts": ("mov [rsp + 0x28], rsi\n mov [rsp + 0x30], rsi\n " + GIVE(0x28) + GIVE(0x30) + "mov [rsp + 0x2b], rsi\n mov rax, [rsp + 0x28]\n add rax, [rsp + 0x30]\n", "local_70[4]"),
+    "a fill": ("lea rdi, [rsp + 0x28]\n xor eax, eax\n mov ecx, 0x20\n rep stosb\n " + TWO(0x28, 0x38, 0x28, 0x38), ", 0, 0x10);\n"),
+    "a loop": (f"mov [rsp + 0x28], rsi\n mov [rsp + 0x30], rsi\n {GIVE(0x20)}{GIVE(0x30)}mov ecx, 3\n2:\n mov [rsp + rcx + 0x28], rsi\n sub ecx, 1\n jns 2b\n mov rax, [rsp + 0x28]\n add rax, [rsp + 0x30]\n", "return "),
+}
+
+
+@pytest.mark.parametrize("body, line", CROSSING.values(), ids=CROSSING)
+def test_an_access_to_two_locals(program, body, line):
+    """What was stored behind the end of the first one, of which a callee gets the address, was not in the second."""
+    p = with_array(program, body)
+    text = p.shown("f")
+    assert check_read.check(p.image, p.file("f"), p.symbols["f"], 30).ends == {"same": 30} and line in text, text
+
+
+def test_an_access_to_what_is_used_and_what_is_not(program):
+    """The loop stores to the upper half of a place, which was where the used part of the frame began."""
+    p = with_array(program, "mov qword ptr [rsp + 0x38], 0x70\n xor ebx, ebx\n2:\n mov [rsp + rbx*4 + 0x30], esi\n add rbx, 3\n cmp rbx, 6\n jle 2b\n mov rax, [rsp + 0x38]\n")
+    assert "return rdx * 0x100000000 | 0x70;" in p.shown("f") and check_read.check(p.image, p.file("f"), p.symbols["f"], 30).ends == {"same": 30}
+
+
 BELOW = "mov qword ptr [rsp + 0x48], 0x48\n mov qword ptr [rsp + 0x50], 0x50\n {}\n mov rax, [rsp + 0x48]\n add rax, [rsp + 0x50]\n".format
 
 
