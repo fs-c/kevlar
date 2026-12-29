@@ -1384,7 +1384,7 @@ def comparison(expressions, x, n):
                     other = refuted.counterexample(expressions, x, lambda asked: asked.compares(said, a, b, n), STACK)
                     if other is None:
                         return said, a, b
-                    if other is refuted.UNKNOWN:
+                    if other == refuted.UNKNOWN:
                         expressions.tried.add(x)
                         return said, a, b
                     found = expressions.values_of(operations, other)

@@ -57,6 +57,15 @@ def test_what_was_given_up_is_asked_again_with_more_time(ask, monkeypatch):
     assert ask(given) == (None, False)
 
 
+def test_an_answer_that_is_kept_is_read_as_a_new_one(monkeypatch):
+    """One that was given up was another object then, and read ended with a mistake."""
+    monkeypatch.setattr(refuted, "QUICK", 0)
+    monkeypatch.setattr(solver, "ask", lambda ctx, query, ms: ({}, solver.SOLVER_STATE.TIMEOUT))
+    lines = "  %a = load i64, ptr %p, align 8\n  %b = load i64, ptr %q, align 8\n  %d = sub i64 %a, %b\n  %e = xor i64 %a, %b\n  %f = xor i64 %a, %d\n  %g = and i64 %e, %f\n  %x = xor i64 %g, %d"
+    first, again = (linear.comparison(linear.Expressions(lines.splitlines(), lambda v: True), "%x", 64) for _ in range(2))
+    assert first == again == ("slt", "%a", "%b")
+
+
 def test_nothing_is_kept_without_a_cache(ask):
     store.use(False)
     try:
