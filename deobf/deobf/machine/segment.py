@@ -130,7 +130,7 @@ class Segment(Machine):
         return out
 
     def load(self, node, size):
-        """Reads memory: an import table slot or constant data of the image is what it holds."""
+        """Reads memory: an import table slot or constant data of the image is what it holds. Returns whether it is one of these."""
         address = node.evaluate()
         rva = address - self.image.base
         if not node.isSymbolized() and rva in self.image.imports and size == 8:
@@ -141,6 +141,8 @@ class Segment(Machine):
             variable = self.ctx.symbolizeMemory(MemoryAccess(address, size), "load")
             self.loads[variable.getId()] = len(self.events)
             self.events.append(("load", variable.getId(), node, size))
+            return False
+        return True
 
     def target(self, insn):
         """Where a jump or call through a register or memory goes. Of memory, this is a load."""
@@ -158,10 +160,10 @@ class Segment(Machine):
             return self.helper(insn)
         if not self.has_semantics(insn):
             raise LiftError(f"{insn.mnemonic} {insn.ops} is not modeled")
-        accesses = self.accesses(insn)
+        accesses, constant = self.accesses(insn), {}
         for reads, _, node, size in accesses:
-            if reads:
-                self.load(node, size)
+            if reads and self.load(node, size):
+                constant[node.evaluate(), size] = self.ctx.getConcreteMemoryValue(MemoryAccess(node.evaluate(), size))
         if insn.mnemonic in UNKNOWN_RESULTS:
             raise LiftError(f"{insn.mnemonic} needs a call")
         if splits(insn):
@@ -186,6 +188,8 @@ class Segment(Machine):
         for _, writes, node, size in accesses:
             if writes:
                 value = self.ctx.getMemoryAst(MemoryAccess(node.evaluate(), size))
+                if not value.isSymbolized() and constant.get((node.evaluate(), size)) == value.evaluate():
+                    continue  # it was only read: LLVM does not know that memory has that value, and would keep the store
                 self.events.append(("store", node, value, size))
 
     def special_value(self, name, bits):

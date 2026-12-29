@@ -13,7 +13,6 @@ from collections import defaultdict
 from ..base.ir import CASTS, ENDS, NOTHING, VALUES, bits as bits_of, dominators, folded, instruction, is_number, merge, number, parse, placed, renamed, size as width, split_function
 from ..lifting import lift
 from ..machine import abi
-from ..machine.semantics import IMPORTS
 from ..program import headers, named, prototypes, structs as structures
 from . import kinds, shared, typed
 from .linear import to_signed
@@ -1263,19 +1262,11 @@ class Printer:
         end()
         return out
 
-    def puts_back_an_import(self, op):
-        """Whether a store writes to a slot of the import table what is there: protected code does."""
-        base, terms, constant = self.address(op.args[0])
-        slot = constant - self.image.base if self.image and base == "@ram" and not terms else None
-        return slot in getattr(self.image, "imports", ()) and op.args[1] == str(IMPORTS + slot)
-
     def statements(self, block):
         out, copied, written = [], None, self.characters_in(block)
         for key in self.blocks[block]:
             op = self.ops[key]
             if key not in self.wanted or key in self.inline or op.op in ("phi", "alloca"):
-                continue
-            if op.op == "store" and self.puts_back_an_import(op):
                 continue
             if key in written:
                 if written[key]:

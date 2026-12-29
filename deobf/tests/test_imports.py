@@ -10,6 +10,7 @@ import pytest
 from support import function
 
 from deobf.base import cli
+from deobf.checking import check_read
 from deobf.lifting import origins
 from deobf.program.image import Image
 from deobf.reading import read
@@ -26,6 +27,14 @@ def test_slot_that_is_not_resolved_is_an_import(program):
     assert p.targets(p.resolve("f"), "site") == (set(), "import")
     code, text = p.check_units("f")
     assert code == 0, text
+
+
+def test_a_slot_that_is_read_is_not_written(program):
+    """Each operand is written back, and LLVM kept that where the value is known: check-read said that the function does not do it."""
+    p = program(function("f", "push rbx\n sub rsp, 0x20\n mov rbx, qword ptr [rip + slot]\n call rbx\n call rbx\n add rax, qword ptr [rip + value]\n add rsp, 0x20\n pop rbx\n ret") + SLOTS)
+    p.resolve("f")
+    assert not [name for name in ("slot", "value") if str(p.image.base + p.symbols[name]) in p.lifted("f")[0]]
+    assert check_read.check(p.image, p.file("f"), p.symbols["f"], 20).ends == {"same": 20}
 
 
 def test_names_of_imports_can_have_been_among_code(program):
