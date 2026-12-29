@@ -2654,3 +2654,10 @@ def test_an_input_that_a_value_of_many_is_again():  # rsp + 32, by ((rsp ^ x) + 
     assert changed and re.search(r"%root = add i64 %\S+, 0", out) and re.search(r"= mul i64 %rsp, 1\n.* = add i64 %\S+\.f, 32", out), out
     wrong = "\n".join(lines).replace("%e3 = sub i64 %d3, %x3", "%e3 = sub i64 %d3, %x4") + "\n"
     assert not re.search(r"= mul i64 %rsp, 1\n.* = add i64 %\S+\.f, 32", linear.simplify(wrong, "f")[0])
+
+
+def test_what_nothing_wrote_has_a_size(program):
+    """It was shown as a number of 64 bits, also where the function takes 32 bits of it."""
+    p = program(function("f", "sub rsp, 0x48\n mov eax, [rsp + 0x20]\n add rax, rdx\n add rsp, 0x48\n ret"))
+    p.resolve("f")
+    assert "return rdx + (u32)uninitialized;" in p.shown("f")

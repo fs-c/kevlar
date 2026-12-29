@@ -109,7 +109,7 @@ class Printer:
             keys, e = self.blocks.setdefault(block, []), parse(line)
             if e.op in ENDS:
                 self.ends[block] = e
-            elif "@uninitialized" in e.text or e.how.startswith("llvm.lifetime") or e.op in ("trunc", "zext") and e.args[0] in self.unset:
+            elif "@uninitialized" in e.text or e.how.startswith("llvm.lifetime") or e.op == "trunc" and e.args[0] in self.unset:
                 self.unset |= {e.name} if e.op in ("load", "trunc", "zext") else set()
             elif e:
                 key = e.name or f"!{block}.{len(keys)}"
@@ -817,7 +817,7 @@ class Printer:
         if not v.startswith("%"):
             return self.literal(v, t, signed)
         if v in self.unset:
-            return typed.of("uninitialized", 64)
+            return typed.of("uninitialized", 64) if n > 32 else typed.cast(typed.of("uninitialized", 64), typed.container(n), False)
         if v not in self.ops:
             return self.plain(self.argument(v), n)
         if v in self.locals:
