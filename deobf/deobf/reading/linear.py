@@ -385,12 +385,13 @@ class Expressions:
             self.last = self.orders, root, known
         return self.last[2]
 
-    def sum(self, root, derived=()):
+    def sum(self, root, derived=(), most=MOST_INPUTS):
         """(constant, {value: factor}) if a value is that sum, else None. If that is only so for all values tried, it is in
-        self.tried then. The values are inputs, or `derived` ones, which stand for the inputs that they come from."""
+        self.tried then. The values are inputs, or `derived` ones, which stand for the inputs that they come from. most: with
+        more inputs, it is not tried."""
         operations, found = self.order(root)
         orders = {v: self.order(v) for v in derived}
-        if not found or len(found) > MOST_INPUTS or any(not set(o[1]) <= set(found) for o in orders.values()):
+        if not found or len(found) > most or any(not set(o[1]) <= set(found) for o in orders.values()):
             return None
         rng, zero, all_ = random.Random(1), {v: 0 for v in found}, 2 ** self.width_of(root)
         tests = [v for v in operations if self.definitions[v].op == "icmp"]
@@ -446,7 +447,7 @@ class Expressions:
                         return None
         if same:
             self.set_free(same)
-            again = self.sum(root, derived)
+            again = self.sum(root, derived, most)
             self.set_free(set())
             return out if again == out else None
         self.tried.add(root)
@@ -684,6 +685,33 @@ class Expressions:
                 found = found or result
         return found[0]  # of values that every way into a block has, and so the block
 
+    def sum_with_a_phi(self, root):
+        """sum(), of what is that of one of its phis and of what is the same whichever way that comes from: like
+        `rsp + n`, where what is computed next to n goes with what n is for each way."""
+        for (_, sources), phis in (self.merged_in(root) or {}).items():
+            for phi in phis:
+                if self.width_of(phi) == self.width_of(root) and (found := self.sum_with(root, phi, phis, sorted(sources))):
+                    return found
+        return None
+
+    def sum_with(self, root, phi, phis, sources):
+        """sum() of one of the phis of a block, and of what is the same for all sources of these."""
+        n, found, numbers = 2 ** self.width_of(root), None, []
+        for source in sorted(sources, key=lambda source: not phis[phi][source].startswith("%")):  # those that say the factor first
+            with self.assume({v: ways[source] for v, ways in phis.items()}):
+                if self.circular(root) or self.circular(phi):
+                    return None
+                if not phis[phi][source].startswith("%"):
+                    result = self.sum(root) if self.order(root)[1] else (self.value(self.order(root)[0], root, {}) % n, {})
+                    numbers.append((int(phis[phi][source]), result))
+                elif not self.may_be_sum(root, (phi,)) or not (result := self.sum(root, (phi,))) or phi not in result[1] or found and result != found:
+                    return None
+                else:
+                    found = result
+        if not found or any(result is None or ((result[0] - found[1][phi] * number) % n, {**result[1], phi: found[1][phi]}) != found for number, result in numbers):
+            return None
+        return found
+
     def circular(self, root):
         """Whether a value is computed from itself, as with what a loop goes on with in place of a phi of it."""
         operations, inputs = self.order(root)
@@ -729,6 +757,8 @@ class Expressions:
         rng = random.Random(1)
         rows = [self.values_of(operations, self.values(inputs, rng)) for _ in range(12)]
         same = lambda v, sign: len({(row[root] - sign * row[v]) % 2**64 for row in rows}) == 1
+        if len(inputs) > MOST_INPUTS and (found := [v for v in inputs if self.width(v) == 64 and (same(v, 1) or same(v, -1))]):
+            return found[:1]  # all else cancels out
         found = [v for v in operations if v != root and self.width_of(v) == 64 and len(self.order(v)[0]) + 3 <= len(operations) and (same(v, 1) or same(v, -1))]
         return sorted(found, key=lambda v: len(self.order(v)[0]))[:1]
 
@@ -797,16 +827,19 @@ def simplify(ir, name, sampled=None):
             continue
         SUMS[shape] = None
         small = expressions.small(v)
-        for derived in itertools.chain([()], expressions.chosen(v, small), ((s,) for s in expressions.alike(v))):
+        inputs = expressions.order(v)[1]
+        ways = itertools.chain((((), MOST_INPUTS),), ((some, MOST_INPUTS) for some in expressions.chosen(v, small)),
+                               ((() if s in inputs else (s,), math.inf) for s in expressions.alike(v)))
+        for derived, most in ways:
             expressions.tried.discard(v)
-            result = expressions.sum(v, derived)
+            result = expressions.sum(v, derived, most)
             if result and len(result[1]) + 1 < len(expressions.order(v, derived)[0]):
                 found[v] = result
                 SUMS[shape] = result[0], {names.index(w): factor for w, factor in result[1].items()}, v in expressions.tried
                 break
         if v not in found:
             expressions.tried.discard(v)
-        if v not in found and (result := expressions.sum_by_turns(v) or expressions.sum_by_ways(v)) and len(result[1]) + 1 < expressions.size(v):
+        if v not in found and (result := expressions.sum_by_turns(v) or expressions.sum_by_ways(v) or expressions.sum_with_a_phi(v)) and len(result[1]) + 1 < expressions.size(v):
             found[v] = result
             del SUMS[shape]  # which does not say where the variables start
         if v not in found and not v.startswith(("%chain.", "%equal.")) and (how := expressions.limited(v)) and expressions.gives(v, [limit_line(v, how, expressions.width_of(v))]):

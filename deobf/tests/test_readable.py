@@ -2594,6 +2594,37 @@ entry:
     assert wanted in text and text.count("g(rdx)") == (given == "%called") and text.count("rdx ^") == (given == "%long"), text
 
 
+@pytest.mark.parametrize("start, found", [("%rsp", True), ("%other", False)])
+def test_a_sum_of_what_goes_on_with_a_phi(start, found):  # %at is rsp + %n for both ways into the loop, if it starts there
+    ir = f"""define i64 @f(i64 %x, i64 %other) {{
+entry:
+  %rsp = call i64 {read.RSP}
+  br label %loop
+loop:
+  %n = phi i64 [ 0, %entry ], [ %next, %loop ]
+  %at = phi i64 [ {start}, %entry ], [ %later, %loop ]
+  %a = xor i64 %at, %x
+  %b = and i64 %at, %x
+  %c = shl i64 %b, 1
+  %d = add i64 %a, %c
+  %e = sub i64 %d, %x
+  %root = add i64 %e, 32
+  %p = getelementptr i8, ptr @ram, i64 %root
+  %v = load i64, ptr %p, align 1
+  %next = and i64 %v, 1048575
+  %later = add i64 %rsp, %next
+  %more = icmp ne i64 %v, 0
+  br i1 %more, label %loop, label %out
+out:
+  ret i64 %v
+}}
+"""
+    lines = locals.split_function(ir, "f")[1]
+    expressions = linear.Expressions(lines)
+    expressions.homes.update({"%n": "loop", "%at": "loop"})
+    assert expressions.sum_with("%root", "%n", {"%n": {"entry": "0", "loop": "%next"}, "%at": {"entry": start, "loop": "%later"}}, ["entry", "loop"]) == ((32, {"%rsp": 1, "%n": 1}) if found else None)
+
+
 @pytest.mark.parametrize("base, constant, term, found", [
     ("@arguments", 24, "%n", {"%p": None}), ("%frame", 65472, "%n", {"%p": None}), ("%frame", 65472, "0", {"%p": -64}), ("@ram", 24, "%n", {})])
 def test_what_is_known_of_a_watched_address_goes_to_the_next_attempt(base, constant, term, found):  # also that it varies
@@ -2610,3 +2641,16 @@ entry:
     doubts = locals.Doubts()
     after, wrong = locals.verdicts(ir, "f", {}, ["%p"], doubts)
     assert doubts.late == found and not wrong and "@same_address(" not in after
+
+
+def test_an_input_that_a_value_of_many_is_again():  # rsp + 32, by ((rsp ^ x) + 2 * (rsp & x)) - x for many x
+    lines, last = ["define i64 @f() {", "entry:", f"  %rsp = call i64 {read.RSP}"], "%rsp"
+    for k in range(linear.MOST_INPUTS + 2):
+        lines += [f"  %x{k} = load i64, ptr getelementptr (i8, ptr @ram, i64 {k * 8}), align 1", f"  %a{k} = xor i64 {last}, %x{k}", f"  %b{k} = and i64 {last}, %x{k}",
+                  f"  %c{k} = shl i64 %b{k}, 1", f"  %d{k} = add i64 %a{k}, %c{k}", f"  %e{k} = sub i64 %d{k}, %x{k}"]
+        last = f"%e{k}"
+    lines += [f"  %root = add i64 {last}, 32", "  %p = getelementptr i8, ptr @ram, i64 %root", "  %v = load i64, ptr %p, align 1", "  ret i64 %v", "}"]
+    out, changed = linear.simplify("\n".join(lines) + "\n", "f")
+    assert changed and re.search(r"%root = add i64 %\S+, 0", out) and re.search(r"= mul i64 %rsp, 1\n.* = add i64 %\S+\.f, 32", out), out
+    wrong = "\n".join(lines).replace("%e3 = sub i64 %d3, %x3", "%e3 = sub i64 %d3, %x4") + "\n"
+    assert not re.search(r"= mul i64 %rsp, 1\n.* = add i64 %\S+\.f, 32", linear.simplify(wrong, "f")[0])
