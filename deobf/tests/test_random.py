@@ -1,6 +1,7 @@
 """Random functions, and what read makes of them: the IR and the text, both compiled, have to leave what the function's own code
 does, or the heading says what was only tried or presumed. The start has numbers in it that carry, or that the function has itself."""
 
+import operator
 import random
 
 import pytest
@@ -170,11 +171,51 @@ def an_array_function(rng):
     return "\n ".join([*lines, RESTORES])
 
 
+JUMPS = {"b": operator.lt, "be": operator.le, "ne": operator.ne, "a": operator.gt, "ae": operator.ge, "l": operator.lt, "le": operator.le, "g": operator.gt, "ge": operator.ge}
+STARTS = {(0,): "xor ebx, ebx", (1,): "mov ebx, 1", (8,): "mov ebx, 8", (0, 1): "and ebx, 1", (0, 1, 2, 3): "and ebx, 3", (0, 4): "and ebx, 4", (8, 9): "and ebx, 1\n add rbx, 8"}
+
+
+def counted(starts, step, jump, end, leave):
+    """What a loop has as its index in all rounds, or None if one does not end soon, or comes below 0, where the jumps are not the same for all numbers."""
+    seen = set()
+    for i in starts:
+        for _ in range(20):
+            if i == leave:
+                break
+            seen.add(i)
+            i += step
+            if i < 0 or not JUMPS[jump](i, end):
+                break
+        if i < 0 or i != leave and JUMPS[jump](i, end):
+            return None
+    return seen
+
+
+def a_loop_function(rng):
+    """A function with a loop over a part of what is on its stack, of which callees get other parts: it goes on into these, begins in one, or
+    steps over the number that it seems to end at. Some of its accesses, and those before it, are to two places at once."""
+    while True:
+        starts, step, jump, end = rng.choice([*STARTS]), rng.choice((1, 1, 2, 3, 4, -1, -2)), rng.choice([*JUMPS]), rng.randrange(14)
+        leave, scale, by = rng.choice((None, None, rng.randrange(14))), rng.choice((1, 4, 8)), rng.choice((1, 4, 8))
+        if seen := counted(starts, step, jump, end, leave):
+            if places := [at for at in range(FIRST, LAST + 1, 4) if FIRST <= at + min(seen) * scale and at + max(seen) * scale + by <= LAST + 8]:
+                break
+    some = lambda most: rng.sample(range(FIRST, LAST + 1, 8), rng.randrange(most))
+    place, counter = f"[rsp + rbx*{scale} + {rng.choice(places)}]", "ebx" if step > 0 and rng.random() < 0.5 else "rbx"
+    store, load = {1: ("sil", "movzx eax, byte ptr"), 4: ("esi", "mov eax,"), 8: ("rsi", "mov rax,")}[by]
+    return "\n ".join([
+        SAVES, "mov rbx, rcx\n movq xmm0, rsi\n punpcklqdq xmm0, xmm0", *(f"mov [rsp + {at}], rsi\n add rsi, 7" for at in range(FIRST, LAST + 1, 8)),
+        *(f"movups [rsp + {min(at, LAST - 8)}], xmm0" for at in some(3)), *(f"lea rcx, [rsp + {at}]\n call other" for at in some(4)), *(f"mov [rsp + {at}], rdx" for at in some(3)),
+        f"{STARTS[starts]}\n2:", *[f"cmp rbx, {leave}\n je 3f"] * (leave is not None), rng.choice((f"mov {place}, {store}", f"mov {place}, {store}", f"{load} {place}\n add rbp, rax")),
+        f"add {counter}, {step}\n cmp {counter}, {end}\n j{jump} 2b\n3:", *(f"add rbp, [rsp + {at}]" for at in [rng.randrange(FIRST, LAST + 1, 8), *some(4)]), RESTORES])
+
+
+@pytest.mark.parametrize("make", [an_array_function, a_loop_function], ids=["at any place", "in a loop"])
 @pytest.mark.parametrize("seed", [0, *(pytest.param(n, marks=pytest.mark.thorough) for n in range(1, 12))])
-def test_random_arrays(tmp_path, seed):
+def test_random_arrays(tmp_path, seed, make):
     """What differs has to be where the text says that it does not know how far an index goes."""
     rng = random.Random(seed)
-    codes = [an_array_function(rng) for _ in range(8)]
+    codes = [make(rng) for _ in range(8)]
     program = Program(tmp_path, "\n".join(function(f"f{k}", code) for k, code in enumerate(codes)) + function("other", "sub rsp, 0x28\n call [rip + slot]\n add rsp, 0x28\n ret") + ".data\nslot: .quad 0\n")
     for k, code in enumerate(codes):
         found = check_read.check(program.image, program.file(f"f{k}"), program.symbols[f"f{k}"], 20)
