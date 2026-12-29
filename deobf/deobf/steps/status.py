@@ -52,6 +52,7 @@ def lacking(rva, record):
         return []
     # What was killed left the lines of the call before it, if any.
     why, more = (["its process is no more"], ["the same command goes on from here"]) if state == "killed" else (record.get("why", []), record.get("next", []))
+    why = [checked(record)] * (state == "differs") + why
     return [f"{rva} {state}: {'; '.join(why)}", *[f"  next: {'; '.join(more)}"] * bool(more)]
 
 

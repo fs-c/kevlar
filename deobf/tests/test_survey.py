@@ -100,7 +100,8 @@ def test_what_to_read_first(surveyed, tmp_path, capsys):
 def test_a_run_without_coverage(surveyed, tmp_path, capsys):
     run = run_of(surveyed, tmp_path / "run", base="0x5000")
     assert entry.main(["survey", "--run", str(run), str(surveyed.path)]) == cli.DONE and "has no coverage of program.dll" in capsys.readouterr().err
-    for path, why in (tmp_path / "nothing", "is no output directory of KEVLAR"), (tmp_path, "is no output directory of KEVLAR"):
+    other = run_of(surveyed, tmp_path / "other", functions=[{"rva": hex(surveyed.symbols[name]), "size": size, "calls": 1} for name, size in (("computed", 0x5000), ("moved", 0x5001))])
+    for path, why in (tmp_path / "nothing", "is no output directory of KEVLAR"), (tmp_path, "is no output directory of KEVLAR"), (other, "is it a run of another file?"):
         assert entry.main(["survey", "--run", str(path), str(surveyed.path)]) == cli.BAD_INPUT and why in capsys.readouterr().err
     (tmp_path / "broken").write_text("{")
     assert entry.main(["survey", str(tmp_path / "broken")]) == cli.BAD_INPUT and capsys.readouterr().err.count("\n") == 1

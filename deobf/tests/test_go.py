@@ -160,6 +160,8 @@ def test_a_text_that_does_something_else_is_found(program, monkeypatch, capsys):
     one = found[hex(p.symbols["f"])]
     assert code == cli.DIFFERS and one["state"] == "differs" and one["checks"]["text"]["differ"] and "check-read --verbose" in one["next"][0]
     assert f"{p.symbols['f']:#x} differs" in capsys.readouterr().out
+    status.main([str(p.directory / "out")])
+    assert re.search(r" differs: \d+ runs.*, \d+ differ\b", capsys.readouterr().out)
 
 
 def test_a_step_that_fails_leaves_what_the_others_found(program, monkeypatch, capsys):

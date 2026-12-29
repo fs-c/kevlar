@@ -103,8 +103,12 @@ def coverage(run, image):
     if not (run / "summary.json").exists():
         raise ValueError(f"{run} is no output directory of KEVLAR")
     bases = {place.base for place in recorded.places_of(run, image.path)}
-    found = (json.loads(cli.regular(path).read_text(encoding="utf-8")) for path in sorted(run.glob("coverage*.json")))
-    return next((one for one in found if int(one["base"], 16) in bases), None)
+    every = (json.loads(cli.regular(path).read_text(encoding="utf-8")) for path in sorted(run.glob("coverage*.json")))
+    found, functions = next((one for one in every if int(one["base"], 16) in bases), None), image.functions()
+    sizes = [(int(one["rva"], 16), one["size"]) for one in found["functions"] if one.get("size")] if found else []
+    if sum(functions.get(rva) == size for rva, size in sizes) < len(sizes) / 2:  # places_of() goes by the size of the file where the run recorded no code
+        raise ValueError(f"{run} has no functions of {image.path}: is it a run of another file?")
+    return found
 
 
 def role(text):
