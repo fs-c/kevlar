@@ -42,12 +42,12 @@ Most drivers wait for requests and for processes. The end of the log of step 1 l
 requests to `\Device\Example`. A scenario sends some:
 
 ```sh
-cat >events.txt <<'END'
+cat >build/events.txt <<'END'
 1     process-start  client.exe pid=0x2000
 +0.5  open           \\.\Example by=0x2000
 +0.1  ioctl          \\.\Example 0x222004 in=00112233 out=0x100 by=0x2000
 END
-build/kevlar --timeout 120 --json --scenario events.txt build/tests/example.sys
+build/kevlar --timeout 120 --json --scenario build/events.txt build/tests/example.sys
 ```
 
 The log and `scenario` in `summary.json` have the outcome of each step, with the bytes that came back. Which control
@@ -104,7 +104,7 @@ drivers.
 If jumps stay open, a run in which the function is called can show where they go. `go` writes the options for that:
 
 ```sh
-build/kevlar --timeout 600 --modules /path/to/modules --config deobf-out/driver.sys/record.conf --scenario events.txt driver.sys
+build/kevlar --timeout 600 --modules /path/to/modules --config deobf-out/driver.sys/record.conf --scenario build/events.txt driver.sys
 ```
 
 Then use `deobf go --run DIR` with the output of this run. That of step 1 would not help: only runs with such options

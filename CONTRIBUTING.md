@@ -114,7 +114,7 @@ once it is [set up](deobf/README.md#setup); without `mise`, take `.venv/bin/pyth
 | `mise run test` | the tests, without samples |
 | `mise run test:thorough` | also those that take long and find next to nothing more |
 | `mise run baseline` | compares what deobf finds in the samples with the accepted baseline |
-| `python tests/obfuscate.py --seeds 20-29` | obfuscates the functions of `tests/programs.c` as the protector does, and checks what deobf makes of them. For a mistake, it names the fewest transforms that show it |
+| `python tests/obfuscate.py --seeds 20-29` | obfuscates the functions of `tests/programs.c` as the protector does, and checks what deobf makes of them: about a minute for two seeds. For a mistake, it names the fewest transforms that show it |
 | `python tests/shrink.py PROGRAM JUMPS RVA -o DIR` | cuts a function down to the few instructions that show a mistake of `read` |
 | `python tests/speed.py record -o FILE` | measures how much work deobf has with some functions of the samples |
 

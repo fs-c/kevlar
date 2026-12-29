@@ -1,4 +1,4 @@
-"""Usage: python -m deobf COMMAND [ARGS...]
+"""Usage: deobf COMMAND [ARGS...]
 
 From a program to its functions in C:
   survey       list the functions, those first that are worth reading first, and which a protector changed
@@ -25,7 +25,7 @@ Others:
   trace        run functions in an emulator, and write where their jumps went
   cache        say where what took long is kept, and how much there is, or remove it
 
-`python -m deobf COMMAND --help` describes one. With --no-cache, a command neither uses nor keeps what took long. Else its last
+`deobf COMMAND --help` describes one. With --no-cache, a command neither uses nor keeps what took long. Else its last
 line on stderr says how much of that was there already.
 """
 
