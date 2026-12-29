@@ -2562,3 +2562,33 @@ def test_what_is_left_over_on_every_way_into_a_merge():
   %d = mul i64 %c, 9145637289145637289""".splitlines()
     tests = hashed.Tests(lines, {"r9"})
     assert tests.meaningless("%b") == {"%v"} and not tests.meaningless("%d")
+
+
+def test_a_rotation_of_a_size_that_no_register_has():  # there is no rotl9()
+    ir = """declare i9 @llvm.fshl.i9(i9, i9, i9)
+define i64 @sub_1000(i64 %rcx) {
+entry:
+  %few = trunc i64 %rcx to i9
+  %turned = call i9 @llvm.fshl.i9(i9 %few, i9 %few, i9 8)
+  %r = zext i9 %turned to i64
+  ret i64 %r
+}
+"""
+    text = show.Printer(ir, "sub_1000").show()
+    assert "rot" not in text and "(rcx << 8 | (rcx & 0x1ff) >> 1) & 0x1ff" in text, text
+
+
+@pytest.mark.parametrize("given, wanted", [("%rdx", "max(rcx, rdx) - rdx"), ("%called", "max(rcx, result) - result"), ("%long", "usub_sat64(rcx, (rdx ^")], ids=["short", "call", "long"])
+def test_only_what_is_short_is_there_twice(given, wanted):
+    ir = f"""declare i64 @llvm.usub.sat.i64(i64, i64)
+declare i64 @g(i64)
+define i64 @sub_1000(i64 %rcx, i64 %rdx) {{
+entry:
+  {"%called = call i64 @g(i64 %rdx)" if given == "%called" else "%mixed = xor i64 %rdx, 1311768467463790320"}
+  {"" if given == "%called" else "%long = mul i64 %mixed, 7046029254386353131"}
+  %r = call i64 @llvm.usub.sat.i64(i64 %rcx, i64 {given})
+  ret i64 %r
+}}
+"""
+    text = show.Printer(ir, "sub_1000").show()
+    assert wanted in text and text.count("g(rdx)") == (given == "%called") and text.count("rdx ^") == (given == "%long"), text

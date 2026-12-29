@@ -794,3 +794,23 @@ def test_a_jump_that_can_go_elsewhere_is_left_open_where_it_does(program):
     jumps = feedback.add(p.image, p.file("f"), {p.symbols["site"]: [p.symbols["one"]]}, basis={p.symbols["site"]: "ran"})[0]
     found = check_read.check(p.image, jumps, p.symbols["f"], 20)
     assert found.ends["left open"] and not found.bad and not found.compared and "came to what is left open" in found.why
+
+
+def test_what_stops_at_the_least_and_the_most_is_printed(program):  # LLVM's names for it have one more dot
+    p = program(function("f", """xor r10d, r10d
+ mov rax, rcx
+ sub rax, rdx
+ cmovb rax, r10
+ mov r11d, r8d
+ sub r11d, 1
+ cmovb r11d, r10d
+ imul r11, r11, 3
+ xor rax, r11
+ mov r10, -1
+ add r9, 40
+ cmovb r9, r10
+ xor rax, r9
+ ret"""))
+    ends, bad = checked(p, "f")
+    shown = p.shown("f")
+    assert not bad and ends["same"] > 10 and "max(" in shown and "min(" in shown, shown

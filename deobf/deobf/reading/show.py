@@ -28,6 +28,7 @@ COMPARE = {"eq": "==", "ne": "!=", "ult": "<", "ule": "<=", "ugt": ">", "uge": "
 OPPOSITE = {"eq": "ne", "ult": "uge", "ule": "ugt", "slt": "sge", "sle": "sgt"}
 OPPOSITE |= {b: a for a, b in OPPOSITE.items()}
 MOST = 14  # operations in one expression
+MOST_TWICE = 32  # characters of what is there twice for one operation
 DEEP = 4  # blocks in blocks that are worth a goto
 UNNAMED = {"Parameter1", "Parameter2", "Parameter3", "Parameter4", "String", "String1", "String2", "Value", "Size", "Length", "Source", "Destination"}  # say little of a value
 SEVERAL = {"cpuid": ("eax", "ebx", "ecx", "edx"), "rdtscp": ("tsc", "aux"), "vmread": ("value", "status")}  # instructions with more than one result
@@ -1164,22 +1165,30 @@ class Printer:
         bits, sign = TYPES.get(self.given_by(name), (64, False))
         return typed.of(f"{name}({', '.join(arguments)})", bits, sign=sign)
 
+    def limit(self, what, a, b, n):
+        """min() or max() of two values, by the name that LLVM has for it."""
+        a, b = typed.compared(f"{what[0]}lt", a, b, n)
+        bits, sign = typed.common(a, b)
+        low, high = map(min if what.endswith("min") else max, typed.turned(a, bits, sign), typed.turned(b, bits, sign))
+        return Typed(f"{what[1:]}({a.text}, {b.text})", ATOM, bits, sign, low, high)
+
     def intrinsic(self, what, op, n):
         """What LLVM has a function for, and compiled.py too."""
         args, t = op.args, f"i{n}"
         if what in ("smin", "smax", "umin", "umax"):
-            signed, least = what[0] == "s", what.endswith("min")
-            a, b = typed.compared(f"{what[0]}lt", *(self.typed(v, t, signed) for v in args), n)
-            bits, sign = typed.common(a, b)
-            low, high = map(min if least else max, typed.turned(a, bits, sign), typed.turned(b, bits, sign))
-            return Typed(f"{what[1:]}({a.text}, {b.text})", ATOM, bits, sign, low, high)
+            return self.limit(what, *(self.typed(v, t, what[0] == "s") for v in args), n)
+        if what in ("usub.sat", "uadd.sat") and twice(b := self.exact(args[1], t)):  # as much as there is, or as fits
+            a, less = self.typed(args[0], t, False), what == "usub.sat"
+            some = self.limit("umax", a, b, n) if less else self.limit("umin", a, typed.number(typed.literal(2**n - 1 - b.low) if b.is_literal else typed.inverted(b, n), n), n)
+            x = typed.computed("sub" if less else "add", some, b, n, exact=True, keep=True)
+            return x._replace(low=0, high=some.high if less else 2**n - 1)
         if what == "abs":
             x = self.exact(args[0], t, True)
             x = typed.widened(x, n) if x.bits < n and x.low == typed.room(x.bits, x.sign)[0] < 0 else x  # C has no such number without the sign
             bits, sign = typed.promoted(x)
             high = max(abs(x.low), abs(x.high))  # of the least number that is that itself
             return Typed(f"abs({x.text})", ATOM, bits, sign, *((0, high) if high <= typed.room(bits, sign)[1] else typed.room(bits, sign)))
-        if what in ("fshl", "fshr") and args[0] != args[1] and args[2].isdigit() and (by := int(args[2]) % n):
+        if what in ("fshl", "fshr") and (args[0] != args[1] or n not in typed.WIDTHS and twice(self.exact(args[0], t))) and args[2].isdigit() and (by := int(args[2]) % n):
             left = by if what == "fshl" else n - by
             high = typed.computed("shl", self.typed(args[0], t), typed.literal(left), n)
             return typed.computed("or", high, typed.computed("lshr", self.exact(args[1], t), typed.literal(n - left), n), n)
@@ -1548,6 +1557,11 @@ class Printer:
 
 
 lift_arguments = ("rcx", "rdx", "r8", "r9")
+
+
+def twice(x):
+    """Whether the text of an expression can be there twice: it is short, and calls nothing."""
+    return len(x.text) <= MOST_TWICE and not re.search(r"\w\(", x.text)
 
 
 def without_unused(lines):
