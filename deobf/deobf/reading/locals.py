@@ -475,7 +475,8 @@ def first_block(lines):
 
 
 def with_stack(out):
-    """The lines of a function, with the allocas of the frame if it has none."""
+    """The lines of a function, with the allocas of the frame if it has none. No memset or copy is a tail call there: that promises not to use them."""
+    out = [line.replace(" tail call void @llvm.mem", " call void @llvm.mem", 1) for line in out]
     at = first_block(out)
     for stack in STACK:
         if not any(f" {stack} = alloca" in line for line in out):

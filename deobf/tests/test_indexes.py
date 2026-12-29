@@ -164,6 +164,12 @@ def test_a_loop_that_starts_in_a_local(program, last, jump):
     assert check_read.check(p.image, p.file("f"), p.symbols["f"], 30).ends == {"same": 30}, p.shown("f")
 
 
+def test_a_loop_that_llvm_makes_a_memset_of(program):
+    """It is a tail call, which promises not to use locals, and was gone when what it sets became one."""
+    p = with_array(program, "mov qword ptr [rsp + 0x28], 0x60\n " + GIVE(0x20) + "and ebx, 1\n2:\n mov [rsp + rbx + 0x28], sil\n add rbx, 1\n cmp rbx, 8\n jne 2b\n mov rax, [rsp + 0x28]\n")
+    assert check_read.check(p.image, p.file("f"), p.symbols["f"], 30).ends == {"same": 30}, p.shown("f")
+
+
 BELOW = "mov qword ptr [rsp + 0x48], 0x48\n mov qword ptr [rsp + 0x50], 0x50\n {}\n mov rax, [rsp + 0x48]\n add rax, [rsp + 0x50]\n".format
 
 
