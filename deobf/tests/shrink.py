@@ -346,8 +346,13 @@ def main(argv=None):
     parser.add_argument("--jobs", type=int, default=len(os.sched_getaffinity(0)), help="steps at a time (all processors, and as the memory allows)")
     parser.add_argument("-o", "--output", type=Path, required=True, metavar="DIR")
     args = parser.parse_args(argv)
-    image = Image(str(args.program))
-    cut = Cut(image, JumpsFile.load(args.jumps, image), args.rva, args)
+    try:
+        image = Image(str(args.program))
+        jumps = JumpsFile.load(args.jumps, image)
+    except (OSError, ValueError) as error:
+        print(error, file=sys.stderr)
+        return 2
+    cut = Cut(image, jumps, args.rva, args)
     if not cut.blocks:
         print("nothing shows a mistake there" + (": try more --runs, or another --seed" if not args.says else ""), file=sys.stderr)
         return 2
