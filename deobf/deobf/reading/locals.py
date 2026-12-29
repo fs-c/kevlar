@@ -1190,6 +1190,8 @@ def split(ir, name, rsp, last=True, saved=(), used=()):
             if home:
                 p = added(f"%local_{FRAME - home[0]:x}", terms, f"%y{tag}.{e.name[1:]}", out)
                 line = f"  {e.name} = getelementptr i8, ptr {p}, i64 {offset - home[0]}"
+        elif e.op in ("load", "store"):
+            line = re.sub(r", align \d+", ", align 1", line)  # that was of a place in %frame, and a local can begin at any
         out.append(line)
     at = first_block(out)
     first = [f"  {v} = getelementptr i8, ptr %local_{FRAME - home:x}, i64 {offset}" for v, (home, offset) in inside.items()] + first
