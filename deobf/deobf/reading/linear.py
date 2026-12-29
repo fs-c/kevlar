@@ -621,6 +621,8 @@ class Expressions:
         for sources in itertools.product(*(sorted(sources) for _, sources in merged)):
             taken = {v: number for source in sources for v, number in equal.get(source, {}).items()}
             ways.append(taken | {v: ways[source] for those, source in zip(merged.values(), sources) for v, ways in those.items()})
+        if not self.may_be_bits(root, n, phis, ways[0]):
+            return None
         key = [n]
         for taken in ways:
             with self.assume(taken):
@@ -636,6 +638,31 @@ class Expressions:
             return None
         self.tried |= {root} if BITS[key][-1] else set()
         return phis[BITS[key][0]], *BITS[key][1:-1]
+
+    def may_be_bits(self, root, n, phis, taken):
+        """Whether bits_of() can find something, by what it tries first for the first way: that is quick, and nearly
+        always enough to tell that it cannot."""
+        rng = random.Random(1)
+        with self.assume(taken):
+            if any(map(self.circular, (root, *phis))):
+                return False
+            operations, inputs = self.order(root)
+            orders = {v: self.order(v, inputs) for v in phis}
+            inputs = sorted({*inputs, *(w for _, more in orders.values() for w in more)})
+            if len(inputs) > MOST_INPUTS:
+                return False
+            left, first, start, changes, differs = list(phis), None, None, 0, dict.fromkeys(phis, 0)
+            for row in (self.values(inputs, rng) for _ in range(BY_WAYS)):
+                result, values = self.value(operations, root, row), {v: self.value(orders[v][0], v, row) for v in left}
+                if first is None:
+                    first, start = result, values
+                changes |= result ^ first
+                for v in left:
+                    differs[v] |= result ^ first ^ values[v] ^ start[v]
+                left = [v for v in left if not changes & differs[v]]
+                if not left:
+                    return False
+        return True
 
     def bits_of(self, root, n, phis, ways):
         """bits_by_ways(), for all the ways that there are: what is taken for each."""
