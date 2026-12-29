@@ -2592,3 +2592,21 @@ entry:
 """
     text = show.Printer(ir, "sub_1000").show()
     assert wanted in text and text.count("g(rdx)") == (given == "%called") and text.count("rdx ^") == (given == "%long"), text
+
+
+@pytest.mark.parametrize("base, constant, term, found", [
+    ("@arguments", 24, "%n", {"%p": None}), ("%frame", 65472, "%n", {"%p": None}), ("%frame", 65472, "0", {"%p": -64}), ("@ram", 24, "%n", {})])
+def test_what_is_known_of_a_watched_address_goes_to_the_next_attempt(base, constant, term, found):  # also that it varies
+    ir = f"""define i64 @f(i64 %n) {{
+entry:
+  %frame = alloca [65576 x i8], align 16
+  %q = getelementptr i8, ptr {base}, i64 {term}
+  %other = getelementptr i8, ptr %q, i64 {constant}
+  call void @same_address(ptr %other, i64 -1)
+  %v = load i64, ptr %other, align 1
+  ret i64 %v
+}}
+"""
+    doubts = locals.Doubts()
+    after, wrong = locals.verdicts(ir, "f", {}, ["%p"], doubts)
+    assert doubts.late == found and not wrong and "@same_address(" not in after

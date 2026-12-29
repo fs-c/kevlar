@@ -580,7 +580,7 @@ def verdicts(ir, name, facts, watch=(), doubts=None):
         elif not e.args[0].startswith("getelementptr"):  # the others are of an address that is a constant
             at, number = addresses.from_entry(e.args[0]), int(e.args[1])
             if number < 0:
-                if at is not None:
+                if at is not None or addresses.pointer(e.args[0])[0] in (*STACK, "@arguments"):  # None for one that varies
                     doubts.late.setdefault(watch[-1 - number], at)
             elif at is None or at != facts[keys[number]]:
                 key = keys[number]
