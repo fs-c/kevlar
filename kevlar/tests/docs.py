@@ -42,7 +42,7 @@ COMMANDS = {
 OTHERS = {"cmake", "ctest", "mise", "pytest", "clang-format", "clang-tidy"}
 RUNNERS = {"python", "python3", "sh", "uv", "run"}
 # Directories in paths that are not of the repository: those of a run, of `deobf go`, of a build, of Windows, and what is made in deobf/.
-ELSEWHERE = {"build", "kevlar-out", "vfs", "vreg", "image", "threads", "deobf-out", "pieces", "en-US", "lib", ".venv", "baselines", "speed", ""}
+ELSEWHERE = {"build", "kevlar-out", "vfs", "vreg", "image", "threads", "deobf-out", "pieces", "en-US", "lib", ".venv", "baselines", "speed", "texts", ""}
 # A name with one of these endings is a file of the repository, also without a directory, but for what deobf calls by an address.
 SOURCES = {".py", ".sh", ".c", ".h", ".cpp", ".cmake", ".def", ".md", ".patch", ".toml"}
 

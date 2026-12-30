@@ -126,7 +126,7 @@ Try a change on something small first, and on everything once, at the end:
    It becomes the test of the change.
 2. **The test files of what you change**, and the few functions of the samples that it is about. For a change of
    `read`, `mise run texts` has a quarter of the work of the baseline. It keeps each text that changes next to the one
-   before, in `samples/texts`. Run it before the change, too, so that it has something to compare with.
+   before, in `texts/` beside the samples. Run it before the change, too, so that it has something to compare with.
 3. **All of it, once the change is done**: `mise run test:thorough` and `mise run baseline`. They find what the small
    programs miss, so do not leave them out. But they take minutes on all processors, and most changes show in two
    functions of the samples or fewer: they are no way to find out whether an idea works.
