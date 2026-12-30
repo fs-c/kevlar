@@ -436,3 +436,9 @@ def test_the_probe_of_a_large_frame_changes_nothing(program, body, known):
     assert resolver.facts[p.symbols["there"]].rsp == -0x8e28
     text = p.shown("f")
     assert "return rcx + 5;" in text and "probe" not in text and "sub_" not in text.split("{", 1)[1], text
+
+
+@pytest.mark.parametrize("body", ["fld1\n ret", "mov gs, ax\n ret"])
+def test_what_code_reads_that_lift_cannot_run_is_not_known(program, body):
+    known, rva = summaries(program(function("g", body)), "g")
+    assert known.reads(rva) is None

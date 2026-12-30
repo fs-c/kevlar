@@ -313,7 +313,9 @@ def value(ir, rcx, rdx):
     ("  %is = icmp eq i64 %rcx, 9\n  %a = add i64 %rcx, 1\n  %b = select i1 %is, i64 %a, i64 10\n  %c = xor i64 %b, 3\n  %out = add i64 %c, 1", "%out = add i64 10, 0"),
     # the same for all values but one, which trying values does not show
     ("  %is = icmp eq i64 %rcx, 1311768465173141112\n  %a = select i1 %is, i64 %rdx, i64 4\n  %b = xor i64 %a, 3\n  %c = add i64 %b, 1\n  %out = xor i64 %c, 1", None),
-], ids=["sum", "cases", "choice", "equal", "one"])
+    # a sum of two values, written with what they have in common, and a test on the way
+    ("  %a = xor i64 %rcx, %rdx\n  %b = and i64 %rcx, %rdx\n  %c = shl i64 %b, 1\n  %d = add i64 %a, %c\n  %e = xor i64 %d, 5\n  %f = xor i64 %e, 5\n  %out = add i64 %f, 9", "%out = add i64 %proved"),
+], ids=["sum", "cases", "choice", "equal", "one", "of two"])
 def test_what_is_proved(body, wanted):
     ir, changed = proved.simplify(FUNCTION.format(body), "sub_1000")
     assert bool(changed) == bool(wanted) and (not wanted or wanted in ir), ir
@@ -591,7 +593,7 @@ four:
     assert "call_pointer(i64" not in text and "@First(i64 %rdx)" in text and re.search(r"@Second\(i64 %r8, i64 %r9, ptr [^@]*@arguments, i64 32\)\)", text)
 
 
-def test_comparison_of_a_hash_that_always_holds():
+def test_comparison_of_a_hash_that_always_holds(monkeypatch):
     """Of the same bits of a mask, written as two numbers: not presumed to fail."""
     body = """  %l = call i64 @left_by_call.i64(i64 1, i64 7)
   %a = mul i64 %l, 3935559000370003845
@@ -610,6 +612,9 @@ def test_comparison_of_a_hash_that_always_holds():
     ir = "declare i64 @left_by_call.i64(i64, i64)\n" + FUNCTION.format(body)
     out, changed = junk.tests(ir, "sub_1000", {})
     assert "ret i64 6" in plugin.optimize(out, outline=False), out
+    monkeypatch.setattr(junk, "always", lambda *_: None)  # the solver gives up
+    out, _ = junk.tests(ir, "sub_1000", {}, sampled=(sampled := {}))
+    assert "ret i64 6" in plugin.optimize(out, outline=False) and "always true" in str(sampled), sampled
 
 
 def test_hash_that_cancels_out_on_one_way():

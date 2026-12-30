@@ -4,7 +4,7 @@ import random
 
 import pytest
 
-from deobf.machine.predicates import Expr, linear, mask
+from deobf.machine.predicates import Expr, equal_parts, linear, mask, solve, to_c
 
 WIDTH = 64
 
@@ -211,3 +211,32 @@ def test_rules_keep_the_value(seed):
             assert not set(found) <= {None} or found.get(None, 0) == want
             assert all(reference.evaluate(node, meant) == value for node, value in known)
     assert constant > 500 and settled > 500
+
+
+def test_twice_a_half_is_a_mask():
+    expr = Expr()
+    x = expr.make("var", 8, 0)
+    half = expr.make("ashr", 8, x, expr.const(1, 8))
+    assert expr.make("add", 8, half, half) == expr.make("and", 8, x, expr.const(-2, 8))
+
+
+def test_solves_an_exclusive_or_with_a_masked_input():
+    """Which is affine in the bits of both."""
+    expr = Expr()
+    x, y = (expr.make("var", 8, number) for number in range(2))
+    root = expr.make("xor", 8, expr.make("and", 8, x, expr.const(0x35, 8)), y)
+    found = solve(expr, root, 0x5A)
+    assert {(s[x], s[y]) for s in found} == {(a, a & 0x35 ^ 0x5A) for a in range(256)} and len(found) == 256
+
+
+def test_a_product_is_what_an_exclusive_or_leaves():
+    expr = Expr()
+    product = expr.make("mul", 8, expr.make("var", 8, 0), expr.make("var", 8, 1))
+    assert equal_parts(expr, expr.make("xor", 8, product, expr.const(5, 8)), 3) == [(product, 6)]
+
+
+def test_c_for_a_wide_number():
+    """C has no literals of more than 64 bits."""
+    expr = Expr()
+    x, wide = expr.make("var", 128, 0), 0x1122334455667788_99AABBCCDDEEFF00
+    assert "((u128)0x1122334455667788ULL << 64) | 0x99aabbccddeeff00ULL" in to_c(expr, expr.make("add", 128, x, expr.const(wide, 128)), "F", [x])

@@ -6,6 +6,7 @@ import os
 import re
 import subprocess
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -2661,3 +2662,68 @@ def test_what_nothing_wrote_has_a_size(program):
     p = program(function("f", "sub rsp, 0x48\n mov eax, [rsp + 0x20]\n add rax, rdx\n add rsp, 0x48\n ret"))
     p.resolve("f")
     assert "return rdx + (u32)uninitialized;" in p.shown("f")
+
+
+def test_constant_data_at_one_of_two_numbers():
+    """The phi has fewer bits than the address, as an index often does."""
+    ir = """@ram = external global [0 x i8]
+define i64 @f(i64 %rcx) {
+entry:
+  %c = icmp eq i64 %rcx, 3
+  br i1 %c, label %one, label %two
+one:
+  br label %two
+two:
+  %i = phi i32 [ 1, %one ], [ 5, %entry ]
+  %w = zext i32 %i to i64
+  %at = add i64 %w, 4096
+  %p = getelementptr i8, ptr @ram, i64 %at
+  %v = load i8, ptr %p, align 1
+  %out = zext i8 %v to i64
+  ret i64 %out
+}
+"""
+    image = types.SimpleNamespace(base=4096, imports={}, data=bytes(range(100, 110)), is_constant=lambda rva: True)
+    out, changed = constants.loads(ir, "f", image)
+    assert changed == 1 and "phi i8 [ 101, %one ], [ 105, %entry ]" in out and "load" not in out, out
+
+
+@pytest.mark.parametrize("first, changed", [("%n", 1), ("%rcx", 0)])
+def test_a_result_that_a_loop_only_hands_on(first, changed):
+    """It is what the loop began with: left over from before the call, or not."""
+    ir = f"""declare i64 @at_entry.i64(i64)
+define i64 @f(i64 %rcx) {{
+entry:
+  %n = call i64 @at_entry.i64(i64 0)
+  br label %loop
+loop:
+  %v = phi i64 [ %v, %loop ], [ {first}, %entry ]
+  %k = phi i64 [ %m, %loop ], [ 0, %entry ]
+  %m = add i64 %k, 1
+  %c = icmp eq i64 %m, %rcx
+  br i1 %c, label %end, label %loop
+end:
+  ret i64 %v
+}}
+"""
+    out, times = junk.result(ir, "f", {})
+    assert times == changed and ("ret i64 poison" in out) == bool(changed), out
+
+
+def test_one_of_two_conditions_and_not_both():
+    ir = """define i64 @f(i64 %rcx, i64 %rdx) {
+entry:
+  %a = icmp slt i64 %rcx, 5
+  %b = icmp slt i64 %rdx, 7
+  %x = xor i1 %a, %b
+  br i1 %x, label %one, label %two
+one:
+  ret i64 1
+two:
+  ret i64 2
+}
+"""
+    printed = lambda ir: show.Printer(ir, "f").show()
+    assert "if ((s64)rcx < 5 ^ (s64)rdx < 7) {" in printed(ir), printed(ir)
+    ir = ir.replace("  br i1 %x", "  %y = xor i1 %x, true\n  br i1 %y")
+    assert "if (!((s64)rcx < 5 ^ (s64)rdx < 7)) {" in printed(ir), printed(ir)
