@@ -30,9 +30,10 @@ import math
 import re
 
 from ..base.ir import FOLDED, LABEL, SERIAL, Blocks, definitions as definitions_of, folded, is_number, merge, parse, placed, renamed, size as size_of, split_call, split_function
-from ..machine.semantics import CALLEE_SAVED, GENERAL, XMM
+from ..machine.semantics import GENERAL
 from ..program import prototypes
 from .indexes import Indexes
+from .reader import FRAME_AT, GIVES_BACK, KEPT
 
 FRAME = 0x10000  # bytes below rsp at the entry: what is further down is not taken to be of the stack
 MOST_BEHIND = 0x1000  # bytes that a number after the address of a local is taken to be the size of
@@ -871,10 +872,7 @@ def reloads(ir, name, rsp):
     return before + "\n".join(out) + "\n" + after, changed
 
 
-KEPT = {register: number for number, register in enumerate((*GENERAL, "rsp", "gs", *XMM)) if register in CALLEE_SAVED}  # as @at_entry has them
 COOKIE = "cookie"
-FRAME_AT = "frame_at"  # and before a call, with where its frame starts, above what the callee gets on the stack; for asked()
-GIVES_BACK = "gives_back"  # what read.py has a function call where it returns, with KEPT as they are then; for saved_at() alone
 
 
 def saved_at(ir, name, rsp):

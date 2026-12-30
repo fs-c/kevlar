@@ -58,6 +58,7 @@ from ..program.image import Image, byte_range, direct_target
 from ..program.jumps import JumpsFile
 from ..reading import junk, locals, show
 from ..reading import read as reading
+from ..reading.reader import HIDDEN, NO_CODE, goes_through
 from ..reading.pieces import fetch
 from ..resolving import analysis
 from ..running import check_lift, trace
@@ -79,7 +80,7 @@ PASSED = tuple(getattr(ux, f"UC_X86_REG_{r}") for r in ("RDI", "RSI", "RDX", "RC
 ARGUMENTS = ("rcx", "rdx", "r8", "r9")
 UNKNOWN = "went where resolve does not know of"  # how the function's own run ends at a jump that is open
 COMPARED = ("returned", "left", UNKNOWN)  # how the function's own run ends where something can be said
-STOPS = ("jump_unresolved", "unexpected_target", "lift_failed", reading.NO_CODE)  # it is not known what comes then
+STOPS = ("jump_unresolved", "unexpected_target", "lift_failed", NO_CODE)  # it is not known what comes then
 TRAPS = {"__debugbreak": "int3", "__fastfail": "int", **{f"x86_{name}": name for name in ("int", "int1", "ud2")}}  # a run ends there
 QUIET = ("touches_locals", "goes_elsewhere_too", "x86_df", *(f"x86_{name}" for name in trace.SKIPPED))  # nothing to see in a run
 HELPERS = tuple(f"x86_{name}" for name in segment.HELPERS)  # instructions with made-up results, which check_lift.RUNTIME gives
@@ -452,8 +453,8 @@ class Original(trace.Run):
             name = ""
         else:
             return False
-        self.keeps = lift.REGISTERS if name in reading.HIDDEN else frozenset()
-        if name not in reading.HIDDEN:
+        self.keeps = lift.REGISTERS if name in HIDDEN else frozenset()
+        if name not in HIDDEN:
             self.calls.append((insn.rva, target, self.given(rsp)))
             fills(self, name, self.calls[-1][2])
         self.resume = struct.unpack("<Q", self.uc.mem_read(rsp, 8))[0], rsp + 8
@@ -491,13 +492,13 @@ class Original(trace.Run):
         super().went(insn, rva)
         if was or not self.inside or self.end is not None:
             return
-        to, read = reading.goes_through(self.image, rva), lambda r: self.uc.reg_read(trace.REGISTER[r])
+        to, read = goes_through(self.image, rva), lambda r: self.uc.reg_read(trace.REGISTER[r])
         target = self.image.base + rva if to is None else read("rax") if to == "rax" else to + IMPORTS
         self.keeps = self.callees.keeps(insn, rva)
         if self.keeps is not None:
             back, rsp, _ = self.inside
             self.inside = None
-            if self.callees.reader.names.get(to if to in self.image.imports else rva, "").split("!")[-1] in reading.HIDDEN or self.image.is_stack_probe(rva):
+            if self.callees.reader.names.get(to if to in self.image.imports else rva, "").split("!")[-1] in HIDDEN or self.image.is_stack_probe(rva):
                 self.keeps = lift.REGISTERS
             else:
                 self.calls.append((insn.rva, target, self.given(rsp - 8)))
@@ -725,7 +726,7 @@ def differences(image, names, want, got, results, state, bits=64, unsure=None):
             same, given = given[0] == target, []
         elif re.fullmatch(r"sub_[0-9a-f]+", name):
             rva = int(name[4:], 16)
-            slot = reading.goes_through(image, rva)
+            slot = goes_through(image, rva)
             same = target == (image.base + rva if slot in (None, "rax") else slot + IMPORTS)
         else:
             word = lambda at: int.from_bytes(bytes(want.memory.read(want.uc, image.base + at + n) for n in range(8)), "little")

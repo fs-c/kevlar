@@ -17,6 +17,7 @@ from ..program import headers, named, prototypes, structs as structures
 from . import kinds, shared, typed
 from .linear import to_signed
 from .locals import RETURN
+from .reader import SELF
 from .typed import ATOM, CAST, Typed
 
 # What the kernel's routines give back and take, as far as it helps to read a call.
@@ -31,7 +32,6 @@ MOST_TWICE = 32  # characters of what is there twice for one operation
 DEEP = 4  # blocks in blocks that are worth a goto
 UNNAMED = {"Parameter1", "Parameter2", "Parameter3", "Parameter4", "String", "String1", "String2", "Value", "Size", "Length", "Source", "Destination"}  # say little of a value
 SEVERAL = {"cpuid": ("eax", "ebx", "ecx", "edx"), "rdtscp": ("tsc", "aux"), "vmread": ("value", "status")}  # instructions with more than one result
-SELF = ".self"  # after the name of a function that calls itself: LLVM has no other of its name
 TYPES = {"bool": (8, False), "BOOLEAN": (8, False), "NTSTATUS": (32, True), **{f"u{n}": (n, False) for n in typed.WIDTHS}}  # the others have 64 bits here
 SIGNED = {"CHAR", "CCHAR", "SHORT", "LONG", "LONGLONG", "LONG_PTR", "NTSTATUS", "char", "short", "int", "longlong"}
 NOTES = {"goes_elsewhere_too": "  // to code that is not known, and missing here", "no_code": "  // the code goes on with these bytes, which are none"}  # behind a call of these

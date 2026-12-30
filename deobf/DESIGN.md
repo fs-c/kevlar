@@ -47,7 +47,8 @@ functions. `tests/test_layers.py` checks that, and that no two modules have the 
 | `lifting` | A function as LLVM IR that does the same | `lift`, `origins` |
 | `running` | Running the lift and the program's code in an emulator | `check_lift`, `trace` |
 | `reading` | A function as C for a reader: the command, and the pieces that a function calls | `read_command`, `pieces` |
-| | The passes, and the stack as variables | `read`, `locals`, `indexes`, `lifetimes`, `parts`, `large` |
+| | The lift that it starts from, and the pieces that stay calls | `reader`, `large` |
+| | The passes, and the stack as variables | `read`, `locals`, `indexes`, `lifetimes`, `parts` |
 | | Arithmetic | `linear`, `refuted`, `places`, `algebra`, `mixed`, `proved`, `adders`, `loops`, `constants` |
 | | Hashes, conditions and calls | `hashed`, `searched`, `junk`, `sets`, `tables`, `merged`, `calls` |
 | | The text | `show`, `typed`, `kinds`, `shared`, `guesses` |
