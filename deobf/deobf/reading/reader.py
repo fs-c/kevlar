@@ -1,14 +1,16 @@
-"""The lift of a function that read.py starts from: Reader writes its blocks as LLVM IR, with calls that take their arguments.
+"""The lift of a function that read.py starts from: Reader writes its blocks as LLVM IR, with calls that take their arguments,
+and LLVM makes the first of it.
 
-What it writes depends on what the program and the jumps are, and on what a pass before found of the calls, but on none of
+What that is depends on what the program and the jumps are, and on what a pass before found of the calls, but on none of
 the steps that then change it."""
 
 import functools
 import re
+from collections import namedtuple
 
 from capstone import x86_const as cx
 
-from ..base import store
+from ..base import plugin, store
 from ..base.ir import endless
 from ..lifting import lift
 from ..machine import abi
@@ -35,7 +37,21 @@ AGAIN = "goes_round"  # called in loops without an end, as one that reads all me
 FRAME_AT = "frame_at"  # before a call, with where its frame starts, above what the callee gets on the stack; for locals.asked()
 GIVES_BACK = "gives_back"  # where a function returns, with KEPT as they are then; for locals.saved_at() alone
 KEPT = {register: number for number, register in enumerate((*GENERAL, "rsp", "gs", *XMM)) if register in CALLEE_SAVED}  # as @at_entry has them
+SAID = re.compile(rf".*@({GIVES_BACK}|{FRAME_AT})\(.*\n")  # what is there for locals.py alone
 SELF = ".self"  # after the name of a function that calls itself: LLVM has no other of its name
+
+
+# What the steps start from. ir: after LLVM. said: the same with the calls of SAID, which keep what they get. own: the addresses of the
+# function's blocks, as bytes, as LLVM leaves few of the blocks.
+Start = namedtuple("Start", "ir said own")
+
+
+def started(ir, image):
+    """The Start that an IR gives. This is the first and largest run of LLVM, and leaves about a hundredth of what was written."""
+    ir = plugin.clocks(ir)
+    said = plugin.optimize(ir, outline=False) if SAID.search(ir) else ir
+    own = {(image.base + int(at, 16)).to_bytes(8, "little") for at in re.findall(r"^b_([0-9a-f]+)[\w.]*:", ir, re.M)}
+    return Start(plugin.optimize(SAID.sub("", ir), outline=False), said, own)
 
 
 class Names(dict):
@@ -470,17 +486,17 @@ class Reader(lift.Function):
         self.emit(f"call void @llvm.memcpy.p0.p0.i64(ptr {v}, ptr @uninitialized, i64 {size}, i1 false)")
 
     def for_reading(self):
-        """The IR, as it is kept for the same code and jumps, and the same that is known of the calls."""
+        """The Start, as it is kept for the same code and jumps, and the same that is known of the calls."""
         readers = [self, *(piece for _, piece in sorted(self.pieces.items()))]
         large = [(rva, piece.reads, piece.changes, piece.touches) for rva, piece in sorted(self.large.items())]
-        depends = (self.image, [(one.entry, one.jumps.text(), sorted(one.names.thunks.items())) for one in readers], self.looking, large, self.results, self.resolver.timeout,
+        depends = (self.image, plugin.version(), [(one.entry, one.jumps.text(), sorted(one.names.thunks.items())) for one in readers], self.looking, large, self.results, self.resolver.timeout,
                    self.resolver.callee_patience, *(sorted(known.items()) for known in (self.pointers, self.tails, self.constant)), sorted(self.endless))
 
         def make():
             began = store.worked()
             ir = self.write()
             self.took += store.worked() - began
-            return {"ir": ir, "failed": self.failed, "returns": sorted(set(self.returns)), "names": dict(self.names.asked), "thunks": [one.names.thunks for one in readers], "given up": sorted(self.summaries.given_up)}
+            return {"start": tuple(started(ir, self.image)), "failed": self.failed, "returns": sorted(set(self.returns)), "names": dict(self.names.asked), "thunks": [one.names.thunks for one in readers], "given up": sorted(self.summaries.given_up)}
 
         same = lambda made: all(self.names.matters(rva) == name for rva, name in made["names"].items() if rva not in self.names.thunks)
         made = store.result("lifted", depends, make, same, lambda: not self.summaries.failed, self.took)
@@ -489,7 +505,7 @@ class Reader(lift.Function):
         for one, thunks in zip(readers, made["thunks"]):
             one.names = Names(one.names, self.image, one.names.asked, thunks)
         self.summaries.given_up.update(made["given up"])
-        return made["ir"]
+        return Start(*made["start"])
 
     def write(self):
         """The IR."""

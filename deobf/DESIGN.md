@@ -285,7 +285,8 @@ the hash is of that and all that it imports, also in functions. It leaves out co
 
 Proofs are kept in small parts: of a callee by its address, of a path by the block that it ends with. So functions
 with the same code share them, and so do `resolve --all` and what goes on from its file. `read` keeps the lift that it
-starts from, and what the passes make of it, so a change of a pass costs no lift, and one of the text no pass.
+starts from, after the first run of LLVM, and what the passes make of it, so a change of a pass costs neither, and one of
+the text no pass.
 
 For a change, this means:
 

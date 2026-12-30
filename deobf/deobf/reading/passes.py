@@ -1,6 +1,6 @@
 """The steps that make the lift of a function readable, in their order, for read.py.
 
-simplify() takes the IR of a Reader, and made() goes on until it is known what the computed calls go to. How the result is
+simplify() takes the Start of a Reader, and made() goes on until it is known what the computed calls go to. How the result is
 printed is not a part of this, so that it is kept when that changes."""
 
 import copy
@@ -12,7 +12,7 @@ from ..lifting import lift
 from ..machine import abi
 from ..machine.semantics import IMPORTS
 from . import adders, calls, constants, junk, lifetimes, linear, locals, loops, merged, mixed, parts, proved, searched, sets, tables
-from .reader import AGAIN, ARITY, ATTEMPTS, FRAME_AT, GIVES_BACK
+from .reader import AGAIN, ARITY, ATTEMPTS
 
 ROUNDS = 8  # of moving the stack to locals
 PASSES = 4  # over a function, each with the calls and jumps that the one before found the targets of
@@ -35,8 +35,8 @@ class Pointers:
 RSP = f"@at_entry.i64(i64 {lift.REGISTERS.index('rsp')})"
 
 
-def simplify(ir, entry, callees=None, image=None, sampled=None):
-    """(the IR for reading after LLVM, {block: what the tests in it that are taken to fail are of}, the Doubts left)
+def simplify(start, entry, callees=None, image=None, sampled=None):
+    """(the IR for reading that a Start leads to, {block: what the tests in it that are taken to fail are of}, the Doubts left)
 
     Registers for arguments that hashes are of may be no arguments, but what the caller left. They
     are taken to be that if then nothing uses them in the end. sampled: takes what the output says for the values
@@ -44,12 +44,9 @@ def simplify(ir, entry, callees=None, image=None, sampled=None):
     """
     sampled = {} if sampled is None else sampled
     name = f"sub_{entry:x}"
-    ir, said = plugin.clocks(ir), re.compile(rf".*@({GIVES_BACK}|{FRAME_AT})\(.*\n")
-    first = plugin.optimize(ir, outline=False) if said.search(ir) else ir
-    saved, lines = locals.saved_at(first, name, RSP), locals.split_function(first, name)[1]
-    own = {(image.base + int(at, 16)).to_bytes(8, "little") for at in re.findall(r"^b_([0-9a-f]+)[\w.]*:", ir, re.M)} if image else set()
-    used = locals.asked(lines, locals.Addresses(lines, RSP), own)
-    base, presumed, doubts = consistent(plugin.optimize(said.sub("", ir), outline=False), name, callees, image, sampled, saved, used, own)
+    saved, lines = locals.saved_at(start.said, name, RSP), locals.split_function(start.said, name)[1]
+    used = locals.asked(lines, locals.Addresses(lines, RSP), start.own)
+    base, presumed, doubts = consistent(start.ir, name, callees, image, sampled, saved, used, start.own)
     spare = junk.undecided(base, name)
     while spare:
         also, more = {b: set(v) for b, v in presumed.items()}, copy.deepcopy(sampled)

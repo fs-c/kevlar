@@ -5,7 +5,7 @@ Usage: python -m deobf cache
 
 Says where that is, and how much there is of each stage: what is known of callees (callees), where the paths of a function
 go (paths), what searches for the inputs of conditions found (searches), what the solver answered to read (questions), large
-pieces of the protector (large), the IR that read starts from (lifted), and what it makes of that (read). `clear` removes
+pieces of the protector (large), the IR that the steps of read start from (lifted), and what it makes of that (read). `clear` removes
 one or all of them. When all takes more than 2 GB, lifts go first, and then what was not used for the longest time.
 `deobf --no-cache COMMAND` neither uses nor keeps anything.
 

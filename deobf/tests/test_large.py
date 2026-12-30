@@ -6,7 +6,7 @@ import re
 import pytest
 from support import function
 
-from deobf.base import store
+from deobf.base import plugin, store
 from deobf.lifting import lift
 from deobf.checking import check_read
 from deobf.program import recorded
@@ -259,6 +259,30 @@ def test_the_lift_is_kept_apart_from_what_the_steps_make_of_it(program, monkeypa
     assert ask("ExFreePool")[1] == 1  # what the pointer is called says what it takes
     jumps.given_up = {p.symbols["piece"]}
     assert ask()[1] == 2
+
+
+def test_the_first_run_of_llvm_is_kept_with_the_lift(program, monkeypatch):
+    """It is the largest, and took more than a fifth of what a change of a step costs. Another LLVM makes another start."""
+    p, large_runs, opt = program(PASSES), [], plugin.opt
+    jumps, f = p.file("f"), p.symbols["f"]
+    monkeypatch.setattr(store, "WORTH", 0)
+
+    def seen(passes, ir):
+        large_runs.extend([1] * ("%slot.rsp = alloca" in ir))
+        return opt(passes, ir)
+
+    monkeypatch.setattr(plugin, "opt", seen)
+
+    def ask():
+        """The text, and how often LLVM ran over all that was written."""
+        large_runs.clear()
+        store.database().execute("DELETE FROM entries WHERE stage = 'read'")
+        return read.written(p.image, jumps, f, names={p.symbols["slot"]: "Slot"}).text, len(large_runs)
+
+    text, runs = ask()
+    assert runs >= 2 and ask() == (text, 0)
+    monkeypatch.setattr(plugin, "version", lambda: "another")
+    assert ask() == (text, runs)
 
 
 def test_what_is_kept_does_not_depend_on_what_comes_after_it():
