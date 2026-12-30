@@ -284,9 +284,9 @@ the hash is of that and all that it imports, also in functions. It leaves out co
 `show.py` leaves all proofs there, and one of `semantics.py` none.
 
 Proofs are kept in small parts: of a callee by its address, of a path by the block that it ends with. So functions
-with the same code share them, and so do `resolve --all` and what goes on from its file. `read` keeps the lift that it
-starts from, after the first run of LLVM, and what the passes make of it, so a change of a pass costs neither, and one of
-the text no pass.
+with the same code share them, and so do callees, `resolve --all` and what goes on from its file. `read` keeps the lift
+that it starts from, after the first run of LLVM, and what the passes make of it, so a change of a pass costs neither, and
+one of the text no pass.
 
 For a change, this means:
 

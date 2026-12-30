@@ -61,6 +61,15 @@ class Remembered(Summaries):
             return prove()
         return self.look(question, rva, prove, at)
 
+    def follow(self, resolver, rva):
+        """With what is known of its paths: another callee that jumps to the same code, or the next question about this one, would
+        else have the solver try the same jumps again. They are kept also where the time runs out."""
+        resolver.remembered = Paths(resolver, counts=False)
+        try:
+            super().follow(resolver, rva)
+        finally:
+            resolver.remembered.save()
+
     def look(self, question, rva, prove, at):
         began = time.time()
         self.looking.append(rva)
@@ -139,8 +148,9 @@ class Paths:
     depends on, but for the program and the options. It is kept by the block that a path ends with, and looked up once something of that is asked for.
     What the solver gave up is kept, too: with the same limit, which is of processor time, it would again."""
 
-    def __init__(self, resolver):
-        self.resolver, self.process, self.saved = resolver, os.getpid(), time.time()
+    def __init__(self, resolver, counts=True):
+        """counts: whether the last line of a command has them. Those of a callee are a part of what it says of callees."""
+        self.resolver, self.process, self.saved, self.counts = resolver, os.getpid(), time.time(), counts
         self.of = resolver.image, resolver.timeout, said(resolver.presume)
         self.kept = {}  # {block that was looked up: how much there was of it, and of how much of that the solver gave up something}
         self.counted = set()  # those of them that the last line of a command has
@@ -199,6 +209,8 @@ class Paths:
             self.save()
 
     def count(self, kept):
+        if not self.counts:
+            return
         new = [numbers for leader, numbers in kept.items() if leader not in self.counted]
         store.note("paths", kept=sum(number for number, _ in new), unsolved=sum(number for _, number in new))
         self.counted |= kept.keys()
@@ -215,7 +227,8 @@ class Paths:
                 at = self.at(leader)
                 store.save("paths", at, {**(store.load("paths", at) or {}), **found}, took * len(found) / number)  # another process may have kept more
             self.saved, self.fresh = time.time(), []
-            store.note("paths", made=number, seconds=took, unsolved=sum(bool(entry[-1]) for found in new.values() for entry in found.values()))
+            if self.counts:
+                store.note("paths", made=number, seconds=took, unsolved=sum(bool(entry[-1]) for found in new.values() for entry in found.values()))
 
 
 def ends_with(name, key):

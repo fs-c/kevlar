@@ -158,7 +158,7 @@ class Summaries:
         resolver.partly = False  # every jump has to be proven here
         resolver.clock, resolver.callee_patience = self.clock or resolver.clock, self.patience
         try:
-            resolver.follow([rva])
+            self.follow(resolver, rva)
         except Exception as error:  # noqa: BLE001 -- any failure means not proved
             self.explored[rva] = None, f"exploring it failed: {error}"
             self.fails(rva, error)
@@ -184,6 +184,10 @@ class Summaries:
         else:
             self.explored[rva] = resolver, returning
         return self.explored[rva]
+
+    def follow(self, resolver, rva):
+        """Has the Resolver of a callee follow its code."""
+        resolver.follow([rva])
 
     def fails(self, rva, error):
         self.failed.add(rva)

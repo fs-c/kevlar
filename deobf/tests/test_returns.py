@@ -137,6 +137,27 @@ def test_answers_are_kept(program, monkeypatch):
             other.preserves(p.symbols["f"])
 
 
+def test_what_is_known_of_the_paths_of_a_callee_is_kept(program, monkeypatch):
+    """The solver tried a jump that stays open again for each question, and for each callee that has it: most of the time went there."""
+    p = program("".join(function(name, "test ecx, ecx\n je common\n ret") for name in "fg") + "common: jmp qword ptr [rdx]\n")
+    f, g, tried, afresh = p.symbols["f"], p.symbols["g"], [], Resolver.run_afresh
+    monkeypatch.setattr(store, "WORTH", 0)
+    monkeypatch.setattr(Resolver, "run_afresh", lambda self, path, *a, **k: tried.append(tuple(path)) or afresh(self, path, *a, **k))
+
+    def paths(question, rva):
+        """Those that it tries for an answer, in another process."""
+        tried.clear()
+        getattr(Remembered(p.image), question)(rva)
+        return set(tried)
+
+    common = (p.symbols["common"],)
+    assert common in paths("preserves", f)
+    assert not paths("writes_only_own_frame", f) and common not in paths("preserves", g)
+    for question in ("preserves", "writes_only_own_frame", "preserved"):
+        for rva in (f, g):
+            assert getattr(Remembered(p.image), question)(rva) == getattr(Summaries(p.image), question)(rva)
+
+
 def looked_at(summaries, monkeypatch, *asked):
     """The callees that it looks at to answer questions, which are not kept."""
     seen, explore = set(), Summaries.explore
