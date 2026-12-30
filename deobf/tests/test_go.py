@@ -235,6 +235,7 @@ def test_ctrl_c_in_each_step(program, monkeypatch, capfd, module, name):
 
 def test_the_budget_ends_it_with_a_text(program, monkeypatch, clock):
     p, real = program(function("f", HASHED)), points.presume
+    monkeypatch.setattr(store, "WORTH", 1000)  # on a busy machine, the checks took long enough to be kept, and did not run again
 
     def slow(*arguments, **options):
         clock.until_asked()
