@@ -104,6 +104,7 @@ class Resolver:
         self.clock = Clock()  # explore() stops when it runs out, with what it has until then
         self.callee_patience = None  # seconds of work after which summaries gives up a callee, if limited
         self.given_up = set()  # those callees: taken to follow the calling convention, as unknown ones are
+        self.by_convention = {}  # {callee of which some ways are not known, and which is taken to follow it, too: why}, see summaries
         self.stopped = {}  # why it did not come to its end: {"time", "killed", "limit" or "patience": a sentence}
         self.partial = {}  # leader of a block whose jump resolve() cannot settle: the targets known (settle_partly)
         self.basis = {}  # leader of a block whose targets, or that its jump is a call, feedback found: see jumps.py
@@ -269,7 +270,12 @@ class Resolver:
             from .summaries import Summaries
             self.summaries = Summaries(self.image, self.timeout, self.presume, self.given_up)
         self.summaries.clock, self.summaries.patience = self.clock, self.callee_patience
-        return not self.summaries.writes_only_own_frame(target)[0], self.summaries.preserved(target)[0]
+        changes, kept = not self.summaries.writes_only_own_frame(target)[0], self.summaries.preserved(target)[0]
+        if target in self.summaries.by_convention:
+            self.by_convention[target] = self.summaries.by_convention[target]
+        else:  # an earlier run knew less of it
+            self.by_convention.pop(target, None)
+        return changes, kept
 
     def calls_in(self, leader):
         """[(position, instruction, whether where it goes is computed)] of the calls in a block that are not inlined."""
@@ -1780,6 +1786,7 @@ class Resolver:
         self.calls.update(other["calls"])
         self.entries.update(other["entries"])
         self.given_up.update(other["given_up"])
+        self.by_convention.update(other["by_convention"])
         self.unsolved |= other["unsolved"]
         self.stale |= {tuple(p) if isinstance(p, (list, tuple)) else p for p in other["stale"]}
         self.havocked.update(other["havocked"])
@@ -1804,6 +1811,7 @@ class Resolver:
             "basis": sorted(self.basis.items()),
             "presumed": sorted(self.presumed.items()),
             "given_up": sorted(self.given_up),
+            "by_convention": dict(sorted(self.by_convention.items())),
             "unsolved": self.what_is_unsolved() | {(callee, None, "callee") for callee in (self.summaries.unsolved if self.summaries else ())},
             "stale": sorted(self.not_looked_at(), key=str),
             "stopped": dict(self.stopped),

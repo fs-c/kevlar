@@ -244,12 +244,14 @@ def examine(resolver, leader):
 
 
 def examine_in_time(resolver, leader):
-    """(what examine() finds, the callees given up on until then), with OutOfTime for what is not looked at any more."""
+    """(what examine() finds, the callees given up on until then, those that are taken to follow the calling convention), with OutOfTime for
+    what is not looked at any more."""
     try:
         resolver.clock.check()
-        return examine(resolver, leader), sorted(resolver.given_up)
+        found = examine(resolver, leader)
     except OutOfTime:
-        return OutOfTime, sorted(resolver.given_up)
+        found = OutOfTime
+    return found, sorted(resolver.given_up), resolver.by_convention
 
 
 def domains(widths, bits):
@@ -656,8 +658,9 @@ def presume(image, file, *, bits=24, multi_bits=24, multi=True, stop_after=None,
     with progress.doing(f"looking at {len(leaders)} two-way branches and jumps"):
         looked_at = parallel_map(examine_in_time, resolver, leaders, jobs, partly=True)
     for leader, result in zip(leaders, looked_at):
-        found, given_up = (result, ()) if result in (Killed, OutOfTime) else result
+        found, given_up, by_convention = (result, (), {}) if result in (Killed, OutOfTime) else result
         resolver.given_up.update(given_up)
+        resolver.by_convention.update(by_convention)
         late["branches and jumps"] += found in (OutOfTime, Killed)
         if found in (OutOfTime, Killed):
             found = None
@@ -746,7 +749,7 @@ def presume(image, file, *, bits=24, multi_bits=24, multi=True, stop_after=None,
     if resolver.out_of_time and not why:
         why = f"{stopping.why()}: not all jumps were looked at again along the ways that are left"
     found_before.save()
-    new.given_up = set(resolver.given_up)
+    new.given_up, new.by_convention = set(resolver.given_up), dict(resolver.by_convention)
     new.stops("points", why)
     return Presumed(new, lines, counts, len(examined), len(found_for), skipped, why)
 

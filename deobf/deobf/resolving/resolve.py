@@ -188,6 +188,9 @@ def main(argv=None):
         print(f"{len(assumed)} callees whose summary rests on an assumption, checked after calls: " + " ".join(map(hex, assumed)))
     if resolver.given_up:
         print(f"{len(resolver.given_up)} callees took too long to look at, and are taken to follow the calling convention: " + " ".join(map(hex, sorted(resolver.given_up))))
+    if resolver.by_convention:
+        print(f"{len(resolver.by_convention)} callees are only known in part, and are taken to follow the calling convention: "
+              + ", ".join(f"{rva:#x} ({why})" for rva, why in sorted(resolver.by_convention.items())))
     if says := file.says_unsolved():
         print(says)
     bad = sorted(leader for leader, block in resolver.blocks.items() if block.kind == "bad code")

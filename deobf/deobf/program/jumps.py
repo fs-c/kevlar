@@ -35,6 +35,9 @@ goes by all, and says so above its output. A basis is for the ways to the jump t
 too ("open"), whether it, or the branch, does go to each of the places given ("fewer"), what else holds after the block
 ("facts"), and what its loop keeps from pass to pass ("loop"); and functions whose "callee" summary could say more.
 
+"by_convention" has the callees of which not all code is known, and why. They are taken to give back the registers that
+the calling convention says, which lift checks. "given_up" has those for which the time ran out.
+
 "made" says what the file comes from: the program, by the SHA-256 of its file, as recordings of KEVLAR have it, and by Image.identity, which
 goes by the names of its imports, too, and with how many of its import slots have one; the command
 with its options, and a hash of its code; what stopped before the end, and why ("stopped", by command, empty if nothing did);
@@ -179,6 +182,7 @@ class JumpsFile:
         self.entries, self.calls = list(data["entries"]), list(data["calls"])
         self.failed = {number(entry): why for entry, why in data["failed"].items()}
         self.given_up, self.presume = set(data.get("given_up", ())), data.get("presume")
+        self.by_convention = {number(callee): why for callee, why in data.get("by_convention", {}).items()}
         self.unsolved = {tuple(what) for what in found.get("unsolved", ())}
         self.blocks = {leader: Block(kind, site, tuple(successors)) for leader, kind, site, successors in found["blocks"]}
         self.points = {tuple(point): tuple(info) for point, info in found["points"]}
@@ -343,6 +347,7 @@ class JumpsFile:
             "indirect_calls": jumps(self.indirect_calls),
             "conditions": {hex(leader): {**c, "after": hex(c["after"])} for leader, c in self.conditions.items()},
             "given_up": sorted(self.given_up),
+            "by_convention": {hex(callee): why for callee, why in sorted(self.by_convention.items())},
             "presume": self.presume,
             "presumed_blocks": {hex(leader): how["keep"] for leader, how in presumed},
             "presumed": {hex(leader): how for leader, how in presumed if len(how) > 1},
@@ -366,7 +371,7 @@ class JumpsFile:
                 "unsolved": sorted(self.unsolved, key=str),
             },
         }
-        return {key: value for key, value in data.items() if value or key not in ("given_up", "unsolved", "presume", "presumed", "shown", "called_in")}
+        return {key: value for key, value in data.items() if value or key not in ("given_up", "by_convention", "unsolved", "presume", "presumed", "shown", "called_in")}
 
     def what_is_unsolved(self):
         """{block, or start of a callee, in hex: what the solver gave up of it}"""

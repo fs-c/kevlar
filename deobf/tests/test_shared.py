@@ -210,7 +210,7 @@ def test_the_lift_of_functions_that_share_code(tmp_path, seed):
 
 def some_of(rng):
     """What a Resolver could have found of blocks that all of them have, and of some that not all have."""
-    out = {name: [] for name in ("blocks", "points", "results", "sides", "calls", "entries", "conditions", "facts", "exactly", "tailcalls", "basis", "given_up", "stale")} | {"havocked": {}, "stopped": {}, "unsolved": set()}
+    out = {name: [] for name in ("blocks", "points", "results", "sides", "calls", "entries", "conditions", "facts", "exactly", "tailcalls", "basis", "given_up", "stale")} | {"havocked": {}, "stopped": {}, "by_convention": {}, "unsolved": set()}
     for leader in range(1, 25):
         if leader > 18 and rng.random() < 0.5:
             continue

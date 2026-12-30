@@ -52,6 +52,7 @@ class Remembered(Summaries):
         if found is not None and self.fits(rva, found):
             self.uses[rva] |= {*found["looked at"], *found[GIVEN_UP]}
             self.assumed.update(found["assumed"])
+            self.by_convention.update(found["by convention"])
             self.unsolved.update(found["unsolved"])
             self.answers[question, rva] = found["answer"]
             self.count(rva, kept=1, unsolved=rva in self.unsolved)
@@ -95,7 +96,7 @@ class Remembered(Summaries):
         else:
             self.answers[question, rva] = answer
             if not below & self.failed:
-                store.save("callees", at, {"answer": answer, "assumed": sorted(below & self.assumed), "unsolved": sorted(below & self.unsolved), GIVEN_UP: sorted(below & self.given_up), "looked at": sorted(below - self.given_up)}, took)
+                store.save("callees", at, {"answer": answer, "assumed": sorted(below & self.assumed), "by convention": {callee: self.by_convention[callee] for callee in sorted(below & self.by_convention.keys())}, "unsolved": sorted(below & self.unsolved), GIVEN_UP: sorted(below & self.given_up), "looked at": sorted(below - self.given_up)}, took)
         return answer
 
     def below(self, rva):

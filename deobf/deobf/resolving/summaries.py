@@ -11,10 +11,12 @@ return address that a chunk of the caller returns to (see Resolver.returns_withi
 
 preserved(): the registers that a callee gives back as it found them, on every way that returns,
 where calls to places that are not known, and LEAVES, keep CALLEE_SAVED (an assumption, checked in the lift;
-assumed lists the callees whose answer rests on it)
-(the protector's chunks keep what the function they belong to keeps, so that is all that a call
-of a function keeps, see Machine.call). Facts follow the values that the registers had at the
+assumed lists the callees whose answer rests on it).
+The protector's chunks keep what the function they belong to keeps, so that is all that a call
+of a function keeps, see Machine.call. Facts follow the values that the registers had at the
 entry (Facts.kept).
+Where the callee has a jump that is not resolved, or is too large to follow, the same is assumed of the
+ways through it that are not known. by_convention has these callees, and why.
 
 reads(): (R, L), the registers whose values at the entry the callee may read, R, and those and the
 ones that may reach what it gives back in the registers that it does not keep (preserved), L, on
@@ -30,7 +32,7 @@ given up: it is taken to follow the calling convention, as a call to a place tha
 callees that this happened to are in what resolve saves, so that lift and read take them the same.
 
 All look only at the paths that can return: the resolver follows every jump of the callee (all
-computed jumps proven), and every call on them goes to a callee that is proved the same (or to
+computed jumps proven, but for preserved), and every call on them goes to a callee that is proved the same (or to
 one that resolve inlines). Paths that cannot return (a bugcheck, int3) are not looked at.
 """
 
@@ -49,6 +51,7 @@ from .resolver import DONE, Clock, OutOfTime, Resolver
 CHANGES_GS_OR_DF = {"swapgs", "wrmsr", "iretq", "iret", "std", "popf", "popfq", "sysret", "sysexit"}
 TOO_LONG = "looking at it took too long"
 LIMIT = 400  # blocks of a callee that are followed; a bigger one is not proved
+TOO_LARGE = f"more than {LIMIT} blocks"
 READ_ONLY = {"cmp", "test", "lea", "nop", "bt", "ucomiss", "ucomisd", "comiss", "comisd", "ptest"}
 OWN_FRAME = 0x100000  # how far below rsp at its entry a callee's frame may reach
 
@@ -62,6 +65,7 @@ class Summaries:
         self.known = {}  # (question, rva): (bool, why not)
         self.explored = {}  # rva: (resolver, leaders of the blocks that can reach a ret) or (None, why not)
         self.assumed = set()  # callees whose preserved() rests on CALLEE_SAVED for some call, or on a presumption
+        self.by_convention = {}  # {callee that is not known to its end, and taken to give back what the calling convention says: why it is not}
         self.unsolved = set()  # callees of which more could be known, had the solver not given up
         self.clock = None  # of the Resolver that asks
         self.read = {}  # rva: (R, L) as reads() gives them, or None
@@ -112,17 +116,26 @@ class Summaries:
     def prove_preserved(self, rva):
         resolver, returning = self.explore(rva)
         if resolver is None:
-            return frozenset(), returning
-        calls, why = self.calls_on_returning_ways(resolver, returning, lambda target: (True, None), unknown=True)
+            if returning != TOO_LARGE:
+                return frozenset(), returning
+            self.assumed.add(rva)
+            self.by_convention[rva] = f"not followed to its end, {TOO_LARGE}"
+            return frozenset(CALLEE_SAVED), returning
+        calls, why = self.calls_on_returning_ways(resolver, returning, lambda target: (True, None), unknown=True, left_open=(unknown := []))
         if calls is False:
             return frozenset(), why
+        # Where it is not known where the callee goes on, it is taken to give back in the end what the calling convention says. The
+        # ways that are known have to do so.
+        if unknown:
+            self.assumed.add(rva)
+            self.by_convention[rva] = f"{', '.join(unknown[:3])}{', ...' * (len(unknown) > 3)} not resolved"
         # The resolver took a call to an unknown place to keep CALLEE_SAVED (Resolver.call_effects).
         # Or it presumed where a jump goes (Resolver.presume).
         leaves = any(insn.mnemonic in LEAVES for leader in returning for insn in resolver.blocks[leader].insns)
         if leaves or any(callee == "unknown" or callee in self.assumed for _, _, callee in calls) or resolver.presumptions():
             self.assumed.add(rva)
         kept, ends = set(KEPT), tail_jumps(resolver)
-        if returning & ends:  # what they leave for keeps no more than that
+        if returning & ends or unknown:  # what they leave for keeps no more than that
             kept &= set(CALLEE_SAVED)
         for leader in sorted(returning):
             block = resolver.blocks[leader]
@@ -133,6 +146,8 @@ class Summaries:
                 node = machine.ctx.getRegisterAst(getattr(machine.ctx.registers, name))
                 if entry_of(node, 128 if name.startswith("xmm") else 64) != name:
                     kept.discard(name)
+        if unknown:
+            return frozenset(kept), self.by_convention[rva]
         return frozenset(kept), None if kept == set(KEPT) else f"not {', '.join(sorted(set(KEPT) - kept))}"
 
     def answer(self, question, rva, prove, unknown=False):
@@ -164,7 +179,7 @@ class Summaries:
             self.fails(rva, error)
             return self.explored[rva]
         if len(resolver.blocks) >= LIMIT:
-            self.explored[rva] = None, f"more than {LIMIT} blocks"
+            self.explored[rva] = None, TOO_LARGE
             return self.explored[rva]
         before = collections.defaultdict(set)
         for leader in resolver.blocks:
@@ -193,15 +208,18 @@ class Summaries:
         self.failed.add(rva)
         print(f"looking at the callee {rva:#x} failed, so nothing is known of it: {type(error).__name__}: {error}", file=sys.stderr, flush=True)
 
-    def calls_on_returning_ways(self, resolver, returning, question, unknown=False):
+    def calls_on_returning_ways(self, resolver, returning, question, unknown=False, left_open=None):
         """[(block, insn, callee, or None where it is inlined)] for the calls on returning ways,
         and None; or False and why the question does not hold for one of them. With unknown,
-        a call that does not go to one known place is let through, with "unknown" for callee."""
+        a call that does not go to one known place is let through, with "unknown" for callee. left_open: a list that gets
+        the jumps, and the rets of chunks, that may go to a place that is not known, which is no obstacle then."""
         jumps, calls = resolver.sites("jmp"), resolver.sites("call")
-        ends, out, left_open = tail_jumps(resolver), [], open_ends(resolver)
+        ends, out, open_here = tail_jumps(resolver), [], open_ends(resolver)
         for leader in sorted(returning):
             block = resolver.blocks[leader]
-            if block.kind == "ret" and leader in left_open:
+            if left_open is not None and leader in open_here:
+                left_open.append(f"{'jump' if block.kind == 'jump' else 'ret'} at {block.site:#x}")
+            elif block.kind == "ret" and leader in open_here:
                 return False, f"where the chunk's ret at {block.site:#x} goes is not proven"
             if block.kind == "jump":
                 targets, status = jumps.get(block.site, ([], None))
@@ -209,7 +227,7 @@ class Summaries:
                     if not unknown:
                         return False, f"the jump at {block.site:#x} leaves for a place that is not known"
                     out.append((leader, block.insns[-1], "unknown"))
-                elif status != "proven":
+                elif status != "proven" and (left_open is None or leader not in open_here):
                     return False, f"the jump at {block.site:#x} is {status}"
             if leader in resolver.tailcalls:
                 callee = resolver.tailcalls[leader][0]

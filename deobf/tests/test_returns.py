@@ -11,7 +11,7 @@ from deobf.machine.semantics import CALLEE_SAVED
 from deobf.program.image import Image
 from deobf.program.jumps import JumpsFile
 from deobf.reading import feedback, read, refuted, sets
-from deobf.resolving import analysis
+from deobf.resolving import analysis, points
 from deobf.resolving.remembered import Remembered
 from deobf.resolving.resolver import Clock, Resolver
 from deobf.resolving.summaries import Summaries
@@ -25,9 +25,11 @@ def summaries(p, name):
     return Summaries(p.image, 500), p.symbols[name]
 
 
-def nothing_proved(p, name):
+def nothing_proved(p, name, site):
+    """What it gives back is only taken to be what the calling convention says, and it is said why."""
     known, rva = summaries(p, name)
-    assert not known.preserved(rva)[0]
+    kept, why = known.preserved(rva)
+    assert kept == frozenset(CALLEE_SAVED) and rva in known.assumed and known.by_convention == {rva: why} and f"{p.symbols[site]:#x} not resolved" in why, why
     assert not known.preserves(rva)[0]
     assert not known.writes_only_own_frame(rva)[0]
     assert known.reads(rva) is None
@@ -94,13 +96,44 @@ def test_read_goes_on_where_a_jump_is_known_to_go(program):
 
 
 def test_nothing_is_proved_past_a_jump_that_is_not_known(program):
-    nothing_proved(program(function("f", "test ecx, ecx\n je .Lend\n jmp rdx\n.Lend: ret")), "f")
+    nothing_proved(program(function("f", "test ecx, ecx\n je .Lend\nsite: jmp rdx\n.Lend: ret")), "f", "site")
+
+
+def test_a_callee_with_an_open_jump_keeps_no_more_than_its_known_ways_do(program):
+    """What the convention says is only taken of the ways that are not known."""
+    p = program(function("f", "test ecx, ecx\n je .Lend\n jmp rdx\n.Lend: xor ebx, ebx\n ret"))
+    known, rva = summaries(p, "f")
+    assert known.preserved(rva)[0] == frozenset(CALLEE_SAVED) - {"rbx"}
+
+
+def test_a_target_behind_a_callee_with_an_open_jump_is_found(program):
+    """The callee was taken to change all registers, so that the jump stayed open. The file and lift say, and check, what this rests on."""
+    p = program(function("f", "push rbx\n sub rsp, 0x20\n lea rbx, [rip + there]\n call g\n nop\nsite: jmp rbx\nthere: mov eax, 5\n add rsp, 0x20\n pop rbx\n ret")
+                + function("g", "test ecx, ecx\n je .Lend\nopen: jmp rdx\n.Lend: ret"))
+    path, g = p.resolve("f"), p.symbols["g"]
+    assert p.targets(path, "site") == ({"there"}, "proven")
+    data = JumpsFile.load(p.jumps)
+    assert list(data.by_convention) == [g] and f"{p.symbols['open']:#x}" in data.by_convention[g] and analysis.load(p.image, p.jumps).by_convention == data.by_convention
+    assert "@assumption_failed(" in p.lifted("f").split("define", 1)[1]
+    assert points.presume(p.image, data, bits=8).file.by_convention == data.by_convention
+
+
+def test_a_callee_that_is_too_large_follows_the_convention(program, monkeypatch):
+    p = program(function("f", "test ecx, ecx\n je 1f\n nop\n1: ret"))
+    monkeypatch.setattr("deobf.resolving.summaries.LIMIT", 2)
+    known, rva = summaries(p, "f")
+    assert known.preserved(rva)[0] == frozenset(CALLEE_SAVED) and "not followed to its end" in known.by_convention[rva]
+    again = Remembered(p.image)
+    again.preserved(rva)
+    monkeypatch.setattr(Summaries, "explore", None)  # what was kept says it, too
+    kept = Remembered(p.image)
+    assert kept.preserved(rva) == again.preserved(rva) and kept.by_convention == again.by_convention != {}
 
 
 def test_nothing_is_proved_past_a_chunk_that_may_return_anywhere(program):
     nothing_proved(program(
         function("f", "push rbx\n sub rsp, 0x20\n call chunk\n jmp r8\n int3\nback: add rsp, 0x20\n pop rbx\n ret")
-        + function("chunk", "lea r8, [rip + back]\n mov qword ptr [rsp], rcx\n ret")), "f")
+        + function("chunk", "lea r8, [rip + back]\n mov qword ptr [rsp], rcx\nend: ret")), "f", "end")
 
 
 def test_a_chunk_that_returns_where_it_was_called_is_no_obstacle(program):

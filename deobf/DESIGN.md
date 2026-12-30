@@ -103,7 +103,9 @@ as targets, the ways through the function would mix, and nothing would be known 
 **Callees.** After a call, nothing is known of the registers and the stack but what `summaries` proves that the callee
 keeps. For that, the callee is explored in the same way, with its own callees. This is where most of the time goes, so
 it is kept [from run to run](#cache). A callee for which `--callee-patience` runs out is taken to follow the calling
-convention, like one that is not known.
+convention, like one that is not known. So is one that is too large, or has a jump that is not resolved, but then the
+ways through it that are known have to give the registers back. The file of jumps lists these with the reason
+(`by_convention`).
 
 ### What a proof assumes
 
@@ -113,7 +115,8 @@ A target that occurs is never missing from a `proven` jump, given that
 - a store through a pointer of which nothing is known does not hit the function's own stack frame;
 - `CR0` has paging and protection enabled;
 - a call to a place that is not known, a system call or a call of the hypervisor gives back the registers that the
-  calling convention says (`CALLEE_SAVED`). `lift` checks this after the call;
+  calling convention says (`CALLEE_SAVED`), and so does a callee of which not all code is known. `lift` checks this
+  after the call;
 - the semantics of the instructions are right. `semantics.py` replaces what Triton has wrong.
   `tests/test_instructions.py` and `check-lift` compare the rest with Unicorn.
 

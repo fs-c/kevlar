@@ -361,7 +361,7 @@ def test_what_points_had_no_time_for_stays_if_as_much_is_known(program, monkeypa
     p = program(function("f", "cmp ecx, 5\n je 1f\n mov eax, 1\n ret\n1: mov eax, 2\n ret"))
     path = presumed_of(p, how)
     if late == "branch":
-        monkeypatch.setattr(points, "examine_in_time", lambda resolver, leader: (points.OutOfTime, []))
+        monkeypatch.setattr(points, "examine_in_time", lambda resolver, leader: (points.OutOfTime, [], {}))
     else:
         monkeypatch.setattr(points, "search", lambda conjuncts, *_: [None] * len(conjuncts))
     assert bool(points.presume(p.image, JumpsFile.load(path), bits=16).file.presumed) == kept
