@@ -28,6 +28,14 @@ description = "Run them all, also those that take long and reach next to nothing
 depends = ["build"]
 run = "python -m pytest -q -n 9 --dist worksteal --thorough tests"
 
+[tasks.texts]
+description = "Say which texts of read are not as the last time, for small functions of the samples, and run them (about 15 seconds)"
+depends = ["build"]
+run = """
+python tests/baseline.py record --texts samples/texts -o samples/texts/found.json
+python tests/baseline.py compare samples/baselines/quick.json samples/texts/found.json
+"""
+
 [tasks.baseline]
 description = "Compare what deobf finds in the samples with the accepted baseline (about a minute)"
 depends = ["build"]

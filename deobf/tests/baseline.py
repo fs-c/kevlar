@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compares what deobf finds in the real samples between two versions of it.
 
-Usage: baseline.py record [--set quick|full|huge] [--code DIR] [--jobs N] [--repeat N] -o FILE
+Usage: baseline.py record [--set quick|full|huge] [--texts DIR] [--code DIR] [--jobs N] [--repeat N] -o FILE
        baseline.py compare OLD NEW
        baseline.py accept --reason WHY NEW
 
@@ -12,6 +12,10 @@ does not, but from other entries. With --code, it runs the deobf package in DIR,
 that of a worktree of another commit. Each function has a limit by the clock (LIMITS), so whether it
 is finished can depend on how busy the machine is: record does everything --repeat times (2), and where
 the results differ, the site is unstable, which compare counts but does not judge.
+
+With --texts, it is about what read makes of the functions of quick, for a change that is only to that: it leaves out
+check-lift and trace, does everything once and with fewer runs, and writes the texts to DIR. It names those that are not as they were in
+DIR, and keeps what was there as NAME.before.c.
 
 compare says what NEW lost and gained against OLD. There is no ground truth for the samples, so
   conflict   both are proven and cannot both be right, check-lift finds a new difference, a run
@@ -30,6 +34,7 @@ import argparse
 import collections
 import concurrent.futures
 import datetime
+import functools
 import hashlib
 import json
 import os
@@ -46,14 +51,20 @@ LIMITS = {"quick": 45, "full": 1500, "huge": 1500}  # seconds for resolve, and f
 OPEN = "open"
 
 
+@functools.cache  # they are large
+def checked(path, sha256):
+    """Whether a file has a hash."""
+    with open(path, "rb") as file:
+        return hashlib.file_digest(file, "sha256").hexdigest() == sha256
+
+
 def sample(name, entry):
     """The path of a sample, checked against its hash."""
     path = SAMPLES / name
     if not path.exists():
         raise SystemExit(f"{path} is missing: see samples/README.md")
-    with open(path, "rb") as file:
-        if hashlib.file_digest(file, "sha256").hexdigest() != entry["sha256"]:
-            raise SystemExit(f"{path} is not the file that samples.json describes")
+    if not checked(path, entry["sha256"]):
+        raise SystemExit(f"{path} is not the file that samples.json describes")
     return path
 
 
@@ -74,8 +85,8 @@ def source(code, module):
     return next((code / "deobf").rglob(f"{module}.py"), None)
 
 
-def look_at(code, path, rva, limit, lift_jobs, reads=False):
-    """What deobf finds in one function."""
+def look_at(code, path, rva, limit, lift_jobs, reads=False, texts=None):
+    """What deobf finds in one function. texts: the directory for what read makes of it, to do only that."""
     parallel = ["--jobs", lift_jobs] if lift_jobs > 1 and '"--jobs"' in source(code, "check_lift").read_text(encoding="utf-8") else []
     with tempfile.TemporaryDirectory() as directory:
         out = Path(directory) / "jumps.json"
@@ -84,6 +95,9 @@ def look_at(code, path, rva, limit, lift_jobs, reads=False):
             return {"finished": False, "why": "timeout" if status is None else text.strip().splitlines()[-1:], "seconds": round(seconds, 1)}
         found = json.loads(out.read_text(encoding="utf-8"))
         sites = {s: [j["status"], sorted(j["targets"])] for kind in ("jumps", "indirect_calls") for s, j in found[kind].items()}
+        resolved = {"finished": True, "seconds": round(seconds, 1), "blocks": len(found["leaders"]), "sites": sites, "one_way": found["one_way"]}
+        if texts:
+            return {**resolved, "read": check_read(code, path, out, rva, 20), "text": write_text(code, path, out, rva, texts)}
         status, text, lift_seconds = run(code, limit, "check-lift", "--trials", "4", *parallel, path, out, rva)
         traced = trace(code, path, out, rva, Path(directory) / "run.json") if source(code, "trace") else None
         read = check_read(code, path, out, rva) if reads and source(code, "check_read") else None
@@ -92,7 +106,7 @@ def look_at(code, path, rva, limit, lift_jobs, reads=False):
     checked = re.search(r"(\d+) checked in", text)
     # What the function does when it runs is the only truth there is, for the ways that the runs take.
     return {
-        "finished": True, "seconds": round(seconds, 1), "blocks": len(found["leaders"]), "sites": sites, "one_way": found["one_way"],
+        **resolved,
         "lift": {"exit": status, "checked": int(checked.group(1)) if checked else 0, "differ": sorted(set(differ)), "seconds": round(lift_seconds, 1)},
         **({"trace": traced} if traced else {}), **({"read": read} if read else {}),
     }
@@ -111,13 +125,26 @@ def trace(code, path, jumps, rva, out):
     return {"wrong": sorted(w["site"] for w in said["wrong_targets"] + said["wrong_one_way"]), "ran": len(json.loads(out.read_text(encoding="utf-8"))["targets"])}
 
 
-def check_read(code, path, jumps, rva):
+def check_read(code, path, jumps, rva, runs=40):
     """How runs of what read makes of the function compare: {"same": how many, "differ": how many}, or
     {"failed": why}."""
-    status, text, _ = run(code, 120, "check-read", "--runs", "40", "--jobs", "8", path, jumps, rva)  # hashes that read searches take minutes with one thread
+    status, text, _ = run(code, 120, "check-read", "--runs", runs, "--jobs", "8", path, jumps, rva)  # hashes that read searches take minutes with one thread
     if status not in (0, 1, 3, 4) or not (ends := re.search(rf"^{rva}: (.*)$", text, re.M)):
         return {"failed": "timeout" if status is None else text.strip().splitlines()[-1:]}
     return {what: int(m[1]) if (m := re.search(rf"(\d+) {what}\b", ends[1])) else 0 for what in ("same", "differ")}
+
+
+def write_text(code, path, jumps, rva, directory):
+    """Has read write the text of a function to a directory, and says whether it is "new", "changed" or the "same" as there, or {"failed": why}."""
+    out = directory / f"{path.stem}-{rva}.c"
+    before = out.read_bytes() if out.exists() else None
+    status, said, _ = run(code, 120, "read", "-o", out, path, jumps, rva)
+    if status not in (0, 3):  # 3: something is missing in it, which it says
+        return {"failed": "timeout" if status is None else said.strip().splitlines()[-1:]}
+    if before is None or before == out.read_bytes():
+        return "new" if before is None else "same"
+    out.with_suffix(".before.c").write_bytes(before)
+    return "changed"
 
 
 def merge(runs):
@@ -135,6 +162,9 @@ def merge(runs):
 def record(args):
     manifest = json.loads((SAMPLES / "samples.json").read_text(encoding="utf-8"))
     code = args.code.resolve()
+    if args.texts:
+        args.texts = args.texts.resolve()  # the commands run in the directory of the code
+        args.texts.mkdir(parents=True, exist_ok=True)
     work = [(name, sample(name, entry), rva) for name, entry in manifest.items() for rva in entry.get("functions", {}).get(args.set, [])]
     # The slowest first, by the accepted baseline, so that none of them is left for the end.
     accepted = SAMPLES / "baselines" / f"{args.set}.json"
@@ -142,7 +172,7 @@ def record(args):
     work.sort(key=lambda w: -known.get(f"{w[0]} {w[2]}", {}).get("seconds", 1e9))
     runs = collections.defaultdict(list)
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
-        futures = {pool.submit(look_at, code, path, rva, args.limit or LIMITS[args.set], 1 if args.set == "quick" else 6, args.set == "quick"): (name, rva) for _ in range(args.repeat) for name, path, rva in work}
+        futures = {pool.submit(look_at, code, path, rva, args.limit or LIMITS[args.set], 1 if args.set == "quick" else 6, args.set == "quick", args.texts): (name, rva) for _ in range(args.repeat) for name, path, rva in work}
         for number, future in enumerate(concurrent.futures.as_completed(futures), 1):
             name, rva = futures[future]
             runs[f"{name} {rva}"].append(future.result())
@@ -157,12 +187,24 @@ def record(args):
     sites = [site for f in functions if f["finished"] for site in f["sites"].values()]
     print(f"{version}: {sum(f['finished'] for f in functions)} of {len(functions)} functions finished; "
           f"{sum(s[0] == 'proven' for s in sites)} of {len(sites)} computed jumps and calls proven; "
-          f"{sum(f['lift']['checked'] for f in functions if f['finished'])} units checked, "
+          + ("" if args.texts else f"{sum(f['lift']['checked'] for f in functions if f['finished'])} units checked, "
           f"{sum(len(f['lift']['differ']) for f in functions if f['finished'])} differ; "
-          f"{sum(f.get('trace', {}).get('ran', 0) for f in functions)} jumps ran, {sum(len(f.get('trace', {}).get('wrong', ())) for f in functions)} of them where they cannot; "
+          f"{sum(f.get('trace', {}).get('ran', 0) for f in functions)} jumps ran, {sum(len(f.get('trace', {}).get('wrong', ())) for f in functions)} of them where they cannot; ") +
           f"read: {sum(bool(f.get('read', {}).get('same')) for f in functions)} functions do the same, {sum(bool(f.get('read', {}).get('differ')) or 'failed' in f.get('read', {}) for f in functions)} not; "
           f"{sum(len(f['unstable']) for f in functions)} unstable sites")
-    return 0
+    return told(args.texts, data["functions"]) if args.texts else 0
+
+
+def told(directory, functions):
+    """Says what became of the texts in a directory. The exit code: whether some could not be written."""
+    became = collections.defaultdict(list)
+    for key, found in functions.items():
+        text = found.get("text", {"failed": "resolve does not finish"})
+        became["failed" if isinstance(text, dict) else text].append(key)
+        if text not in ("new", "same"):
+            print(f"{key}: {text}")
+    print(f"{directory}: " + ", ".join(f"{len(keys)} {what}" for what, keys in sorted(became.items())))
+    return int("failed" in became)
 
 
 def judge(old, new):
@@ -210,7 +252,8 @@ def compare(old, new):
             if x != y:
                 what = "gained" if x is None else "lost" if y is None else "conflict"
                 out.append(("unstable" if site in unstable else what, key, f"{site}: one-way {x and hex(x)} -> {y and hex(y)}"))
-        if worse := set(b["lift"]["differ"]) - set(a["lift"]["differ"]):
+        lifted = "lift" in a and "lift" in b  # not with --texts
+        if lifted and (worse := set(b["lift"]["differ"]) - set(a["lift"]["differ"])):
             out.append(("conflict", key, f"check-lift: {' '.join(sorted(worse))} differ"))
         before, now = a.get("trace", {}), b.get("trace", {})
         if worse := set(now.get("wrong", ())) - set(before.get("wrong", ())):
@@ -222,7 +265,7 @@ def compare(old, new):
             out.append(("conflict", key, "check-read: what read makes of it does something else"))
         if "failed" in now and "failed" not in before:
             out.append(("lost", key, f"check-read: {now['failed']}"))
-        if a["lift"]["exit"] == 0 and b["lift"]["exit"] not in (0, 1, 4):
+        if lifted and a["lift"]["exit"] == 0 and b["lift"]["exit"] not in (0, 1, 4):
             out.append(("lost", key, "check-lift does not finish"))
         if b["seconds"] > 1.5 * a["seconds"] + 5:
             out.append(("slower", key, f"{a['seconds']} s -> {b['seconds']} s"))
@@ -236,7 +279,8 @@ def main():
     recording.add_argument("--set", default="quick")
     recording.add_argument("--code", type=Path, default=ROOT)
     recording.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) * 5 // 8))
-    recording.add_argument("--repeat", type=int, default=2)
+    recording.add_argument("--texts", type=Path, metavar="DIR", help="only look at what read makes of the functions, and write that here")
+    recording.add_argument("--repeat", type=int, help="2 if not given, and 1 with --texts")
     recording.add_argument("--limit", type=int, help="seconds for resolve, and for check-lift, of one function")
     recording.add_argument("-o", "--output", type=Path, required=True)
     comparing = commands.add_parser("compare")
@@ -249,6 +293,9 @@ def main():
     if args.command == "record":
         if args.set not in LIMITS and not args.limit:
             parser.error("a set of its own needs --limit")
+        args.repeat = args.repeat or (1 if args.texts else 2)
+        if args.texts and (args.repeat > 1 or args.set != "quick"):
+            parser.error("--texts is for the functions of quick, once each")
         return record(args)
     new = json.loads(args.new.read_text(encoding="utf-8"))
     if args.command == "accept":

@@ -134,3 +134,18 @@ def test_the_baseline_takes_open_jumps_that_ran_as_a_result(program):
     assert not baseline.compare(before, record("proven", traced))
     for now in record("partial", traced), record("proven", {"wrong": [], "ran": 0, "failed": ["why"]}):
         assert [what for what, *_ in baseline.compare(before, now)] == ["lost"]
+
+
+def test_the_baseline_tells_which_texts_changed(program, tmp_path):
+    """Only what read makes of a function is looked at, and compare takes that next to a baseline that has more."""
+    p = program(function("f", "lea rax, [rcx + rdx]\n ret"))
+    look = lambda: baseline.look_at(baseline.ROOT, p.path, hex(p.symbols["f"]), 60, 1, True, tmp_path)
+    found, text = look(), tmp_path / f"{p.path.stem}-{p.symbols['f']:#x}.c"
+    assert found["text"] == "new" and found["read"] == {"same": 20, "differ": 0} and "return rdx + rcx;" in text.read_text()
+    assert look()["text"] == "same"
+    text.write_text("what was there")
+    assert look()["text"] == "changed" and text.with_suffix(".before.c").read_text() == "what was there" != text.read_text()
+    whole = {**found, "lift": {"exit": 0, "differ": []}, "trace": {"wrong": [], "ran": 0}}
+    of = lambda one: {"functions": {"f": baseline.merge([one])}}
+    assert not baseline.compare(of(whole), of(found))
+    assert [what for what, *_ in baseline.compare(of(whole), of({**found, "read": {"same": 19, "differ": 1}}))] == ["conflict"]
