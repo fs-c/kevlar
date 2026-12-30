@@ -49,7 +49,7 @@ def ways(them, first):
 def missing(p, marks, *signs):
     """The ways of ways() that are not in the text, though the heading does not say so. signs: what it has to have of each, with {} for its mark."""
     text = read.written(p.image, p.file("f"), p.symbols["f"]).text
-    unlifted = {int(at, 16) for line in re.findall(r"^// Not lifted: (.*)$", text, re.M) for at in re.findall(r"(0x[0-9a-f]+) \(", line)}
+    unlifted = {int(at, 16) for line in re.findall(r"^// deobf: warning\[not-lifted\]: (.*)$", text, re.M) for at in re.findall(r"(0x[0-9a-f]+) \(", line)}
     return [(way, sign) for n, (mark, way) in enumerate(marks.items()) for sign in signs if not re.search(sign.format(f"{mark:#x}"), text) and p.symbols[f"way{n}"] not in unlifted]
 
 

@@ -176,8 +176,10 @@ A file of jumps says for each jump on what its targets rest (`"basis"`), from th
   or `@jump_unresolved`. `--trusted` leaves the checks out, and lists them. `--own-frame` and `--lend-frame` assume
   more, as `--help` says. Even a proof [assumes a few things](DESIGN.md#what-a-proof-assumes).
 - **`read`** goes by all, and takes more that is likely for granted, to be short. The first lines of its output say
-  what that was in this function, and whether code can be missing; `--assumed FILE` lists each case. It is no proof,
-  and not meant to be compiled. Read these lines first, then run `check-read`.
+  what that was in this function, and whether code can be missing. In the code, `// deobf: assume[KIND]` is in front of
+  the lines, or behind the call, that rest on an assumption; `--assumed FILE` lists each case. All comments that start
+  with `deobf:` are generated. The output is no proof, and not meant to be compiled. Read the first lines, then run
+  `check-read`.
 
 ### Checks
 

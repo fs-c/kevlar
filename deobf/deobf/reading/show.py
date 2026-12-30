@@ -17,6 +17,7 @@ from ..program import headers, named, prototypes, structs as structures
 from . import kinds, shared, typed
 from .linear import to_signed
 from .locals import RETURN
+from .notes import MARK, of
 from .reader import SELF
 from .typed import ATOM, CAST, Typed
 
@@ -34,7 +35,7 @@ UNNAMED = {"Parameter1", "Parameter2", "Parameter3", "Parameter4", "String", "St
 SEVERAL = {"cpuid": ("eax", "ebx", "ecx", "edx"), "rdtscp": ("tsc", "aux"), "vmread": ("value", "status")}  # instructions with more than one result
 TYPES = {"bool": (8, False), "BOOLEAN": (8, False), "NTSTATUS": (32, True), **{f"u{n}": (n, False) for n in typed.WIDTHS}}  # the others have 64 bits here
 SIGNED = {"CHAR", "CCHAR", "SHORT", "LONG", "LONGLONG", "LONG_PTR", "NTSTATUS", "char", "short", "int", "longlong"}
-NOTES = {"goes_elsewhere_too": "  // to code that is not known, and missing here", "no_code": "  // the code goes on with these bytes, which are none"}  # behind a call of these
+NOTES = {"goes_elsewhere_too": f"  {MARK} warning[missing]: goes on in code that is not known", "no_code": f"  {MARK} warning[missing]: goes on with bytes that are no code"}  # behind a call of these
 
 WRITTEN = (*BINARY, *CASTS, "icmp", "select", "phi", "freeze", "load", "store", "getelementptr", "ptrtoint", "inttoptr", "bitcast", "call", "extractvalue", "alloca")
 
@@ -1290,7 +1291,7 @@ class Printer:
                 if op.how.startswith("x86_") and not self.users[key]:
                     out.append(f"{op.how}({', '.join(self.text(a, t=t) for a, t in zip(op.args, op.types))});")
                 else:
-                    out.append(f"{key + ' = ' if key.startswith('%') else ''}{op.text};  // not understood")
+                    out.append(f"{key + ' = ' if key.startswith('%') else ''}{op.text};  {MARK} warning[ir]: LLVM IR that is not translated")
             elif op.op == "call" and not (key.startswith("%") and self.users[key]):
                 if self.strict or op.how != "touches_locals":  # which the heading counts
                     out.append(self.called(op).text + ";" + NOTES.get(op.how, ""))
@@ -1413,7 +1414,7 @@ class Printer:
         outside = [b for b in after if b not in self.loops[block]]
         then = outside[0] if outside else follow
         lines, _ = self.chain(block, inside, block, (block, then))
-        lines, leaves = looped(lines), not outside and follow is None
+        lines, leaves = of(block, looped(lines)), not outside and follow is None
         if not self.merges(block):  # else it has one: for a jump out of a loop in this one
             lines.insert(0, ("label", block))
         for number, b in enumerate(outside):
@@ -1423,7 +1424,7 @@ class Printer:
 
     def chain(self, block, after, follow, loop):
         lines, leaves = self.chained(block, after, follow, loop)
-        return merged(lines), leaves
+        return of(block, merged(lines)), leaves
 
     def chained(self, block, after, follow, loop):
         lines, leaves = self.body(block, after[0] if after else follow, loop)
@@ -1433,6 +1434,10 @@ class Printer:
         return lines, leaves
 
     def body(self, block, follow, loop):
+        lines, leaves = self.bare(block, follow, loop)
+        return of(block, lines), leaves
+
+    def bare(self, block, follow, loop):
         lines, end = self.statements(block), self.ends.get(block, NOTHING)
         if end.op == "br" and len(set(end.blocks)) == 1:
             more, leaves = self.jump(block, end.blocks[0], follow, loop)
@@ -1508,12 +1513,18 @@ class Printer:
             data = self.image.data[rva : rva + size]
             starts = int.from_bytes(data, "little")
             read = any(self.ops[k].op == "load" and self.rva(self.address(self.ops[k].args[0])[2]) == rva and self.address(self.ops[k].args[0])[0] == "@ram" for k in self.wanted)
-            notes = [("read and " if read else "") + "written here" if stored else "only read here" if sizes else "only its address is used here"]
-            notes += [f"starts as {hex(starts)}"] if starts and sizes and not among else []
-            out.append(f"{kind}{'' if kind.endswith('*') else ' '}{name}{'[]' if self.array(rva) else ''};  // {rva:#x}, {', '.join(notes)}")
-        return ["", "// Globals, with types from how they are used here:", *out, ""] if out else []
+            notes = ["access: " + (("read, " if read else "") + "write" if stored else "read" if sizes else "address only")]
+            notes += [f"initial value: {hex(starts)}"] if starts and sizes and not among else []
+            out.append(f"{kind}{'' if kind.endswith('*') else ' '}{name}{'[]' if self.array(rva) else ''};  // rva {rva:#x}, {', '.join(notes)}")
+        return ["", f"{MARK} globals, with types that are inferred from how this function uses them", *out, ""] if out else []
 
-    def show(self):  # the text of the whole function
+    def show(self):
+        """The text of the whole function."""
+        head, lines = self.lines()
+        return "\n".join([*head, *lines, "}"]) + "\n"
+
+    def lines(self):
+        """(the lines up to where the code begins, those of the code), without the end."""
         lines, _ = self.tree("entry", None, None)
         if lines and lines[-1] == "return;":
             lines.pop()
@@ -1544,7 +1555,7 @@ class Printer:
         above, body = hoisted(without_unused(body))
         if above and out[-1]:
             out.append("")
-        return "\n".join([*out[:-1], *above, "", *body, "}"] if above else [*out, *body, "}"]) + "\n"
+        return [*out[:-1], *above, ""] if above else out, body
 
 
 lift_arguments = ("rcx", "rdx", "r8", "r9")

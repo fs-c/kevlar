@@ -587,7 +587,7 @@ def test_a_call_that_is_not_proven_is_checked(program, basis):
         differs, ran = goes(*other)
         assert ran == 6 and len(differs) == 12 and all(text.endswith("in assumption_failed") for text in differs), differs
     reader, ir, presumed = read.read(p.image, JumpsFile.load(path), p.symbols["f"], {})
-    assert "1 jumps are calls, as they were in" in read.heading(p.symbols["f"], reader, ir, presumed)
+    assert "assume[jump-is-call] x1" in read.heading(p.symbols["f"], reader, ir, presumed)
 
 
 def test_a_call_of_a_function_outside_is_checked(program):

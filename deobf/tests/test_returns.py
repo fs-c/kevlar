@@ -1,6 +1,8 @@
 """Where the chunks of a function return to, the targets that only some ways into a jump prove,
 and what follows for the callers of a function that may go to a place that is not known."""
 
+import re
+
 import pytest
 from support import function
 
@@ -81,8 +83,8 @@ def test_the_heading_says_what_was_only_tried(program, monkeypatch):
     monkeypatch.setattr(store, "WORTH", 0)
     for _ in range(2):  # the second one takes what was kept
         reader, ir, presumed = read.read(p.image, p.file("f"), p.symbols["f"], {})
-        found = dict(read.assumptions(p.symbols["f"], reader, ir, presumed))
-        assert found["1 conditions that were written shorter ask for the same: they do for all values tried"] == [f"{p.symbols['f']:#x}: == 4 or 8 in place of 3 operations"], found
+        found = {one.kind: [case.short for case in one.cases] for one in read.assumptions(p.symbols["f"], reader, ir, presumed)}
+        assert found["short-condition"] == [f"{p.symbols['f']:#x}: == 4 or 8 in place of 3 operations"], found
 
 
 def test_read_goes_on_where_a_jump_is_known_to_go(program):
@@ -91,7 +93,7 @@ def test_read_goes_on_where_a_jump_is_known_to_go(program):
     jumps, f = p.file("f"), p.symbols["f"]
     found, says = read.written(p.image, jumps, f), f"1 jumps can go elsewhere, too, and that code is missing ({p.symbols['site']:#x})"
     assert "jump_unresolved(" not in found.text and found.text.index(f"goes_elsewhere_too({p.symbols['site']:#x});  //") < found.text.rindex("return 0x4d;")
-    assert found.why == says and f"// {says}.\n" in found.text
+    assert found.why == says and f"// deobf: warning[missing]: {says}\n" in found.text
     assert "@jump_unresolved(" in read.read(p.image, jumps, f, {}, looking=True)[1]
 
 
@@ -116,6 +118,8 @@ def test_a_target_behind_a_callee_with_an_open_jump_is_found(program):
     assert list(data.by_convention) == [g] and f"{p.symbols['open']:#x}" in data.by_convention[g] and analysis.load(p.image, p.jumps).by_convention == data.by_convention
     assert "@assumption_failed(" in p.lifted("f").split("define", 1)[1]
     assert points.presume(p.image, data, bits=8).file.by_convention == data.by_convention
+    text = read.written(p.image, p.file("f"), p.symbols["f"]).text
+    assert "assume[callee-partial] x1" in text and re.search(rf"sub_{g:x}\(.*\);  // deobf: assume\[callee-partial\]: sub_{g:x}: jump at {p.symbols['open']:#x} not resolved$", text, re.M), text
 
 
 def test_a_callee_that_is_too_large_follows_the_convention(program, monkeypatch):

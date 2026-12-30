@@ -60,7 +60,7 @@ def test_what_feedback_shows_is_of_one_function(program, capsys, how):
     for rva, code in (f, cli.DONE), (g, cli.INCOMPLETE):
         assert read_command.main([str(p.path), str(out), hex(rva)]) == code
         said = capsys.readouterr()
-        assert ("jumps go only where they do" in said.out) == (rva == f and how == "read")
+        assert ("assume[jump-targets] x" in said.out) == (rva == f and how == "read")
         assert ("goes_elsewhere_too(" in said.out) == ("that code is missing" in said.out) == ("that code is missing" in said.err) == (rva == g)
         assert check_read.main(["--runs", "4", str(p.path), str(out), hex(rva)]) == code and (rva == f or "4 of 4 runs came to what is left open" in capsys.readouterr().out)
     assert feedback.main([*["--read"] * (how == "read"), "-o", str(out), str(p.path), str(out), hex(g)]) == cli.INCOMPLETE
@@ -129,10 +129,10 @@ def test_read_says_of_which_function_it_took_a_jump_to_be_a_call(program, capsys
     names.write_text(f"{p.symbols['there']:#x}\tReport\n", encoding="utf-8")
     feedback.main(["--read", "--names", str(names), "-o", str(out), str(p.path), str(path), hex(p.symbols["f"])])
     capsys.readouterr()
-    for name, says in ("f", "of what was known of the function"), ("g", "of another function that has the same code"):
+    for name, says in ("f", "of what was known of the function"), ("g", "of another function with the same code"):
         read_command.main(["--names", str(names), str(p.path), str(out), hex(p.symbols[name])])
         said = capsys.readouterr().out
-        assert "jumps are calls" in said and says in said and "Report(" in said
+        assert "assume[jump-is-call] x" in said and says in said and "Report(" in said
 
 
 def test_nothing_is_shown_of_what_follows_a_block_that_is_not_lifted(program):

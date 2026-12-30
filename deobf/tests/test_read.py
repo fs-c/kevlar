@@ -125,7 +125,7 @@ def test_a_text_that_there_was_little_time_for_says_so(program):
     p.resolve("f")
     some, whole = (read.written(p.image, p.file("f"), p.symbols["f"], patience=patience) for patience in (0, None))
     assert some.why == "there was no time for 1 hashes: their tests are left, and code that they never lead to"
-    assert "// There was no time for 1 hashes" in some.text and "*" in some.text.split("{", 1)[1]
+    assert "// deobf: warning[search]: there was no time for 1 hashes" in some.text and "*" in some.text.split("{", 1)[1]
     assert not whole.incomplete and "*" not in whole.text.split("{", 1)[1]  # what is left out is not kept
 
 
@@ -918,8 +918,8 @@ def test_types_follow_from_what_functions_of_the_kernel_take(program):
     p = program(function("f", body) + ".data\ncurrent: .quad 0\nknown: .quad 0\ncount: .long 3, 0")
     text = p.shown("f", {"current": "IoGetCurrentProcess"})
     assert "EPROCESS *currentProcess = IoGetCurrentProcess();" in text
-    assert re.search(r"EPROCESS \*g_[0-9a-f]+;  // 0x[0-9a-f]+, only read here", text)
-    assert re.search(r"u32 g_[0-9a-f]+;  // 0x[0-9a-f]+, read and written here, starts as 0x3", text)
+    assert re.search(r"EPROCESS \*g_[0-9a-f]+;  // rva 0x[0-9a-f]+, access: read", text)
+    assert re.search(r"u32 g_[0-9a-f]+;  // rva 0x[0-9a-f]+, access: read, write, initial value: 0x3", text)
 
 
 def test_prototypes_know_what_functions_fill_in():

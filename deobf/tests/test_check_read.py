@@ -382,7 +382,7 @@ def test_a_result_that_is_not_shown(program, capsys, body, lost):
     presumed, g = read.read(p.image, p.file("f"), p.symbols["f"], {}).presumed, f"sub_{p.symbols['g']:x}"
     assert "ret i64 poison" in ir[0] and "void sub_" in p.shown("f")
     assert sorted(case.split(": ")[1] for case in junk.lost(presumed, p.image)) == [case.format(g=g) for case in lost], presumed
-    said = f"it returns nothing, as the result is left over from something else on some way, or in part: {len(lost)} values are not shown for that"
+    said = f"assume[no-result] x{len(lost)}:"
     assert (said in read.written(p.image, p.file("f"), p.symbols["f"]).text) == bool(lost)
     found = check_read.check(p.image, p.file("f"), p.symbols["f"], 10, 1, p.directory)
     assert not found.ends["differ"] and bool(found.unsaid) == bool(lost)

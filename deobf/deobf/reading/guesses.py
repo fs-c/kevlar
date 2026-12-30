@@ -10,6 +10,8 @@ guess only counts while that line is still there, with that name in it.
 import re
 from typing import NamedTuple
 
+from .notes import MARK
+
 WORD = re.compile(r"[A-Za-z_]\w*")
 
 
@@ -35,7 +37,7 @@ def load(text):
 
 def apply(text, entry, guesses):
     """(the text with the names that still apply, comments that list them, why others do not)"""
-    lines, taken = {" ".join(line.split()) for line in text.splitlines()}, set(WORD.findall(text))
+    lines, taken = {" ".join(line.split(f"  {MARK}")[0].split()) for line in text.splitlines()}, set(WORD.findall(text))
     names, said, why = {}, [], []
     for guess in guesses:
         if guess.function not in (None, entry):
@@ -49,6 +51,6 @@ def apply(text, entry, guesses):
             why.append(f"{guess.name} -> {guess.new}: one of the names is taken")
         else:
             names[guess.name] = guess.new
-            said.append(f"//   {guess.new} ({guess.name}): {guess.reason}")
+            said.append(f"{MARK}   {guess.new} (was {guess.name}): {guess.reason}")
     text = WORD.sub(lambda m: names.get(m[0], m[0]), text)
-    return text, "".join(f"{line}\n" for line in ["// Names that are guesses, with what they were:", *said]) if said else "", why
+    return text, "".join(f"{line}\n" for line in [f"{MARK} guessed names, from --guesses FILE, with what is said there of each", *said]) if said else "", why

@@ -51,7 +51,7 @@ functions. `tests/test_layers.py` checks that, and that no two modules have the 
 | | The passes, and the stack as variables | `passes`, `locals`, `indexes`, `lifetimes`, `parts` |
 | | Arithmetic | `linear`, `refuted`, `places`, `algebra`, `mixed`, `proved`, `adders`, `loops`, `constants` |
 | | Hashes, conditions and calls | `hashed`, `searched`, `junk`, `sets`, `tables`, `merged`, `calls` |
-| | The text, and its heading | `read`, `show`, `typed`, `kinds`, `shared`, `guesses` |
+| | The text, and its heading | `read`, `notes`, `show`, `typed`, `kinds`, `shared`, `guesses` |
 | | Going on from what the whole function shows | `feedback` |
 | `checking` | Comparing what the others made with runs | `check_jumps`, `check_frame`, `frame_claims`, `check_read`, `compiled`, `wishes`, `stack_use` |
 | `steps` | All steps in one command, and what it writes | `survey`, `go`, `turns`, `likely`, `folder`, `status` |
@@ -105,7 +105,7 @@ keeps. For that, the callee is explored in the same way, with its own callees. T
 it is kept [from run to run](#cache). A callee for which `--callee-patience` runs out is taken to follow the calling
 convention, like one that is not known. So is one that is too large, or has a jump that is not resolved, but then the
 ways through it that are known have to give the registers back. The file of jumps lists these with the reason
-(`by_convention`).
+(`by_convention`), and `read` says it at each call.
 
 ### What a proof assumes
 

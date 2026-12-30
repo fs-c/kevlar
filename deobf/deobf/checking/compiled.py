@@ -124,7 +124,7 @@ def source(text, entry, base, gives=None, names=None, code=()):
         body = m[0] + "".join(f"    {UNSET}(&{name}, sizeof {name});\n" for name in re.findall(r"(\w+)(?:\[\w+\])?;$", m[0], re.M)) + body[m.end() :]
     signature = head.splitlines()[-1]
     result = signature.split(" ")[0]
-    declared = {m[2]: (m[1].strip(), bool(m[3]), int(m[4], 16)) for m in re.finditer(r"^(\S.*?)(\w+)(\[\])?;  // 0x([0-9a-f]+)", head, re.M)}
+    declared = {m[2]: (m[1].strip(), bool(m[3]), int(m[4], 16)) for m in re.finditer(r"^(\S.*?)(\w+)(\[\])?;  // rva 0x([0-9a-f]+)", head, re.M)}
     slots = {name.split("!")[-1]: ("u64", False, rva) for rva, name in (names or {}).items() if name}
     values = set(re.findall(r"\b([A-Za-z_]\w*)\b(?! ?\()", body)) - set(re.findall(r"^    +(?:\w+ \*?)(\w+)(?: = |;)", body, re.M))
     declared = {**{name: slots[name] for name in values if name in slots}, **declared}

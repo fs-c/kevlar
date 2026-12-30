@@ -17,7 +17,8 @@ from ..program.image import direct_target, names_in
 from ..program.jumps import BASES, CHECKED, JumpsFile
 from ..resolving import analysis
 from ..resolving.resolver import Clock
-from . import calls, guesses, junk, locals, parts, passes, searched, show
+from . import calls, guesses, junk, locals, notes, parts, passes, searched, show
+from .notes import Assumed, Case
 from .reader import CALLEE_PATIENCE, MORE, NO_CODE, SELF, Names, Reader
 
 STRUCTS = sorted((cli.ROOT / "include").glob("*.h"))  # that are always known
@@ -158,8 +159,8 @@ def own_code(image):
 
 ELSEWHERE = "elsewhere"
 SHOWN_BY = {
-    "read": "in what `read` made of what was known of the function",
-    "tried": "for the values tried of what the address is computed from", "ran": "in the runs that `feedback --ran` got", ELSEWHERE: "in what `read` made of another function that has the same code"}
+    "read": "shown by what `read` made of what was known of the function",
+    "tried": "tried values of what the address is computed from", "ran": "seen in the runs that `feedback --ran` got", ELSEWHERE: "shown by what `read` made of another function with the same code"}
 
 
 def ends_in_no_code(reader):
@@ -192,70 +193,81 @@ def more_targets(ir):
 
 
 def by_basis(reader):
-    """[(what is taken to be so of jumps that are not proven, the addresses of these)], as assumptions()."""
-    jumps, found = reader.jumps, collections.defaultdict(set)
+    """What is taken to be so of jumps that are not proven, as Assumed."""
+    jumps, found = reader.jumps, collections.defaultdict(dict)
     for leader in reader.jumps_here():
         end, basis = reader.ends.end(leader), reader.ends.rests_on(leader)
         if end and end.status in ("settled", "call") and basis in CHECKED:
             if end.status == "call" and basis == "read" and reader.entry not in jumps.called_in.get(leader, [reader.entry]):
                 basis = ELSEWHERE
-            found[end.status == "call", basis].add(jumps.blocks[leader].site)
-    return [(f"{len(sites)} jumps are calls, as they were {SHOWN_BY[basis]}" if call else
-             f"{len(sites)} jumps go only where they do {SHOWN_BY[basis]}", [hex(site) for site in sorted(sites)])
+            found[end.status == "call", basis].setdefault(jumps.blocks[leader].site, leader)  # one jump can end several blocks
+    return [Assumed("jump-is-call" if call else "jump-targets", [Case(leader, f"{site:#x}") for site, leader in sorted(sites.items())], about={"basis": SHOWN_BY[basis]})
             for (call, basis), sites in sorted(found.items(), key=lambda item: (item[0][0], (*BASES, ELSEWHERE).index(item[0][1])))]
 
 
-SAMPLED = {
-    "conditions": "conditions that were written shorter ask for the same: they do for all values tried",
-    "sums": "expressions stand for longer code that gives the same: it does for all values tried",
-    "loops": "loops end, and what they compute is what they did for all values tried",
-    "unset": "values of locals that nothing was written to are shown as 0"}
+SAMPLED = {"conditions": "short-condition", "sums": "short-expression", "loops": "loop-result", "unset": "unset-local"}
 
 
-def address_of(entry, block, case):
-    """What is taken for granted in a block, with its address in front."""
-    return f"{f'{entry:#x}' if block == 'entry' else block.replace('b_', '0x').split('.')[0]}: {case}"
+def in_block(entry, block, case):
+    """What is taken for granted in a block of the IR, with its address in front."""
+    at = notes.address(block, entry)
+    return Case(at, f"{block if at is None else f'{at:#x}'}: {case}")
+
+
+def partly_known(reader):
+    """{callee that is taken to follow the calling convention, as it is not known to its end: why it is not}"""
+    late = {rva: "analysis ran out of time" for rva in reader.summaries.given_up | reader.resolver.given_up}
+    known = {**reader.jumps.by_convention, **reader.summaries.by_convention, **late}
+    calls = {**called(reader, reader.jumps_here()), **calls_from(reader)}
+    return {rva: why for rva, why in sorted(known.items()) if rva in calls and rva not in reader.jumps.blocks}  # else the function has its code
+
+
+def calls_from(reader):
+    """{a function that is called directly, and not read as a part of this one: where}"""
+    blocks = [reader.resolver.blocks.get(leader) for leader in reader.jumps_here()]
+    calls = {direct_target(insn): insn.rva for block in blocks if block for insn in block.insns or () if insn.mnemonic == "call"}
+    return {to: at for to, at in calls.items() if to is not None and to not in reader.pieces and to not in reader.jumps.blocks}
 
 
 def assumptions(entry, reader, ir, presumed):
-    """[(what the output takes to be so, [each case])]"""
-    one, several = ([line for _, n, line in tried(reader.jumps) if (n > 1) == more] for more in (False, True))
+    """What the output takes to be so, as Assumed."""
+    one, several = ([case for case in tried(reader.jumps) if (case[1] > 1) == more] for more in (False, True))
+    branches = lambda cases: [Case(leader, f"{reader.jumps.blocks[leader].site:#x}", line) for leader, _, line in cases]
     out = []
     if one:
-        least = min((int(n) for line in one for n in re.findall(r"\|v\| < 2\^(\d+)", line)), default=32)
-        out.append((f"{len(one)} branches always go one way: all values up to {least} bits were tried for the one input that would change that", one))
+        least = min((int(n) for *_, line in one for n in re.findall(r"\|v\| < 2\^(\d+)", line)), default=32)
+        out.append(Assumed("opaque-branch", branches(one), about={"bits": least}))
     if several:
-        out.append((f"{len(several)} branches always go one way: the same with several inputs, for which far fewer values were tried", several))
-    if old := [line for line in one + several if line.endswith(OLD)]:
-        out.append((f"{len(old)} of these still do, as more ways to them were found since then: `points` looks again", old))
-    if blocks := [b.replace("b_", "0x") for b in presumed if b not in (junk.RESULT, junk.NO_RESULT)]:
-        out.append((f"tests in {len(blocks)} blocks fail: they are of a hash of what a register or the stack is left with (a rule of thumb)", blocks))
+        out.append(Assumed("opaque-branch-multi", branches(several)))
+    if old := [case for case in one + several if case[2].endswith(OLD)]:
+        out.append(Assumed("opaque-branch-old", branches(old)))
+    if blocks := [b for b in presumed if b not in (junk.RESULT, junk.NO_RESULT)]:
+        out.append(Assumed("leftover-test", [Case(at := notes.address(b, entry), b if at is None else f"{at:#x}") for b in blocks]))
     out += by_basis(reader)
-    for what, says in SAMPLED.items():
-        if cases := [address_of(entry, block, case) for block, those in sorted(reader.sampled.get(what, {}).items()) for case in sorted(those)]:
-            out.append((f"{len(cases)} {says}", cases))
+    for what, kind in SAMPLED.items():
+        if cases := [in_block(entry, block, case) for block, those in sorted(reader.sampled.get(what, {}).items()) for case in sorted(those)]:
+            out.append(Assumed(kind, cases))
     if junk.RESULT in presumed:
-        out.append(("the result is one byte, and what is above it is what a register is left with", []))
+        out.append(Assumed("byte-result"))
     if others := junk.lost(presumed, reader.image):
-        out.append((f"it returns nothing, as the result is left over from something else on some way, or in part: {len(others)} values are not shown for that", [address_of(entry, *case.split(": ", 1)) for case in others]))
+        out.append(Assumed("no-result", [in_block(entry, *case.split(": ", 1)) for case in others]))
     if "call i64 (...) @" in ir:
-        out.append(("callees follow the calling convention, and touch no locals but those that they, or calls before them, are given", []))
+        out.append(Assumed("callee-convention"))
+    if partly := partly_known(reader):
+        out.append(Assumed("callee-partial", [Case(None, f"sub_{rva:x}: {why}") for rva, why in partly.items()]))
     if back := locals.handed_back(ir, f"sub_{entry:x}"):
-        out.append((f"{len(back)} addresses that callees give back, or leave in what they get, are of no local variable that one of them got", back))
+        out.append(Assumed("callee-pointer", [Case(None, what) for what in back]))
     if reader.large:
-        out.append((f"{len(reader.large)} large pieces of the protector, shown as calls, read only the registers and touch only the locals that they are given, as far as runs show the latter", [
-            f"sub_{rva:x}: {len(p.blocks)} blocks, changes {', '.join(p.changes) or 'nothing'}"
-            + (f"; may read {', '.join(xmm)}, too" if (xmm := [r for r in p.reads if r not in GENERAL]) else "")
-            + (f"; {p.unsure} instructions touch locals at places that differ" if p.unsure else "") for rva, p in sorted(reader.large.items())]))
-    if late := sorted((reader.summaries.given_up | reader.resolver.given_up) & set(called(reader, reader.jumps_here()))):
-        out.append((f"{len(late)} callees that took too long to look at follow the calling convention, too", [hex(rva) for rva in late]))
+        out.append(Assumed("large-piece", [Case(None, f"sub_{rva:x}: {len(p.blocks)} blocks, changes {', '.join(p.changes) or 'nothing'}"
+                                                + (f"; may read {', '.join(xmm)}, too" if (xmm := [r for r in p.reads if r not in GENERAL]) else "")
+                                                + (f"; {p.unsure} instructions touch locals at places that differ" if p.unsure else "")) for rva, p in sorted(reader.large.items())]))
     if reader.returns:
-        sites = sorted({hex(site) for site in reader.returns})
-        out.append((f"{', '.join(sites)} {'returns' if len(sites) == 1 else 'return'}, though the stack pointer is not known there", []))
+        at = {block.site: leader for leader, block in reader.jumps.blocks.items()}
+        out.append(Assumed("return-stack", [Case(at.get(site), f"{site:#x}") for site in sorted(set(reader.returns))]))
     if n := len(calls_of(ir, "touches_locals")):
-        out.append((f"{n} addresses that are not understood may be of local variables", []))
+        out.append(Assumed("local-alias", count=n))
     if reader.strays:
-        out.append((f"{reader.strays} addresses that are computed from the stack pointer, and not understood, are of no local variables", []))
+        out.append(Assumed("stack-address", count=reader.strays))
     return out
 
 
@@ -275,40 +287,52 @@ def saves_volatile(image, rva):
 
 
 def heading(entry, reader, ir, presumed, text=""):
-    """What the output rests on, as comments."""
-    blocks = reader.jumps_here()
-    out = [f"// The function at {entry:#x} ({len(blocks)} blocks), for reading: not proved to be the same."]
-    out += [f"// {what[0].upper()}{what[1:]}." for what in incomplete(reader, ir)]
+    """What the output rests on, as comments, which say that they are generated (notes.py)."""
+    blocks, said = reader.jumps_here(), []
+    say = lambda what, text: said.append(f"{notes.MARK} {what}: {text}")
+    say("function", f"{entry:#x}, {len(blocks)} blocks")
+    say("equivalence", "not proved, output is for reading only")
+    for what in incomplete(reader, ir):
+        say("warning[incomplete]", what)
     if reader.jumps.of_unknown_origin():
-        out.append("// The jumps do not say what they were made from, nor whether they are complete.")
+        say("warning[jumps]", "the file does not say what it was made from, nor whether it is complete")
     if reader.jumps.stale is None:
-        out.append("// They are from before `resolve` looked again at proofs with facts that changed since: some may not hold.")
-    if unnamed := sum(not name for name in reader.image.imports.values()):
-        out.append(f"// {unnamed} of {len(reader.image.imports)} import slots of the program have no name, so calls through these do not say of what.")
-    if assumed := assumptions(entry, reader, ir, presumed):
-        out += ["// It takes for granted that:", *(f"//   - {what}" for what, _ in assumed)]
-        if any(cases for _, cases in assumed):
-            out.append("// --assumed FILE lists each case.")
+        say("warning[jumps]", "the file is from before `resolve` looked again at proofs with facts that changed since: some may not hold")
+    if n := len(calls_of(ir, "jump_unresolved")):
+        say("warning[unresolved]", f"{n} jumps are not resolved")
+    if reader.failed:
+        say("warning[not-lifted]", ", ".join(f"{site:#x} ({why})" for site, why in reader.failed))
+    for kind, sentences in ("missing", [*more_targets(ir), *no_code_in_pieces(reader, ir)]), ("search", reader.not_tried()), ("overlap", reader.overlaps()):
+        for what in sentences:
+            say(f"warning[{kind}]", what)
+    several = lambda shown: ", ".join(shown[:6]) + (f", and {len(shown) - 6} more" if len(shown) > 6 else "")
+    if unknown := {to: at for to, at in calls_from(reader).items() if saves_volatile(reader.image, to)}:
+        say("warning[pieces]", f"{several([f'sub_{to:x} (at {at:#x})' for to, at in unknown.items()])}: pieces of the protector that were not read (see --pieces DIR), conditions on what they compute may be missing")
+    if not reader.jumps.presumed and len(blocks) > 100:
+        say("warning[points]", "`points` did not look at the conditions of these jumps, hashes that decide nothing are likely left")
     here = called(reader, blocks)
     if gone := {to: at for to, at in called(reader, set(reader.resolver.blocks) - set(blocks)).items() if to not in here} if reader.jumps.presumed else {}:
         shown = [f"{reader.names.get(to) or f'sub_{to:x}'} (at {at:#x})" for to, at in gone.items()]
-        out.append(f"// Ways that are taken to be dead call {len(gone)} functions that this does not: {', '.join(shown[:6])}{', ...' if len(shown) > 6 else ''}.")
-    calls = {direct_target(insn): insn.rva for leader in blocks if (block := reader.resolver.blocks.get(leader)) for insn in block.insns or () if insn.mnemonic == "call"}
-    if unknown := {to: at for to, at in calls.items() if to is not None and to not in reader.pieces and saves_volatile(reader.image, to)}:
-        shown = [f"sub_{to:x} (at {at:#x})" for to, at in unknown.items()]
-        out.append(f"// What {', '.join(shown[:6])}{', ...' if len(shown) > 6 else ''} compute is not known here, and conditions on it may be missing: pieces of the protector, which --pieces DIR looks into.")
-    if not reader.jumps.presumed and len(blocks) > 100:
-        out.append("// `points` did not look at the conditions of these jumps: hashes that decide nothing are likely left.")
+        say("info[dead-calls]", f"{len(gone)} functions are only called where this takes the code to be dead: {several(shown)}")
+    if unnamed := sum(not name for name in reader.image.imports.values()):
+        say("info[imports]", f"{unnamed} of {len(reader.image.imports)} import slots have no name, calls through them do not say of what")
     if reader.results:
-        out.append(f"// It has a convention of its own: it keeps all registers but {', '.join(reader.results)}, and returns {reader.results[0]}.")
+        say("info[convention]", f"its own: keeps all registers but {', '.join(reader.results)}, returns {reader.results[0]}")
     if any(re.search(rf"(?<![\w>.&]){v}(?: \+=? | -=? )", text) for v in re.findall(r"\b(?:(?!PVOID|HANDLE)[A-Z][A-Z_0-9]+) \*(\w+)", text)):
-        out.append("// What is added to pointers here is in bytes.")
-    if reader.failed:
-        out.append(f"// Not lifted: {', '.join(f'{site:#x} ({why})' for site, why in reader.failed)}.")
-    if n := len(calls_of(ir, "jump_unresolved")):
-        out.append(f"// {n} jumps are not resolved.")
-    out += [f"// {what[0].upper()}{what[1:]}." for what in [*more_targets(ir), *no_code_in_pieces(reader, ir), *reader.not_tried(), *reader.overlaps()]]
-    return "\n".join(out) + "\n"
+        say("info[pointers]", "what is added to a pointer is in bytes")
+    if assumed := assumptions(entry, reader, ir, presumed):
+        say("assumptions", "the output is only right where all of these hold; `assume[NAME]` in the text is where one matters, --assumed FILE lists each case")
+        said += [f"{notes.MARK}   {one.says()}" for one in assumed]
+    return "\n".join([notes.GENERATED, *said]) + "\n"
+
+
+def annotated(entry, printer, reader, ir, presumed):
+    """The C of a Printer, with what was assumed where it matters."""
+    assumed, (head, lines) = assumptions(entry, reader, ir, presumed), printer.lines()
+    lines = notes.place(lines, assumed, entry, {leader: reader.successors(leader) for leader in reader.jumps_here()})
+    why = {printer.known(rva).split("!")[-1] or f"sub_{rva:x}": ("callee-partial", what) for rva, what in partly_known(reader).items()}
+    why |= {f"sub_{rva:x}": ("large-piece", f"{len(piece.blocks)} blocks, not read") for rva, piece in reader.large.items()}
+    return "\n".join([*head, *notes.behind_calls(lines, why), "}"]) + "\n"
 
 
 class Written(cli.Result, collections.namedtuple("Written", "text unused read")):
@@ -325,7 +349,8 @@ def written(image, file, rva, *, names=None, types=None, fields=None, views=None
     does. The others are those of read()."""
     names = {**image.imports, **(names or {})}
     found = read(image, file, rva, names, pieces, largest=largest, jobs=jobs, patience=patience, callee_patience=callee_patience)
-    text = show.Printer(found.ir, f"sub_{rva:x}", image, names, types or {}, {**known_fields(), **(fields or {})}, views or {}).show()
+    printer = show.Printer(found.ir, f"sub_{rva:x}", image, names, types or {}, {**known_fields(), **(fields or {})}, views or {})
+    text = annotated(rva, printer, *found)
     text, said, unused = guesses.apply(text, rva, guessed)
     return Written(heading(rva, *found, text) + said + text, unused, found)
 

@@ -113,7 +113,7 @@ def test_guesses_count_while_what_they_go_by_is_there():
     text = "# comment\n0x1000\tv1\tcount\tu64 v1 = *(u64 *)(rcx + 8);\tadded up\n0x1000\tv11\ttotal\tu64 v11 = v2;\tno more\n0x2000\tv1\tother\t\telsewhere\n*\tg_2000\tbias\t\tadded to counts\n"
     shown, said, why = guesses.apply(SHOWN, 0x1000, guesses.load(text))
     assert "u64 count = *(u64 *)(rcx + 8);" in shown and "u64 v11 = count + bias;" in shown
-    assert "count (v1): added up" in said and len(why) == 1 and "v11 -> total" in why[0]
+    assert "count (was v1): added up" in said and len(why) == 1 and "v11 -> total" in why[0]
 
 
 def test_guesses_do_not_make_two_names_one():
@@ -1223,7 +1223,7 @@ def test_too_few_attempts_at_the_stack_are_told(program, monkeypatch, attempts, 
     p.resolve("f")
     monkeypatch.setattr(passes, "ATTEMPTS", attempts)
     found = read.written(p.image, p.file("f"), p.symbols["f"])
-    assert (found.read.why is None) == settled and ("The local variables were still changing" not in found.text) == settled, found
+    assert (found.read.why is None) == settled and ("warning[search]: the local variables were still changing" not in found.text) == settled, found
 
 
 @pytest.mark.parametrize("body, name, case", [
@@ -1238,15 +1238,15 @@ def test_an_address_of_a_local_that_may_come_back(program, body, name, case):
     p = program(function("f", f"sub rsp, 0x68\n {body} mov eax, [rsp + 0x30]\n add rsp, 0x68\n ret") + "\n.data\ng: .quad 0\nh: .quad 0\n")
     p.resolve("f")
     found = read.written(p.image, p.file("f"), p.symbols["f"], names={p.symbols["g"]: name, p.symbols["h"]: "Later"})
-    assumed = [cases for what, cases in read.assumptions(p.symbols["f"], found.read.reader, found.read.ir, found.read.presumed) if "of no local variable that one of them got" in what]
-    assert assumed == ([[case]] if case else []) and ("give back, or leave" in found.text) == bool(case), found.text
+    assumed = [[one.short for one in assumed.cases] for assumed in read.assumptions(p.symbols["f"], *found.read) if assumed.kind == "callee-pointer"]
+    assert assumed == ([[case]] if case else []) and ("assume[callee-pointer]" in found.text) == bool(case), found.text
 
 
 def test_an_address_that_only_looks_like_one_of_the_stack(program):
     """It is computed from rsp, and taken to be elsewhere."""
     p = program(function("f", "mov rax, rsp\n imul rax, rax, 3\n mov [rax], rcx\n ret"))
     text = read.written(p.image, p.file("f"), p.symbols["f"]).text
-    assert "1 addresses that are computed from the stack pointer, and not understood, are of no local variables" in text, text
+    assert "assume[stack-address] x1" in text, text
 
 
 SET = "mov dword ptr [rsp + {:#x}], 0x1234567\n ".format

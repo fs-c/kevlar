@@ -309,7 +309,7 @@ def test_there_is_a_text_before_all_pieces_are_there(program, monkeypatch, clock
     with monkeypatch.context() as patched:
         patched.setattr(resolve, "resolve", slow)
         code, found, out = goes(p)
-    one, piece = found[hex(p.symbols["f"])], f"// What sub_{p.symbols['piece']:x} (at"
+    one, piece = found[hex(p.symbols["f"])], f"// deobf: warning[pieces]: sub_{p.symbols['piece']:x} (at"
     assert code == cli.INCOMPLETE and one["why"] == ["there was no time to look at all that it calls: some pieces of the protector show as calls"], one
     assert "the same command goes on from here" in one["next"][0] and piece in (out / one["text"]).read_text(encoding="utf-8")
     code, found, _ = goes(p)

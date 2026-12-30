@@ -90,7 +90,7 @@ def test_a_file_from_before_is_used_with_one_warning(program, capsys):
         assert read_command.main([str(p.path), str(path), at]) == 0
     said = capsys.readouterr()
     assert len(said.err.splitlines()) == 1 and "resolve --from" in said.err
-    assert "do not say what they were made from" in said.out and "? 1 : 2;" in said.out
+    assert "does not say what it was made from" in said.out and "? 1 : 2;" in said.out
     # What is made from it does not know either.
     assert points.main(["--bits", "12", "-o", str(path), str(p.path), str(path)]) == 0
     assert JumpsFile.load(path).of_unknown_origin()
@@ -119,7 +119,7 @@ def test_a_file_says_that_it_is_not_complete(program, capsys, options, why):
     if p.symbols["f"] in file.blocks:
         capsys.readouterr()
         assert read_command.main([str(p.path), str(path), hex(p.symbols["f"])]) == cli.INCOMPLETE
-        assert "Code can be missing" in capsys.readouterr().out
+        assert "code can be missing" in capsys.readouterr().out
     assert resolve.main(["--from", str(path), "--quiet", "--json", str(path), str(p.path)]) == 0
     assert not JumpsFile.load(path).lacks()
 
@@ -128,13 +128,13 @@ def test_read_is_incomplete_where_its_jumps_are(program, capsys):
     """Its heading said that code can be missing, and its exit code that all was there."""
     p = program(function("f", SOME))
     path, call = resolved(p), [str(p.path), str(p.directory / "resolved.json"), hex(p.symbols["f"])]
-    assert read_command.main(call) == cli.DONE and "Code can be missing" not in capsys.readouterr().out
+    assert read_command.main(call) == cli.DONE and "code can be missing" not in capsys.readouterr().out
     file = JumpsFile.load(path)
     file.stops("points", "the time ran out")
     file.save(path)
     assert read_command.main(call) == cli.INCOMPLETE
     said = capsys.readouterr()
-    assert "// Code can be missing: points was stopped.\n" in said.out and "incomplete: code can be missing, as the jumps are not complete: points stopped: the time ran out\n" in said.err
+    assert "// deobf: warning[incomplete]: code can be missing: points was stopped\n" in said.out and "incomplete: code can be missing, as the jumps are not complete: points stopped: the time ran out\n" in said.err
 
 
 def test_a_file_that_is_not_written_to_the_end_is_not_there(program, monkeypatch):

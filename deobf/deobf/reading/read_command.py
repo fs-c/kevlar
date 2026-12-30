@@ -3,8 +3,8 @@
 Usage: python -m deobf read [--names FILE]... [--structs FILE]... [--ir] [-o FILE] DRIVER JUMPS RVA
 
 JUMPS is from `resolve`, and for a function with hashed conditions then from `points`, without which
-most of what the obfuscation added stays. The output begins with what read.py presumed to make it. Do not take
-it for a proof, and do not run it. Exits with 3 if jumps in it are not resolved, or blocks
+most of what the obfuscation added stays. The output begins with what read.py presumed to make it, and
+says `deobf: assume[KIND]` at the lines that rest on it. Do not take it for a proof, and do not run it. Exits with 3 if jumps in it are not resolved, or blocks
 not lifted: what comes after those is missing.
 """
 
@@ -18,7 +18,7 @@ from ..program import structs
 from ..program.image import Image
 from ..program.jumps import JumpsFile, write
 from ..resolving import analysis
-from . import guesses
+from . import guesses, notes
 from .pieces import fetch
 from .read import assumptions, known_fields, load_names, read, written
 
@@ -67,7 +67,7 @@ def main(argv=None):
     for reason in unused:
         print(f"guess not used: {reason}", file=sys.stderr)
     if args.assumed:
-        write(args.assumed, "".join(f"{what}\n" + "".join(f"  {case}\n" for case in cases) for what, cases in assumptions(args.rva, *found)))
+        write(args.assumed, notes.listed(assumptions(args.rva, *found)))
     if args.output:
         write(args.output, text)
     else:

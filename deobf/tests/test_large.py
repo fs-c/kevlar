@@ -68,7 +68,7 @@ def test_a_large_piece_is_left_as_a_call(program, tmp_path):
     assert set(found.reads) == {"r8", "r9"}  # what it saves and puts back is not read
     text = show.Printer(ir, f"sub_{entry:x}", p.image, {}, {}, None).show()
     assert len(re.findall(rf"\b{sub}\(rcx, 0x77, local_\w+\)", text)) == 1 and f"{sub}_rdx(" in text, text
-    assert "large pieces" in read.heading(entry, reader, ir, presumed)
+    assert "assume[large-piece] x1" in read.heading(entry, reader, ir, presumed)
     ends, bad, *_ = check_read.check(p.image, jumps, entry, 12, 1, tmp_path, largest=2)
     assert ends == {"same": 12}, (ends, bad)
 

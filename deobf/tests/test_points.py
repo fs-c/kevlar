@@ -370,7 +370,7 @@ def test_what_points_had_no_time_for_stays_if_as_much_is_known(program, monkeypa
 def test_read_says_what_was_searched_before_another_way_was_known(program):
     p = program(function("f", "cmp ecx, 5\n je 1f\n mov eax, 1\n ret\n1: mov eax, 2\n ret"))
     for how, says in ({}, False), ({"facts": "of others"}, True):
-        assert ("more ways to them were found since then" in read_of(p, presumed_of(p, how))) == says
+        assert ("assume[opaque-branch-old] x1" in read_of(p, presumed_of(p, how))) == says
 
 
 AFTER = "cmp ecx, 5\n je 1f\n lea rax, [rip + there]\n test edx, edx\n je site\n nop\n jmp site\n1: mov rax, rdx\n test edx, edx\n je site\n nop\nsite: jmp rax\nthere: mov eax, 1\n ret"  # a jump that a presumption settles
@@ -384,7 +384,7 @@ def test_what_follows_from_a_presumption_goes_with_it(program):
     assert file.settled == {site: [p.symbols["there"]]} and file.of(p.symbols["f"]).end(site) == ([p.symbols["there"]], "settled")
     assert file.of(p.symbols["f"]).rests_on(site) == "presumed"
     file.save(out)
-    assert "only where they do" not in read_of(p, out)  # that branch is listed
+    assert "assume[jump-targets]" not in read_of(p, out)  # that branch is listed
     found = points.presume(p.image, file, bits=16).file
     assert not found.presumed and not found.settled and found.jumps()[site].status == "partial"
 
