@@ -1,14 +1,16 @@
 """Large pieces of the protector that `read` leaves as calls, and the results that it keeps."""
 
+import collections
 import re
 
 import pytest
 from support import function
 
 from deobf.base import store
+from deobf.lifting import lift
 from deobf.checking import check_read
 from deobf.program import recorded
-from deobf.reading import large, read, show
+from deobf.reading import large, read, reader, show
 
 
 LARGE = function("f", """push r14
@@ -182,3 +184,94 @@ def test_a_run_that_begins_again_goes_the_same_way(program, tmp_path, monkeypatc
     check_read.check(p.image, jumps, p.symbols["f"], 12, 1, tmp_path, largest=2)
     assert any(len(ways) > 1 and ways[0] for ways in went.values())
     assert all(way.items() <= ways[-1].items() for ways in went.values() for way in ways)
+
+
+# The call of what `slot` points to shows only after a first pass. The piece has such a call, too, and both have blocks without one.
+PASSES = function("f", """sub rsp, 0x28
+ mov [rsp + 0x20], rdx
+ call piece
+ test eax, eax
+ je none
+ add rax, 7
+ test edx, edx
+ je none
+ add rax, 9
+none: mov ecx, eax
+ mov rax, [rip + slot]
+ add rax, r9
+ sub rax, r9
+ call rax
+ add eax, [rsp + 0x20]
+ add rsp, 0x28
+ ret""") + """
+.section .prot,"xr"
+piece: push r9
+ sub rsp, 0x20
+ cmp ecx, 5
+ je .Lfive
+ add ecx, 3
+ cmp edx, 1
+ je .Lfive
+ add ecx, 4
+.Lfive: call [rip + other]
+ add rsp, 0x20
+ pop r9
+ ret
+.data
+slot: .quad 0
+other: .quad 0
+"""
+
+
+def test_blocks_without_a_call_are_written_once(program, monkeypatch):
+    """What a pass finds out of the calls changes nothing in the others, and a second one took as long as the first."""
+    p, written, passes = program(PASSES), collections.Counter(), []
+    p.resolve("piece")
+    jumps, f, piece = p.file("f"), p.symbols["f"], p.symbols["piece"]
+    block, simplify = lift.Function.block, read.simplify
+    monkeypatch.setattr(lift.Function, "block", lambda self, leader: written.update([(self.entry, leader)]) or block(self, leader))
+    monkeypatch.setattr(read, "simplify", lambda *given: passes.append(1) or simplify(*given))
+    ask = lambda: read.written(p.image, jumps, f, names={p.symbols["slot"]: "Slot", p.symbols["other"]: "Other"}, pieces=[p.directory / "piece.json"])
+    found = ask()
+    assert len(passes) == 2 and "Slot(" in found.text and "Other(" in found.text, found.text
+    of = lambda name: written[f, p.symbols[name]]
+    assert of("none") == 2 and sorted(written.values()) == [1] * 3 + [2] * 5, written  # one goes on into the next
+    monkeypatch.setattr(reader.Reader, "begins", lambda self, leader: self.same.clear())  # so that all are written each time
+    written.clear()
+    assert ask().text == found.text and set(written.values()) == {2}
+
+
+def test_the_lift_is_kept_apart_from_what_the_steps_make_of_it(program, monkeypatch):
+    """A change of a step took as long as all of the function."""
+    p, made = program(PASSES), []
+    jumps, f = p.file("f"), p.symbols["f"]
+    monkeypatch.setattr(store, "WORTH", 0)
+    monkeypatch.setattr(reader.Reader, "write", lambda self, write=reader.Reader.write: made.append(1) or write(self))
+
+    def ask(name="Slot"):
+        """The text, and how often the function was lifted."""
+        made.clear()
+        store.database().execute("DELETE FROM entries WHERE stage = 'read'")
+        return read.written(p.image, jumps, f, names={p.symbols["slot"]: name}).text, len(made)
+
+    text, times = ask()
+    assert times == 2 and ask() == (text, 0)
+    assert ask("ExFreePool")[1] == 1  # what the pointer is called says what it takes
+    jumps.given_up = {p.symbols["piece"]}
+    assert ask()[1] == 2
+    of = store.modules("reading.reader")
+    assert not {f"deobf.reading.{step}" for step in ("read", "locals", "linear", "junk", "show")} & set(of)
+
+
+def test_a_pass_that_went_on_from_a_long_one_is_kept(program, monkeypatch):
+    """It is quick, but only as the one before was made by the same process."""
+    p, clock, write = program(PASSES), [0], reader.Reader.write
+
+    def slow_at_first(self):
+        clock[0] += 0 if self.same else store.WORTH
+        return write(self)
+
+    monkeypatch.setattr(store, "worked", lambda: clock[0])
+    monkeypatch.setattr(reader.Reader, "write", slow_at_first)
+    read.read(p.image, p.file("f"), p.symbols["f"], {p.symbols["slot"]: "Slot"})
+    assert store.database().execute("SELECT count(*) FROM entries WHERE stage = 'lifted'").fetchone() == (2,)

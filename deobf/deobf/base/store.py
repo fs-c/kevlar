@@ -5,7 +5,7 @@ Usage: python -m deobf cache
 
 Says where that is, and how much there is of each stage: what is known of callees (callees), where the paths of a function
 go (paths), what searches for the inputs of conditions found (searches), what the solver answered to read (questions), large
-pieces of the protector (large), and what read makes of a function (read). `clear` removes one or all of them. When all takes
+pieces of the protector (large), the IR that read starts from (lifted), and what it makes of that (read). `clear` removes one or all of them. When all takes
 more than 2 GB, what was not used for the longest time goes first. `deobf --no-cache COMMAND` neither uses nor keeps anything.
 
 An entry is found by a hash of all that it depends on: the version of its stage, the program (Image.identity) and the
@@ -48,6 +48,7 @@ STAGES = {
     "searches": Stage(does="done"),
     "questions": Stage(does="answered"),
     "large": Stage("reading.large"),
+    "lifted": Stage("reading.reader"),
     "read": Stage("reading.read"),
     "checks": Stage("checking.check_read", "done"),
     # Jumps files (analysis.made).
@@ -216,8 +217,9 @@ def save(name, at, value, seconds=0, budget=None):
         fails(error)
 
 
-def result(name, given, make, fits=lambda found: True, sure=lambda: True):
-    """What make() returns, or did before for the same, if that fits. sure: whether what was made is to be kept."""
+def result(name, given, make, fits=lambda found: True, sure=lambda: True, before=0):
+    """What make() returns, or did before for the same, if that fits. sure: whether what was made is to be kept. before: seconds of
+    work that make() goes on from, and that would have to be done again without it."""
     at = key(name, *given)
     if (found := load(name, at)) is not None and fits(found):
         note(name, kept=1)
@@ -225,7 +227,7 @@ def result(name, given, make, fits=lambda found: True, sure=lambda: True):
     began, worked_before = time.time(), worked()
     found = make()
     note(name, made=1, seconds=time.time() - began)
-    if worked() - worked_before >= WORTH and sure() and not stopping.asked():  # which can have cut it short
+    if before + worked() - worked_before >= WORTH and sure() and not stopping.asked():  # which can have cut it short
         save(name, at, found, time.time() - began)
     return found
 

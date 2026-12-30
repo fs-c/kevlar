@@ -73,7 +73,10 @@ class Reader(lift.Function):
         self.names = names if isinstance(names, Names) else Names(names, image)  # of functions and globals
         self.trusted = self.convention = True
         self.looking = False  # for feedback, which needs to know what is on top of the stack at an open jump
-        self.pointers, self.tails, self.site_of_jump = {}, {}, None  # what pointers() and left_to() found in the IR before
+        self.pointers, self.tails, self.site_of_jump = {}, {}, None  # what read.pointers() and left_to() found in the IR before
+        self.numbers = 0  # where those of its values start
+        self.took = 0  # seconds of work for the blocks until now
+        self.has_call, self.same = False, {}  # whether the block that is written has a call, and {leader: the lines} of those that have none
         self.constant = {}  # what constant_calls() did
         self.endless = set()  # blocks of the loops without an end that loops_without_end() found
         self.sampled = {}  # {what: {block: {case}}} that the output says as it was so for all values tried, see linear.note()
@@ -133,6 +136,7 @@ class Reader(lift.Function):
         return name, max(*used, on_stack, 0)
 
     def call(self, name, *arguments, keep=("rsp", "gs"), site=None, sync=None):
+        self.has_call = True  # which is all that depends on what is known of calls and open jumps
         if name == "tail_call" or name == "jump_unresolved" and self.site_of_jump in self.tails:
             return self.leave(arguments[0], self.tails.get(self.site_of_jump))
         if name == "jump_unresolved":  # with all registers, it would make all that is left in them of use
@@ -392,14 +396,20 @@ class Reader(lift.Function):
                     break
 
     def body(self):
-        """The lines of all blocks."""
+        """The lines of all blocks. Those without a call are as they were, where this was asked before with less known of the calls."""
         self.split_calls()
         self.stops, self.failed = set(), []
         body, again = [], self.endless | endless({leader: self.successors(leader) for leader in self.blocks()})
-        for leader in self.blocks():
-            self.lines = []
+        for number, leader in enumerate(self.blocks(), 1):
+            self.lines, self.has_call = [], False
+            self.number = self.numbers + (number << 20)  # the same each time, also where some blocks are not written again
             try:
-                self.block(leader)
+                if leader in self.same and self.begins(leader) is None:
+                    self.lines = self.same[leader]
+                else:
+                    self.block(leader)
+                    if not self.has_call:
+                        self.same[leader] = self.lines
             except lift.LiftError as error:
                 self.lines = [f"  call void @lift_failed(ptr %state, i64 {leader})", "  unreachable"]
                 self.failed.append((leader, str(error)))
@@ -415,7 +425,7 @@ class Reader(lift.Function):
 
     def as_piece(self):
         """The IR of a function that does to the registers of its caller what this one does."""
-        self.inside, self.number = True, self.entry << 20  # numbers that no other has: they tell what calls leave
+        self.inside, self.numbers = True, self.entry << 34  # that no other has: they tell what calls leave
         parameters = ", ".join(f"ptr {self.slot(r)[0]}" for r in lift.REGISTERS)
         return [f"define internal void @piece_{self.entry:x}({parameters}) alwaysinline {{", "entry:", "  %rsp.entry = load i64, ptr %slot.rsp", "  %state = alloca [4096 x i8]",
                 f"  br label %b_{self.entry:x}", *self.body(), "returned:", "  ret void", "unknown:", "  unreachable", "}"]
@@ -460,6 +470,28 @@ class Reader(lift.Function):
         self.emit(f"call void @llvm.memcpy.p0.p0.i64(ptr {v}, ptr @uninitialized, i64 {size}, i1 false)")
 
     def for_reading(self):
+        """The IR, as it is kept for the same code and jumps, and the same that is known of the calls."""
+        readers = [self, *(piece for _, piece in sorted(self.pieces.items()))]
+        large = [(rva, piece.reads, piece.changes, piece.touches) for rva, piece in sorted(self.large.items())]
+        depends = (self.image, [(one.entry, one.jumps.text(), sorted(one.names.thunks.items())) for one in readers], self.looking, large, self.results, self.resolver.timeout,
+                   self.resolver.callee_patience, *(sorted(known.items()) for known in (self.pointers, self.tails, self.constant)), sorted(self.endless))
+
+        def make():
+            began = store.worked()
+            ir = self.write()
+            self.took += store.worked() - began
+            return {"ir": ir, "failed": self.failed, "returns": sorted(set(self.returns)), "names": dict(self.names.asked), "thunks": [one.names.thunks for one in readers], "given up": sorted(self.summaries.given_up)}
+
+        same = lambda made: all(self.names.matters(rva) == name for rva, name in made["names"].items() if rva not in self.names.thunks)
+        made = store.result("lifted", depends, make, same, lambda: not self.summaries.failed, self.took)
+        self.failed, self.returns = list(made["failed"]), list(made["returns"])
+        self.names.asked.update(made["names"])
+        for one, thunks in zip(readers, made["thunks"]):
+            one.names = Names(one.names, self.image, one.names.asked, thunks)
+        self.summaries.given_up.update(made["given up"])
+        return made["ir"]
+
+    def write(self):
         """The IR."""
         body, pieces = self.body(), []
         for piece in self.pieces.values():
@@ -467,7 +499,7 @@ class Reader(lift.Function):
             pieces += piece.as_piece()
             self.declared |= piece.declared
             self.failed += piece.failed
-        self.lines = []
+        self.lines, self.number = [], 0
         for number, name in enumerate(lift.REGISTERS):
             local, t, _ = self.slot(name)
             self.emit(f"{local} = alloca {t}")
