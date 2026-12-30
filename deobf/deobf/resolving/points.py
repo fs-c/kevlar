@@ -168,10 +168,14 @@ def solution(expr, part, value, unknown, given):
     width, some = expr.width(part), [0]
     if not width:  # a truth value
         return None
+    inputs = tuple(sorted(given.keys() | {unknown}))
+    function, values = expr.function(part, inputs), [given.get(i) for i in inputs]
+    at = inputs.index(unknown)
+    run = lambda x: function(*values[:at], x, *values[at + 1 :])
     for bit in range(expr.width(unknown)):
         wrong = (2 << min(bit, width - 1)) - 1
-        some = [x for low in some for x in (low, low | 1 << bit) if not (expr.evaluate(part, given | {unknown: x}) ^ value) & wrong][:MAX_HITS]
-    return next((x for x in some if expr.evaluate(part, given | {unknown: x}) == value), None)
+        some = [x for low in some for x in (low, low | 1 << bit) if not (run(x) ^ value) & wrong][:MAX_HITS]
+    return next((x for x in some if run(x) == value), None)
 
 
 def examine(resolver, leader):

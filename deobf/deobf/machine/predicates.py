@@ -66,6 +66,7 @@ class Expr:
     def __init__(self):
         self.nodes, self.index, self.known = [], {}, []  # known: (bits known, their values)
         self.variables = {}  # node: Triton symbolic variable
+        self.functions = {}  # what function() made
 
     # Building.
 
@@ -556,6 +557,51 @@ class Expr:
             values = [memo[a] if i in self.child_positions(op, args) else a for i, a in enumerate(args)]
             memo[node] = self.evaluate_op(op, width, args, values)
         return memo[root]
+
+    def function(self, root, inputs):
+        """evaluate() as a function of the values of some variable nodes, in that order, which have to be all that root
+        depends on. To make it takes as long as some twenty calls of evaluate(), and each call a twentieth of one."""
+        if (root, inputs) not in self.functions:
+            names, given, lines = {node: f"i{number}" for number, node in enumerate(inputs)}, {"evaluate_op": self.evaluate_op}, []
+            for node in reversed(self.symbolic_nodes(root)):
+                if node not in names:
+                    op, width, args = self.nodes[node]
+                    if op == "var":
+                        raise ValueError("an input has no value")
+                    children = self.child_positions(op, args)
+                    values = [names.get(a) or hex(self.evaluate(a, {})) if i in children else a for i, a in enumerate(args)]
+                    if (text := self.in_python(op, width, args, values)) is None:
+                        given[f"a{node}"], text = args, f"evaluate_op({op!r}, {width}, a{node}, [{', '.join(map(str, values))}])"
+                    names[node] = f"v{node}"
+                    lines.append(f"  v{node} = {text}\n")
+            exec(f"def run({', '.join(names[i] for i in inputs)}):\n{''.join(lines)}  return {names.get(root) or self.evaluate(root, {})}", given)
+            self.functions[root, inputs] = given["run"]
+        return self.functions[root, inputs]
+
+    def in_python(self, op, width, args, values):
+        """What evaluate_op() does for an operation, in Python, or None for those that are rare. values: the text of each operand."""
+        m, amount = hex(mask(width) if width else 1), self.value(args[1]) if op in ("shl", "lshr", "rol", "ror") and self.is_const(args[1]) else None
+        if op in ("add", "mul", "and", "or", "xor"):
+            text = f" {dict(add='+', mul='*', xor='^').get(op) or {'and': '&', 'or': '|'}[op]} ".join(values)
+            return f"({text}) & {m}" if op in ("add", "mul", "and") else text
+        if op == "sub":
+            return f"({values[0]} - {values[1]}) & {m}"
+        if op in ("not", "neg"):
+            return f"{'~' if op == 'not' else '-'}{values[0]} & {m}"
+        if op == "extract":
+            return f"{values[2]} >> {values[1]} & {m}"
+        if op == "zx":
+            return values[1]
+        if op == "ite":
+            return f"{values[1]} if {values[0]} else {values[2]}"
+        if op in ("eq", "ne"):
+            return f"int({values[0]} {'==' if op == 'eq' else '!='} {values[1]})"
+        if op in ("shl", "lshr") and amount is not None and amount < width:
+            return f"{values[0]} << {amount} & {m}" if op == "shl" else f"{values[0]} >> {amount}"
+        if op in ("rol", "ror") and amount is not None:
+            left = (amount if op == "rol" else -amount) % width
+            return f"({values[0]} << {left} | {values[0]} >> {width - left}) & {m}"
+        return None
 
     def child_positions(self, op, args):
         if op in ("const", "var"):

@@ -190,7 +190,7 @@ class Both:
 @pytest.mark.parametrize("seed", [0, 1, *(pytest.param(seed, marks=pytest.mark.thorough) for seed in (2, 3))])
 def test_rules_keep_the_value(seed):
     """What the rules make of random expressions, what linear() takes for a constant, and what
-    settled() does, against the expression as it was written."""
+    settled() does, against the expression as it was written. function() gives what evaluate() does."""
     rng, constant, settled = random.Random(seed), 0, 0
     for _ in range(2500):
         both = Both(rng)
@@ -199,6 +199,7 @@ def test_rules_keep_the_value(seed):
         _, root, plain = both.pool[-1]
         expr, reference = both.exprs
         found = linear(expr, root)
+        functions = [e.function(node, tuple(n[i] for n in both.inputs)) for i, (e, node) in enumerate(((expr, root), (reference, plain)), 1)]
         known = [(plain_node, value) for _, node, plain_node in both.conditions if (value := expr.settled(node)) is not None]
         constant, settled = constant + (set(found) <= {None}), settled + len(known)
         for _ in range(12):
@@ -206,6 +207,7 @@ def test_rules_keep_the_value(seed):
             given, meant = ({n[i]: v for n, v in zip(both.inputs, values)} for i in (1, 2))
             want = reference.evaluate(plain, meant)
             assert expr.evaluate(root, given) == want
+            assert [function(*values) for function in functions] == [want, want]
             assert not set(found) <= {None} or found.get(None, 0) == want
             assert all(reference.evaluate(node, meant) == value for node, value in known)
     assert constant > 500 and settled > 500
