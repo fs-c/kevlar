@@ -204,6 +204,18 @@ def test_the_oldest_go_first(monkeypatch):
     assert store.size(store.database()) < before
 
 
+def test_lifts_go_before_older_proofs(monkeypatch):
+    """They are large, and each run of read uses them, so they pushed out what takes minutes to prove."""
+    noise = lambda number: [hash((number, k)) for k in range(20000)]
+    store.save("callees", "proof", noise(1))
+    for number in range(4):
+        store.save("lifted", str(number), noise(number))
+    monkeypatch.setattr(store, "LIMIT", store.size(store.database()))
+    store.save("callees", "new", noise(5))
+    there = [number for number in map(str, range(4)) if store.load("lifted", number)]
+    assert store.load("callees", "proof") and store.load("callees", "new") and there == list(map(str, range(4 - len(there), 4))) and len(there) < 4
+
+
 def test_cache_command(capsys):
     store.save("callees", "a", 1, seconds=40)
     store.save("callees", "a", 1, seconds=20)  # which adds to it, as for paths

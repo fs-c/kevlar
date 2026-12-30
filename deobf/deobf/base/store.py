@@ -6,7 +6,7 @@ Usage: python -m deobf cache
 Says where that is, and how much there is of each stage: what is known of callees (callees), where the paths of a function
 go (paths), what searches for the inputs of conditions found (searches), what the solver answered to read (questions), large
 pieces of the protector (large), the IR that read starts from (lifted), and what it makes of that (read). `clear` removes
-one or all of them. When all takes more than 2 GB, what was not used for the longest time goes first.
+one or all of them. When all takes more than 2 GB, lifts go first, and then what was not used for the longest time.
 `deobf --no-cache COMMAND` neither uses nor keeps anything.
 
 An entry is found by a hash of all that it depends on: the version of its stage, the program (Image.identity) and the
@@ -244,12 +244,13 @@ def size(connection):
 
 
 def trim(connection):
-    """Removes what was not used for the longest time, down to three quarters of LIMIT, where there is more than that."""
+    """Removes what was not used for the longest time, down to three quarters of LIMIT, where there is more than that. The lifts go
+    first: each is as large as thousands of proofs, and made again in seconds, which a proof is not."""
     if (total := size(connection)) <= LIMIT:
         return
     connection.execute("BEGIN IMMEDIATE")
     over, gone = total - LIMIT * 3 // 4, []
-    for row, length in connection.execute("SELECT rowid, length(value) FROM entries ORDER BY used"):
+    for row, length in connection.execute("SELECT rowid, length(value) FROM entries ORDER BY stage != 'lifted', used"):
         if over <= 0:
             break
         gone.append((row,))
