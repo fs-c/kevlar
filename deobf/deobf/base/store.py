@@ -39,18 +39,20 @@ from .cli import ROOT
 FILE = "cache-1.sqlite"  # 1: the version of the database
 LIMIT = 2 * 2**30  # bytes, after which the oldest go
 WORTH = 1  # seconds that something has to take to be kept, where making it anew is little work otherwise
+WORTH_SMALL = 0.02  # the same for a stage whose entries are small, as most functions are read in less than WORTH
 RECENT = 24 * 3600  # seconds: an entry says that it was used if that was not said for so long
 
 # module: where what makes an entry begins, without "deobf.", None where the key says all. does: what is said of one that is not there yet.
-Stage = namedtuple("Stage", "module does", defaults=(None, "made"))
+# small: whether an entry is, by which it is kept for less work.
+Stage = namedtuple("Stage", "module does small", defaults=(None, "made", False))
 STAGES = {
     "callees": Stage("resolving.remembered", "proved"),
     "paths": Stage("resolving.remembered", "solved"),
     "searches": Stage(does="done"),
     "questions": Stage(does="answered"),
     "large": Stage("reading.large"),
-    "lifted": Stage("reading.reader"),
-    "read": Stage("reading.passes"),
+    "lifted": Stage("reading.reader", small=True),
+    "read": Stage("reading.passes", small=True),
     "checks": Stage("checking.check_read", "done"),
     # Jumps files (analysis.made).
     "resolve": Stage("resolving.resolve"),
@@ -228,7 +230,7 @@ def result(name, given, make, fits=lambda found: True, sure=lambda: True, before
     began, worked_before = time.time(), worked()
     found = make()
     note(name, made=1, seconds=time.time() - began)
-    if before + worked() - worked_before >= WORTH and sure() and not stopping.asked():  # which can have cut it short
+    if before + worked() - worked_before >= (min(WORTH, WORTH_SMALL) if STAGES[name].small else WORTH) and sure() and not stopping.asked():  # which can have cut it short
         save(name, at, found, time.time() - began)
     return found
 
@@ -245,7 +247,7 @@ def size(connection):
 
 def trim(connection):
     """Removes what was not used for the longest time, down to three quarters of LIMIT, where there is more than that. The lifts go
-    first: each is as large as thousands of proofs, and made again in seconds, which a proof is not."""
+    first: each is as large as a hundred proofs, and made again in seconds, which a proof is not."""
     if (total := size(connection)) <= LIMIT:
         return
     connection.execute("BEGIN IMMEDIATE")

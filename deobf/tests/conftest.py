@@ -45,9 +45,11 @@ def pytest_collection_modifyitems(config, items):
 @pytest.fixture(autouse=True)
 def cache(tmp_path):
     """Each test has a cache of its own: what one keeps is not what another one, or the user, finds. Not by the monkeypatch
-    that the test has, whose undo() would lead it to that of the user."""
+    that the test has, whose undo() would lead it to that of the user. What is read in less than a second is not kept, as
+    many tests read a function again with other code in place of a step, which no key can tell."""
     with pytest.MonkeyPatch.context() as patched:
         patched.setenv("DEOBF_CACHE", str(tmp_path / "cache"))
+        patched.setattr("deobf.base.store.WORTH_SMALL", 1000, raising=False)  # an older deobf has none
         yield
 
 

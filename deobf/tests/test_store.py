@@ -126,6 +126,20 @@ def test_a_result_is_made_once(monkeypatch):
     assert [ask(4), ask(4)] == [6, 7]  # which was quick
 
 
+def test_small_entries_are_kept_for_less_work(monkeypatch):
+    """Most functions are read in less than a second, so each change of a step lifted them again."""
+    clock, made = [0], []
+    monkeypatch.setattr(store, "WORTH_SMALL", 0.02)
+    monkeypatch.setattr(store, "worked", lambda: clock[0])
+
+    def make():
+        clock[0] += 0.1
+        made.append(1)
+        return len(made)
+
+    assert [store.result(stage, ("a",), make) for stage in ("lifted", "lifted", "read", "read", "large", "large")] == [1, 1, 2, 2, 3, 4]
+
+
 def adds(number):
     for k in range(40):
         store.save("callees", f"{number} {k}", [number, k])
