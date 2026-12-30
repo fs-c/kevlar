@@ -20,5 +20,5 @@ def test_no_module_imports_from_a_layer_above_its_own():
     number = {layer: n for n, layer in enumerate(LAYERS)}
     of = lambda module: number.get(module.split(".")[1], len(LAYERS))  # deobf.__main__ is above all
     found = {module: store.needs(module, store.code(module)[1]) - {"deobf"} for module in MODULES}
-    assert found["deobf.reading.read"] > {"deobf.base", "deobf.lifting.lift", "deobf.reading.show"}
+    assert found["deobf.reading.passes"] > {"deobf.base", "deobf.lifting.lift", "deobf.reading.sets"}
     assert not [f"{module} imports {other}" for module, others in found.items() for other in sorted(others) if of(other) > of(module)]

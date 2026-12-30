@@ -10,7 +10,7 @@ from deobf.base import store
 from deobf.lifting import lift
 from deobf.checking import check_read
 from deobf.program import recorded
-from deobf.reading import large, read, reader, show
+from deobf.reading import large, passes, read, reader, show
 
 
 LARGE = function("f", """push r14
@@ -107,9 +107,9 @@ def test_what_took_long_is_kept_for_the_same_only(program, tmp_path, monkeypatch
     reader, ir, presumed = ask()
     assert stages() == {"large", "read"}
     finds, steps = [], []
-    find, simplify = large.find, read.simplify
+    find, simplify = large.find, passes.simplify
     monkeypatch.setattr(large, "find", lambda *given: finds.append(1) or find(*given))
-    monkeypatch.setattr(read, "simplify", lambda *given: steps.append(1) or simplify(*given))
+    monkeypatch.setattr(passes, "simplify", lambda *given: steps.append(1) or simplify(*given))
     again = ask()
     assert not finds and not steps and again[1:] == (ir, presumed) and again[0].large == reader.large
     state = lambda r: (r.pointers, r.tails, r.constant, r.names, r.returns)
@@ -127,9 +127,9 @@ def test_another_name_costs_only_the_printing(program, monkeypatch):
     """But for one that says what a function does, or that of a pointer."""
     p = program(function("f", "sub rsp, 0x28\n call g\n mov ecx, eax\n call qword ptr [rip + pointer]\n add rsp, 0x28\n ret") + function("g", "mov eax, [rcx]\n test eax, eax\n je 1f\n xor eax, 5\n1: ret")
                 + ".data\n.globl pointer\npointer: .quad 0\n.text\n")
-    jumps, g, pointer, steps, simplify = p.file("f"), p.symbols["g"], p.symbols["pointer"], [], read.simplify
+    jumps, g, pointer, steps, simplify = p.file("f"), p.symbols["g"], p.symbols["pointer"], [], passes.simplify
     monkeypatch.setattr(store, "WORTH", 0)
-    monkeypatch.setattr(read, "simplify", lambda *given: steps.append(1) or simplify(*given))
+    monkeypatch.setattr(passes, "simplify", lambda *given: steps.append(1) or simplify(*given))
 
     def ask(**names):
         """Whether the IR was made, and it."""
@@ -225,15 +225,15 @@ other: .quad 0
 
 def test_blocks_without_a_call_are_written_once(program, monkeypatch):
     """What a pass finds out of the calls changes nothing in the others, and a second one took as long as the first."""
-    p, written, passes = program(PASSES), collections.Counter(), []
+    p, written, times = program(PASSES), collections.Counter(), []
     p.resolve("piece")
     jumps, f, piece = p.file("f"), p.symbols["f"], p.symbols["piece"]
-    block, simplify = lift.Function.block, read.simplify
+    block, simplify = lift.Function.block, passes.simplify
     monkeypatch.setattr(lift.Function, "block", lambda self, leader: written.update([(self.entry, leader)]) or block(self, leader))
-    monkeypatch.setattr(read, "simplify", lambda *given: passes.append(1) or simplify(*given))
+    monkeypatch.setattr(passes, "simplify", lambda *given: times.append(1) or simplify(*given))
     ask = lambda: read.written(p.image, jumps, f, names={p.symbols["slot"]: "Slot", p.symbols["other"]: "Other"}, pieces=[p.directory / "piece.json"])
     found = ask()
-    assert len(passes) == 2 and "Slot(" in found.text and "Other(" in found.text, found.text
+    assert len(times) == 2 and "Slot(" in found.text and "Other(" in found.text, found.text
     of = lambda name: written[f, p.symbols[name]]
     assert of("none") == 2 and sorted(written.values()) == [1] * 3 + [2] * 5, written  # one goes on into the next
     monkeypatch.setattr(reader.Reader, "begins", lambda self, leader: self.same.clear())  # so that all are written each time
@@ -259,8 +259,14 @@ def test_the_lift_is_kept_apart_from_what_the_steps_make_of_it(program, monkeypa
     assert ask("ExFreePool")[1] == 1  # what the pointer is called says what it takes
     jumps.given_up = {p.symbols["piece"]}
     assert ask()[1] == 2
-    of = store.modules("reading.reader")
-    assert not {f"deobf.reading.{step}" for step in ("read", "locals", "linear", "junk", "show")} & set(of)
+
+
+def test_what_is_kept_does_not_depend_on_what_comes_after_it():
+    """Else a change of that makes it anew: of a step the lift, and of the text also what all steps made."""
+    of = lambda stage: {name.rpartition(".")[2] for name in store.modules(store.STAGES[stage].module)}
+    text, steps = {"read", "show", "typed", "kinds", "shared", "guesses"}, {"passes", "locals", "linear", "junk", "sets"}
+    assert steps <= of("read") and not text & of("read")
+    assert "lift" in of("lifted") and not (text | steps) & of("lifted")
 
 
 def test_a_pass_that_went_on_from_a_long_one_is_kept(program, monkeypatch):

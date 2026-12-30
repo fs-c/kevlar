@@ -54,7 +54,7 @@ def first_name(key):
 
 
 class Doubts:
-    """What is not certain of the addresses of a function, over the steps of read.settle()."""
+    """What is not certain of the addresses of a function, over the steps of passes.settle()."""
 
     def __init__(self, facts=None):
         self.facts = facts or {}  # {pointer, or call#argument: offset in the frame, None for one that varies}

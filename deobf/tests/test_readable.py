@@ -17,7 +17,7 @@ from deobf.base.ir import BINARY, formula
 from deobf.checking import check_read
 from deobf.program import named, structs
 from deobf.program.jumps import Jump, JumpsFile
-from deobf.reading import adders, constants, feedback, guesses, hashed, junk, lifetimes, linear, locals, loops, merged, mixed, parts, pieces, read, refuted, show
+from deobf.reading import adders, constants, feedback, guesses, hashed, junk, lifetimes, linear, locals, loops, merged, mixed, parts, passes, pieces, read, refuted, show
 from deobf.resolving import analysis, points, resolve
 
 
@@ -791,7 +791,7 @@ def test_calls_that_differ_in_where_they_return_to_only():
         base, imports = 0x140000000, {0x2000: "ExFreePoolWithTag"}
 
     ir = "  %t = load i64, ptr getelementptr (i8, ptr @ram, i64 5368717312), align 1\n  %back = select i1 %c, i64 16, i64 32\n  %r = tail call i64 (...) @call_pointer(i64 %t, i64 %back, i64 %p)\n"
-    assert read.pointers(Image, ir) == {16: 0x2000, 32: 0x2000}
+    assert passes.pointers(Image, ir) == {16: 0x2000, 32: 0x2000}
 
 
 def test_a_shift_out_of_16_bits_is_cut_off_in_the_text(program):
@@ -1215,12 +1215,12 @@ def test_a_callee_takes_more_than_another(program, name, first, then):
     assert "= (u32)rdx;" in text and "&local_48[0x18];" in text, text
 
 
-@pytest.mark.parametrize("attempts, settled", [(1, False), (read.ATTEMPTS, True)])
+@pytest.mark.parametrize("attempts, settled", [(1, False), (passes.ATTEMPTS, True)])
 def test_too_few_attempts_at_the_stack_are_told(program, monkeypatch, attempts, settled):
     """The first one takes all to be elsewhere, and finds out what is not. Where that was the last, nothing said that the text rests on it."""
     p = program(function("f", f"sub rsp, 0x68\n {give(0x20)}mov eax, [rsp + 0x30]\n add rsp, 0x68\n ret") + function("sets", "sub rsp, 0x28\n call [rip + slot]\n add rsp, 0x28\n ret") + "\n.data\nslot: .quad 0\n")
     p.resolve("f")
-    monkeypatch.setattr(read, "ATTEMPTS", attempts)
+    monkeypatch.setattr(passes, "ATTEMPTS", attempts)
     found = read.written(p.image, p.file("f"), p.symbols["f"])
     assert (found.read.why is None) == settled and ("The local variables were still changing" not in found.text) == settled, found
 
@@ -2003,7 +2003,7 @@ def test_steps_that_llvm_takes_back_do_not_go_on():
         return ir.replace("mul i8 %a, 2", "add i8 %a, %a"), 1
 
     ir = plugin.optimize("define i8 @f(i8 %a) {\n  %r = shl i8 %a, 1\n  ret i8 %r\n}\n", outline=False)
-    read.run(ir, (swap,) * 50, 1)
+    passes.run(ir, (swap,) * 50, 1)
     assert len(calls) <= 2
 
 
@@ -2015,7 +2015,7 @@ declare i64 @use(...)
 define i64 @f(i64 %rcx, i1 %c, ptr %state) {{
 entry:
   %frame = alloca [{size} x i8]
-  %rsp = call i64 {read.RSP}
+  %rsp = call i64 {passes.RSP}
   %p = getelementptr i8, ptr %frame, i64 {locals.FRAME - 0x28}
   store i64 1684234849, ptr %p
   %at = add i64 %rsp, -40
@@ -2029,7 +2029,7 @@ two:
   ret i64 %r
 }}
 """
-    out, _ = locals.split(ir, "f", read.RSP)
+    out, _ = locals.split(ir, "f", passes.RSP)
     assert re.search(r"%v = phi i64 \[ %rcx, %entry \], \[ %w", out) and "ptr %local_28, i64 0" in out, out
 
 
@@ -2040,7 +2040,7 @@ def test_a_call_of_what_has_a_name_with_other_signs_in_it():
 declare i64 @"{name}"(...)
 define i64 @f(i64 %rcx) {{
 entry:
-  %rsp = call i64 {read.RSP}
+  %rsp = call i64 {passes.RSP}
   %at = add i64 %rsp, -40
   %p = getelementptr i8, ptr @ram, i64 %at
   store i64 %rcx, ptr %p
@@ -2050,7 +2050,7 @@ entry:
 }}
 """
         for step in (locals.to_frame, locals.split):
-            ir = plugin.optimize(step(ir, "f", read.RSP)[0], outline=False)
+            ir = plugin.optimize(step(ir, "f", passes.RSP)[0], outline=False)
         assert f"    {name}(local_28);\n" in show.Printer(ir, "f").show(), ir
 
 
@@ -2094,8 +2094,8 @@ def test_steps_that_take_back_what_is_proved_end(monkeypatch):
         rounds.append(ir)
         return "proved" if len(steps) == 1 else "settled"
 
-    monkeypatch.setattr(read, "run", run)
-    assert read.settle("start", "sub_1000", {}, ()) == "proved"
+    monkeypatch.setattr(passes, "run", run)
+    assert passes.settle("start", "sub_1000", {}, ()) == "proved"
     assert rounds == ["start", "settled", "proved"]
 
 
@@ -2163,7 +2163,7 @@ entry:
   ret void
 }}
 """
-    out, _ = locals.split(ir, "f", read.RSP)
+    out, _ = locals.split(ir, "f", passes.RSP)
     assert "%local_a7 = getelementptr i8, ptr %local_a8, i64 1" in out and "%local_a7 = alloca" not in out and "%local_a8 = alloca [33 x i8]" in out, out
 
 
@@ -2179,7 +2179,7 @@ entry:
   ret void
 }}
 """
-    out, _ = locals.split(ir, "f", read.RSP)
+    out, _ = locals.split(ir, "f", passes.RSP)
     assert "%local_48 = alloca [4 x i8]" in out and "%local_44 = alloca" in out, out
 
 
@@ -2495,7 +2495,7 @@ b:
   ret i64 %r
 }
 """
-    out = plugin.optimize(locals.to_frame(ir, "f", read.RSP)[0], outline=False)
+    out = plugin.optimize(locals.to_frame(ir, "f", passes.RSP)[0], outline=False)
     body = out[out.index("define i64 @f"):]
     assert "load" not in body and re.search(r"select i1 %c, i64 %rcx, i64 0", body), body
 
@@ -2598,7 +2598,7 @@ entry:
 def test_a_sum_of_what_goes_on_with_a_phi(start, found):  # %at is rsp + %n for both ways into the loop, if it starts there
     ir = f"""define i64 @f(i64 %x, i64 %other) {{
 entry:
-  %rsp = call i64 {read.RSP}
+  %rsp = call i64 {passes.RSP}
   br label %loop
 loop:
   %n = phi i64 [ 0, %entry ], [ %next, %loop ]
@@ -2644,7 +2644,7 @@ entry:
 
 
 def test_an_input_that_a_value_of_many_is_again():  # rsp + 32, by ((rsp ^ x) + 2 * (rsp & x)) - x for many x
-    lines, last = ["define i64 @f() {", "entry:", f"  %rsp = call i64 {read.RSP}"], "%rsp"
+    lines, last = ["define i64 @f() {", "entry:", f"  %rsp = call i64 {passes.RSP}"], "%rsp"
     for k in range(linear.MOST_INPUTS + 2):
         lines += [f"  %x{k} = load i64, ptr getelementptr (i8, ptr @ram, i64 {k * 8}), align 1", f"  %a{k} = xor i64 {last}, %x{k}", f"  %b{k} = and i64 {last}, %x{k}",
                   f"  %c{k} = shl i64 %b{k}, 1", f"  %d{k} = add i64 %a{k}, %c{k}", f"  %e{k} = sub i64 %d{k}, %x{k}"]

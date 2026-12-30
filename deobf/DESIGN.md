@@ -48,10 +48,10 @@ functions. `tests/test_layers.py` checks that, and that no two modules have the 
 | `running` | Running the lift and the program's code in an emulator | `check_lift`, `trace` |
 | `reading` | A function as C for a reader: the command, and the pieces that a function calls | `read_command`, `pieces` |
 | | The lift that it starts from, and the pieces that stay calls | `reader`, `large` |
-| | The passes, and the stack as variables | `read`, `locals`, `indexes`, `lifetimes`, `parts` |
+| | The passes, and the stack as variables | `passes`, `locals`, `indexes`, `lifetimes`, `parts` |
 | | Arithmetic | `linear`, `refuted`, `places`, `algebra`, `mixed`, `proved`, `adders`, `loops`, `constants` |
 | | Hashes, conditions and calls | `hashed`, `searched`, `junk`, `sets`, `tables`, `merged`, `calls` |
-| | The text | `show`, `typed`, `kinds`, `shared`, `guesses` |
+| | The text, and its heading | `read`, `show`, `typed`, `kinds`, `shared`, `guesses` |
 | | Going on from what the whole function shows | `feedback` |
 | `checking` | Comparing what the others made with runs | `check_jumps`, `check_frame`, `frame_claims`, `check_read`, `compiled`, `wishes`, `stack_use` |
 | `steps` | All steps in one command, and what it writes | `survey`, `go`, `turns`, `likely`, `folder`, `status` |
@@ -201,7 +201,7 @@ moves this into functions of its own, `@regs_...` and `@check_...`, so that the 
 `read` starts from the lift, without its checks. A call takes its arguments, and gives back `rax`. Then many small
 steps change the IR, each with a rule of its own, and after each that changed something, LLVM runs again. They make
 room for each other: a sum that is found makes an address known, which makes a load known, which makes a condition
-known. So they are repeated until nothing changes. `read.settle` and `read.finish` have the order.
+known. So they are repeated until nothing changes. `passes.settle` and `passes.finish` have the order.
 
 - **The stack** becomes variables (`locals`). This has to know each address. One that is not understood is taken to be
   elsewhere, and if it turns out later to be in the frame, `read` begins again with that knowledge. What an index can
@@ -284,12 +284,14 @@ the hash is of that and all that it imports, also in functions. It leaves out co
 `show.py` leaves all proofs there, and one of `semantics.py` none.
 
 Proofs are kept in small parts: of a callee by its address, of a path by the block that it ends with. So functions
-with the same code share them, and so do `resolve --all` and what goes on from its file.
+with the same code share them, and so do `resolve --all` and what goes on from its file. `read` keeps the lift that it
+starts from, and what the passes make of it, so a change of a pass costs no lift, and one of the text no pass.
 
 For a change, this means:
 
 - A new import counts by itself. One from `remembered.py`, or from what that imports, makes all proofs depend on one
-  more module: a function that two of them need may be better off in the smaller one.
+  more module: a function that two of them need may be better off in the smaller one. The same goes for `reader.py`, which
+  has to know no pass, and `passes.py`, which has to know nothing of the text.
 - Nothing old can come out, so there is no version to raise by hand. What only depends on what was asked
   outlasts changes of the code: the searches of `points`, by the C that searches, and what the solver answered to
   `read`, by how the question was made. So keep the cache when you try a change: with an empty one, a few functions

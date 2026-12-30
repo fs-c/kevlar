@@ -73,7 +73,7 @@ class Reader(lift.Function):
         self.names = names if isinstance(names, Names) else Names(names, image)  # of functions and globals
         self.trusted = self.convention = True
         self.looking = False  # for feedback, which needs to know what is on top of the stack at an open jump
-        self.pointers, self.tails, self.site_of_jump = {}, {}, None  # what read.pointers() and left_to() found in the IR before
+        self.pointers, self.tails, self.site_of_jump = {}, {}, None  # what passes.pointers() and left_to() found in the IR before
         self.numbers = 0  # where those of its values start
         self.took = 0  # seconds of work for the blocks until now
         self.has_call, self.same = False, {}  # whether the block that is written has a call, and {leader: the lines} of those that have none

@@ -5,8 +5,9 @@ Usage: python -m deobf cache
 
 Says where that is, and how much there is of each stage: what is known of callees (callees), where the paths of a function
 go (paths), what searches for the inputs of conditions found (searches), what the solver answered to read (questions), large
-pieces of the protector (large), the IR that read starts from (lifted), and what it makes of that (read). `clear` removes one or all of them. When all takes
-more than 2 GB, what was not used for the longest time goes first. `deobf --no-cache COMMAND` neither uses nor keeps anything.
+pieces of the protector (large), the IR that read starts from (lifted), and what it makes of that (read). `clear` removes
+one or all of them. When all takes more than 2 GB, what was not used for the longest time goes first.
+`deobf --no-cache COMMAND` neither uses nor keeps anything.
 
 An entry is found by a hash of all that it depends on: the version of its stage, the program (Image.identity) and the
 options. The version of a stage is a hash of the module that makes it and of all that this imports, without comments and
@@ -49,7 +50,7 @@ STAGES = {
     "questions": Stage(does="answered"),
     "large": Stage("reading.large"),
     "lifted": Stage("reading.reader"),
-    "read": Stage("reading.read"),
+    "read": Stage("reading.passes"),
     "checks": Stage("checking.check_read", "done"),
     # Jumps files (analysis.made).
     "resolve": Stage("resolving.resolve"),

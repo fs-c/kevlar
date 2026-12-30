@@ -12,7 +12,7 @@ from support import function
 from deobf.base import cli
 from deobf.checking import check_read
 from deobf.program import prototypes, recorded, structs
-from deobf.reading import feedback, junk, locals, pieces, read, show
+from deobf.reading import feedback, junk, locals, passes, pieces, read, show
 from deobf.resolving import analysis
 from deobf.running import trace
 
@@ -126,7 +126,7 @@ def test_a_first_block_that_llvm_named_after_another(tmp_path):
     from deobf.reading import locals
 
     ir = "@ram = external global [0 x i8]\ndefine i64 @sub_1000(i64 %rcx, i64 %rdx, i64 %r8, i64 %r9) {\nb_1010:\n  %rsp = call i64 @at_entry.i64(i64 15)\n  %p = getelementptr i8, ptr @ram, i64 %rsp\n  %q = getelementptr i8, ptr %p, i64 -8\n  store i64 %rcx, ptr %q\n  %v = load i64, ptr %q\n  ret i64 %v\n}\n"
-    out, changed = locals.to_frame(ir, "sub_1000", read.RSP)
+    out, changed = locals.to_frame(ir, "sub_1000", passes.RSP)
     assert changed and out.index("entry:") < out.index("= alloca") and "b_1010" not in out
 
 

@@ -12,7 +12,7 @@ from deobf.checking import check_read
 from deobf.lifting import lift
 from deobf.machine import abi
 from deobf.program import prototypes, structs
-from deobf.reading import adders, calls, junk, linear, locals, parts, proved, read, show
+from deobf.reading import adders, calls, junk, linear, locals, parts, passes, proved, read, show
 from deobf.resolving import summaries
 
 SIMPLE = [t for t in FIRST if t not in ("masks", "loops", "shared")]
@@ -200,7 +200,7 @@ join:
 def test_address_of_the_stack_from_several_ways(phi, access, known):
     ir = STACKED.format(rsp=lift.REGISTERS.index("rsp"), phi=phi, access=access)
     for _ in range(3):
-        ir = plugin.optimize(locals.to_frame(ir, "sub_1000", read.RSP)[0], outline=False)
+        ir = plugin.optimize(locals.to_frame(ir, "sub_1000", passes.RSP)[0], outline=False)
     body = ir[ir.index("define") : ir.index("\n}")]
     assert (re.search(r"i64 %rdx, i64 %r8|%r8, %|%rdx, %", body) and "load" not in body) == known or not known and "load" in body
     assert ("@touches_locals" in body) != known
@@ -494,7 +494,7 @@ def test_parts_through_many_merges_do_not_take_forever():
 def test_long_names_become_short():
     long = "sum12." * 30 + "v1"
     ir = FUNCTION.format(f"  %{long} = add i64 %rcx, 1\n  br label %{long}.b\n{long}.b:\n  %out = mul i64 %{long}, %{long}")
-    out = read.short(ir)
+    out = passes.short(ir)
     assert not re.search(r"[\w.]{100}", out) and out.count("= add") == 1
     plugin.optimize(out, outline=False)
 
@@ -512,7 +512,7 @@ def test_address_that_llvm_puts_another_in_place_of():
   store i64 2, ptr %two, align 1
   %out = add i64 %rsp, 0"""
     ir = "@ram = external global [0 x i8]\ndeclare i64 @at_entry.i64(i64)\ndeclare void @other()\n" + FUNCTION.format(body)
-    watch = locals.watched(ir, "sub_1000", read.RSP)
+    watch = locals.watched(ir, "sub_1000", passes.RSP)
     assert set(watch) == {"%one", "%two"}
     out = plugin.optimize(locals.known(ir, "sub_1000", {}, (), watch), outline=False)
     assert "%two = " not in out and out.count("call void @same_address(") == 2
@@ -524,7 +524,7 @@ def test_address_that_llvm_puts_another_in_place_of():
 
 def test_checks_of_addresses_in_two_blocks():
     """LLVM made one of the two, which then said nothing of either address."""
-    body = f"""  %rsp = call i64 {read.RSP}
+    body = f"""  %rsp = call i64 {passes.RSP}
   %c = icmp eq i64 %rcx, 0
   br i1 %c, label %one, label %two
 one:
@@ -540,7 +540,7 @@ two:
 three:
   %out = call i64 (...) @other(i64 %rdx)"""
     ir, facts = "@ram = external global [0 x i8]\ndeclare i64 @other(...)\n" + FUNCTION.format(body), {"%p": -40, "%q": -64}
-    out, _ = locals.to_frame(plugin.optimize(locals.known(ir, "sub_1000", facts), outline=False), "sub_1000", read.RSP)
+    out, _ = locals.to_frame(plugin.optimize(locals.known(ir, "sub_1000", facts), outline=False), "sub_1000", passes.RSP)
     assert locals.verdicts(plugin.optimize(out, outline=False), "sub_1000", facts)[1] == {"%q": -56}
 
 
