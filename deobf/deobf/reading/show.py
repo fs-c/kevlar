@@ -453,7 +453,7 @@ class Printer:
     def field(self, base, terms, constant, size):
         """(text, Field) if an address is in a structure: `driver->DriverName`, `string.Length`."""
         if base in self.locals:
-            found = not terms and self.locals[base] and structures.find(self.structs, self.locals[base], constant, size)
+            found = self.locals[base] and self.indexed(structures.find(self.structs, self.locals[base], constant, size), terms)
             return (f"{self.local_names[base]}.{found[0]}", found[1]) if found else None
         if base == "@ram" and not terms and constant % 2**64 >> 12 == SHARED >> 12:
             found = structures.find(self.structs, "KUSER_SHARED_DATA", constant % 4096, size)
@@ -473,12 +473,21 @@ class Printer:
                 return f"{self.text(owner, ATOM)}[{number}].{found[0]}", found[1]
             text = re.sub(r"^MajorFunction\[(\d+)\]", lambda m: f"MajorFunction[{MAJOR.get(int(m[1]), m[1])}]", found[0])
             return f"{self.text(owner, ATOM)}->{text}", found[1]
-        found = structures.find(self.structs, self.pointee(owner), constant, size)
-        if found and found[1].count and re.fullmatch(r"\w+\[\d+\]", found[0]) and all(f % found[1].size == 0 for f in rest.values()):
-            index = int(found[0].split("[")[1][:-1])
-            text = self.sum({t: f // found[1].size for t, f in rest.items()}, index).text
-            return f"{self.text(owner, ATOM)}->{found[1].name}[{text}]", found[1]
-        return None
+        found = self.indexed(structures.find(self.structs, self.pointee(owner), constant, size), rest)
+        return (f"{self.text(owner, ATOM)}->{found[0]}", found[1]) if found else None
+
+    def indexed(self, found, terms):
+        """What structures.find() gave, with the terms of an address as the index of an array, or None if it is none that they fit."""
+        if not found or not terms:
+            return found
+        if not found[1].count or not re.fullmatch(r"\w+\[\d+\]", found[0]) or any(f % found[1].size for f in terms.values()):
+            return None
+        index = int(found[0].split("[")[1][:-1])
+        return f"{found[1].name}[{self.sum({t: f // found[1].size for t, f in terms.items()}, index).text}]", found[1]
+
+    def inside(self, base, index):
+        """The address of a byte of a local."""
+        return f"&((u8 *)&{self.local_names[base]})[{index}]" if self.locals[base] else f"&{self.local_names[base]}[{index}]"
 
     # What becomes a variable
 
@@ -947,7 +956,7 @@ class Printer:
                 return at(("&" if self.locals[base] else "") + self.local_names[base])
             if found := self.field(base, terms, constant, None):
                 return at("&" + found[0])
-            return at(f"&{self.local_names[base]}[{self.sum(terms, constant).text}]")
+            return at(self.inside(base, self.sum(terms, constant).text))
         if base == "@arguments" and (found := self.of_caller(terms, constant, 8)):
             return at("&" + found)
         if base != "@ram":
@@ -1272,7 +1281,7 @@ class Printer:
             if key in written:
                 if written[key]:
                     base, at, size, text = written[key]
-                    out.append(f"{'llvm_' * self.strict}memcpy({self.local_names[base] if not at else f'&{self.local_names[base]}[{self.constant(str(at))}]'}, {text}, {self.constant(str(size), 'i32')});")
+                    out.append(f"{'llvm_' * self.strict}memcpy({'&' * bool(self.locals[base]) + self.local_names[base] if not at else self.inside(base, self.constant(str(at)))}, {text}, {self.constant(str(size), 'i32')});")
                 continue
             copied_now = self.copy(key)
             if copied and copied_now:

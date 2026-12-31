@@ -101,3 +101,21 @@ no: xor eax, eax
  add rsp, 0x28
  ret""", slot="kernel32.dll!GetModuleHandleW")
     assert "GetModuleHandleW(NULL)" in text and "->e_magic" in text and "->FileHeader.TimeDateStamp" in text, text
+
+
+def test_an_index_into_what_a_function_filled_in(program):
+    """LeadByte starts at 6 of a CPINFO. What is no element of an array is a byte of the whole."""
+    text = shown(program, """push rbx
+ sub rsp, 0x40
+ mov ebx, edx
+ and ebx, 1
+ lea rdx, [rsp + 0x20]
+ call [rip + slot]
+ test eax, eax
+ je no
+ movzx eax, byte ptr [rsp + 2*rbx + 0x27]
+ add eax, [rsp + 4*rbx + 0x22]
+no: add rsp, 0x40
+ pop rbx
+ ret""", slot="kernel32.dll!GetCPInfo")
+    assert re.search(r"cPInfo\.LeadByte\[\(?\w+[^][]*\+ 1\]", text) and re.search(r"\*\(u32 \*\)&\(\(u8 \*\)&cPInfo\)\[[^]]*\+ 2\]", text), text
