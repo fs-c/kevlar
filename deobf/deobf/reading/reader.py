@@ -635,7 +635,7 @@ class Reader(lift.Function):
         if self.looking or status != "partial":
             super().compare_targets(target, targets, site, status)
             return
-        self.declare(f"declare void @{MORE}(i64) nounwind willreturn memory(inaccessiblemem: write)")
+        self.declare(f"declare void @{MORE}(i64) nomerge nounwind willreturn memory(inaccessiblemem: write)")
         self.emit(f"call void @{MORE}(i64 {site})")
         if len(targets) == 1:
             self.emit(f"br label %b_{targets[0]:x}")

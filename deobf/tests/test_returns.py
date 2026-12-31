@@ -97,6 +97,16 @@ def test_read_goes_on_where_a_jump_is_known_to_go(program):
     assert "@jump_unresolved(" in read.read(p.image, jumps, f, {}, looking=True)[1]
 
 
+def test_each_jump_that_may_go_elsewhere_is_named(program):
+    """LLVM made one call of what the text says at two jumps to the same place, with a number that depended on the way there: that ended `read`."""
+    p = program(function("f", "test ecx, ecx\n je other\none: jmp r8\nother: jmp r9\nthere: mov eax, 77\n ret"))
+    f, sites = p.symbols["f"], [p.symbols["one"], p.symbols["other"]]
+    file = feedback.add(p.image, p.file("f"), {site: [p.symbols["there"]] for site in sites}, basis=dict.fromkeys(sites, "ran"))[0]
+    found = read.written(p.image, file, f)
+    assert found.why == f"2 jumps can go elsewhere, too, and that code is missing ({', '.join(map(hex, sites))})"
+    assert all(f"goes_elsewhere_too({site:#x});" in found.text for site in sites)
+
+
 def test_nothing_is_proved_past_a_jump_that_is_not_known(program):
     nothing_proved(program(function("f", "test ecx, ecx\n je .Lend\nsite: jmp rdx\n.Lend: ret")), "f", "site")
 
