@@ -2,7 +2,7 @@
 
 Usage: python -m deobf go [--run DIR]... [--budget 10m] [--out DIR] [--names FILE]... [--jobs N] PROGRAM PLACE...
 
-The steps are resolve, points with likely, and feedback --read, by turns (turns.py), and then read, check-read, and check-jumps against the runs.
+The steps are resolve, feedback --vary, points with likely, and feedback --read, by turns (turns.py), and then read, check-read, and check-jumps against the runs.
 Each has a limit of processor time, so that one that is slow leaves time for the others, and all end with what they have when the budget is used up.
 What there is of each function is in a directory (folder.py), from which the same command goes on.
 """
@@ -27,7 +27,7 @@ from ..reading import feedback
 from ..reading import read as reading
 from ..reading.pieces import fetch
 from ..resolving import analysis, points, resolve
-from ..running import check_lift
+from ..running import check_lift, vary
 from . import folder, likely, status, survey, turns
 
 BUDGET = 600  # seconds
@@ -39,6 +39,8 @@ FETCHING = 0.3  # of the time that is left for a text, for the pieces that it ne
 TRYING = 0.4  # of what is left then, for what it searches
 LAST = 30  # seconds for a text of what there is, after the budget or a signal
 SEARCHES = 15, 120, 960  # seconds for the searches of a round of feedback, by how often in a row it found nothing and had no time for some; then without a limit
+RUNNING = 0.25  # of the time of the step that varies what a function reads, for the runs; the rest is for following where they went
+KEPT = 200  # runs that the next turn of that step goes on from
 PATIENCE = 20  # seconds for what a callee keeps: hardly any that took longer mattered
 
 HELP = f"""\
@@ -99,6 +101,7 @@ class Function:
         self.path = work.folder.path / f"{rva:#x}.json"
         self.earlier = (folder.summary_of(work.folder.path) or {"functions": {}})["functions"].get(f"{rva:#x}")  # what the call before this one found
         self.failed, self.cut = {}, None  # failed: {step: the exception}; cut: why the steps ended before they found nothing more
+        self.seen, self.kept, self.turns = ({}, {}), [], 0  # where runs from made-up values went, how those began that came to something new, and how often there were some
         self.pieces, self.all_pieces = (), False  # what the function calls of the protector, as files of jumps, and whether there was time for all
         self.written, self.of = None, None  # what read gave, and the file that it is of
         self.checked, self.compared = None, {}  # what the checks gave; compared: {run: that}
@@ -138,7 +141,9 @@ class Function:
         with stopping.within(budget):
             with stopping.within(budget and budget * SEARCHING):
                 # points before feedback, which reads: of a large function, that takes very long with all the conditions that decide nothing.
-                steps = {"resolve": functools.partial(self.turn, "resolve", self.resolve), "points": functools.partial(self.turn, "points", self.points), "feedback": self.feedback}
+                steps = {"resolve": functools.partial(self.turn, "resolve", self.resolve), "vary": functools.partial(self.turn, "vary", self.vary), "points": functools.partial(self.turn, "points", self.points), "feedback": self.feedback}
+                if self.best.file:  # resolve goes on for long where an earlier command left it, and finds little for that
+                    steps = {"vary": steps.pop("vary"), **steps}
                 self.failed |= turns.take(self.best, steps, self.did)
                 self.cut = stopping.why() if stopping.asked() else None
             if self.best.file:
@@ -205,13 +210,27 @@ class Function:
                 return "", found.resolver.why_stopped()
         elif not any(file.not_looked_at()) and "resolve" not in file.stopped:
             return None
-        if runs:  # where they went is there at once, and what comes after a jump that takes the solver long would not be looked at in time
-            went = feedback.go_on(image, file, self.rva, runs=runs, rounds=0, save=best.take, **share)
+        if runs or self.kept:  # where they went is there at once, and what comes after a jump that takes the solver long would not be looked at in time
+            went = feedback.go_on(image, file, self.rva, runs=runs, varied=[self.seen], rounds=0, save=best.take, **share)
             best.take(went.file)
             return "", went.stopped
         found = resolve.resolve(image, start=file, **share)
         best.take(found.file)
         return "", found.resolver.why_stopped()
+
+    def vary(self, best, share):
+        """Before points: what hides behind an open jump shows at once, and through as many as there are."""
+        if best.file is None or not open_jumps(best.file, self.rva):
+            return None
+        self.turns += 1
+        found = vary.vary(self.work.image, best.file, self.rva, share["stop_after"] * RUNNING, self.work.jobs, self.turns, self.kept)
+        self.kept = [*self.kept, *found.kept][-KEPT:]
+        for into, seen in zip(self.seen, found.seen):
+            for site, went in seen.items():
+                into.setdefault(site, type(went)()).update(went)
+        went = feedback.go_on(self.work.image, best.file, self.rva, runs=[run.seen for run in self.work.runs], varied=[self.seen], rounds=0, save=best.take, **share)
+        best.take(went.file)
+        return f"{found.runs} runs from made-up values", went.stopped
 
     def feedback(self, best, again):
         """Not by turn(): only the end of all steps ends a round that began. The others had their turns before, and have them again after it."""
@@ -220,7 +239,7 @@ class Function:
         _, share = self.share(again)
         patience = SEARCHES[again] * self.work.jobs if again < len(SEARCHES) else None  # what they had no time for ends the round as stopped, so that it has another turn
         with progress.doing(f"feedback of {self.rva:#x}"):
-            went = feedback.go_on(self.work.image, best.file, self.rva, read=True, names=self.work.names, runs=[run.seen for run in self.work.runs], save=best.take,
+            went = feedback.go_on(self.work.image, best.file, self.rva, read=True, names=self.work.names, runs=[run.seen for run in self.work.runs], varied=[self.seen], save=best.take,
                                   through=True, patience=patience, stop_each_after=share["stop_after"], **share)
         best.take(went.file)
         return "", went.stopped

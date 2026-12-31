@@ -17,15 +17,16 @@ from test_imports import SLOTS
 from test_obfuscated import SIMPLE
 from test_steps import HIDDEN_CALL
 from test_stopping import signalled
+from test_vary import DATA, LAYERS
 
 from deobf import __main__ as entry
 from deobf.base import cli, plugin, stopping, store, workers
 from deobf.checking import check_read
 from deobf.program.jumps import JumpsFile
 from deobf.reading import feedback, read
-from deobf.resolving import points, resolve
-from deobf.running import trace
-from deobf.steps import folder, go, likely, status
+from deobf.resolving import points, resolve, resolver
+from deobf.running import trace, vary
+from deobf.steps import folder, go, likely, status, turns
 
 OPEN, CLOSED = READ.removeprefix("f:\n "), "test ecx, ecx\n je 1f\n mov eax, 1\n ret\n1: mov eax, 2\n ret"
 HASHED = "mov rax, 0x9E3779B97F4A7C15\n imul rcx, rax\n mov rax, 0x123456789ABCDEF\n cmp rcx, rax\n je 1f\n mov eax, 1\n ret\n1: mov eax, 2\n ret"
@@ -111,6 +112,26 @@ def test_runs_are_followed_first(program, capsys):
     goes(p, "--run", p.directory / "run")
     first = next(line for line in capsys.readouterr().out.splitlines() if line.startswith(hex(p.symbols["f"])))
     assert first == f"{p.symbols['f']:#x} resolve: 2 blocks, 1 jumps open (10:00 left)"
+
+
+def test_what_hides_behind_an_open_jump_is_found_without_a_recording(program, monkeypatch, capsys):
+    """By runs from made-up values, through as many layers as there are."""
+    monkeypatch.setattr(resolver, "PATIENT_TIMEOUT", 50)
+    monkeypatch.setattr(resolver, "LAST_TIMEOUT", 50)
+    p = program(function("f", LAYERS) + DATA)
+    _, found, out = goes(p)
+    there, said = JumpsFile.load(out / f"{p.symbols['f']:#x}.json"), capsys.readouterr().out
+    assert p.symbols["third"] in there.blocks and there.varied == {p.symbols["one"]: sorted([p.symbols["first"], p.symbols["second"]])}
+    assert "runs from made-up values; 7 blocks" in said and found[hex(p.symbols["f"])]["rests_on"]["varied"] == 1
+
+
+def test_a_call_that_goes_on_begins_with_what_finds_the_most(program, monkeypatch):
+    """resolve took nearly half of the budget for a file of some hundred blocks, before runs from made-up values found most of what there was."""
+    p, real, orders = program(function("f", OPEN)), turns.take, []
+    monkeypatch.setattr(turns, "take", lambda best, steps, tell: orders.append([*steps]) or real(best, steps, tell))
+    for _ in range(2):
+        goes(p)
+    assert orders == [["resolve", "vary", "points", "feedback"], ["vary", "resolve", "points", "feedback"]]
 
 
 def test_a_return_that_is_open_counts(program, capsys):
@@ -287,6 +308,7 @@ def test_a_round_of_feedback_is_gone_through(program, monkeypatch, clock, ends):
         return real(*arguments, looking=looking, **options)
 
     monkeypatch.setattr(read, "read", slow)
+    monkeypatch.setattr(vary, "vary", lambda *arguments: vary.Found(({}, {}), 0, [], True))  # which would find it before
     _, found, out = goes(p)
     f, there = found[hex(p.symbols["f"])], JumpsFile.load(out / f"{p.symbols['f']:#x}.json")
     assert (p.symbols["back"] in there.blocks) != ends and "the budget is used up" in " ".join(f["why"]) and (out / f["text"]).exists()

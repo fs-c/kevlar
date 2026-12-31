@@ -269,10 +269,11 @@ made to meet comparisons in the function (`wishes`). What `read` gets wrong show
 `go` calls the functions that the commands are made of, and looks at the results that they return, never at what they
 print. The loop is in `turns.py`, and knows nothing of functions or files, so its tests take no time:
 
-- `resolve`, `points` and `feedback --read` take turns, each going on from the best file so far. `points` comes before
-  `feedback`, which reads the whole function, and so takes long with all that is behind conditions that never hold.
-  For the same reason, `feedback` is left out while no jump is open. `likely` is a part of `points` here, which would
-  presume again what `likely` took back.
+- `resolve`, `feedback --vary`, `points` and `feedback --read` take turns, each going on from the best file so far.
+  `--vary` has other random numbers each time, and comes first if there is a file from an earlier call. `points` comes
+  before `feedback --read`, which reads the whole function, and so takes long with all that is behind conditions that
+  never hold. For the same reason, it is left out while no jump is open, as `--vary` is. `likely` is a part of `points`
+  here, which would presume again what `likely` took back.
 - With runs, `resolve` is what `feedback --rounds 0 --ran` does: it follows the code to where the runs went, and only
   then looks for facts, and for where else jumps can go. Otherwise it would spend its time on the first jumps that are
   hard, and not come to the code behind them.
