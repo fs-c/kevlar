@@ -52,6 +52,28 @@ def keeps(name, number):
     return known is None or number >= len(known.parameters) or known.parameters[number].kept
 
 
+def fails(name):
+    """How the result of a function says that it failed, and did not fill in what it is to: "negative" (NTSTATUS),
+    "" if it always fills it in, or None if that is not known."""
+    returns = KNOWN[name].returns
+    return {"NTSTATUS": "negative", "VOID": ""}.get(returns) if name not in ALWAYS else ""
+
+
+def only_out(name, number):
+    """Whether an argument points to something of a known size that the function only fills in (_Out_), before it returns."""
+    known = KNOWN.get(name)
+    return bool(known) and number < len(known.parameters) and known.parameters[number].out and not known.parameters[number].kept and (name, number) in BEHIND
+
+
+def fills(name, number, result, anyway=False):
+    """Whether a function that returned this, or anything, has written what an argument points to, as read takes it to have."""
+    if not only_out(name, number):
+        return False
+    failed, low = fails(name), result % 2**32
+    return anyway or failed == "" or failed is not None and not low >> 31
+
+
+ALWAYS = {"RtlPcToFileHeader"}  # it gives 0 where there is none
 GIVES_BACK = "memcpy", "memmove", "memset", "wcsncat", "wcsstr", "_wcslwr"  # those that return an address in what they get
 
 

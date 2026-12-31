@@ -13,7 +13,7 @@ from deobf.base import cli
 from deobf.checking import check_read
 from deobf.program import prototypes, recorded, structs
 from deobf.reading import feedback, junk, locals, passes, pieces, read, show
-from deobf.resolving import analysis
+from deobf.resolving import analysis, resolve
 from deobf.running import trace
 
 
@@ -814,3 +814,31 @@ def test_what_stops_at_the_least_and_the_most_is_printed(program):  # LLVM's nam
     ends, bad = checked(p, "f")
     shown = p.shown("f")
     assert not bad and ends["same"] > 10 and "max(" in shown and "min(" in shown, shown
+
+
+def test_what_a_function_only_fills_in_is_not_compared(program):
+    """What was in a local before ZwOpenKey opens a key into it does not reach that, and read leaves it out: as it succeeds, it writes there."""
+    p = program(function("f", """sub rsp, 0x38
+ mov qword ptr [rsp + 0x20], 77
+ mov r8, rdx
+ mov edx, 1
+ lea rcx, [rsp + 0x20]
+ call [rip + slot]
+ test eax, eax
+ js bad
+ mov rcx, [rsp + 0x20]
+ call [rip + other]
+bad: add rsp, 0x38
+ ret""") + "\n.data\n.p2align 3\nslot: .quad 0\nother: .quad 0\n")
+    names = {p.symbols["slot"]: "ZwOpenKey", p.symbols["other"]: "ZwClose"}
+    file, f = resolve.resolve(p.image, [p.symbols["f"]]).file, p.symbols["f"]
+    text = read.written(p.image, file, f, names=names).text
+    assert "77" not in text and "0x4d" not in text, text
+    found = check_read.check(p.image, file, f, names=names)
+    assert not found.ends["differ"] and found.ends["same"], found.bad[:2]
+
+
+@pytest.mark.parametrize("name, number, results", [("ZwOpenKey", 0, [0, 1]), ("KeInitializeEvent", 0, [0, 1, 0xC0000005]), ("ZwReadFile", 4, []), ("ZwClose", 0, []), ("Unknown", 0, [])])
+def test_functions_fill_in_what_they_say_they_did(name, number, results):
+    """Not ZwReadFile, which may do so later: what it gets for that may be kept."""
+    assert [result for result in (0, 1, 0xC0000005) if prototypes.fills(name, number, result)] == results

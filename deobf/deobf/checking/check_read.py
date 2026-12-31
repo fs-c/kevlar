@@ -283,12 +283,15 @@ def together(want, got, entry):
                 continue
             (start, end), place, size = frame.gives(real), real - frame.rsp, prototypes.BEHIND.get((name, n))
             if want.left_by is None:  # of a large piece, read knows what it takes and changes
-                out += in_local(want, got, real, at, range(start - place, end - place), f"argument {n + 1} of call {number}, {name}")
+                unread = size if prototypes.only_out(name, n) else 0  # what was there does not matter to one that only fills it in
+                for behind in (range(start - place, 0), range(unread, end - place)):
+                    out += in_local(want, got, real, at, behind, f"argument {n + 1} of call {number}, {name}") if behind else []
                 if not size:
                     frame.watch(n + 1, real, end)
             most = min(end - place, size or rng.choice((0x20, 0x80, FILLED)))  # what is far behind may be another variable, which a run does not go on without
-            if rng.random() < want.world.writes:
-                write(rng, (want, real), (got, at), most)
+            result = 0 if want.world.replay else want.world.result(number)  # what a recording gives comes later, and one that failed may write, too
+            if (fills := most > 0 and prototypes.fills(name, n, result, bool(want.world.replay))) or rng.random() < want.world.writes:
+                write(rng, (want, real), (got, at), min(end - place, size) if fills else most, 1 if fills else 0.5)
             gets.add((start, end))
             if prototypes.keeps(name, n) and most > 0:
                 kept[start, end] = real, at, most, f"{number}, {name}"
@@ -303,10 +306,10 @@ def together(want, got, entry):
     return out
 
 
-def write(rng, first, second, size):
-    """Writes the same made-up values to both, each (the run, the address), as a callee does."""
+def write(rng, first, second, size, share=0.5):
+    """Writes the same made-up values to both, each (the run, the address), as a callee does, in a share of the places."""
     for behind in range(0, size, 8):
-        if rng.random() < 0.5:
+        if rng.random() < share:
             data = (trace.pointer(rng) if rng.random() < 0.3 else trace.number(rng)).to_bytes(8, "little")[: size - behind]
             for run, to in first, second:
                 put(run, dict(enumerate(data, to + behind)))

@@ -229,7 +229,7 @@ known. So they are repeated until nothing changes. `passes.settle` and `passes.f
 
 The heading of the output lists what was presumed in this function. It does not say what holds for each function:
 
-- A kernel function whose parameter is `_Out_` in `kernel.h` writes that if it succeeds.
+- A kernel function whose parameter is `_Out_` in `kernel.h` does not read what is there, and writes it if it succeeds.
 - What a function returns is no result if on some way it is only what the register was left with.
 - What the function did not write of an argument on the stack is 0, as above a number of 32 bits.
 - A jump that is still open, with the stack pointer as at the entry, to a function or through a pointer, is a tail
