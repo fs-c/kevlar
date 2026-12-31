@@ -11,6 +11,7 @@
 #include "engine/engine_internal.h"
 #include "engine/record_format.h"
 #include "engine/threading.h"
+#include "user/library.h"
 #include "user/process.h"
 
 #include <algorithm>
@@ -150,6 +151,13 @@ bool AlwaysGoesOn(const uint8_t* Bytes, size_t Size) {
     }
 }
 
+// Where a thread goes that leaves: "module!function" where one starts there.
+std::string WhereTo(uint64_t Address) {
+    if (auto Function = User::FindFunction(Address)) return Function->Module + "!" + Function->Name;
+    auto Export = UnicornEmu::ExportNear(Address, 0);
+    return Export.empty() ? UnicornEmu::DescribeAddress(Address) : Export;
+}
+
 void OnCode(uc_engine* Uc, uint64_t Address, uint32_t Size, void* User) {
     auto S = (State*)User;
     if (!S->File || UnicornEmu::IsRepeated(Address, S->Last)) return;
@@ -160,7 +168,7 @@ void OnCode(uc_engine* Uc, uint64_t Address, uint32_t Size, void* User) {
         return;
     }
     if (!IsInside(S, Address)) {
-        if (!S->Outside) Snapshot(Uc, S, 1, Address, UnicornEmu::DescribeAddress(Address));
+        if (!S->Outside) Snapshot(Uc, S, 1, Address, WhereTo(Address));
         S->Outside = true;
         return;
     }

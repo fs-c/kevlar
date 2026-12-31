@@ -19,6 +19,7 @@ import sys
 from pathlib import Path
 
 from ..base import cli
+from .image import ANY
 
 PREFIXES = {*range(0x40, 0x50), 0x66, 0x67, 0xF2, 0xF3, 0x2E, 0x36, 0x3E, 0x26, 0x64, 0x65}
 STATE = 1 + 8 + 16 * 8 + 8 + 16 * 16  # kind, rip, registers, rflags, xmm
@@ -27,6 +28,8 @@ START, LEAVES, BACK = 0, 1, 2  # kinds of a state
 MAGIC = b"KVRECORD"
 HEADER = struct.Struct("<8s4I4Q32s128s")
 VERSION, ONLY_JUMPS = 1, 1
+OUTSIDE = "outside the driver: "  # and where that is
+FUNCTION = re.compile(rf"{OUTSIDE}((?:[^!+]+!)?[A-Za-z_?@$][\w?@$]*)")
 KERNEL = 1 << 47  # addresses from here on are the same in all processes
 SAMPLE = 1000  # instructions of a recording to compare with those of a file
 MAPPED = re.compile(r"Mapped 'DriverImage' at (0x[0-9a-fA-F]+) \(size (0x[0-9a-fA-F]+)\)")
@@ -41,7 +44,7 @@ State.__doc__ = """What a thread had at a place. memory: {address: byte}, of wha
 
 
 def records(data, accesses=False):
-    """("C", address, bytes), ("I", address) or ("S", kind, rip, registers) of a file, in order, and, if accesses are
+    """("C", address, bytes), ("I", address) or ("S", kind, rip, registers, name) of a file, in order, and, if accesses are
     asked for, ("R" or "W", address, size, value). One that ends in the middle of a record is of a run that was stopped there."""
     at = struct.unpack_from("<I", data, 12)[0] if data[:8] == MAGIC else 0
     try:
@@ -60,8 +63,9 @@ def records(data, accesses=False):
                 yield "C", address, data[at + 9 : at + 9 + size]
                 at += 9 + size
             elif kind == b"S":
-                yield "S", *struct.unpack_from("<BQ", data, at), struct.unpack_from("<16Q", data, at + 9)
-                at += STATE + 2 + struct.unpack_from("<H", data, at + STATE)[0]
+                size = struct.unpack_from("<H", data, at + STATE)[0]
+                yield "S", *struct.unpack_from("<BQ", data, at), struct.unpack_from("<16Q", data, at + 9), data[at + STATE + 2 : at + STATE + 2 + size].decode(errors="replace")
+                at += STATE + 2 + size
             else:
                 raise ValueError(f"no record of KEVLAR at {at - 1:#x}")
     except struct.error:
@@ -222,7 +226,7 @@ def read(recording):
                 after_calls[address + known[1]] = address - base
         elif record[1] == 1 and before is not None:  # it leaves the driver
             if code.get(before, (None,))[0] in ("jump", "computed call"):
-                found["jump"][before - base][f"outside the driver: {record[2]:#x}"] += 1
+                found["jump"][before - base][f"{OUTSIDE}{record[4] or hex(record[2])}"] += 1
                 left = before
             before = None
         elif record[1] == 2:
@@ -241,6 +245,16 @@ def merged(recordings):
             for site, seen in found.items():
                 into[site].update(seen)
     return out
+
+
+def functions(runs):
+    """{site: the function outside of the image that a jump or call went to each time, as KEVLAR names it, or ANY for several}, but
+    for those that went to none with a name. runs: the targets that read() has of each."""
+    found = collections.defaultdict(set)
+    for targets in runs:
+        for site, went in targets.items():
+            found[site] |= {match[1] if isinstance(to, str) and (match := FUNCTION.fullmatch(to)) else None for to in went}
+    return {site: next(iter(names)) if len(names) == 1 else ANY for site, names in found.items() if names != {None}}
 
 
 def states(recordings, to):

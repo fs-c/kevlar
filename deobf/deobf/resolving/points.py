@@ -592,6 +592,7 @@ def examine_target(resolver, leader, path, options):
 def carry(old, new):
     """Takes what points presumed, and feedback showed, over from a file into a newer one of the same code, for the blocks that this has."""
     new.presumed |= {leader: how for leader, how in old.presumed.items() if leader in new.blocks and leader not in old.by_resolve}
+    new.ran_to = dict(old.ran_to)
     new.shown, new.called_in = dict(old.shown), {leader: rvas for leader, rvas in old.called_in.items() if leader in new.tailcalls}
 
 

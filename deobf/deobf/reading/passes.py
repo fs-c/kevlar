@@ -177,17 +177,20 @@ def made(reader, names):
     ir, presumed, doubts = read()
     of = {}  # the caches that this was made with
     for number in range(PASSES):  # again, now that it is known what the computed calls call, and so take
-        reader.takes_as_filled(cached.found(ir, f"sub_{reader.entry:x}", reader.image, reader.jumps.gives))
+        reader.caches = {**reader.caches, **cached.found(ir, f"sub_{reader.entry:x}", reader.image, reader.jumps.gives)}
         known = {**reader.pointers, **pointers(reader.image, ir, reader.jumps.lookups, reader.caches)}, {**reader.tails, **left_to(reader.image, ir, reader.caches)}, {**reader.constant, **constant_calls(reader.image, ir, reader.jumps.gives)}, reader.endless | loops_without_end(ir, reader.entry), {**reader.caches}
         if known == (reader.pointers, reader.tails, reader.constant, reader.endless, of):
-            break
+            if reader.goes_by_runs or not any(reader.ran_to(int(site)) for _, site, *_ in (e.args for e in calls_of(ir, "call_pointer")) if site.isdecimal()):
+                break
+            reader.goes_by_runs = True  # not before: what a call with a name goes through is not in the IR any more
         reader.pointers, reader.tails, reader.constant, reader.endless, of = known
+        reader.name_caches()
         with progress.doing(f"with what is known of its calls, for the {number + 2}. time"):
             ir, presumed, doubts = read()
     ir = re.sub(rf"^.*@{AGAIN}\(.*\n", "", ir, flags=re.M)
     return {"ir": ir, "presumed": presumed, "untried": len(searched.UNTRIED), "names": dict(names.asked), "thunks": reader.names.thunks, "given up": sorted(reader.summaries.given_up),
             "unsettled": not doubts.settled, "strays": len(doubts.open), "beside": doubts.beside,
-            **{what: getattr(reader, what) for what in ("pointers", "tails", "constant", "returns", "sampled", "failed", "caches")}}
+            **{what: getattr(reader, what) for what in ("pointers", "tails", "constant", "returns", "sampled", "failed", "caches", "by_run")}}
 
 
 def pointers(image, ir, gives=(), caches=()):

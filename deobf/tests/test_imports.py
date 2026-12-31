@@ -9,13 +9,14 @@ from pathlib import Path
 
 import pytest
 from support import function
+from test_feedback import recording
 
 from deobf.base import cli
 from deobf.checking import check_jumps, check_read
 from deobf.lifting import origins
 from deobf.program.image import Image
 from deobf.program.jumps import JumpsFile
-from deobf.reading import feedback, read
+from deobf.reading import feedback, notes, read
 from deobf.resolving import resolve, resolver, summaries
 
 UNPACK = Path(__file__).resolve().parents[1] / "unpack.py"
@@ -360,7 +361,7 @@ def kept_in(slot, label, number, decode=f"sub rax, r8\n rol rax, 54\n xor rax, r
 {label}kept: {decode}
 {label}done: mov ecx, ebx
  mov edx, {number}
- call rax
+{label}call: call rax
  add ebx, eax
 """
 
@@ -411,3 +412,33 @@ def test_a_lookup_that_is_called_like_a_chunk(program):
         text = read.written(p.image, file, f, names={find: "find"}).text
         assert "+ 3;" in text and "jump_unresolved" not in text, text
         assert not check_read.check(p.image, file, f, names={find: "find"}).ends["differ"]
+
+
+def test_a_kept_import_is_named_by_where_a_run_went(program):
+    """Also where that did not run: it is the same one."""
+    p = keeps(program)
+    f, g, h = (p.symbols[label] for label in "fgh")
+    file = resolve.resolve(p.image, [f], gives={p.symbols["find"]: "?"}).file
+    file.takes_runs([{p.symbols["firstcall"]: {"outside the driver: kernel32.dll!Sleep": 3}, p.symbols["secondcall"]: {"outside the driver: 0x7ff012345678": 1}}])
+    text = read.written(p.image, file, f).text
+    assert re.findall(r"= (\w+)\(", text) == ["Sleep", f"import_{h:x}", "Sleep"], text
+    assert "assume[callee-ran]" not in text  # what is assumed is that the global is filled
+    assert not check_read.check(p.image, file, f).ends["differ"]
+
+
+def test_a_call_is_named_by_where_runs_went(program, tmp_path):
+    """Of what the callee is, the code says nothing. KEVLAR writes the name of a function outside that a thread leaves to."""
+    p = program(function("f", "sub rsp, 0x28\nsite: call [rcx]\nback: add eax, 1\n add rsp, 0x28\n ret"))
+    f, site = p.symbols["f"], p.symbols["site"]
+    p.resolve("f")
+    path, out = tmp_path / "f.json", tmp_path / "out.json"
+    written = lambda file: read.written(p.image, file, f).text
+    assert "(*" in written(JumpsFile.load(path))
+    for number, (name, known) in enumerate([("kernel32.dll!Sleep", "kernel32.dll!Sleep"), ("kernel32.dll!Sleep", "kernel32.dll!Sleep"), ("ntdll.dll!NtClose", "?")]):
+        recording(p, tmp_path / f"run{number}", ["f", (name, "back")], enters=["site"])
+        feedback.main(["--rounds", "0", "--ran", str(tmp_path / f"run{number}"), "-o", str(out), str(p.path), str(path), hex(f)])
+        file, path = JumpsFile.load(out, p.image), out
+        assert file.ran_to == {site: known}
+        text = written(file)
+        assert ("Sleep(" in text and f"{notes.MARK} assume[callee-ran]" in text.replace("    //", "//")) == (known != "?") and ("(*" in text) == (known == "?"), text
+        assert not check_read.check(p.image, file, f).ends["differ"]

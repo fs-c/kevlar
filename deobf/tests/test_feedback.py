@@ -205,15 +205,15 @@ def test_an_open_jump_that_nothing_leads_to_is_told(program, capsys):
 
 def recording(p, run, steps, enters=(), base=0xFFFFF80100000000, process=4, thread=4, sha256=None, flags=0, header=True):
     """Writes what KEVLAR records of a thread that runs the code at each step, a label, up to a jump or
-    ret, or one of the calls that it enters, and comes back from the kernel at a step ("kernel", label)."""
+    ret, or one of the calls that it enters, and comes back from the kernel at a step ("kernel", label), or (the name of a function there, label)."""
     sha256 = bytes.fromhex(sha256) if sha256 else hashlib.sha256(Path(p.path).read_bytes()).digest()
     size = len(p.image.data) + 0xFFF & ~0xFFF
     out = recorded.HEADER.pack(recorded.MAGIC, 1, recorded.HEADER.size, flags, 0, thread, process, base, size, sha256, b"t.sys") if header else b""
-    state = lambda kind, rip: b"S" + struct.pack("<BQ", kind, rip) + bytes(16 * 8 + 8 + 16 * 16) + struct.pack("<H", 3) + b"ntk"
+    state = lambda kind, rip, name="": b"S" + struct.pack("<BQ", kind, rip) + bytes(16 * 8 + 8 + 16 * 16) + struct.pack("<H", len(name)) + name.encode()
     out += state(0, base + p.symbols[steps[0]])
     for step in steps:
         if isinstance(step, tuple):
-            out += state(1, 0xFFFFF80000001000) + b"R" + struct.pack("<QBQ", 0x1234, 8, 5) + state(2, base + p.symbols[step[1]])
+            out += state(1, 0xFFFFF80000001000, step[0] if "!" in step[0] else "ntoskrnl.exe+0x1000") + b"R" + struct.pack("<QBQ", 0x1234, 8, 5) + state(2, base + p.symbols[step[1]])
             step = step[1]
         rva = p.symbols[step]
         while True:

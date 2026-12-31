@@ -112,7 +112,11 @@ class Function:
         except ValueError as error:
             self.say("", f"starts anew, as {error}")
             return None
+        known = file.text()
         file.gives.update(self.work.gives)
+        file.takes_runs([run.seen[0] for run in self.work.runs])
+        if file.text() != known:  # which is no reason for the steps to write another one
+            file.save(self.path)
         return file
 
     def keep(self, file):

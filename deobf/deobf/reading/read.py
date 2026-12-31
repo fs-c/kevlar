@@ -55,6 +55,7 @@ def read(image, jumps, entry, names, pieces=(), looking=False, largest=None, job
     names, found, files = Names(names, image), {}, [jumps, *(JumpsFile.load(file, image) for file in pieces)]
     for piece in files[1:]:
         piece.gives.update(jumps.gives)
+        piece.ran_to = jumps.ran_to
         for rva in piece.entries:
             found[rva] = Reader(image, analysis.resolver_of(image, piece), piece, rva, names, found, callee_patience)
     reader = Reader(image, analysis.resolver_of(image, jumps), jumps, entry, names, found, callee_patience)
@@ -65,7 +66,7 @@ def read(image, jumps, entry, names, pieces=(), looking=False, largest=None, job
     depends = image, plugin.version(), [file.text() for file in files], entry, looking, largest, callee_patience, searched.BITS, searched.SEVERAL
     with progress.doing(f"reading {entry:#x}"):
         made = store.result("read", depends, lambda: passes.made(reader, names), lambda made: all(names.matters(rva) == name for rva, name in made["names"].items()), lambda: not reader.summaries.failed and not searched.UNTRIED)
-    for what in ("pointers", "tails", "constant", "returns", "sampled", "failed", "caches", "untried", "unsettled", "strays", "beside"):
+    for what in ("pointers", "tails", "constant", "returns", "sampled", "failed", "caches", "by_run", "untried", "unsettled", "strays", "beside"):
         setattr(reader, what, made[what])
     reader.names = Names(names, image, thunks=made["thunks"])
     reader.summaries.given_up.update(made["given up"])
@@ -262,6 +263,9 @@ def assumptions(entry, reader, ir, presumed):
         out.append(Assumed("import-lookup", [Case(None, f"{reader.names.get(rva) or f'sub_{rva:x}'}: {name}") for rva, name in gives.items()]))
     if reader.caches:
         out.append(Assumed("import-kept", [Case(None, f"g_{rva:x}: {reader.names[rva]}") for rva in sorted(reader.caches)]))
+    if reader.by_run:
+        at = {rva: leader for (leader, _), (rva, _) in reader.jumps.points.items()}
+        out.append(Assumed("callee-ran", [Case(at.get(site), f"{site:#x}: {name}") for site, name in sorted(reader.by_run.items())]))
     if back := locals.handed_back(ir, f"sub_{entry:x}"):
         out.append(Assumed("callee-pointer", [Case(None, what) for what in back]))
     if reader.large:

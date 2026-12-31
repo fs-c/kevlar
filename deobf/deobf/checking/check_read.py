@@ -418,12 +418,12 @@ class Original(trace.Run):
             if (jump := self.known.jumps.get(last.rva)) is not None and jump.status == "partial":
                 self.end = UNKNOWN
             else:
-                self.leave(address, rsp)
+                self.leave(last, address, rsp)
         self.end = self.end or "returned"
         return address
 
-    def leave(self, target, rsp):
-        self.calls.append(("tail call", target, self.given(rsp)))
+    def leave(self, insn, target, rsp):
+        self.calls.append((insn.rva, target, self.given(rsp)))
         self.end = "left"
 
     def in_piece(self, insn, rva):
@@ -453,7 +453,7 @@ class Original(trace.Run):
         if insn.mnemonic != "call" and (callee := self.callees.begins(reader, rva)) is not None and reader.returns_to(rva) is not None:
             target, name = self.image.base + callee, reader.names[callee].split("!")[-1]
         elif self.pieces and insn.mnemonic == "jmp" and insn.rva in reader.tails:
-            name = reader.names.get(reader.pointers.get(insn.rva), "").split("!")[-1]
+            name = (reader.names.get(reader.pointers.get(insn.rva)) or reader.ran_to(insn.rva) or "").split("!")[-1]
         elif self.pieces and insn.mnemonic == "jmp" and not 0 <= rva < len(self.image.data) and self.returns_for_piece(rsp):
             name = ""
         else:
@@ -488,7 +488,7 @@ class Original(trace.Run):
         if not self.inside and insn is not None and self.in_piece(insn, rva):
             return
         if insn.rva in self.callees.reader.tails and insn.mnemonic == "jmp" and not self.inside:
-            self.leave(self.image.base + rva, self.uc.reg_read(trace.REGISTER["rsp"]))
+            self.leave(insn, self.image.base + rva, self.uc.reg_read(trace.REGISTER["rsp"]))
             self.uc.emu_stop()
             return
         if insn is not None and insn.mnemonic == "ret" and self.is_returning(insn.rva):
@@ -505,13 +505,13 @@ class Original(trace.Run):
         if self.keeps is not None:
             back, rsp, _ = self.inside
             self.inside = None
-            if self.callees.reader.names.get(to if to in self.image.imports else rva, "").split("!")[-1] in HIDDEN or self.image.is_stack_probe(rva):
+            name = (self.callees.reader.names.get(to if to in self.image.imports else rva) or self.callees.reader.ran_to(insn.rva) or "").split("!")[-1]
+            if name in HIDDEN or self.image.is_stack_probe(rva):
                 self.keeps = lift.REGISTERS
             elif rva in self.callees.reader.jumps.lookups:
                 self.found = self.world.looked_up(rva)
             else:
                 self.calls.append((insn.rva, target, self.given(rsp - 8)))
-                name = self.callees.reader.names.get(to if to in self.image.imports else rva, "").split("!")[-1]
                 fills(self, name, self.calls[-1][2])
             self.resume = self.image.base + back, rsp
             self.uc.emu_stop()
@@ -725,9 +725,9 @@ class Written:
         return struct.unpack("<Q", uc.mem_read(rsp, 8))[0]
 
 
-def differences(image, names, want, got, results, state, bits=64, unsure=None, gives=None):
+def differences(image, names, want, got, results, state, bits=64, unsure=None, gives=None, ran_to=None):
     """What a reader of the code would be wrong about. bits: of the result, how many say something. unsure: takes what
-    is only right if a callee takes no more than the text gives it: {(callee, argument): that as a sentence}. gives: JumpsFile.lookups."""
+    is only right if a callee takes no more than the text gives it: {(callee, argument): that as a sentence}. gives, ran_to: JumpsFile.lookups and .ran_to."""
     out, frame = [], range(state["rsp"] - FILLED, state["rsp"] + 0x28)  # with the home space, which is the function's own
     local = lambda v: STACK <= v < STACK + 0x100000
     is_open = got.end in STOPS or want.end == UNKNOWN  # what comes then is open, and the heading says so
@@ -749,6 +749,7 @@ def differences(image, names, want, got, results, state, bits=64, unsure=None, g
             same = name in {(names.get(at) or "").split("!")[-1] for at in (target - IMPORTS, target - image.base)}
             same = same or any(word(at) == target for at, known in names.items() if known and known.split("!")[-1] == name and not image.is_code(at))
             same = same or any(want.world.looked_up(at) == target for at, known in (gives or {}).items() if known.split("!")[-1] == name)
+            same = same or (ran_to or {}).get(call[0], "").split("!")[-1] == name
         if not same:
             out.append(f"call {number + 1} is of {name}, not of {target:#x}")
             break
@@ -926,7 +927,7 @@ def compared(image, jumps, entry, runs, seed, directory, only=None, names=None, 
                 break
             one.ran |= got.ran
             left_open = left_open or got.end in STOPS or want.end == UNKNOWN
-            differs = differences(image, reader.names, want, got, results, state, one.bits, short, gives) or behind
+            differs = differences(image, reader.names, want, got, results, state, one.bits, short, gives, reader.jumps.ran_to) or behind
             for what in differs[:3]:
                 found.setdefault(what, []).append(one.what)
             if one is every[0]:

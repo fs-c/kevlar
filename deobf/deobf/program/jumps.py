@@ -39,6 +39,8 @@ too ("open"), whether it, or the branch, does go to each of the places given ("f
 the calling convention says, which lift checks. "given_up" has those for which the time ran out. "gives" has those that a file of
 names says to give the address of an import, with its name, or "?" if that depends on the arguments: these are not looked at, and taken to follow it, too.
 
+"ran_to" has the function outside of the program that each jump and call went to in the runs that feedback was given, or "?" for several.
+
 "made" says what the file comes from: the program, by the SHA-256 of its file, as recordings of KEVLAR have it, and by Image.identity, which
 goes by the names of its imports, too, and with how many of its import slots have one; the command
 with its options, and a hash of its code; what stopped before the end, and why ("stopped", by command, empty if nothing did);
@@ -56,6 +58,7 @@ import sys
 from pathlib import Path
 
 from ..base import cli
+from . import recorded
 from .image import ANY
 
 VERSION = 3  # 3: rsp is an offset from a stack variable, Facts have pointers
@@ -186,6 +189,7 @@ class JumpsFile:
         self.given_up, self.presume = set(data.get("given_up", ())), data.get("presume")
         self.by_convention = {number(callee): why for callee, why in data.get("by_convention", {}).items()}
         self.gives = {number(callee): name for callee, name in data.get("gives", {}).items()}
+        self.ran_to = {number(site): name for site, name in data.get("ran_to", {}).items()}
         self.unsolved = {tuple(what) for what in found.get("unsolved", ())}
         self.blocks = {leader: Block(kind, site, tuple(successors)) for leader, kind, site, successors in found["blocks"]}
         self.points = {tuple(point): tuple(info) for point, info in found["points"]}
@@ -278,6 +282,11 @@ class JumpsFile:
         """{those of gives that always give the same import: its name}"""
         return {rva: name for rva, name in self.gives.items() if name != ANY}
 
+    def takes_runs(self, runs):
+        """Notes the functions outside that jumps and calls went to. runs: as for recorded.functions()."""
+        for site, name in recorded.functions(runs).items():
+            self.ran_to[site] = name if self.ran_to.get(site, name) == name else ANY
+
     def copy(self):
         return JumpsFile(json.loads(json.dumps(self.data())), self.path)
 
@@ -356,6 +365,7 @@ class JumpsFile:
             "conditions": {hex(leader): {**c, "after": hex(c["after"])} for leader, c in self.conditions.items()},
             "given_up": sorted(self.given_up),
             "gives": {hex(callee): name for callee, name in sorted(self.gives.items())},
+            "ran_to": {hex(site): name for site, name in sorted(self.ran_to.items())},
             "by_convention": {hex(callee): why for callee, why in sorted(self.by_convention.items())},
             "presume": self.presume,
             "presumed_blocks": {hex(leader): how["keep"] for leader, how in presumed},
@@ -380,7 +390,7 @@ class JumpsFile:
                 "unsolved": sorted(self.unsolved, key=str),
             },
         }
-        return {key: value for key, value in data.items() if value or key not in ("given_up", "gives", "by_convention", "unsolved", "presume", "presumed", "shown", "called_in")}
+        return {key: value for key, value in data.items() if value or key not in ("given_up", "gives", "ran_to", "by_convention", "unsolved", "presume", "presumed", "shown", "called_in")}
 
     def what_is_unsolved(self):
         """{block, or start of a callee, in hex: what the solver gave up of it}"""

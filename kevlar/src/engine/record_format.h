@@ -8,7 +8,8 @@
 //   'R' / 'W' address:u64 size:u8 value:u64   a read or write; value has the low 8 bytes
 //   'S' kind:u8 rip:u64 rax rbx rcx rdx rsi rdi rbp rsp r8..r15 rflags:17*u64 xmm0..xmm15:16*16 bytes name_size:u16 name
 //                                   the registers: kind 0 at the start, 1 when the thread
-//                                   leaves the drivers (name: where to), 2 when it comes back,
+//                                   leaves the drivers (name: where to, as "ntoskrnl.exe!ZwClose"
+//                                   where a function starts there), 2 when it comes back,
 //                                   3 at the end. Code outside the drivers (the kernel's, as
 //                                   KEVLAR runs it) is not recorded instruction by instruction,
 //                                   only its accesses, between the snapshots 1 and 2; what

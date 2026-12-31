@@ -403,6 +403,7 @@ def go_on(image, file, rva, *, read=False, names=None, runs=(), tries=0, rounds=
     The options are those of the command, tell, options and None as for resolve(). names: {rva: name} of more than the imports.
     runs: of what seen_in() gives. save: called with the JumpsFile after each step, as the next one can take long."""
     new, tell, save = file.copy(), tell or (lambda text: None), save or (lambda file: None)
+    new.takes_runs([targets for targets, _ in runs])
     runs = leaving(runs, file.gives)
     new.made = analysis.made(image, "feedback", options, file)
     names = {**{at: name for at, name in image.imports.items() if name}, **(names or {})}

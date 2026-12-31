@@ -36,6 +36,7 @@ KINDS = {
     "callee-partial": ("callee that is only known in part gives back the registers that the calling convention says", "none"),
     "import-lookup": ("function gives the address of an import, or 0, and changes nothing else that matters", "a file of names"),
     "import-kept": ("global has the address of an import already, the way that looks it up for the first time is not shown", "all that the function stores there"),
+    "callee-ran": ("call through a pointer is always of the function that is shown", "where it went in runs"),
     "callee-pointer": ("address that a callee gives back, or leaves in what it gets, is of no local that a callee got", "none"),
     "large-piece": ("large piece of the protector, shown as a call, reads only the registers and touches only the locals that it is given", "runs, for the locals"),
     "return-stack": ("return goes back to the caller, though the stack pointer is not known", "none"),

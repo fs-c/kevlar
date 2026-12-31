@@ -16,6 +16,7 @@ from ..lifting import lift
 from ..machine import abi
 from ..machine.semantics import CALLEE_SAVED, FLAGS, GENERAL, XMM
 from ..program import prototypes
+from ..program.image import ANY
 from ..resolving.resolver import Block
 from . import large
 
@@ -95,6 +96,8 @@ class Reader(lift.Function):
         self.has_call, self.same = False, {}  # whether the block that is written has a call, and {leader: the lines} of those that have none
         self.constant = {}  # what constant_calls() did
         self.caches = {}  # and what cached.found() did
+        self.goes_by_runs = False  # whether calls of which nothing else says the name get that of where they went in runs
+        self.by_run = {}  # {site: the name} of these
         self.endless = set()  # blocks of the loops without an end that loops_without_end() found
         self.sampled = {}  # {what: {block: {case}}} that the output says as it was so for all values tried, see linear.note()
         self.returns = []  # the sites of `ret` with an address that resolve does not know
@@ -104,13 +107,18 @@ class Reader(lift.Function):
         self.strays = 0  # addresses computed from rsp that are taken to be of no local variable, as they are not understood
         self.results = self.own_results()  # the registers it gives results in, if it has a convention of its own
 
-    def takes_as_filled(self, caches):
-        """Takes globals that keep the address of an import for filled, see cached.py, and names them: by a file of names, or by what gave the address."""
-        for rva, (_, by) in caches.items():
-            name = self.names.get(rva) or self.jumps.lookups.get(by) or f"import_{rva:x}"
+    def name_caches(self):
+        """Names the globals that keep the address of an import: by a file of names, by what gave the address, or by where calls of it went in runs."""
+        for rva, (_, by) in self.caches.items():
+            made_up, known = f"import_{rva:x}", self.names.get(rva)
+            ran = {self.ran_to(site) for site, at in self.pointers.items() if at == rva} - {None}
+            name = (known != made_up and known) or self.jumps.lookups.get(by) or (ran.pop() if len(ran) == 1 else made_up)
             for one in (self, *self.pieces.values()):
                 one.names = one.names.with_thunk(rva, name.split("!")[-1])
-        self.caches = {**self.caches, **caches}
+
+    def ran_to(self, site):
+        """The function outside that a jump or call always went to in runs, if that is known."""
+        return None if (name := self.jumps.ran_to.get(site, ANY)) == ANY else name
 
     def own_results(self):
         """The registers that a piece of the protector changes: it saves all, also those that callees
@@ -147,6 +155,8 @@ class Reader(lift.Function):
         if name == "call_indirect":
             at = self.pointers.get(site)
             name = self.jumps.lookups.get(at) or self.names.get(at)
+            if name is None and self.goes_by_runs and (name := self.ran_to(site)):
+                self.by_run[site] = name
             return (name.split("!")[-1], ARITY.get(name.split("!")[-1])) if name else (None, None)
         rva = int(name[4:], 16)
         read = self.summaries.reads(rva)
@@ -510,17 +520,17 @@ class Reader(lift.Function):
         readers = [self, *(piece for _, piece in sorted(self.pieces.items()))]
         large = [(rva, piece.reads, piece.changes, piece.touches) for rva, piece in sorted(self.large.items())]
         depends = (self.image, plugin.version(), [(one.entry, one.jumps.text(), sorted(one.names.thunks.items())) for one in readers], self.looking, large, self.results, self.resolver.timeout,
-                   self.resolver.callee_patience, *(sorted(known.items()) for known in (self.pointers, self.tails, self.constant)), sorted(self.endless))
+                   self.resolver.callee_patience, *(sorted(known.items()) for known in (self.pointers, self.tails, self.constant)), sorted(self.endless), self.goes_by_runs)
 
         def make():
             began = store.worked()
             ir = self.write()
             self.took += store.worked() - began
-            return {"start": tuple(started(ir, self.image)), "failed": self.failed, "returns": sorted(set(self.returns)), "names": dict(self.names.asked), "thunks": [one.names.thunks for one in readers], "given up": sorted(self.summaries.given_up)}
+            return {"start": tuple(started(ir, self.image)), "failed": self.failed, "returns": sorted(set(self.returns)), "by_run": self.by_run, "names": dict(self.names.asked), "thunks": [one.names.thunks for one in readers], "given up": sorted(self.summaries.given_up)}
 
         same = lambda made: all(self.names.matters(rva) == name for rva, name in made["names"].items() if rva not in self.names.thunks)
         made = store.result("lifted", depends, make, same, lambda: not self.summaries.failed, self.took)
-        self.failed, self.returns = list(made["failed"]), list(made["returns"])
+        self.failed, self.returns, self.by_run = list(made["failed"]), list(made["returns"]), dict(made["by_run"])
         self.names.asked.update(made["names"])
         for one, thunks in zip(readers, made["thunks"]):
             one.names = Names(one.names, self.image, one.names.asked, thunks)
@@ -529,8 +539,10 @@ class Reader(lift.Function):
 
     def write(self):
         """The IR."""
+        self.by_run = {}
         body, pieces = self.body(), []
         for piece in self.pieces.values():
+            piece.by_run, piece.goes_by_runs = self.by_run, self.goes_by_runs
             piece.pointers, piece.tails, piece.constant, piece.endless = self.pointers, self.tails, self.constant, self.endless
             pieces += piece.as_piece()
             self.declared |= piece.declared

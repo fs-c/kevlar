@@ -20,7 +20,7 @@ sys.path.insert(0, str(DEOBF))
 from deobf.program import recorded  # noqa: E402
 
 KEVLAR, MODULES, BIN, OUT = (Path(os.environ[name]) for name in ("KEVLAR", "MODULES", "BIN", "OUT"))
-DRIVER, PROGRAM, OTHER = BIN / "threads.sys", BIN / "rounds.exe", BIN / "locks.exe"
+DRIVER, PROGRAM, OTHER, CALLER = BIN / "threads.sys", BIN / "rounds.exe", BIN / "locks.exe", BIN / "direct.exe"
 
 
 def run(name, *args):
@@ -56,6 +56,11 @@ assert branches == [[10, 10], [2, 18]], whole  # in both processes: whether a nu
 assert sorted(map(sum, left)) == [2, 10] and list(map(sum, returns)) == [10], whole  # calls of ExitProcess and Sleep; the other rounds
 begins = [state.registers["rcx"] for thread in recorded.states([recording for recording in found if not recording.only_jumps], 0) for states in thread.values() for state in states[:1]]
 assert begins[0] == 0, begins  # the number of the first round
+
+# A program that calls a function of a DLL that is there, and others that are only known by name.
+out, summary = run("names", "--dlls", BIN / "dlls", "--program", CALLER, "--record", "direct.exe+0x1000 0xffffff0 jumps")
+named = set(recorded.functions([recorded.merged(recorded.find(out, CALLER))[0]]).values())
+assert {"ntdll.dll!RtlAnswer", "GetProcAddress"} <= named, named
 
 # A thread of a driver, next to a program.
 _, summary = run("first", DRIVER)

@@ -159,7 +159,7 @@ ends. If `go` leaves jumps open, it writes such options into `record.conf`, for 
 
 `go` first follows the code to where the run went, before it asks the solver for where else, and compares all other
 jumps with it. For a function that `resolve` does not get into, that is the fastest way. What no run went to stays
-unknown. If the run was recorded
+unknown. A call through a pointer that always went to one function outside gets its name. If the run was recorded
 without `jumps`, calls also return in the check of the text what they returned there, which gets large functions much
 further than made-up values. `check-read --places driver.sys` prints the options for that.
 
