@@ -897,6 +897,8 @@ def compared(image, jumps, entry, runs, seed, directory, only=None, names=None, 
                 state[register] = trace.pointer(rng) if rng.random() < 0.5 else trace.number(rng)
         first = FrameMemory(image, memory_seed, state["rsp"])
         first.fixed.update(fixed)
+        for rva, (value, _) in reader.caches.items():  # which read takes to be there
+            first.fixed.update({image.base + rva + n: byte for n, byte in enumerate(value.to_bytes(8, "little"))})
         if number % 2 and number >= len(replays):
             wanted.grant(rng, state, first)
             turns = world.turns

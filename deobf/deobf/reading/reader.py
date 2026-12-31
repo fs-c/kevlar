@@ -94,6 +94,7 @@ class Reader(lift.Function):
         self.took = 0  # seconds of work for the blocks until now
         self.has_call, self.same = False, {}  # whether the block that is written has a call, and {leader: the lines} of those that have none
         self.constant = {}  # what constant_calls() did
+        self.caches = {}  # and what cached.found() did
         self.endless = set()  # blocks of the loops without an end that loops_without_end() found
         self.sampled = {}  # {what: {block: {case}}} that the output says as it was so for all values tried, see linear.note()
         self.returns = []  # the sites of `ret` with an address that resolve does not know
@@ -102,6 +103,14 @@ class Reader(lift.Function):
         self.beside = {}  # {a local: [what may go on into it]}, as locals.apart_still() gives them
         self.strays = 0  # addresses computed from rsp that are taken to be of no local variable, as they are not understood
         self.results = self.own_results()  # the registers it gives results in, if it has a convention of its own
+
+    def takes_as_filled(self, caches):
+        """Takes globals that keep the address of an import for filled, see cached.py, and names them: by a file of names, or by what gave the address."""
+        for rva, (_, by) in caches.items():
+            name = self.names.get(rva) or self.jumps.lookups.get(by) or f"import_{rva:x}"
+            for one in (self, *self.pieces.values()):
+                one.names = one.names.with_thunk(rva, name.split("!")[-1])
+        self.caches = {**self.caches, **caches}
 
     def own_results(self):
         """The registers that a piece of the protector changes: it saves all, also those that callees

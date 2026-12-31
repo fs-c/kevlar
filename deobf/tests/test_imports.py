@@ -337,6 +337,68 @@ def test_a_run_into_a_lookup_is_not_followed(program, tmp_path):
     assert find in feedback.go_on(p.image, file, f, runs=runs, rounds=0).file.blocks
 
 
+KEY = 0x123456789ABCDEF1
+
+
+def kept_in(slot, label, number, decode=f"sub rax, r8\n rol rax, 54\n xor rax, r8"):
+    """A call of an import that is looked up the first time, and kept encoded in a global."""
+    return f""" mov rax, [rip + {slot}]
+ mov r8, {KEY:#x}
+ test rax, rax
+ jne {label}kept
+ mov ecx, {number}
+ call find
+ test rax, rax
+ je {label}done
+ mov r8, {KEY:#x}
+ mov rdx, rax
+ xor rdx, r8
+ rol rdx, 10
+ add rdx, r8
+ mov [rip + {slot}], rdx
+ jmp {label}done
+{label}kept: {decode}
+{label}done: mov ecx, ebx
+ mov edx, {number}
+ call rax
+ add ebx, eax
+"""
+
+
+def keeps(program, *calls, more=""):
+    """A program whose f calls what is kept in g, then what is kept in h, then the first again."""
+    data = ".data\n.p2align 3\ng: .quad 0\nh: .quad 0\n"
+    calls = "".join(calls) or kept_in("g", "first", 1) + kept_in("h", "second", 2) + kept_in("g", "third", 1)
+    return program(function("f", f"push rbx\n sub rsp, 0x20\n mov ebx, ecx\n{calls}{more} mov eax, ebx\n add rsp, 0x20\n pop rbx\n ret") + LOOKUP + data)
+
+
+@pytest.mark.parametrize("gives, wanted", [("?", ["import_{g:x}", "Sleep", "import_{g:x}"]), ("ntdll!NtClose", ["NtClose", "Sleep", "NtClose"])])
+def test_an_import_that_is_kept_in_a_global_is_called_by_name(program, gives, wanted):
+    """Without what looks it up, encodes and decodes it. A file of names can say which one is in a global."""
+    p = keeps(program)
+    f, g, h = (p.symbols[label] for label in "fgh")
+    file = resolve.resolve(p.image, [f], gives={p.symbols["find"]: gives}).file
+    names = {p.symbols["find"]: "find", h: "kernel32!Sleep"}
+    text = read.written(p.image, file, f, names=names).text
+    assert re.findall(r"= (\w+)\(", text) == [name.format(g=g) for name in wanted], text
+    assert "rotl64" not in text and "find(" not in text and "if (" not in text and "assume[import-kept] x2" in text
+    found = check_read.check(p.image, file, f, names=names)
+    assert found.ends["same"] > 5 and not found.ends["differ"], found
+
+
+@pytest.mark.parametrize("calls, more", [
+    ((kept_in("g", "first", 1),), " mov qword ptr [rip + g], 0\n"),
+    ((kept_in("g", "first", 1),), " mov dword ptr [rip + g + 4], ecx\n"),
+    ((kept_in("g", "first", 1, "sub rax, r8\n rol rax, 53\n xor rax, r8"),), ""),
+    ((kept_in("g", "first", 1), kept_in("g", "second", 2, "xor rax, r8")), "")], ids=["emptied", "written in part", "decoded to another address", "decoded in two ways"])
+def test_what_is_not_only_the_address_of_an_import_stays(program, calls, more):
+    p = keeps(program, *calls, more=more)
+    f = p.symbols["f"]
+    file = resolve.resolve(p.image, [f], gives={p.symbols["find"]: "?"}).file
+    text = read.written(p.image, file, f, names={p.symbols["find"]: "find"}).text
+    assert "find(" in text and "import-kept" not in text and f"g_{p.symbols['g']:x} = " in text, text
+
+
 def test_a_lookup_that_is_called_like_a_chunk(program):
     """`call find` right before `jmp r15` looks like a piece of the function, which goes on where that says. It is a call, which keeps r15,
     but in a file that has it as a piece it stays one: there, what comes after it is known that way."""

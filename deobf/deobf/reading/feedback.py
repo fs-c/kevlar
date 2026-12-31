@@ -157,7 +157,7 @@ def look_reading(image, file, rva, names, jobs=1, patience=None, callee_patience
     for value, site, _ in (e.args for e in calls(ir, "jump_unresolved")):
         site, back = int(site), {int(v) - image.base for v in top[int(site)] if v.isdecimal()}
         found = constants(definitions, value)
-        callees = {None if v - IMPORTS in image.imports else v - image.base for v in found} if found is not None else {None} if from_outside(image, definitions, value) else {0}
+        callees = {None if v - IMPORTS in image.imports or v - IMPORTS in reader.caches else v - image.base for v in found} if found is not None else {None} if from_outside(image, definitions, value) else {0}
         if len(callees) == len(back) == len(top[site]) == 1 and image.is_code(next(iter(back))) and (None in callees or callees <= file.gives.keys() or image.is_first_code(next(iter(callees))) and callees <= starts):
             called[site] = callees.pop(), back.pop()
             left.setdefault(site, set())

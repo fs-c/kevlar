@@ -50,7 +50,7 @@ functions. `tests/test_layers.py` checks that, and that no two modules have the 
 | | The lift that it starts from, and the pieces that stay calls | `reader`, `large` |
 | | The passes, and the stack as variables | `passes`, `locals`, `indexes`, `lifetimes`, `parts` |
 | | Arithmetic | `linear`, `refuted`, `places`, `algebra`, `mixed`, `proved`, `adders`, `loops`, `constants` |
-| | Hashes, conditions and calls | `hashed`, `searched`, `junk`, `sets`, `tables`, `merged`, `calls` |
+| | Hashes, conditions and calls | `hashed`, `searched`, `junk`, `sets`, `tables`, `merged`, `calls`, `cached` |
 | | The text, and its heading | `read`, `notes`, `show`, `typed`, `kinds`, `shared`, `guesses` |
 | | Going on from what the whole function shows | `feedback` |
 | `checking` | Comparing what the others made with runs | `check_jumps`, `check_frame`, `frame_claims`, `check_read`, `compiled`, `wishes`, `stack_use` |
@@ -217,6 +217,10 @@ known. So they are repeated until nothing changes. `passes.settle` and `passes.f
   heading says that it was only tried. `proved` takes the forms that algebra gives.
 - **Hashes** are solved where that is possible, searched as `points` does where it is not, and else taken to fail if
   they are of something that means nothing (`hashed`, `searched`, `junk`).
+- **Hidden imports** that the function looks up where it calls them first, and keeps encoded in a global, are taken to be
+  there already, for functions that a file of names says to find imports (`cached`). A made-up address stands for the
+  import, as for a slot of the import table, and LLVM works out that what is in the global is decoded to it. The heading
+  says of how many globals this is taken for granted.
 - **The text** is printed from the IR by the dominator tree (`show`). Names and types come from what a value is given
   to: the parameters in `kernel.h`, the fields of structures. `typed` knows the type that C gives each expression, and
   between which numbers it is, and has a cast where C would compute something else than the IR, and nowhere else.

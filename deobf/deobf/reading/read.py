@@ -65,7 +65,7 @@ def read(image, jumps, entry, names, pieces=(), looking=False, largest=None, job
     depends = image, plugin.version(), [file.text() for file in files], entry, looking, largest, callee_patience, searched.BITS, searched.SEVERAL
     with progress.doing(f"reading {entry:#x}"):
         made = store.result("read", depends, lambda: passes.made(reader, names), lambda made: all(names.matters(rva) == name for rva, name in made["names"].items()), lambda: not reader.summaries.failed and not searched.UNTRIED)
-    for what in ("pointers", "tails", "constant", "returns", "sampled", "failed", "untried", "unsettled", "strays", "beside"):
+    for what in ("pointers", "tails", "constant", "returns", "sampled", "failed", "caches", "untried", "unsettled", "strays", "beside"):
         setattr(reader, what, made[what])
     reader.names = Names(names, image, thunks=made["thunks"])
     reader.summaries.given_up.update(made["given up"])
@@ -260,6 +260,8 @@ def assumptions(entry, reader, ir, presumed):
         out.append(Assumed("callee-partial", [Case(None, f"sub_{rva:x}: {why}") for rva, why in partly.items()]))
     if gives := {rva: name for rva, name in sorted(reader.jumps.lookups.items()) if rva in {**calls_from(reader), **called(reader, reader.jumps_here())}}:
         out.append(Assumed("import-lookup", [Case(None, f"{reader.names.get(rva) or f'sub_{rva:x}'}: {name}") for rva, name in gives.items()]))
+    if reader.caches:
+        out.append(Assumed("import-kept", [Case(None, f"g_{rva:x}: {reader.names[rva]}") for rva in sorted(reader.caches)]))
     if back := locals.handed_back(ir, f"sub_{entry:x}"):
         out.append(Assumed("callee-pointer", [Case(None, what) for what in back]))
     if reader.large:

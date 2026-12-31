@@ -11,7 +11,7 @@ from ..base.ir import Blocks, calls as calls_of, definitions as definitions_of, 
 from ..lifting import lift
 from ..machine import abi
 from ..machine.semantics import IMPORTS
-from . import adders, calls, constants, junk, lifetimes, linear, locals, loops, merged, mixed, parts, proved, searched, sets, tables
+from . import adders, cached, calls, constants, junk, lifetimes, linear, locals, loops, merged, mixed, parts, proved, searched, sets, tables
 from .reader import AGAIN, ARITY, ATTEMPTS
 
 ROUNDS = 8  # of moving the stack to locals
@@ -173,23 +173,26 @@ def shape(ir):
 def made(reader, names):
     """What the steps make of a function, as read.read() keeps it: the IR, the tests presumed, and what the Reader then says of it.
     names: those that it was given, without what was found of them since."""
-    ir, presumed, doubts = simplify(reader.for_reading(), reader.entry, Pointers(names), reader.image, reader.sampled)
+    read = lambda: simplify(cached.filled(reader.for_reading(), f"sub_{reader.entry:x}", reader.image, reader.caches), reader.entry, Pointers(names), reader.image, reader.sampled)
+    ir, presumed, doubts = read()
+    of = {}  # the caches that this was made with
     for number in range(PASSES):  # again, now that it is known what the computed calls call, and so take
-        known = {**reader.pointers, **pointers(reader.image, ir, reader.jumps.lookups)}, {**reader.tails, **left_to(reader.image, ir)}, {**reader.constant, **constant_calls(reader.image, ir, reader.jumps.gives)}, reader.endless | loops_without_end(ir, reader.entry)
-        if known == (reader.pointers, reader.tails, reader.constant, reader.endless):
+        reader.takes_as_filled(cached.found(ir, f"sub_{reader.entry:x}", reader.image, reader.jumps.gives))
+        known = {**reader.pointers, **pointers(reader.image, ir, reader.jumps.lookups, reader.caches)}, {**reader.tails, **left_to(reader.image, ir, reader.caches)}, {**reader.constant, **constant_calls(reader.image, ir, reader.jumps.gives)}, reader.endless | loops_without_end(ir, reader.entry), {**reader.caches}
+        if known == (reader.pointers, reader.tails, reader.constant, reader.endless, of):
             break
-        reader.pointers, reader.tails, reader.constant, reader.endless = known
+        reader.pointers, reader.tails, reader.constant, reader.endless, of = known
         with progress.doing(f"with what is known of its calls, for the {number + 2}. time"):
-            ir, presumed, doubts = simplify(reader.for_reading(), reader.entry, Pointers(names), reader.image, reader.sampled)
+            ir, presumed, doubts = read()
     ir = re.sub(rf"^.*@{AGAIN}\(.*\n", "", ir, flags=re.M)
     return {"ir": ir, "presumed": presumed, "untried": len(searched.UNTRIED), "names": dict(names.asked), "thunks": reader.names.thunks, "given up": sorted(reader.summaries.given_up),
             "unsettled": not doubts.settled, "strays": len(doubts.open), "beside": doubts.beside,
-            **{what: getattr(reader, what) for what in ("pointers", "tails", "constant", "returns", "sampled", "failed")}}
+            **{what: getattr(reader, what) for what in ("pointers", "tails", "constant", "returns", "sampled", "failed", "caches")}}
 
 
-def pointers(image, ir, gives=()):
+def pointers(image, ir, gives=(), caches=()):
     """{site: the RVA of the global, or import table slot, that the target of a computed call is loaded from, or of the function that gives it, if
-    it is one of gives"""
+    it is one of gives. caches: as cached.found() has them"""
     definitions, out = definitions_of(ir.splitlines()), {}
 
     def sites(v, seen=()):  # LLVM joins calls that differ in nothing else
@@ -201,7 +204,7 @@ def pointers(image, ir, gives=()):
 
     for value, at, *_ in (e.args for e in calls_of(ir, "call_pointer", "jump_unresolved")):
         found = abi.loaded_from(image, definitions[value])
-        if value.isdecimal() and int(value) - IMPORTS in image.imports:  # what an import table slot holds, in the lift
+        if value.isdecimal() and (int(value) - IMPORTS in image.imports or int(value) - IMPORTS in caches):  # what an import table slot holds, in the lift
             found = int(value) - IMPORTS
         if found is None and (by := re.fullmatch(r"sub_([0-9a-f]+)", definitions[value].how or "")) and int(by[1], 16) in gives:
             found = int(by[1], 16)
@@ -232,7 +235,7 @@ def loops_without_end(ir, entry):
     return {int(m[1], 16) for block in found if (m := re.match(r"b_([0-9a-f]+)", block))}
 
 
-def left_to(image, ir):
+def left_to(image, ir, caches=()):
     """{site: the RVA of the function, None for one whose address is in a global or the import table, or comes from a call} of
     the jumps that resolve left open and that leave for another function, with rsp as it was at the entry."""
     definitions, out, starts = definitions_of(ir.splitlines()), {}, None
@@ -241,7 +244,7 @@ def left_to(image, ir):
         if value.isdecimal():
             starts = set(image.functions()) | image.helpers() if starts is None else starts
             to = int(value) - image.base
-            known = to in starts and image.is_first_code(to) or int(value) - IMPORTS in image.imports
+            known = to in starts and image.is_first_code(to) or int(value) - IMPORTS in image.imports or int(value) - IMPORTS in caches
             to = to if to in starts else None
         else:
             known = abi.loaded_from(image, definitions[value]) is not None or definitions[value].op == "call"

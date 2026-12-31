@@ -138,6 +138,8 @@ comes from files:
   The type of a function that finds an import, as protectors hide them behind, says what it gives: `-> kernel32!Sleep`, or
   `-> ?` if that depends on its arguments. `resolve`, `go` and the others then do not look into it, which can take most of
   their time, and `read` writes a call of what it gives as `Sleep(…)`. Give `resolve` the file, too: what it finds goes by it.
+  Where the address is kept in a global, `read` leaves out what looks it up, encodes and decodes it, and writes
+  `import_3000(…)`. A line for that global, `0x3000<TAB>kernel32!Sleep`, makes it `Sleep(…)`.
 - `--structs FILE` has C structures with the offsets of their fields, like `../kevlar/src/nt/ntoskrnl_struct.h`.
   `--as FIELD=STRUCT` says which one a field without a type points to.
 - `--guesses FILE` has names that you, or a model, made up from the text. They change nothing else, and are listed
