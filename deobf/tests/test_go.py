@@ -338,6 +338,16 @@ def test_a_jump_to_code_that_is_known_counts(program):
     assert len({frozenset(file.blocks) for file in files}) == 1 and go.knows(files[0], f) < go.knows(files[1], f) < go.knows(files[2], f)
 
 
+def test_what_points_found_counts_if_a_jump_is_behind_it(program, capsys):
+    """That jump is not reached any more, so jumps seemed to go to fewer places, and go went on, and read, without what points had found."""
+    p = program(function("f", HASHED.replace("1: mov eax, 2", "1: lea rax, [rip + 2f]\n jmp rax\n2: mov eax, 2")))
+    file = resolve.resolve(p.image, [f := p.symbols["f"]]).file
+    presumed = points.presume(p.image, file).file
+    assert not go.open_jumps(file, f) and len(presumed.ways(f)) < len(file.ways(f)) and go.knows(file, f) < go.knows(presumed, f)
+    goes(p)
+    assert JumpsFile.load(p.directory / "out" / f"{f:#x}.json", p.image).presumed, capsys.readouterr().out
+
+
 def test_a_text_that_cannot_be_checked(program, capsys):
     """That none of the runs could be compared read as if none differed. And as the budget is not used up, another call would end the same way."""
     p, why = program(function("f", "vmmcall\n mov eax, 1\n ret")), "it uses vmmcall"

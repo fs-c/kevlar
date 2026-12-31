@@ -84,7 +84,7 @@ def rests_on(file, rva):
 def knows(file, rva):
     """How much is known of the function in a file, so that more is greater: how many blocks, and with as many, how many jumps are not open, then to how many places
     jumps go, how many conditions are decided, how little was not looked at, and what it rests on."""
-    goes_to = sum(len(file.results[file.ends[leader]].targets) for leader in file.ways(rva) if leader in file.ends)
+    goes_to = sum(len(file.results[point].targets) for point in file.ends.values())  # of all: what is presumed leaves fewer that are reached
     decided = sum(map(file.searched_as_now, file.presumed))
     return len(file.blocks), -len(open_jumps(file, rva)), goes_to, decided, -len(file.lacks(rva)), -sum(BASES.index(basis) * n for basis, n in rests_on(file, rva).items())
 
