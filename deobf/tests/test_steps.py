@@ -143,6 +143,16 @@ def test_a_round_that_began_is_gone_through(program, monkeypatch):
         assert (p.symbols["far"] in went.file.blocks) == through and went.stopped == "the time ran out" and len(looked) == through
 
 
+def test_what_a_round_had_no_time_to_search_is_no_end(program, monkeypatch):
+    """What hides behind it could be missed for good, if nothing said that there is more to do."""
+    monkeypatch.setattr(points, "SEARCHED", {})
+    hashed = "mov rax, rcx\n rol rax, 32\n imul rax, rcx\n mov r10, 0x9E3779B97F4A7C15\n imul rax, r10\n mov r10, 0xFEDCBA987654323\n cmp rax, r10\n je .L\n lea rax, [rcx + 2]\n ret\n.L: mov eax, 1\n ret"
+    p = program(function("f", hashed))
+    f, file = p.symbols["f"], resolve.resolve(p.image, [p.symbols["f"]]).file
+    few, all_ = (feedback.go_on(p.image, file, f, read=True, through=True, patience=patience) for patience in (0, None))
+    assert few.stopped == "there was no time for 1 hashes: their tests are left, and code that they never lead to" and all_.stopped is None
+
+
 def test_a_piece_is_closed_by_what_feedback_says(program, tmp_path, monkeypatch, capsys):
     """What it printed was searched for "left open: none", which said nothing of why it ended."""
     p = program(function("f", "sub rsp, 0x28\n call piece\n add rsp, 0x28\n ret") + '.section .prot,"xr"\npiece: push r9\n sub rsp, 0x20\n' + HIDDEN_CALL.replace("sub rsp, 0x28\n", "").replace("add rsp, 0x28\n", "add rsp, 0x20\n pop r9\n") + "\n.data\nthere: .quad 0\n")

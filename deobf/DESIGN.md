@@ -273,6 +273,10 @@ print. The loop is in `turns.py`, and knows nothing of functions or files, so it
 - `feedback` goes through one round in any case, whatever its share is: only the budget or a signal ends it. Reading takes
   minutes for a function of some hundred blocks, and a round that is cut off shows nothing. The share says when no other
   round begins, and how long `resolve` follows what a round shows, or what was known before.
+- The searches of hashes in a round are short at first (`go.SEARCHES`): most targets show without them, as a test that
+  stays in the text fails for all values that are tried. A round that finds nothing, but had no time for some, does not
+  count as one that looked at all: the next one has eight times as long for them, and the fourth has no limit. So they
+  are only left out for good where the budget ends. What was searched to the end is kept.
 - A fifth of the budget is for the text and the checks. Looking at the pieces of the protector that it calls, or
   searching hashes, can take hours in a large function: each gets a part of that time, and the rest shows in the text
   as calls and tests. If the last text is not of the best file when the budget is used up, or after a signal, there is

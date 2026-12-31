@@ -38,6 +38,7 @@ SLOW = 2  # times that, by the clock on the wall, which ends all that they do
 FETCHING = 0.3  # of the time that is left for a text, for the pieces that it needs
 TRYING = 0.4  # of what is left then, for what it searches
 LAST = 30  # seconds for a text of what there is, after the budget or a signal
+SEARCHES = 15, 120, 960  # seconds for the searches of a round of feedback, by how often in a row it found nothing and had no time for some; then without a limit
 PATIENCE = 20  # seconds for what a callee keeps: hardly any that took longer mattered
 
 HELP = f"""\
@@ -217,9 +218,10 @@ class Function:
         if best.file is None or not self.work.runs and not self.leads_on(best.file):
             return None
         _, share = self.share(again)
+        patience = SEARCHES[again] * self.work.jobs if again < len(SEARCHES) else None  # what they had no time for ends the round as stopped, so that it has another turn
         with progress.doing(f"feedback of {self.rva:#x}"):
             went = feedback.go_on(self.work.image, best.file, self.rva, read=True, names=self.work.names, runs=[run.seen for run in self.work.runs], save=best.take,
-                                  through=True, stop_each_after=share["stop_after"], **share)
+                                  through=True, patience=patience, stop_each_after=share["stop_after"], **share)
         best.take(went.file)
         return "", went.stopped
 

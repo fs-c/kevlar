@@ -292,6 +292,20 @@ def test_a_round_of_feedback_is_gone_through(program, monkeypatch, clock, ends):
     assert (p.symbols["back"] in there.blocks) != ends and "the budget is used up" in " ".join(f["why"]) and (out / f["text"]).exists()
 
 
+def test_the_searches_of_a_round_get_more_time_until_none_is_left(program, monkeypatch):
+    """They are short at first, as most show nothing that is not seen without them. What they had no time for is not taken for all that there is."""
+    p, real, given = program(function("f", OPEN)), feedback.go_on, []
+
+    def without_time(*arguments, **options):
+        went = real(*arguments, **options)
+        given.extend([options["patience"]] * options.get("read", False))
+        return went if options.get("patience") is None else went._replace(stopped="there was no time for 1 hashes")
+
+    monkeypatch.setattr(feedback, "go_on", without_time)
+    goes(p, "--jobs", "2")
+    assert given == [*(2 * seconds for seconds in go.SEARCHES), None] and given[0] < given[1] < given[2]
+
+
 def test_a_jump_to_code_that_is_known_counts(program):
     """The step that found where it goes had no new block to show for it, and go went on without that."""
     p = program(function("f", "test ecx, ecx\n je one\n test edx, edx\n je two\n mov rax, [rcx]\n add rax, [rdx]\nsite: jmp rax\none: mov eax, 1\n ret\ntwo: mov eax, 2\n ret"))
