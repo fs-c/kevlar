@@ -631,6 +631,7 @@ def settle_presumed(resolver, file):
         for target in resolver.successors(leader):
             resolver.edges[target].add(leader)
     resolver.find_facts()
+    resolver.ahead(open_points)
     for point in open_points:
         targets, status = resolver.resolve(point)
         if status == "proven" and resolver.point_insn(point)[1] != "call":
@@ -653,7 +654,7 @@ def presume(image, file, *, bits=24, multi_bits=24, multi=True, stop_after=None,
     leaders = sorted(set(l for l, s in resolver.sides.items() if len(s) > 1) | set(resolver.two_way()), key=lambda leader: (leader in file.presumed and file.searched_as_now(leader), leader))
     clock, resolver.callee_patience = Clock(stop_after), callee_patience
     # Half of the time for looking at them: without the searches, that shows nothing. Those that an earlier call decided come last, or it would never get to the others.
-    resolver.clock = clock if stop_after is None else Clock(stop_after / 2, clock)
+    resolver.clock, resolver.jobs = clock if stop_after is None else Clock(stop_after / 2, clock), jobs
     found_before = remembered.by(resolver)
     examined, late, missing = {}, collections.Counter(), set()  # missing: what there was no time for
     with progress.doing(f"looking at {len(leaders)} two-way branches and jumps"):

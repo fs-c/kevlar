@@ -2,6 +2,7 @@
 
 import collections
 import contextlib
+import functools
 import heapq
 import os
 import time
@@ -28,6 +29,8 @@ MAX_SOLVED = 72  # passes that run_loop() asks the solver about: a mask or a car
 MAX_SOLVED_AGAIN = 16  # the same, for a loop that went round more often once: it counts
 MAX_ROUNDS = 8  # of finding Facts and looking again with them
 HOME = 0x28  # from rsp at the entry to the arguments on the stack
+AHEAD = 4  # points for which it is worth to have processes: to begin some takes as long as an easy one
+MOST_AHEAD = 500  # blocks that first_look() takes at a time: some lead to code that is never reached
 PATIENT_TIMEOUT = 5000  # ms, to show that a jump has no more targets than those found
 LAST_TIMEOUT = 20000  # ms, for the same where a run showed only one target: this is done once
 MAX_PATIENT = 4  # ways into a block that get as long
@@ -103,6 +106,7 @@ class Resolver:
         self.partly = True  # whether explore() goes on along the ways of jumps that settle_partly finds
         self.patience = None  # seconds of work after which explore() follows no more of those ways, if limited
         self.clock = Clock()  # explore() stops when it runs out, with what it has until then
+        self.jobs, self.looked = 1, {}  # processes that ahead() may use; {point: what ahead() went by when it last had it looked at}
         self.callee_patience = None  # seconds of work after which summaries gives up a callee, if limited
         self.given_up = set()  # those callees: taken to follow the calling convention, as unknown ones are
         self.gives = {}  # {callee that is said to give the address of an import: its name}, see takes()
@@ -749,16 +753,81 @@ class Resolver:
             paths = longer
         return paths
 
+    def ahead(self, what):
+        """Has processes look at points, and leaders of conditional jumps, that this one is about to settle, each by itself. Only what they find of
+        paths is kept, by all that it depends on. So this one still does everything in its order, and what comes out is the same for any number of
+        them, but it mostly has to look that up. Where something else is known by the time that it gets there, it asks the solver itself."""
+        if self.jobs == 1 or self.remembered is None or len(what) < AHEAD:
+            return
+        path_to = lambda one: ([one[0]], self.index_in(one)) if isinstance(one, tuple) else ([one], None)
+        is_open = lambda path: self.ran.get(self.depends_on(*path), ((), None))[1] not in DONE
+        for one in what:
+            self.depends_on(*path_to(one))  # what callees do is known then, and not found by each process again
+        self.run_ahead([path_to(one) for one in what])
+        hard = [one for one in what if isinstance(one, tuple) and is_open(path_to(one))]
+        # A few take as long as all others together, as each longer path does. So these are run at the same time, once one of two blocks shows nothing.
+        unsolved, self.unsolved, far = self.unsolved, set(), hard  # of what may never be asked for
+        for lengths in (2,), range(3, MAX_CHAIN + 1):
+            paths = [(point, (paths[0], self.index_in(point))) for point in far for length in lengths if length <= self.how_far(point, MAX_CHAIN) and (paths := self.paths(point[0], length))]
+            self.run_ahead([path for _, path in paths])
+            far = [point for point, path in paths if is_open(path)]
+        self.unsolved = unsolved
+        parallel_map(lambda resolver, point: resolver.resolve(point) and None, self, hard, self.jobs, partly=True)
+
+    def run_ahead(self, paths):
+        """paths: what run() takes."""
+        parallel_map(lambda resolver, path: resolver.run(*path) and None, self, paths, self.jobs, partly=True)
+
+    def first_look(self):
+        """The same for blocks that are not found yet: those in the queue, and those that branches, and jumps of which runs showed where they go, lead
+        to from there, once there are enough of them. Some may never be reached."""
+        if self.jobs == 1 or self.remembered is None or self.queue[0] in self.looked or self.queue[0] in self.blocks:
+            return
+        scout, new, rest = Resolver(self.image, self.timeout), {}, collections.deque(self.queue)  # another one: block() notes what it decodes as found
+        scout.takes(self.gives)
+        while rest and len(new) < MOST_AHEAD:
+            if (leader := rest.popleft()) not in self.blocks and leader not in self.looked and leader not in new:
+                new[leader] = block = scout.block(leader)
+                rest += [*block.next, *sorted(self.went.get(block.site, ()))]
+        self.looked.update(dict.fromkeys(new))
+        if len(new) < AHEAD * self.jobs:
+            return
+        callees = {target for block in new.values() for insn in block.insns if insn.mnemonic == "call" and (target := direct_target(insn)) is not None and scout.inline(target) is None}
+        parallel_map(lambda resolver, callee: resolver.callee_effects(callee) and None, self, sorted(callees), self.jobs, partly=True)
+        self.run_ahead([([leader], None) for leader, block in new.items() if block.kind == "branch"] + [([leader], scout.index_in(point)) for leader in new for point in scout.points(leader)])
+
+    def index_in(self, point):
+        """The index as run() takes it, which is None for the jump that ends the block."""
+        return point[1] if self.block(point[0]).insns[point[1]].mnemonic == "call" else None
+
+    def went_from(self, point, longest):
+        """Where runs went from a jump, if resolve() is to go by that."""
+        return self.went.get(self.block(point[0]).site, ()) if self.index_in(point) is None and self.block(point[0]).kind == "jump" and (longest > 1 or self.only_follow) else ()
+
+    def how_far(self, point, longest):
+        """The length of the paths that resolve() looks at. A proof is not given up for being too long."""
+        if ((went := self.went_from(point, longest)) or self.only_follow) and self.results.get(point, (None, None))[1] != "proven":
+            return min(longest, 1 if went and self.only_follow else BRIEF)
+        return longest
+
+    def not_looked_ahead(self, pending):
+        """Those of these points for which something is known that was not when this was last asked: most stay open, and are asked for again and again."""
+        out = []
+        for point in sorted(pending):
+            leader = point[0]
+            now = self.only_follow, self.facts.get(leader), [(before, self.facts.get(before)) for before in sorted(self.edges[leader])]
+            if self.looked.get(point) != now:
+                self.looked[point] = now
+                out.append(point)
+        return out
+
     def resolve(self, point, longest=MAX_CHAIN):
         """Targets of a point, with paths of up to longest blocks if one block is not enough."""
-        leader, index = point
-        index = index if self.block(leader).insns[index].mnemonic == "call" else None
-        went = self.went.get(self.block(leader).site, ()) if index is None and self.block(leader).kind == "jump" and (longest > 1 or self.only_follow) else ()
+        leader, index = point[0], self.index_in(point)
+        went = self.went_from(point, longest)
         if went and (tried := self.tried.get(point)) and tried[1] and tried[0] == self.facts.get(leader):
             return tried[1], "proven"
-        if (went or self.only_follow) and self.results.get(point, (None, None))[1] != "proven":  # a proof is not given up for being too long
-            longest = min(longest, 1 if went and self.only_follow else BRIEF)
-        status = None
+        longest, status = self.how_far(point, longest), None
         for length in range(1, longest + 1):
             paths = self.paths(leader, length)
             if paths is None:
@@ -1140,6 +1209,7 @@ class Resolver:
         self.following = Clock(self.patience)
         while True:
             while self.queue and not (self.limit and len(self.blocks) >= self.limit):
+                self.first_look()
                 leader = self.queue.popleft()
                 if leader in self.blocks:
                     continue
@@ -1156,6 +1226,8 @@ class Resolver:
             if self.limit and len(self.blocks) >= self.limit:
                 self.stopped["limit"] = f"it was to look at {self.limit} blocks at most"
                 break
+            if self.jobs > 1:
+                self.ahead(self.not_looked_ahead(pending))
             for point in sorted(pending):
                 self.settle(point, pending)
             if not self.queue and (len(self.blocks), len(pending)) == before:
@@ -1374,52 +1446,80 @@ class Resolver:
             if leader not in reached:
                 reached.add(leader)
                 stack += [t for t in self.successors(leader) if t in self.blocks]
-        before = collections.defaultdict(set)
-        for leader in reached:
-            for target in self.successors(leader):
-                if target in self.blocks:
-                    before[target].add(leader)
-        start = {leader: UNREACHED for leader in self.blocks if leader not in reached}
         self.reached = reached
-        # A loop that run_loop runs gives its exit what it gives from the ways into it: out.
-        end, out = {}, {}
-        way = lambda p, t: out[p] if p in out and t != p else end[p]
         # In the order of the flow: what leads to a block is mostly settled before it is looked at, and loops run once.
         order = self.in_order(reached)
+        if self.jobs > 1 and self.remembered is not None:
+            self.facts_ahead(order)
+        flow = Flow(self, order)
         queue = sorted(order[leader] for leader in self.entries & reached)
         waiting, at = set(queue), {number: leader for leader, number in order.items()}
         while queue:
             waiting.remove(number := heapq.heappop(queue))
             leader = at[number]
-            if leader in self.entries:
-                facts = ENTRY
-            else:
-                ways = [way(p, leader) for p in before[leader] if p in end]
-                facts = ways[0]
-                for other in ways[1:]:
-                    facts = facts.join(other)
-            if start.get(leader) == facts and leader in end:
+            if (entered := flow.enter(leader)) is None:
                 continue
-            start[leader] = facts
-            self.facts[leader] = facts
-            facts_after = self.facts_after(leader)
-            changed = end.get(leader) != facts_after
-            end[leader] = facts_after
-            exits = [t for t in self.successors(leader) if t != leader]
-            if leader in self.successors(leader) and len(exits) == 1 and self.loop_summary(leader) is not None:
-                into = [way(p, leader) for p in before[leader] if p != leader and p in end]
-                entry = ENTRY if leader in self.entries else into[0] if into else None
-                for other in into[1:] if entry is not ENTRY else into:
-                    entry = entry.join(other)
-                if entry is not None:
-                    left = self.facts_left(leader, entry, exits[0]) or facts_after
-                    changed |= out.get(leader) != left
-                    out[leader] = left
-            if changed:
-                for number in {order[t] for t in self.successors(leader) if t in self.blocks} - waiting:
-                    waiting.add(number)
-                    heapq.heappush(queue, number)
-        self.facts = start
+            self.facts[leader] = entered.facts
+            for number in {order[t] for t in flow.leave(leader, *self.facts_through(entered))} - waiting:
+                waiting.add(number)
+                heapq.heappush(queue, number)
+        self.facts = {leader: UNREACHED for leader in self.blocks if leader not in reached} | flow.start
+
+    def facts_through(self, entered):
+        """(the Facts at the end of a block, those where it leaves if it is a loop that run_loop runs, else None)"""
+        after = self.facts_after(entered.leader)
+        return after, None if entered.exit_to is None else self.facts_left(entered.leader, entered.entry, entered.exit_to) or after
+
+    def facts_ahead(self, order):
+        """As ahead(), for find_facts(): goes through the blocks as that does, but does each in a process, once those that lead there in the
+        order of the flow are done. What it comes to is not used, only what was found on the way."""
+        loops = [leader for leader in order if leader in self.successors(leader) and leader not in self.summaries_of_loops]
+        if len(loops) >= AHEAD:
+            for leader, found in zip(loops, parallel_map(lambda resolver, leader: (resolver.loop_summary(leader), resolver.hard_loops), self, loops, self.jobs, partly=True)):
+                if found not in (workers.Killed, OutOfTime):
+                    self.summaries_of_loops[leader], hard = found
+                    self.hard_loops |= {loop for loop in hard if loop[0] == leader}
+        flow, facts, self.facts, unsolved = Flow(self, order), self.facts, dict(self.facts), set(self.unsolved)
+        waiting, busy = {order[leader]: leader for leader in self.entries & order.keys()}, set()
+        try:
+            with workers.pool(self.jobs, function=call_in_fork, shared=(through_in_fork, self)) as processes:
+                while waiting or busy:
+                    for number, leader in sorted(waiting.items()):
+                        first = [p for p in flow.before[leader] if order[p] < number]
+                        if leader in busy or any(p in busy or order[p] in waiting or p not in flow.end for p in first):
+                            continue
+                        del waiting[number]
+                        if (entered := flow.enter(leader)) is None:
+                            continue
+                        self.facts[leader] = entered.facts
+                        if (known := self.known_through(entered)) is not None:
+                            waiting.update((order[t], t) for t in flow.leave(leader, *known))
+                        else:
+                            busy.add(leader)
+                            processes.start(leader, entered)
+                    if not busy:
+                        continue
+                    for leader, done in processes.done():
+                        done, found = (done, None) if (done := workers.result(done)) in (workers.Killed, OutOfTime) else done
+                        if found:
+                            self.remembered.found_there(found)
+                        if done in (workers.Killed, OutOfTime):
+                            return
+                        busy.remove(leader)
+                        waiting.update((order[t], t) for t in flow.leave(leader, *done))
+        finally:
+            self.facts, self.unsolved = facts, unsolved
+
+    def known_through(self, entered):
+        """What facts_through() gives if nothing of it has to be found, else None. It is not noted that it was asked for."""
+        keys = [self.after_depends_on(entered.leader)] + ([("left", *entered[:1], *entered[2:])] if entered.exit_to is not None else [])
+        for key in keys:
+            if key is not None and key not in self.afters:
+                self.remembered.look("afters", key)
+                if key not in self.afters:
+                    return None
+        after = entered.facts if keys[0] is None else self.afters[keys[0]]
+        return after, (self.afters[keys[1]] or after) if len(keys) > 1 else None
 
     def in_order(self, reached):
         """{leader: number} of these blocks, so that each is after all that lead to it, but for the ways back of loops."""
@@ -1437,18 +1537,22 @@ class Resolver:
                     stack.append((target, iter(sorted(self.successors(target)))))
         return {leader: number for number, leader in enumerate(reversed(done))}
 
-    def facts_after(self, leader):
-        """The Facts at the end of a block, from those at its start. Looked up where nothing that
-        they depend on has changed: each round looks at all blocks, and few of them change."""
-        insns = self.block(leader).insns
-        if not insns:  # no code: a jump has a target too many
-            return self.facts[leader]
+    def after_depends_on(self, leader):
+        """What the Facts at the end of a block depend on, or None for one without code, where a jump has a target too many."""
+        if not (insns := self.block(leader).insns):
+            return None
         effects = tuple(
             self.call_effects(leader, position, insn)
             for position, insn in enumerate(insns)
             if insn.mnemonic == "call" and ((target := direct_target(insn)) is None or self.inline(target) is None))
         tail = (self.tailcalls[leader], self.callee_effects(self.tailcalls[leader][0])) if leader in self.tailcalls else None
-        key = (leader, self.facts[leader], effects, tail, self.chunked)
+        return leader, self.facts[leader], effects, tail, self.chunked
+
+    def facts_after(self, leader):
+        """The Facts at the end of a block, from those at its start. Looked up where nothing that
+        they depend on has changed: each round looks at all blocks, and few of them change."""
+        if (key := self.after_depends_on(leader)) is None:
+            return self.facts[leader]
 
         def afresh():
             machine, _ = self.run_once([leader], "all", self.last_point(leader))
@@ -1516,11 +1620,12 @@ class Resolver:
         # again, also one target or one side. What it gives is added to what was found: the ways
         # only grow, so the Facts only get weaker and settle. Only what was found before the
         # block was reached, with nothing known, may shrink.
+        again = lambda what, leader: self.used.get(what) != self.facts.get(leader)
+        exact = lambda point: point[0] in self.exactly and self.blocks[point[0]].kind == "jump" and point == max(self.points(point[0]))
+        self.ahead([point for point in points if again(point, point[0]) and not exact(point)] + [leader for leader in self.sides if again(leader, leader) and leader not in self.exactly])
         for point in points:
             old = self.results.get(point)
-            if self.used.get(point) == self.facts.get(point[0]):
-                continue
-            if point[0] in self.exactly and self.blocks[point[0]].kind == "jump" and point == max(self.points(point[0])):
+            if not again(point, point[0]) or exact(point):
                 continue
             self.settle(point, pending)
             self.used[point] = self.facts.get(point[0])  # only now: the time can run out in settle()
@@ -1528,7 +1633,7 @@ class Resolver:
             if old is None or (sorted(old[0]), old[1]) != (sorted(new[0]), new[1]):
                 changed = True
         for leader, sides in list(self.sides.items()):
-            if self.used.get(leader) == self.facts.get(leader) or leader in self.exactly:
+            if not again(leader, leader) or leader in self.exactly:
                 continue
             before = leader in self.sided_reached
             found = self.branch(leader, self.blocks[leader])
@@ -1848,6 +1953,47 @@ class Resolver:
 
 UNREACHED = Facts((), None, ())  # what find_facts gives a block that no entry reaches
 
+Entered = collections.namedtuple("Entered", "leader facts entry exit_to")  # a block, the Facts at its start, and, for a loop that run_loop runs, those from the ways into it, and where it leaves
+
+
+class Flow:
+    """The Facts of the blocks of a resolver that an entry reaches, as find_facts() comes to them."""
+
+    def __init__(self, resolver, order):
+        self.resolver, self.before = resolver, collections.defaultdict(set)
+        for leader in order:
+            for target in resolver.successors(leader):
+                if target in resolver.blocks:
+                    self.before[target].add(leader)
+        # A loop that run_loop runs gives its exit what it gives from the ways into it: out.
+        self.start, self.end, self.out = {}, {}, {}
+
+    def enter(self, leader):
+        """Entered, by what is known of the blocks that lead there, or None if that is what it was the last time."""
+        r = self.resolver
+        way = lambda p: self.out[p] if p in self.out and leader != p else self.end[p]
+        join = lambda ways: functools.reduce(Facts.join, ways) if ways else None
+        facts = ENTRY if leader in r.entries else join([way(p) for p in self.before[leader] if p in self.end])
+        if self.start.get(leader) == facts and leader in self.end:
+            return None
+        self.start[leader], entry, exits = facts, None, [t for t in r.successors(leader) if t != leader]
+        if leader in r.successors(leader) and len(exits) == 1 and r.loop_summary(leader) is not None:
+            entry = ENTRY if leader in r.entries else join([way(p) for p in self.before[leader] if p != leader and p in self.end])
+        return Entered(leader, facts, entry, None if entry is None else exits[0])
+
+    def leave(self, leader, after, left):
+        """Takes what facts_through() gives: the blocks that are to be looked at again."""
+        changed = self.end.get(leader) != after or left is not None and self.out.get(leader) != left
+        self.end[leader] = after
+        if left is not None:
+            self.out[leader] = left
+        return [t for t in self.resolver.successors(leader) if t in self.resolver.blocks] if changed else []
+
+
+def through_in_fork(resolver, entered):
+    resolver.facts[entered.leader] = entered.facts
+    return resolver.facts_through(entered)
+
 
 def combine(ast, op, a, b):
     return ast.bvadd(a, b) if op == "add" else ast.bvsub(a, b) if op == "sub" else ast.bvsub(b, a)
@@ -1857,6 +2003,7 @@ def call_in_fork(function, resolver, item):
     """(what the function gives, what it found of paths, for remembered.Paths)"""
     if (kept := getattr(resolver, "remembered", None)) is not None:  # likely gives something else than a Resolver
         kept.begin_fork()
+        resolver.jobs = 1
     try:
         out = function(resolver, item)
     except OutOfTime:  # which would end the process, and leave the pool waiting for it

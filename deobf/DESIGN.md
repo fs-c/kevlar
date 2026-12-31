@@ -310,7 +310,12 @@ it: what it cuts off is not kept. Triton gives its solver a callback that goes b
 waiting. So a command ends within seconds, and only a second signal ends it at once.
 
 Work is spread over forks of the process (`workers.py`). `--jobs` must not change a result, only how long it takes, as
-long as no limit is reached.
+long as no limit is reached. The solver's limits are reached a little earlier where all processors are busy, as each is slower then.
+
+Where a function goes depends on what was found before, so `resolver.py` settles one jump after the other. But most of what
+it asks the solver is known in advance. So forks ask the same first (`Resolver.ahead`, `first_look` and `facts_ahead`),
+and only what the cache keeps of paths is taken from them. Then the same code runs as with one process, and mostly looks up
+the answers. What they asked in vain costs time, but changes nothing. So they must not leave anything else in the resolver.
 
 ## Cache
 

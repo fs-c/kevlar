@@ -26,10 +26,10 @@ value, and the instructions that compute the address from it drop out.
 
 --calls also follows the calls, direct and resolved, to the functions they go to. --jobs
 explores from that many entries at once, in separate processes; code that several entries reach
-is then looked at once for each. With one entry, --jobs does --exact and --conditions in that
-many. --quiet leaves out the line for each jump and call, --limit stops after N blocks from one
-entry (with --all, --calls or --jobs) or in all. -o writes what was found for the other
-commands (see analysis.py).
+is then looked at once for each. With one entry, that many ask the solver at once. --quiet
+leaves out the line for each jump and call, --limit stops after N blocks from one entry (with
+--all, --calls or --jobs) or in all. -o writes what was found for the other commands (see
+analysis.py).
 
 Most functions take seconds, but one with many hashes or loops can take hours, and then what is
 known so far is mostly enough to go on with. --stop-after ends the work after S seconds, as Ctrl-C
@@ -105,6 +105,7 @@ def resolve(image, entries=(), start=None, *, calls=False, apart=False, exact=Fa
         if start and start.stale is None:
             resolver.stale = resolver.results.keys() | resolver.sides.keys()
             conditions |= bool(start.conditions)
+        resolver.jobs = jobs
         found_before = remembered.by(resolver)
         with progress.doing(lambda: f"{len(resolver.blocks)} blocks"):
             resolver.go_on({}, jobs) if start else resolver.explore(entries)
@@ -127,7 +128,7 @@ def main(argv=None):
     parser.add_argument("driver", **cli.PROGRAM)
     parser.add_argument("rva", nargs="*", type=cli.rva, help="where functions start, in hex, relative to the image base")
     parser.add_argument("--all", action="store_true", help="also every function in the exception directory (.pdata)")
-    parser.add_argument("--jobs", **{**cli.JOBS, "help": "entries to look at at a time, each in a process of its own; with one entry, as many for --exact and --conditions, and threads for --presume (1)"})
+    parser.add_argument("--jobs", **{**cli.JOBS, "help": "entries to look at at a time, each in a process of its own; with one entry, processes that ask the solver, and threads for --presume (1)"})
     parser.add_argument("-o", "--output", "--json", **cli.out("where to write what was found, for the other commands"))
     parser.add_argument("--calls", action="store_true", help="also follow calls to the functions they go to")
     parser.add_argument("--exact", action="store_true", help="look again with exact products at what can go more than one way: slow, drops ways that do not exist")

@@ -213,7 +213,7 @@ def add(image, old, found, called=None, basis=None, runs=(), varied=(), jobs=1, 
     what is found or called}. runs: what seen_in() gives; what they show of jumps that are open is added until that is all, and only
     then are the Facts found, which takes minutes for some thousand blocks. varied: the same of runs from made-up values, as vary.py has it, which say nothing against a proof."""
     tell, resolver = tell or (lambda text: None), analysis.resolver_of(image, old)
-    resolver.clock, resolver.callee_patience = clock or Clock(), callee_patience
+    resolver.clock, resolver.callee_patience, resolver.jobs = clock or Clock(), callee_patience, jobs
     found_before = remembered.by(resolver)
     before = set(resolver.blocks)
     really, all_ = went_to(runs), went_to([*runs, *varied])
