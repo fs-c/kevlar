@@ -233,6 +233,9 @@ The heading of the output lists what was presumed in this function. It does not 
 - A function whose parameter is `_Out_` in `kernel.h` or `win32.h` does not read what is there, and writes it if its result
   says that it succeeded.
 - What a function returns is no result if on some way it is only what the register was left with.
+- A callee takes as many arguments as it reads from the stack. Where that is not known of one that a compiler made, or it
+  is another number each time, as of `printf`, it takes those that the function stores next to each other for it since the
+  call before.
 - What the function did not write of an argument on the stack is 0, as above a number of 32 bits.
 - A jump that is still open, with the stack pointer as at the entry, to a function or through a pointer, is a tail
   call.

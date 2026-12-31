@@ -114,7 +114,8 @@ def on_stack(resolver, entry):
     """How many arguments the function at entry takes, as far as those that it reads from the stack say
     (0: none there), VARIES if it saves some in registers next to these and goes through them from there,
     or None where some way leaves open where rsp is. Follows rsp and what is copied from it, by constants,
-    through the blocks of the function."""
+    through the blocks of the function. After it makes room of a computed size (alloca), or aligns rsp, a compiler reads
+    them by a copy of rsp from before."""
     at, read, todo, saves, taken = {entry: {"rsp": 0}}, set(), [entry], set(), set()
     home = {"rcx": 8, "rdx": 0x10, "r8": 0x18, "r9": 0x20}
     while todo:
@@ -135,7 +136,10 @@ def on_stack(resolver, entry):
             number = ops[1].imm if len(ops) == 2 and ops[1].type == cx.X86_OP_IMM else None
             first, new = name(ops[0]) if ops else None, None
             if insn.mnemonic in ("push", "pop"):
-                known["rsp"] += -8 if insn.mnemonic == "push" else 8
+                known.update({"rsp": known["rsp"] + (-8 if insn.mnemonic == "push" else 8)} if "rsp" in known else {})
+            elif first == "rsp" and (insn.mnemonic == "sub" and name(ops[1]) or insn.mnemonic == "and" and number is not None):
+                known.pop("rsp", None)
+                continue
             elif insn.mnemonic == "mov" and first and name(ops[1]) in known:
                 new = known[name(ops[1])]
             elif insn.mnemonic == "lea" and raw.reg_name(ops[1].mem.base) in known and not ops[1].mem.index:
@@ -154,7 +158,7 @@ def on_stack(resolver, entry):
             if target not in at:
                 at[target] = known
                 todo.append(target)
-            elif at[target]["rsp"] != known["rsp"]:
+            elif None is not at[target].get("rsp") != known.get("rsp") is not None:
                 return None
             elif (both := {r: o for r, o in known.items() if at[target].get(r) == o}) != at[target]:
                 at[target] = both

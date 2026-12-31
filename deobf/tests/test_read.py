@@ -1075,3 +1075,52 @@ def test_a_large_frame_is_the_functions_own(program, size):
                 + function("g", "mov eax, [rcx]\n ret"))
     text = p.shown("f")
     assert "return rcx + " in text and "rsp_at_entry" not in text and " = rdx;" not in text, text
+
+
+# A callee with room of a computed size: from there on it finds its arguments by the frame register only.
+ROOM = """push rbp
+ .seh_pushreg rbp
+ {}
+ .seh_stackalloc 0x20
+ .seh_endprologue
+ lea rbp, [rsp + 0x20]
+ mov eax, ecx
+ and eax, 0x30
+ {}
+ lea rcx, [rsp + 0x20]
+ mov [rcx], rdx
+ mov rax, [rbp + 0x30]
+ mov rdx, [rbp + 0x38]
+ mov [rdx], rax
+2:
+ add rax, [rcx]
+ imul rax, r8
+ dec r9
+ jne 2b
+ lea rsp, [rbp]
+ pop rbp
+ ret"""
+COMPILED, PIECE = "sub rsp, 0x20", "lea rsp, [rsp - 0x20]"
+
+
+@pytest.mark.parametrize("frame, room, takes, shown", [
+    (COMPILED, "sub rsp, rax", 6, 6), (COMPILED, "and rsp, -0x40", 6, 6), (COMPILED, "mov rsp, [rcx]", None, 6), (PIECE, "mov rsp, [rcx]", None, 4),
+], ids=["alloca", "aligned", "not known", "of the protector"])
+def test_a_callee_with_room_of_a_computed_size(program, frame, room, takes, shown):
+    """The address of a local that it writes to was lost. Where it is not known what a compiled one takes, it goes by what the caller stores."""
+    body = ROOM.format(frame, room)
+    p = program(function("f", """sub rsp, 0x48
+ mov [rsp + 0x20], rdx
+ lea rax, [rsp + 0x38]
+ mov [rsp + 0x28], rax
+ mov qword ptr [rsp + 0x38], 0
+ mov ecx, 0x20
+ mov edx, 2
+ call g
+ add rax, [rsp + 0x38]
+ add rsp, 0x48
+ ret""") + f".globl g\n.def g; .scl 2; .type 32; .endef\n.seh_proc g\ng:\n{body}\n.seh_endproc\n")
+    assert abi.on_stack(summaries.Summaries(p.image).explore(p.symbols["g"])[0], p.symbols["g"]) == takes
+    text = p.shown("f")
+    given = re.search(r"= sub_\w+\((0x20, 2, .*)\);", text)[1].split(", ")
+    assert len(given) == shown and (shown == 4 or given[4] == "rdx" and given[5].strip("&") in text.split("return")[1]), text

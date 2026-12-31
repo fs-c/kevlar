@@ -163,13 +163,13 @@ class Reader(lift.Function):
         used = [i + 1 for i, r in enumerate(ARGUMENTS) if read is not None and r in read[1]]
         if self.names.get(rva) in ARITY:
             return self.names[rva], ARITY[self.names[rva]]
-        on_stack = self.summaries.on_stack(rva) or 0
-        if on_stack == abi.VARIES:
+        on_stack = self.summaries.on_stack(rva)
+        if on_stack == abi.VARIES or on_stack is None and abi.function(self.image, rva):  # not of a piece of the protector: what is stored there before is of the caller
             on_stack = abi.passed(self.resolver, site or self.site)
         name = self.names.thunks.get(rva, name)
         if read is None:  # so all four registers, too
-            return name, max(on_stack, 4)
-        return name, max(*used, on_stack, 0)
+            return name, max(on_stack or 0, 4)
+        return name, max(*used, on_stack or 0, 0)
 
     def call(self, name, *arguments, keep=("rsp", "gs"), site=None, sync=None):
         self.has_call = True  # which is all that depends on what is known of calls and open jumps
