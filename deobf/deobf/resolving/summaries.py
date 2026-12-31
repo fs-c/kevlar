@@ -297,6 +297,7 @@ class Summaries:
         calls, why = self.calls_on_returning_ways(resolver, returning, self.writes_only_own_frame)
         if calls is False:
             return False, why
+        goes_to = {insn.rva: callee for _, insn, callee in calls}
         for leader in sorted(returning):
             facts = resolver.facts.get(leader)
             if facts is None or facts.rsp is None:
@@ -309,7 +310,7 @@ class Summaries:
                 target = direct_target(insn) if insn.mnemonic == "call" else None
                 inline = resolver.inline(target) if target is not None else None
                 if insn.mnemonic == "call" and inline is None:
-                    machine.call(memory=False, keep=self.preserved(target)[0])  # proved above to write only its own frame
+                    machine.call(memory=False, keep=self.preserved(goes_to.get(insn.rva, target))[0])  # proved above to write only its own frame
                     continue
                 for step in (insn, *(inline or ())):
                     bad = self.write_outside(machine, step)

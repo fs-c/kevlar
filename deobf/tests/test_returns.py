@@ -500,3 +500,11 @@ def test_the_probe_of_a_large_frame_changes_nothing(program, body, known):
 def test_what_code_reads_that_lift_cannot_run_is_not_known(program, body):
     known, rva = summaries(program(function("g", body)), "g")
     assert known.reads(rva) is None
+
+
+def test_a_call_through_a_register_whose_target_is_known(program):
+    """What the callee keeps is asked of where the call goes, as for a direct one."""
+    many = "\n".join(" add r8, rcx\n rol r8, 7" for _ in range(20))
+    p = program(function("f", "sub rsp, 0x28\n lea rax, [rip + g]\n call rax\n add rsp, 0x28\n ret") + function("g", f"mov r8, rcx\n{many}\n mov rax, r8\n ret"))
+    known = Summaries(p.image)
+    assert known.writes_only_own_frame(p.symbols["f"]) == (True, None) and not known.failed
