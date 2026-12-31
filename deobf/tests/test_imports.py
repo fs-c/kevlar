@@ -1,6 +1,7 @@
 """Imports: which slots deobf takes for them, and what unpack.py finds for a program that
 resolves its own."""
 
+import collections
 import re
 import subprocess
 import sys
@@ -10,11 +11,12 @@ import pytest
 from support import function
 
 from deobf.base import cli
-from deobf.checking import check_read
+from deobf.checking import check_jumps, check_read
 from deobf.lifting import origins
 from deobf.program.image import Image
-from deobf.reading import read
-from deobf.resolving import resolve
+from deobf.program.jumps import JumpsFile
+from deobf.reading import feedback, read
+from deobf.resolving import resolve, resolver, summaries
 
 UNPACK = Path(__file__).resolve().parents[1] / "unpack.py"
 # A slot as a linker leaves it, with nothing in the headers that says so.
@@ -210,3 +212,140 @@ def test_a_place_and_an_import_on_two_ways(program, order, ends, between):
     assert p.targets(p.resolve("f"), "site") == ({"there"}, "partial" if ends == "jmp" else "pointer")
     ir, there = p.lifted("f"), p.symbols["there"]
     assert (f"label %b_{there:x}" in ir and "@jump_unresolved(" in ir) if ends == "jmp" else ("@call_indirect(" in ir)
+
+
+# What a protector puts in place of an import: a function that finds it, which itself takes too long to look at, and a call of what it gives.
+LOOKUP = function("find", ".rept 30\n add rdx, rcx\n .endr\n mov rax, [rdx]\n ret")
+LOOKS_UP = function("f", """push rbx
+ sub rsp, 0x20
+ mov ebx, ecx
+ call find
+ {}
+ mov ecx, ebx
+ mov edx, 7
+ call rax
+ add eax, ebx
+2:
+ add rsp, 0x20
+ pop rbx
+ ret""")
+
+
+def looked_up(p, tmp_path, name="find"):
+    """The text of f in a program where find gives NtClose, by the commands, and what they say of the function."""
+    names, jumps = tmp_path / "names.tsv", tmp_path / "jumps.json"
+    names.write_text(f"{p.symbols['find']:#x}\t{name}\t-> ntdll!NtClose\n", encoding="utf-8")
+    f = f"{p.symbols['f']:#x}"
+    assert resolve.main(["--quiet", "--names", str(names), "-o", str(jumps), str(p.path), f]) == cli.INCOMPLETE  # it does not know what is called
+    file = JumpsFile.load(jumps)
+    assert file.gives == {p.symbols["find"]: "ntdll!NtClose"} and not file.given_up
+    return read.written(p.image, file, p.symbols["f"], names=read.load_names([names])[0]).text, file, names
+
+
+def test_a_call_of_what_a_lookup_gives_is_one_of_the_import(program, tmp_path):
+    p = program(LOOKS_UP.format("") + LOOKUP)
+    text, file, names = looked_up(p, tmp_path)
+    assert "= NtClose(rcx & 0xffffffff, 7);" in text and "assume[import-lookup] x1" in text and "(*" not in text, text
+    assert "find" not in text.split("\n{")[1]  # nothing else needs it
+    found = check_read.check(p.image, file, p.symbols["f"], names=read.load_names([names])[0])
+    assert found.ends["same"] > 5 and not found.ends["differ"], found
+
+
+def test_a_lookup_that_can_fail_stays(program, tmp_path):
+    p = program(LOOKS_UP.format("test rax, rax\n je 2f") + LOOKUP)
+    text, file, names = looked_up(p, tmp_path)
+    assert "= NtClose(rcx & 0xffffffff, 7);" in text and "if (!find()) {" in text, text
+    found = check_read.check(p.image, file, p.symbols["f"], names=read.load_names([names])[0])
+    assert found.ends["same"] > 5 and not found.ends["differ"] and not found.missed, found
+
+
+def test_a_lookup_is_not_looked_at(program, tmp_path, monkeypatch):
+    looked_at = []
+    monkeypatch.setattr(summaries.Summaries, "explore", lambda self, rva: looked_at.append(rva) or (None, "not in this test"))
+    looked_up(program(LOOKS_UP.format("") + LOOKUP), tmp_path)
+    assert not looked_at
+
+
+@pytest.mark.parametrize("what", ["-> NtClose", "->", "-> a b!c"])
+def test_a_lookup_of_no_import_is_an_error(program, tmp_path, capsys, what):
+    p, names = program(function("f", "ret")), tmp_path / "names.tsv"
+    names.write_text(f"0x1000\tfind\t{what}\n", encoding="utf-8")
+    assert resolve.main(["--quiet", "--names", str(names), str(p.path), "0x1000"]) == cli.BAD_INPUT
+    assert f"{names}: what 0x1000 gives is not -> MODULE!NAME" in capsys.readouterr().err
+
+
+# Stubs as protectors make them: they compute where to go on, so the lookup has no direct call. The lookup jumps to what nothing is known of.
+FINDS = ".text\nfind: mov rax, [rcx]\n test rax, rax\n je 2f\n jmp rax\n2:\n xor eax, eax\n ret\n"
+LEAVES_FOR_IT = function("f", "mov edx, 5\n lea rax, [rip + find - 0x40]\n add rax, 0x40\nsite: jmp rax")
+CALLS_BY_JUMP = function("f", "sub rsp, 0x28\n mov edx, 5\n lea r10, [rip + back]\n push r10\n lea rax, [rip + find - 0x40]\n add rax, 0x40\nsite: jmp rax\nback: add rax, 3\n add rsp, 0x28\n ret")
+
+
+def taken(p, tmp_path, what):
+    """The JumpsFile of f, as resolve makes it with a file of names that says what find gives."""
+    names, jumps = tmp_path / "names.tsv", tmp_path / "jumps.json"
+    names.write_text(f"{p.symbols['find']:#x}\tfind\t-> {what}\n", encoding="utf-8")
+    assert resolve.main(["--quiet", "--names", str(names), "-o", str(jumps), str(p.path), f"{p.symbols['f']:#x}"]) == cli.DONE
+    return JumpsFile.load(jumps)
+
+
+@pytest.mark.parametrize("what, call", [("?", r"find\(rcx, 5, r8, r9\)"), ("ntdll!NtClose", r"find\(\)")])
+def test_a_jump_to_a_lookup_leaves_the_function(program, tmp_path, what, call):
+    p = program(LEAVES_FOR_IT + FINDS)
+    file = taken(p, tmp_path, what)
+    assert p.symbols["find"] not in file.blocks and file.jumps()[p.symbols["site"]].status == "import"
+    text = read.written(p.image, file, p.symbols["f"], names={p.symbols["find"]: "find"}).text
+    assert re.search(rf"result = {call};.*\n    return result;", text), text
+    found = check_read.check(p.image, file, p.symbols["f"], names={p.symbols["find"]: "find"})
+    assert found.ends["same"] > 5 and not found.ends["differ"], found
+    ran = {p.symbols["site"]: {p.symbols["find"]: 1}}
+    assert not check_jumps.compare(file, ran, {}).wrong_targets
+    assert check_jumps.compare(file, {p.symbols["site"]: {p.symbols["f"]: 1}}, {}).wrong_targets
+
+
+def test_a_jump_to_a_lookup_can_be_a_call(program, tmp_path):
+    p = program(CALLS_BY_JUMP + FINDS)
+    file = taken(p, tmp_path, "?")
+    assert p.symbols["find"] not in file.blocks and p.symbols["back"] in file.blocks
+    text = read.written(p.image, file, p.symbols["f"], names={p.symbols["find"]: "find"}).text
+    assert re.search(r"= find\(.*5.*\);", text) and "+ 3;" in text, text
+    assert "not looked at, as a file of names says that it gives imports" in text
+
+
+def test_feedback_finds_the_calls_of_a_lookup_that_resolve_leaves_open(program, tmp_path):
+    """Where the stack is aligned, resolve does not know what is on top of it, so not where the lookup returns to."""
+    p = program(CALLS_BY_JUMP.replace("sub rsp, 0x28", "push rbp\n mov rbp, rsp\n and rsp, -16", 1).replace("add rsp, 0x28", "mov rsp, rbp\n pop rbp", 1) + FINDS)
+    names, jumps, more = (tmp_path / name for name in ("names.tsv", "jumps.json", "more.json"))
+    names.write_text(f"{p.symbols['find']:#x}\tfind\t-> ?\n", encoding="utf-8")
+    f, site = f"{p.symbols['f']:#x}", p.symbols["site"]
+    assert resolve.main(["--quiet", "--names", str(names), "-o", str(jumps), str(p.path), f]) == cli.INCOMPLETE
+    file = JumpsFile.load(jumps)
+    assert file.jumps()[site].status == resolver.UNSURE and p.symbols["find"] not in file.blocks
+    assert feedback.main(["--read", "-o", str(more), str(p.path), str(jumps), f]) == cli.DONE
+    file = JumpsFile.load(more)
+    assert file.jumps()[site].status in ("call", "settled") and file.tailcalls[p.symbols["f"]] == (p.symbols["find"], p.symbols["back"]) and p.symbols["back"] in file.blocks and p.symbols["find"] not in file.blocks
+    assert "+ 3;" in read.written(p.image, file, p.symbols["f"], names={}).text
+
+
+def test_a_run_into_a_lookup_is_not_followed(program, tmp_path):
+    p = program(CALLS_BY_JUMP.replace("sub rsp, 0x28", "push rbp\n mov rbp, rsp\n and rsp, -16", 1).replace("add rsp, 0x28", "mov rsp, rbp\n pop rbp", 1).replace("lea rax, [rip + find - 0x40]\n add rax, 0x40", "mov rax, [rcx]") + FINDS)
+    find, f, site = (p.symbols[label] for label in ("find", "f", "site"))
+    file = resolve.resolve(p.image, [f], gives={find: "?"}).file
+    runs = [({site: collections.Counter({find: 2})}, {})]
+    assert site in feedback.go_on(p.image, file, f, runs=runs, rounds=0).open  # where it returns to is not known
+    assert find not in feedback.go_on(p.image, file, f, runs=runs, rounds=0).file.blocks
+    file.gives = {}
+    assert find in feedback.go_on(p.image, file, f, runs=runs, rounds=0).file.blocks
+
+
+def test_a_lookup_that_is_called_like_a_chunk(program):
+    """`call find` right before `jmp r15` looks like a piece of the function, which goes on where that says. It is a call, which keeps r15,
+    but in a file that has it as a piece it stays one: there, what comes after it is known that way."""
+    p = program(function("f", "push r15\n sub rsp, 0x20\n lea r15, [rip + on]\nsite: call find\n jmp r15\non: add rax, 3\n add rsp, 0x20\n pop r15\n ret") + LOOKUP)
+    f, find, site = (p.symbols[label] for label in ("f", "find", "site"))
+    fresh, before = (resolve.resolve(p.image, [f], gives=gives).file for gives in ({find: "?"}, None))
+    assert find not in fresh.blocks and find in before.blocks
+    before.gives = {find: "?"}
+    for file in fresh, before:
+        text = read.written(p.image, file, f, names={find: "find"}).text
+        assert "+ 3;" in text and "jump_unresolved" not in text, text
+        assert not check_read.check(p.image, file, f, names={find: "find"}).ends["differ"]

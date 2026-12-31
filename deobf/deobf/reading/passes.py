@@ -175,7 +175,7 @@ def made(reader, names):
     names: those that it was given, without what was found of them since."""
     ir, presumed, doubts = simplify(reader.for_reading(), reader.entry, Pointers(names), reader.image, reader.sampled)
     for number in range(PASSES):  # again, now that it is known what the computed calls call, and so take
-        known = {**reader.pointers, **pointers(reader.image, ir)}, {**reader.tails, **left_to(reader.image, ir)}, {**reader.constant, **constant_calls(reader.image, ir)}, reader.endless | loops_without_end(ir, reader.entry)
+        known = {**reader.pointers, **pointers(reader.image, ir, reader.jumps.lookups)}, {**reader.tails, **left_to(reader.image, ir)}, {**reader.constant, **constant_calls(reader.image, ir, reader.jumps.gives)}, reader.endless | loops_without_end(ir, reader.entry)
         if known == (reader.pointers, reader.tails, reader.constant, reader.endless):
             break
         reader.pointers, reader.tails, reader.constant, reader.endless = known
@@ -187,8 +187,9 @@ def made(reader, names):
             **{what: getattr(reader, what) for what in ("pointers", "tails", "constant", "returns", "sampled", "failed")}}
 
 
-def pointers(image, ir):
-    """{site: the RVA of the global, or import table slot, that the target of a computed call is loaded from}"""
+def pointers(image, ir, gives=()):
+    """{site: the RVA of the global, or import table slot, that the target of a computed call is loaded from, or of the function that gives it, if
+    it is one of gives"""
     definitions, out = definitions_of(ir.splitlines()), {}
 
     def sites(v, seen=()):  # LLVM joins calls that differ in nothing else
@@ -202,21 +203,26 @@ def pointers(image, ir):
         found = abi.loaded_from(image, definitions[value])
         if value.isdecimal() and int(value) - IMPORTS in image.imports:  # what an import table slot holds, in the lift
             found = int(value) - IMPORTS
+        if found is None and (by := re.fullmatch(r"sub_([0-9a-f]+)", definitions[value].how or "")) and int(by[1], 16) in gives:
+            found = int(by[1], 16)
         for site in sites(at):
             out.setdefault(site, set()).add(found)
     return {site: where.pop() for site, where in out.items() if len(where) == 1 and None not in where}
 
 
-def constant_calls(image, ir):
-    """{site: the RVA of the function of the driver's own code} for computed calls that always go to one."""
+def constant_calls(image, ir, gives=()):
+    """{site: the RVA of the function of the driver's own code} for computed calls that always go to one, or for one of gives."""
     out, starts = {}, None
     for value, site, *_ in (e.args for e in calls_of(ir, "call_pointer")):
+        if value.isdecimal() and site.isdecimal() and int(value) - image.base in gives:
+            out.setdefault(int(site), set()).add(int(value) - image.base)
+            continue
         if value.isdecimal() and site.isdecimal() and image.is_first_code(int(value) - image.base):
             starts = set(image.functions()) | image.helpers() if starts is None else starts
             out.setdefault(int(site), set()).add(int(value) - image.base)
         elif site.isdecimal():
             out.setdefault(int(site), set()).add(None)
-    return {site: next(iter(to)) for site, to in out.items() if len(to) == 1 and to <= (starts or set())}
+    return {site: next(iter(to)) for site, to in out.items() if len(to) == 1 and to <= {*(starts or ()), *gives}}
 
 
 def loops_without_end(ir, entry):

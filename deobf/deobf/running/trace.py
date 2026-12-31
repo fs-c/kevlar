@@ -126,6 +126,7 @@ class Known:
         self.sites = {block.site for block in jumps.blocks.values()}
         self.no_code = {image.behind(block.site) for block in jumps.blocks.values() if block.kind == "bad code"}  # bytes that the code runs into
         self.tailcalls = {jumps.blocks[leader].site: back for leader, (_, back) in jumps.tailcalls.items()}
+        self.gives = set(jumps.gives)  # functions that find imports: a jump to one leaves the function
         self.special = {}  # address: instruction to stop at, as Run.at_special needs it
         self.ends = {}  # (address, size) of a block of Unicorn: its last instruction
 
@@ -137,6 +138,7 @@ class Known:
         self.sites |= other.sites
         self.no_code |= other.no_code
         self.tailcalls.update(other.tailcalls)
+        self.gives |= other.gives
 
     def last(self, block):
         """The last instruction of a block. Notes the special ones in it."""
@@ -271,6 +273,8 @@ class Run:
             self.inside = behind, self.uc.reg_read(REGISTER["rsp"]) + 8, None if sure else self.saved()
         elif site in known.tailcalls:
             self.inside = known.tailcalls[site], self.uc.reg_read(REGISTER["rsp"]) + 8, None
+        elif site in known.jumps and known.jumps[site].status == "import" and rva in known.gives:  # which returns to the caller of this one
+            self.inside = BACK - self.image.base, self.uc.reg_read(REGISTER["rsp"]) + 8, None
         elif site in known.jumps and rva not in known.jumps[site].targets and (inside or known.jumps[site].status == "partial" and name != "back"):
             self.stop("went where resolve does not know of")
         elif name == "back":

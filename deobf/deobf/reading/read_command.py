@@ -15,7 +15,7 @@ import pefile
 
 from ..base import cli, plugin
 from ..program import structs
-from ..program.image import Image
+from ..program.image import Image, lookups_in
 from ..program.jumps import JumpsFile, write
 from ..resolving import analysis
 from . import guesses, notes
@@ -43,6 +43,7 @@ def main(argv=None):
     try:
         image = Image(args.driver)
         jumps = JumpsFile.load(args.jumps, image)
+        jumps.gives.update(lookups_in(args.names))
         jumps.need(args.rva)
         names, types = load_names(args.names)
         guessed = [guess for path in args.guesses for guess in guesses.load(path.read_text(encoding="utf-8"))]

@@ -530,3 +530,13 @@ def test_it_needs_its_tools_before_it_begins(program, monkeypatch, capsys):
     monkeypatch.setattr(plugin, "tool", lambda name: (_ for _ in ()).throw(cli.Unusable(f"{name} is not there")))
     code, found, out = goes(p)
     assert code == cli.BAD_INPUT and not found and "is not there" in capsys.readouterr().err
+
+
+def test_a_function_that_leaves_for_a_lookup(program, capsys):
+    """It is complete, though nothing is known of the lookup but what the file of names says."""
+    p = program(function("f", "mov edx, 5\n lea rax, [rip + find - 0x40]\n add rax, 0x40\n jmp rax") + ".text\nfind: mov rax, [rcx]\n jmp rax\n")
+    names = p.directory / "names.tsv"
+    names.write_text(f"{p.symbols['find']:#x}\tfind\t-> ?\n", encoding="utf-8")
+    assert go.main(["--names", str(names), "--out", str(p.directory / "out"), str(p.path), f"{p.symbols['f']:#x}"]) == cli.DONE
+    text = (p.directory / "out" / f"{p.symbols['f']:#x}.c").read_text(encoding="utf-8")
+    assert "find(rcx, 5, r8, r9);" in text and " is complete" in capsys.readouterr().out

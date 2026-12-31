@@ -57,7 +57,7 @@ from ..lifting import lift
 from ..machine import abi
 from ..machine.semantics import GENERAL, IMPORTS
 from ..program import recorded
-from ..program.image import Image
+from ..program.image import Image, lookups_in
 from ..program.jumps import CHECKED, Jump, JumpsFile
 from ..resolving import analysis, conditions, points, remembered, resolve
 from ..resolving.resolver import Clock, parallel_map
@@ -158,7 +158,7 @@ def look_reading(image, file, rva, names, jobs=1, patience=None, callee_patience
         site, back = int(site), {int(v) - image.base for v in top[int(site)] if v.isdecimal()}
         found = constants(definitions, value)
         callees = {None if v - IMPORTS in image.imports else v - image.base for v in found} if found is not None else {None} if from_outside(image, definitions, value) else {0}
-        if len(callees) == len(back) == len(top[site]) == 1 and image.is_code(next(iter(back))) and (None in callees or image.is_first_code(next(iter(callees))) and callees <= starts):
+        if len(callees) == len(back) == len(top[site]) == 1 and image.is_code(next(iter(back))) and (None in callees or callees <= file.gives.keys() or image.is_first_code(next(iter(callees))) and callees <= starts):
             called[site] = callees.pop(), back.pop()
             left.setdefault(site, set())
             continue
@@ -167,6 +167,8 @@ def look_reading(image, file, rva, names, jobs=1, patience=None, callee_patience
             found = linear.outcomes(expressions, value, lambda v: image.is_code(v - image.base), blocks.phis)
             tried |= {site} if found else set()
         known = left.get(site, set())
+        if found and {v - image.base for v in found} <= file.gives.keys():
+            found = None  # it is not known where that returns to, and there is nothing to follow
         left[site] = None if found is None or known is None else known | found
     return left, reader.blocks(), reader.failed, called, tried, reader.not_tried()
 
@@ -349,7 +351,12 @@ def try_open(image, file, runs, jobs):
     resolver, ends = analysis.resolver_of(image, file), file.of(None)
     work = [(block.site, starts) for leader, block in sorted(resolver.blocks.items()) if block.kind == "jump" and ends.is_open(leader) and (starts := before(resolver, leader))]
     found = parallel_map(tried, (resolver, trace.Known(image, file), runs), work, min(jobs, len(work)))
-    return {site: went for (site, _), went in zip(work, found) if went and went is not workers.Killed}
+    return {site: went for (site, _), went in zip(work, found) if went and went is not workers.Killed and not went.keys() & file.gives.keys()}  # those are not to be looked at
+
+
+def leaving(runs, gives):
+    """What seen_in() gives of runs, where a jump to one of gives (JumpsFile) leaves the function: that one is not to be looked at."""
+    return [({site: {f"gives an import: {t:#x}" if t in gives else t: n for t, n in went.items()} for site, went in targets.items()}, back) for targets, back in runs]
 
 
 def to_add(jumps, blocks, runs):
@@ -396,6 +403,7 @@ def go_on(image, file, rva, *, read=False, names=None, runs=(), tries=0, rounds=
     The options are those of the command, tell, options and None as for resolve(). names: {rva: name} of more than the imports.
     runs: of what seen_in() gives. save: called with the JumpsFile after each step, as the next one can take long."""
     new, tell, save = file.copy(), tell or (lambda text: None), save or (lambda file: None)
+    runs = leaving(runs, file.gives)
     new.made = analysis.made(image, "feedback", options, file)
     names = {**{at: name for at, name in image.imports.items() if name}, **(names or {})}
     if rounds:
@@ -501,6 +509,7 @@ def main(argv=None):
         image = Image(args.driver)
         names = reading.load_names(args.names)[0]
         file = JumpsFile.load(args.jumps, image)
+        file.gives.update(lookups_in(args.names))
         file.need(args.rva)
         runs = [seen_in(run, args.driver) for run in args.ran]
     except (OSError, ValueError, pefile.PEFormatError) as error:

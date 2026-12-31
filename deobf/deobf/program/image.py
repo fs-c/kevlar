@@ -43,6 +43,23 @@ def names_in(path, form):
     return out
 
 
+ANY = "?"  # what a function gives that finds more than one import
+
+
+def lookups_in(paths):
+    """{the RVA of a function: "MODULE!NAME" of the import that it gives the address of}, of the lines of files of names whose TYPE is `-> MODULE!NAME`;
+    ANY where that is `-> ?`, as its arguments say of which."""
+    out = {}
+    for path in paths:
+        for rva, _, more in names_in(path, "0xRVA, NAME and maybe TYPE"):
+            if not more or not more[0].strip().startswith("->"):
+                continue
+            if (name := more[0].strip()[2:].strip()) != ANY and not re.fullmatch(r"[^\s!]+![^\s!]+", name):
+                raise ValueError(f"{path}: what {rva:#x} gives is not -> MODULE!NAME, or -> ?: {more[0].strip()}")
+            out[rva] = name
+    return out
+
+
 class Insn:
     """An instruction. Capstone's details take kilobytes, so they are decoded again when needed."""
 

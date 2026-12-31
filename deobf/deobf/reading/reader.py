@@ -136,7 +136,8 @@ class Reader(lift.Function):
     def callee(self, name, site):
         """(the name of a callee, how many arguments it takes or None)."""
         if name == "call_indirect":
-            name = self.names.get(self.pointers.get(site))
+            at = self.pointers.get(site)
+            name = self.jumps.lookups.get(at) or self.names.get(at)
             return (name.split("!")[-1], ARITY.get(name.split("!")[-1])) if name else (None, None)
         rva = int(name[4:], 16)
         read = self.summaries.reads(rva)
@@ -187,6 +188,13 @@ class Reader(lift.Function):
                 name, arguments, rva = "call_indirect", (v, self.site), None
         if self.names.get(rva) in HIDDEN or rva is not None and self.image.is_stack_probe(rva):
             return
+        if rva in self.jumps.lookups:
+            v = self.value()
+            self.declare(f'declare i64 @"{name}"(...) nounwind willreturn memory(none)')  # so that it is gone where only a call of what it gives needs it
+            self.emit(f'{v} = call i64 (...) @"{name}"()')
+            self.emit(f"store i64 {v}, ptr %slot.rax")
+            self.left_by_call({*keep, "rsp", "gs", "rax", *CALLEE_SAVED})
+            return
         if rva in self.pieces:
             v = self.value()
             self.emit(f"{v}.s = load i64, ptr %slot.rsp")
@@ -219,9 +227,12 @@ class Reader(lift.Function):
         self.emit(f'{result} = call i64 (...) @"{f}"({", ".join(values)})')
         if "rax" not in keep:  # as of the function that probes the stack, or one that only checks
             self.emit(f"store i64 {result}, ptr %slot.rax")
-        keep = set(keep) | {"rsp", "gs", *CALLEE_SAVED}
+        self.left_by_call({*keep, "rsp", "gs", "rax", *CALLEE_SAVED})
+
+    def left_by_call(self, but):
+        """What a call leaves in the registers, but for some."""
         for register in lift.REGISTERS:
-            if register not in keep and register != "rax":
+            if register not in but:
                 local, t, _ = self.slot(register)
                 self.emit(f"store {t} {self.opaque(t, 'left_by_call', self.number, lift.REGISTERS.index(register))}, ptr {local}")
 

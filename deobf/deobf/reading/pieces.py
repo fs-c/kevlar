@@ -39,13 +39,13 @@ def fetch(image, resolver, directory, given=(), jobs=1, patience=None):
 def fetching(image, resolver, files, given, jobs):
     """The path of each, once it is there."""
     given = {entry for file in given for entry in JumpsFile.load(file, image).entries}
-    seen, stack = set(given), [resolver]
+    seen, stack, gives = set(given), [resolver], resolver.gives
     while stack:
         resolver = stack.pop()
         called = {direct_target(insn) for leader in list(resolver.blocks) for insn in resolver.block(leader).insns if insn.mnemonic == "call"} - {None}
         for rva in sorted(called - seen):
             seen.add(rva)
-            if image.is_first_code(rva) or not image.is_code(rva) or image.insn(rva).mnemonic != "push":
+            if rva in gives or image.is_first_code(rva) or not image.is_code(rva) or image.insn(rva).mnemonic != "push":
                 continue
             jumps = files.get(f"piece-{rva:x}.json", "resolve", {"patience": PATIENCE}, lambda **options: resolve.resolve(image, [rva], **options).file)
             if jumps.failed:

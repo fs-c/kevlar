@@ -21,7 +21,7 @@ import pefile
 from ..base import cli, plugin, progress, stopping, store, workers
 from ..checking import check_jumps, check_read
 from ..program import recorded
-from ..program.image import Image
+from ..program.image import Image, lookups_in
 from ..program.jumps import BASES, JumpsFile, write
 from ..reading import feedback
 from ..reading import read as reading
@@ -57,8 +57,8 @@ In the directory of --out:
 Run = collections.namedtuple("Run", "path name seen full")
 Run.__doc__ = """What a run of KEVLAR has of the program. name: that of its file there; seen: as feedback.seen_in() gives it; full: the
 recordings that have more than jumps."""
-Work = collections.namedtuple("Work", "image names types runs folder budget jobs options")
-Work.__doc__ = """What is the same for all functions. folder: a Folder; options: those of the command that what it finds depends on."""
+Work = collections.namedtuple("Work", "image names types gives runs folder budget jobs options")
+Work.__doc__ = """What is the same for all functions. gives: what lookups_in() has of the files of names; folder: a Folder; options: those of the command that what it finds depends on."""
 
 
 # What is known of a function.
@@ -112,6 +112,7 @@ class Function:
         except ValueError as error:
             self.say("", f"starts anew, as {error}")
             return None
+        file.gives.update(self.work.gives)
         return file
 
     def keep(self, file):
@@ -183,7 +184,7 @@ class Function:
 
     def resolve(self, best, share):
         if best.file is None:
-            found = resolve.resolve(self.work.image, [self.rva], **share)
+            found = resolve.resolve(self.work.image, [self.rva], gives=self.work.gives, **share)
         elif any(best.file.not_looked_at()) or "resolve" in best.file.stopped:
             found = resolve.resolve(self.work.image, start=best.file, **share)
         else:
@@ -425,6 +426,7 @@ def main(argv=None):
     try:
         image = Image(args.program)
         names, types = reading.load_names(args.names)
+        gives = lookups_in(args.names)
         asked = [(text, rva) for rva, text in {start_of(image, text): text for text in args.places}.items()]
         runs = [run for path in args.runs if (run := run_in(path, image))]
         where = folder.Folder(image, sys.argv[1:] if argv is None else argv, args.out)
@@ -435,7 +437,7 @@ def main(argv=None):
         print(f"{folder.OUT / Path(image.path).name} is of another program of that name, or of this one before it changed: this goes to {where.path}", flush=True)
     plugin.need(*check_lift.TOOLS)
     options = analysis.chosen(parser, args, "program", "places", "out", "budget", "jobs")
-    work, results = Work(image, names, types, runs, where, args.budget, max(args.jobs // len(asked), 1), options), []
+    work, results = Work(image, names, types, gives, runs, where, args.budget, max(args.jobs // len(asked), 1), options), []
     for (_, rva), result in zip(asked, workers.each(one, asked, min(args.jobs, len(asked)), "functions", work)):
         record, mistake = result if isinstance(result, tuple) else (not_done(work, rva, killed=result is workers.Killed), False)
         results.append((record["state"], mistake))

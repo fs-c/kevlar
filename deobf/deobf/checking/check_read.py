@@ -54,7 +54,7 @@ from ..lifting import lift
 from ..machine import segment
 from ..machine.semantics import CALLEE_SAVED, GENERAL, IMPORTS, XMM
 from ..program import prototypes, recorded, structs
-from ..program.image import Image, byte_range, direct_target
+from ..program.image import Image, byte_range, direct_target, lookups_in
 from ..program.jumps import JumpsFile
 from ..reading import junk, locals, show
 from ..reading import read as reading
@@ -154,6 +154,10 @@ class World:
     def flags(self):
         """The register with the flags that any call leaves."""
         return 2 | sum(self.left(name) << bit for name, bit in EFLAGS.items())
+
+    def looked_up(self, rva):
+        """What a function gives that is said to give the address of an import (JumpsFile.gives): now and then it finds none."""
+        return 0 if random.Random(f"{self.seed} lookup {rva}").random() < 0.2 else rva + IMPORTS
 
     def left_by(self, piece, result, register):
         """What a large piece leaves in a register besides its result. The code for reading only says which result it gave."""
@@ -359,6 +363,7 @@ class Original(trace.Run):
         self.world, self.calls, self.written, self.resume = world, [], set(), None
         kept = {state[r] >> by & stack_use.WORD for r in CALLEE_SAVED for by in ((0, 64) if r in XMM else (0,))}
         self.frame = stack_use.Frame(state["rsp"], FILLED, locals, later, kept)
+        self.found = None  # what the function gives that it is to come back from, if that finds an import
         self.left_by = None  # (the large.Piece that it is to come back from, the register with its result)
         self.pieces = []  # those of the protector that it is in: (the Reader, where it returns to, rsp after that)
         own = self.frame.own
@@ -454,7 +459,9 @@ class Original(trace.Run):
         else:
             return False
         self.keeps = lift.REGISTERS if name in HIDDEN else frozenset()
-        if name not in HIDDEN:
+        if target - self.image.base in reader.jumps.lookups:
+            self.found = self.world.looked_up(target - self.image.base)
+        elif name not in HIDDEN:
             self.calls.append((insn.rva, target, self.given(rsp)))
             fills(self, name, self.calls[-1][2])
         self.resume = struct.unpack("<Q", self.uc.mem_read(rsp, 8))[0], rsp + 8
@@ -500,6 +507,8 @@ class Original(trace.Run):
             self.inside = None
             if self.callees.reader.names.get(to if to in self.image.imports else rva, "").split("!")[-1] in HIDDEN or self.image.is_stack_probe(rva):
                 self.keeps = lift.REGISTERS
+            elif rva in self.callees.reader.jumps.lookups:
+                self.found = self.world.looked_up(rva)
             else:
                 self.calls.append((insn.rva, target, self.given(rsp - 8)))
                 name = self.callees.reader.names.get(to if to in self.image.imports else rva, "").split("!")[-1]
@@ -528,7 +537,10 @@ class Original(trace.Run):
         for name in lift.REGISTERS:
             if (name in trace.VOLATILE or name in XMM[:6]) and name not in self.keeps:
                 self.uc.reg_write(trace.REGISTER[name], self.world.left(name))
-        if "rax" not in self.keeps:
+        if self.found is not None:
+            self.uc.reg_write(trace.REGISTER["rax"], self.found)
+            self.found = None
+        elif "rax" not in self.keeps:
             number = len(self.calls)
             if (state := self.world.recorded(number, address - self.image.base)) is not None and self.usable(state, "rax"):
                 self.world.results[number] = state.registers["rax"]
@@ -616,7 +628,9 @@ def blocks_at(program, directory, entry):
 class Written:
     """A run of what read wrote."""
 
-    def __init__(self, program, called, entry, state, memory, world, blocks=None):
+    def __init__(self, program, called, entry, state, memory, world, blocks=None, lookups=None):
+        """lookups: {name of a function that finds an import: its RVA}"""
+        self.lookups = lookups or {}
         self.starts, self.ran, self.seen = sorted(blocks or ()), set(), set()  # where its blocks start, which of these ran, and code that did
         self.called, self.state, self.world, self.memory = called, state, world, memory
         self.calls, self.results, self.written, self.end, self.steps = [], {}, set(), None, 8 * trace.STEPS  # not optimized, it has more blocks
@@ -695,6 +709,8 @@ class Written:
             uc.mem_write(given[0], bytes([compiled.UNWRITTEN]) * given[1])
         elif name.startswith("x86_read_"):
             value = SPECIAL[name[9:]][0]
+        elif name in self.lookups:
+            value = self.world.looked_up(self.lookups[name])
         elif name not in QUIET:
             self.calls.append((name, given))
             fills(self, name, given)
@@ -709,9 +725,9 @@ class Written:
         return struct.unpack("<Q", uc.mem_read(rsp, 8))[0]
 
 
-def differences(image, names, want, got, results, state, bits=64, unsure=None):
+def differences(image, names, want, got, results, state, bits=64, unsure=None, gives=None):
     """What a reader of the code would be wrong about. bits: of the result, how many say something. unsure: takes what
-    is only right if a callee takes no more than the text gives it: {(callee, argument): that as a sentence}."""
+    is only right if a callee takes no more than the text gives it: {(callee, argument): that as a sentence}. gives: JumpsFile.lookups."""
     out, frame = [], range(state["rsp"] - FILLED, state["rsp"] + 0x28)  # with the home space, which is the function's own
     local = lambda v: STACK <= v < STACK + 0x100000
     is_open = got.end in STOPS or want.end == UNKNOWN  # what comes then is open, and the heading says so
@@ -732,6 +748,7 @@ def differences(image, names, want, got, results, state, bits=64, unsure=None):
             word = lambda at: int.from_bytes(bytes(want.memory.read(want.uc, image.base + at + n) for n in range(8)), "little")
             same = name in {(names.get(at) or "").split("!")[-1] for at in (target - IMPORTS, target - image.base)}
             same = same or any(word(at) == target for at, known in names.items() if known and known.split("!")[-1] == name and not image.is_code(at))
+            same = same or any(want.world.looked_up(at) == target for at, known in (gives or {}).items() if known.split("!")[-1] == name)
         if not same:
             out.append(f"call {number + 1} is of {name}, not of {target:#x}")
             break
@@ -856,6 +873,8 @@ def compared(image, jumps, entry, runs, seed, directory, only=None, names=None, 
     wanted, results = wishes.Wishes(ir, f"sub_{entry:x}", [insn for of in (reader, *reader.pieces.values()) for leader in of.blocks() for insn in of.resolver.block(leader).insns], image), reader.results or ["rax"]
     if "ret i64 poison" in ir or "ret i64 undef" in ir:
         results = []
+    gives = reader.jumps.lookups
+    lookups = {(reader.names.get(rva) or f"sub_{rva:x}").split("!")[-1]: rva for rva in gives}
     callees, known, layout = Callees(reader), trace.Known(image, jumps), (stack_use.locals_of(ir), stack_use.for_later_calls(ir))
     for piece in reader.pieces.values():
         known.add(trace.Known(image, piece.jumps))
@@ -893,7 +912,7 @@ def compared(image, jumps, entry, runs, seed, directory, only=None, names=None, 
         found, left_open = {}, False  # {what differs: in which of them}
         for one in every:
             while True:
-                want, got = Original(known, state, memory(), world, callees, *layout), Written(one.program, one.called, entry, state, memory(), world, one.blocks)
+                want, got = Original(known, state, memory(), world, callees, *layout), Written(one.program, one.called, entry, state, memory(), world, one.blocks, lookups)
                 behind = together(want, got, entry)
                 if want.end != "again":
                     break
@@ -905,7 +924,7 @@ def compared(image, jumps, entry, runs, seed, directory, only=None, names=None, 
                 break
             one.ran |= got.ran
             left_open = left_open or got.end in STOPS or want.end == UNKNOWN
-            differs = differences(image, reader.names, want, got, results, state, one.bits, short) or behind
+            differs = differences(image, reader.names, want, got, results, state, one.bits, short, gives) or behind
             for what in differs[:3]:
                 found.setdefault(what, []).append(one.what)
             if one is every[0]:
@@ -973,6 +992,7 @@ def main(argv=None):
         for run in args.recorded:
             recordings(image, run)
         jumps = JumpsFile.load(args.jumps, image)
+        jumps.gives.update(lookups_in(args.names))
         jumps.need(*args.rvas)
         names, _ = reading.load_names(args.names)
     except (OSError, ValueError, pefile.PEFormatError) as error:

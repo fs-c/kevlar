@@ -749,7 +749,7 @@ def presume(image, file, *, bits=24, multi_bits=24, multi=True, stop_after=None,
     if resolver.out_of_time and not why:
         why = f"{stopping.why()}: not all jumps were looked at again along the ways that are left"
     found_before.save()
-    new.given_up, new.by_convention = set(resolver.given_up), dict(resolver.by_convention)
+    new.given_up, new.by_convention = resolver.given_up - resolver.gives.keys(), dict(resolver.by_convention)
     new.stops("points", why)
     return Presumed(new, lines, counts, len(examined), len(found_for), skipped, why)
 

@@ -110,7 +110,7 @@ def compare(jumps, targets, sides):
             continue
         found, status = set(jump.targets), jump.status
         if status == "import":
-            outside = all(isinstance(t, str) for t in seen)
+            outside = all(isinstance(t, str) or t in jumps.gives for t in seen)
             counts["imports that left the driver" if outside else "imports that went into the driver"] += 1
             if not outside:
                 result.wrong_targets.append({"site": hex(site), "found": status, "seen": observed})

@@ -50,11 +50,12 @@ Exits with 3 if a jump or call is left open, if it was stopped, or if the code r
 
 import collections
 import sys
+from pathlib import Path
 
 import pefile
 
 from ..base import cli, plugin, progress
-from ..program.image import Image
+from ..program.image import Image, lookups_in
 from ..program.jumps import JumpsFile
 from . import analysis, points, remembered
 from .resolver import DONE, Clock, Resolver, explore_all
@@ -81,11 +82,11 @@ class Resolved(cli.Result, collections.namedtuple("Resolved", "file resolver")):
 
 
 def resolve(image, entries=(), start=None, *, calls=False, apart=False, exact=False, conditions=False, presume=False, presume_multi=False, timeout=500,
-            limit=None, stop_after=None, stop_each_after=None, patience=None, callee_patience=None, jobs=1, tell=None, options=None):
+            limit=None, stop_after=None, stop_each_after=None, patience=None, callee_patience=None, gives=None, jobs=1, tell=None, options=None):
     """Follows the code from some entries, or goes on from start, a JumpsFile: (the JumpsFile of all that is known then, the Resolver).
 
     The options are those of the command, where None is no limit. apart: to look at each entry on its own, as with calls or several jobs.
-    tell: called with a line of text where an entry is done, or something was found. options: those that the file is to say it was made with."""
+    gives: what lookups_in() has of the program. tell: called with a line of text where an entry is done, or something was found. options: those that the file is to say it was made with."""
     made = analysis.made(image, "resolve", options, *[start] * bool(start))
     tell = tell or (lambda text: None)
     apart = not start and (apart or calls or jobs > 1 and len(entries) > 1)
@@ -94,11 +95,12 @@ def resolve(image, entries=(), start=None, *, calls=False, apart=False, exact=Fa
         presume = {"bits": 32, "multi_bits": 26, "multi": presume_multi, "threads": 1 if apart else jobs}
     if apart:
         sizes = image.functions()  # the largest first, so that the last ones to finish are small
-        more = {"presume": presume or None, "exact": exact, "conditions": conditions, "patience": patience, "callee_patience": callee_patience, "stop_each_after": stop_each_after}
+        more = {"presume": presume or None, "exact": exact, "conditions": conditions, "patience": patience, "callee_patience": callee_patience, "stop_each_after": stop_each_after, "gives": gives or {}}
         resolver = explore_all(image, sorted(entries, key=lambda e: -sizes.get(e, 0)), timeout, limit, jobs, calls, more, Clock(stop_after), tell)
     else:
         resolver = analysis.resolver_of(image, start, timeout) if start else Resolver(image, timeout)
         resolver.presume = presume or resolver.presume
+        resolver.takes(gives or {})
         resolver.limit, resolver.patience, resolver.callee_patience, resolver.clock = limit, patience, callee_patience, Clock(stop_each_after, Clock(stop_after))
         if start and start.stale is None:
             resolver.stale = resolver.results.keys() | resolver.sides.keys()
@@ -138,6 +140,7 @@ def main(argv=None):
     parser.add_argument("--from", dest="start", metavar="FILE", help="go on from a file of -o that is not complete")
     parser.add_argument("--patience", **cli.limit("follow no more targets that only some ways into a jump prove (partial) after S seconds of processor time from an entry"))
     parser.add_argument("--callee-patience", **cli.CALLEE_PATIENCE)
+    parser.add_argument("--names", type=Path, action="append", default=[], metavar="FILE", help="files of names, as for read: a function of type `-> MODULE!NAME` gives the address of that import, one of type `-> ?` that of any, and is not looked at; repeatable")
     parser.add_argument("--presume", action="store_true", help=f"presume targets that resolve cannot prove, for which no value is found that leads elsewhere. It {cli.GENERATES}")
     parser.add_argument("--presume-multi", action="store_true", help="the same, also where the target depends on several inputs")
     args = parser.parse_args(argv)
@@ -151,12 +154,13 @@ def main(argv=None):
         parser.error("give RVAs or --all, or --from alone")
     try:
         start = JumpsFile.load(args.start, image) if args.start else None
+        gives = lookups_in(args.names)
     except (OSError, ValueError) as error:
         print(error, file=sys.stderr)
         return cli.BAD_INPUT
     found = resolve(
         image, entries, start, calls=args.calls, apart=args.all, exact=args.exact, conditions=args.conditions, presume=args.presume, presume_multi=args.presume_multi, timeout=args.timeout,
-        limit=args.limit, stop_after=args.stop_after, stop_each_after=args.stop_each_after, patience=args.patience, callee_patience=args.callee_patience, jobs=args.jobs,
+        limit=args.limit, stop_after=args.stop_after, stop_each_after=args.stop_each_after, patience=args.patience, callee_patience=args.callee_patience, gives=gives, jobs=args.jobs,
         tell=lambda text: print(text, file=sys.stderr, flush=True), options=analysis.chosen(parser, args, "driver", "rva", "output", "start", "quiet", "jobs"))
     file, resolver = found
     if args.output:
@@ -186,8 +190,8 @@ def main(argv=None):
               + ", ".join(f"{resolver.blocks[l].site:#x} to {p['target']:#x} ({'; '.join(p['inputs'])})" for l, p in presumed.items()))
         assumed = sorted(resolver.summaries.assumed) if resolver.summaries else []
         print(f"{len(assumed)} callees whose summary rests on an assumption, checked after calls: " + " ".join(map(hex, assumed)))
-    if resolver.given_up:
-        print(f"{len(resolver.given_up)} callees took too long to look at, and are taken to follow the calling convention: " + " ".join(map(hex, sorted(resolver.given_up))))
+    if file.given_up:
+        print(f"{len(file.given_up)} callees took too long to look at, and are taken to follow the calling convention: " + " ".join(map(hex, sorted(file.given_up))))
     if resolver.by_convention:
         print(f"{len(resolver.by_convention)} callees are only known in part, and are taken to follow the calling convention: "
               + ", ".join(f"{rva:#x} ({why})" for rva, why in sorted(resolver.by_convention.items())))

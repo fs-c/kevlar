@@ -14,7 +14,7 @@ somebody who reads the file. They are made from the rest, and not read again.
 
 The "status" of a jump or call says what its targets are: all that there are ("proven" by the resolver, else
 "settled"), some of them ("partial"), the callee of a jump that is a "call", or where a piece of the function was
-called, or its caller ("returns"). One that goes to an "import", or through a "pointer" from outside, leaves the
+called, or its caller ("returns"). One that goes to an "import", or to a function of "gives", or through a "pointer" from outside, leaves the
 function. A jump that does so along some ways only is "partial", and a call that does a "pointer", with the
 targets of the other ways. Any other status is why nothing is known.
 
@@ -36,7 +36,8 @@ too ("open"), whether it, or the branch, does go to each of the places given ("f
 ("facts"), and what its loop keeps from pass to pass ("loop"); and functions whose "callee" summary could say more.
 
 "by_convention" has the callees of which not all code is known, and why. They are taken to give back the registers that
-the calling convention says, which lift checks. "given_up" has those for which the time ran out.
+the calling convention says, which lift checks. "given_up" has those for which the time ran out. "gives" has those that a file of
+names says to give the address of an import, with its name, or "?" if that depends on the arguments: these are not looked at, and taken to follow it, too.
 
 "made" says what the file comes from: the program, by the SHA-256 of its file, as recordings of KEVLAR have it, and by Image.identity, which
 goes by the names of its imports, too, and with how many of its import slots have one; the command
@@ -55,6 +56,7 @@ import sys
 from pathlib import Path
 
 from ..base import cli
+from .image import ANY
 
 VERSION = 3  # 3: rsp is an offset from a stack variable, Facts have pointers
 DONE = ("proven", "settled", "call", "import", "pointer")
@@ -183,6 +185,7 @@ class JumpsFile:
         self.failed = {number(entry): why for entry, why in data["failed"].items()}
         self.given_up, self.presume = set(data.get("given_up", ())), data.get("presume")
         self.by_convention = {number(callee): why for callee, why in data.get("by_convention", {}).items()}
+        self.gives = {number(callee): name for callee, name in data.get("gives", {}).items()}
         self.unsolved = {tuple(what) for what in found.get("unsolved", ())}
         self.blocks = {leader: Block(kind, site, tuple(successors)) for leader, kind, site, successors in found["blocks"]}
         self.points = {tuple(point): tuple(info) for point, info in found["points"]}
@@ -270,6 +273,11 @@ class JumpsFile:
             WARNED.update({str(path), str(among or path)})
         return out
 
+    @property
+    def lookups(self):
+        """{those of gives that always give the same import: its name}"""
+        return {rva: name for rva, name in self.gives.items() if name != ANY}
+
     def copy(self):
         return JumpsFile(json.loads(json.dumps(self.data())), self.path)
 
@@ -347,6 +355,7 @@ class JumpsFile:
             "indirect_calls": jumps(self.indirect_calls),
             "conditions": {hex(leader): {**c, "after": hex(c["after"])} for leader, c in self.conditions.items()},
             "given_up": sorted(self.given_up),
+            "gives": {hex(callee): name for callee, name in sorted(self.gives.items())},
             "by_convention": {hex(callee): why for callee, why in sorted(self.by_convention.items())},
             "presume": self.presume,
             "presumed_blocks": {hex(leader): how["keep"] for leader, how in presumed},
@@ -371,7 +380,7 @@ class JumpsFile:
                 "unsolved": sorted(self.unsolved, key=str),
             },
         }
-        return {key: value for key, value in data.items() if value or key not in ("given_up", "by_convention", "unsolved", "presume", "presumed", "shown", "called_in")}
+        return {key: value for key, value in data.items() if value or key not in ("given_up", "gives", "by_convention", "unsolved", "presume", "presumed", "shown", "called_in")}
 
     def what_is_unsolved(self):
         """{block, or start of a callee, in hex: what the solver gave up of it}"""

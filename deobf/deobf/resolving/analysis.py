@@ -34,7 +34,8 @@ def found_by(resolver):
         "entries": found["entries"],
         "failed": {hex(entry): why for entry, why in resolver.failed.items()},
         "calls": found["calls"],
-        "given_up": found["given_up"],
+        "given_up": [callee for callee in found["given_up"] if callee not in resolver.gives],
+        "gives": {hex(callee): name for callee, name in resolver.gives.items()},
         "by_convention": {hex(callee): why for callee, why in found["by_convention"].items()},
         "presume": resolver.presume,
         "presumed": {hex(leader): {"kind": "jump", "keep": how["target"], "searched": "; ".join(how["searched"]), "inputs": sorted({name for names in how["inputs"] for name in names.split(", ")})}
@@ -60,6 +61,7 @@ def resolver_of(image, file, timeout=500):
     """A Resolver as it was when a JumpsFile was made of it. Its blocks are decoded again when used."""
     resolver = Resolver(image, timeout, presume=file.presume)
     resolver.given_up.update(file.given_up)
+    resolver.takes(file.gives)
     resolver.by_convention.update(file.by_convention)
     resolver.unsolved = set(file.unsolved)
     resolver.presumed = dict(file.by_resolve)

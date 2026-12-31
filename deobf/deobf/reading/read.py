@@ -54,6 +54,7 @@ def read(image, jumps, entry, names, pieces=(), looking=False, largest=None, job
     searched.UNTRIED.clear()
     names, found, files = Names(names, image), {}, [jumps, *(JumpsFile.load(file, image) for file in pieces)]
     for piece in files[1:]:
+        piece.gives.update(jumps.gives)
         for rva in piece.entries:
             found[rva] = Reader(image, analysis.resolver_of(image, piece), piece, rva, names, found, callee_patience)
     reader = Reader(image, analysis.resolver_of(image, jumps), jumps, entry, names, found, callee_patience)
@@ -93,12 +94,12 @@ def named(ir, reader):
 
 def load_names(paths):
     """({rva: name}, {rva: type}) from files with a line `0xRVA<TAB>NAME[<TAB>TYPE]` for each. The type
-    of a global is such as `DRIVER_OBJECT *`, that of a function is that of its parameters."""
+    of a global is such as `DRIVER_OBJECT *`, that of a function is that of its parameters, or what lookups_in() has."""
     out, types = {}, {}
     for path in paths:
         for rva, name, more in names_in(path, "0xRVA, NAME and maybe TYPE"):
             out[rva] = name
-            if more and more[0].strip():
+            if more and more[0].strip() and not more[0].strip().startswith("->"):
                 types[rva] = more[0].strip()
     return apart(out), types
 
@@ -142,6 +143,8 @@ def called(reader, blocks):
     out = {}
     for leader in sorted(blocks):
         block = reader.resolver.blocks.get(leader)
+        if (to := reader.resolver.tailcalls.get(leader, (None,))[0]) is not None or (to := reader.constant.get(block.site if block else None)) is not None:
+            out.setdefault(to, leader)
         for insn in (block.insns or ()) if block else ():
             if insn.mnemonic == "call":
                 found = (call.targets if (call := reader.jumps.indirect_calls.get(insn.rva)) else ()) or [direct_target(insn)]
@@ -217,9 +220,9 @@ def in_block(entry, block, case):
 def partly_known(reader):
     """{callee that is taken to follow the calling convention, as it is not known to its end: why it is not}"""
     late = {rva: "analysis ran out of time" for rva in reader.summaries.given_up | reader.resolver.given_up}
-    known = {**reader.jumps.by_convention, **reader.summaries.by_convention, **late}
+    known = {**reader.jumps.by_convention, **reader.summaries.by_convention, **late, **dict.fromkeys(reader.jumps.gives, "not looked at, as a file of names says that it gives imports")}
     calls = {**called(reader, reader.jumps_here()), **calls_from(reader)}
-    return {rva: why for rva, why in sorted(known.items()) if rva in calls and rva not in reader.jumps.blocks}  # else the function has its code
+    return {rva: why for rva, why in sorted(known.items()) if rva in calls and rva not in reader.jumps.blocks and rva not in reader.jumps.lookups}  # else the function has its code
 
 
 def calls_from(reader):
@@ -255,6 +258,8 @@ def assumptions(entry, reader, ir, presumed):
         out.append(Assumed("callee-convention"))
     if partly := partly_known(reader):
         out.append(Assumed("callee-partial", [Case(None, f"sub_{rva:x}: {why}") for rva, why in partly.items()]))
+    if gives := {rva: name for rva, name in sorted(reader.jumps.lookups.items()) if rva in {**calls_from(reader), **called(reader, reader.jumps_here())}}:
+        out.append(Assumed("import-lookup", [Case(None, f"{reader.names.get(rva) or f'sub_{rva:x}'}: {name}") for rva, name in gives.items()]))
     if back := locals.handed_back(ir, f"sub_{entry:x}"):
         out.append(Assumed("callee-pointer", [Case(None, what) for what in back]))
     if reader.large:

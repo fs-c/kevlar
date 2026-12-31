@@ -395,7 +395,7 @@ class Function:
         self.stops = set()  # leaders of blocks whose presumed branch or jump may go the other way
         if resolver.summaries is None:  # as resolve made them
             resolver.given_up.update(jumps.given_up)
-            resolver.summaries = Remembered(image, resolver.timeout, jumps.presume, resolver.given_up, resolver.callee_patience)
+            resolver.summaries = Remembered(image, resolver.timeout, jumps.presume, resolver.given_up, resolver.callee_patience, resolver.gives)
         self.summaries = resolver.summaries
         self.equalities = True  # conditions whose hashes predicates.solve inverts compare their inputs
         self.unchecked = set()  # trusted: the calls whose callee is taken to keep what it is not proved to

@@ -57,10 +57,11 @@ OWN_FRAME = 0x100000  # how far below rsp at its entry a callee's frame may reac
 
 
 class Summaries:
-    def __init__(self, image, timeout=500, presume=None, given_up=None):
-        """given_up: callees that are not looked at, a set that those are added to which take too long."""
+    def __init__(self, image, timeout=500, presume=None, given_up=None, gives=None):
+        """given_up: callees that are not looked at, a set that those are added to which take too long. gives: as Resolver.gives, which are in it."""
         self.image, self.timeout, self.presume = image, timeout, presume
         self.given_up = set() if given_up is None else given_up
+        self.gives = {} if gives is None else gives
         self.patience, self.asking = None, False  # seconds of work for a question from outside, if limited; whether one is asked
         self.known = {}  # (question, rva): (bool, why not)
         self.explored = {}  # rva: (resolver, leaders of the blocks that can reach a ret) or (None, why not)
@@ -170,6 +171,7 @@ class Summaries:
         if rva in self.explored:
             return self.explored[rva]
         resolver = Resolver(self.image, self.timeout, LIMIT, summaries=self, presume=self.presume)
+        resolver.takes(self.gives)
         resolver.partly = False  # every jump has to be proven here
         resolver.clock, resolver.callee_patience = self.clock or resolver.clock, self.patience
         try:

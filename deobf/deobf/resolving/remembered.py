@@ -22,7 +22,7 @@ def said(presume):
 
 def by(resolver):
     """The Paths of a resolver, to be saved in the end. It uses, with its limits, what is known of these and of callees."""
-    resolver.summaries = Remembered(resolver.image, resolver.timeout, resolver.presume, resolver.given_up, resolver.callee_patience)
+    resolver.summaries = Remembered(resolver.image, resolver.timeout, resolver.presume, resolver.given_up, resolver.callee_patience, resolver.gives)
     resolver.remembered = Paths(resolver)
     return resolver.remembered
 
@@ -31,8 +31,8 @@ class Remembered(Summaries):
     """An answer about a callee rests on those that it calls: it is only used where the same ones of them are given up. While a callee
     is looked at, what those that it calls get for an answer can depend on it, where they call it: such an answer only counts until then."""
 
-    def __init__(self, image, timeout=500, presume=None, given_up=None, patience=None):
-        super().__init__(image, timeout, presume, given_up)
+    def __init__(self, image, timeout=500, presume=None, given_up=None, patience=None, gives=None):
+        super().__init__(image, timeout, presume, given_up, gives)
         self.patience, self.of = patience, (image, timeout, said(presume))
         self.answers = {}  # {(question, callee): what was answered}
         self.looking = []  # the callees that are looked at now, the outermost first

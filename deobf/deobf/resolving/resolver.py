@@ -21,6 +21,7 @@ from ..program.jumps import DONE, LATE, Jump, joined, unsolved, weakest
 MAX_BLOCK = 20000  # instructions, but for direct jumps: the entry of a program can be a chain of 65536. Hashes in a row take some thousand
 MAX_INLINE = 60
 MAX_CHAIN = 6
+UNSURE = "goes to a function that a file of names says to give an import, but not known to return from there to the caller"
 BRIEF = 2  # the same of a jump of which a run showed where it goes: hardly any needs more, and those that no path proves take the longest
 MAX_PASSES = 256  # passes of a loop that induct() unrolls before it can leave
 MAX_SOLVED = 72  # passes that run_loop() asks the solver about: a mask or a carry is gone after 64
@@ -104,6 +105,7 @@ class Resolver:
         self.clock = Clock()  # explore() stops when it runs out, with what it has until then
         self.callee_patience = None  # seconds of work after which summaries gives up a callee, if limited
         self.given_up = set()  # those callees: taken to follow the calling convention, as unknown ones are
+        self.gives = {}  # {callee that is said to give the address of an import: its name}, see takes()
         self.by_convention = {}  # {callee of which some ways are not known, and which is taken to follow it, too: why}, see summaries
         self.stopped = {}  # why it did not come to its end: {"time", "killed", "limit" or "patience": a sentence}
         self.partial = {}  # leader of a block whose jump resolve() cannot settle: the targets known (settle_partly)
@@ -134,9 +136,16 @@ class Resolver:
         self.sites_in = {}  # {leader: (its Block, calls_in())}
         self.ends = {}  # {leader: the point of what ends the block}, of those that merge() took
 
+    def takes(self, gives):
+        """Takes the word of a file of names for what some callees give: they are not looked at, as those that are given up."""
+        self.gives.update(gives)
+        self.given_up.update(gives)
+
     def inline(self, rva):
-        """The instructions of a function without branches or calls (or LEAVES), or None."""
+        """The instructions of a function without branches or calls (or LEAVES), or None, as of one of which it is known what it gives."""
         out = []
+        if rva in self.gives:
+            return None
         while len(out) < MAX_INLINE:
             insn = self.image.insn(rva)
             if not insn:
@@ -153,7 +162,8 @@ class Resolver:
         """Decodes from leader to the next branch, through direct jumps."""
         if leader in self.blocks and self.blocks[leader].insns is not None:
             return self.blocks[leader]
-        # Blocks that were merged or loaded are decoded again.
+        # Blocks that were merged or loaded are decoded again, and stay what they were: a file can be from before it was known what a callee gives.
+        was = self.blocks.get(leader)
         insns, rva, seen = [], leader, set()
         kind, successors, jumps = "bad code", (), 0
         while len(insns) - jumps < MAX_BLOCK and rva not in seen and self.image.is_code(rva):
@@ -173,7 +183,7 @@ class Resolver:
             elif is_branch(insn):
                 kind, successors = "branch", (direct_target(insn), rva)
                 break
-            elif insn.mnemonic == "call" and is_chunk_call(self.image, insn):
+            elif insn.mnemonic == "call" and is_chunk_call(self.image, insn) and (direct_target(insn) not in self.gives or was and (was.kind, was.site) == ("chunk", insn.rva)):
                 kind, successors = "chunk", (direct_target(insn),)
                 self.chunked = True
                 self.returns.add(rva)
@@ -268,7 +278,7 @@ class Resolver:
             return True, frozenset(CALLEE_SAVED)
         if self.summaries is None:
             from .summaries import Summaries
-            self.summaries = Summaries(self.image, self.timeout, self.presume, self.given_up)
+            self.summaries = Summaries(self.image, self.timeout, self.presume, self.given_up, self.gives)
         self.summaries.clock, self.summaries.patience = self.clock, self.callee_patience
         changes, kept = not self.summaries.writes_only_own_frame(target)[0], self.summaries.preserved(target)[0]
         if target in self.summaries.by_convention:
@@ -665,7 +675,7 @@ class Resolver:
         if self.blocks[leader].kind != "jump" or len(targets) != 1:
             return None
         if self.starts is None:
-            self.starts = set(self.image.functions()) | self.image.helpers()
+            self.starts = set(self.image.functions()) | self.image.helpers() | self.gives.keys()
         callee = targets[0]
         facts = self.facts.get(leader)
         if callee not in self.starts or callee in self.entries or facts is None or facts.rsp is None:
@@ -1169,13 +1179,13 @@ class Resolver:
         along which they are. Then the status is "partial": lift compares the address with the
         targets, and stops where it is none of them. True if that found a target."""
         changed = False
-        jumps = [point for point in sorted(pending) if self.point_insn(point)[1] == "jmp" and self.results[point][1] != "returns"] if self.partly else []
+        jumps = [point for point in sorted(pending) if self.point_insn(point)[1] == "jmp" and self.results[point][1] not in ("returns", UNSURE)] if self.partly else []
         if jumps and self.following.ran_out():
             self.stopped["patience"] = f"after {self.patience:g} s of work it followed no more targets that only some ways prove"
             jumps = []
         for leader, index in jumps:
             known = self.partial.get(leader, [])
-            targets = sorted(self.proven_ways(leader) | set(known))
+            targets = sorted((self.proven_ways(leader) | set(known)) - self.gives.keys())
             if not targets and self.leaves_to_given(leader):
                 self.results[leader, index] = [], "pointer"
                 pending.discard((leader, index))
@@ -1612,6 +1622,11 @@ class Resolver:
             self.add(leader, back)
             self.results[point] = targets, status
             return
+        if status == "proven" and len(targets) == 1 and targets[0] in self.gives:
+            # It leaves the function for one that returns to its caller, as a jump to an import does. Before the Facts say so, it is not
+            # followed: what a file of names says is there so that this one need not be looked at.
+            self.callee_effects(targets[0])  # which notes that what is found rests on it
+            targets, status = [], "import" if self.at_entry_rsp(leader) else UNSURE
         # Once a ret is taken to return within, it stays so: the Facts that showed it depend on
         # where it goes, and would otherwise go back and forth.
         within = self.results.get(point, (None, None))[1] == "returns" or self.returns_within(leader, proven=True)
@@ -1870,6 +1885,7 @@ def explore_one(image, timeout, limit, options, whole, entry):
     if whole.ran_out():
         return OutOfTime
     resolver = Resolver(image, timeout, limit, presume=options["presume"])
+    resolver.takes(options["gives"])
     resolver.patience, resolver.callee_patience, resolver.clock = options["patience"], options["callee_patience"], Clock(options["stop_each_after"], whole)
     found_before = remembered.by(resolver)
     try:
@@ -1888,6 +1904,7 @@ def explore_all(image, entries, timeout, limit, jobs, follow_calls, options, clo
     Code that several entries reach is looked at once for each of them. tell: called with a line of text for each that is done.
     """
     resolver = Resolver(image, timeout, limit, presume=options["presume"])
+    resolver.takes(options["gives"])
     begun, todo, running, started = set(), list(entries), 0, time.time()
     lost = late = cut = 0  # entries whose process was killed, that there was no time for, and whose time ran out
     with workers.pool(jobs, function=explore_one, shared=(image, timeout, limit, options, clock)) as pool:
