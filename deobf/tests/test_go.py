@@ -15,6 +15,7 @@ from support import function
 from test_feedback import READ, recording
 from test_imports import SLOTS
 from test_obfuscated import SIMPLE
+from test_steps import HIDDEN_CALL
 from test_stopping import signalled
 
 from deobf import __main__ as entry
@@ -272,6 +273,23 @@ def test_the_budget_ends_it_with_a_text(program, monkeypatch, clock):
     starts.clear()
     code, found, _ = goes(p)  # and if it only ends these
     assert code == cli.INCOMPLETE and found[hex(p.symbols["f"])]["why"] == ["the budget is used up"]
+
+
+@pytest.mark.parametrize("ends", [False, True], ids=["in time", "after the budget"])
+def test_a_round_of_feedback_is_gone_through(program, monkeypatch, clock, ends):
+    """It reads the whole function. Of a large one, that took longer than a step had, each time, and nothing was left of it. Only the budget ends it."""
+    p, real = program(function("f", HIDDEN_CALL) + ".data\nthere: .quad 0\n"), read.read
+
+    def slow(*arguments, looking=False, **options):
+        if looking:
+            clock.now += 10**6 if ends else 350
+            stopping.heed()
+        return real(*arguments, looking=looking, **options)
+
+    monkeypatch.setattr(read, "read", slow)
+    _, found, out = goes(p)
+    f, there = found[hex(p.symbols["f"])], JumpsFile.load(out / f"{p.symbols['f']:#x}.json")
+    assert (p.symbols["back"] in there.blocks) != ends and "the budget is used up" in " ".join(f["why"]) and (out / f["text"]).exists()
 
 
 def test_a_jump_to_code_that_is_known_counts(program):

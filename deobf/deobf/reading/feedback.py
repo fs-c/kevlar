@@ -397,11 +397,13 @@ class Went(cli.Result, collections.namedtuple("Went", "file open hidden partial 
             (self.hidden, "open jumps are where nothing leads to, by what is known"), (self.failed, "blocks were not lifted")) if some)]) or None
 
 
-def go_on(image, file, rva, *, read=False, names=None, runs=(), tries=0, rounds=10, stop_after=None, stop_each_after=None, callee_patience=None, jobs=1, tell=None, save=None, options=None):
+def go_on(image, file, rva, *, read=False, names=None, runs=(), tries=0, rounds=10, stop_after=None, stop_each_after=None, through=False, callee_patience=None, jobs=1, tell=None, save=None, options=None):
     """Goes on from a JumpsFile until nothing new is found of the function at rva.
 
     The options are those of the command, tell, options and None as for resolve(). names: {rva: name} of more than the imports.
-    runs: of what seen_in() gives. save: called with the JumpsFile after each step, as the next one can take long."""
+    runs: of what seen_in() gives. save: called with the JumpsFile after each step, as the next one can take long.
+    through: whether one round is gone through in any case, as what reading a large function took is lost else: after stop_after only no other one begins,
+    and resolve has stop_each_after for what it shows."""
     new, tell, save = file.copy(), tell or (lambda text: None), save or (lambda file: None)
     new.takes_runs([targets for targets, _ in runs])
     runs = leaving(runs, file.gives)
@@ -415,7 +417,7 @@ def go_on(image, file, rva, *, read=False, names=None, runs=(), tries=0, rounds=
     def step(found, called, basis):
         """How many blocks are new."""
         nonlocal new, ended
-        new, count, ended = add(image, new, found, called, basis, runs, jobs, Clock(stop_each_after, whole), callee_patience, tell)
+        new, count, ended = add(image, new, found, called, basis, runs, jobs, Clock(stop_each_after, None if through else whole), callee_patience, tell)
         save(new)
         return count
 
@@ -448,7 +450,8 @@ def go_on(image, file, rva, *, read=False, names=None, runs=(), tries=0, rounds=
         tell(f"{count} new blocks from what was tried")
     for number in range(1, rounds + 1):
         try:
-            whole.check()
+            if not through or number > 1:
+                whole.check()
             # Half of the time for the searches, or none would be left for what they show.
             patience = None if whole.left() is None else whole.left() / 2
             left, blocks, failed, called, only_tried, untried = look_reading(image, new, rva, names, jobs, patience, callee_patience) if read else (*look(image, new, rva), {}, set(), [])

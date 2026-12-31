@@ -137,8 +137,8 @@ class Function:
         with stopping.within(budget):
             with stopping.within(budget and budget * SEARCHING):
                 # points before feedback, which reads: of a large function, that takes very long with all the conditions that decide nothing.
-                steps = {"resolve": self.resolve, "points": self.points, "feedback": self.feedback}
-                self.failed |= turns.take(self.best, {name: functools.partial(self.turn, name, step) for name, step in steps.items()}, self.did)
+                steps = {"resolve": functools.partial(self.turn, "resolve", self.resolve), "points": functools.partial(self.turn, "points", self.points), "feedback": self.feedback}
+                self.failed |= turns.take(self.best, steps, self.did)
                 self.cut = stopping.why() if stopping.asked() else None
             if self.best.file:
                 for name, step in ("read", self.read), ("check-read", self.check_read), ("check-jumps", self.check_jumps):
@@ -180,12 +180,17 @@ class Function:
 
     # The steps that take turns.
 
-    def turn(self, name, step, best, again):
-        """Does one of these with its share of the time. again: how often in a row that was not enough."""
+    def share(self, again):
+        """(the seconds that a step has, what the functions that it calls get of that). again: how often in a row that was not enough."""
         left = stopping.left()
         seconds = (LONGEST if left is None else max(left * SHARE, 1)) * 2**again
+        return seconds, {"stop_after": seconds * self.work.jobs, "callee_patience": PATIENCE, "jobs": self.work.jobs, "options": self.work.options}
+
+    def turn(self, name, step, best, again):
+        """Does one of these with its share of the time."""
+        seconds, share = self.share(again)
         with stopping.within(seconds * SLOW, "the time ran out"):
-            return self.doing(name, step, best, {"stop_after": seconds * self.work.jobs, "callee_patience": PATIENCE, "jobs": self.work.jobs, "options": self.work.options})
+            return self.doing(name, step, best, share)
 
     def resolve(self, best, share):
         image, file, runs = self.work.image, best.file, [run.seen for run in self.work.runs]
@@ -207,10 +212,14 @@ class Function:
         best.take(found.file)
         return "", found.resolver.why_stopped()
 
-    def feedback(self, best, share):
+    def feedback(self, best, again):
+        """Not by turn(): only the end of all steps ends a round that began. The others had their turns before, and have them again after it."""
         if best.file is None or not self.work.runs and not self.leads_on(best.file):
             return None
-        went = feedback.go_on(self.work.image, best.file, self.rva, read=True, names=self.work.names, runs=[run.seen for run in self.work.runs], save=best.take, **share)
+        _, share = self.share(again)
+        with progress.doing(f"feedback of {self.rva:#x}"):
+            went = feedback.go_on(self.work.image, best.file, self.rva, read=True, names=self.work.names, runs=[run.seen for run in self.work.runs], save=best.take,
+                                  through=True, stop_each_after=share["stop_after"], **share)
         best.take(went.file)
         return "", went.stopped
 

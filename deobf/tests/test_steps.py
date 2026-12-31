@@ -3,6 +3,7 @@
 import itertools
 import json
 import signal
+import time
 
 import pytest
 from support import function
@@ -117,6 +118,29 @@ def test_feedback_says_why_it_ended(program, capsys):
         assert why in went.why and why in went.file.stopped["feedback"] and went.file.made["options"] == options
     assert feedback.go_on(p.image, file, f, read=True, stop_each_after=1e-9).stopped == "resolve did not come to its end"
     assert capsys.readouterr() == ("", "")
+
+
+def test_a_round_that_began_is_gone_through(program, monkeypatch):
+    """Reading a large function takes longer than go gives a step, and what it had shown was not followed any more."""
+    p, look = program(function("f", HIDDEN_CALL.replace("back: ", "back: test rax, rax\n jne far\n ret\nfar: ")) + ".data\nthere: .quad 0\n"), feedback.look_reading
+    f, file = p.symbols["f"], resolve.resolve(p.image, [p.symbols["f"]]).file
+
+    def slow(*arguments):
+        began = time.process_time()
+        while time.process_time() - began < 0.5:
+            pass
+        looked.append(began)
+        return look(*arguments)
+
+    monkeypatch.setattr(feedback, "look_reading", slow)
+    for through in (False, True):
+        looked = []
+        went = feedback.go_on(p.image, file, f, read=True, through=through, stop_after=0.4)
+        assert (p.symbols["far"] in went.file.blocks) == through and went.stopped == "the time ran out" and len(looked) == 1  # and no other one begins
+        # Following what was known before can take all of the time, each time. Then no round began, and go did not get any further.
+        looked = []
+        went = feedback.go_on(p.image, file, f, read=True, through=through, stop_after=0, stop_each_after=100)
+        assert (p.symbols["far"] in went.file.blocks) == through and went.stopped == "the time ran out" and len(looked) == through
 
 
 def test_a_piece_is_closed_by_what_feedback_says(program, tmp_path, monkeypatch, capsys):

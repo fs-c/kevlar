@@ -270,6 +270,9 @@ print. The loop is in `turns.py`, and knows nothing of functions or files, so it
 - The loop ends when no step finds anything in the best file. A step that fails does not end it: the others go on.
 - Each step gets a quarter of the time that is left. One that ran out of it without finding anything gets twice as much
   in its next turn. So a slow step does not take the time of the others, but gets it if nothing else is left to do.
+- `feedback` goes through one round in any case, whatever its share is: only the budget or a signal ends it. Reading takes
+  minutes for a function of some hundred blocks, and a round that is cut off shows nothing. The share says when no other
+  round begins, and how long `resolve` follows what a round shows, or what was known before.
 - A fifth of the budget is for the text and the checks. Looking at the pieces of the protector that it calls, or
   searching hashes, can take hours in a large function: each gets a part of that time, and the rest shows in the text
   as calls and tests. If the last text is not of the best file when the budget is used up, or after a signal, there is
