@@ -274,6 +274,16 @@ def test_the_budget_ends_it_with_a_text(program, monkeypatch, clock):
     assert code == cli.INCOMPLETE and found[hex(p.symbols["f"])]["why"] == ["the budget is used up"]
 
 
+def test_a_jump_to_code_that_is_known_counts(program):
+    """The step that found where it goes had no new block to show for it, and go went on without that."""
+    p = program(function("f", "test ecx, ecx\n je one\n test edx, edx\n je two\n mov rax, [rcx]\n add rax, [rdx]\nsite: jmp rax\none: mov eax, 1\n ret\ntwo: mov eax, 2\n ret"))
+    f, site, one, two = (p.symbols[name] for name in ("f", "site", "one", "two"))
+    files = [resolve.resolve(p.image, [f]).file]
+    for targets in [one], [one, two]:
+        files.append(feedback.add(p.image, files[-1], {site: targets}, basis={site: "read"})[0])
+    assert len({frozenset(file.blocks) for file in files}) == 1 and go.knows(files[0], f) < go.knows(files[1], f) < go.knows(files[2], f)
+
+
 def test_a_text_that_cannot_be_checked(program, capsys):
     """That none of the runs could be compared read as if none differed. And as the budget is not used up, another call would end the same way."""
     p, why = program(function("f", "vmmcall\n mov eax, 1\n ret")), "it uses vmmcall"

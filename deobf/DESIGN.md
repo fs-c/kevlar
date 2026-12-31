@@ -265,7 +265,8 @@ print. The loop is in `turns.py`, and knows nothing of functions or files, so it
   then looks for facts, and for where else jumps can go. Otherwise it would spend its time on the first jumps that are
   hard, and not come to the code behind them.
 - A file only takes the place of the best one if more is known in it: more blocks, then fewer open jumps, then more
-  conditions that are decided, then what rests on more (`go.knows`). It is written at once, so a kill loses one step.
+  places that jumps go to, then more conditions that are decided, then what rests on more (`go.knows`). It is written at
+  once, so a kill loses one step.
 - The loop ends when no step finds anything in the best file. A step that fails does not end it: the others go on.
 - Each step gets a quarter of the time that is left. One that ran out of it without finding anything gets twice as much
   in its next turn. So a slow step does not take the time of the others, but gets it if nothing else is left to do.
