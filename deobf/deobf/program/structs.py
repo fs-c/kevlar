@@ -11,7 +11,7 @@ from collections import namedtuple
 Field = namedtuple("Field", "name type pointer count offset size")  # size: of one element
 SIZES = {
     "CHAR": 1, "UCHAR": 1, "BOOLEAN": 1, "CCHAR": 1, "SHORT": 2, "USHORT": 2, "WCHAR": 2, "LONG": 4, "ULONG": 4, "NTSTATUS": 4, "ACCESS_MASK": 4,
-    "KIRQL": 1, "KPROCESSOR_MODE": 1, "LONGLONG": 8, "ULONGLONG": 8, "ULONG64": 8, "ULONG_PTR": 8, "LONG_PTR": 8, "SIZE_T": 8, "HANDLE": 8, "PVOID": 8,
+    "KIRQL": 1, "KPROCESSOR_MODE": 1, "BOOL": 4, "LSTATUS": 4, "HRESULT": 4, "LONGLONG": 8, "ULONGLONG": 8, "ULONG64": 8, "ULONG_PTR": 8, "LONG_PTR": 8, "SIZE_T": 8, "HANDLE": 8, "PVOID": 8,
     "PWSTR": 8, "PCHAR": 8, "PWCHAR": 8, "LARGE_INTEGER": 8, "uint8_t": 1, "uint16_t": 2, "uint32_t": 4, "uint64_t": 8,
     "LIST_ENTRY": 16, "SINGLE_LIST_ENTRY": 8, "ULARGE_INTEGER": 8, "GUID": 16, "GROUP_AFFINITY": 16, "EX_PUSH_LOCK": 8, "POOL_TYPE": 4, "GENERIC_MAPPING": 16, "NT_TIB": 0x38, "CONTEXT": 0x4D0, "FIRMWARE_TYPE": 4, "KSPIN_LOCK": 8, "KAFFINITY": 8,
     "char": 1, "short": 2, "int": 4, "uchar": 1, "ushort": 2, "ulong": 4, "ulonglong": 8, "longlong": 8, "size_t": 8, "wchar_t": 2, "bool": 1,

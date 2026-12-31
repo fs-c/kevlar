@@ -3,8 +3,8 @@
 Compilers put variables that are not used at the same time in the same place, and the protector writes
 what it likes there. For each write to a local whose address calls get, apart() finds the reads that
 may see it. A write that none sees goes; writes and reads that have nothing to do with each other get
-a local each. A function that only fills in what it is given (_Out_ in kernel.h) is taken to do so
-if it succeeds: what was there before may be read only where its NTSTATUS says that it failed.
+a local each. A function that only fills in what it is given (_Out_ in kernel.h and win32.h) is taken to do so
+if it succeeds: what was there before may be read only where its result says that it failed (prototypes.fails()).
 """
 
 import collections
@@ -52,7 +52,11 @@ class Slots:
         """Of the ways out of a block, those that are taken if a call failed; all if it does not ask that."""
         branch, e = self.blocks.branch(block), self.addresses.definitions
         if branch and (test := e[branch.args[0]]).op == "icmp":
-            of, (then, other) = e[test.args[0]], branch.blocks
+            of, (then, other), how = e[test.args[0]], branch.blocks, prototypes.fails(e[call].how)
+            if how in ("zero", "other") and test.equates and test.args[1] == "0" and (test.args[0] == call or of.op == "trunc" and of.bits == 32 and of.args[0] == call or of.op == "and" and of.args == (call, str(2**32 - 1))):
+                return [then if (test.how == "eq") == (how == "zero") else other]
+            if how != "negative":
+                return self.blocks.after[block]
             if test.equates and test.args[1] == "0" and of.op == "and" and of.args == (call, "2147483648"):
                 return [other if test.how == "eq" else then]
             if (test.how, test.args[1]) in (("slt", "0"), ("sgt", "-1")) and of.op == "trunc" and of.args[0] == call and of.bits == 32:

@@ -128,8 +128,9 @@ deobf finds them.
 
 ### Names and types
 
-`read` takes the names of imports from the program, and the types of kernel functions from `deobf/program/kernel.h`. More
-comes from files:
+`read` takes the names of imports from the program. The types of functions that it knows are in `deobf/program`, those of
+the kernel in `kernel.h`, those of Win32 in `win32.h`, and the fields of what these get in `include`. A function of your
+own that has the name of one of them is taken to be it. More comes from files:
 
 - `--names FILE` has lines `0xRVA<TAB>NAME[<TAB>TYPE]`, for functions, globals and pointers to kernel functions. The
   type of a function is its parameters. `feedback` and `check-read` take it, too. A name that another one has, or that
@@ -234,7 +235,6 @@ What the solver gave up is kept, too, and on a busy machine that is more than ot
 - `resolve` can find targets that never occur, so a text can have code that never runs.
 - A jump stays open if its target depends on values from further back than six blocks, and neither `feedback` nor a
   run shows it.
-- Functions of Windows that programs use have names, but no types: `kernel.h` is about the kernel.
 - Where the code does not say how far the index of an array on the stack goes, the heading of `read` names the
   variables that it may come to, or says that it may come to what is below. A store can be missing in the text then.
 - `lift` and `read` leave out blocks with instructions that Triton does not know, or that need a call and have an

@@ -222,14 +222,16 @@ known. So they are repeated until nothing changes. `passes.settle` and `passes.f
   import, as for a slot of the import table, and LLVM works out that what is in the global is decoded to it. The heading
   says of how many globals this is taken for granted.
 - **The text** is printed from the IR by the dominator tree (`show`). Names and types come from what a value is given
-  to: the parameters in `kernel.h`, the fields of structures. `typed` knows the type that C gives each expression, and
-  between which numbers it is, and has a cast where C would compute something else than the IR, and nowhere else.
+  to: the parameters in `kernel.h` and `win32.h`, the fields of structures. `typed` knows the type that C gives each
+  expression, and between which numbers it is, and has a cast where C would compute something else than the IR, and
+  nowhere else.
 
 ### What read takes for granted
 
 The heading of the output lists what was presumed in this function. It does not say what holds for each function:
 
-- A kernel function whose parameter is `_Out_` in `kernel.h` does not read what is there, and writes it if it succeeds.
+- A function whose parameter is `_Out_` in `kernel.h` or `win32.h` does not read what is there, and writes it if its result
+  says that it succeeded.
 - What a function returns is no result if on some way it is only what the register was left with.
 - What the function did not write of an argument on the stack is 0, as above a number of 32 bits.
 - A jump that is still open, with the stack pointer as at the entry, to a function or through a pointer, is a tail
@@ -239,8 +241,8 @@ The heading of the output lists what was presumed in this function. It does not 
   callee has: it reads a constant again after the call, or stores what it never reads (`locals.asked`). Too early an
   end loses code, and `check-read` says where there may be one.
 - Once a callee was given a local, any later call may read and change it: drivers have a request made with an
-  `IO_STATUS_BLOCK`, which the call of another driver fills in. Only of functions in `kernel.h` is it known that they
-  keep no address, but for those marked there with `__drv_aliasesMem`.
+  `IO_STATUS_BLOCK`, which the call of another driver fills in. Only of functions in `kernel.h` and `win32.h` is it
+  known that they keep no address, but for those marked there with `__drv_aliasesMem`.
 - A function that restores registers which no compiler would restore is a piece of the protector. It returns the
   registers that it does not restore: the first as its result, others as `set_REG(...)`.
 

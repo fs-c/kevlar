@@ -47,7 +47,7 @@ HELPERS = {
     "sadd_sat": ("T x, T y", SATURATED.format("+"), "r"), "ssub_sat": ("T x, T y", SATURATED.format("-"), "r"),
 }
 HEAD += "".join(f"#define STATUS_{name} {n:#x}\n" for n, name in named.STATUS.items()) + "".join(f"#define {named.PREFIX[k]}{name} {n:#x}\n" for k, d in named.RIGHTS.items() for n, name in d.items())
-HEAD += "".join(f"#define {name} {n:#x}\n" for n, name in (*named.GENERIC.items(), *named.POOLS.items())) + "#define KernelMode 0\n#define UserMode 1\n#define FALSE 0\n#define TRUE 1\n#define ZwCurrentProcess() -1ul\n#define ZwCurrentThread() -2ul\n"
+HEAD += "".join(f"#define {name} {n:#x}\n" for n, name in (*named.GENERIC.items(), *named.POOLS.items(), *named.ROOTS.items())) + "#define KernelMode 0\n#define UserMode 1\n#define FALSE 0\n#define TRUE 1\n#define ZwCurrentProcess() -1ul\n#define ZwCurrentThread() -2ul\n"
 BITS = {"bool": 1, "BOOLEAN": 8, "u8": 8, "u16": 16, "u32": 32, "NTSTATUS": 32}
 KEYWORDS = {"if", "for", "while", "switch", "return", "sizeof"}
 

@@ -53,12 +53,12 @@ def understood(e):
 
 
 def returns(name):
-    """The type of what a function of the kernel returns, or ""."""
+    """The type of what a function of Windows returns, or ""."""
     return prototypes.KNOWN[name].returns if name in prototypes.KNOWN else ""
 
 
 def parameters_of(op):
-    """[(argument, Parameter)] of a call of a function of the kernel."""
+    """[(argument, Parameter)] of a call of a function of Windows."""
     known = prototypes.KNOWN.get(op.how) if op.op == "call" else None
     return list(zip(op.args, known.parameters)) if known else []
 
@@ -191,7 +191,7 @@ class Printer:
         merges = lambda v: self.ops[v].args[self.ops[v].op == "select":]
         every = lambda v: [self.ops.get(u) for u in users[v]]
         for v, op in self.ops.items():
-            if op.op == "call" and op.type == "i64" and not op.how.startswith(("llvm.", "at_entry.", "left_by_call.", "x86_")) and op.how not in prototypes.KNOWN:
+            if op.op == "call" and op.type == "i64" and not op.how.startswith(("llvm.", "at_entry.", "left_by_call.", "x86_")) and (op.how not in prototypes.KNOWN or returns(op.how) != "NTSTATUS" and structures.SIZES.get(returns(op.how)) == 4):
                 if any(u and half(u) for u in every(v)) and all(u and (half(u) or passed(u)) for u in every(v)):
                     small.add(v)
 
@@ -395,7 +395,7 @@ class Printer:
             elif op and op.op in ("inttoptr", "ptrtoint", "freeze"):
                 self.types_of[v] = self.pointee(op.args[0])
                 return self.types_of[v]
-            t = t if t and t != "VOID *" else self.kinds and self.kinds.of(v)
+            t = t if t and "*" in t and t != "VOID *" else self.kinds and self.kinds.of(v)  # an HMODULE may be known to be an image
             m = re.match(r"(?:struct )?_?(\w+) ?\*\s*\w*$", t or "")
             self.types_of[v] = m[1] if m and m[1] in self.structs else None
         return self.types_of[v]

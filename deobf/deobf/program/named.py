@@ -1,4 +1,4 @@
-"""Names of the numbers that the kernel's functions take and return, for show.py."""
+"""Names of the numbers that functions of Windows take and return, for show.py."""
 
 import re
 
@@ -21,6 +21,7 @@ PREFIX = {"EPROCESS *": "PROCESS_", "ETHREAD *": "THREAD_"}
 POOLS = {0: "NonPagedPool", 1: "PagedPool", 0x200: "NonPagedPoolNx"}
 METHODS = ("METHOD_BUFFERED", "METHOD_IN_DIRECT", "METHOD_OUT_DIRECT", "METHOD_NEITHER")
 ACCESS = ("FILE_ANY_ACCESS", "FILE_READ_ACCESS", "FILE_WRITE_ACCESS", "FILE_READ_ACCESS | FILE_WRITE_ACCESS")
+ROOTS = {2**64 - 2**31 + n: name for n, name in enumerate(("HKEY_CLASSES_ROOT", "HKEY_CURRENT_USER", "HKEY_LOCAL_MACHINE", "HKEY_USERS"))}
 SPECIAL_HANDLES = {-1: "ZwCurrentProcess()", -2: "ZwCurrentThread()"}
 
 
@@ -48,7 +49,7 @@ def argument(n, parameter, objects=None):
         return {0: "KernelMode", 1: "UserMode"}.get(n)
     if parameter.type == "NTSTATUS":
         return status(n)
-    if parameter.type == "BOOLEAN":
+    if parameter.type in ("BOOLEAN", "BOOL"):
         return {0: "FALSE", 1: "TRUE"}.get(n)
     if parameter.type == "ACCESS_MASK":
         return rights(n, objects)
@@ -56,6 +57,8 @@ def argument(n, parameter, objects=None):
         return POOLS.get(n)
     if parameter.name == "Tag" and 32 <= min(n.to_bytes(4, "little")) and max(n.to_bytes(4, "little")) < 127:
         return f"'{n.to_bytes(4, 'little').decode()}'"
+    if parameter.type == "HKEY":
+        return ROOTS.get(n)
     if parameter.type == "HANDLE":
         return SPECIAL_HANDLES.get(n - 2**64 if n >= 2**63 else n)
     return "NULL" if n == 0 and parameter.type.endswith("*") else None

@@ -1,6 +1,6 @@
 """The types of the values and globals of a function, from how it uses them, for show.py.
 
-What the kernel's functions take and return (kernel.h), and the fields of structures, say what some
+What functions of Windows take and return (kernel.h, win32.h), and the fields of structures, say what some
 values are. Values that a variable takes one after the other, or that go through the same global or
 local, are of the same type. One for which that gives two types has none. So are values that are
 compared with each other, unless that would give two types: an object of any type is compared, too.
@@ -16,7 +16,7 @@ OBJECTS = {"PsProcessType": "EPROCESS *", "PsThreadType": "ETHREAD *", "IoFileOb
 
 def says(t):
     """Whether a type says what a value is for, unlike VOID * and ULONG."""
-    return t in ("HANDLE", "NTSTATUS") or bool(re.fullmatch(r"(?!VOID|U?CHAR|WCHAR|ULONG|SIZE_T)\w+ \*", t or ""))
+    return t in ("HANDLE", "NTSTATUS") or bool(re.fullmatch(r"(?!(?:VOID|U?CHAR|WCHAR|U?SHORT|U?LONG|BOOL|SIZE_T|ULONG_PTR) )\w+ \*", t or ""))
 
 
 class Kinds:
