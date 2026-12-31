@@ -26,6 +26,7 @@ KINDS = {
     "leftover-test": ("test of a hash of what a register or the stack was left with fails", "rule of thumb"),
     "jump-targets": ("jump goes only to the targets shown", "{basis}"),
     "jump-is-call": ("jump is a call", "{basis}"),
+    "made-up-way": ("jump goes to these targets in the program, too, and not only from values that it never has", "runs of the function by itself, from made-up values"),
     "short-condition": ("condition asks for the same as the longer one in the program", "same for all values tried"),
     "short-expression": ("expression gives the same as the longer code in the program", "same for all values tried"),
     "loop-result": ("loop ends, and gives what is shown in its place", "same for all values tried"),

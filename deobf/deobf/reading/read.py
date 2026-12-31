@@ -164,7 +164,8 @@ def own_code(image):
 ELSEWHERE = "elsewhere"
 SHOWN_BY = {
     "read": "shown by what `read` made of what was known of the function",
-    "tried": "tried values of what the address is computed from", "ran": "seen in the runs that `feedback --ran` got", ELSEWHERE: "shown by what `read` made of another function with the same code"}
+    "tried": "tried values of what the address is computed from", "ran": "seen in the runs that `feedback --ran` got",
+    "varied": "seen in runs of the function by itself, from made-up values", ELSEWHERE: "shown by what `read` made of another function with the same code"}
 
 
 def ends_in_no_code(reader):
@@ -209,6 +210,13 @@ def by_basis(reader):
             for (call, basis), sites in sorted(found.items(), key=lambda item: (item[0][0], (*BASES, ELSEWHERE).index(item[0][1])))]
 
 
+def made_up_ways(reader):
+    """What only runs from made-up values went to, as Assumed."""
+    jumps, here = reader.jumps, set(reader.jumps_here())
+    cases = [Case(min(leaders), f"{site:#x} to {', '.join(map(hex, targets))}") for site, targets in sorted(jumps.varied.items()) if (leaders := here & set(jumps.at.get(site, ())))]
+    return [Assumed("made-up-way", cases)] if cases else []
+
+
 SAMPLED = {"conditions": "short-condition", "sums": "short-expression", "loops": "loop-result", "unset": "unset-local"}
 
 
@@ -247,7 +255,7 @@ def assumptions(entry, reader, ir, presumed):
         out.append(Assumed("opaque-branch-old", branches(old)))
     if blocks := [b for b in presumed if b not in (junk.RESULT, junk.NO_RESULT)]:
         out.append(Assumed("leftover-test", [Case(at := notes.address(b, entry), b if at is None else f"{at:#x}") for b in blocks]))
-    out += by_basis(reader)
+    out += by_basis(reader) + made_up_ways(reader)
     for what, kind in SAMPLED.items():
         if cases := [in_block(entry, block, case) for block, those in sorted(reader.sampled.get(what, {}).items()) for case in sorted(those)]:
             out.append(Assumed(kind, cases))

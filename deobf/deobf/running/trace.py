@@ -276,9 +276,13 @@ class Run:
         elif site in known.jumps and known.jumps[site].status == "import" and rva in known.gives:  # which returns to the caller of this one
             self.inside = BACK - self.image.base, self.uc.reg_read(REGISTER["rsp"]) + 8, None
         elif site in known.jumps and rva not in known.jumps[site].targets and (inside or known.jumps[site].status == "partial" and name != "back"):
-            self.stop("went where resolve does not know of")
+            self.beyond()
         elif name == "back":
             self.stop("returned")
+
+    def beyond(self):
+        """It is about to go on where resolve does not know of."""
+        self.stop("went where resolve does not know of")
 
     def back(self, rva):
         """Goes on following the function if its callee has returned."""

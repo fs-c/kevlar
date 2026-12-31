@@ -111,6 +111,7 @@ class Resolver:
         self.partial = {}  # leader of a block whose jump resolve() cannot settle: the targets known (settle_partly)
         self.basis = {}  # leader of a block whose targets, or that its jump is a call, feedback found: see jumps.py
         self.went = {}  # site of a jump: where it went in runs (feedback), which resolve() takes if it cannot settle it
+        self.varied = {}  # those of went where only runs from made-up values went
         self.patient_timeout = PATIENT_TIMEOUT
         self.tried = {}  # point of a jump that ran: (the Facts that try_in_full() tried it with, what that proved or None)
         self.only_follow = False  # whether explore() only follows the code: without Facts, and with short tries of what is hard
@@ -777,7 +778,8 @@ class Resolver:
         if index is None and (listed := self.from_table(leader, longest)) is not None:
             return listed, "proven"
         if went and went - set(self.partial.get(leader, ())):
-            self.partial[leader], self.basis[leader] = sorted({*went, *self.partial.get(leader, ())}), "ran"
+            by = "varied" if self.varied.get(self.block(leader).site) else "ran"
+            self.partial[leader], self.basis[leader] = sorted({*went, *self.partial.get(leader, ())}), weakest((by, self.basis.get(leader, "proven")))
         if index is None and leader in self.partial:
             return self.partial[leader], "partial"
         if index is None:

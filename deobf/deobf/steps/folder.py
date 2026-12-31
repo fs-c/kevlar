@@ -35,7 +35,7 @@ MOST = 20_000_000  # instructions of a thread that KEVLAR is to record for a fun
 
 RESTS_ON = {
     "lifted": "by what LLVM finds in the lift", "presumed": "as no value was found that goes elsewhere", "read": "by what the text shows",
-    "tried": "by the values that were tried", "ran": "by where runs went"}
+    "tried": "by the values that were tried", "ran": "by where runs went", "varied": "by where runs from made-up values went, which the program may never have"}
 
 
 class Unfit(ValueError):

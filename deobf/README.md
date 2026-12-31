@@ -99,7 +99,7 @@ Each step but the last writes a file of jumps, which the next one goes on from:
 | Step | What it does |
 | --- | --- |
 | `resolve` | follows the code from the entry, and asks a solver for all places that each computed jump can go to |
-| `feedback` | goes on where jumps are left open: it looks at the whole function (`--read` finds the most, for reading only), at runs (`--ran`), or tries values (`--try`) |
+| `feedback` | goes on where jumps are left open: it looks at the whole function (`--read` finds the most, for reading only), at runs (`--ran`), runs it by itself from made-up values (`--vary`), or tries values (`--try`) |
 | `points` | searches for the numbers that conditions with hashes look for. A branch for which it finds none is taken to go one way |
 | `likely` | tries numbers that code does compare with, such as error codes, on these branches, and takes back what fails |
 | `read` | writes the function. `--ir` writes LLVM IR instead |
@@ -178,6 +178,7 @@ A file of jumps says for each jump on what its targets rest (`"basis"`), from th
 | `read` | `read` makes no other of the function, with all that it takes for granted |
 | `tried` | all values tried of what the address is computed from lead there |
 | `ran` | nothing: a run went there |
+| `varied` | nothing: a run of the function by itself went there, from made-up values that the program may never have |
 
 - **`lift`** computes what the function computes, or stops. It goes by the first three, and checks what is presumed,
   and all others, where the code relies on them. A check that fails calls `@presumption_failed`, `@assumption_failed`

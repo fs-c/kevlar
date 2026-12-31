@@ -27,6 +27,7 @@ What is not proven has a "basis": what shows that a jump has no other targets, t
     read      there is no other in what read makes of the function, which rests on what read takes for granted
     tried     all values tried of what the address is computed from lead there
     ran       that is where it went in a run of the program
+    varied    that is where it went in a run of the function alone, from made-up values (vary.py): the program may never go there
 
 lift goes by the first three, with a check of each presumption, and checks the others where it uses them. read
 goes by all, and says so above its output. A basis is for the ways to the jump that were known then.
@@ -38,6 +39,8 @@ too ("open"), whether it, or the branch, does go to each of the places given ("f
 "by_convention" has the callees of which not all code is known, and why. They are taken to give back the registers that
 the calling convention says, which lift checks. "given_up" has those for which the time ran out. "gives" has those that a file of
 names says to give the address of an import, with its name, or "?" if that depends on the arguments: these are not looked at, and taken to follow it, too.
+
+"varied" has the targets, by the address of the jump, that only such runs from made-up values went to: a jump of that basis can have others, too.
 
 "ran_to" has the function outside of the program that each jump and call went to in the runs that feedback was given, or "?" for several.
 
@@ -63,7 +66,7 @@ from .image import ANY
 
 VERSION = 3  # 3: rsp is an offset from a stack variable, Facts have pointers
 DONE = ("proven", "settled", "call", "import", "pointer")
-BASES = ("proven", "lifted", "presumed", "read", "tried", "ran")  # see above
+BASES = ("proven", "lifted", "presumed", "read", "tried", "ran", "varied")  # see above
 CHECKED = BASES[3:]  # those that lift checks where it uses a result
 LATE = "out of time"  # the status of a jump or call that there was no time to look at
 NOWHERE = {"bad code": "run into bytes that are no code", "too long": "are too long to follow"}  # {kind of a block that the code goes on after, but it is not known how: what it does}
@@ -190,6 +193,7 @@ class JumpsFile:
         self.by_convention = {number(callee): why for callee, why in data.get("by_convention", {}).items()}
         self.gives = {number(callee): name for callee, name in data.get("gives", {}).items()}
         self.ran_to = {number(site): name for site, name in data.get("ran_to", {}).items()}
+        self.varied = {number(site): list(targets) for site, targets in data.get("varied", {}).items()}
         self.unsolved = {tuple(what) for what in found.get("unsolved", ())}
         self.blocks = {leader: Block(kind, site, tuple(successors)) for leader, kind, site, successors in found["blocks"]}
         self.points = {tuple(point): tuple(info) for point, info in found["points"]}
@@ -283,9 +287,16 @@ class JumpsFile:
         return {rva: name for rva, name in self.gives.items() if name != ANY}
 
     def takes_runs(self, runs):
-        """Notes the functions outside that jumps and calls went to. runs: as for recorded.functions()."""
+        """Notes the functions outside that jumps and calls went to, and that the program does go to what only runs from made-up values had shown.
+        runs: as for recorded.functions()."""
         for site, name in recorded.functions(runs).items():
             self.ran_to[site] = name if self.ran_to.get(site, name) == name else ANY
+        for site in [site for site in self.varied if any(site in targets for targets in runs)]:
+            if left := [target for target in self.varied[site] if not any(target in targets.get(site, ()) for targets in runs)]:
+                self.varied[site] = left
+                continue
+            del self.varied[site]
+            self.basis |= {leader: "ran" for leader in self.at.get(site, ()) if self.basis.get(leader) == "varied"}
 
     def copy(self):
         return JumpsFile(json.loads(json.dumps(self.data())), self.path)
@@ -366,6 +377,7 @@ class JumpsFile:
             "given_up": sorted(self.given_up),
             "gives": {hex(callee): name for callee, name in sorted(self.gives.items())},
             "ran_to": {hex(site): name for site, name in sorted(self.ran_to.items())},
+            "varied": {hex(site): targets for site, targets in sorted(self.varied.items())},
             "by_convention": {hex(callee): why for callee, why in sorted(self.by_convention.items())},
             "presume": self.presume,
             "presumed_blocks": {hex(leader): how["keep"] for leader, how in presumed},
@@ -390,7 +402,7 @@ class JumpsFile:
                 "unsolved": sorted(self.unsolved, key=str),
             },
         }
-        return {key: value for key, value in data.items() if value or key not in ("given_up", "gives", "ran_to", "by_convention", "unsolved", "presume", "presumed", "shown", "called_in")}
+        return {key: value for key, value in data.items() if value or key not in ("given_up", "gives", "ran_to", "varied", "by_convention", "unsolved", "presume", "presumed", "shown", "called_in")}
 
     def what_is_unsolved(self):
         """{block, or start of a callee, in hex: what the solver gave up of it}"""

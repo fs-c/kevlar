@@ -23,6 +23,10 @@ came back to the function is taken as a call. Where a run contradicts what is pr
 not get through, this is mostly the fastest way to more of it; what no run went to stays unknown, and
 lift checks for it. With --rounds 0, that is all, and it also goes on where resolve was stopped: `resolve --limit 1` is enough before it.
 
+--vary S runs the function by itself for S seconds, from made-up values that it changes where the function reads
+them (vary.py), and takes where its jumps went as --ran does. It goes through all that hides behind open jumps at once, and needs no recording.
+But nothing says that the program ever has such values: FILE says which targets only these runs went to.
+
 --try N runs the code before each open jump, from the last call of a piece of the protector on, N times from made-up
 registers and what is known there, and adds the places that the jump went to: a piece computes
 where to go on from the few registers that it gets, out of the same places whatever these are. Some may be places that the function never
@@ -61,7 +65,7 @@ from ..program.image import Image, lookups_in
 from ..program.jumps import CHECKED, Jump, JumpsFile
 from ..resolving import analysis, conditions, points, remembered, resolve
 from ..resolving.resolver import Clock, parallel_map
-from ..running import trace
+from ..running import trace, vary
 from . import linear
 from . import read as reading
 
@@ -203,23 +207,23 @@ def known(file):
     return {site: jump._replace(status="partial") if site in weak and jump.status == "settled" else jump for site, jump in file.jumps().items()}
 
 
-def add(image, old, found, called=None, basis=None, runs=(), jobs=1, clock=None, callee_patience=None, tell=None):
+def add(image, old, found, called=None, basis=None, runs=(), varied=(), jobs=1, clock=None, callee_patience=None, tell=None):
     """Adds {site: targets} to what a JumpsFile has, and lets resolve go on: (the new JumpsFile, how many blocks are new, whether it
     came to its end). called: {site: (the callee, None for one outside, where it returns to)} of jumps that are calls. basis: {site: that of
     what is found or called}. runs: what seen_in() gives; what they show of jumps that are open is added until that is all, and only
-    then are the Facts found, which takes minutes for some thousand blocks."""
+    then are the Facts found, which takes minutes for some thousand blocks. varied: the same of runs from made-up values, as vary.py has it, which say nothing against a proof."""
     tell, resolver = tell or (lambda text: None), analysis.resolver_of(image, old)
     resolver.clock, resolver.callee_patience = clock or Clock(), callee_patience
     found_before = remembered.by(resolver)
     before = set(resolver.blocks)
-    for site, went in ((site, {t for t in went if isinstance(t, int)}) for targets, _ in runs for site, went in targets.items()):
-        resolver.went.setdefault(site, set()).update(went)
-    jumps, opened = known(old), set()
+    really, all_ = went_to(runs), went_to([*runs, *varied])
+    resolver.went, resolver.varied = all_, {site: made_up for site, went in all_.items() if (made_up := went - really.get(site, set()))}
+    jumps, opened, given = known(old), set(), {site: set(targets) for site, targets in found.items() if (basis or {}).get(site) != "varied"}
     with resolver.in_time():
         if (doubted := to_add(jumps, old.blocks.values(), runs)[2]) and (opened := resolver.doubt(doubted)):
             tell(f"proven, but not by what is known now, and went elsewhere: {' '.join(map(hex, sorted(opened)))}")
     more, called, basis, changed = not_followed(old), called or {}, basis or {}, set()
-    facts = not runs  # whether a round finds them
+    facts = not runs and not varied  # whether a round finds them
     while not resolver.out_of_time:
         # Several blocks can end with the same jump: it is of all of which it is not known where they go.
         leaders = {leader: block.site for leader, block in resolver.blocks.items() if (block.kind == "jump" or goes_on(resolver, leader))
@@ -233,19 +237,18 @@ def add(image, old, found, called=None, basis=None, runs=(), jobs=1, clock=None,
         again = {resolver.blocks[leader].site for leader in changed if leader in resolver.blocks}
         settled = {site: jump for site, jump in jumps.items() if jump.status in ("proven", "settled") and site not in again | opened}
         now = {site: Jump(*jump) for kind in ("jmp", "ret") for site, jump in resolver.sites(kind).items()}
-        found, called, _ = to_add(now | settled, resolver.blocks.values(), runs)
-        basis = dict.fromkeys([*found, *called], "ran")
-        if runs:
+        found, called, basis = shown_by(now | settled, resolver.blocks.values(), runs, varied)
+        if runs or varied:
             tell(f"{len(resolver.blocks.keys() - before)} new blocks until now" + ("" if facts else ", before looking at what is known in them")
                  + (f"; the runs show targets of {len(found)} more jumps, and {len(called)} that are calls" if found or called else ""))
         if not found and not called and not resolver.new_code and facts:
             with resolver.in_time():
-                if runs and resolver.try_in_full(jobs):
+                if (runs or varied) and resolver.try_in_full(jobs):
                     tell("jumps that ran have targets where no run went: following those")
                     facts = False
                     continue
             break
-        facts = not runs or not (found or called or resolver.new_code)
+        facts = not runs and not varied or not (found or called or resolver.new_code)
     resolver.only_follow = False
     if brief := resolver.tried_briefly():
         tell(f"{len(brief)} jumps went to one place in all runs, and were not looked at for others, as the time ran out")
@@ -257,6 +260,12 @@ def add(image, old, found, called=None, basis=None, runs=(), jobs=1, clock=None,
     new.stops("resolve", resolver.why_stopped())
     found_before.save()
     points.carry(old, new)
+    for site, jump in new.jumps().items():  # those that nothing else shows
+        other = really.get(site, set()) | given.get(site, set()) | set(jumps[site].targets if site in jumps else ()) - set(old.varied.get(site, ()))
+        if made_up := set(jump.targets) & (resolver.varied.get(site, set()) | set(old.varied.get(site, ()))) - other if jump.status == "partial" else ():
+            new.varied[site] = sorted(made_up)
+        else:
+            new.varied.pop(site, None)
     new.shown = {of: shown._replace(jumps={leader: by for leader, by in shown.jumps.items() if leader in old.blocks and old.blocks[leader].site not in doubted}) for of, shown in new.shown.items()}
     with resolver.in_time():
         resolver.clock.check()  # what is not done here the next time does
@@ -385,6 +394,27 @@ def to_add(jumps, blocks, runs):
     return found, called, wrong
 
 
+def went_to(runs):
+    """{site: where it went in the program} in all of the runs that seen_in() gives."""
+    out = {}
+    for targets, _ in runs:
+        for site, went in targets.items():
+            out.setdefault(site, set()).update(t for t in went if isinstance(t, int))
+    return out
+
+
+def shown_by(jumps, blocks, runs, varied):
+    """(targets of open jumps, jumps that are calls, {site: the basis of either}) that runs show, and those from made-up values, for add()."""
+    found, called, _ = to_add(jumps, blocks, runs)
+    basis = dict.fromkeys([*found, *called], "ran")
+    if varied:
+        more, calls, _ = to_add(jumps, blocks, [*runs, *varied])
+        more = {site: targets for site, targets in more.items() if site not in called and targets != found.get(site)}
+        calls = {site: call for site, call in calls.items() if site not in called and site not in found}
+        found, called, basis = found | more, called | calls, basis | dict.fromkeys([*more, *calls], "varied")
+    return found, called, basis
+
+
 class Went(cli.Result, collections.namedtuple("Went", "file open hidden partial unknown failed stopped")):
     """What go_on() found. file: the JumpsFile; open: the sites of jumps that are open; hidden: of those that nothing in what it looked at leads
     to; partial: of those that may have more targets, which only rounds show; unknown: {site: where it may return to} of the rets of which that is not known;
@@ -397,16 +427,16 @@ class Went(cli.Result, collections.namedtuple("Went", "file open hidden partial 
             (self.hidden, "open jumps are where nothing leads to, by what is known"), (self.failed, "blocks were not lifted")) if some)]) or None
 
 
-def go_on(image, file, rva, *, read=False, names=None, runs=(), tries=0, rounds=10, stop_after=None, stop_each_after=None, through=False, patience=None, callee_patience=None, jobs=1, tell=None, save=None, options=None):
+def go_on(image, file, rva, *, read=False, names=None, runs=(), varied=(), tries=0, rounds=10, stop_after=None, stop_each_after=None, through=False, patience=None, callee_patience=None, jobs=1, tell=None, save=None, options=None):
     """Goes on from a JumpsFile until nothing new is found of the function at rva.
 
     The options are those of the command, tell, options and None as for resolve(). names: {rva: name} of more than the imports.
-    runs: of what seen_in() gives. save: called with the JumpsFile after each step, as the next one can take long.
+    runs: of what seen_in() gives. varied: the same of runs from made-up values. save: called with the JumpsFile after each step, as the next one can take long.
     through: whether one round is gone through in any case, as what reading a large function took is lost else: after stop_after only no other one begins,
     and resolve has stop_each_after for what it shows. patience: seconds of processor time for the searches of each round then, or None for no limit."""
     new, tell, save = file.copy(), tell or (lambda text: None), save or (lambda file: None)
     new.takes_runs([targets for targets, _ in runs])
-    runs = leaving(runs, file.gives)
+    runs, varied = leaving(runs, file.gives), [seen for seen in leaving(varied, file.gives) if seen[0]]
     new.made = analysis.made(image, "feedback", options, file)
     names = {**{at: name for at, name in image.imports.items() if name}, **(names or {})}
     if rounds:
@@ -417,7 +447,7 @@ def go_on(image, file, rva, *, read=False, names=None, runs=(), tries=0, rounds=
     def step(found, called, basis):
         """How many blocks are new."""
         nonlocal new, ended
-        new, count, ended = add(image, new, found, called, basis, runs, jobs, Clock(stop_each_after, None if through else whole), callee_patience, tell)
+        new, count, ended = add(image, new, found, called, basis, runs, varied, jobs, Clock(stop_each_after, None if through else whole), callee_patience, tell)
         save(new)
         return count
 
@@ -429,11 +459,11 @@ def go_on(image, file, rva, *, read=False, names=None, runs=(), tries=0, rounds=
     if read:  # look() does this each time; here the comparisons are in the way of what read makes of the rest
         new.shown.pop(rva, None)  # to look again at what an earlier run closed, by what it knew and took for granted
     save(new)
-    if runs:
-        found, called, doubted = to_add(known(new), new.blocks.values(), runs)
+    if runs or varied:
+        doubted, (found, called, basis) = to_add(known(new), new.blocks.values(), runs)[2], shown_by(known(new), new.blocks.values(), runs, varied)
         if found or called or doubted or not_followed(new) or not rounds and "resolve" in new.stopped:  # rounds are not for what is not looked at, but take time
             tell(f"the runs show targets of {len(found)} jumps, and {len(called)} that are calls")
-            tell(f"{step(found, called, dict.fromkeys([*found, *called], 'ran'))} new blocks from the runs")
+            tell(f"{step(found, called, basis)} new blocks from the runs")
         for site, targets in to_add(known(new), new.blocks.values(), runs)[2].items():
             tell(f"{site:#x} went to {' '.join(map(hex, sorted(targets)))}, but is proven not to, by the ways to it that are known (there can be others, and other functions can use the same code)")
     count = None
@@ -501,6 +531,7 @@ def main(argv=None):
     parser.add_argument("--read", action="store_true", help="find them in what read makes of the function: good for reading only")
     parser.add_argument("--names", type=Path, action="append", default=[], metavar="FILE", help="names of functions and globals, as for read; repeatable")
     parser.add_argument("--ran", type=Path, action="append", default=[], metavar="RUN", help="also take the targets that a run went to: a file of trace, or the output of a KEVLAR run with --record; repeatable")
+    parser.add_argument("--vary", type=cli.count, default=0, metavar="S", help="also run the function by itself for S seconds of processor time, from made-up values that are varied, and take the targets that its jumps go to: some may never be taken")
     parser.add_argument("--try", dest="tries", type=int, default=0, metavar="N", help="also take the targets that open jumps go to in N runs of what is before them, from made-up registers: some may never be taken")
     parser.add_argument("--rounds", type=int, default=10, help="of lifting and going on, at most (10)")
     parser.add_argument("--stop-after", **cli.STOP_AFTER)
@@ -520,7 +551,12 @@ def main(argv=None):
         print(error, file=sys.stderr)
         return cli.BAD_INPUT
     options = analysis.chosen(parser, args, "driver", "jumps", "rva", "output", "jobs")
-    went = go_on(image, file, args.rva, read=args.read, names=names, runs=runs, tries=args.tries, rounds=args.rounds, stop_after=args.stop_after, stop_each_after=args.stop_each_after,
+    varied = []
+    if args.vary:
+        found = vary.vary(image, file, args.rva, args.vary, args.jobs)
+        varied.append(found.seen)
+        print(f"{found.runs} runs from made-up values, " + ("until nothing new came" if found.ended else "and more could show more"), flush=True)
+    went = go_on(image, file, args.rva, read=args.read, names=names, runs=runs, varied=varied, tries=args.tries, rounds=args.rounds, stop_after=args.stop_after, stop_each_after=args.stop_each_after,
                  callee_patience=args.callee_patience, jobs=args.jobs, tell=lambda text: print(text, flush=True), save=lambda new: new.save(args.output), options=options)
     print(f"left open: {' '.join(map(hex, went.open)) or 'none'}")
     if says := went.file.says_unsolved():

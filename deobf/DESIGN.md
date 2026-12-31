@@ -45,7 +45,7 @@ functions. `tests/test_layers.py` checks that, and that no two modules have the 
 | | Searching what cannot be proven | `points` |
 | | Going on from a file of jumps, and from what the cache has | `analysis`, `remembered` |
 | `lifting` | A function as LLVM IR that does the same | `lift`, `origins` |
-| `running` | Running the lift and the program's code in an emulator | `check_lift`, `trace` |
+| `running` | Running the lift and the program's code in an emulator | `check_lift`, `trace`, `vary` |
 | `reading` | A function as C for a reader: the command, and the pieces that a function calls | `read_command`, `pieces` |
 | | The lift that it starts from, and the pieces that stay calls | `reader`, `large` |
 | | The passes, and the stack as variables | `passes`, `locals`, `indexes`, `lifetimes`, `parts` |
@@ -153,9 +153,21 @@ goes to the known targets only, and as other code is missing then, it says so at
 ends as incomplete.
 
 The other sources give more, and prove less. `--read` takes the IR of `read`, with all that it presumes. `--try` runs
-the code before the jump from made-up registers. `--ran` takes what a run did. The targets are the same kind of thing
-in all cases, so only the basis tells them apart, and each step that uses a jump looks at the basis first. A result
-that joins several has the weakest one.
+the code before the jump from made-up registers. `--ran` takes what a run did. `--vary` runs the function by itself.
+The targets are the same kind of thing in all cases, so only the basis tells them apart, and each step that uses a
+jump looks at the basis first. A result that joins several has the weakest one.
+
+**Runs from made-up values** (`vary`) find in seconds what `--read` finds one layer at a time, as they go on past each
+open jump until the function returns. What stops them are conditions, so a run that came to something new is taken as
+the start of others, in which a few of the places that it read have another value: 0, a pointer, a small number.
+
+- **Such values can be impossible in the program**, and what is behind them never run there. The file has these targets
+  by themselves (`varied`), the text names them where they matter, and once a run of the program goes there, they
+  are like all others.
+- **They say nothing against a proof**, which goes by what holds in the program.
+- **A jump that went to many places** took its address from what was made up. It is left out.
+- **What no run went to stays open**: a condition on a hash, or on two places at once, is seldom met. That is for
+  `points` and `--read`.
 
 If a run contradicts a proof, the jump is looked at again. If it is proven again, `feedback` says so: then an
 assumption above does not hold, or deobf has a mistake.
