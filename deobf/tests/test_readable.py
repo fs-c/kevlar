@@ -2733,3 +2733,19 @@ two:
     assert "if ((s64)rcx < 5 ^ (s64)rdx < 7) {" in printed(ir), printed(ir)
     ir = ir.replace("  br i1 %x", "  %y = xor i1 %x, true\n  br i1 %y")
     assert "if (!((s64)rcx < 5 ^ (s64)rdx < 7)) {" in printed(ir), printed(ir)
+
+
+def test_the_size_of_a_value_is_found_once(monkeypatch):
+    """It was found along each way to it, of which each step of this doubles the number: a long function took hours to print."""
+    steps = "".join(f"  %a{n + 1} = add i64 %a{n}, %b{n}\n  %b{n + 1} = lshr i64 %a{n + 1}, 1\n" for n in range(40))
+    ir = f"define i64 @f(i64 %rcx, i64 %rdx) {{\nentry:\n  %a0 = and i64 %rcx, 255\n  %b0 = and i64 %rdx, 255\n{steps}  ret i64 %a40\n}}\n"
+    asked, real = [], show.Printer.bound
+
+    def bound(self, *arguments):
+        asked.append(arguments)
+        return real(self, *arguments) if len(asked) < 10**5 else pytest.fail("each way is looked at")
+
+    monkeypatch.setattr(show.Printer, "bound", bound)
+    printer = show.Printer(ir, "f")
+    printer.show()
+    assert [printer.bound(v) for v in ("%a0", "%a1", "%b1", "%a2")] == [255, 510, 255, 765]

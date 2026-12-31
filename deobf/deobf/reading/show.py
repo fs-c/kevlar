@@ -863,15 +863,19 @@ class Printer:
         bits, sign = TYPES.get(self.kind(v).strip(), (64, False))
         return typed.of(self.variable(v), bits, sign=sign, high=None if sign else self.bound(v))
 
-    def bound(self, v, n=64, seen=()):
-        """A number that a value of n bits is never above, from what computes it."""
+    def bound(self, v, n=64, deep=0, known=None):
+        """A number that a value of n bits is never above, from what computes it. known: {value: that}, of those that it was found for on the way, or
+        is about to be: there can be as many ways to one as there are numbers, and each value has the same bound along all."""
         if is_number(v):
             return int(v) % 2**n
-        op = self.ops.get(v)
+        op, known = self.ops.get(v), {} if known is None else known
         most = 2 ** (op.bits or 64) - 1 if op else 2**n - 1
-        if not op or v in seen or len(seen) > 20:
+        if not op or deep > 20:
             return most
-        of = lambda a, bits=op.bits or 64: self.bound(a, bits, (*seen, v))
+        if v in known:
+            return known[v]
+        known[v] = most  # in a loop, it comes back to itself
+        of = lambda a, bits=op.bits or 64: self.bound(a, bits, deep + 1, known)
         if op.op in ("zext", "trunc"):
             most = min(most, of(op.args[0], op.wide))
         elif op.op == "and":
@@ -882,6 +886,7 @@ class Printer:
             most = of(op.args[0]) >> by if op.op == "lshr" else of(op.args[0]) // by if op.op == "udiv" else min(of(op.args[0]), by - 1)
         elif op.op in ("add", "mul", "or", "xor"):
             most = min(most, typed.bounds(op.op, *((0, of(a)) for a in op.args))[1])
+        known[v] = most
         return most
 
     def sum(self, terms, constant, start=None):
