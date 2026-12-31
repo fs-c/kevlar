@@ -37,7 +37,7 @@ def load(text):
     while before != (out, sizes):  # a type may be written below where it is used
         before = out, dict(sizes)
         out = parse(text, sizes)
-        sizes.update({name: size for name, fields in out.items() if all(f.size for f in fields) and (size := sum_size(fields))})
+        sizes.update({name: size for name, fields in out.items() if all(f.size for f in fields) and (size := sum_size(fields, out))})
         name = None
         for line in text.splitlines():
             code = line.split("//")[0]
@@ -75,7 +75,7 @@ def parse(text, sizes):
         if m := FUNCTION.match(line):
             found = Field(m[1], "function", True, int(m[2] or 0), int(m[3], 16) if m[3] else None, 8)
         elif (m := FIELD.match(line)) and not m[6]:
-            size = 8 if m[3] else sizes.get(bare(m[2])) or sum_size(out.get(bare(m[2]), ())) or (8 if re.match(r"P[A-Z]", m[2]) else 0)
+            size = 8 if m[3] else sizes.get(bare(m[2])) or sum_size(out.get(bare(m[2]), ()), out) or (8 if re.match(r"P[A-Z]", m[2]) else 0)
             count = 1
             for part in re.findall(r"0x[0-9a-fA-F]+|\d+", m[5]):
                 count *= int(part, 0)
@@ -83,7 +83,7 @@ def parse(text, sizes):
         else:
             continue
         if found.offset is None:
-            by = min(found.size, 8) or 1
+            by = aligned(found, out)
             found = found._replace(offset=(end + by - 1) // by * by)
         end = found.offset + found.size * (found.count or 1)
         if found.name in MEANT:
@@ -92,9 +92,15 @@ def parse(text, sizes):
     return out
 
 
-def sum_size(fields):
-    end = max((f.offset + f.size * (f.count or 1) for f in fields), default=0)
-    return (end + 7) // 8 * 8 if any(f.size >= 8 for f in fields) else end
+def aligned(field, structs):
+    """What the offset of a field is a multiple of: that of its largest part, which for a FILETIME of 8 bytes is 4."""
+    inner = () if field.pointer else structs.get(field.type, ())
+    return max((aligned(f, structs) for f in inner), default=min(field.size, 8) or 1)
+
+
+def sum_size(fields, structs):
+    end, by = max((f.offset + f.size * (f.count or 1) for f in fields), default=0), max((aligned(f, structs) for f in fields), default=1)
+    return (end + by - 1) // by * by
 
 
 def find(structs, name, offset, size=None):

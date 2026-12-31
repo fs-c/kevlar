@@ -1454,6 +1454,12 @@ struct _OTHER {
     assert structs.unknown(fields) == ["NOT_KNOWN"]
 
 
+def test_a_structure_ends_where_its_largest_part_asks():
+    """A structure of two ULONG has 8 bytes, but starts at any multiple of 4, as does what it is in."""
+    fields = structs.load("struct TIME {\n    ULONG Low;\n    ULONG High;\n};\nstruct FOUND {\n    ULONG Flags;\n    struct TIME Made;\n    UCHAR Name[2];\n};\n")
+    assert [f.offset for f in fields["FOUND"]] == [0, 4, 12] and structs.sum_size(fields["FOUND"], fields) == 16
+
+
 def test_the_structures_of_the_repository_have_sizes():
     fields = structs.load((Path(__file__).parents[2] / "kevlar/src/nt/ntoskrnl_struct.h").read_text(encoding="utf-8"))
     assert not structs.unknown(fields)
