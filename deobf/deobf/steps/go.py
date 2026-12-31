@@ -183,14 +183,22 @@ class Function:
             return self.doing(name, step, best, {"stop_after": seconds * self.work.jobs, "callee_patience": PATIENCE, "jobs": self.work.jobs, "options": self.work.options})
 
     def resolve(self, best, share):
-        if best.file is None:
-            found = resolve.resolve(self.work.image, [self.rva], gives=self.work.gives, **share)
-        elif any(best.file.not_looked_at()) or "resolve" in best.file.stopped:
-            found = resolve.resolve(self.work.image, start=best.file, **share)
-        else:
+        image, file, runs = self.work.image, best.file, [run.seen for run in self.work.runs]
+        if file is None:
+            found = resolve.resolve(image, [self.rva], gives=self.work.gives, limit=1 if runs else None, **share)
+            file = found.file
+            if self.rva not in file.blocks:
+                raise ValueError(file.failed.get(self.rva) or found.why)
+            if not runs:
+                best.take(file)
+                return "", found.resolver.why_stopped()
+        elif not any(file.not_looked_at()) and "resolve" not in file.stopped:
             return None
-        if self.rva not in found.file.blocks:
-            raise ValueError(found.file.failed.get(self.rva) or found.why)
+        if runs:  # where they went is there at once, and what comes after a jump that takes the solver long would not be looked at in time
+            went = feedback.go_on(image, file, self.rva, runs=runs, rounds=0, save=best.take, **share)
+            best.take(went.file)
+            return "", went.stopped
+        found = resolve.resolve(image, start=file, **share)
         best.take(found.file)
         return "", found.resolver.why_stopped()
 

@@ -230,6 +230,22 @@ def recording(p, run, steps, enters=(), base=0xFFFFF80100000000, process=4, thre
 READ = "f:\n mov rax, [rcx]\n add rax, [rdx]\n jmp rax\none:\n mov eax, 1\n ret\n .balign 16\ntwo:\n mov eax, 2\n ret"
 
 
+def test_a_run_is_followed_from_where_resolve_stopped(program, capsys):
+    """From the first block on, before the solver is asked much: for a large function, resolve alone would not come to what ran."""
+    p = program(function("f", "test ecx, ecx\n je out\nmore: " + READ.removeprefix("f:\n ") + "\nout: ret"))
+    path, out, f = p.directory / "f.json", p.directory / "out.json", hex(p.symbols["f"])
+    resolve.main(["--limit", "1", "-o", str(path), str(p.path), f])
+    assert JumpsFile.load(path).blocks.keys() == {p.symbols["f"]}
+    recording(p, p.directory / "run", ["f", "more", "two"])
+    with_run = ["--rounds", "0", "--ran", str(p.directory / "run"), "-o", str(out), str(p.path)]
+    assert feedback.main([*with_run, str(path), f]) == cli.INCOMPLETE  # the jump can go elsewhere, too
+    file = JumpsFile.load(out)
+    assert {p.symbols["out"], p.symbols["two"]} < file.blocks.keys() and not file.stopped
+    capsys.readouterr()
+    feedback.main([*with_run, str(out), f])
+    assert "new blocks" not in capsys.readouterr().out  # there is nothing left to follow
+
+
 def test_targets_that_a_run_showed(program, capsys):
     p = program(function("f", READ.removeprefix("f:\n ")))
     p.resolve("f")

@@ -157,8 +157,9 @@ deobf go --run run driver.sys 0x1400
 `kevlar --record` starts when a thread gets to `0x1400`, and as nothing is at `0xffffff0`, goes on until the thread
 ends. If `go` leaves jumps open, it writes such options into `record.conf`, for `kevlar --config`.
 
-`go` follows the jumps that `resolve` left open to where the run went, and compares all others with it. For a function
-that `resolve` does not get into, that is the fastest way. What no run went to stays unknown. If the run was recorded
+`go` first follows the code to where the run went, before it asks the solver for where else, and compares all other
+jumps with it. For a function that `resolve` does not get into, that is the fastest way. What no run went to stays
+unknown. If the run was recorded
 without `jumps`, calls also return in the check of the text what they returned there, which gets large functions much
 further than made-up values. `check-read --places driver.sys` prints the options for that.
 

@@ -103,6 +103,15 @@ def test_a_jump_that_stays_open_is_what_kevlar_is_asked_for(program, capsys):
     assert f["checks"]["runs"][str(p.directory / "run")]["differ"] == 0 and found.keys() == {hex(p.symbols[name]) for name in "fg"}
 
 
+def test_runs_are_followed_first(program, capsys):
+    """With the first step, as what comes after a jump that takes the solver long is not looked at in time otherwise."""
+    p = program(function("f", OPEN))
+    recording(p, p.directory / "run", ["f", "two"])
+    goes(p, "--run", p.directory / "run")
+    first = next(line for line in capsys.readouterr().out.splitlines() if line.startswith(hex(p.symbols["f"])))
+    assert first == f"{p.symbols['f']:#x} resolve: 2 blocks, 1 jumps open (10:00 left)"
+
+
 def test_a_return_that_is_open_counts(program, capsys):
     """The end said that a jump was not resolved, and below it that none was open."""
     p = program(function("f", "push r14\n sub rsp, 0x20\n call one\nfirst: jmp r14\n int3\nback: add rsp, 0x20\n pop r14\n ret")

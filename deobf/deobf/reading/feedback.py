@@ -21,7 +21,7 @@ the end of a piece of the protector, of which resolve does not know where to, is
 or in what a KEVLAR run recorded (--record), as for check-jumps. A jump into the kernel after which that
 came back to the function is taken as a call. Where a run contradicts what is proven, it says so. For a function that resolve does
 not get through, this is mostly the fastest way to more of it; what no run went to stays unknown, and
-lift checks for it.
+lift checks for it. With --rounds 0, that is all, and it also goes on where resolve was stopped: `resolve --limit 1` is enough before it.
 
 --try N runs the code before each open jump, from the last call of a piece of the protector on, N times from made-up
 registers and what is known there, and adds the places that the jump went to: a piece computes
@@ -428,7 +428,7 @@ def go_on(image, file, rva, *, read=False, names=None, runs=(), tries=0, rounds=
     save(new)
     if runs:
         found, called, doubted = to_add(known(new), new.blocks.values(), runs)
-        if found or called or doubted or not_followed(new):
+        if found or called or doubted or not_followed(new) or not rounds and "resolve" in new.stopped:  # rounds are not for what is not looked at, but take time
             tell(f"the runs show targets of {len(found)} jumps, and {len(called)} that are calls")
             tell(f"{step(found, called, dict.fromkeys([*found, *called], 'ran'))} new blocks from the runs")
         for site, targets in to_add(known(new), new.blocks.values(), runs)[2].items():

@@ -256,6 +256,9 @@ print. The loop is in `turns.py`, and knows nothing of functions or files, so it
   `feedback`, which reads the whole function, and so takes long with all that is behind conditions that never hold.
   For the same reason, `feedback` is left out while no jump is open. `likely` is a part of `points` here, which would
   presume again what `likely` took back.
+- With runs, `resolve` is what `feedback --rounds 0 --ran` does: it follows the code to where the runs went, and only
+  then looks for facts, and for where else jumps can go. Otherwise it would spend its time on the first jumps that are
+  hard, and not come to the code behind them.
 - A file only takes the place of the best one if more is known in it: more blocks, then fewer open jumps, then more
   conditions that are decided, then what rests on more (`go.knows`). It is written at once, so a kill loses one step.
 - The loop ends when no step finds anything in the best file. A step that fails does not end it: the others go on.
