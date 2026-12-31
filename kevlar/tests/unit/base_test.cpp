@@ -6,6 +6,8 @@
 #include <cerrno>
 #include <gtest/gtest.h>
 #include <string>
+#include <sys/inotify.h>
+#include <unistd.h>
 #include <vector>
 
 static std::string HashOf(const std::string& Text) { return ToHex(Sha256((const uint8_t*)Text.data(), Text.size())); }
@@ -37,6 +39,19 @@ TEST(Outputs, ListsWhatWasMade) {
     ASSERT_TRUE(Outputs::Finish(R"({"made":{},"run":{"ended_at":1766750000123456789},"prepared":[],"files":)" + Outputs::FilesJson() + "}"));
     EXPECT_EQ(Read().Files, Names);
     EXPECT_EQ(Read().EndedAt, 1766750000123456789);
+}
+
+// A run that is killed in between would leave a file that is not listed, which stops later runs.
+TEST(Outputs, ListsAFileBeforeItIsThere) {
+    TempDir Dir;
+    ASSERT_TRUE(Outputs::Begin(Dir.Path, "{}", "a.sys", {}));
+    int Watch = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    ASSERT_GE(inotify_add_watch(Watch, Dir.Path.c_str(), IN_CREATE | IN_MODIFY), 0);
+    fclose(Outputs::Create(Dir / "a.log"));
+    alignas(inotify_event) char Events[4096] = {};
+    ASSERT_GT(read(Watch, Events, sizeof(Events)), 0);
+    EXPECT_STREQ(((inotify_event*)Events)->name, "summary.json");
+    close(Watch);
 }
 
 TEST(Outputs, KnowsNoOtherSummaries) {

@@ -9,6 +9,7 @@
 #include <cstring>
 #include <fcntl.h>
 #include <mutex>
+#include <sys/stat.h>
 #include <unistd.h>
 
 namespace {
@@ -58,15 +59,21 @@ bool WriteAt(int To, std::string_view Text, off_t At) {
     return pwrite(To, Text.data(), Text.size(), At) == (ssize_t)Text.size();
 }
 
+// Has the list in summary.json end there again, after a failure, whose reason stays in errno. The caller holds the lock.
+void EndListAt(off_t End) {
+    int Reason = errno;
+    ListEnd = End;
+    (void)!WriteAt(File, kListEnd, End);
+    (void)!ftruncate(File, End + (off_t)strlen(kListEnd));
+    errno = Reason;
+}
+
 // Whether summary.json lists it now. The caller holds the lock.
 bool List(const std::string& Name) {
     if (File >= 0) {
         auto Item = "," + Json::String(Name);
         if (!WriteAt(File, Item + kListEnd, ListEnd)) {
-            int Reason = errno;
-            (void)!WriteAt(File, kListEnd, ListEnd);
-            (void)!ftruncate(File, ListEnd + (off_t)strlen(kListEnd));
-            errno = Reason;
+            EndListAt(ListEnd);
             return false;
         }
         ListEnd += (off_t)Item.size();
@@ -132,15 +139,19 @@ bool Outputs::Begin(const std::string& Directory, const std::string& Made, const
 }
 
 FILE* Outputs::Create(const std::string& Path) {
-    FILE* Result = fopen(Path.c_str(), "wbxe");
-    if (!Result) return nullptr;
     std::lock_guard Guard(Lock);
-    if (List(!Root.empty() && Path.starts_with(Root) ? Path.substr(Root.size()) : Path)) return Result;
-    // A file that is not in the list would stop later runs.
-    Discard(Path);
-    int Reason = errno;
-    fclose(Result);
-    errno = Reason;
+    // A later run removes what is in the list. So a file of someone else is not even there for a moment.
+    if (struct stat Info; lstat(Path.c_str(), &Info) == 0) {
+        errno = EEXIST;
+        return nullptr;
+    }
+    // One that is not in the list would stop later runs, also if this one is killed now.
+    off_t Before = ListEnd;
+    if (!List(!Root.empty() && Path.starts_with(Root) ? Path.substr(Root.size()) : Path)) return nullptr;
+    FILE* Result = fopen(Path.c_str(), "wbxe");
+    if (Result) return Result;
+    Files.pop_back();
+    if (File >= 0) EndListAt(Before);
     return nullptr;
 }
 
